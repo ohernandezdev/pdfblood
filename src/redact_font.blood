@@ -47,11 +47,82 @@ pub struct FontUse {
     /// Its outlines were cut to the letters in use; or they could not be and are left out.
     cut: bool = false
     bare: bool = false
+    /// The new font has a program: its own, or that of the first font with the same file, by its number from 1.
+    has_program: bool = false
+    leader: u64 = 0
+    /// The stream of the program in the new file.
+    stream: u32 = 0
 }
 
 priv fn Redactor.font_use(mut r: Redactor, font: u64) {
     while r.fonts.len() <= font {
         r.fonts.push(FontUse {})
+    }
+}
+
+/// Makes one font of those that are the same: some programs write a dictionary for each page around one file, and each would
+/// become a file with other letters. The characters of a page are given to the first of them.
+pub fn Redactor.unify_fonts(mut r: Redactor, mut doc: Document, store: FontStore, mut page: PageContent) {
+    while r.same_fonts.len() < store.fonts.len() {
+        let i = r.same_fonts.len().to_u32()
+        let dict = store.fonts[i.to_u64()].dict
+        let first = i
+        if dict != 0 && !store.fonts[i.to_u64()].drawn {
+            let key = r.key_of(mut doc, dict, 0, false)
+            first = r.font_keys.lookup(key) ?? i
+            r.font_keys.insert(key, first)
+        }
+        r.same_fonts.push(first)
+    }
+    for i in 0..page.chars.len() {
+        let font = page.chars[i].font.to_u64()
+        if font < r.same_fonts.len() && r.same_fonts[font] != page.chars[i].font {
+            page.chars[i].font = r.same_fonts[font]
+        }
+    }
+}
+
+/// A number for a value with all that it leads to: two that have the same say the same. With `face` the name, the widths and the map of
+/// characters of a font do not count.
+@inline(never)
+priv fn Redactor.key_of(mut r: Redactor, mut doc: Document, value: u32, depth: u64, face: bool) -> u64 {
+    let h = doc.resolve(value)
+    let kind = doc.objs.kind(h)
+    if depth > 12 || !doc.spend(1) {
+        // never the same as another
+        return value.to_u64() << 20 | 0xfffff
+    }
+    match kind {
+        .Dict | .Stream => {
+            let key: u64 = if kind == .Dict { 11 } else { 12 }
+            for i in 0..doc.objs.dict_len(h) {
+                let name = std.hash.xxh64(doc.objs.dict_key(h, i), 3)
+                if is_listed(doc.objs.dict_key(h, i), "Name Parent Metadata") || face && is_listed(doc.objs.dict_key(h, i), "BaseFont FontName CIDSet CharSet FirstChar LastChar Widths ToUnicode W DW W2 DW2") {
+                    continue
+                }
+                // in whatever order they stand
+                key = key.wrapping_add((name ^ r.key_of(mut doc, doc.objs.dict_value(h, i), depth + 1, face)).wrapping_mul(0x9e3779b97f4a7c15))
+            }
+            if kind == .Stream {
+                let known = r.stream_keys.lookup(h)
+                let own = known ?? (if doc.objs.stream_data(h) is .Some(info) { std.hash.xxh64(doc.raw_stream(h, info).view_of(), 5) } else { 0 })
+                r.stream_keys.insert(h, own)
+                key ^= own
+            }
+            key
+        }
+        .Array => {
+            let key: u64 = 13
+            for i in 0..doc.objs.array_len(h) {
+                key = (key ^ r.key_of(mut doc, doc.objs.item(h, i), depth + 1, face)).wrapping_mul(0x100000001b3)
+            }
+            key
+        }
+        .Name | .Text => std.hash.xxh64(doc.objs.bytes(h), if kind == .Name { 14 } else { 15 })
+        _ => {
+            let node = doc.objs.node(h)
+            std.hash.xxh64([(node.v & 255).to_u8(), ((node.v >> 8) & 255).to_u8(), ((node.v >> 16) & 255).to_u8(), ((node.v >> 24) & 255).to_u8(), ((node.v >> 32) & 255).to_u8(), ((node.v >> 40) & 255).to_u8(), ((node.v >> 48) & 255).to_u8(), ((node.v >> 56) & 255).to_u8()], 16 + (if kind == .Int { 1 } else if kind == .Real { 2 } else { 3 }))
+        }
     }
 }
 
@@ -104,13 +175,93 @@ pub fn Redactor.font_number(mut r: Redactor, font: u64) -> u32 {
 
 // ---- Between the passes ----
 
-/// Settles the letters and programs of all fonts, once it is known which letters stay.
+/// Settles the letters and programs of all fonts, once it is known which letters stay. Fonts around one file, which differ
+/// in nothing but their widths and their map of characters, are cut together: some programs write one for each page.
 pub fn Redactor.settle_fonts(mut r: Redactor, mut doc: Document, store: FontStore) {
+    let groups: Map<u64, u64> = []
+    let members: Vec<Vec<u64>> = []
     for i in 0..r.fonts.len() {
-        if r.fonts[i].used.len() > 0 {
-            r.fonts[i].settle(mut doc, store.fonts[i])
+        let f = store.fonts[i]
+        if r.fonts[i].used.len() == 0 || f.dict == 0 {
+            continue
+        }
+        let key = if f.drawn { i ^ 0x5555555555555555 } else { r.key_of(mut doc, f.dict, 0, true) }
+        let k = groups.lookup(key) ?? members.len()
+        if k == members.len() {
+            groups.insert(key, k)
+            members.push([])
+        }
+        members[k].push(i)
+    }
+    for group in members {
+        let first = group[0]
+        if group.len() == 1 {
+            let texts = r.fonts[first].read_letters(mut doc, store.fonts[first])
+            r.fonts[first].settle(mut doc, store.fonts[first], texts)
+            r.fonts[first].has_program = r.fonts[first].program.len() > 0
+            continue
+        }
+        let all = FontUse {}
+        let read: Vec<Vec<u8>> = []
+        let own: Vec<Vec<Vec<u8>>> = []
+        for i in group {
+            let texts = r.fonts[i].read_letters(mut doc, store.fonts[i])
+            all.lost = all.lost || r.fonts[i].lost
+            for k in 0..texts.len() {
+                let g = r.fonts[i].used[k]
+                if all.by_cid.lookup(g.cid) is .Some(known) {
+                    if read[known.to_u64()].len() == 0 {
+                        read[known.to_u64()] = texts[k].clone()
+                    }
+                    continue
+                }
+                all.by_cid.insert(g.cid, all.used.len().to_u32())
+                all.used.push(g)
+                read.push(texts[k].clone())
+            }
+            own.push(texts)
+        }
+        all.settle(mut doc, store.fonts[first], read)
+        for n in 0..group.len() {
+            r.fonts[group[n]].take_from(all, own[n])
+            r.fonts[group[n]].leader = first + 1
+        }
+        r.fonts[first].program = std.mem.take(mut all.program)
+        r.fonts[first].clear = all.clear
+        r.fonts[first].locked = all.locked
+    }
+}
+
+/// Takes what was settled for fonts together; `texts` are what this one says of its letters.
+priv fn FontUse.take_from(mut u: FontUse, all: FontUse, texts: Vec<Vec<u8>>) {
+    let places: Vec<u64> = []
+    for g in u.used {
+        places.push((all.by_cid.lookup(g.cid) ?? 0).to_u64())
+    }
+    let used: Vec<UsedGlyph> = []
+    let names: Vec<Vec<u8>> = []
+    u.texts.clear()
+    u.by_cid.clear()
+    let order = sorted_order(places.len()) { a, b => places[a] > places[b] }
+    for i in order {
+        let k = places[i]
+        u.by_cid.insert(all.used[k].cid, used.len().to_u32())
+        used.push(all.used[k])
+        u.texts.push(texts[i].clone())
+        if all.names.len() > 0 {
+            names.push(if k < all.names.len() { all.names[k].clone() } else { [] })
         }
     }
+    u.used = used
+    u.names = names
+    u.lost = all.lost
+    u.recoded = all.recoded
+    u.kind = all.kind
+    u.box = if all.box is .Some(b) { .Some(b) } else { .None }
+    u.high = if all.high is .Some(h) { .Some(h) } else { .None }
+    u.cut = all.cut
+    u.bare = all.bare
+    u.has_program = all.program.len() > 0
 }
 
 @inline(never)
@@ -135,12 +286,9 @@ priv fn font_parts(mut doc: Document, dict: u32) -> (u32, u32) {
     (holder, doc.get(holder, "FontDescriptor"))
 }
 
+/// What the letters in use read by their font; empty for one that nobody can name.
 @inline(never)
-priv fn FontUse.settle(mut u: FontUse, mut doc: Document, f: Font) {
-    if f.dict == 0 {
-        return
-    }
-    // by what the letters are, and never by when they were first used
+priv fn FontUse.read_letters(u: FontUse, mut doc: Document, f: Font) -> Vec<Vec<u8>> {
     let texts: Vec<Vec<u8>> = []
     // Where a font has a map of its codes and nothing else to say what they are, one that is missing there has no name. The
     // reader takes it for the letter with that code.
@@ -157,6 +305,12 @@ priv fn FontUse.settle(mut u: FontUse, mut doc: Document, f: Font) {
         // one that is mapped to nothing reads as nothing, and not as a letter without a name
         texts.push(if !only_map { glyph_words(f, g.cid) } else if map.find(g.cid) is .Some(place) { if place.1 == 0 { [READS_AS_NOTHING] } else { glyph_words(f, g.cid) } } else { [] })
     }
+    texts
+}
+
+@inline(never)
+priv fn FontUse.settle(mut u: FontUse, mut doc: Document, f: Font, texts: Vec<Vec<u8>>) {
+    // by what the letters are, and never by when they were first used
     let order = sorted_order(u.used.len()) { a, b =>
         match std.bytes.cmp(texts[a].view_of(), texts[b].view_of()) {
             .Greater => true
@@ -795,7 +949,7 @@ const MEASURED_KEYS: str = "Ascent Descent CapHeight XHeight StemV StemH"
 
 @inline(never)
 priv fn Redactor.descriptor(mut r: Redactor, mut doc: Document, descriptor: u32, holder: u32, font: u64, count: u64, composite: bool, mut out: Vec<u8>) {
-    let cut = r.fonts[font].program.len() > 0
+    let cut = r.fonts[font].has_program
     let body: Vec<u8> = []
     put(mut body, "<</Type/FontDescriptor/FontName")
     put_font_name(mut doc, holder, cut, count, mut body)
@@ -835,28 +989,31 @@ priv fn Redactor.descriptor(mut r: Redactor, mut doc: Document, descriptor: u32,
     if cut {
         let entries: Vec<u8> = []
         let kind = r.fonts[font].kind
-        let data = std.mem.take(mut r.fonts[font].program)
+        let holds = if r.fonts[font].leader > 0 { r.fonts[font].leader - 1 } else { font }
+        let data = std.mem.take(mut r.fonts[holds].program)
         if kind == PROGRAM_TRUETYPE {
             put(mut entries, "/Length1")
             put_int(mut entries, data.len().to_i64())
             put(mut body, "/FontFile2")
         } else if kind == PROGRAM_TYPE1 {
             put(mut entries, "/Length1")
-            put_int(mut entries, r.fonts[font].clear.to_i64())
+            put_int(mut entries, r.fonts[holds].clear.to_i64())
             put(mut entries, "/Length2")
-            put_int(mut entries, r.fonts[font].locked.to_i64())
+            put_int(mut entries, r.fonts[holds].locked.to_i64())
             put(mut entries, "/Length3")
-            put_int(mut entries, std.num.max(data.len().to_i64() - (r.fonts[font].clear + r.fonts[font].locked).to_i64(), 0))
+            put_int(mut entries, std.num.max(data.len().to_i64() - (r.fonts[holds].clear + r.fonts[holds].locked).to_i64(), 0))
             put(mut body, "/FontFile")
         } else {
             put(mut entries, if data.view_of().starts_with(b"OTTO") { "/Subtype/OpenType" } else if composite { "/Subtype/CIDFontType0C" } else { "/Subtype/Type1C" })
             put(mut body, "/FontFile3")
         }
-        let number = r.add_stream_once(entries, data.view_of(), false)
-        if r.fonts[font].cut {
-            r.own.push(number)
+        if r.fonts[holds].stream == 0 {
+            r.fonts[holds].stream = r.add_stream_once(entries, data.view_of(), false)
+            if r.fonts[font].cut {
+                r.own.push(r.fonts[holds].stream)
+            }
         }
-        put_ref(mut body, number)
+        put_ref(mut body, r.fonts[holds].stream)
     }
     put(mut body, ">>")
     put(mut out, "/FontDescriptor")
@@ -925,7 +1082,7 @@ priv fn Redactor.composite_font(mut r: Redactor, mut doc: Document, f: Font, fon
     let cut = r.fonts[font].recoded
     let kind = r.fonts[font].kind
     put(mut body, "<</Type/Font/Subtype/Type0/BaseFont")
-    put_font_name(mut doc, holder, r.fonts[font].program.len() > 0, count, mut body)
+    put_font_name(mut doc, holder, r.fonts[font].has_program, count, mut body)
     if cut {
         put(mut body, if f.vertical { "/Encoding/Identity-V" } else { "/Encoding/Identity-H" })
     } else {
@@ -959,7 +1116,7 @@ priv fn Redactor.composite_font(mut r: Redactor, mut doc: Document, f: Font, fon
     put(mut body, "/DescendantFonts[<</Type/Font/Subtype")
     let truetype = if cut { kind == PROGRAM_TRUETYPE } else { doc.objs.is_name(doc.get(holder, "Subtype"), "CIDFontType2") }
     put(mut body, if truetype { "/CIDFontType2/BaseFont" } else { "/CIDFontType0/BaseFont" })
-    put_font_name(mut doc, holder, r.fonts[font].program.len() > 0, count, mut body)
+    put_font_name(mut doc, holder, r.fonts[font].has_program, count, mut body)
     let system = doc.get(holder, "CIDSystemInfo")
     let ordering = doc.objs.bytes(doc.get(system, "Ordering")).to_vec()
     if cut || !is_listed(ordering.view_of(), "Japan1 GB1 CNS1 Korea1 KR") {
@@ -971,7 +1128,7 @@ priv fn Redactor.composite_font(mut r: Redactor, mut doc: Document, f: Font, fon
         put_int(mut body, std.num.clamp(doc.get_int(system, "Supplement") ?? 0, 0, 100))
         put(mut body, ">>")
     }
-    if truetype && r.fonts[font].program.len() > 0 {
+    if truetype && r.fonts[font].has_program {
         let map = doc.get(holder, "CIDToGIDMap")
         if !cut && doc.objs.kind(map) == .Stream {
             let read = doc.decode_stream(map, 200_000)
@@ -1086,7 +1243,7 @@ priv fn Redactor.widths(r: Redactor, font: u64, width: (u32) -> f64, mut out: Ve
 
 priv fn Redactor.simple_font(mut r: Redactor, mut doc: Document, f: Font, font: u64, count: u64, mut body: Vec<u8>) {
     let (holder, descriptor) = font_parts(mut doc, f.dict)
-    let program = r.fonts[font].program.len() > 0
+    let program = r.fonts[font].has_program
     let kind = r.fonts[font].kind
     let truetype = if program { kind == PROGRAM_TRUETYPE } else { doc.objs.is_name(doc.get(holder, "Subtype"), "TrueType") }
     put(mut body, if truetype { "<</Type/Font/Subtype/TrueType/BaseFont" } else { "<</Type/Font/Subtype/Type1/BaseFont" })
@@ -1192,6 +1349,7 @@ priv fn Redactor.glyph(mut r: Redactor, mut doc: Document, mut store: FontStore,
     r.depth += 1
     let whole = Box4 { x0: 0.0, y0: 0.0, x1: 1000.0, y1: 1000.0 }
     let s = read_scene(mut doc, mut store, object, resources, Matrix.identity(), page_geometry(whole, 0, doc.rules))
+    r.unify_fonts(mut doc, store, mut s.page)
     let number: u32 = 0
     if s.visits.len() > 0 {
         r.check_scene(s)
