@@ -77,6 +77,9 @@ pub struct Painter {
     marks_outside: Vec<(u32, u32, u64)> = []
     /// What the next form has as `/StructParents`.
     form_key: Option<u32> = Option.None
+    /// The last link and the words that stand for it: it may have an annotation for each of its lines.
+    link_node: u32 = 0
+    link_words: str = ""
 }
 
 /// The contents of pages beyond so many bytes, some 70 pages full of text, are packed with less care: that takes half the time and
@@ -165,7 +168,7 @@ pub fn paint(doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts
     pdfblood.put(mut body, "]>>")
     p.w.add(tree, body)
     let outline = p.write_outline(doc, styles, pages, numbers)
-    let structure = if tagged { write_tags(mut p.w, pages.tags, numbers, p.pieces) } else { 0 }
+    let structure = if tagged { write_tags(mut p.w, pages.tags, numbers, p.pieces, mut notes) } else { 0 }
     let metadata = if pages.tags.accessible { write_about(mut p.w, info, true) } else { 0 }
     let catalog = p.w.reserve()
     body.clear()
@@ -580,9 +583,19 @@ pub fn Painter.link(mut p: Painter, doc: Doc, styles: Styles, pages: Pages, rect
         if tag != 0 {
             // what a reader says of the link when it does not read what stands there
             let of = pages.tags.list[tag.to_u64()]
-            let said = if of.alt != 0 { pages.tags.words[(of.alt - 1).to_u64()].clone() } else { words_of(doc, styles, of.node) }
+            if p.link_node != of.node || of.node == 0 {
+                p.link_node = of.node
+                p.link_words = if of.alt != 0 { pages.tags.words[(of.alt - 1).to_u64()].clone() } else { words_of(doc, styles, of.node, false) }
+                if p.link_words.len() == 0 {
+                    // a sign of the style sheet, as beside headings; else where it leads
+                    p.link_words = words_of(doc, styles, of.node, true)
+                }
+                if p.link_words.len() == 0 {
+                    p.link_words = if t.url.len() > 0 { t.url.clone() } else { std.text.from_utf8_lossy(doc.attr(of.node, ATTR_HREF)) }
+                }
+            }
             pdfblood.put(mut body, "/Contents")
-            pdfblood.put_text(mut body, if said.len() > 0 { said } else { t.url.clone() })
+            pdfblood.put_text(mut body, p.link_words)
             pdfblood.put(mut body, "/StructParent ${p.next_key}")
             p.pieces.push(TagPiece { tag, page: page.to_u32(), id: num, key: p.next_key, annotation: true })
             p.next_key += 1
@@ -607,15 +620,15 @@ priv fn ascii_url(url: str) -> Vec<u8> {
     out
 }
 
-/// The words of an element as they are shown, with blanks as one. What a style sheet puts before and after them does not count.
-priv fn words_of(doc: Doc, styles: Styles, node: u32) -> str {
+/// The words of an element as they are shown, with blanks as one. What a style sheet puts before and after them counts only `with_made`.
+priv fn words_of(doc: Doc, styles: Styles, node: u32, with_made: bool) -> str {
     let out = std.bytes.Bytes.new()
     let n = doc.node(node).first
     let blank = false
     let start = true
     while n != 0 {
         let e = doc.node(n)
-        let made = e.tag == TAG_MARKER || e.tag == TAG_BEFORE || e.tag == TAG_AFTER
+        let made = e.tag == TAG_MARKER || !with_made && (e.tag == TAG_BEFORE || e.tag == TAG_AFTER)
         if e.kind == .Text && styles.of_node[n.to_u64()] != 0 {
             let shown: Vec<u8> = []
             transform_text(doc.text_of(n), styles.text(styles.of(n)).transform, doc.atoms.name(styles.text(styles.of(n)).lang), mut start, mut shown)
@@ -672,7 +685,7 @@ pub fn Painter.write_outline(mut p: Painter, doc: Doc, styles: Styles, pages: Pa
         if s.level == 0 || s.page.to_u64() >= numbers.len() {
             continue
         }
-        let title = words_of(doc, styles, s.node)
+        let title = words_of(doc, styles, s.node, false)
         if title.len() == 0 {
             continue
         }

@@ -495,7 +495,7 @@ pub fn make_tags(doc: Doc, styles: Styles) -> TagMaker {
             if stack[stack.len() - 1].node == n {
                 let f = stack[stack.len() - 1]
                 stack.truncate(stack.len() - 1)
-                if m.role(f.at) == .Table && doc.node(n).tag == TAG_TABLE {
+                if m.role(f.at) == .Table && m.tags.list[f.at.to_u64()].node == n {
                     m.make_regular(f.at)
                 }
                 if f.block {
@@ -808,9 +808,10 @@ priv fn TagMaker.semantic(mut m: TagMaker, doc: Doc, styles: Styles, names: Aria
     }
 }
 
-/// Makes all rows of a table equally wide, as readers want them: no cell reaches out of its group of rows, and a row that is too short
-/// gets an empty cell. Head cells learn what they are the head of.
+/// Makes the rows of a table equally long, as PDF/UA wants them: spans end where the table does, rows without cells are gone, and what
+/// is left free gets empty cells. Head cells learn what they stand for.
 priv fn TagMaker.make_regular(mut m: TagMaker, table: u32) {
+    m.gather_captions(table)
     let rows: Vec<u32> = []
     let r = m.tags.list[table.to_u64()].first
     while r != 0 {
@@ -819,30 +820,37 @@ priv fn TagMaker.make_regular(mut m: TagMaker, table: u32) {
         }
         r = m.tags.list[r.to_u64()].next
     }
-    // rows left in the group, from each one on
-    let left: Vec<u32> = Vec.filled(rows.len(), 1)
-    let i = rows.len()
-    while i > 1 {
-        i -= 1
-        if m.tags.list[rows[i].to_u64()].rows == m.tags.list[rows[i - 1].to_u64()].rows {
-            left[i - 1] = left[i] + 1
+    // the row after the last one of its group, and how many rows with cells stand before each
+    let ends: Vec<u64> = Vec.filled(rows.len(), rows.len())
+    let before: Vec<u32> = Vec.filled(rows.len() + 1, 0)
+    for k in 0..rows.len() {
+        before[k + 1] = before[k] + if m.tags.list[rows[k].to_u64()].first != 0 { 1 } else { 0 }
+        let i = rows.len() - 1 - k
+        if i + 1 < rows.len() {
+            ends[i] = if m.tags.list[rows[i].to_u64()].rows == m.tags.list[rows[i + 1].to_u64()].rows { ends[i + 1] } else { i + 1 }
         }
+    }
+    if before[rows.len()].to_u64() < rows.len() {
+        m.drop_empty_rows(table)
     }
     // by column: how many rows a cell from above still takes
     let busy: Vec<u32> = []
-    let widths: Vec<u32> = []
     let work: u64 = 0
     for k in 0..rows.len() {
         let c: u64 = 0
         let heads: u64 = 0
         let cells: u64 = 0
         let cell = m.tags.list[rows[k].to_u64()].first
+        if cell == 0 {
+            continue
+        }
         while cell != 0 {
             let t = m.tags.list[cell.to_u64()]
             while c < busy.len() && busy[c] > 0 {
                 c += 1
             }
-            let high = if t.rows == 0 { left[k] } else { std.num.min(t.rows, left[k]) }
+            let end = if t.rows == 0 { ends[k] } else { std.num.min(k + t.rows.to_u64(), ends[k]) }
+            let high = before[end] - before[k]
             // no wider than the room beside a cell from above
             let wide: u32 = 0
             while wide < t.columns && (c >= busy.len() || busy[c] == 0) {
@@ -860,15 +868,10 @@ priv fn TagMaker.make_regular(mut m: TagMaker, table: u32) {
             cells += 1
             cell = t.next
         }
-        let used: u32 = 0
         for j in 0..busy.len() {
-            if busy[j] > 0 {
-                used += 1
-                busy[j] -= 1
-            }
+            busy[j] -= if busy[j] > 0 { 1 } else { 0 }
         }
         work += busy.len()
-        widths.push(used)
         // a head cell in a row of heads is for its column, one before data for its row
         let across = heads == cells
         cell = m.tags.list[rows[k].to_u64()].first
@@ -880,13 +883,112 @@ priv fn TagMaker.make_regular(mut m: TagMaker, table: u32) {
             cell = t.next
         }
         if work > MOST_REGULAR {
+            m.tags.uneven = true
             return
         }
     }
-    let most = busy.len().to_u32()
+    // once more, now that the number of columns is known: a cell for each gap
+    let most = busy.len()
+    for j in 0..most {
+        busy[j] = 0
+    }
     for k in 0..rows.len() {
-        if widths[k] < most {
-            let _ = m.add(rows[k], TagNode { role: .Cell, parent: 0, columns: most - widths[k] })
+        let cell = m.tags.list[rows[k].to_u64()].first
+        if cell == 0 {
+            continue
+        }
+        let c: u64 = 0
+        while cell != 0 {
+            let t = m.tags.list[cell.to_u64()]
+            while c < most && busy[c] > 0 {
+                c += 1
+            }
+            for _ in 0..t.columns {
+                busy[c] = t.rows
+                c += 1
+            }
+            cell = t.next
+        }
+        let free: u32 = 0
+        for j in 0..most + 1 {
+            if j < most && busy[j] == 0 {
+                free += 1
+                continue
+            }
+            if free > 0 {
+                let _ = m.add(rows[k], TagNode { role: .Cell, parent: 0, columns: free })
+                free = 0
+            }
+            if j < most {
+                busy[j] -= 1
+            }
         }
     }
+}
+
+/// Takes the rows that have no cells out of a table.
+priv fn TagMaker.drop_empty_rows(mut m: TagMaker, table: u32) {
+    let last: u32 = 0
+    let at = m.tags.list[table.to_u64()].first
+    while at != 0 {
+        let t = m.tags.list[at.to_u64()]
+        if t.role == .Row && t.first == 0 {
+            if last == 0 {
+                m.tags.list[table.to_u64()].first = t.next
+            } else {
+                m.tags.list[last.to_u64()].next = t.next
+            }
+            // it belongs to nothing any more
+            m.tags.list[at.to_u64()].parent = 0
+        } else {
+            last = at
+        }
+        at = t.next
+    }
+    m.tags.list[table.to_u64()].last = last
+}
+
+/// Makes one caption of all that a table has and puts it first.
+priv fn TagMaker.gather_captions(mut m: TagMaker, table: u32) {
+    let main: u32 = 0
+    let last: u32 = 0
+    let at = m.tags.list[table.to_u64()].first
+    while at != 0 {
+        let t = m.tags.list[at.to_u64()]
+        if t.role != .Caption {
+            last = at
+            at = t.next
+            continue
+        }
+        if last != 0 {
+            m.tags.list[last.to_u64()].next = t.next
+        }
+        if main == 0 {
+            main = at
+            if last != 0 {
+                m.tags.list[at.to_u64()].next = m.tags.list[table.to_u64()].first
+                m.tags.list[table.to_u64()].first = at
+            } else {
+                last = at
+            }
+        } else {
+            let c = t.first
+            while c != 0 {
+                m.tags.list[c.to_u64()].parent = main
+                c = m.tags.list[c.to_u64()].next
+            }
+            let end = m.tags.list[main.to_u64()].last
+            if end == 0 {
+                m.tags.list[main.to_u64()].first = t.first
+            } else {
+                m.tags.list[end.to_u64()].next = t.first
+            }
+            m.tags.list[main.to_u64()].last = if t.last != 0 { t.last } else { end }
+            m.tags.list[at.to_u64()].first = 0
+            m.tags.list[at.to_u64()].last = 0
+            m.tags.list[at.to_u64()].parent = 0
+        }
+        at = t.next
+    }
+    m.tags.list[table.to_u64()].last = last
 }
