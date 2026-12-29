@@ -1,0 +1,354 @@
+#!/usr/bin/env python3
+"""End-to-end tests of compress on PDFs built here and on the pictures under tests/pictures. What comes out is read with the strict
+reader of pdf_reader.py. Run from the root of the repository after building ./pdfblood; words choose groups, such as `same fonts`."""
+
+import json
+import multiprocessing
+import os
+import pathlib
+import random
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import traceback
+import zlib
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from edit_test import Maker  # noqa: E402
+from pdf_reader import Pdf, Ref, Stream  # noqa: E402
+from processes import BIN, ROOT  # noqa: E402
+
+WORK = ROOT / "build" / "compress"
+PICTURES = ROOT / "tests" / "pictures"
+failures = []
+
+
+def check(name, good, why=""):
+    if not good:
+        failures.append(name)
+        print(f"FAIL {name}: {str(why)[:1500]}")
+
+
+def run(*args, stdin=None, **env):
+    return subprocess.run([BIN, *map(str, args)], capture_output=True, cwd=WORK, input=stdin, timeout=60,
+                          env={k: v for k, v in os.environ.items() if not k.startswith("PDFBLOOD")} | env)
+
+
+def compressed(name, *args, status=0, quiet=True):
+    """The file made smaller, read again."""
+    r = run("compress", name, "-o", "out.pdf", "--force", *args)
+    check(f"{name} {args}: status", r.returncode == status and (not quiet or not r.stderr), r)
+    data = (WORK / "out.pdf").read_bytes()
+    check(f"{name}: no larger", len(data) <= (WORK / name).stat().st_size, len(data))
+    return Pdf(data), r
+
+
+def maker(pages=1, page="", root=""):
+    m = Maker()
+    m.add("root", "<</Type/Catalog/Pages{pages}%s>>" % root)
+    m.add("pages", "<</Type/Pages/Kids[%s]/Count %d>>" % ("".join("{p%d}" % i for i in range(pages)), pages))
+    for i in range(pages):
+        m.add(f"p{i}", "<</Type/Page/Parent{pages}/MediaBox[0 0 300 300]/Contents{c%d}%s>>" % (i, page.replace("#", str(i))))
+        m.add(f"c{i}", "<<>>", text(i))
+    return m
+
+
+def text(i):
+    return b"BT /F1 12 Tf 20 250 Td (page %d) Tj ET\n" % i + b"0.5 g 10 10 200 100 re f\n" * 30
+
+
+def streams(d, **entries):
+    out = []
+    for num in d.where:
+        v = d[Ref(num)]
+        if hasattr(v, "raw") and all(v.get(k) == e for k, e in entries.items()):
+            out.append(v)
+    return out
+
+
+def noise(n, seed=1):
+    return random.Random(seed).randbytes(n)
+
+
+def group_same():
+    """What is equal is there once, but for what is something by itself."""
+    m = maker(3, "/Resources<</Font<</F1{f#}>>/XObject<</I{i#}>>>>/Annots[{n#}]")
+    for i in range(3):
+        m.add(f"f{i}", "<</Type/Font/Subtype/TrueType/BaseFont/A/FirstChar 65/LastChar 66/Widths{w%d}/FontDescriptor{d%d}>>" % (i, i))
+        m.add(f"w{i}", "[500 600]")
+        m.add(f"d{i}", "<</Type/FontDescriptor/FontName/A/Flags 4/FontFile2{x%d}>>" % i)
+        m.add(f"x{i}", "<</Length1 900>>", noise(900))
+        # the third picture differs in one byte
+        m.add(f"i{i}", "<</Type/XObject/Subtype/Image/Width 30/Height 30/BitsPerComponent 8/ColorSpace/DeviceGray>>", noise(899, 2) + (b"a" if i == 2 else b"b"))
+        m.add(f"n{i}", "<</Type/Annot/Subtype/Text/Rect[1 1 9 9]/Contents(same)>>")
+    m.write(WORK / "same.pdf")
+    d, r = compressed("same.pdf")
+    fonts = [d.get(p, "Resources", "Font")["F1"] for p in d.pages]
+    check("one font with all that belongs to it", len(set(fonts)) == 1 and len(streams(d, Length1=900)) == 1, fonts)
+    pictures = [d.get(p, "Resources", "XObject")["I"] for p in d.pages]
+    check("two pictures", pictures[0] == pictures[1] != pictures[2] and d[pictures[2]].data().endswith(b"a"), pictures)
+    notes = [d[p]["Annots"][0] for p in d.pages]
+    check("three notes", len(set(notes)) == 3, notes)
+    check("the content is the same", [d[d[p]["Contents"]].data() for p in d.pages] == [text(i) for i in range(3)])
+    check("a second run finds nothing", b"copied as it is" in run("compress", "out.pdf", "-o", "again.pdf").stderr and (WORK / "again.pdf").read_bytes() == (WORK / "out.pdf").read_bytes())
+
+
+def group_layers():
+    """Layers that are named alike stay two."""
+    m = maker(1, "/Resources<</Font<<>>/Properties<</A{a}/B{b}>>>>", "/OCProperties<</OCGs[{a}{b}]/D<</OFF[{b}]>>>>")
+    m.add("a", "<</Type/OCG/Name(layer)>>").add("b", "<</Type/OCG/Name(layer)>>")
+    m.write(WORK / "layers.pdf")
+    d, _ = compressed("layers.pdf")
+    check("two layers", len(set(d.root["OCProperties"]["OCGs"])) == 2 and d.root["OCProperties"]["D"]["OFF"] == d.root["OCProperties"]["OCGs"][1:], d.root)
+
+
+def group_gone():
+    """What nothing needs is left out, and what is private is told."""
+    m = maker(2, "/Thumb{t}/PieceInfo<</Some<</Private(secret)/LastModified(D:2026)>>>>/Resources<</Font<<>>>>")
+    m.add("t", "<</Width 10/Height 10/BitsPerComponent 8/ColorSpace/DeviceGray>>", noise(100))
+    m.add("unused", "<<>>", noise(3000))
+    m.write(WORK / "gone.pdf")
+    d, r = compressed("gone.pdf", quiet=False)
+    everything = d.everything()
+    check("nothing of it is left", b"secret" not in everything and b"Thumb" not in everything and len(d.bytes) < 3000, len(d.bytes))
+    check("it is told", b"2 small pictures of pages" in r.stderr and b"private data" in r.stderr, r.stderr)
+    r = run("compress", "gone.pdf", "-o", "j.pdf", "--json")
+    j = json.loads(r.stdout)
+    check("--json", j["bytes_before"] == (WORK / "gone.pdf").stat().st_size and j["bytes"] == (WORK / "j.pdf").stat().st_size and len(j["notes"]) == 2, j)
+    check("the kinds add up", sum(j["bytes_before_by_kind"].values()) == j["bytes_before"] and sum(j["bytes_by_kind"].values()) == j["bytes"], j)
+    before = set(os.listdir(WORK))
+    r = run("compress", "gone.pdf", "--dry-run", "--json")
+    dry = json.loads(r.stdout)
+    check("--dry-run", dry["bytes"] == j["bytes"] and "output" not in dry and set(os.listdir(WORK)) == before, dry)
+    r = run("compress", "gone.pdf", "-o", "-")
+    check("the same bytes every time", r.stdout == (WORK / "j.pdf").read_bytes(), len(r.stdout))
+    r = run("compress", "-", "-o", "in.pdf", stdin=(WORK / "gone.pdf").read_bytes())
+    check("standard input", (WORK / "in.pdf").read_bytes() == (WORK / "j.pdf").read_bytes(), r)
+
+
+def sfnt(tables, tag=b"\0\1\0\0"):
+    head, body = b"", b""
+    for name, data in sorted(tables.items()):
+        head += name + struct.pack(">III", 0, 12 + 16 * len(tables) + len(body), len(data))
+        body += data + bytes(-len(data) % 4)
+    return tag + struct.pack(">HHHH", len(tables), 0, 0, 0) + head + body
+
+
+def unpacked(font):
+    return {font[at:at + 4]: font[o:o + n] for at in range(12, 12 + 16 * struct.unpack(">H", font[4:6])[0], 16) for o, n in [struct.unpack(">II", font[at + 8:at + 16])]}
+
+
+def group_fonts():
+    """Tables that nothing in a PDF uses are left out of fonts; all others stay to the byte."""
+    needed = {t: noise(200 + 7 * i, i) for i, t in enumerate((b"glyf", b"loca", b"head", b"hhea", b"hmtx", b"maxp", b"cvt ", b"fpgm", b"prep", b"cmap", b"post", b"OS/2", b"EBDT", b"abcd"))}
+    idle = {t: noise(900, 50 + i) for i, t in enumerate((b"GPOS", b"GSUB", b"DSIG", b"kern", b"hdmx", b"name"))}
+    font = sfnt(needed | idle)
+    for name, encoding, tables in (("across", "/Identity-H", needed), ("down", "/Identity-V", needed | {b"GSUB": idle[b"GSUB"]})):
+        m = maker(1, "/Resources<</Font<</F1{f}>>>>")
+        m.add("f", "<</Type/Font/Subtype/Type0/BaseFont/A/Encoding%s/DescendantFonts[{g}]>>" % encoding)
+        m.add("g", "<</Type/Font/Subtype/CIDFontType2/BaseFont/A/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor{d}>>")
+        m.add("d", "<</Type/FontDescriptor/FontName/A/Flags 4/FontFile2{x}>>")
+        m.add("x", "<</Length1{n}>>", font).add("n", str(len(font)))
+        m.write(WORK / f"{name}.pdf")
+        d, _ = compressed(f"{name}.pdf")
+        x = next(d[Ref(n)] for n in d.where if "Length1" in (d[Ref(n)] if isinstance(d[Ref(n)], dict) else {}))
+        got = x.data()
+        check(f"tables, {name}", unpacked(got) == tables, sorted(unpacked(got)))
+        count, reach, steps, rest = struct.unpack(">HHHH", got[4:12])
+        check("the head of the font", x["Length1"] == len(got) and count == len(tables) and reach == 16 << steps and reach + rest == 16 * count and reach <= 16 * count < 2 * reach, (x["Length1"], len(got), got[:12]))
+    m = maker(1, "/Resources<</Font<</F1{f}>>>>")
+    m.add("f", "<</Type/Font/Subtype/Type1/BaseFont/A/FontDescriptor{d}>>").add("d", "<</Type/FontDescriptor/FontName/A/Flags 4/FontFile{x}>>")
+    m.add("x", "<</Length1 500/Length2 1400/Length3 100>>", b"%!PS " * 400)
+    m.write(WORK / "type1.pdf")
+    d, _ = compressed("type1.pdf")
+    x = streams(d, Length2=1400)[0]
+    check("the lengths of a Type 1 font", (x["Length1"], x["Length3"], x.data()) == (500, 100, b"%!PS " * 400), dict(x))
+
+
+def rows_of(s):
+    """The samples of a picture with one of PNG's filters for each row."""
+    p = s.get("DecodeParms")
+    data = s.data()
+    if not p:
+        return data
+    assert p["Predictor"] == 15, p
+    row, back = (p["Columns"] * p["Colors"] * p["BitsPerComponent"] + 7) // 8, max(1, p["Colors"] * p["BitsPerComponent"] // 8)
+    above, out = bytearray(row), bytearray()
+    for at in range(0, len(data), row + 1):
+        kind, line = data[at], bytearray(data[at + 1:at + 1 + row])
+        for i in range(row):
+            a, b, c = line[i - back] if i >= back else 0, above[i], above[i - back] if i >= back else 0
+            e = a + b - c
+            near = min((abs(e - a), 0, a), (abs(e - b), 1, b), (abs(e - c), 2, c))[2]
+            line[i] = line[i] + (0, a, b, (a + b) // 2, near)[kind] & 255
+        above = line
+        out += line
+    return bytes(out)
+
+
+def pixels(path):
+    """A PNG file without the way in which its rows are packed; any other file as it is."""
+    d = path.read_bytes()
+    if d[:4] != b"\x89PNG":
+        return d
+    at, body, rest = 8, b"", []
+    while at < len(d):
+        n, name = struct.unpack(">I", d[at:at + 4])[0], d[at + 4:at + 8]
+        part = d[at + 8:at + 8 + n]
+        body += part if name == b"IDAT" else b""
+        rest += [] if name == b"IDAT" else [(name, part)]
+        at += 12 + n
+    width, height, bits, kind = struct.unpack(">IIBB", rest[0][1][:10])
+    s = Stream(DecodeParms={"Predictor": 15, "Columns": width, "Colors": {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[kind], "BitsPerComponent": bits})
+    s.raw = zlib.decompress(body)
+    return repr(rest).encode() + rows_of(s)
+
+
+def group_pictures():
+    """Pictures without loss."""
+    smooth = bytes((x * 3 + y * 2 + k * 40) & 255 for y in range(120) for x in range(160) for k in range(3))
+    m = maker(1, "/Resources<</XObject<</I{i}/J{j}>>>>")
+    m.add("i", "<</Type/XObject/Subtype/Image/Width 160/Height 120/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/FlateDecode>>", zlib.compress(smooth))
+    # samples that do not fit the size are left alone
+    m.add("j", "<</Type/XObject/Subtype/Image/Width 161/Height 119/BitsPerComponent 8/ColorSpace/DeviceRGB>>", smooth[:-1])
+    m.write(WORK / "smooth.pdf")
+    d, _ = compressed("smooth.pdf")
+    i, j = (d[d.get(d.pages[0], "Resources", "XObject")[k]] for k in "IJ")
+    check("rows as differences", rows_of(i) == smooth and i["DecodeParms"]["Colors"] == 3 and len(i.raw) < len(zlib.compress(smooth, 9)) // 3, (len(i.raw), i))
+    check("an odd size", j.data() == smooth[:-1] and (j["Width"], j["Height"]) == (161, 119), dict(j))
+    for f in sorted(PICTURES.glob("*.pdf")):
+        r = run("compress", f, "-o", f.name, "--force")
+        check(f"{f.name}", r.returncode == 0, r)
+        for name in ("before", "after"):
+            shutil.rmtree(WORK / name, ignore_errors=True)
+            r = run("images", f if name == "before" else f.name, "-o", name, "--json")
+        one, two = ({pixels(p) for p in (WORK / n).iterdir() if not (f.name == "jpeg.pdf" and p.suffix == ".jpg")} for n in ("before", "after"))
+        # some are there twice under two names, and once afterwards
+        check(f"{f.name}: the same pictures", one == two, (len(one), len(two)))
+
+
+def seen_bits(data, width, height):
+    """What `pixels` gives, without the bits behind the end of each row, which nobody sees."""
+    row = (width + 7) // 8
+    at, last = len(data) - row * height, 255 << -width % 8 & 255
+    return data[:at] + b"".join(data[i:i + row - 1] + bytes([data[i + row - 1] & last]) for i in range(at, len(data), row))
+
+
+def group_bits():
+    """Scans of one bit for each pixel."""
+    rng, width, height = random.Random(3), 607, 400
+    # blots with rough edges, as scanned letters have them
+    dark = [[(x % 31 - 15) ** 2 + (y % 37 - 18) ** 2 + rng.randrange(40) < 120 for x in range(608)] for y in range(height)]
+    rows = b"".join(bytes(255 - sum(row[x + k] << 7 - k for k in range(8)) for x in range(0, 608, 8)) for row in dark)
+    for name, entries in (("grey", "/BitsPerComponent 1/ColorSpace/DeviceGray"), ("stencil", "/ImageMask true/Decode[1 0]"), ("table", "/BitsPerComponent 1/ColorSpace[/Indexed/DeviceRGB 1<ff0000 0000ff>]")):
+        m = maker(1, "/Resources<</XObject<</I{i}>>>>")
+        m.add("c0", "<<>>", b"q 280 0 0 200 10 10 cm /I Do Q").add("i", "<</Type/XObject/Subtype/Image/Width %d/Height %d%s>>" % (width, height, entries), rows)
+        m.write(WORK / f"{name}.pdf")
+        r = run("compress", f"{name}.pdf", "-o", "bits.pdf", "--force")
+        check(f"{name}: JBIG2, by a generic region alone", r.returncode == 0 and b"/JBIG2Decode" in (WORK / "bits.pdf").read_bytes(), r)
+        made = []
+        for f in (f"{name}.pdf", "bits.pdf"):
+            shutil.rmtree(WORK / "pics", ignore_errors=True)
+            run("images", f, "-o", "pics")
+            made.append([seen_bits(pixels(p), width, height) for p in sorted((WORK / "pics").iterdir())])
+        check(f"{name}: the same pixels", made[0] == made[1] and len(made[0]) == 1, [len(x) for x in made])
+
+
+def scan(width=1200, height=900):
+    m = maker(1, "/Resources<</XObject<</I{i}>>>>")
+    rng = random.Random(4)
+    data = bytes(min(255, max(0, (x // 9 + y // 7) % 200 + 20 * k + rng.randrange(24))) for y in range(height) for x in range(width) for k in range(3))
+    m.add("c0", "<<>>", b"q 144 0 0 108 10 10 cm /I Do Q")
+    packed = zlib.compress(data)
+    m.add("i", "<</Type/XObject/Subtype/Image/Width %d/Height %d/BitsPerComponent 8/ColorSpace/DeviceRGB/SMask{s}/Filter/FlateDecode>>" % (width, height), packed)
+    m.add("s", "<</Type/XObject/Subtype/Image/Width %d/Height %d/BitsPerComponent 8/ColorSpace/DeviceGray>>" % (width, height), bytes(255 - (x // 5) % 256 for y in range(height) for x in range(width)))
+    return m
+
+
+def group_less():
+    """Less detail, only when it is asked for."""
+    scan().write(WORK / "scan.pdf")
+    size = (WORK / "scan.pdf").stat().st_size
+    d, _ = compressed("scan.pdf")
+    check("no loss without being asked", "DCTDecode" not in {s.get("Filter") for s in streams(d, Subtype="Image")})
+    d, _ = compressed("scan.pdf", "--for", "archive")
+    check("nor for an archive", "DCTDecode" not in {s.get("Filter") for s in streams(d, Subtype="Image")})
+    for purpose, wide in (("screen", 300), ("print", 600)):
+        d, r = compressed("scan.pdf", "--for", purpose)
+        got = {(s["Width"], s["Height"]) for s in streams(d, Subtype="Image")}
+        # two inches across
+        check(f"--for {purpose}", got == {(wide, wide * 3 // 4)} and b"2 pictures have less detail" in r.stdout, (got, r.stdout))
+    lossless = len((WORK / "out.pdf").read_bytes())
+    for most in ("300KB", "60000", "0.02MB"):
+        r = run("compress", "scan.pdf", "-o", "fit.pdf", "--force", "--max-size", most, "--json")
+        j = json.loads(r.stdout)
+        limit = {"300KB": 300000, "60000": 60000, "0.02MB": 20000}[most]
+        check(f"--max-size {most}", r.returncode == 0 and limit * 0.4 < j["bytes"] <= limit and (WORK / "fit.pdf").stat().st_size == j["bytes"], j)
+    r = run("compress", "scan.pdf", "-o", "tiny.pdf", "--max-size", "900")
+    check("what does not fit is not written", r.returncode == 4 and re.search(rb"cannot be brought to 900 bytes.* still has \d+", r.stderr) and not (WORK / "tiny.pdf").exists(), r)
+    r = run("compress", "scan.pdf", "-o", "whole.pdf", "--max-size", str(size))
+    check("no loss when it fits so", r.returncode == 0 and b"less detail" not in r.stdout, r)
+    # colours that cut out have to be exact, and what is drawn nowhere has no size
+    m = scan()
+    body, data = m.bodies["i"]
+    m.add("i", body.replace("/SMask{s}", "/Mask[1 1 1 1 1 1]"), data)
+    m.write(WORK / "keyed.pdf")
+    d, r = compressed("keyed.pdf", "--for", "screen")
+    check("a picture with a colour that is not painted", {s["Width"] for s in streams(d, Subtype="Image")} == {1200}, r)
+    check(f"sizes {lossless}", lossless < size)
+
+
+def group_archive():
+    """PDF/A stays what it is."""
+    claim = b'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:Description pdfaid:part="1" pdfaid:conformance="B"/></x:xmpmeta>' + b" " * 400
+    m = maker(1, "/Resources<</Font<<>>>>", "/Metadata{x}")
+    m.add("x", "<</Type/Metadata/Subtype/XML>>", claim)
+    m.write(WORK / "a1.pdf", version="1.4")
+    d, r = compressed("a1.pdf")
+    check("no object streams, metadata in the open", b"/ObjStm" not in d.bytes and claim in d.bytes and d.bytes.startswith(b"%PDF-1.4"), d.bytes[:20])
+
+
+def group_files():
+    """Several files, and what cannot be done."""
+    (WORK / "in").mkdir()
+    for i in range(3):
+        maker(i + 1, "/Resources<</Font<<>>>>").write(WORK / "in" / f"{i}.pdf")
+    (WORK / "in" / "bad.pdf").write_bytes(b"%PDF-1.4 and nothing else")
+    r = run("compress", "in", "-o", "out", "--json")
+    j = json.loads(r.stdout)["files"]
+    check("a directory", r.returncode == 6 and [f.get("pages") for f in j] == [1, 2, 3, None] and sorted(os.listdir(WORK / "out")) == ["0.pdf", "1.pdf", "2.pdf"], (r, j))
+    run("encrypt", "in/2.pdf", "-o", "e.pdf", PDFBLOOD_PASSWORD="four words that fit")
+    r = run("compress", "e.pdf", "-o", "o.pdf", PDFBLOOD_PASSWORD="four words that fit")
+    check("an encrypted file", r.returncode == 0 and b"the output is not" in r.stderr and "Encrypt" not in Pdf((WORK / "o.pdf").read_bytes()).trailer, r)
+    small = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj 3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]>>endobj\n"
+    at = len(small)
+    small += b"xref\n0 4\n0000000000 65535 f \n" + b"".join(b"%010d 00000 n \n" % small.index(b"%d 0 obj" % i) for i in (1, 2, 3)) + b"trailer<</Size 4/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF" % at
+    (WORK / "small.pdf").write_bytes(small)
+    r = run("compress", "small.pdf", "-o", "small2.pdf")
+    check("never larger", r.returncode == 0 and len((WORK / "small2.pdf").read_bytes()) <= len(small), r)
+    for args, why in ((("--for", "web"), b"screen, print or archive"), (("--max-size", "x"), b"5MB"), (("--for", "archive", "--max-size", "1MB"), b"changes no picture"), (("--allow", "print"), b"is for encrypt"), (("--dry-run",), b"writes nothing")):
+        r = run("compress", "small.pdf", "-o", "x.pdf", *args)
+        check(f"{args}", r.returncode == 2 and why in r.stderr and not (WORK / "x.pdf").exists(), r)
+
+
+def one_group(name):
+    global WORK
+    WORK = WORK / name
+    shutil.rmtree(WORK, ignore_errors=True)
+    WORK.mkdir(parents=True)
+    try:
+        globals()["group_" + name]()
+    except Exception:
+        failures.append(name)
+        traceback.print_exc()
+    shutil.rmtree(WORK, ignore_errors=True)
+    return len(failures)
+
+
+if __name__ == "__main__":
+    with multiprocessing.Pool(4, maxtasksperchild=1) as pool:
+        failed = sum(pool.map(one_group, sys.argv[1:] or [k[6:] for k in globals() if k.startswith("group_")], chunksize=1))
+    print("compress tests: " + (f"{failed} failed" if failed else "all good"))
+    sys.exit(1 if failed else 0)

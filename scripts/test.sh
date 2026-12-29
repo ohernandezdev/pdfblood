@@ -9,7 +9,7 @@ $CAP blood check
 $CAP blood lint > /dev/null || { $CAP blood lint; exit 1; }
 $CAP blood test
 scripts/build.sh
-for name in cases read_test links_test images_test forms_test edit_test lock_test marks_test cli_test from_html_test html_own_test; do
+for name in cases read_test links_test images_test forms_test edit_test lock_test compress_test marks_test cli_test from_html_test html_own_test; do
   $CAP python3 -I "tools/$name.py"
 done
 echo "all of it passed"
