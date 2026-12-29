@@ -1037,6 +1037,12 @@ def test_rows_of_names():
     """Two rows of a table begin with one first name: that of the second row is no part of the name in the first."""
     rows = [("Zimmerman, Ingrid", "106"), (f"{A[0]}", "96"), (f"{A[0].split()[0]} Theodore Wojcik", "97"), ("1,204.55", "")]
     page_doc("".join(f"BT /H 12 Tf {x} {700 - 22 * i} Td ({t}) Tj ET " for i, row in enumerate(rows) for x, t in zip((42, 176), row))).write("rows.pdf")
+    # and the ages below each other are no part of a number
+    text = "".join(f"BT /H 12 Tf {x} {700 - 22 * i} Td ({t}) Tj ET " for i, row in enumerate((("Al", "94"), ("Bo", "106"), ("Cy", "96"), ("5458-0941-0696-4025", "33"))) for x, t in zip((42, 276), row))
+    page_doc(text).write("ages.pdf")
+    redact("ages", "ages.pdf", "ages.out.pdf", "--text", "5458-0941-0696-4025")
+    left = run("text", "ages.out.pdf").stdout.decode()
+    check("ages", all(a in left for a in ("94", "106", "96", "33")) and "5458" not in left, left)
     for given in (A[0], ", ".join(reversed(A[0].split()))):
         redact("rows of names", "rows.pdf", "rows.out.pdf", "--text", given)
         left = run("text", "rows.out.pdf").stdout.decode()
