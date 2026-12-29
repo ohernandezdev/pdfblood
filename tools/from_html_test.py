@@ -5,6 +5,7 @@
 """
 
 import argparse
+import json
 import pathlib
 import re
 import shutil
@@ -34,38 +35,60 @@ def plain(pdf: bytes) -> list[bytes]:
     return out
 
 
-def layered(font: bytes) -> bytes:
-    """A font whose W is two other glyphs in red and blue: the tables COLR and CPAL, added to one without colours."""
+def tables_of(font: bytes) -> dict:
     tables = {font[12 + 16 * i:16 + 16 * i]: struct.unpack(">II", font[20 + 16 * i:28 + 16 * i]) for i in range(struct.unpack(">H", font[4:6])[0])}
-    tables = {name: font[at:at + size] for name, (at, size) in tables.items()}
-    cmap = tables[b"cmap"]
+    return {name: font[at:at + size] for name, (at, size) in tables.items()}
+
+
+def font_of(tables: dict) -> bytes:
+    at, head, body = 12 + 16 * len(tables), b"", b""
+    for name, data in sorted(tables.items()):
+        head += name + struct.pack(">III", 0, at + len(body), len(data))
+        body += data + b"\0" * (-len(data) % 4)
+    return b"\0\1\0\0" + struct.pack(">HHHH", len(tables), 0, 0, 0) + head + body
+
+
+def glyph_in(cmap: bytes, char: str) -> int:
     for k in range(struct.unpack(">H", cmap[2:4])[0]):
         sub = cmap[struct.unpack(">I", cmap[8 + 8 * k:12 + 8 * k])[0]:]
         if sub[:2] == b"\0\4":
             break
     count = struct.unpack(">H", sub[6:8])[0] // 2
     ends, starts, deltas, offsets = (struct.unpack(f">{count}H", sub[at:at + 2 * count]) for at in (14, 16 + 2 * count, 16 + 4 * count, 16 + 6 * count))
+    k = next(k for k in range(count) if ends[k] >= ord(char))
+    if not offsets[k]:
+        return (ord(char) + deltas[k]) & 0xFFFF
+    at = 16 + 6 * count + 2 * k + offsets[k] + 2 * (ord(char) - starts[k])
+    return struct.unpack(">H", sub[at:at + 2])[0]
 
-    def glyph(char: str) -> int:
-        k = next(k for k in range(count) if ends[k] >= ord(char))
-        if not offsets[k]:
-            return (ord(char) + deltas[k]) & 0xFFFF
-        at = 16 + 6 * count + 2 * k + offsets[k] + 2 * (ord(char) - starts[k])
-        return struct.unpack(">H", sub[at:at + 2])[0]
 
-    tables[b"COLR"] = struct.pack(">HHIIH", 0, 1, 14, 20, 2) + struct.pack(">HHH", glyph("W"), 0, 2) + struct.pack(">HHHH", glyph("e"), 0, glyph("i"), 1)
+def layered(font: bytes) -> bytes:
+    """A font whose W is two other glyphs in red and blue: the tables COLR and CPAL, added to one without colours."""
+    tables = tables_of(font)
+    W, e, i = (glyph_in(tables[b"cmap"], c) for c in "Wei")
+    tables[b"COLR"] = struct.pack(">HHIIH", 0, 1, 14, 20, 2) + struct.pack(">HHH", W, 0, 2) + struct.pack(">HHHH", e, 0, i, 1)
     tables[b"CPAL"] = struct.pack(">HHHHIH", 0, 2, 1, 2, 14, 0) + bytes((0, 0, 255, 255, 255, 0, 0, 255))
-    at, head, body = 12 + 16 * len(tables), b"", b""
-    for name, data in sorted(tables.items()):
-        head += name + struct.pack(">III", 0, at + len(body), len(data))
-        body += data + b"\0" * (-len(data) % 4)
-    return font[:4] + struct.pack(">HHHH", len(tables), 0, 0, 0) + head + body
+    return font_of(tables)
+
+
+def older(font: bytes) -> bytes:
+    """A font as they were before OpenType: W and e are kerned by the table `kern`, and nothing says where marks go. The letter of a Thai
+    word is its W, both marks are its e, and no width is a whole number of thousandths of the size."""
+    tables = {name: data for name, data in tables_of(font).items() if name not in (b"GDEF", b"GPOS", b"GSUB")}
+    W, e = (glyph_in(tables[b"cmap"], c) for c in "We")
+    tables[b"kern"] = struct.pack(">HH", 0, 1) + struct.pack(">HHHHHHH", 0, 20, 1, 1, 6, 0, 0) + struct.pack(">HHh", W, e, -301)
+    # a table of the format 12, one group for each character
+    groups = b"".join(struct.pack(">III", c, c, g) for c, g in ((ord("W"), W), (ord("e"), e), (0x0E17, W), (0x0E35, e), (0x0E48, e)))
+    tables[b"cmap"] = struct.pack(">HHHHI", 0, 1, 3, 10, 12) + struct.pack(">HHIII", 12, 0, 16 + len(groups), 0, len(groups) // 12) + groups
+    tables[b"head"] = tables[b"head"][:18] + struct.pack(">H", 1023) + tables[b"head"][20:]
+    return font_of(tables)
 
 
 class Page:
     def __init__(self, binary: str, folder: pathlib.Path, html: str, name: str):
         self.name = name
         source, target = folder / "page.html", folder / "page.pdf"
+        self.binary, self.target = binary, target
         source.write_text("<!doctype html><meta charset=utf-8><title>t</title>" + html, encoding="utf-8")
         run = subprocess.run([binary, "from-html", source, "-o", target, "--force"], capture_output=True, timeout=30)
         self.status, self.said = run.returncode, run.stderr.decode()
@@ -77,6 +100,11 @@ class Page:
         self.fonts = sorted({f.decode() for f in re.findall(rb"/Type/Font/Subtype/Type0/BaseFont/[A-Z]{6}\+([^/]+)", joined)})
         self.font_files = [s for s in self.streams if s[:4] in (b"\0\1\0\0", b"\1\0\4\4")]
         self.content = joined
+
+    def places(self) -> list:
+        """The characters of the first page, with where they begin and end."""
+        read = subprocess.run([self.binary, "chars", "--json", self.target], capture_output=True, timeout=30)
+        return [(c["text"], c["x0"], c["x1"]) for c in json.loads(read.stdout)["pages"][0]["chars"]]
 
     def check(self, what: str, good: bool) -> None:
         if not good:
@@ -105,11 +133,23 @@ def main() -> None:
         p.check("both from the font of the page", p.fonts == ["PdfbloodTest"])
         p.check("nothing is made bold by a line around it", b"2 Tr" not in p.content)
 
-        p = Page(binary, folder, f"<style>{face}:root{{--f:-apple-system,BlinkMacSystemFont,'Page Font',sans-serif}}body{{font-family:var(--f)}}</style><p>Weight", "family through a variable")
+        # -apple-system is a font on macOS alone
+        absent = "'No Such Font'" if sys.platform == "darwin" else "-apple-system,BlinkMacSystemFont"
+        p = Page(binary, folder, f"<style>{face}:root{{--f:{absent},'Page Font',sans-serif}}body{{font-family:var(--f)}}</style><p>Weight", "family through a variable")
         p.check("names without a font are passed over", p.fonts == ["PdfbloodTest"])
 
         p = Page(binary, folder, f"<style>{face}body{{font:14px 'Page Font'}}p{{font-size:15px;width:20ch}}h1{{font-size:2ex}}</style><p>Weight</p><h1>Weight</h1>", "lengths that ask for the font")
         p.check("styles that the cascade tried out leave no trace", p.fonts == ["PdfbloodTest"])
+
+        (folder / "older.ttf").write_bytes(older((ROOT / "tests/fonts/axis.ttf").read_bytes()))
+        old = "@font-face{font-family:Older;src:url(older.ttf)}p{font:40px Older}"
+        p = Page(binary, folder, f"<style>{old}</style><p>We</p><p>W<i style='font-style:normal'>e</i></p><p style='font-kerning:none'>We</p>", "a font with the older table of kerning")
+        whole, apart, loose = (x1 for t, _, x1 in p.places() if t == "e")
+        p.check("letters are kerned over the ends of elements as inside of one", abs(whole - apart) < 0.02 and loose - whole > 5)
+        thai = "\u0e17\u0e35\u0e48" * 6
+        p = Page(binary, folder, f"<style>{old}</style><p lang=th>{thai}</p>", "marks that begin at the same place")
+        p.check("they are read in their order", p.text.replace(" ", "") == thai)
+        p.check("none stands before the one that it follows", all(a[1] <= b[1] for a, b in zip(p.places(), p.places()[1:])))
 
         (folder / "layers.ttf").write_bytes(layered((ROOT / "tests/fonts/axis.ttf").read_bytes()))
         layers = "@font-face{font-family:Layers;src:url(layers.ttf)}p{font-family:Layers}"
