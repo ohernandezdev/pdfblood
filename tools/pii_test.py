@@ -196,6 +196,31 @@ def tables() -> None:
           (40, 600, "Glucose 95.8 mg/dL 70-99"), (40, 580, "Figure 6P-13. Temporary Road"), (40, 560, "Hurricane Idalia hit Puerto Rico and Sebastian Inlet, FL")]), [])
 
 
+def looks() -> None:
+    """The pages on which a person has to look, and those on which nobody has to."""
+    def look(*rows, **kw):
+        found = finds(save("look.pdf", pages(lines(*rows))), **kw)["look"]
+        return [{k: v for k, v in one.items() if k != "boxes" and v} for one in found]
+    person = [(40, 740, "Patient name: Marisol Vandermeer"), (40, 720, "Date of birth: 03/14/1962"), (40, 700, "SSN: 412-68-3075")]
+    table = [(40, 660, "Qorl"), (200, 660, "Status")] + [(x, 646 - 14 * i, t) for i, v in enumerate(("88213047", "88213552", "88219901")) for x, t in ((40, v), (200, "open"))]
+    check("a column without a known head", look(*person, *table), [{"page": 1, "numbers": 3}])
+    check("numbers of something else", look(*person, (40, 660, "Invoice no.: 88213047")), [])
+    check("nothing left", look(*person), [])
+    check("no paper about persons", look(*table), [])
+    check("the line of plain output", "page 1\tlook\t\t\t3 numbers that no rule knows; a person has to look" in run(save("look.pdf", pages(lines(*person, *table))))[0], True)
+
+
+def halves() -> None:
+    """Names and addresses of which only one half had a label."""
+    def page(*rows):
+        return brief(finds(save("half.pdf", pages(lines(*rows)))))
+    check("given names under surnames", page((40, 700, "Apellidos / Surnames: ZEPEDA"), (40, 686, "Nombre / Given: EFRAIN"), (40, 660, "DOB: 03/14/1962")), ["name:ZEPEDA", "name:EFRAIN", "birth_date:03/14/1962"])
+    check("a surname left of a first name", page((40, 700, "DEFENDANT"), (160, 700, "FIRST NAME"), (280, 700, "MIDDLE NAME"), (40, 686, "LE"), (160, 686, "PATRICK"), (280, 686, "DESMOND")), ["name:LE", "name:PATRICK", "name:DESMOND"])
+    check("a street of an unknown kind", page((40, 700, "Lives 3272 Copperfield Trace,"), (40, 686, "Kenosha, WI 53159")), ["address:3272 Copperfield Trace, Kenosha, WI 53159"])
+    check("a firm before its city", page((40, 700, "Invoice 12345 Acme Partners, Topeka, KS 66679"),), ["address:Topeka, KS 66679"])
+    check("a double surname", page((40, 700, "Patient name: NOURA HARBI"), (40, 680, "DOB: 03/14/1962"), (40, 640, "Seen with ABDULAZIZ AL-HARBI today")), ["name:NOURA HARBI", "birth_date:03/14/1962", "name:ABDULAZIZ AL-HARBI"])
+
+
 def sentences() -> None:
     """Names in sentences: both words known to be names and nothing else, and what is a street, a firm or a place."""
     def page(*rows):
@@ -272,7 +297,7 @@ def documents() -> None:
     check("a number over three fields", [b["type"] + ":" + b["value"] for b in finds(path)["findings"] if b["in"] == "field"], ["ssn:219", "ssn:09", "ssn:9998", "name:Marisol Vandermeer"])
 
 
-for part in (layouts, profiles, elsewhere, names, documents, tables, sentences, again, output):
+for part in (layouts, profiles, elsewhere, names, documents, tables, looks, halves, sentences, again, output):
     part()
 print("\n".join("FAILED " + f for f in failures))
 print(f"{checks} checks, {len(failures)} failed")
