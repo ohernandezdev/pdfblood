@@ -51,6 +51,9 @@ pub fn PiiSheet.name(s: PiiSheet, x: PiiLexicon, k: u64, form: NameForm) -> Opti
     let n = s.tokens.len()
     let j = k
     let words: u64 = 0
+    // halves of words with a dash in them, and surnames that are a particle elsewhere: "Le Tuan"
+    let halves: u64 = 0
+    let lone: u64 = 0
     let letters: u64 = 0
     let doubtful: u64 = 0
     let commas: u64 = 0
@@ -99,7 +102,9 @@ pub fn PiiSheet.name(s: PiiSheet, x: PiiLexicon, k: u64, form: NameForm) -> Opti
                 commas += 1
                 // "Roe, Jane": one comma, after the surname
                 // "Doe Smith, Jane", but not "Jane Roe, Chief Editor" and not two people
-                let another = j + 1 < n && s.gap(j) == 0 && s.tok(j + 1).form & TOKEN_CAPITAL != 0 && s.tok(j + 1).to - s.tok(j + 1).from > 1
+                // "López Ruiz, María Fernanda": a first name comes after the comma, and none stood before it
+                let turned = x.first_name(w.hash) == 2 && x.first_name(s.tok(k).hash) != 2
+                let another = !turned && j + 1 < n && s.gap(j) == 0 && s.tok(j + 1).form & TOKEN_CAPITAL != 0 && s.tok(j + 1).to - s.tok(j + 1).from > 1
                 // "Deshawn Pacheco, El Paso": the first name stands first already
                 if commas > 1 || words > 2 || words == 2 && x.first_name(s.tok(k).hash) == 2 && s.t.byte_at(s.tok(k).to.to_u64()) != '-' && !x.has(T_ENDING, s.tok(j - 1).hash) && !x.has(T_PARTICLE, s.tok(k).hash) || !form.comma || words == 2 && another {
                     break
@@ -109,7 +114,7 @@ pub fn PiiSheet.name(s: PiiSheet, x: PiiLexicon, k: u64, form: NameForm) -> Opti
         if w.form & TOKEN_LETTERS == 0 || w.form & TOKEN_DIGITS != 0 {
             break
         }
-        if j > k && x.has(T_ENDING, w.hash) && w.form & TOKEN_CAPITAL != 0 && words >= 2 {
+        if j > k && x.has(T_ENDING, w.hash) && w.form & TOKEN_CAPITAL != 0 && words + halves >= 2 {
             last = .Some(j)
             j += 1
             continue
@@ -126,12 +131,12 @@ pub fn PiiSheet.name(s: PiiSheet, x: PiiLexicon, k: u64, form: NameForm) -> Opti
         }
         // "van der Merwe": of two small words the second is looked at with the first
         let second = if j == k && j + 2 < n && x.has(T_PARTICLE, w.hash) && s.gap(j) == 0 && x.has(T_PARTICLE, s.tok(j + 1).hash) { j + 2 } else { j + 1 }
-        if j == k && second == j + 2 && w.form & TOKEN_CAPITAL == 0 && s.gap(j + 1) == 0 && s.tok(j + 1).form & TOKEN_CAPITAL == 0 && s.tok(second).form & TOKEN_CAPITAL != 0 && s.tok(second).form & TOKEN_DIGITS == 0 && (form.single || form.comma && s.t.byte_at(s.tok(second).to.to_u64()) == ',') {
+        if j == k && second == j + 2 && w.form & TOKEN_CAPITAL == 0 && s.gap(j + 1) == 0 && s.tok(j + 1).form & TOKEN_CAPITAL == 0 && s.tok(second).form & TOKEN_CAPITAL != 0 && s.tok(second).form & TOKEN_DIGITS == 0 && (form.single || form.comma && s.t.byte_at(s.tok(second).to.to_u64()) == ',' || !form.strict && s.goes_on(second)) {
             j += 2
             continue
         }
         // "von Hagen, Florian", "d'Aubigny, Bastien" under a head for names
-        if j == k && w.form & TOKEN_CAPITAL == 0 && !form.strict && j + 1 < n && s.gap(j) == 0 && s.tok(j + 1).form & TOKEN_CAPITAL != 0 && (x.has(T_PARTICLE, w.hash) || w.hash == word_hash("ap")) && (s.t.byte_at(s.tok(j + 1).to.to_u64()) == ',' && form.comma || form.single) {
+        if j == k && w.form & TOKEN_CAPITAL == 0 && !form.strict && j + 1 < n && s.gap(j) == 0 && s.tok(j + 1).form & TOKEN_CAPITAL != 0 && (x.has(T_PARTICLE, w.hash) || w.hash == word_hash("ap")) && (s.t.byte_at(s.tok(j + 1).to.to_u64()) == ',' && form.comma || form.single || s.goes_on(j + 1)) {
             j += 1
             continue
         }
@@ -152,7 +157,7 @@ pub fn PiiSheet.name(s: PiiSheet, x: PiiLexicon, k: u64, form: NameForm) -> Opti
                 return .None
             }
             // "Alonzo St. Clair"
-            if w.hash == word_hash("st") && j + 1 < n && s.gap(j) == 0 && s.tok(j + 1).form & TOKEN_WORD != 0 && s.tok(j + 1).form & TOKEN_CAPITAL != 0 && s.t.byte_at(w.to.to_u64()) == '.' {
+            if w.hash == word_hash("st") && j + 1 < n && s.gap(j) == 0 && s.tok(j + 1).form & (TOKEN_WORD | TOKEN_ALL_CAPITALS) != 0 && s.tok(j + 1).form & TOKEN_CAPITAL != 0 && s.t.byte_at(w.to.to_u64()) == '.' {
                 j += 1
                 continue
             }
@@ -163,12 +168,12 @@ pub fn PiiSheet.name(s: PiiSheet, x: PiiLexicon, k: u64, form: NameForm) -> Opti
             if j > k && s.ends_words(j) {
                 break
             }
-            // "WASHINGTON DC"
-            if long == 2 && w.form & TOKEN_ALL_CAPITALS != 0 && x.state_word(w.hash) == .Some(true) && words > 0 {
+            // "Van Houten" is no van
+            let joint = x.has(T_PARTICLE, w.hash) && j + 1 < n && s.gap(j) == 0 && (s.t.byte_at(w.to.to_u64()) == ' ' || s.t.byte_at(w.to.to_u64()) == '-') && s.tok(j + 1).form & TOKEN_CAPITAL != 0 && s.tok(j + 1).to - s.tok(j + 1).from > 1
+            // "WASHINGTON DC", but not "RAMON DE LA CRUZ" and "FAISAL AL-HARBI"
+            if !joint && long == 2 && w.form & TOKEN_ALL_CAPITALS != 0 && x.state_word(w.hash) == .Some(true) && words > 0 {
                 return .None
             }
-            // "Van Houten" is no van
-            let joint = x.has(T_PARTICLE, w.hash) && j + 1 < n && s.gap(j) == 0 && s.t.byte_at(w.to.to_u64()) == ' ' && s.tok(j + 1).form & TOKEN_CAPITAL != 0 && s.tok(j + 1).to - s.tok(j + 1).from > 1
             if x.has(T_NO_NAME, w.hash) && !joint {
                 // "April Jones", "Grant Wood": one such word in a name that a label announces
                 // "Mark Green": words that are names as well count as such after a clear label, and one of them elsewhere
@@ -185,7 +190,10 @@ pub fn PiiSheet.name(s: PiiSheet, x: PiiLexicon, k: u64, form: NameForm) -> Opti
         }
         // "DEL TORO, CASPER": the particle and the word after it are one surname
         let particle = long > 1 && x.has(T_PARTICLE, w.hash) && s.t.byte_at(w.to.to_u64()) != ',' && j + 1 < n && s.gap(j) == 0 && s.tok(j + 1).form & TOKEN_CAPITAL != 0 && s.tok(j + 1).to - s.tok(j + 1).from > 1
-        words += if particle { 0 } else { 1 }
+        let half = j > k && w.from == s.tok(j - 1).to + 1 && s.t.norm[w.from.to_u64() - 1] == '-' && last == .Some(j - 1) && !x.has(T_PARTICLE, s.tok(j - 1).hash)
+        halves += if half { 1 } else { 0 }
+        lone += if particle && j == k { 1 } else { 0 }
+        words += if particle || half { 0 } else { 1 }
         last = .Some(j)
         j += 1
     }
@@ -195,7 +203,7 @@ pub fn PiiSheet.name(s: PiiSheet, x: PiiLexicon, k: u64, form: NameForm) -> Opti
         return .None
     }
     // what goes on in small letters is a sentence or a title
-    if words < 2 && !form.single || letters < 2 || words <= doubtful {
+    if words + halves + (if form.strict { 0 } else { lone }) < 2 && !form.single || letters < 2 || words + halves <= doubtful {
         return .None
     }
     // FAA, USDA
@@ -203,6 +211,11 @@ pub fn PiiSheet.name(s: PiiSheet, x: PiiLexicon, k: u64, form: NameForm) -> Opti
         return .None
     }
     .Some(end)
+}
+
+/// Whether another word with a capital stands right after word `k`: "de la Cruz Ramon".
+priv fn PiiSheet.goes_on(s: PiiSheet, k: u64) -> bool {
+    k + 1 < s.tokens.len() && s.gap(k) == 0 && s.t.byte_at(s.tok(k).to.to_u64()) == ' ' && s.tok(k + 1).form & TOKEN_CAPITAL != 0 && s.tok(k + 1).form & TOKEN_DIGITS == 0
 }
 
 /// Places of two words of which one is a name as well.

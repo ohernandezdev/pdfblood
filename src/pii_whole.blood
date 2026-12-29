@@ -1,0 +1,162 @@
+// Names of which only a part was found. What stays of a name beside a mark tells who it was, so the word beside each name is
+// looked at once more: what is a part of names goes with it, and where a word only may be one the find says so.
+namespace pdfblood
+
+/// Words of a name, at most.
+const WHOLE_WORDS: u64 = 7
+
+const BESIDE_NOTHING: u8 = 0
+const BESIDE_MAYBE: u8 = 1
+const BESIDE_PART: u8 = 2
+
+/// What is known of a name that was found.
+@derive(Copy)
+priv struct FoundName {
+    first: u64
+    last: u64
+    /// It has a first name, and it has two words that are no initials.
+    given: bool
+    full: bool
+}
+
+priv fn PiiSheet.found_name(s: PiiSheet, x: PiiLexicon, first: u64, last: u64) -> FoundName {
+    let given = false
+    let long: u64 = 0
+    for k in first..last + 1 {
+        let w = s.tok(k)
+        if w.to - w.from > 1 && !x.has(T_PARTICLE, w.hash) && !x.has(T_ENDING, w.hash) {
+            long += if k > first && s.is_hyphen(k - 1) { 0 } else { 1 }
+            given = given || is_given(w.hash)
+        }
+    }
+    FoundName { first, last, given, full: long >= 2 }
+}
+
+/// Whether word `k` is one of a label or of a head.
+priv fn PiiSheet.in_label(s: PiiSheet, k: u64) -> bool {
+    let w = s.tok(k)
+    let i = s.label_from(w.from.to_u64() + 1)
+    i > 0 && s.labels[i - 1].from <= w.from && s.labels[i - 1].to >= w.to
+}
+
+/// Whether word `k`, right before the name or right behind it, belongs to it.
+priv fn PiiSheet.beside_name(s: PiiSheet, x: PiiLexicon, c: Carried, n: FoundName, k: u64) -> u8 {
+    let w = s.tok(k)
+    let left = k < n.first
+    let a = if left { k } else { k - 1 }
+    let from = s.tok(a).to.to_u64()
+    let to = s.tok(a + 1).from.to_u64()
+    if w.form & TOKEN_DIGITS != 0 || to == from || to > from + 2 {
+        return BESIDE_NOTHING
+    }
+    if s.is_hyphen(a) {
+        return BESIDE_PART
+    }
+    let sign = s.t.byte_at(from)
+    let comma = sign == ',' && to == from + 2 && s.t.byte_at(from + 1) == ' '
+    let stop = sign == '.' && to == from + 2 && s.t.byte_at(from + 1) == ' ' && s.tok(a).to - s.tok(a).from <= 2
+    if !(sign == ' ' && to == from + 1 && !s.t.is_wide(from) || comma || stop) || s.in_label(k) {
+        return BESIDE_NOTHING
+    }
+    let long = w.to - w.from
+    // "de la Cruz Ramon", but not "the son of Maria Roe" in Spanish
+    if left && !comma && x.has(T_PARTICLE, w.hash) && s.is_particle(x, k) && x.first_name(s.tok(n.first).hash) != 2 {
+        return if w.form & TOKEN_CAPITAL != 0 || k == 0 || !(s.gap(k - 1) == 0) || s.tok(k - 1).form & TOKEN_CAPITAL != 0 || s.tok(k - 1).to - s.tok(k - 1).from <= 2 { BESIDE_PART } else { BESIDE_MAYBE }
+    }
+    if w.form & TOKEN_CAPITAL == 0 {
+        return BESIDE_NOTHING
+    }
+    if !left && is_one_of(w.hash, "jr sr ii iii iv") {
+        return BESIDE_PART
+    }
+    if x.has(T_ENDING, w.hash) || x.has(T_TITLE, w.hash) || is_one_of(w.hash, LEAD_WORDS) || is_one_of(w.hash, TAIL_WORDS) || is_one_of(w.hash, FIRM_WORDS) {
+        return BESIDE_NOTHING
+    }
+    if long == 1 {
+        // "Roe J.", "J. Roe", and an initial that ends its cell
+        let dot = s.t.byte_at(w.to.to_u64()) == '.'
+        return if dot || !left && !comma && s.t.byte_at(w.to.to_u64()) < ' ' && !s.t.is_wide(from) { BESIDE_PART } else { BESIDE_NOTHING }
+    }
+    let known = x.has(T_COMMON, w.hash)
+    if x.is_word(w.hash) && !known || c.is_common(w.hash) {
+        return BESIDE_NOTHING
+    }
+    let first = x.first_name(w.hash)
+    let family = is_surname(w.hash)
+    if comma {
+        // "Roe, Jane" of which only one half was found
+        return if n.full { BESIDE_NOTHING } else if left && family && !known && n.given || !left && first == 2 && !n.given { BESIDE_PART } else { BESIDE_NOTHING }
+    }
+    if !n.full {
+        if first == 2 || family && !known {
+            return BESIDE_PART
+        }
+        // "Yesterday Roe came"
+        return if left && s.begins_sentence(k) && s.t.cells.len() == 0 { BESIDE_NOTHING } else { BESIDE_MAYBE }
+    }
+    // a second surname, and a first name before others
+    if left && first == 2 || !left && family && first == 0 {
+        return BESIDE_PART
+    }
+    BESIDE_NOTHING
+}
+
+/// Takes the words beside each name along that belong to it. `origins` knows the places by where they begin.
+pub fn PiiPage.whole_names(p: PiiPage, x: PiiLexicon, c: Carried, mut hits: Vec<PiiHit>, mut origins: Map<u64, u64>) {
+    let taken: Vec<bool> = Vec.filled(p.sheets[0].t.norm.len(), false)
+    for h in hits {
+        for k in h.from.to_u64()..h.to.to_u64() {
+            let at = p.place(h, k)
+            if at < taken.len() {
+                taken[at] = true
+            }
+        }
+    }
+    for i in 0..hits.len() {
+        let h = hits[i]
+        if h.kind != PII_NAME && h.kind != PII_MINOR || h.sure < SURE_MEDIUM || h.how & HOW_GIVEN != 0 {
+            continue
+        }
+        let s: PiiSheet = p.sheets[h.sheet()]
+        let first = s.token_at(h.from.to_u64())
+        let last = first
+        while last + 1 < s.own && s.tok(last + 1).to <= h.to {
+            last += 1
+        }
+        if first >= s.own || s.tok(first).from != h.from {
+            continue
+        }
+        let n = s.found_name(x, first, last)
+        let partly = false
+        for left in [true, false] {
+            while n.last - n.first < WHOLE_WORDS {
+                if left && n.first == 0 || !left && n.last + 1 >= s.own {
+                    break
+                }
+                let k = if left { n.first - 1 } else { n.last + 1 }
+                let w = s.tok(k)
+                let at = p.place(PiiHit { from: w.from, to: w.to, kind: h.kind, sure: 0, how: 0, phrase: NO_PHRASE, cells: h.cells }, w.from.to_u64())
+                if at < taken.len() && taken[at] {
+                    break
+                }
+                let says = s.beside_name(x, c, n, k)
+                partly = partly || says == BESIDE_MAYBE
+                if says != BESIDE_PART {
+                    break
+                }
+                n = s.found_name(x, if left { k } else { n.first }, if left { n.last } else { k })
+            }
+        }
+        // a single word is one of a longer name only where the file does not say the same alone in many places
+        hits[i].partly = partly
+        let from = s.tok(n.first).from
+        let to = s.tok(n.last).to
+        if from != h.from {
+            if origins.lookup(origin_key(h.from, h.cells)) is .Some(o) {
+                origins.insert(origin_key(from, h.cells), o)
+            }
+        }
+        hits[i].from = from
+        hits[i].to = if n.last == last { h.to } else { to }
+    }
+}
