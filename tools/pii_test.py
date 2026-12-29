@@ -178,6 +178,7 @@ def tables() -> None:
     check("a head over a group", page([(200, 712, "PASSPORT"), *table([(0, ("Name", "Country", "Number"))], [(a, "MEX", "G1234567" + str(i)) for i, (a, b, c) in enumerate(people)])]), [v for i, r in enumerate(people) for v in (f"name:{r[0]}", f"passport:G1234567{i}")])
     check("born", page([(40, 700, "1. ROE, Jane - b. 02/20/1992, Canada. Passport: GA123456; visa 70054429")]), ["name:ROE, Jane", "birth_date:02/20/1992", "passport:GA123456", "visa:70054429"])
     check("no names", page([(40, 700, "font-family: Arial"), (40, 680, "Middle: Large")]), [])
+    check("a long number in the box of the year", page([(40, 700, "Birth date"), (40, 688, "03"), (70, 688, "14"), (100, 688, "1" * 40)]), [])
     # who is a minor
     check("pupils", page([(40, 700, "Name"), (200, 700, "Age"), (300, 700, "Guardian"), (40, 686, "Roe, Tobias"), (200, 686, "9"), (300, 686, "Jane Roe")]), ["minor:Roe, Tobias", "name:Jane Roe"])
     check("a birth date of a child", page([(40, 720, "Visit of 05/02/2026"), (40, 700, "Name"), (200, 700, "DOB"), (40, 686, "Roe, Tobias"), (200, 686, "03/14/2017")]), ["date:05/02/2026", "minor:Roe, Tobias", "birth_date:03/14/2017"])
