@@ -1,0 +1,473 @@
+#!/usr/bin/env python3
+"""End-to-end tests of encrypt and decrypt. What encrypt writes is opened here by the standard alone (ISO 32000-2, §7.6),
+with a decryption written for this test, and files locked by seven other programs (tests/locked) are opened. Run from the root of
+the repository after building ./pdfblood; words choose groups, such as `prompt refused`."""
+
+import hashlib
+import json
+import multiprocessing
+import os
+import pathlib
+import re
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import time
+import traceback
+import zlib
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from pdf_reader import Name, Parser, Pdf, Ref  # noqa: E402
+from processes import BIN, ROOT, WINDOWS  # noqa: E402
+
+WORK = ROOT / "build" / "lock"
+LOCKED = ROOT / "tests" / "locked"
+WORD = "una clave ñ larga"
+STRONG = "correct horse battery staple"
+failures = []
+
+
+def check(name, good, why=""):
+    if not good:
+        failures.append(name)
+        print(f"FAIL {name}: {why}")
+
+
+def run(*args, stdin=b"", **env):
+    r = subprocess.run([BIN, *map(str, args)], capture_output=True, cwd=WORK, input=stdin, timeout=60,
+                       env={k: v for k, v in os.environ.items() if not k.startswith("PDFBLOOD")} | env)
+    for secret in (WORD, STRONG, "the owner of it"):
+        said = r.stdout + r.stderr if "-" not in args else r.stderr
+        check(f"no password in what {args[0]} says", secret.encode() not in said, said)
+    return r
+
+
+# ---- AES by FIPS 197, as plainly as it goes ----
+
+def times(a, b):
+    out = 0
+    while b:
+        out ^= a if b & 1 else 0
+        a = a << 1 ^ (0x11B if a & 0x80 else 0)
+        b >>= 1
+    return out
+
+
+def make_box():
+    box = []
+    for v in range(256):
+        inverse = next((x for x in range(256) if times(v, x) == 1), 0)
+        out = 0x63
+        for turn in range(5):
+            out ^= (inverse << turn | inverse >> 8 - turn) & 255
+        box.append(out)
+    return box
+
+
+BOX = make_box()
+BACK = [BOX.index(v) for v in range(256)]
+TIMES = {m: [times(v, m) for v in range(256)] for m in (2, 3, 9, 11, 13, 14)}
+
+
+def spread(key):
+    n, words = len(key) // 4, [list(key[i:i + 4]) for i in range(0, len(key), 4)]
+    constant = 1
+    for i in range(n, 4 * (n + 7)):
+        w = words[-1]
+        if i % n == 0:
+            w = [BOX[b] for b in w[1:] + w[:1]]
+            w[0] ^= constant
+            constant = times(constant, 2)
+        elif n > 6 and i % n == 4:
+            w = [BOX[b] for b in w]
+        words.append([a ^ b for a, b in zip(words[i - n], w)])
+    return [sum(words[i:i + 4], []) for i in range(0, len(words), 4)]
+
+
+def opened_block(keys, block):
+    s = [a ^ b for a, b in zip(block, keys[-1])]
+    for k in reversed(keys[:-1]):
+        s = [BACK[s[(i - 4 * (i % 4)) % 16]] for i in range(16)]
+        s = [a ^ b for a, b in zip(s, k)]
+        if k is not keys[0]:
+            s = [TIMES[14][s[i]] ^ TIMES[11][s[i // 4 * 4 + (i + 1) % 4]] ^ TIMES[13][s[i // 4 * 4 + (i + 2) % 4]] ^ TIMES[9][s[i // 4 * 4 + (i + 3) % 4]] for i in range(16)]
+    return bytes(s)
+
+
+# all four bytes that one byte of a column adds to the next round, for each place in the column
+MIXED = [[int.from_bytes(bytes([[TIMES[2][v], v, v, TIMES[3][v]], [TIMES[3][v], TIMES[2][v], v, v], [v, TIMES[3][v], TIMES[2][v], v], [v, v, TIMES[3][v], TIMES[2][v]]][r]), "big") for v in BOX] for r in range(4)]
+
+
+def closed_block(keys, block):
+    """`keys` are numbers of 32 bits here, and `block` is four of them."""
+    m0, m1, m2, m3 = MIXED
+    a, b, c, d = (x ^ y for x, y in zip(block, keys[0]))
+    for k0, k1, k2, k3 in keys[1:-1]:
+        a, b, c, d = (m0[a >> 24] ^ m1[b >> 16 & 255] ^ m2[c >> 8 & 255] ^ m3[d & 255] ^ k0, m0[b >> 24] ^ m1[c >> 16 & 255] ^ m2[d >> 8 & 255] ^ m3[a & 255] ^ k1,
+                      m0[c >> 24] ^ m1[d >> 16 & 255] ^ m2[a >> 8 & 255] ^ m3[b & 255] ^ k2, m0[d >> 24] ^ m1[a >> 16 & 255] ^ m2[b >> 8 & 255] ^ m3[c & 255] ^ k3)
+    s = (a, b, c, d)
+    return tuple((BOX[s[i] >> 24] << 24 | BOX[s[(i + 1) % 4] >> 16 & 255] << 16 | BOX[s[(i + 2) % 4] >> 8 & 255] << 8 | BOX[s[(i + 3) % 4] & 255]) ^ keys[-1][i] for i in range(4))
+
+
+def open_chain(key, start, data):
+    keys, out = spread(key), b""
+    for i in range(0, len(data), 16):
+        out += bytes(a ^ b for a, b in zip(opened_block(keys, data[i:i + 16]), start))
+        start = data[i:i + 16]
+    return out
+
+
+def close_chain(key, start, data):
+    keys, out = [struct.unpack(">4I", bytes(k)) for k in spread(key)], []
+    last = struct.unpack(">4I", start)
+    for block in struct.iter_unpack(">4I", data):
+        last = closed_block(keys, tuple(a ^ b for a, b in zip(block, last)))
+        out += last
+    return struct.pack(f">{len(out)}I", *out)
+
+
+def unsealed(key, data):
+    assert len(data) >= 32 and len(data) % 16 == 0, len(data)
+    out = open_chain(key, data[:16], data[16:])
+    assert 1 <= out[-1] <= 16 and out.endswith(out[-1:] * out[-1]), out[-16:]
+    return out[:-out[-1]]
+
+
+# ---- Algorithms 2.A and 2.B ----
+
+def hash_of(word, salt, user=b""):
+    k = hashlib.sha256(word + salt + user).digest()
+    i = 0
+    while True:
+        e = close_chain(k[:16], k[16:32], (word + k + user) * 64)
+        k = (hashlib.sha256, hashlib.sha384, hashlib.sha512)[int.from_bytes(e[:16], "big") % 3](e).digest()
+        i += 1
+        if i >= 64 and e[-1] <= i - 32:
+            return k[:32]
+
+
+def file_key(e, word):
+    """The key of the file, and which of the two passwords `word` is."""
+    if (word, e["U"]) not in KEYS:
+        KEYS[word, e["U"]] = find_key(e, word.encode())
+    return KEYS[word, e["U"]]
+
+
+KEYS = {}
+
+
+def find_key(e, word):
+    if hash_of(word, e["U"][32:40]) == e["U"][:32]:
+        return open_chain(hash_of(word, e["U"][40:]), bytes(16), e["UE"]), "user"
+    if hash_of(word, e["O"][32:40], e["U"]) == e["O"][:32]:
+        return open_chain(hash_of(word, e["O"][40:], e["U"]), bytes(16), e["OE"]), "owner"
+    return None, None
+
+
+def opened(path, word):
+    """The objects of a file that encrypt has written: values and data in the open, and what its dictionary says."""
+    data = pathlib.Path(path).read_bytes()
+    at = int(re.search(rb"startxref\n(\d+)\n%%EOF\n$", data)[1])
+    head = Parser(data, data.index(b"obj\n", at) + 4)
+    trailer = head.value()
+    raw = zlib.decompress(data[data.index(b"stream\n", head.at) + 7:][:trailer["Length"]])
+    wide = trailer["W"]
+    row, above, places = sum(wide), bytes(sum(wide)), []
+    for i in range(0, len(raw), row + 1):
+        above = bytes(a + b & 255 for a, b in zip(raw[i + 1:], above))
+        places.append((above[0], int.from_bytes(above[1:1 + wide[1]], "big"), int.from_bytes(above[1 + wide[1]:], "big")))
+
+    def stand(num):
+        p = Parser(data, data.index(b"obj\n", places[num][1]) + 4)
+        assert data[places[num][1]:].startswith(b"%d 0 obj\n" % num)
+        return p.value(), p.at
+
+    lock = stand(trailer["Encrypt"])[0]
+    key, which = file_key(lock, word)
+    if key is None:
+        return None
+    starts, objects = [], {}
+
+    def strings(v):
+        if isinstance(v, bytes):
+            starts.append(v[:16])
+            return unsealed(key, v)
+        if isinstance(v, list):
+            return [strings(x) for x in v]
+        return {k: strings(x) for k, x in v.items()} if isinstance(v, dict) else v
+
+    for num, (kind, _, _) in enumerate(places):
+        if kind == 1 and num != trailer["Encrypt"] and places[num][1] != at:
+            entries, end = stand(num)
+            begin = data.index(b"stream\n", end) + 7
+            body = data[begin:begin + entries["Length"]]
+            starts.append(body[:16])
+            body = unsealed(key, body)
+            objects[num] = (strings(entries), zlib.decompress(body) if entries.get("Filter") == "FlateDecode" else body)
+    for num, (kind, container, index) in enumerate(places):
+        if kind == 2:
+            entries, body = objects[container]
+            where = list(map(int, body[:entries["First"]].split()))
+            assert where[2 * index] == num
+            objects[num] = (Parser(body, entries["First"] + where[2 * index + 1]).value(), None)
+    check(f"{path}: every chain starts differently", len(set(starts)) == len(starts) > 0, len(starts))
+    return {"objects": objects, "lock": lock, "which": which, "key": key, "trailer": trailer, "bytes": data}
+
+
+def allowed(o):
+    block = open_chain(o["key"], bytes(16), o["lock"]["Perms"])
+    assert block[4:8] == b"\xff" * 4 and block[8:12] == b"Tadb", block
+    p = int.from_bytes(block[:4], "little")
+    assert p == o["lock"]["P"] & 0xFFFFFFFF, (p, o["lock"]["P"])
+    return p
+
+
+def document(objects, trailer=b""):
+    out, places = bytearray(b"%PDF-1.4\n"), []
+    for i, body in enumerate(objects, 1):
+        places.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (i, body)
+    at = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1) + b"".join(b"%010d 00000 n \n" % p for p in places)
+    return bytes(out + b"trailer\n<</Size %d/Root 1 0 R%s>>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, trailer, at))
+
+
+def stream(entries, data):
+    return b"<<%s/Length %d>>\nstream\n%s\nendstream" % (entries, len(data), data)
+
+
+WORDS = b"BT /F1 24 Tf 72 700 Td (a secret line) Tj ET"
+FONT = b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"
+
+
+def sample(catalog=b"", more=()):
+    """A page with text, a title, metadata, an attachment with strings in the dictionary of its stream, and a palette."""
+    return document([
+        b"<</Type/Catalog/Pages 2 0 R/Metadata 7 0 R/Names<</EmbeddedFiles<</Names[(plan)8 0 R]>>>>%s>>" % catalog,
+        b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>/XObject<</I 10 0 R>>>>>>",
+        stream(b"", WORDS), FONT, b"<</Title(hidden \\(title\\))/Author<FEFF00E9>>>",
+        stream(b"/Type/Metadata/Subtype/XML", b"<x:xmpmeta>hidden metadata</x:xmpmeta>"),
+        b"<</Type/Filespec/F(plan.txt)/EF<</F 9 0 R>>>>",
+        stream(b"/Type/EmbeddedFile/Params<</CheckSum<00112233445566778899AABBCCDDEEFF>/ModDate(D:2026)>>", b"hidden plan"),
+        stream(b"/Type/XObject/Subtype/Image/Width 2/Height 1/BitsPerComponent 8/ColorSpace[/Indexed/DeviceRGB 1 (\\000\\001\\002\\\\\\(\\))]", b"\x00\x01"),
+        *more], b"/Info 6 0 R")
+
+
+def group_encrypt():
+    (WORK / "a.pdf").write_bytes(sample())
+    r = run("encrypt", "a.pdf", "-o", "e.pdf", PDFBLOOD_PASSWORD=STRONG)
+    check("encrypt", r.returncode == 0 and re.fullmatch(rb"e\.pdf: 1 page, \d+ bytes\n", r.stdout) and not r.stderr, r)
+    o = opened(WORK / "e.pdf", STRONG)
+    check("either password is the same one", o and o["which"] == "user" and opened(WORK / "e.pdf", STRONG + " ") is None, o)
+    lock = o["lock"]
+    check("the dictionary", (lock["Filter"], lock["V"], lock["R"], lock["Length"], lock["StmF"], lock["StrF"]) == ("Standard", 5, 6, 256, "StdCF", "StdCF") and lock["CF"]["StdCF"]["CFM"] == "AESV3" and "EncryptMetadata" not in lock, lock)
+    check("lengths", [len(lock[k]) for k in ("U", "O", "UE", "OE", "Perms")] == [48, 48, 32, 32, 16], lock)
+    check("all is allowed", allowed(o) == 0xFFFFFFFC, hex(allowed(o)))
+    everything = b"".join(repr(v).encode() + (d or b"") for v, d in o["objects"].values())
+    for words in (WORDS, b"hidden (title)", b"\\xfe\\xff\\x00\\xe9", b"hidden metadata", b"hidden plan", b"plan.txt", b"D:2026", b"\\x00\\x01\\x02\\\\()"):
+        check(f"{words[:20]} is in it", words in everything, everything[:3000])
+    for words in (b"secret", b"hidden", b"plan", b"Title", b"Helvetica", b"MediaBox", STRONG.encode()):
+        check(f"{words} is not in the open", words not in o["bytes"])
+    root = o["objects"][o["trailer"]["Root"]][0]
+    check("Adobe's extension", root["Extensions"] == {"ADBE": {"BaseVersion": "1.7", "ExtensionLevel": 8}} and o["bytes"].startswith(b"%PDF-1.7"), root)
+    r = run("text", "e.pdf", PDFBLOOD_PASSWORD=STRONG)
+    check("it reads", r.returncode == 0 and b"a secret line" in r.stdout, r)
+    run("encrypt", "a.pdf", "-o", "e2.pdf", PDFBLOOD_PASSWORD=STRONG)
+    again = opened(WORK / "e2.pdf", STRONG)
+    check("another key and other salts every time", again["key"] != o["key"] and all(again["lock"][k] != lock[k] for k in ("U", "O", "UE", "OE", "Perms")))
+    r = run("encrypt", "a.pdf", "-o", "-", PDFBLOOD_PASSWORD=STRONG)
+    (WORK / "out.pdf").write_bytes(r.stdout)
+    check("standard output", r.returncode == 0 and opened(WORK / "out.pdf", STRONG), r.stderr)
+    r = run("encrypt", "-", "-o", "in.pdf", stdin=sample(), PDFBLOOD_PASSWORD=STRONG)
+    check("standard input", r.returncode == 0 and opened(WORK / "in.pdf", STRONG), r.stderr)
+    (WORK / "two.pdf").write_bytes(sample(b"/Version/2.0"))
+    run("encrypt", "two.pdf", "-o", "two-e.pdf", PDFBLOOD_PASSWORD=STRONG)
+    o = opened(WORK / "two-e.pdf", STRONG)
+    check("PDF 2.0 needs no extension", "Extensions" not in o["objects"][o["trailer"]["Root"]][0])
+    (WORK / "ext.pdf").write_bytes(sample(b"/Extensions<</ISO_<</BaseVersion/2.0/ExtensionLevel 32001>>/ADBE<</BaseVersion/1.7/ExtensionLevel 3>>>>"))
+    run("encrypt", "ext.pdf", "-o", "ext-e.pdf", PDFBLOOD_PASSWORD=STRONG)
+    o = opened(WORK / "ext-e.pdf", STRONG)
+    check("other extensions stay", o["objects"][o["trailer"]["Root"]][0]["Extensions"] == {"ISO_": {"BaseVersion": "2.0", "ExtensionLevel": 32001}, "ADBE": {"BaseVersion": "1.7", "ExtensionLevel": 8}}, o["objects"][o["trailer"]["Root"]])
+
+
+def group_allow():
+    (WORK / "a.pdf").write_bytes(sample())
+    (WORK / "word.txt").write_text(STRONG + "\n")
+    (WORK / "owner.txt").write_text("the owner of it\n")
+    base = 0xFFFFF2C0
+    for i, (words, bits) in enumerate({"none": 0, "print": 0x804, "copy": 0x10, "change": 8, "notes": 0x20, "forms": 0x100, "pages": 0x400, "print,copy": 0x814, "all": 0xD3C}.items()):
+        r = run("encrypt", "a.pdf", "-o", f"p{i}.pdf", "--allow", words, "--password-file", "word.txt", "--owner-password-file=owner.txt")
+        o = opened(WORK / f"p{i}.pdf", STRONG)
+        check(f"--allow {words}", r.returncode == 0 and o["which"] == "user" and allowed(o) == base | bits, (r, hex(allowed(o))))
+        check("the owner opens it too", opened(WORK / f"p{i}.pdf", "the owner of it")["which"] == "owner")
+    run("encrypt", "a.pdf", "-o", "lone.pdf", "--allow", "print", "--password-file", "word.txt")
+    check("without an owner password there is none", opened(WORK / "lone.pdf", STRONG)["which"] == "user")
+    r = run("encrypt", "a.pdf", "-o", "x.pdf", "--allow", "print", "--password-file", "word.txt", "--owner-password-file", "word.txt")
+    check("the same password twice", r.returncode == 2 and b"the same" in r.stderr and not (WORK / "x.pdf").exists(), r)
+
+
+def group_others():
+    """Files that other programs have locked."""
+    for f in sorted(LOCKED.glob("*.pdf")):
+        user = "clave" if f.stem == "ghostscript" else WORD
+        for word in (user, "owner"):
+            r = run("text", f, PDFBLOOD_PASSWORD=word)
+            check(f"{f.name} is read", r.returncode == 0 and b"opened with the password" in r.stdout, r)
+            r = run("decrypt", f, "-o", "plain.pdf", "--force", PDFBLOOD_PASSWORD=word)
+            check(f"{f.name} is decrypted", r.returncode == 0 and not r.stderr, r)
+            d = Pdf((WORK / "plain.pdf").read_bytes())
+            check(f"{f.name}: nothing of the lock is left", "Encrypt" not in d.trailer and b"/Standard" not in d.everything(), d.trailer)
+            check(f"{f.name}: the title", b"(a title \\(locked\\))" in d.everything())
+        r = run("decrypt", f, "-o", "no.pdf", PDFBLOOD_PASSWORD="wrong")
+        check(f"{f.name}: a wrong password", r.returncode == 5 and b"does not open" in r.stderr and not (WORK / "no.pdf").exists(), r)
+
+
+def group_decrypt():
+    (WORK / "a.pdf").write_bytes(sample())
+    run("encrypt", "a.pdf", "-o", "e.pdf", PDFBLOOD_PASSWORD=STRONG)
+    r = run("decrypt", "e.pdf", "-o", "d.pdf", PDFBLOOD_PASSWORD=STRONG)
+    d = Pdf((WORK / "d.pdf").read_bytes())
+    check("decrypt", r.returncode == 0 and "Encrypt" not in d.trailer and WORDS in d.everything() and b"hidden metadata" in d.everything(), r)
+    check("the strings are back", d[d.trailer["Info"]] == {"Title": b"hidden (title)", "Author": b"\xfe\xff\x00\xe9"}, d[d.trailer["Info"]])
+    r = run("decrypt", "a.pdf", "-o", "same.pdf")
+    check("not encrypted", r.returncode == 0 and b"was not encrypted" in r.stderr, r)
+    r = run("decrypt", "e.pdf", "-o", "no.pdf")
+    check("a password is needed", r.returncode == 5 and b"needs a password" in r.stderr and b"--password-file" in r.stderr and not (WORK / "no.pdf").exists(), r)
+    r = run("encrypt", "e.pdf", "-o", "no.pdf", PDFBLOOD_PASSWORD=STRONG)
+    check("encrypted already", r.returncode == 5 and b"decrypt it first" in r.stderr and not (WORK / "no.pdf").exists(), r)
+    r = run("decrypt", "e.pdf", "-o", "j.pdf", "--json", PDFBLOOD_PASSWORD=STRONG)
+    j = json.loads(r.stdout)
+    check("--json", j["input"] == "e.pdf" and j["output"] == "j.pdf" and j["pages"] == 1 and j["bytes"] == (WORK / "j.pdf").stat().st_size and j["bytes_before"] == (WORK / "e.pdf").stat().st_size and j["notes"] == [], j)
+
+
+def group_files():
+    """Several files and directories."""
+    for folder in ("in", "in/deep"):
+        (WORK / folder).mkdir(parents=True)
+        (WORK / folder / "one.pdf").write_bytes(sample())
+    (WORK / "in" / "Año 2.PDF").write_bytes(sample())
+    (WORK / "in" / "bad.pdf").write_bytes(b"no pdf at all, only words")
+    r = run("encrypt", "in", "-o", "out", "--recursive", "--json", PDFBLOOD_PASSWORD=STRONG)
+    j = json.loads(r.stdout)["files"]
+    names = sorted(os.listdir(WORK / "out"))
+    check("a directory", r.returncode == 6 and len(names) == 3 and {"one.pdf", "one-2.pdf"} < set(names), (r, names))
+    check("each file is told", len(j) == 4 and [f["error"]["code"] for f in j if "error" in f] == ["invalid_pdf"] and all(f["notes"] == [] for f in j if "error" not in f), j)
+    check("all are locked", all(opened(WORK / "out" / n, STRONG) for n in names))
+    r = run("decrypt", "out", "-o", "back", PDFBLOOD_PASSWORD=STRONG)
+    check("and opened", r.returncode == 0 and len(os.listdir(WORK / "back")) == 3 and r.stdout.count(b"\n") == 3, r)
+    r = run("decrypt", "out", "-o", "back", PDFBLOOD_PASSWORD=STRONG)
+    check("nothing is replaced", r.returncode != 0 and r.stderr.count(b"--force") == 3, r)
+    r = run("decrypt", "out", "-o", "-", PDFBLOOD_PASSWORD=STRONG)
+    check("several do not fit into standard output", r.returncode == 2 and not r.stdout, r)
+    r = run("encrypt", "in/one.pdf", "-o", "in/one.pdf", "--force", PDFBLOOD_PASSWORD=STRONG)
+    check("the input is never changed", r.returncode == 2 and (WORK / "in" / "one.pdf").read_bytes() == sample(), r)
+
+
+def group_words():
+    """Where passwords come from, and what they may be."""
+    (WORK / "a.pdf").write_bytes(sample())
+    for i, (data, word) in enumerate({(STRONG + "\r\nmore\n").encode(): STRONG, b"\xef\xbb\xbf" + WORD.encode(): WORD, WORD.encode("utf-16"): WORD, "ｗｉｄｅ password for it".encode(): "wide password for it"}.items()):
+        (WORK / "w.txt").write_bytes(data)
+        r = run("encrypt", "a.pdf", "-o", f"w{i}.pdf", "--password-file", "w.txt")
+        check(f"the file with the password, {i}", r.returncode == 0 and opened(WORK / f"w{i}.pdf", word), r)
+        r = run("decrypt", f"w{i}.pdf", "-o", f"d{i}.pdf", "--password-file", "-", stdin=data)
+        check(f"the same from standard input, {i}", r.returncode == 0, r)
+    r = run("encrypt", "a.pdf", "-o", "both.pdf", "--password-file", "-", stdin=STRONG.encode(), PDFBLOOD_PASSWORD=WORD)
+    check("the file goes before the environment", opened(WORK / "both.pdf", STRONG), r)
+    for name, data, why in (("empty", b"\n", b"no password"), ("long", b"x" * 128, b"127 bytes"), ("control", b"a\x07b", b"does not allow"), ("bytes", b"\xff\x00\xfe", b"not UTF-8")):
+        r = run("encrypt", "a.pdf", "-o", "no.pdf", "--password-file", "-", stdin=data)
+        check(f"a password that is {name}", r.returncode in (2, 5) and why in r.stderr and not (WORK / "no.pdf").exists(), r)
+    r = run("encrypt", "a.pdf", "-o", "weak.pdf", "--password-file", "-", stdin=b"1234")
+    check("a weak password gets one line", r.returncode == 0 and r.stderr.count(b"\n") == 1 and b"easy to guess" in r.stderr and b"1234" not in r.stderr, r)
+    for option in ("--password=" + STRONG, "--password", "-p", "--user-password=" + WORD, "--owner-password=" + WORD):
+        r = run("encrypt", "a.pdf", "-o", "no.pdf", option)
+        check(f"{option[:12]} is refused", r.returncode == 2 and b"not taken from the command line" in r.stderr, r)
+    for command in ("encrypt", "decrypt", "compress"):
+        r = run(command, "--help")
+        check(f"{command} --help", r.returncode == 0 and r.stdout.startswith(b"usage: pdfblood " + command.encode()) and not r.stderr, r)
+
+
+def group_refused():
+    """What is not written, and what is said about it."""
+    form = b"/AcroForm<</SigFlags 3/Fields[11 0 R]>>"
+    signed = sample(form, [b"<</FT/Sig/T(s)/V 12 0 R>>", b"<</Type/Sig/Filter/Adobe.PPKLite/ByteRange[0 1 2 3]/Contents<00112233>>>"])
+    (WORK / "signed.pdf").write_bytes(signed)
+    for command in ("encrypt", "decrypt", "compress"):
+        r = run(command, "signed.pdf", "-o", "s.pdf", PDFBLOOD_PASSWORD=STRONG)
+        check(f"{command}: a signed file", r.returncode == 2 and b"--break-signatures" in r.stderr and not (WORK / "s.pdf").exists(), r)
+    r = run("encrypt", "signed.pdf", "-o", "s.pdf", "--break-signatures", PDFBLOOD_PASSWORD=STRONG)
+    check("told to", r.returncode == 0 and b"signatures do not hold" in r.stderr and opened(WORK / "s.pdf", STRONG), r)
+    (WORK / "field.pdf").write_bytes(sample(form, [b"<</FT/Sig/T(s)>>"]))
+    r = run("encrypt", "field.pdf", "-o", "field-e.pdf", PDFBLOOD_PASSWORD=STRONG)
+    check("a field that nobody has signed", r.returncode == 0 and not r.stderr, r)
+
+
+def group_prompt():
+    """What is typed on a terminal."""
+    if WINDOWS:
+        return
+    import pty
+    import select
+
+    def typed(args, answers):
+        """What is on the terminal while the program asks and `answers` are typed."""
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.chdir(WORK)
+            os.environ.pop("PDFBLOOD_PASSWORD", None)
+            os.execv(BIN, [BIN, *args])
+        shown, sent, end = b"", 0, time.time() + 30
+        while time.time() < end:
+            if select.select([fd], [], [], 0.1)[0]:
+                try:
+                    shown += os.read(fd, 4096)
+                except OSError:
+                    break
+            if sent < len(answers) and shown.count(b": ") > sent:
+                time.sleep(0.05)
+                os.write(fd, answers[sent])
+                sent += 1
+        else:
+            os.kill(pid, signal.SIGKILL)
+        os.close(fd)
+        return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), shown
+
+    (WORK / "a.pdf").write_bytes(sample())
+    word = STRONG.encode()
+    code, shown = typed(["encrypt", "a.pdf", "-o", "t.pdf"], [word + b"\r", word + b"\r"])
+    check("asked for twice", code == 0 and shown.count(b"password") + shown.count(b"again") == 2 and word not in shown and opened(WORK / "t.pdf", STRONG), (code, shown))
+    code, shown = typed(["encrypt", "a.pdf", "-o", "t2.pdf"], [b"one\r", b"other\r", word + b"\r", word + b"\r"])
+    check("not the same", code == 0 and b"not the same" in shown and b"other" not in shown and opened(WORK / "t2.pdf", STRONG), (code, shown))
+    code, shown = typed(["encrypt", "a.pdf", "-o", "t3.pdf"], [b"\x03"])
+    check("given up", code == 5 and b"no password was given" in shown and not (WORK / "t3.pdf").exists(), (code, shown))
+    code, shown = typed(["decrypt", "t.pdf", "-o", "t4.pdf"], [b"wrong\r", word + b"\r"])
+    check("asked again", code == 0 and b"does not open" in shown and b"wrong" not in shown and (WORK / "t4.pdf").exists(), (code, shown))
+    code, shown = typed(["decrypt", "t.pdf", "-o", "t5.pdf"], [b"a\r", b"b\r", b"c\r", b"d\r", b"e\r"])
+    check("three tries", code == 5 and not (WORK / "t5.pdf").exists(), (code, shown))
+
+
+def one_group(name):
+    global WORK
+    WORK = WORK / name
+    shutil.rmtree(WORK, ignore_errors=True)
+    WORK.mkdir(parents=True)
+    try:
+        globals()["group_" + name]()
+    except Exception:
+        failures.append(name)
+        traceback.print_exc()
+    shutil.rmtree(WORK, ignore_errors=True)
+    return len(failures)
+
+
+if __name__ == "__main__":
+    # FIPS 197, appendix C.1: the cipher of this test itself
+    KEY, PLAIN = bytes(range(16)), bytes.fromhex("00112233445566778899aabbccddeeff")
+    assert close_chain(KEY, bytes(16), PLAIN).hex() == "69c4e0d86a7b0430d8cdb78070b4c55a" and open_chain(KEY, bytes(16), close_chain(KEY, bytes(16), PLAIN)) == PLAIN
+    with multiprocessing.Pool(4, maxtasksperchild=1) as pool:
+        failed = sum(pool.map(one_group, sys.argv[1:] or [k[6:] for k in globals() if k.startswith("group_")], chunksize=1))
+    print("lock tests: " + (f"{failed} failed" if failed else "all good"))
+    sys.exit(1 if failed else 0)

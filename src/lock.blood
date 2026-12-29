@@ -146,12 +146,37 @@ pub fn Lock.seal_strings(mut l: Lock, entries: [u8]) -> Vec<u8> {
     out
 }
 
+/// What SASLprep forbids (RFC 4013 §2.3, with the tables of RFC 3454): control characters, those for private use, those that
+/// are none, and those that only change how others are shown. From the first to the last of each kind.
+const FORBIDDEN: [(u32, u32); 21] = [
+    (0x0, 0x1f), (0x7f, 0x9f), (0x340, 0x341), (0x6dd, 0x6dd), (0x70f, 0x70f), (0x180e, 0x180e), (0x200c, 0x200f), (0x2028, 0x202e), (0x2060, 0x2063),
+    (0x206a, 0x206f), (0x2ff0, 0x2ffb), (0xe000, 0xf8ff), (0xfdd0, 0xfdef), (0xfeff, 0xfeff), (0xfff9, 0xffff), (0x1d173, 0x1d17a), (0x1fffe, 0x1ffff),
+    (0x2fffe, 0x2ffff), (0xe0001, 0xe0001), (0xe0020, 0xe007f), (0xf0000, 0x10ffff),
+]
+
+priv fn is_forbidden(text: [u8]) -> bool {
+    let .Ok(good) = try std.text.from_utf8_slice(text) else { return true }
+    for c in good.chars() {
+        let c: u32 = c
+        for range in FORBIDDEN {
+            if c >= range.0 && c <= range.1 {
+                return true
+            }
+        }
+    }
+    false
+}
+
 /// A password as the standard wants it for revision 6 (algorithm 2.A): UTF-8, in the form of SASLprep, at most 127 bytes.
 pub fn password_bytes(raw: [u8]) -> Vec<u8> fails { PdfError } {
     let .Some(prepared) = saslprep(raw) else {
-        fail PdfError.new(.Usage, "the password has characters that the standard does not allow, such as control characters, or is not UTF-8")
+        fail PdfError.new(.Usage, "the password is not UTF-8")
     }
     let out = prepared
+    if is_forbidden(out) {
+        wipe(mut out)
+        fail PdfError.new(.Usage, "the password has characters that the standard does not allow, such as control characters")
+    }
     if out.len() > MOST_PASSWORD {
         wipe(mut out)
         fail PdfError.new(.Usage, "the password is longer than 127 bytes, the most that the standard allows")

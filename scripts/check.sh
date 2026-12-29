@@ -33,6 +33,7 @@ $CAP python3 -I tools/html_made.py build/style_dump --cases 5000
 $CAP python3 -I tools/edit_test.py
 $CAP python3 -I tools/images_test.py
 $CAP python3 -I tools/forms_test.py
+$CAP python3 -I tools/lock_test.py
 $CAP python3 -I tools/readme_test.py
 scripts/check_python.sh
 scripts/check_node.sh
