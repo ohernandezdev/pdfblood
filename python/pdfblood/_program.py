@@ -3,20 +3,18 @@
 from __future__ import annotations
 
 import errno
+import io
 import os
 import subprocess
 import sys
 import threading
-from typing import IO, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import IO, Any, Dict, Iterator, List, Optional, Sequence, Tuple, cast
 
 from ._messages import PdfbloodError, UsageError
 
 NAME = "pdfblood.exe" if os.name == "nt" else "pdfblood"
 # without it, a program without a console would show one for a moment
 FLAGS: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-
-# how long the second process may take to end after the first, in seconds, when what it says is wanted
-TELLS_WITHIN = 10
 
 _found: Optional[str] = None
 
@@ -118,18 +116,56 @@ class Secret:
         self.lines[:] = bytes(len(self.lines))
 
 
+class Told:
+    """What a program says on standard output, none of it lost when an exception comes from outside, such as that of Ctrl+C.
+
+    It is read straight into memory that is there already: what has come is in it, whether or not the next line of Python is reached.
+    The end is where the zeros begin, which JSON does not have."""
+
+    def __init__(self) -> None:
+        self._memory = bytearray(65536)
+
+    def read(self, pipe: IO[bytes]) -> None:
+        """Reads until nobody can write any more."""
+        # not through the buffer of the pipe, where a part could stay
+        raw = cast(io.FileIO, cast(io.BufferedReader, pipe).raw)
+        while True:
+            start = self._memory.find(0)
+            if start < 0:
+                self._memory.extend(bytes(65536))
+                continue
+            with memoryview(self._memory) as whole, whole[start:] as room:
+                if not raw.readinto(room):
+                    return
+
+    def text(self) -> bytes:
+        return bytes(self._memory).partition(b"\0")[0]
+
+
+class _Process(subprocess.Popen):  # type: ignore[type-arg]
+    """Known to who starts it before it runs, so that an exception on the way leaves nothing that nobody can end."""
+
+    def __init__(self, owner: "Running", arguments: List[str], **options: Any) -> None:
+        owner.process = self
+        super().__init__(arguments, **options)
+
+
 class Running:
     """The program at work on one file. Its output is read as it comes; what it says on standard error is kept.
 
-    With `told` its whole output is read into that list, whatever happens here meanwhile, also when it is ended."""
+    `told` gets its whole output, also when it is ended."""
 
-    def __init__(self, arguments: Sequence[str], data: Optional[bytes], password: Optional[str], secret: Optional[Secret] = None, told: Optional[List[bytes]] = None) -> None:
+    process: "subprocess.Popen[bytes]"
+
+    def __init__(self, arguments: Sequence[str], data: Optional[bytes], password: Optional[str], secret: Optional[Secret] = None, told: Optional[Told] = None) -> None:
         self._told = told
-        self._teller: Optional[threading.Thread] = None
         if secret is not None and not secret.options:
             secret = None
+        # it did not take all of its input
+        self.cut = False
         try:
-            self.process = subprocess.Popen(
+            _Process(
+                self,
                 [find_program(), *arguments],
                 stdin=subprocess.DEVNULL if data is None and secret is None else subprocess.PIPE,
                 stdout=subprocess.PIPE,
@@ -138,12 +174,15 @@ class Running:
                 creationflags=FLAGS,
             )
         except OSError as cause:
+            # a time limit of the caller is one too
+            self.stop()
             # Windows has a number of its own for it
             if cause.errno != errno.E2BIG and getattr(cause, "winerror", None) != 206:
                 raise
             raise UsageError("the options, the password and the names of files are longer together than this computer allows for a program", "usage") from cause
-        # it did not take all of its input
-        self.cut = False
+        except BaseException:
+            self.stop()
+            raise
         try:
             self._begin(data, secret)
         except BaseException:
@@ -158,10 +197,6 @@ class Running:
         # a pipe that nobody reads would stop the program once it is full
         self._reader = threading.Thread(target=_drain, args=(self.process.stderr, self._errors), daemon=True)
         self._reader.start()
-        if self._told is not None:
-            teller = threading.Thread(target=_drain, args=(self.process.stdout, self._told), daemon=True)
-            teller.start()
-            self._teller = teller
         if data is not None or secret is not None:
             assert self.process.stdin is not None
             # the program reads all of it before it writes anything
@@ -184,12 +219,12 @@ class Running:
 
     def finish(self) -> Tuple[bytes, bytes, int]:
         """The rest of the output, what was said on standard error, and the exit status."""
-        if self._teller is not None and self._told is not None:
-            self._teller.join()
-            rest = b"".join(self._told)
+        if self._told is not None:
+            self._told.read(self.output)
+            rest = self._told.text()
         else:
             rest = self.output.read()
-            self.output.close()
+        self.output.close()
         self._reader.join()
         status = self.process.wait()
         if self.cut and status in (0, 6):
@@ -198,24 +233,29 @@ class Running:
 
     def stop(self) -> None:
         """Ends it, whatever it is doing. Safe to call twice, and after `finish`."""
+        process = getattr(self, "process", None)
+        if getattr(process, "pid", None) is None:
+            return
         if self.process.poll() is None:
             self.process.kill()
-        for pipe in (self.process.stdin, self.process.stdout if self._teller is None else None):
+        for pipe in (self.process.stdin, self.process.stdout):
             try:
-                if pipe is not None:
-                    pipe.close()
+                if pipe is None or pipe.closed:
+                    continue
+                # what it has said is wanted, and its second process may just be saying it
+                if pipe is self.process.stdout and self._told is not None:
+                    self._told.read(pipe)
+                pipe.close()
             except OSError:
                 # what was still to be written has nowhere to go
                 pass
         # its second process sees within milliseconds that the first is gone; then the thread that reads its errors ends too
         self.process.wait()
-        if self._teller is not None:
-            self._teller.join(TELLS_WITHIN)
 
     def __del__(self) -> None:
         # an exception can come between the start of the program and the line that keeps it
         process = getattr(self, "process", None)
-        if process is not None and process.returncode is None:
+        if getattr(process, "returncode", 0) is None:
             self.stop()
 
 

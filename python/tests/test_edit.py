@@ -349,18 +349,17 @@ class Test(unittest.TestCase):
     def test_a_password_is_seen_by_nobody(self) -> None:
         two, file = case("A8-two-pages.pdf"), self.folder / "locked.pdf"
         seen: "list[str]" = []
-        real = subprocess.Popen
+        real = subprocess.Popen.__init__
 
-        def popen(arguments, **options):  # type: ignore[no-untyped-def]
+        def begin(process, arguments, **options):  # type: ignore[no-untyped-def]
             seen.append(repr((arguments, options)))
-            process = real(arguments, **options)
+            real(process, arguments, **options)
             if sys.platform == "linux":
                 for name in ("cmdline", "environ"):
                     seen.append(pathlib.Path(f"/proc/{process.pid}/{name}").read_bytes().decode("latin-1"))
-            return process
 
-        subprocess.Popen = popen  # type: ignore[assignment,misc]
-        self.addCleanup(setattr, subprocess, "Popen", real)
+        subprocess.Popen.__init__ = begin  # type: ignore[method-assign]
+        self.addCleanup(setattr, subprocess.Popen, "__init__", real)
         both = {"password": SECRET, "owner_password": OWNER + " geheim"}
         pdfblood.encrypt(two, file, **both)
         locked = pdfblood.encrypt(pathlib.Path(two).read_bytes(), **both)

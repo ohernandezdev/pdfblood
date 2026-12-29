@@ -18,7 +18,7 @@ from typing import Any, Dict, Iterable, List, Literal, Mapping, Optional, Sequen
 
 from ._document import MOST_RANGES, Source, read_source, spec_of
 from ._messages import Message, UsageError, error_of_all, json_of, parse, warn
-from ._program import Running, Secret
+from ._program import Running, Secret, Told
 from ._types import Compressed, CompressedData, CompressedFile, Form, ImageData, ImageFile, PartData, PartFile
 
 StrPath = Union[str, "os.PathLike[str]"]
@@ -50,7 +50,7 @@ class _Run:
         self.reasons = False
         self.secret: Optional[Secret] = None
         # gets what the program says on standard output, also when the call is interrupted
-        self.told: Optional[List[bytes]] = None
+        self.told: Optional[Told] = None
 
     def __enter__(self) -> "_Run":
         return self
@@ -279,10 +279,11 @@ def extract_images(
     return cast(Union[List[ImageData], List[ImageFile]], images)
 
 
-def _anew(command: str, source: Source, output: Optional[StrPath], overwrite: bool, secret: Secret, arguments: Sequence[str], reports: bool = False) -> Tuple[Optional[bytes], Dict[str, Any]]:
-    """compress, encrypt or decrypt: the bytes, or None when they went to a file, and with `reports` what the program tells.
-    When the call does not end well, whatever the reason, there is no new file."""
-    told: List[bytes] = []
+def _anew(command: str, source: Source, output: Optional[StrPath], overwrite: bool, secret: Secret, arguments: Sequence[str], reports: bool = False) -> Any:
+    """compress, encrypt or decrypt: the path of the new file or its bytes, or with `reports` what the program tells, with these in it.
+    When the call does not end well, whatever the reason, there is no new file. So all is done in here, and who calls this only returns
+    what it gives: an exception from outside, such as that of Ctrl+C, can come between any two calls."""
+    told = Told()
     path = None if output is None else os.path.abspath(output)
     try:
         if secret.problem is not None:
@@ -303,13 +304,22 @@ def _anew(command: str, source: Source, output: Optional[StrPath], overwrite: bo
                 if path is None and made is not None:
                     data = pathlib.Path(made).read_bytes()
         _tell(messages)
-        return data, report
-    except BaseException:
-        if path is not None:
-            _take_back(path, b"".join(told))
-        raise
-    finally:
+        result: Any = data if output is None else pathlib.Path(output)
+        if reports:
+            del report["input"]
+            report.pop("output", None)
+            if result is not None:
+                report["data" if output is None else "output"] = result
+            result = report
         secret.forget()
+        return result
+    except BaseException:
+        try:
+            if path is not None:
+                _take_back(path, told.text())
+        finally:
+            secret.forget()
+        raise
 
 
 def _take_back(path: str, told: bytes) -> None:
@@ -395,14 +405,8 @@ def compress(
         arguments.append("--break-signatures")
     if dry_run:
         arguments.append("--dry-run")
-    data, report = _anew("compress", source, output, overwrite, secret, arguments, reports=True)
-    del report["input"]
-    report.pop("output", None)
-    if output is not None:
-        report["output"] = pathlib.Path(output)
-    elif data is not None:
-        report["data"] = data
-    return cast(Union[Compressed, CompressedData, CompressedFile], report)
+    report: Union[Compressed, CompressedData, CompressedFile] = _anew("compress", source, output, overwrite, secret, arguments, reports=True)
+    return report
 
 
 @overload
@@ -441,8 +445,8 @@ def encrypt(
         arguments += ["--allow", allow if isinstance(allow, str) else ",".join(allow) or "none"]
     if break_signatures:
         arguments.append("--break-signatures")
-    data, _ = _anew("encrypt", source, output, overwrite, secret, arguments)
-    return pathlib.Path(cast(StrPath, output)) if data is None else data
+    made: Union[bytes, pathlib.Path] = _anew("encrypt", source, output, overwrite, secret, arguments)
+    return made
 
 
 @overload
@@ -457,8 +461,8 @@ def decrypt(source: Source, output: Optional[StrPath] = None, *, password: Optio
     """A PDF that opens without a password, of one whose password you have."""
     secret = Secret((password, "the password", "--password-file", False))
     del password
-    data, _ = _anew("decrypt", source, output, overwrite, secret, ["--break-signatures"] if break_signatures else [])
-    return pathlib.Path(cast(StrPath, output)) if data is None else data
+    made: Union[bytes, pathlib.Path] = _anew("decrypt", source, output, overwrite, secret, ["--break-signatures"] if break_signatures else [])
+    return made
 
 
 def _results(found: List[Dict[str, Any]], key: str, into: str, directory: Optional[StrPath]) -> None:

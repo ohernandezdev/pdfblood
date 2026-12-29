@@ -67,17 +67,17 @@ class Counted:
 
     def __enter__(self) -> "Counted":
         self.started = []
-        self.real = subprocess.Popen
+        self.real = subprocess.Popen.__init__
 
-        def start(arguments, *rest, **options):
+        def start(process, arguments, *rest, **options):
             self.started.append(arguments[1:])
-            return self.real(arguments, *rest, **options)
+            self.real(process, arguments, *rest, **options)
 
-        subprocess.Popen = start
+        subprocess.Popen.__init__ = start
         return self
 
     def __exit__(self, *_: object) -> None:
-        subprocess.Popen = self.real
+        subprocess.Popen.__init__ = self.real
 
 
 class Test(unittest.TestCase):
