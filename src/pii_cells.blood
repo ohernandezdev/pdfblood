@@ -235,6 +235,8 @@ priv fn PiiSheet.read_cells(s: PiiSheet, x: PiiLexicon, l: PiiLabel, c: u64, at:
 /// Follows every label of a page by its cells. `open` are the columns of the page before; it gets those of this one.
 pub fn PiiSheet.follow_cells(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>, mut open: Vec<OpenColumn>) {
     let columns: Vec<OpenColumn> = []
+    // whether captions stand under their values here; asked only where one could
+    let under: Option<bool> = .None
     if s.rows.len() > 0 {
         let top = s.t.cells[s.rows[0].to_u64()]
         for c in open {
@@ -320,7 +322,9 @@ pub fn PiiSheet.follow_cells(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHi
         }
         // a caption in small letters right under its value: LAST NAME under ROE
         if ends && s.is_first(l, cell) && s.captioned(cell) is .Some(over) {
-            if s.read_cells(x, l, over, s.t.cells[over].from.to_u64(), HOW_BEFORE, mut hits) {
+            let below = if under is .Some(known) { known } else { s.captions_follow() }
+            under = .Some(below)
+            if below && s.read_cells(x, l, over, s.t.cells[over].from.to_u64(), HOW_BEFORE, mut hits) {
                 continue
             }
         }
@@ -340,6 +344,29 @@ pub fn PiiSheet.follow_cells(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHi
     for c in columns {
         open.push(c)
     }
+}
+
+/// Whether the captions of a page follow their values. In a form with rows of boxes each caption has a value on either side; the
+/// first row tells, which has nothing over it, and the last, which has nothing under it.
+priv fn PiiSheet.captions_follow(mut s: PiiSheet) -> bool {
+    let over: u64 = 0
+    let under: u64 = 0
+    for i in 0..std.num.min(s.labels.len(), 400) {
+        let c = s.t.cells[s.cell_at(s.labels[i].from.to_u64())]
+        if c.from != s.labels[i].from || c.made || s.t.first_letter(s.labels[i].to.to_u64(), c.to.to_u64()) is .Some(_) {
+            continue
+        }
+        let above = s.cell_over(c, 1.2 * c.height)
+        let below = s.cell_under(c.way, c.v1 - 0.3 * c.height, c.u0, c.u1, 2.5 * c.height)
+        // a caption is no value of another
+        let has_above = above is .Some(a) && s.t.cells[a].height > 1.15 * c.height && !s.begins_label(s.token_at(s.t.cells[a].from.to_u64()))
+        let has_below = below is .Some(b) && s.t.cells[b].height > 1.15 * c.height && !s.begins_label(s.token_at(s.t.cells[b].from.to_u64()))
+        if has_above != has_below {
+            over += if has_above { 1 } else { 0 }
+            under += if has_below { 1 } else { 0 }
+        }
+    }
+    over > 0 && over >= under || over == 0 && under == 0
 }
 
 /// The cell right over a small caption, when that is nearer than what stands under it.

@@ -124,6 +124,13 @@ pub fn PiiSheet.new(x: PiiLexicon, move t: PiiText, steps: u64) -> PiiSheet {
             let phrase: str = x.phrases[l.phrase.to_u64()].text.clone()
             streets = streets || phrase.contains("address") || phrase.contains("street")
         }
+        // "CALIFORNIA LICENSE NUMBER" on a paper for a vehicle
+        if l.kind == PII_LICENSE && vins && x.phrases[l.phrase.to_u64()].text == "license no" {
+            let k = first_token(tokens, l.from)
+            if k > 0 && tokens[k - 1].to + 2 >= l.from && x.states.contains(tokens[k - 1].hash) {
+                labels[i] = PiiLabel { from: l.from, to: l.to, kind: PII_PLATE, strength: LABEL_STRONG, phrase: l.phrase }
+            }
+        }
         // "License" in a list of vehicles is that of the vehicle
         if l.kind == PII_LICENSE && l.strength == LABEL_WEAK && vins {
             labels[i] = PiiLabel { from: l.from, to: l.to, kind: PII_PLATE, strength: LABEL_STRONG, phrase: l.phrase }
@@ -200,20 +207,24 @@ priv fn says_one_of(tokens: Vec<PiiToken>, words: [str]) -> bool {
     false
 }
 
-/// The first word that begins at a place or after it.
-@inline(never)
-pub fn PiiSheet.token_at(s: PiiSheet, at: u64) -> u64 {
+priv fn first_token(tokens: Vec<PiiToken>, at: u32) -> u64 {
     let low: u64 = 0
-    let high = s.tokens.len()
+    let high = tokens.len()
     while low < high {
         let middle = (low + high) / 2
-        if s.tokens[middle].from.to_u64() < at {
+        if tokens[middle].from < at {
             low = middle + 1
         } else {
             high = middle
         }
     }
     low
+}
+
+/// The first word that begins at a place or after it.
+@inline(never)
+pub fn PiiSheet.token_at(s: PiiSheet, at: u64) -> u64 {
+    first_token(s.tokens, std.num.min(at, 0xffffffff).to_u32())
 }
 
 /// Whether a label of more than a common word begins with word `k`.

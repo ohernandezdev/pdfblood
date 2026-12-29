@@ -392,6 +392,18 @@ const WIDE_STRIP_LINES: u32 = 3
 /// Blanks of a page that are looked at for this.
 const MOST_STRIP_STEPS: u64 = 3_000_000
 
+/// Whether a blank is no wider than two others between plain words of its run: "2237 Tin Bridge Rd".
+priv fn PiiText.is_plain_blank(t: PiiText, run: PiiRun, at: u64) -> bool {
+    let own = t.boxes[at + 1].x0 - t.boxes[at - 1].x1
+    let alike: u64 = 0
+    for i in run.from.to_u64() + 1..run.to.to_u64() - 1 {
+        if i != at && t.norm[i] == ' ' && is_letter(t.norm[i - 1]) && is_letter(t.norm[i + 1]) && t.boxes[i + 1].x0 - t.boxes[i - 1].x1 > 0.93 * own {
+            alike += 1
+        }
+    }
+    alike >= 2
+}
+
 /// Whether a blank is so wide that no text has it between two words.
 priv fn PiiText.is_far(t: PiiText, i: u64) -> bool {
     t.boxes[i + 1].x0 - t.boxes[i - 1].x1 > 0.8 * (t.boxes[i + 1].bottom - t.boxes[i + 1].top)
@@ -573,7 +585,7 @@ priv fn PiiText.part_columns(mut t: PiiText) {
         let initial = i + 2 == run.to.to_u64() && is_letter(t.norm[i + 1]) && std.bytes.find_byte(t.norm.view_of(), run.from.to_u64(), i, ',') < i
         // "(209) 555-0134" is one number however wide its blank is
         let plain = is_letter_or_digit(t.norm[i - 1]) && is_letter_or_digit(t.norm[i + 1]) || t.norm[i - 1] == '.' || t.norm[i - 1] == ',' || t.norm[i + 1] == '(' || t.norm[i + 1] == '$' || t.norm[i + 1] == '#'
-        let whole = t.norm[i - 1] == ')' && is_digit(t.norm[i + 1]) || t.norm[i - 1] == ',' && is_letter(t.norm[i + 1]) && !t.is_far(i)
+        let whole = t.norm[i - 1] == ')' && is_digit(t.norm[i + 1]) || t.norm[i - 1] == ',' && is_letter(t.norm[i + 1]) && !t.is_far(i) || t.is_plain_blank(run, i)
         if !initial && !whole && same * 4 >= s.lines * 3 && (s.lines >= STRIP_LINES && s.far * 5 >= s.lines || s.lines >= 4 && usual < 0.45 && s.starts == s.lines && s.far > 0 || s.wide && plain && s.lines >= WIDE_STRIP_LINES || s.typed == s.own && s.double > 0 && s.lines >= WIDE_STRIP_LINES && s.starts == s.lines && plain || s.odd >= 2 && s.odd == s.own && s.lines >= WIDE_STRIP_LINES && same == s.lines && plain) {
             t.norm[one.0.to_u64()] = '\t'
             cut = true
