@@ -191,6 +191,8 @@ def tables() -> None:
     # rows of a short table that stand closer to each other than to their head
     check("a short dense table", page([(40, 700, "Last Name"), (110, 700, "First Name"), (230, 700, "City"), *(r for i, (a, b) in enumerate((("Roethlow", "Ava"), ("Brinkley", "Liam"), ("Haverford", "Noah"))) for r in ((40, 684 - 12 * i, a), (110, 684 - 12 * i, b), (230, 684 - 12 * i, "Akron")))]),
           ["name:Roethlow", "name:Ava", "name:Brinkley", "name:Liam", "name:Haverford", "name:Noah"])
+    check("a head over its first name", page([(40, 740, "Pediatric clinic schedule"), (40, 700, "Participant"), (220, 700, "Room"), *(r for i, n in enumerate(("Vandermeer, Marisol", "Okonkwo, Theodore", "Brinkley, Ayodele", "Haverford, Greta")) for r in ((40, 684 - 14 * i, n), (220, 684 - 14 * i, "open")))]),
+          ["name:Vandermeer, Marisol", "name:Okonkwo, Theodore", "name:Brinkley, Ayodele", "name:Haverford, Greta"])
     # who is a minor
     check("pupils", page([(40, 700, "Name"), (200, 700, "Age"), (300, 700, "Guardian"), (40, 686, "Roe, Tobias"), (200, 686, "9"), (300, 686, "Jane Roe")]), ["minor:Roe, Tobias", "name:Jane Roe"])
     check("a birth date of a child", page([(40, 720, "Visit of 05/02/2026"), (40, 700, "Name"), (200, 700, "DOB"), (40, 686, "Roe, Tobias"), (200, 686, "03/14/2017")]), ["date:05/02/2026", "minor:Roe, Tobias", "birth_date:03/14/2017"])
