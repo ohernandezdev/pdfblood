@@ -73,7 +73,7 @@ pdfblood merge    FILE [--pages SPEC] FILE [--pages SPEC]... -o OUT [--force] [-
 pdfblood split    FILE -o DIR [--every N|--ranges SPEC|--bookmarks] [--pages SPEC] [--force] [--json]
 pdfblood rotate   FILE --by 90|180|270 [--pages SPEC] -o OUT [--force] [--json]
 pdfblood pages    FILE --keep SPEC|--drop SPEC -o OUT [--force] [--json]
-pdfblood compress FILE... -o OUT|DIR [--for screen|print|archive] [--max-size SIZE] [--dry-run] [--break-signatures] [--password-file FILE] [--force] [--json]
+pdfblood compress FILE... -o OUT|DIR [--for screen|print|archive] [--max-size SIZE] [--dry-run] [--decrypt] [--break-signatures] [--password-file FILE] [--force] [--json]
 pdfblood encrypt  FILE... -o OUT|DIR [--password-file FILE] [--owner-password-file FILE] [--allow LIST] [--break-signatures] [--force] [--json]
 pdfblood decrypt  FILE... -o OUT|DIR [--password-file FILE] [--break-signatures] [--force] [--json]
 pdfblood from-html FILE.html -o OUT.pdf [--paper SIZE] [--landscape] [--margin LENGTHS] [--base DIR] [--allow DIR]... [--tagged] [--pdf-ua] [--force] [--json]
@@ -441,7 +441,7 @@ what a viewer shows, and `"approximate": true` says so.
 | `places` | the page, `box` (`x0, top, x1, bottom`) and `dpi` across and down of each, at most 1,000 |
 | `error` | why it was not written, or what is damaged in it |
 
-A picture that cannot be read is listed with its error, and the status is 6. Brotli data is not read.
+A picture that cannot be read is listed with its error, and the status is 6. Brotli data is not read. The pictures of a file that needs a password are written without one, with a warning.
 
 ## form
 
@@ -486,7 +486,7 @@ beyond that, by one long value in thousands of places for instance, is refused w
 - scripts are not run: not those that calculate a field, nor those that check or format a value;
 - XFA, a second description of a form, is not read or written. It is left out of the output, which would show old values
   otherwise. A form that is XFA alone is refused;
-- the output of an encrypted file is not encrypted.
+- the output of an encrypted file is not encrypted, which is a warning; `pdfblood encrypt` gives it a password.
 
 **Signed files.** The new values are appended and the bytes that were signed stay as they are, so the signature can still be
 checked; a note says whether its rules allow the change. `--flatten` rewrites the file, and its signatures are gone.
@@ -560,7 +560,7 @@ What a page uses comes whole: a font with all its letters, a form field with the
 the one that it answers. What describes the document as a whole also stays: title, author and metadata, and the titles of bookmarks over
 one that is kept.
 
-**Encryption and signatures.** An encrypted file opens with `PDFBLOOD_PASSWORD`; the output is not encrypted, which is said.
+**Encryption and signatures.** An encrypted file opens with `PDFBLOOD_PASSWORD`; the output is not encrypted, and a warning says so.
 One password serves all files of a `merge`. Signatures hold for the bytes of the original only: they are kept as they are, no
 viewer will take them for valid, and that is said.
 
@@ -625,12 +625,16 @@ with several files `{"files":[...]}` with one for each:
 | `input`, `output`, `pages` | the names of the files; `output` is missing with `--dry-run` |
 | `bytes_before`, `bytes` | the size of the file |
 | `bytes_before_by_kind`, `bytes_by_kind` | the same for `pictures`, `fonts`, `content` and `other` |
+| `encrypted` | `true` when the output needs the password; missing otherwise |
 | `pictures_with_less_detail` | `count`, `pixels_per_inch` and `quality`; missing when nothing was lost |
 | `notes` | what was left out or changed otherwise |
 | `error` | instead of all these, for a file that could not be read |
 
-**Signed files** are refused, because their signatures would not hold: `--break-signatures` goes on all the same. An encrypted file is written without
-encryption, which is said; `encrypt` puts it back. PDF/A stays PDF/A as far as compression goes: metadata stays in the open.
+**Signed files** are refused, because their signatures would not hold: `--break-signatures` goes on all the same.
+
+**Encrypted files** stay encrypted: one that needed a password gets the same one again, now with AES-256, and keeps the permissions that it asked readers for. Only the
+password that was given opens it afterwards; a second one, which pdfblood cannot know, is gone. `--decrypt` writes the file without encryption. One that opens without a password
+has nothing to protect, and is written without encryption, with a warning. PDF/A stays PDF/A as far as compression goes: metadata stays in the open.
 
 ## encrypt, decrypt
 

@@ -44,6 +44,9 @@ shareable extern service Processes {
     @target(os: "linux", os: "macos") fn write(end: i32, @ptr from: [u8], n: u64) -> i64 fails { std.os.Errno } = "write"
     @target(os: "linux", os: "macos") fn poll(@ptr mut set: [u32], n: u64, milliseconds: i32) -> i32 = "poll"
 
+    @target(os: "linux", os: "macos") fn tcgetattr(end: i32, @ptr mut mode: [u64]) -> i32 = "tcgetattr"
+    @target(os: "linux", os: "macos") fn tcsetattr(end: i32, when: i32, @ptr mode: [u64]) -> i32 = "tcsetattr"
+
     @target(os: "linux") fn getrlimit(kind: i32, mut limit: AddressLimit) -> i32 = "getrlimit"
     @target(os: "linux") fn setrlimit(kind: i32, limit: AddressLimit) -> i32 = "setrlimit"
 
@@ -58,6 +61,8 @@ shareable extern service Processes {
     @target(os: "windows") fn file_type(handle: u64) -> u32 = "GetFileType"
     @target(os: "windows") fn query_file(handle: u64, @ptr mut status: [u64], @ptr mut info: [u64], size: u32, class: u32) -> i32 = "NtQueryInformationFile"
     @target(os: "windows") fn standard_handle(which: i32) -> Option<Handle> = "GetStdHandle"
+    @target(os: "windows") fn get_console_mode(handle: Option<Handle>, @ptr mut mode: [u64]) -> i32 = "GetConsoleMode"
+    @target(os: "windows") fn set_console_mode(handle: Option<Handle>, mode: u32) -> i32 = "SetConsoleMode"
     @target(os: "windows") fn read_file(handle: Option<Handle>, @ptr mut into: [u8], n: u32, mut got: Option<WrittenCount>, overlapped: Option<Handle>) -> i32 = "ReadFile"
     @target(os: "windows") fn write_file(handle: Option<Handle>, @ptr from: [u8], n: u32, mut sent: Option<WrittenCount>, overlapped: Option<Handle>) -> i32 = "WriteFile"
     @target(os: "windows") fn own_path(module: u64, @ptr mut into: [u16], n: u32) -> u32 = "GetModuleFileNameW"
@@ -194,6 +199,23 @@ pub fn leave(status: i32) needs { Processes } {
 /// Whether the first process is gone: `first` is its number, on Windows a handle on it.
 pub fn left_alone(first: i32) -> bool needs { Processes } {
     if std.os.target() is .Windows { Processes.wait_for(first.to_u64(), 0) == 0 } else { Processes.parent() != first }
+}
+
+/// How the terminal behind standard input treats what is typed, none when there is no terminal: what the C library has in a `termios`,
+/// which is shorter than this, and on Windows a number.
+pub fn terminal_mode() -> Option<[u64; 9]> needs { Processes } {
+    let mode: [u64; 9] = [0u64; 9]
+    let good = if std.os.target() is .Windows { Processes.get_console_mode(Processes.standard_handle(-10), mut mode) != 0 } else { Processes.tcgetattr(0, mut mode) == 0 }
+    if good { .Some(mode) } else { .None }
+}
+
+/// Sets that at once.
+pub fn set_terminal_mode(mode: [u64; 9]) needs { Processes } {
+    if std.os.target() is .Windows {
+        let _ = Processes.set_console_mode(Processes.standard_handle(-10), (mode[0] & 0xffff_ffff).to_u32())
+    } else {
+        let _ = Processes.tcsetattr(0, 0, mode)
+    }
 }
 
 /// The permissions that new files do not get. From here on the system does not take them away by itself, so that a file can

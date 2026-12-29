@@ -137,10 +137,14 @@ priv fn Graph.data_of(g: Graph, mut doc: Document, i: u32, mut held: Vec<u8>) {
 }
 
 /// Writes the document smaller.
-pub fn Plan.write_smaller(p: Plan, o: EditOptions, mut s: Source, place: Destination, job: Job, mut r: Outcome) -> Renewed needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { PdfError } {
-    let archival = s.archive_part > 0
-    let version = s.version(if s.archive_part == 1 { 4 } else { 5 })
-    let g = read_graph(mut s.doc, s.nameless())
+pub fn Plan.write_smaller(p: Plan, o: EditOptions, mut s: Source, place: Destination, job: Job, secrets: Secrets, mut r: Outcome) -> Renewed needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.tasks.Tasks } fails { PdfError } {
+    // a file that needed a password keeps one
+    let locked = s.doc.is_encrypted() && !o.anew.unlocks && !s.doc.opens_freely()
+    // no part of PDF/A allows encryption, so whatever the metadata claims does not hold
+    let archival = s.archive_part > 0 && !locked
+    let opened = s.archive_part == 1 && !locked
+    let version = s.version(if locked { 7 } else if opened { 4 } else { 5 })
+    let g = read_graph(mut s.doc, s.nameless(), if locked && version.0 == 1 { s.extensions() } else { [] })
     let metadata = s.doc.objs.node(s.doc.objs.lookup(s.doc.catalog(), "Metadata"))
     g.open = if metadata.kind == .Ref { metadata.a } else { 0 }
     if s.wants() is .Some(_) {
@@ -149,11 +153,13 @@ pub fn Plan.write_smaller(p: Plan, o: EditOptions, mut s: Source, place: Destina
     g.pack_all(mut s.doc, archival, o.anew.purpose == FOR_ARCHIVE)
     g.pack_bits(mut s.doc)
     let wanted: Option<Detail> = if o.anew.purpose == FOR_SCREEN { .Some(LEVEL_SCREEN) } else if o.anew.purpose == FOR_PRINT { .Some(LEVEL_PRINT) } else { .None }
-    let options = PdfWriterOptions { packed: s.archive_part != 1, major: version.0, minor: version.1, pack_objects: 1000, pack_bytes: 1_048_576 }
+    let options = PdfWriterOptions { packed: !opened, major: version.0, minor: version.1, pack_objects: 1000, pack_bytes: 1_048_576 }
     let shrunk: Option<Shrunk> = .None
     if o.anew.most > 0 {
         // what it takes without any loss
-        let now = g.measure(mut s, options)
+        // encryption takes up to 32 bytes for each stream, and some 700 for its dictionary
+        let more: u64 = if locked { 1024 + 48 * g.count_streams() } else { 0 }
+        let now = g.measure(mut s, options) + more
         if now > o.anew.most {
             let seen = seen_pictures(mut s, g)
             let fits = false
@@ -178,7 +184,18 @@ pub fn Plan.write_smaller(p: Plan, o: EditOptions, mut s: Source, place: Destina
     where_to.stdout = where_to.stdout || o.anew.dry_run
     let file = p.begin_file(where_to)?
     let w = PdfWriter.new(options)
+    if locked {
+        let lock = try lock_again(mut s.doc, secrets)
+        match move lock {
+            .Ok(l) => w.lock = l
+            .Err(e) => {
+                file.abandon()
+                fail e
+            }
+        }
+    }
     let needed = g.write_all(mut s, mut w) { w => file.take(mut w, []) }
+    w.lock.forget()
     if s.wants() is .Some(_) {
         file.abandon()
         return Renewed {}
@@ -193,8 +210,8 @@ pub fn Plan.write_smaller(p: Plan, o: EditOptions, mut s: Source, place: Destina
         file.abandon()
         fail PdfError.new(.LimitExceeded, "the file cannot be brought to ${o.anew.most} bytes; nothing was written")
     }
-    // what was encrypted is written anew, whatever its size
-    let stays = bytes >= before && !s.doc.is_encrypted()
+    // what loses its encryption is written anew, whatever its size
+    let stays = bytes >= before && (locked || !s.doc.is_encrypted())
     if o.anew.dry_run {
         file.abandon()
     } else if stays {
@@ -210,8 +227,14 @@ pub fn Plan.write_smaller(p: Plan, o: EditOptions, mut s: Source, place: Destina
     if stays {
         r.note(job, "nothing in the file can be made smaller: it is copied as it is")
     }
-    if s.doc.is_encrypted() {
-        r.note(job, "the file is encrypted; the output is not")
+    if locked {
+        made.fields.push_str(",\"encrypted\":true")
+        if !stays {
+            r.note(job, "the output is encrypted as the file is, now with AES-256, and opens with the password that was given and no other")
+        }
+    } else if s.doc.is_encrypted() && !o.anew.unlocks {
+        // it opened without a password
+        r.warn(job, unlocked_words(mut s.doc))
     }
     if !stays {
         g.left_out(mut r, job, needed)
@@ -284,6 +307,14 @@ priv fn Graph.write_all(mut g: Graph, mut s: Source, mut w: PdfWriter, take: (mu
     let root = numbers[g.same_as[g.root.to_u64()].to_u64()]
     w.finish(root, if g.info == 0 { 0 } else { numbers[g.same_as[g.info.to_u64() - 1].to_u64()] }, s.doc.id0.view_of())
     needed
+}
+
+priv fn Graph.count_streams(g: Graph) -> u64 {
+    let n: u64 = 0
+    for item in g.items {
+        n += if item.is_stream { 1 } else { 0 }
+    }
+    n
 }
 
 /// How long the new file is as things are.

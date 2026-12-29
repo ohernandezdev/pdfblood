@@ -52,6 +52,8 @@ pub struct Plan {
     mask: u32 = 0
     /// Who may begin a file: nobody has asked (0), one is being begun (1), or no more are, because the program ends (2).
     gate: std.sync.Atomic<u8> = std.sync.Atomic.new(0u8)
+    /// How the terminal was before a password was asked for, behind a 1 while that lasts.
+    terminal: Vec<std.sync.Atomic<u64>> = []
     /// In the second process, the pipe to the first and what `left_alone` knows that by.
     first: Option<(i32, i32)> = Option.None
 }
@@ -137,7 +139,11 @@ priv fn prepare(move o: EditOptions, program: str, machine: u64, taken: Option<T
     // a form that is only read has no output
     let place = if settled is .Some(d) { d.clone() } else if o.output.len() == 0 { Destination { target: o.output.clone(), temporary: o.output.clone(), replace: false, mode: 0, direct: true } } else if folder { split_place(o.output, o.command)? } else { find_destination(o.output, o.replace, stats)? }
     let room = ceiling(o.max_memory, machine, size)
-    Plan { o, program: program.clone(), inputs, pages, same, stats, place, room, origins, first }
+    let terminal: Vec<std.sync.Atomic<u64>> = []
+    for _ in 0u64..10 {
+        terminal.push(std.sync.Atomic.new(0u64))
+    }
+    Plan { terminal, o, program: program.clone(), inputs, pages, same, stats, place, room, origins, first }
 }
 
 /// Whether a path is that of a directory, or can be none of a file.
@@ -238,11 +244,38 @@ pub fn Plan.begin_file(p: Plan, place: Destination) -> OutputFile needs { std.sy
 }
 
 /// Removes the unfinished file when the program has to end, and sees to it that there is no other after it.
-priv fn Plan.stop_writing(p: Plan) needs { std.sys.Fs } {
+priv fn Plan.stop_writing(p: Plan) needs { std.sys.Fs, Processes } {
+    p.mend_terminal()
     while !p.gate.compare_exchange(0, 2, .SeqCst, .SeqCst).1 {
         continue
     }
     p.place.sweep()
+}
+
+/// Notes how the terminal is, before letters that are typed are no longer shown.
+pub fn Plan.note_terminal(p: Plan) needs { Processes } {
+    if terminal_mode() is .Some(mode) {
+        for k in 0u64..9 {
+            p.terminal[1 + k].store(mode[k], .SeqCst)
+        }
+        p.terminal[0].store(1, .SeqCst)
+    }
+}
+
+/// A password has been read, and the terminal is as it was.
+pub fn Plan.leave_terminal(p: Plan) {
+    p.terminal[0].store(0, .SeqCst)
+}
+
+/// Has the terminal show again what is typed, when the program ends while it asks for a password.
+priv fn Plan.mend_terminal(p: Plan) needs { Processes } {
+    if p.terminal[0].load(.SeqCst) != 0 {
+        let mode: [u64; 9] = [0u64; 9]
+        for k in 0u64..9 {
+            mode[k] = p.terminal[1 + k].load(.SeqCst)
+        }
+        set_terminal_mode(mode)
+    }
 }
 
 /// Waits until the second process closes the pipe; whether it announced its end.
@@ -408,7 +441,7 @@ priv fn Plan.open(p: Plan, i: u64, password: Option<Vec<u8>>, how: Vec<u8>, mut 
                     message_line(mut r.err, job, "error", code_name(e.code), e.message)
                 }
                 if s.doc.is_encrypted() {
-                    r.note(job, "the file is encrypted; the output is not")
+                    r.warn(job, unlocked_words(mut s.doc))
                 }
                 if s.signed {
                     r.note(job, "the file is signed; its signatures do not hold for the output")
@@ -443,6 +476,21 @@ pub fn Source.wants(s: Source) -> Option<u8> {
 pub fn Outcome.note(mut r: Outcome, job: Job, text: str) {
     message_line(mut r.err, job, "note", "", text)
     r.notes.push(if job.named { "${job.name}: $text" } else { text.clone() })
+}
+
+/// The same for what somebody has to know.
+pub fn Outcome.warn(mut r: Outcome, job: Job, text: str) {
+    message_line(mut r.err, job, "warning", "", text)
+    r.notes.push(if job.named { "${job.name}: $text" } else { text.clone() })
+}
+
+/// What there is to say when an encrypted file comes out without encryption.
+pub fn unlocked_words(mut doc: Document) -> str {
+    if doc.opens_freely() {
+        "the file is encrypted, though it opens without a password; the output is not, and the permissions it asked for are gone"
+    } else {
+        "the file is encrypted and needs a password; the output opens without one. pdfblood encrypt gives it one"
+    }
 }
 
 /// Splits pages with repetitions into rounds without: a document that gives a page twice is put in twice.

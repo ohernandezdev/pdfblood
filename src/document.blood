@@ -1701,6 +1701,41 @@ pub fn Document.is_encrypted(doc: Document) -> bool {
     doc.encrypt != 0
 }
 
+/// Whether an encrypted document opens without a password too: it only asks readers to forbid something.
+@inline(never)
+pub fn Document.opens_freely(mut doc: Document) -> bool {
+    let params = doc.encrypt_params(doc.resolve(doc.encrypt))
+    (try open_security(params, .None)) is .Ok(_)
+}
+
+/// The permissions (ISO 32000-2, table 22) that an encrypted document asks readers for, when it was opened with its user password;
+/// none when `password` is that of the owner, who may do everything.
+@inline(never)
+pub fn Document.asked_of(mut doc: Document, password: [u8]) -> Option<u32> {
+    let params = doc.encrypt_params(doc.resolve(doc.encrypt))
+    let key_bytes: u64 = if params.r == 2 { 5 } else { std.num.min(std.num.max(params.length ?? 40, 40), 128).to_u64() / 8 }
+    let user = if params.r >= 5 {
+        let none: Vec<u8> = []
+        let any = false
+        for word in [saslprep(password) ?? [], password.to_vec()] {
+            let n = std.num.min(word.len(), 127)
+            any = any || std.crypto.ct_eq(password_hash(params.r, word.view_of()[..n], params.u.view_of()[32..40], none), params.u.view_of()[..32])
+        }
+        any
+    } else {
+        password_candidates(password).any({ word => unlock_user(params, word, if params.v == 4 { 16 } else { key_bytes }) is .Some(_) })
+    }
+    if !user {
+        return .None
+    }
+    let p = (params.p & 0xffff_ffff).to_u32()
+    if params.r > 2 {
+        return .Some(p | ALLOW_NONE)
+    }
+    // revision 2 has four of them, which stand for those that came later as well
+    .Some(ALLOW_NONE | (if p & 4 != 0 { 0x804 } else { 0 }) | (if p & 8 != 0 { 0x408 } else { 0 }) | p & 0x10 | (if p & 32 != 0 { 0x120 } else { 0 }))
+}
+
 priv fn Document.open_encryption(mut doc: Document, password: Option<Vec<u8>>) fails { PdfError } {
     if doc.encrypt == 0 {
         return

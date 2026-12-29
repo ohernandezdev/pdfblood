@@ -105,8 +105,10 @@ priv fn password_in(path: std.path.OsPath, command: u8) -> Vec<u8> needs { std.s
 
 /// Asks for a password on the terminal, without showing it. None when there is no terminal.
 @inline(never)
-priv fn asked_for(words: str) -> Option<Vec<u8>> needs { std.sys.Stdio, std.sys.Tty } fails { PdfError } {
+priv fn Plan.asked_for(p: Plan, words: str) -> Option<Vec<u8>> needs { std.sys.Stdio, std.sys.Tty, Processes } fails { PdfError } {
+    p.note_terminal()
     let got = try std.sys.Tty.prompt_no_echo(words, 1024)
+    p.leave_terminal()
     match move got {
         .Ok(bytes) => .Some(std.bytes.Bytes.into_vec(move bytes))
         .Err(e) => {
@@ -123,7 +125,7 @@ priv fn asked_for(words: str) -> Option<Vec<u8>> needs { std.sys.Stdio, std.sys.
 
 /// Gets the passwords that the options name. `given` is that of the environment, which a file goes before. What `encrypt`
 /// needs is asked for when nothing names it.
-priv fn Plan.secrets(p: Plan, o: EditOptions, move given: Option<Vec<u8>>) -> Secrets needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { PdfError } {
+priv fn Plan.secrets(p: Plan, o: EditOptions, move given: Option<Vec<u8>>) -> Secrets needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, Processes } fails { PdfError } {
     let s = Secrets { main: given }
     if o.anew.password_file.len() > 0 {
         s.forget()
@@ -137,11 +139,11 @@ priv fn Plan.secrets(p: Plan, o: EditOptions, move given: Option<Vec<u8>>) -> Se
     }
     let tries: u64 = 0
     while s.main is .None {
-        let first = asked_for("New password: ")?
+        let first = p.asked_for("New password: ")?
         let .Some(one) = first else {
             fail password_error("encrypt needs a password: put it into a file for --password-file, or into the environment variable PDFBLOOD_PASSWORD", o.command)
         }
-        let again = asked_for("The same again: ")? ?? []
+        let again = p.asked_for("The same again: ")? ?? []
         let same = std.crypto.ct_eq(one.view_of(), again.view_of())
         wipe(mut again)
         tries += 1
@@ -198,7 +200,7 @@ priv fn names_for(inputs: Vec<Input>) -> Vec<std.path.OsPath> {
 }
 
 /// Runs the command over all files; the exit status.
-pub fn Plan.run_anew(p: Plan, o: EditOptions, password: Option<Vec<u8>>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Random, std.tasks.Tasks } {
+pub fn Plan.run_anew(p: Plan, o: EditOptions, password: Option<Vec<u8>>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, Processes, std.sys.Random, std.tasks.Tasks } {
     let got = try p.secrets(o, password.clone())
     match move got {
         .Err(e) => {
@@ -217,7 +219,7 @@ pub fn Plan.run_anew(p: Plan, o: EditOptions, password: Option<Vec<u8>>) -> u8 n
     }
 }
 
-priv fn Plan.renew_all(p: Plan, o: EditOptions, mut secrets: Secrets) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Random, std.tasks.Tasks } {
+priv fn Plan.renew_all(p: Plan, o: EditOptions, mut secrets: Secrets) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, Processes, std.sys.Random, std.tasks.Tasks } {
     let folder = p.fills_folder()
     let several = p.inputs.len() > 1 || folder
     let names: Vec<std.path.OsPath> = if folder { names_for(p.inputs) } else { [] }
@@ -337,7 +339,7 @@ priv fn change_of(before: u64, after: u64) -> str {
 }
 
 /// One file, read again in another way when it turns out to need that.
-priv fn Plan.renew(p: Plan, o: EditOptions, i: u64, place: Destination, job: Job, mut secrets: Secrets, mut r: Outcome) -> Renewed needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Random, std.tasks.Tasks } fails { PdfError } {
+priv fn Plan.renew(p: Plan, o: EditOptions, i: u64, place: Destination, job: Job, mut secrets: Secrets, mut r: Outcome) -> Renewed needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, Processes, std.sys.Random, std.tasks.Tasks } fails { PdfError } {
     let input = p.inputs[i]
     let piped: Option<Vec<u8>> = .None
     // what is encrypted or packed anew is in memory whole
@@ -402,7 +404,7 @@ pub fn Source.nameless(mut s: Source) -> Vec<(u32, str)> {
 }
 
 /// Opens a file, with a password when it needs one: that of the options or the environment, or one that is asked for.
-priv fn Plan.open_anew(p: Plan, o: EditOptions, input: Input, how: u8, mut secrets: Secrets, mut piped: Option<Vec<u8>>) -> Source needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { PdfError } {
+priv fn Plan.open_anew(p: Plan, o: EditOptions, input: Input, how: u8, mut secrets: Secrets, mut piped: Option<Vec<u8>>) -> Source needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, Processes } fails { PdfError } {
     loop (tries: u64 = 0) {
         let sparse: Option<SparseBytes> = if input.stdin || input.problem.len() > 0 || how != 0 { .None } else { read_sparsely(input.path) }
         let bytes = match move sparse {
@@ -433,7 +435,7 @@ priv fn Plan.open_anew(p: Plan, o: EditOptions, input: Input, how: u8, mut secre
                     std.sys.Stdio.eprintln("That does not open it.")
                 }
                 let words: str = "Password for ${note_text(input.name)}: "
-                let typed = if input.stdin { Option<Vec<u8>>.None } else { asked_for(words)? }
+                let typed = if input.stdin { Option<Vec<u8>>.None } else { p.asked_for(words)? }
                 let .Some(word) = typed else {
                     fail password_error("the document needs a password: put it into a file for --password-file, or into the environment variable PDFBLOOD_PASSWORD", o.command)
                 }
@@ -446,7 +448,7 @@ priv fn Plan.open_anew(p: Plan, o: EditOptions, input: Input, how: u8, mut secre
     }
 }
 
-priv fn Plan.renew_once(p: Plan, o: EditOptions, input: Input, place: Destination, job: Job, how: u8, mut secrets: Secrets, mut piped: Option<Vec<u8>>, mut r: Outcome) -> Round needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Random, std.tasks.Tasks } fails { PdfError } {
+priv fn Plan.renew_once(p: Plan, o: EditOptions, input: Input, place: Destination, job: Job, how: u8, mut secrets: Secrets, mut piped: Option<Vec<u8>>, mut r: Outcome) -> Round needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, Processes, std.sys.Random, std.tasks.Tasks } fails { PdfError } {
     let s = p.open_anew(o, input, how, mut secrets, mut piped)?
     if s.wants() is .Some(way) {
         s.give_back(input, mut piped)
@@ -468,7 +470,7 @@ priv fn Plan.renew_once(p: Plan, o: EditOptions, input: Input, place: Destinatio
         }
         r.note(job, "the file is signed; its signatures do not hold for the output")
     }
-    let made = if o.command == EDIT_COMPRESS { p.write_smaller(o, mut s, place, job, mut r)? } else { p.write_whole(o, mut s, place, job, mut secrets, mut r)? }
+    let made = if o.command == EDIT_COMPRESS { p.write_smaller(o, mut s, place, job, secrets, mut r)? } else { p.write_whole(o, mut s, place, job, mut secrets, mut r)? }
     if s.wants() is .Some(way) {
         s.give_back(input, mut piped)
         return .Again(way)
@@ -495,7 +497,9 @@ priv fn Plan.write_whole(p: Plan, o: EditOptions, mut s: Source, place: Destinat
         }
         w.lock = lock_with(o, secrets)?
         if version.0 == 1 {
-            s.name_extension()
+            let value = s.extensions()
+            let root = s.doc.catalog_number()
+            s.c.set(root, "Extensions", value)
         }
     } else if !s.doc.is_encrypted() {
         r.note(job, "the file was not encrypted")
@@ -534,6 +538,26 @@ priv fn Plan.write_whole(p: Plan, o: EditOptions, mut s: Source, place: Destinat
     Renewed { bytes }
 }
 
+/// The lock for a document that was encrypted and stays so: with the password that opened it, and with the permissions that it asked
+/// that one to keep.
+pub fn lock_again(mut doc: Document, secrets: Secrets) -> Lock needs { std.sys.Random } fails { PdfError } {
+    let given = secrets.main ?? []
+    let asked = doc.asked_of(given)
+    let prepared = try password_bytes(given)
+    wipe(mut given)
+    let .Ok(good) = move prepared else {
+        fail PdfError { code: .UnsupportedFeature, message: "the password of this file has characters that AES-256 does not allow, so the output cannot keep it; nothing was written. --decrypt writes it without encryption", step: .Some(Step.Try { command: "pdfblood compress FILE -o out.pdf --decrypt" }) }
+    }
+    let word = good
+    // whoever opened it as its owner may do everything, and is the only one who can open it now
+    let owner: Option<Vec<u8>> = if asked is .None || asked == .Some(ALLOW_ALL) { .Some(word.clone()) } else { .None }
+    let lock = try Lock.new(word, owner, asked ?? ALLOW_ALL)
+    wipe(mut word)
+    let copy = owner ?? []
+    wipe(mut copy)
+    lock?
+}
+
 /// The lock that the options and the passwords ask for.
 priv fn lock_with(o: EditOptions, secrets: Secrets) -> Lock needs { std.sys.Random } fails { PdfError } {
     let user = password_bytes(secrets.main ?? [])?
@@ -554,9 +578,9 @@ priv fn lock_with(o: EditOptions, secrets: Secrets) -> Lock needs { std.sys.Rand
     lock?
 }
 
-/// Says in the catalog of a PDF 1.7 that it uses revision 6 of the security handler, which came with PDF 2.0: as the extension
-/// of level 8, by which Adobe's programs know it.
-priv fn Source.name_extension(mut s: Source) {
+/// Extensions for the catalog of a PDF 1.7 that uses revision 6 of the security handler, which came with PDF 2.0: beside those that it
+/// has the extension of level 8, by which Adobe's programs know it.
+pub fn Source.extensions(mut s: Source) -> Vec<u8> {
     let catalog = s.doc.catalog()
     let known = s.doc.get(catalog, "Extensions")
     let value: Vec<u8> = []
@@ -576,6 +600,5 @@ priv fn Source.name_extension(mut s: Source) {
         put(mut value, ">>")
     }
     put(mut value, "/ADBE<</BaseVersion/1.7/ExtensionLevel 8>>>>")
-    let root = s.doc.catalog_number()
-    s.c.set(root, "Extensions", value)
+    value
 }

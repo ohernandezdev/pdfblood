@@ -343,6 +343,49 @@ def group_decrypt():
     check("--json", j["input"] == "e.pdf" and j["output"] == "j.pdf" and j["pages"] == 1 and j["bytes"] == (WORK / "j.pdf").stat().st_size and j["bytes_before"] == (WORK / "e.pdf").stat().st_size and j["notes"] == [], j)
 
 
+def group_kept():
+    """What becomes of encryption when a file is made smaller or edited."""
+    for f in sorted(LOCKED.glob("*.pdf")):
+        user = "clave" if f.stem == "ghostscript" else WORD
+        for word in (user, "owner"):
+            r = run("compress", f, "-o", "small.pdf", "--force", PDFBLOOD_PASSWORD=word)
+            data = (WORK / "small.pdf").read_bytes()
+            check(f"{f.name}: compress keeps the password", r.returncode == 0 and b"/Encrypt" in data and run("text", "small.pdf").returncode == 5, r)
+            check(f"{f.name}: and it opens with it", b"opened with the password" in run("text", "small.pdf", PDFBLOOD_PASSWORD=word).stdout)
+            if data != f.read_bytes():
+                check(f"{f.name}: AES-256", opened(WORK / "small.pdf", word) and b"AES-256" in r.stderr, r)
+        r = run("compress", f, "-o", "open.pdf", "--force", "--decrypt", PDFBLOOD_PASSWORD=user)
+        check(f"{f.name}: --decrypt", r.returncode == 0 and b"/Encrypt" not in (WORK / "open.pdf").read_bytes() and not r.stderr, r)
+    (WORK / "a.pdf").write_bytes(sample(more=[stream(b"", b"0 0 m 1 1 l S\n" * 400)] * 3))
+    (WORK / "word.txt").write_text(STRONG)
+    (WORK / "owner.txt").write_text("the owner of it")
+    run("encrypt", "a.pdf", "-o", "e.pdf", "--allow", "print,notes", "--password-file", "word.txt", "--owner-password-file", "owner.txt")
+    run("encrypt", "a.pdf", "-o", "plain.pdf", "--password-file", "word.txt")
+    # longer, so that something can be saved
+    for name in ("e.pdf", "plain.pdf"):
+        (WORK / name).write_bytes((WORK / name).read_bytes() + b"%" + b" " * 3000 + b"\n" + (WORK / name).read_bytes()[-40:].split(b"startxref")[-1].join([b"startxref", b""]))
+    r = run("compress", "e.pdf", "-o", "c.pdf", "--password-file", "word.txt", "--json")
+    o = opened(WORK / "c.pdf", STRONG)
+    check("the permissions stay as well", o["which"] == "user" and allowed(o) == 0xFFFFF2C0 | 0x824 and opened(WORK / "c.pdf", "the owner of it") is None, (r, hex(allowed(o))))
+    check("--json says it", json.loads(r.stdout)["encrypted"] is True and len(json.loads(r.stdout)["notes"]) == 1, r)
+    r = run("compress", "e.pdf", "-o", "c2.pdf", "--password-file", "owner.txt")
+    o = opened(WORK / "c2.pdf", "the owner of it")
+    check("the owner keeps every right", allowed(o) == 0xFFFFFFFC, r)
+    root = o["objects"][o["trailer"]["Root"]][0]
+    check("Adobe's extension", root["Extensions"]["ADBE"]["ExtensionLevel"] == 8, root)
+    most = (WORK / "c.pdf").stat().st_size + 1500
+    r = run("compress", "e.pdf", "-o", "c3.pdf", "--max-size", str(most), "--password-file", "word.txt")
+    check("--max-size counts the encryption", r.returncode == 0 and (WORK / "c3.pdf").stat().st_size <= most and opened(WORK / "c3.pdf", STRONG), r)
+    for args in (["merge", "plain.pdf", "-o"], ["rotate", "plain.pdf", "--by", "90", "-o"], ["pages", "plain.pdf", "--keep", "1", "-o"], ["split", "plain.pdf", "-o"], ["images", "plain.pdf", "-o"]):
+        r = run(*args, "out-" + args[0] + ("" if args[0] in ("split", "images") else ".pdf"), PDFBLOOD_PASSWORD=STRONG)
+        check(f"{args[0]} warns", r.returncode == 0 and b"warning: the file is encrypted and needs a password" in r.stderr, r)
+    form = sample(b"/AcroForm<</Fields[11 0 R]/DA(/F1 9 Tf)/DR<</Font<</F1 5 0 R>>>>>>", [b"<</Type/Annot/Subtype/Widget/FT/Tx/T(name)/Rect[10 10 90 30]/P 3 0 R/DA(/F1 9 Tf)>>"])
+    (WORK / "f.pdf").write_bytes(form)
+    run("encrypt", "f.pdf", "-o", "fe.pdf", PDFBLOOD_PASSWORD=STRONG)
+    r = run("form", "fe.pdf", "--set", "name=x", "-o", "ff.pdf", PDFBLOOD_PASSWORD=STRONG)
+    check("form warns", r.returncode == 0 and b"warning: the file is encrypted and needs a password" in r.stderr, r)
+
+
 def group_files():
     """Several files and directories."""
     for folder in ("in", "in/deep"):
@@ -445,6 +488,25 @@ def group_prompt():
     check("given up", code == 5 and b"no password was given" in shown and not (WORK / "t3.pdf").exists(), (code, shown))
     code, shown = typed(["decrypt", "t.pdf", "-o", "t4.pdf"], [b"wrong\r", word + b"\r"])
     check("asked again", code == 0 and b"does not open" in shown and b"wrong" not in shown and (WORK / "t4.pdf").exists(), (code, shown))
+    import termios
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        for whom in ("the first process", "both"):
+            main, side = pty.openpty()
+            before = termios.tcgetattr(side)
+            p = subprocess.Popen([BIN, "encrypt", "a.pdf", "-o", "t6.pdf"], cwd=WORK, stdin=side, stdout=side, stderr=side, start_new_session=True,
+                                 env={k: v for k, v in os.environ.items() if not k.startswith("PDFBLOOD")})
+            shown, end = b"", time.time() + 10
+            while b"password: " not in shown and time.time() < end:
+                shown += os.read(main, 100)
+            quiet = not termios.tcgetattr(side)[3] & termios.ECHO
+            (os.killpg if whom == "both" else os.kill)(p.pid, number)
+            p.wait(10)
+            while termios.tcgetattr(side) != before and time.time() < end:
+                time.sleep(0.01)
+            after = termios.tcgetattr(side)
+            check(f"the terminal after signal {number} to {whom}", quiet and after == before and p.returncode in (-number, 128 + number), (quiet, p.returncode, after[3], before[3]))
+            os.close(main)
+            os.close(side)
     code, shown = typed(["decrypt", "t.pdf", "-o", "t5.pdf"], [b"a\r", b"b\r", b"c\r", b"d\r", b"e\r"])
     check("three tries", code == 5 and not (WORK / "t5.pdf").exists(), (code, shown))
 

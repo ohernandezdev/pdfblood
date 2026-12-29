@@ -321,7 +321,9 @@ def group_files():
     check("a directory", r.returncode == 6 and [f.get("pages") for f in j] == [1, 2, 3, None] and sorted(os.listdir(WORK / "out")) == ["0.pdf", "1.pdf", "2.pdf"], (r, j))
     run("encrypt", "in/2.pdf", "-o", "e.pdf", PDFBLOOD_PASSWORD="four words that fit")
     r = run("compress", "e.pdf", "-o", "o.pdf", PDFBLOOD_PASSWORD="four words that fit")
-    check("an encrypted file", r.returncode == 0 and b"the output is not" in r.stderr and "Encrypt" not in Pdf((WORK / "o.pdf").read_bytes()).trailer, r)
+    check("an encrypted file stays so", r.returncode == 0 and b"opens with the password" in r.stderr and run("text", "o.pdf").returncode == 5 and b"page 1" in run("text", "o.pdf", PDFBLOOD_PASSWORD="four words that fit").stdout, r)
+    r = run("compress", "e.pdf", "-o", "open.pdf", "--decrypt", PDFBLOOD_PASSWORD="four words that fit")
+    check("but when told otherwise", r.returncode == 0 and "Encrypt" not in Pdf((WORK / "open.pdf").read_bytes()).trailer, r)
     small = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj 3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]>>endobj\n"
     at = len(small)
     small += b"xref\n0 4\n0000000000 65535 f \n" + b"".join(b"%010d 00000 n \n" % small.index(b"%d 0 obj" % i) for i in (1, 2, 3)) + b"trailer<</Size 4/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF" % at
