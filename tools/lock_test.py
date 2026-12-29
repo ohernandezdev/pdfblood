@@ -725,6 +725,49 @@ def group_signatures():
         check(f"{name}: decrypt leaves both signatures as they were", [(s["Contents"], s["Reason"]) for s in both] == [(bytes.fromhex(mark), b"hidden reason")] * 2, (r.stderr, both))
 
 
+def is_whole(data):
+    """Whether deflated data is all there, by zlib and the standard: what is left of its checksum has to be how the right one begins."""
+    unpack = zlib.decompressobj(-15)
+    try:
+        plain = unpack.decompress(data[2:])
+    except zlib.error:
+        return False
+    return unpack.eof and zlib.adler32(plain).to_bytes(4, "big").startswith(unpack.unused_data[:4])
+
+
+def group_ends():
+    """Damage at each of the last bytes of a page: changed, cut off, and with the end of the data too early, so that only a part of a
+    checksum is left, and not the right one. What encrypt locks here comes out of the lock as it went in, so nothing hangs on chance."""
+    content = zlib.compress(WORDS * 40)
+    cases = {"whole": content}
+    for n in range(1, 17):
+        cases[f"byte {n} from the end"] = content[:-n] + bytes([content[-n] ^ 1]) + content[len(content) - n + 1:]
+    for n in range(1, 7):
+        cases[f"{n} bytes cut off"] = content[:-n]
+    for n in range(1, 4):
+        cases[f"{n} wrong bytes for the checksum"] = content[:-4] + bytes(b ^ 0x55 for b in content[-4:])[:n]
+        cases[f"the last of {n} is wrong"] = content[:-4] + content[-4:][:n - 1] + bytes([content[-5 + n] ^ 1])
+    seen = set()
+    for name, data in cases.items():
+        whole = is_whole(data)
+        seen.add(whole)
+        (WORK / "a.pdf").write_bytes(sample().replace(b"<</Length %d>>\nstream\n%s" % (len(WORDS), WORDS), b"<</Filter/FlateDecode/Length %d>>\nstream\n%s" % (len(data), data)))
+        run("encrypt", "a.pdf", "-o", "e.pdf", "--force", PDFBLOOD_PASSWORD=STRONG)
+        r = run("decrypt", "e.pdf", "-o", "d.pdf", "--force", PDFBLOOD_PASSWORD=STRONG)
+        check(f"{name}: decrypt", r.returncode == (0 if whole else 6) and (b"page 1: part of the page" in r.stderr) != whole, r)
+        kept = Pdf((WORK / "d.pdf").read_bytes())
+        check(f"{name}: decrypt keeps the bytes", kept.get(kept.trailer["Root"], "Pages", "Kids")[0] is not None and data in kept.bytes, len(data))
+        for source, more in (("a.pdf", {}), ("e.pdf", {"PDFBLOOD_PASSWORD": STRONG})):
+            r = run("compress", source, "-o", "c.pdf", "--force", "--for", "archive", **more)
+            check(f"{name}: compress of {source}", r.returncode == 0 and (b"is damaged, and stays as it was" in r.stderr) != whole, r)
+            if more:
+                r = run("decrypt", "c.pdf", "-o", "c-open.pdf", "--force", **more)
+                check(f"{name}: compress does not make it look whole", r.returncode == (0 if whole else 6), r)
+            else:
+                check(f"{name}: compress does not make it look whole", whole or data in (WORK / "c.pdf").read_bytes(), len(data))
+    check("some are whole and some are not", seen == {True, False})
+
+
 def group_missing():
     """A page whose content is not in the file, as when the end of a file is cut off: all commands that write it say so."""
     (WORK / "a.pdf").write_bytes(sample().replace(b"/Contents 4 0 R", b"/Contents 94 0 R"))
@@ -754,7 +797,11 @@ def group_told():
     run("encrypt", "z.pdf", "-o", "ze.pdf", PDFBLOOD_PASSWORD=STRONG)
     data = bytearray((WORK / "ze.pdf").read_bytes())
     hit = next(m.end() for m in re.finditer(rb"/FlateDecode/Length \d+>>\nstream\n", data))
-    data[hit + 60] ^= 1
+    # in the 16 bytes before the data proper: that changes this one bit of the page and no more. Elsewhere it would make 16 bytes of it random
+    data[hit + 9] ^= 1
+    page = bytearray(zlib.compress(WORDS * 40))
+    page[9] ^= 1
+    check("that bit does damage", not is_whole(page))
     (WORK / "hurt.pdf").write_bytes(data)
     good = run("decrypt", "ze.pdf", "-o", "good.pdf", PDFBLOOD_PASSWORD=STRONG)
     r = run("decrypt", "hurt.pdf", "-o", "hurt-d.pdf", PDFBLOOD_PASSWORD=STRONG)
