@@ -604,11 +604,13 @@ who wrote the rules has seen them; only their totals were looked at while the ru
 |---|---|
 | SSN, EIN, cards, IBAN, NPI, DEA, passport lines, Medicare, immigration numbers, IP and MAC addresses | 100 % |
 | routing numbers, record numbers, accounts, telephones, plates | 98 to 99 % |
-| dates 95 %, licences 95 %, names 94 %, devices 94 %, VIN 93 %, addresses 92 %, e-mail 90 %, birth dates 88 % (the rest of them as another date) | |
-| ages over 89: 75 %, visa numbers 75 %, passport numbers 65 %, numbers of health plans 50 %, minors 42 % (half of the others as a name), driver's licences 20 % | weak: whether they are found depends on the paper |
-| all | 90 % |
+| birth dates 97 %, dates 95 %, licences 95 %, names 95 %, addresses 95 %, devices 94 %, VIN 93 %, e-mail 90 % | |
+| visa numbers 83 %, ages over 89: 75 %, passport numbers 65 %, minors 62 % (most of the others with a word more, or as a name), numbers of health plans 51 %, driver's licences 20 % | weak: whether they are found depends on the paper |
+| all | 92 % |
 
-Of 100 values fewer than one is given in part. The weak ones are weak because a table whose heads pdfblood does not know loses all of its numbers: look at the pages yourself. In 4,756 pages of public documents no number with
+Of 100 values fewer than one is given in part. The weak ones are weak because a table whose heads pdfblood does not know loses all of its numbers. On 40 further made papers, most of them tables of offices, 91 % was found, and in 17 of the 40
+nothing was missed. So expect a miss in more than half of such papers. The lines of type `look` help: of 114 made papers with a miss 79 had one, and seven in ten of the missed values were on a page with one; of 161 papers without a miss 35 had one too,
+and 22 of 4,756 public pages. In 4,756 pages of public documents no number with
 a check digit was false but one that passes by chance; about one in eight of the different names listed there is no person (a guess from 75 of them, by eye). `tools/pii_make.py` makes documents and counts.
 
 ## redact
