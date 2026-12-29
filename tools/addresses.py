@@ -18,8 +18,8 @@ import zipfile
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OWNER = "ohernandezdev"
 REPOSITORY = f"{OWNER}/pdfblood"
-# other projects the docs may link to, each checked by hand: the language pdfblood is written in
-LINKED = {"anomalyco/blood"}
+# other projects the docs may link to, each checked by hand: the language pdfblood is written in, and the bucket for Scoop
+LINKED = {"anomalyco/blood", f"{OWNER}/scoop-bucket"}
 # what stands before /pdfblood in paths of files
 KINDS = ("linux-x64", "linux-arm64", "darwin-arm64", "win32-x64", "macos-arm64", "windows-x64")
 DIRECTORIES = {"", ".", "..", "bin", "build", "skills", "native", "wasm", "npm", "python", "Programs", "homebrew", "scoop", "pypi", *KINDS, *(f"pdfblood-{k}" for k in KINDS), "scripts", "target", "$target", "linux-$target", "$folder", "pdfblood-$kind"}
