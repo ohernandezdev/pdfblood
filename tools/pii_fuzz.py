@@ -37,8 +37,41 @@ def text(rng, n):
     return "".join(out)
 
 
+def cell(rng, kind):
+    """What a column of a list holds: now and then something else, or cut."""
+    digits = lambda n: "".join(rng.choice("0123456789") for _ in range(n))  # noqa: E731
+    word = lambda: rng.choice(["Roe", "Tserendorj", "Smith", "de la", "O'Brien", "Zhvania", "MARIA", "Lee", "Grant", "Mr", "Jane"])  # noqa: E731
+    value = [
+        lambda: f"{word()}, {word()}", word, lambda: f"{word()} {word()}", lambda: rng.choice("ABKT") + digits(7), lambda: digits(rng.choice([5, 8, 9])),
+        lambda: rng.choice(["19", "20"]) + digits(2) + rng.choice(["01", "0314", "1231", "1399"]), lambda: f"{digits(2)}/{digits(2)}/{digits(4)}", lambda: f"03/{digits(2)}/", lambda: digits(2) + "MAR" + digits(2),
+        lambda: f"NM1*IL*1*{word()}*{word()}***34*{digits(9)}~", lambda: f"DMG*D8*{digits(8)}*F~", lambda: f"PID|1|{digits(5)}|||{word()}^{word()}||{digits(8)}", lambda: f"NAD+FL+++{word()}:{word()}'", lambda: f"DTM+329:{digits(6)}'",
+        lambda: ",".join([word(), word(), digits(8), digits(9)]), lambda: digits(8) + "-", lambda: f"{digits(9)}{word():<12}{digits(8)}M", lambda: rng.choice(["NM103", "DMG02", "NM104"]),
+    ][kind % 18]()
+    if rng.random() < 0.06:
+        value = value[: rng.randrange(len(value) + 1)] if rng.random() < 0.7 else text(rng, 1)
+    return value
+
+
+def table(rng):
+    """Rows and columns of a list of people, with or without heads, some cells of two lines."""
+    kinds = [rng.randrange(18) for _ in range(rng.choice([1, 2, 3, 5]))]
+    wide, high = rng.choice([60, 110, 180]), rng.choice([9, 12, 20])
+    rows = [[rng.choice(["Name", "DOB", "ID", "Cognome", "Surname", "First Initial", "Effective Date", "DL #", "Zzyx", "SSN", "Child", "Placas"]) for _ in kinds]] * (rng.random() < 0.7)
+    rows += [[cell(rng, k) for k in kinds] for _ in range(rng.choice([2, 5, 9, 40]))]
+    ops = [b"BT /F1 8 Tf"]
+    for i, row in enumerate(rows):
+        for j, words in enumerate(row):
+            for part, words in enumerate(words.split(",", 1) if rng.random() < 0.05 else [words]):
+                words = words.replace("\n", " ").encode("cp1252", "replace").replace(b"\\", b"\\\\").replace(b"(", b"\\(").replace(b")", b"\\)")
+                ops.append(b"1 0 0 1 %d %d Tm (%s) Tj" % (30 + wide * j, 770 - high * i - 9 * part, words))
+    ops.append(b"ET")
+    return b"\n".join(ops)
+
+
 def page(rng):
     """A page with its words at places by chance, or in rows and columns."""
+    if rng.random() < 0.4:
+        return table(rng)
     ops = [b"BT /F1 8 Tf"]
     way = rng.random()
     for i in range(rng.choice([1, 3, 30, 200])):

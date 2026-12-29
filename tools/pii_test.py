@@ -247,6 +247,8 @@ def columns() -> None:
         rows = [(40, 740, "Patient: Marisol Vandermeer"), (300, 740, "DOB: 03/14/1962"), (40, 700, "Seen by"), (220, 700, "Termination Date"), (40, 686, "Greta Haverford"), (220, 686, day)]
         got = finds(save("days.pdf", pages(lines(*rows))), "--profile", "hipaa")["findings"]
         check(f"{day} under a head for a day", [f["value"] for f in got if f["type"] == "date"], [day])
+    # a number that breaks off at the end of the page
+    check("a day and a dash at the very end", brief(finds(save("end.pdf", pages(lines((40, 700, "SSN: 412-68-3075"), (40, 680, "20260314-")))))), ["ssn:412-68-3075", "date:20260314"])
     # the rest of a column of passports and of names
     rows = [(x, 700 - 14 * i, v) for i, row in enumerate([("Name", "Passport No."), ("Vandermeer, Marisol", "549803224"), ("Okonkwo, Theodore", "A87683257"), ("Grant, Will", "CFT2W0132"), ("Haverford, Greta", "T9000412"), ("Halloran, Bram", "G7385982")]) for x, v in zip((40, 220), row)]
     got = brief(finds(save("fill.pdf", pages(lines(*rows)))))
