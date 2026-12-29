@@ -201,7 +201,12 @@ priv fn PiiSheet.is_full_name(s: PiiSheet, x: PiiLexicon, first: u64, last: u64)
     }
     // "Martin Luther King Boulevard", "the Jane Roe Foundation"
     if last + 1 < s.tokens.len() && s.gap(last) <= 1 && s.t.byte_at(s.tokens[last].to.to_u64()) == ' ' && s.tokens[last + 1].form & TOKEN_CAPITAL != 0 && !s.begins_label(last + 1) {
-        return false
+        // in a line of capitals that says nothing, if the word is one of the language and none for a street or a firm
+        let next = s.tokens[last + 1]
+        let plain = next.form & TOKEN_ALL_CAPITALS != 0 && s.tokens[end].form & TOKEN_ALL_CAPITALS != 0 && (x.no_name.contains(next.hash) || next.form & TOKEN_DIGITS != 0) && !x.streets.contains(next.hash) && !is_one_of(next.hash, FIRM_WORDS)
+        if !plain {
+            return false
+        }
     }
     if first > 0 && s.gap(first - 1) == 0 && s.t.byte_at(s.tokens[first - 1].to.to_u64()) == ' ' {
         let p = s.tokens[first - 1]
@@ -285,6 +290,10 @@ priv fn PiiSheet.judge_column(s: PiiSheet, x: PiiLexicon, column: Vec<u32>, mut 
     let ten: Vec<(u32, bool)> = []
     let named: Vec<(u64, u64)> = []
     let known: u64 = 0
+    // cells of one word, those that are first names, and how many of these mean nothing else
+    let words: u64 = 0
+    let singles: Vec<u64> = []
+    let plain: u64 = 0
     // "Jane Roe, Akron" in half of the cells says what the comma is for in all of them
     let towns: u64 = 0
     for i in column {
@@ -309,6 +318,16 @@ priv fn PiiSheet.judge_column(s: PiiSheet, x: PiiLexicon, column: Vec<u32>, mut 
                 continue
             }
             k = s.pass_number(k, end)
+            // one word, a first name
+            let only = k + 1 >= s.tokens.len() || s.tokens[k + 1].from.to_u64() >= end || s.tokens[k + 1].to - s.tokens[k + 1].from == 1 && (k + 2 >= s.tokens.len() || s.tokens[k + 2].from.to_u64() >= end)
+            if only && s.tokens[k].form & TOKEN_CAPITAL != 0 && s.tokens[k].form & TOKEN_DIGITS == 0 {
+                words += 1
+                let sort = x.first_name(s.tokens[k].hash)
+                if sort > 0 {
+                    singles.push(k)
+                    plain += if sort == 2 { 1 } else { 0 }
+                }
+            }
             if s.tokens[k].form & TOKEN_CAPITAL != 0 && s.name(x, k, form) is .Some(last) {
                 let stop = s.tokens[last].to.to_u64()
                 let rest = s.t.first_letter(stop, end) is .Some(p) && s.t.byte_at(stop) != ',' && s.t.byte_at(stop) != ' '
@@ -331,6 +350,12 @@ priv fn PiiSheet.judge_column(s: PiiSheet, x: PiiLexicon, column: Vec<u32>, mut 
                     hits.push(PiiHit { from: from.to_u32(), to: c.to, kind: list.1, sure: if one.1 { SURE_HIGH } else { SURE_MEDIUM }, how: HOW_COLUMN | (if one.1 { HOW_CHECK } else { HOW_WRONG }), phrase: NO_PHRASE })
                 }
             }
+        }
+    }
+    // a column of first names, such as those of children or of people whose surnames stand beside them
+    if singles.len() > COLUMN_CELLS && singles.len() * 10 >= words * 7 && words * 10 >= column.len() * 6 && plain * 10 >= singles.len() * 7 {
+        for k in singles {
+            hits.push(PiiHit { from: s.tokens[k].from, to: s.tokens[k].to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_COLUMN, phrase: NO_PHRASE })
         }
     }
     // a column of names: most cells are such words, and enough of them known ones

@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
-"""Writes src/data/person_names.blood: first names of the 1990 census and surnames of the 2010 census of the United States. Both are
-works of the federal government and free of copyright.
+"""Writes src/data/person_names.blood: first names of the 1990 census and surnames of the 2010 census of the United States, works of
+the federal government and free of copyright, and first names of children born in New York City since 2011, which the city gives without
+restrictions on their use (Administrative Code, section 23-502).
 
     python3 scripts/gen_name_data.py FOLDER [SURNAMES]
                                     with dist.female.first and dist.male.first from
                                                 https://www2.census.gov/topics/genealogy/1990surnames/
                                     and Names_2010Census.csv out of names.zip from
                                                 https://www2.census.gov/topics/genealogy/2010surnames/
+                                    and newborns.csv from
+                                                https://data.cityofnewyork.us/resource/25th-nujf.csv?$limit=100000
 
 A name is kept as 16 bits of its hash in the bucket that other bits of it say: two bytes for each, and one word in many thousands is
 taken for a name by chance."""
 
 import csv
 import pathlib
+import re
 import sys
 
 folder = pathlib.Path(sys.argv[1])
@@ -46,9 +50,11 @@ def literal(data: bytes) -> str:
 
 
 first = {line.split()[0].lower() for file in ("dist.female.first", "dist.male.first") for line in (folder / file).read_text().splitlines()}
+newborn = {re.sub("[^a-z]", "", row["nm"].lower()) for row in csv.DictReader((folder / "newborns.csv").open())}
+first |= newborn
 rows = list(csv.reader((folder / "Names_2010Census.csv").open(encoding="latin-1")))[1:]
 last = {row[0].lower() for row in rows[:most] if row[0] != "ALL OTHER NAMES"}
-out = f'''// Written by scripts/gen_name_data.py from the files of the censuses of 1990 and 2010 (census.gov, public domain). Do not edit.
+out = f'''// Written by scripts/gen_name_data.py from files of the census (census.gov) and of New York City (data.cityofnewyork.us). Do not edit.
 namespace pdfblood
 
 /// {len(first)} first names, and {len(last)} surnames.

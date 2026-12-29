@@ -288,16 +288,19 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-## United States Census Bureau: frequent first names and surnames of the 1990 census
+## Names of people: United States Census Bureau and New York City
 
 ```text
-Frequently occurring first names and surnames of the 1990 census, from
-https://www2.census.gov/topics/genealogy/1990surnames/ (dist.female.first, dist.male.first,
-dist.all.last), cut to the most frequent and without their figures. Written by
-scripts/gen_name_data.py.
+First names of the 1990 census, from https://www2.census.gov/topics/genealogy/1990surnames/
+(dist.female.first, dist.male.first), and the 20,000 most frequent surnames of the 2010 census,
+from https://www2.census.gov/topics/genealogy/2010surnames/. Works of the federal government of
+the United States, not subject to copyright there (17 U.S.C. 105).
 
-A work of the federal government of the United States, not subject to copyright there
-(17 U.S.C. 105).
+First names of children born in New York City since 2011: Popular Baby Names, Department of
+Health and Mental Hygiene (DOHMH), from https://data.cityofnewyork.us/d/25th-nujf. Provided by
+the City of New York without restrictions on its use (Administrative Code, section 23-502).
+
+Changed: only hashes of the names are kept, without their figures, by scripts/gen_name_data.py.
 ```
 
 ## Blood standard library
