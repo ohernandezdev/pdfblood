@@ -73,8 +73,8 @@ priv fn PiiSheet.mark_others(s: PiiSheet, mut taken: Vec<u8>, mut known: Vec<Kno
             continue
         }
         let c = s.cell_at(l.from.to_u64())
-        let end = s.t.cells[c].to
-        if end - s.t.cells[c].from <= HEAD_LETTERS {
+        let end = s.cell(c).to
+        if end - s.cell(c).from <= HEAD_LETTERS {
             labelled.insert(c.to_u32(), true)
         } else {
             // in a sentence only what follows it
@@ -86,7 +86,7 @@ priv fn PiiSheet.mark_others(s: PiiSheet, mut taken: Vec<u8>, mut known: Vec<Kno
     let left = false
     let last: Option<PiiCell> = .None
     for row in s.rows {
-        let c = s.t.cells[row.to_u64()]
+        let c = s.cell(row.to_u64())
         if c.made || c.to <= c.from {
             continue
         }
@@ -147,8 +147,8 @@ priv fn PiiSheet.loose_number(s: PiiSheet, k: u64) -> Option<u64> {
     let mixed: u64 = 0
     let j = k
     while j < s.tokens.len() && j < k + 5 {
-        let w = s.tokens[j]
-        if w.form & TOKEN_DIGITS == 0 || j > k && (w.from != s.tokens[j - 1].to + 1 || s.t.norm[w.from.to_u64() - 1] != ' ' && s.t.norm[w.from.to_u64() - 1] != '-') {
+        let w = s.tok(j)
+        if w.form & TOKEN_DIGITS == 0 || j > k && (w.from != s.tok(j - 1).to + 1 || s.t.norm[w.from.to_u64() - 1] != ' ' && s.t.norm[w.from.to_u64() - 1] != '-') {
             break
         }
         for i in w.from.to_u64()..w.to.to_u64() {
@@ -167,17 +167,17 @@ priv fn PiiSheet.loose_number(s: PiiSheet, k: u64) -> Option<u64> {
     if j == k || j == k + 2 && years == 2 || mixed > 1 {
         return .None
     }
-    let end = s.tokens[j - 1].to.to_u64()
+    let end = s.tok(j - 1).to.to_u64()
     // "1 80053" is a count and a code, and few digits are a number of anything
-    if j > k + 1 && s.tokens[k].to - s.tokens[k].from < 2 || letters == 0 && digits < 7 {
+    if j > k + 1 && s.tok(k).to - s.tok(k).from < 2 || letters == 0 && digits < 7 {
         return .None
     }
     // no part of an amount, a time, a path or a longer word
     // a plate on a page that speaks of vehicles
-    if s.vehicles && j == k + 1 && digits >= 3 && letters >= 2 && letters <= 3 && digits + letters >= 6 && digits + letters <= 7 && s.tokens[k].form & TOKEN_ALL_CAPITALS != 0 && s.t.clear_before(s.tokens[k].from.to_u64()) && s.t.clear_after(end) {
+    if s.vehicles && j == k + 1 && digits >= 3 && letters >= 2 && letters <= 3 && digits + letters >= 6 && digits + letters <= 7 && s.tok(k).form & TOKEN_ALL_CAPITALS != 0 && s.t.clear_before(s.tok(k).from.to_u64()) && s.t.clear_after(end) {
         return .Some(k)
     }
-    let clear = s.t.clear_before(s.tokens[k].from.to_u64()) && s.t.clear_after(end)
+    let clear = s.t.clear_before(s.tok(k).from.to_u64()) && s.t.clear_after(end)
     if clear && digits >= 6 && digits <= 16 && letters <= 4 { .Some(j - 1) } else { .None }
 }
 
@@ -188,14 +188,14 @@ priv fn PiiSheet.is_somebody(s: PiiSheet, x: PiiLexicon, k: u64, end: u64) -> bo
     let plain = false
     let families: u64 = 0
     for j in k..end + 1 {
-        let h = s.tokens[j].hash
+        let h = s.tok(j).hash
         if j == end && x.has(T_STREET, h) || x.has(T_NO_NAME, h) {
             return false
         }
         plain = plain || x.first_name(h) == 2
         if !given && is_given(h) {
             given = true
-        } else if s.tokens[j].to - s.tokens[j].from > 1 && !x.is_word(h) {
+        } else if s.tok(j).to - s.tok(j).from > 1 && !x.is_word(h) {
             families += if is_surname(h) { 2 } else { 1 }
         }
     }
@@ -225,7 +225,7 @@ pub fn PiiPage.look(p: PiiPage, x: PiiLexicon, years: PiiYears, hits: Vec<PiiHit
     let now = years.now()
     let k: u64 = 0
     while k < s.own {
-        let w = s.tokens[k]
+        let w = s.tok(k)
         let from = w.from.to_u64()
         let last = k
         if !is_free(taken, from, w.to.to_u64()) {
@@ -236,7 +236,7 @@ pub fn PiiPage.look(p: PiiPage, x: PiiLexicon, years: PiiYears, hits: Vec<PiiHit
         let kind: u8 = 0
         if w.form & TOKEN_DIGITS != 0 && x.date(s.t, from, true) is .Some(d) {
             let year = s.year_of(x, from, d.to)
-            while last + 1 < s.own && s.tokens[last + 1].from.to_u64() < d.to {
+            while last + 1 < s.own && s.tok(last + 1).from.to_u64() < d.to {
                 last += 1
             }
             // "4.8-5.6 01" is none: a year in full, or a month in letters or between strokes
@@ -246,13 +246,13 @@ pub fn PiiPage.look(p: PiiPage, x: PiiLexicon, years: PiiYears, hits: Vec<PiiHit
         } else if w.form & TOKEN_DIGITS != 0 {
             if s.loose_number(k) is .Some(end) {
                 last = end
-                found = is_free(taken, from, s.tokens[end].to.to_u64())
+                found = is_free(taken, from, s.tok(end).to.to_u64())
                 kind = 2
             }
         } else if w.form & TOKEN_CAPITAL != 0 && (is_given(w.hash) || is_surname(w.hash) && !x.is_word(w.hash)) {
             if s.name(x, k, NameForm { strict: true, single: false, comma: true }) is .Some(end) {
                 last = end
-                found = is_free(taken, from, s.tokens[end].to.to_u64()) && s.is_somebody(x, k, end)
+                found = is_free(taken, from, s.tok(end).to.to_u64()) && s.is_somebody(x, k, end)
                 kind = 3
             }
         }
@@ -260,7 +260,7 @@ pub fn PiiPage.look(p: PiiPage, x: PiiLexicon, years: PiiYears, hits: Vec<PiiHit
             // what stands on every page is said once
             let value: u64 = 0
             for j in k..last + 1 {
-                value = pair_hash(value, s.tokens[j].hash)
+                value = pair_hash(value, s.tok(j).hash)
             }
             if !seen.contains(value) {
                 seen.insert(value, true)
@@ -268,7 +268,7 @@ pub fn PiiPage.look(p: PiiPage, x: PiiLexicon, years: PiiYears, hits: Vec<PiiHit
                 look.numbers += if kind == 2 { 1 } else { 0 }
                 look.names += if kind == 3 { 1 } else { 0 }
                 if look.boxes.len() < MOST_BOXES {
-                    s.t.areas(from, s.tokens[last].to.to_u64(), mut look.boxes)
+                    s.t.areas(from, s.tok(last).to.to_u64(), mut look.boxes)
                 }
             }
         }

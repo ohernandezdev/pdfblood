@@ -8,7 +8,7 @@ pub fn tells_person(x: PiiLexicon, h: PiiHit) -> bool {
         return false
     }
     if h.kind == PII_NAME && h.phrase != NO_PHRASE && h.sure == SURE_HIGH {
-        let phrase: str = x.phrases[h.phrase.to_u64()].text.clone()
+        let phrase: str = x.said(h.phrase)
         return phrase.contains("patient") || phrase.contains("decedent") || phrase.contains("insured") || phrase.contains("subscriber")
     }
     h.kind == PII_SSN || h.kind == PII_ITIN || h.kind == PII_MEDICARE || h.kind == PII_MEDICAID || h.kind == PII_MRN || h.kind == PII_BIRTH || h.kind == PII_DRIVER || h.kind == PII_PASSPORT || h.kind == PII_HEALTH_PLAN || h.kind == PII_CARD || h.kind == PII_GREEN_CARD || h.kind == PII_VISA || h.kind == PII_MINOR
@@ -30,7 +30,7 @@ pub fn PiiPage.dates_of_person(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>)
     let found = false
     let k: u64 = 0
     while k < s.tokens.len() {
-        let w = s.tokens[k]
+        let w = s.tok(k)
         k += 1
         let from = w.from.to_u64()
         if !s.t.clear_before(from) || !(w.form & TOKEN_DIGITS != 0 && is_digit(s.t.norm[from]) && w.to - w.from <= 9 || x.has(T_MONTH, w.hash)) {
@@ -39,7 +39,7 @@ pub fn PiiPage.dates_of_person(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>)
         let .Some(d) = x.date(s.t, from, false) else { continue }
         add_hit(mut hits, PiiHit { from: w.from, to: d.to.to_u32(), kind: PII_DATE, sure: SURE_MEDIUM, how: HOW_PERSON, phrase: NO_PHRASE })
         found = true
-        while k < s.tokens.len() && s.tokens[k].from.to_u64() < d.to {
+        while k < s.tokens.len() && s.tok(k).from.to_u64() < d.to {
             k += 1
         }
     }
@@ -201,12 +201,12 @@ priv fn is_of_grown(x: PiiLexicon, h: PiiHit) -> bool {
     if h.phrase == NO_PHRASE {
         return false
     }
-    let phrase: str = x.phrases[h.phrase.to_u64()].text.clone()
+    let phrase: str = x.said(h.phrase)
     phrase.contains("guardian") || phrase.contains("parent") || phrase.contains("mother") || phrase.contains("father") || phrase.contains("coach") || phrase.contains("contact")
 }
 
 priv fn is_part_of_name(x: PiiLexicon, h: PiiHit) -> bool {
-    h.phrase != NO_PHRASE && is_part_phrase(x.phrases[h.phrase.to_u64()].text)
+    h.phrase != NO_PHRASE && is_part_phrase(x.said(h.phrase))
 }
 
 /// Makes minors of the names beside an age of less than eighteen, or beside a grade of a school: in the column of a table that
@@ -219,7 +219,7 @@ priv fn PiiPage.tell_young(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) {
     let heads: Vec<PiiCell> = []
     for l in s.labels {
         if l.kind == PII_AGE && heads.len() < 20 {
-            let c = s.t.cells[s.cell_at(l.from.to_u64())]
+            let c = s.cell(s.cell_at(l.from.to_u64()))
             // "age 16" in a sentence is no head
             if c.to - c.from <= 16 {
                 add_to(mut heads, c)
@@ -228,7 +228,7 @@ priv fn PiiPage.tell_young(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) {
     }
     for w in s.tokens {
         if (w.hash == word_hash("grade") || w.hash == word_hash("gr")) && heads.len() < 20 {
-            let c = s.t.cells[s.cell_at(w.from.to_u64())]
+            let c = s.cell(s.cell_at(w.from.to_u64()))
             if c.to - c.from <= 12 {
                 add_to(mut heads, c)
             }
@@ -248,7 +248,7 @@ priv fn PiiPage.tell_young(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) {
         if heads.len() > 0 {
             let b = p.box_of(h, h.from.to_u64())
             if s.is_young_row(heads, b) is .Some(c) {
-                let u = s.t.cells[c.to_u64()].u0
+                let u = s.cell(c.to_u64()).u0
                 let far = if b.x0 < u { u - b.x0 } else { 4.0 * (b.x0 - u) }
                 let old = distance.lookup(c.to_u64()) ?? float_key(1000000.0)
                 if float_key(far) < old {
@@ -274,7 +274,7 @@ priv fn PiiSheet.is_young_row(s: PiiSheet, heads: Vec<PiiCell>, b: SmallBox) -> 
     let high = b.bottom - b.top
     let k = s.first_row(b.top - 0.5 * high)
     while k < s.rows.len() {
-        let c = s.t.cells[s.rows[k].to_u64()]
+        let c = s.cell(s.rows[k].to_u64())
         k += 1
         if c.v0 > b.top + 0.5 * high {
             break
@@ -299,7 +299,7 @@ priv fn PiiSheet.is_young_row(s: PiiSheet, heads: Vec<PiiCell>, b: SmallBox) -> 
 priv fn PiiSheet.says_young(s: PiiSheet, from: u64, to: u64) -> bool {
     let k = s.token_at(to)
     for j in k..std.num.min(k + 4, s.tokens.len()) {
-        let w = s.tokens[j]
+        let w = s.tok(j)
         if w.from.to_u64() > to + 14 || w.form & TOKEN_CAPITAL != 0 {
             return false
         }
@@ -317,8 +317,8 @@ priv fn PiiSheet.says_young(s: PiiSheet, from: u64, to: u64) -> bool {
         // a number by itself says nothing: a word for age before it, years after it, or commas and brackets around it
         let before = s.t.norm[w.from.to_u64() - 1]
         let after = s.t.byte_at(w.to.to_u64())
-        let named = j > k && (s.tokens[j - 1].hash == word_hash("age") || s.tokens[j - 1].hash == word_hash("aged"))
-        let years = j + 1 < s.tokens.len() && s.tokens[j + 1].from - w.to <= 2 && is_one_of(s.tokens[j + 1].hash, "year years yr yrs yo")
+        let named = j > k && (s.tok(j - 1).hash == word_hash("age") || s.tok(j - 1).hash == word_hash("aged"))
+        let years = j + 1 < s.tokens.len() && s.tok(j + 1).from - w.to <= 2 && is_one_of(s.tok(j + 1).hash, "year years yr yrs yo")
         // "Liam Miller, 8" where the page is about children
         // but "Barlow, Joel, 8" is a line of an index
         let listed = s.schools && std.bytes.find_byte(s.t.norm.view_of(), from, to, ',') >= to && j == k && before == ' ' && s.t.byte_at(to) == ',' && after < ' '
@@ -342,14 +342,14 @@ pub fn PiiSheet.passports_of_countries(s: PiiSheet, x: PiiLexicon, mut hits: Vec
     let countries: Map<u64, bool> = Map.new()
     fill_words(mut countries, COUNTRY_WORDS, true)
     for k in 1..s.own {
-        let w = s.tokens[k]
+        let w = s.tok(k)
         let long = w.to - w.from
         if long < 7 || long > 9 || w.form & TOKEN_DIGITS == 0 || !s.t.clear_after(w.to.to_u64()) {
             continue
         }
         let digits = s.t.figures(w.from.to_u64(), w.to.to_u64()).len()
-        let p = s.tokens[k - 1]
-        let short = p.hash == word_hash("s") && k > 1 && s.tokens[k - 2].hash == word_hash("u")
+        let p = s.tok(k - 1)
+        let short = p.hash == word_hash("s") && k > 1 && s.tok(k - 2).hash == word_hash("u")
         if digits < 6 || w.from - p.to > 4 || !(short || countries.contains(p.hash) && p.form & TOKEN_CAPITAL != 0) {
             continue
         }
@@ -367,15 +367,15 @@ pub fn PiiSheet.born_names(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
         }
         let last = s.token_at(h.from.to_u64())
         // over the words for birth
-        while last > 0 && is_one_of(s.tokens[last - 1].hash, "b born dob d o birth date of") {
+        while last > 0 && is_one_of(s.tok(last - 1).hash, "b born dob d o birth date of") {
             last -= 1
         }
-        if last == 0 || h.from - s.tokens[last - 1].to > 22 {
+        if last == 0 || h.from - s.tok(last - 1).to > 22 {
             continue
         }
         last -= 1
         let clean = true
-        for j in s.tokens[last].to.to_u64()..s.tokens[last + 1].from.to_u64() {
+        for j in s.tok(last).to.to_u64()..s.tokens[last + 1].from.to_u64() {
             let b = s.t.norm[j]
             clean = clean && (b == ' ' || b == ',' || b == '-' || b == '(' || b == '.' || b == OTHER_SIGN || b == '\n' && s.t.home.len() > 0)
         }
@@ -383,12 +383,12 @@ pub fn PiiSheet.born_names(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
             continue
         }
         let k = last
-        while k > 0 && last - k < NAME_WORDS && s.gap(k - 1) == 0 && s.tokens[k - 1].form & TOKEN_DIGITS == 0 {
+        while k > 0 && last - k < NAME_WORDS && s.gap(k - 1) == 0 && s.tok(k - 1).form & TOKEN_DIGITS == 0 {
             k -= 1
         }
         while k < last {
-            if s.tokens[k].form & TOKEN_CAPITAL != 0 && s.name(x, k, NameForm { strict: true, single: false, comma: true }) is .Some(end) && end == last {
-                add_hit(mut hits, PiiHit { from: s.tokens[k].from, to: s.tokens[last].to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_BORN, phrase: NO_PHRASE })
+            if s.tok(k).form & TOKEN_CAPITAL != 0 && s.name(x, k, NameForm { strict: true, single: false, comma: true }) is .Some(end) && end == last {
+                add_hit(mut hits, PiiHit { from: s.tok(k).from, to: s.tok(last).to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_BORN, phrase: NO_PHRASE })
                 break
             }
             k += 1
