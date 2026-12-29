@@ -63,6 +63,10 @@ pub struct PiiSheet {
     /// It speaks of travelers with their papers, and of children.
     travels: bool
     schools: bool
+    /// It says "child" several times.
+    children: bool
+    /// It speaks of health insurance.
+    insured: bool
     /// It is a print of codes, each with a stroke before its value: NAM/ROE,JANE DOB/19620314.
     codes: bool
     /// It speaks of vehicles.
@@ -163,7 +167,7 @@ pub fn PiiSheet.new(x: PiiLexicon, move t: PiiText, steps: u64) -> PiiSheet {
     while own > 0 && tokens[own - 1].from >= t.heads {
         own -= 1
     }
-    PiiSheet { t, tokens, own, labels, rows, steps, personal, subjects, travels, schools, codes: count_codes(t) >= 6, vehicles, streets, accounts: count_word(tokens, "account") >= 3 }
+    PiiSheet { t, tokens, own, labels, rows, steps, personal, subjects, travels, schools, children: count_word(tokens, "child") + count_word(tokens, "children") >= 2, insured, codes: count_codes(t) >= 6, vehicles, streets, accounts: count_word(tokens, "account") >= 3 }
 }
 
 /// Codes of three capitals and a stroke right before a value.
@@ -790,7 +794,7 @@ priv fn PiiSheet.read_at(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabe
     if s.begins_label(s.token_at(at)) {
         return .None
     }
-    if end == 0 || !clear && (l.strength == LABEL_WEAK || t.figures(at, end).len() < 5) || l.strength == LABEL_WEAK && !way.colon && !(way.cell && s.is_whole_head(l) && (kind == PII_DEVICE || kind == PII_LICENSE || s.personal)) && !(s.personal && s.says_number(l)) {
+    if end == 0 || !clear && (l.strength == LABEL_WEAK || t.figures(at, end).len() < 5) || l.strength == LABEL_WEAK && !way.colon && !(way.cell && s.is_whole_head(l) && (kind == PII_DEVICE || kind == PII_LICENSE || s.personal)) && !(s.personal && s.says_number(l)) && !(s.insured && kind == PII_HEALTH_PLAN && t.figures(at, end).len() >= 6) {
         return .None
     }
     // SN 1997ck is a star
@@ -850,7 +854,7 @@ priv fn PiiSheet.read_name(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLa
     if k >= s.tokens.len() {
         return .None
     }
-    let named = phrase.contains("name") && l.strength == LABEL_STRONG || phrase_is_one_of(phrase, PART_PHRASES)
+    let named = phrase.contains("name") && l.strength == LABEL_STRONG || is_part_phrase(phrase)
     let title = phrase_is_one_of(phrase, TITLE_PHRASES)
     if title {
         if way.cell || way.line || way.colon {
@@ -875,6 +879,10 @@ priv fn PiiSheet.read_name(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLa
             return .None
         }
     }
+    // "PT CANAVERAL" is a port
+    if phrase == "pt" && !way.colon && !s.subjects.1 && !s.says_number(l) {
+        return .None
+    }
     // words of sentences in Spanish: "el nombre de Alcalá de Henares"
     // and "Nombre" over a list of towns
     if !(way.colon || s.personal && (way.cell || way.line) && s.is_whole_head(l)) && phrase_is_one_of(phrase, ["nombre", "nombres", "apellido", "apellidos", "surnames", "family", "given"]) {
@@ -897,7 +905,7 @@ priv fn PiiSheet.read_name(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLa
     // the column of the doctors has their surnames alone, if they are no words
     let doctor = (way.cell || way.line) && phrase_is_one_of(phrase, DOCTOR_PHRASES) && !x.is_word(s.tokens[first].hash) && (s.tokens[first].form & TOKEN_ALL_CAPITALS == 0 || is_surname(s.tokens[first].hash))
     let closing = way.line && phrase_is_one_of(phrase, CLOSING_PHRASES) && x.first_name(s.tokens[first].hash) == 2
-    let single = titled || named && phrase_is_one_of(phrase, PART_PHRASES) || doctor || closing || l.kind == PII_MINOR && (way.colon || way.cell || way.line) && !x.is_word(s.tokens[first].hash)
+    let single = titled || named && is_part_phrase(phrase) || doctor || closing || l.kind == PII_MINOR && (way.colon || way.cell || way.line) && !x.is_word(s.tokens[first].hash)
     let .Some(last) = s.name(x, first, NameForm { strict: !trusted, single, comma: !titled }) else { return .None }
     let from = s.tokens[first].from.to_u64()
     let to = s.tokens[last].to.to_u64()
@@ -911,6 +919,10 @@ priv fn PiiSheet.read_name(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLa
         if rest < run.to && !column && after != ',' && after != '(' && after != ';' && !s.begins_label(last + 1) && !is_one_of(s.tokens[last + 1].hash, ["and", "date"]) && !(after == ' ' && s.t.byte_at(to + 1) == '&') {
             return .None
         }
+    }
+    // "Dep. Roe" is all that the cell says of somebody
+    if first > k && last == first && way.cell {
+        from = s.tokens[k].from.to_u64()
     }
     hit(from, to, l.kind, if trusted && !title && phrase != "author" { SURE_HIGH } else { SURE_MEDIUM }, 0)
 }

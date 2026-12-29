@@ -48,9 +48,15 @@ pub fn PiiPage.dates_of_person(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>)
     }
 }
 
+/// The year of a file that has no date but birth dates: whoever is a child by it was one when the file was made, unless the
+/// file is younger than this program.
+const LEAST_YEAR: u64 = 2026
+
 /// Counts of the years of full dates in a file: the year in which most of it was written is told by them.
 pub struct PiiYears {
     counts: Vec<u32> = Vec.filled(250, 0u32)
+    /// The year in which the file says it was made; 0 for none.
+    made: u64 = 0
 }
 
 pub fn PiiYears.read(mut y: PiiYears, x: PiiLexicon, page: PiiPage, hits: Vec<PiiHit>) {
@@ -119,7 +125,9 @@ priv fn PiiYears.usual(y: PiiYears) -> u64 {
 /// Makes minors of the names that stand beside the birth date of one: on its line, the nearest before it.
 pub fn PiiPage.tell_minors(p: PiiPage, x: PiiLexicon, years: PiiYears, mut hits: Vec<PiiHit>) {
     p.tell_young(x, mut hits)
-    let now = years.usual()
+    // a list of nothing but birth dates is as old as its file
+    let told = years.usual()
+    let now = if told > 0 { told } else if years.made > 2001 { years.made } else { LEAST_YEAR }
     if now == 0 || p.sheets[0].t.boxes.len() == 0 {
         return
     }
@@ -146,7 +154,7 @@ pub fn PiiPage.tell_minors(p: PiiPage, x: PiiLexicon, years: PiiYears, mut hits:
         let near: f32 = 1000000.0
         for j in (if i > 40 { i - 40 } else { 0 })..std.num.min(i + 40, count) {
             let o = hits[j]
-            if o.kind != PII_NAME && o.kind != PII_MINOR || o.sure < SURE_MEDIUM {
+            if o.kind != PII_NAME && o.kind != PII_MINOR || o.sure < SURE_MEDIUM || is_of_grown(x, o) {
                 continue
             }
             let b = p.box_of(o, o.from.to_u64())
@@ -183,8 +191,17 @@ pub fn PiiPage.tell_minors(p: PiiPage, x: PiiLexicon, years: PiiYears, mut hits:
     }
 }
 
+/// "Parent/Guardian Name", "Coach": whoever stands under it is not the child.
+priv fn is_of_grown(x: PiiLexicon, h: PiiHit) -> bool {
+    if h.phrase == NO_PHRASE {
+        return false
+    }
+    let phrase: str = x.phrases[h.phrase.to_u64()].text.clone()
+    phrase.contains("guardian") || phrase.contains("parent") || phrase.contains("mother") || phrase.contains("father") || phrase.contains("coach") || phrase.contains("contact")
+}
+
 priv fn is_part_of_name(x: PiiLexicon, h: PiiHit) -> bool {
-    h.phrase != NO_PHRASE && phrase_is_one_of(x.phrases[h.phrase.to_u64()].text, PART_PHRASES)
+    h.phrase != NO_PHRASE && is_part_phrase(x.phrases[h.phrase.to_u64()].text)
 }
 
 /// Makes minors of the names beside an age of less than eighteen, or beside a grade of a school: in the column of a table that
@@ -217,7 +234,7 @@ priv fn PiiPage.tell_young(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) {
     let young_at: Vec<bool> = Vec.filled(hits.len(), false)
     for i in 0..hits.len() {
         let h = hits[i]
-        if h.kind != PII_NAME && h.kind != PII_MINOR || h.sure < SURE_MEDIUM {
+        if h.kind != PII_NAME && h.kind != PII_MINOR || h.sure < SURE_MEDIUM || is_of_grown(x, h) {
             continue
         }
         let t: PiiSheet = p.sheets[h.sheet()]
@@ -298,7 +315,7 @@ priv fn PiiSheet.says_young(s: PiiSheet, from: u64, to: u64) -> bool {
         // "Liam Miller, 8" where the page is about children
         // but "Barlow, Joel, 8" is a line of an index
         let listed = s.schools && std.bytes.find_byte(s.t.norm.view_of(), from, to, ',') >= to && j == k && before == ' ' && s.t.byte_at(to) == ',' && after < ' '
-        return named || years || listed || j == k && before == '(' && after == ')'
+        return named || years || listed || j == k && (before == '(' && after == ')' || (s.schools || s.children) && before == '-' && w.from.to_u64() == to + 1 && after < ' ')
     }
     false
 }

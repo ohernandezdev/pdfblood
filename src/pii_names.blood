@@ -4,7 +4,7 @@ namespace pdfblood
 
 const NAME_WORDS: u64 = 5
 /// Words that end the name of an organisation.
-const FIRM_WORDS: [str; 71] = ["hmo", "ppo", "epo", "pharmaceuticals", "laboratories", "technologies", "airlines", "gmbh", "ag", "plc", "pvt", "pty", "sarl", "bv", "nv", "lp", "inc", "llc", "llp", "corp", "corporation", "company", "co", "ltd", "bank", "hospital", "university", "college", "school", "center", "centre", "clinic", "department", "agency", "association", "institute", "foundation", "county", "city", "state", "services", "group", "insurance", "court", "pharmacy", "partners", "trust", "fund", "committee", "church", "realty", "properties", "mortgage", "lending", "logistics", "consulting", "electric", "plumbing", "construction", "associates", "enterprises", "holdings", "solutions", "systems", "industries", "supply", "motors", "foods", "hotel", "farms", "productions"]
+const FIRM_WORDS: [str; 77] = ["hmo", "ppo", "epo", "pharmaceuticals", "laboratories", "technologies", "airlines", "lines", "courier", "freight", "transit", "borough", "township", "gmbh", "ag", "plc", "pvt", "pty", "sarl", "bv", "nv", "lp", "inc", "llc", "llp", "corp", "corporation", "company", "co", "ltd", "bank", "hospital", "university", "college", "school", "center", "centre", "clinic", "department", "agency", "association", "institute", "foundation", "county", "city", "state", "services", "group", "insurance", "court", "pharmacy", "partners", "trust", "fund", "committee", "church", "realty", "properties", "mortgage", "lending", "logistics", "consulting", "electric", "plumbing", "construction", "associates", "enterprises", "holdings", "solutions", "systems", "industries", "supply", "motors", "foods", "hotel", "farms", "productions"]
 /// Parties of a case: the name can stand before the word.
 /// Words that are heads of a column or a box and nothing else.
 pub const HEAD_PHRASES: [str; 14] = ["family", "given", "last", "first", "middle", "subject", "born", "party", "person", "individual", "date", "from", "to", "through"]
@@ -17,6 +17,11 @@ const DOCTOR_PHRASES: [str; 12] = ["attending", "attending physician", "physicia
 /// Words that stand before a name and are no part of it, and words after it.
 const LEAD_WORDS: [str; 18] = ["mbr", "dn", "dk", "dq", "name", "or", "and", "i", "thanks", "hi", "hello", "dear", "attn", "attention", "re", "by", "insured", "patient"]
 const TAIL_WORDS: [str; 10] = ["date", "etal", "et", "etux", "ttee", "trustee", "trs", "est", "estate", "dec"]
+/// Whether a phrase asks for one part of a name, be it that of a child or of a driver.
+pub fn is_part_phrase(phrase: str) -> bool {
+    phrase_is_one_of(phrase, PART_PHRASES) || phrase.ends_with(" last name") || phrase.ends_with(" first name") || phrase.ends_with(" middle name") || phrase.ends_with(" given name") || phrase.ends_with("s surname")
+}
+
 /// Common words that are followed only where a colon stands after them.
 const PROSE_PHRASES: [str; 16] = ["by", "from", "to", "cc", "re", "parent", "child", "member", "son", "daughter", "brother", "sister", "husband", "wife", "beneficiary", "recipient"]
 const CLOSING_PHRASES: [str; 15] = ["thanks", "thank you", "many thanks", "best", "cheers", "sincerely", "respectfully", "respectfully submitted", "very truly yours", "yours truly", "sincerely yours", "regards", "best regards", "kind regards", "signature"]
@@ -113,8 +118,20 @@ pub fn PiiSheet.name(s: PiiSheet, x: PiiLexicon, k: u64, form: NameForm) -> Opti
             j += 1
             continue
         }
+        // "Eun-woo Yoon": the second half of a first name is small
+        if j > k && w.form & (TOKEN_CAPITAL | TOKEN_DIGITS) == 0 && long > 1 && w.from == s.tokens[j - 1].to + 1 && s.t.norm[w.from.to_u64() - 1] == '-' && s.tokens[j - 1].form & TOKEN_CAPITAL != 0 && last == .Some(j - 1) {
+            last = .Some(j)
+            j += 1
+            continue
+        }
+        // "van der Merwe": of two small words the second is looked at with the first
+        let second = if j == k && j + 2 < n && x.particles.contains(w.hash) && s.gap(j) == 0 && x.particles.contains(s.tokens[j + 1].hash) { j + 2 } else { j + 1 }
+        if j == k && second == j + 2 && w.form & TOKEN_CAPITAL == 0 && s.gap(j + 1) == 0 && s.tokens[j + 1].form & TOKEN_CAPITAL == 0 && s.tokens[second].form & TOKEN_CAPITAL != 0 && s.tokens[second].form & TOKEN_DIGITS == 0 && (form.single || form.comma && s.t.byte_at(s.tokens[second].to.to_u64()) == ',') {
+            j += 2
+            continue
+        }
         // "von Hagen, Florian", "d'Aubigny, Bastien" under a head for names
-        if j == k && w.form & TOKEN_CAPITAL == 0 && !form.strict && j + 1 < n && s.gap(j) == 0 && s.tokens[j + 1].form & TOKEN_CAPITAL != 0 && (x.particles.contains(w.hash) || w.hash == word_hash("ap")) && s.t.byte_at(s.tokens[j + 1].to.to_u64()) == ',' && form.comma {
+        if j == k && w.form & TOKEN_CAPITAL == 0 && !form.strict && j + 1 < n && s.gap(j) == 0 && s.tokens[j + 1].form & TOKEN_CAPITAL != 0 && (x.particles.contains(w.hash) || w.hash == word_hash("ap")) && (s.t.byte_at(s.tokens[j + 1].to.to_u64()) == ',' && form.comma || form.single) {
             j += 1
             continue
         }
