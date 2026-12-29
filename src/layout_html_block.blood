@@ -656,8 +656,20 @@ pub fn Layout.block_inside(mut l: Layout, s: Styles, b: u32, ask: Ask, within: W
         let (low, high) = l.flows[inner.flow].slot(inner.y, l.faces[box.text.to_u64()].line, inner.x, inner.x + room)
         pushed = if s.texts[box.text.to_u64()].rtl { high - inner.x - room } else { low - inner.x }
     }
+    let lead = if box.extra != 0 && box.kind == .Block { l.marker_above(s, box.extra) } else { 0.0 }
     if box.para != 0 {
+        let floats = l.flows[within.flow].list.len()
         let out = l.lines(s, b, box.para, inside, inner, frame, ask.y)
+        let more = lead - (out.base - frame.top())
+        if !l.push && lead > 0.0 && is_set(out.base) && more > CLOSE {
+            // the marker reaches higher than the first line, which goes down until both have one baseline
+            l.stack.truncate(mark)
+            l.flows[within.flow].cut(floats)
+            let lower = frame
+            lower.padding.top += more
+            out = l.lines(s, b, box.para, Ask { y: inside.y + more, ..inside }, Within { y: inner.y + more, ..inner }, lower, ask.y)
+            out.h += more
+        }
         l.insets.truncate(old_insets)
         if l.push {
             l.stack.truncate(mark)
@@ -665,7 +677,7 @@ pub fn Layout.block_inside(mut l: Layout, s: Styles, b: u32, ask: Ask, within: W
         }
         state = FlowState { y: out.h, base: out.base, base_last: out.base_last }
     } else if box.first != 0 {
-        state = l.children(s, b, inside, inner, frame, ask.y, state)
+        state = l.children(s, b, inside, inner, frame, ask.y, state, lead)
         l.insets.truncate(old_insets)
         if l.push {
             l.stack.truncate(mark)
@@ -817,8 +829,10 @@ priv fn root_part(box: LayBox) -> bool {
     box.kind != .Block || box.flags & (LAY_FLOAT | LAY_OUT | LAY_INLINE) != 0
 }
 
-/// The children of a block container, one below the other. `strip` is where its border box begins on the strip.
-pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Within, frame: Frame, strip: f64, start: FlowState) -> FlowState {
+/// The children of a block container, one below the other. `strip` is where its border box begins on the strip, and `lead` how far
+/// the marker of a list item reaches above its baseline: the child with the first line goes down when it does not reach that far.
+pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Within, frame: Frame, strip: f64, start: FlowState, lead: f64) -> FlowState {
+    let lowered = false
     let state = start
     let rtl = s.texts[l.boxes[b.to_u64()].text.to_u64()].rtl
     let align = s.texts[l.boxes[b.to_u64()].text.to_u64()].align
@@ -1119,6 +1133,15 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
                 continue
             }
         }
+        let above = l.frags[out.frag.to_u64()].base.to_f64()
+        if lead > 0.0 && !lowered && !is_set(state.base) && box.kind == .Block && is_set(above) && lead - above > CLOSE {
+            lowered = true
+            l.stack.truncate(from.stack)
+            l.flows[flow].cut(from.floats)
+            state = from.state
+            forced_y = y + lead - above
+            continue
+        }
         prior = from
         prior_frag = out.frag
         let moved = relative_shift(s, st, ask.room, ask.tall, rtl)
@@ -1348,13 +1371,25 @@ pub fn Layout.beside_floats(mut l: Layout, s: Styles, c: u32, ask: Ask, within: 
 
 // ---------------------------------------------------------------- list markers
 
+/// How far the line of a marker reaches above its baseline.
+priv fn Layout.marker_above(mut l: Layout, s: Styles, marker: u32) -> f64 {
+    let st = l.style(s, marker)
+    if st.bullet == .None {
+        let own = l.frags[l.lay(s, marker, Ask { room: 0.0, w: l.content_widths(s, marker).most }).to_u64()].base.to_f64()
+        if is_set(own) {
+            return own
+        }
+    }
+    l.faces[st.text.to_u64()].above
+}
+
 /// Puts the marker of a list item beside its first line.
 pub fn Layout.put_marker(mut l: Layout, s: Styles, b: u32, marker: u32, frame: Frame, right: f64, pushed: f64, state: FlowState) {
     let st = l.style(s, marker)
     let face = l.faces[st.text.to_u64()]
     let rtl = s.texts[l.boxes[b.to_u64()].text.to_u64()].rtl
     let line = l.faces[l.boxes[b.to_u64()].text.to_u64()]
-    let base = if is_set(state.base) { state.base } else { frame.top() + line.above }
+    let base = if is_set(state.base) { state.base } else { frame.top() + std.f64.max(line.above, l.marker_above(s, marker)) }
     let f: u32 = 0
     let x = 0.0
     let w = 0.0
@@ -1386,10 +1421,11 @@ pub fn bullet_top(face: LineFont) -> f64 {
 }
 
 /// An item with nothing but a marker is as high as its line.
-pub fn Layout.marker_line(l: Layout, s: Styles, b: u32, frame: Frame, state: FlowState) -> f64 {
+pub fn Layout.marker_line(mut l: Layout, s: Styles, b: u32, frame: Frame, state: FlowState) -> f64 {
     if is_set(state.base) {
         0.0
     } else {
-        l.faces[l.boxes[b.to_u64()].text.to_u64()].line + frame.down()
+        let line = l.faces[l.boxes[b.to_u64()].text.to_u64()]
+        line.line + std.f64.max(l.marker_above(s, l.boxes[b.to_u64()].extra) - line.above, 0.0) + frame.down()
     }
 }

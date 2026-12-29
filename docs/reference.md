@@ -607,6 +607,8 @@ transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
   the usual margins or those of `--margin`. What `@page` says about the paper comes too late for them, as in browsers. `vw` and `vh` are parts of the area of the first page.
 - Where a picture is missing, its `alt` stands, or its `title`, 16 pixels further to the right, where browsers draw a sign. So the rest of the page
   stands where it does there.
+- Counters and markers of lists have all styles that CSS Counter Styles defines, from `lower-roman` to `trad-chinese-formal`, `ethiopic-numeric` and `thai`.
+  The spelled ones of East Asia go to 9999; from there on the figures stand one by one. `@counter-style` and `symbols()` are not supported, which is said.
 - A row of a table that fits on a page is not cut, and a heading stays with what follows it. `tr { break-inside: auto }` and
   `h1, h2, h3, h4, h5, h6 { break-after: auto }` allow it.
 - Paper cannot scroll: text that a reader could only reach by scrolling a box with `overflow: auto` or `scroll` is not shown. A warning

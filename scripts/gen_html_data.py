@@ -234,6 +234,10 @@ currentcolor transparent min-content max-content fit-content to at closest-side 
 dense subgrid auto-fill auto-fit minmax fr counter counters attr open-quote close-quote no-open-quote no-close-quote
 disc square decimal decimal-leading-zero lower-roman upper-roman lower-alpha upper-alpha lower-latin upper-latin lower-greek armenian
 georgian hebrew cjk-decimal hiragana katakana disclosure-open disclosure-closed
+upper-armenian lower-armenian hiragana-iroha katakana-iroha cjk-earthly-branch cjk-heavenly-stem cjk-ideographic
+japanese-informal japanese-formal korean-hangul-formal korean-hanja-informal korean-hanja-formal
+simp-chinese-informal simp-chinese-formal trad-chinese-informal trad-chinese-formal ethiopic-numeric
+arabic-indic bengali cambodian devanagari gujarati gurmukhi kannada khmer lao malayalam mongolian myanmar oriya persian tamil telugu thai tibetan
 vertical-rl vertical-lr sideways-rl sideways-lr tb tb-rl lr lr-tb rl
 calc min max clamp var env rgb rgba hsl hsla hwb lab lch oklab oklch color-mix srgb srgb-linear light-dark
 linear-gradient radial-gradient conic-gradient repeating-linear-gradient repeating-radial-gradient repeating-conic-gradient
