@@ -15,6 +15,8 @@ Every command, its output, and how pdfblood decides. The [README](../README.md) 
 - [images](#images)
 - [form](#form)
 - [merge, split, rotate, pages](#merge-split-rotate-pages)
+- [compress](#compress)
+- [encrypt, decrypt](#encrypt-decrypt)
 - [from-html](#from-html)
 
 What pdfblood does with damaged and hostile files is in [robustness.md](robustness.md).
@@ -575,6 +577,86 @@ same bytes. Only one document is held in memory at a time, and the data of large
 Checked on 1,616 PDFs from public test collections, many of them odd or damaged: 82 were refused with a reason. The pages of
 the others look the same to the pixel and give the same text after they were merged, split, turned and put in another order,
 as far as Poppler can draw them (it cannot in 17), but for 28 damaged files.
+
+## compress
+
+```sh
+pdfblood compress report.pdf -o small.pdf                      # nothing is lost
+pdfblood compress report.pdf -o small.pdf --for screen         # pictures about 150 pixels an inch
+pdfblood compress report.pdf -o small.pdf --max-size 5MB       # the best pictures with which it fits
+pdfblood compress reports -o smaller                           # every PDF of a directory, under its own name
+pdfblood compress report.pdf --dry-run                         # what would come of it; nothing is written
+```
+
+Nothing leaves the computer. The file that is read is never changed, and the new one is never larger: when nothing can be saved it is a copy.
+
+**Without `--for` and `--max-size` nothing that is seen or read is lost.** Pages look the same to the pixel; text, links, bookmarks, form fields, tags,
+layers, attachments and metadata stay. What makes the file smaller:
+
+- objects that nothing leads to, and older versions of the file, are left out;
+- objects that are equal are written once, whole fonts and pictures with all that belongs to them too. Pages, notes, fields, layers and tags
+  are never taken for the same, though they may look alike;
+- everything that is not a picture codec is compressed again, objects go into object streams (but not in PDF/A-1), and the rows of pictures are written
+  as differences where that is shorter;
+- JPEG pictures get codes of their own. No pixel changes, for the coefficients stay as they are. What the JPEG file says about the camera, its profile and
+  its small preview go: PDF viewers do not look at them;
+- pictures of one bit for each pixel (scans, fax) become JBIG2. Every pixel is coded by itself. The way to save more, one drawing for all letters that look alike,
+  is not used, because it can turn one digit into another;
+- TrueType and OpenType fonts lose the tables that nothing in a PDF uses: kerning, ligatures, signatures, names, metrics for old screens. Outlines and hints
+  stay to the byte, and the glyphs that no page uses stay too;
+- small pictures of pages (`/Thumb`) and private data of programs (`/PieceInfo`) are left out, which is said.
+
+**With less detail.** `--for screen` brings pictures to 150 pixels an inch and JPEG quality 62, `--for print` to 300 and 82. How many pixels an inch a picture has
+follows from the largest place where a page draws it. Pictures of text and drawings stay without loss when that is about as short. These always stay as they
+are: pictures of one bit, those with a palette or with 16 bits, those with a colour that is not painted, and those that no page draws. When a layer is switched
+off, all pictures keep their size. `--for archive` changes no picture and takes more time to pack: 1 to 3 % smaller streams, five to ten times slower.
+
+`--max-size` takes `5MB`, `800KB` or a number of bytes; a megabyte is a million bytes here, so that the limit is kept by either count. If the file fits without
+loss, nothing is lost. Else the most detail that fits is looked for, not more than `--for` allows. When even 50 pixels an inch do not fit, the status is 4, the message
+says how small the file gets, and nothing is written.
+
+**Output.** For each file its size before and after, and where the bytes were and are: pictures, fonts, content of pages, and all other objects. `--json` gives one object, or
+with several files `{"files":[...]}` with one for each:
+
+| Field | |
+|---|---|
+| `input`, `output`, `pages` | the names of the files; `output` is missing with `--dry-run` |
+| `bytes_before`, `bytes` | the size of the file |
+| `bytes_before_by_kind`, `bytes_by_kind` | the same for `pictures`, `fonts`, `content` and `other` |
+| `pictures_with_less_detail` | `count`, `pixels_per_inch` and `quality`; missing when nothing was lost |
+| `notes` | what was left out or changed otherwise |
+| `error` | instead of all these, for a file that could not be read |
+
+**Signed files** are refused, because their signatures would not hold: `--break-signatures` goes on all the same. An encrypted file is written without
+encryption, which is said; `encrypt` puts it back. PDF/A stays PDF/A as far as compression goes: metadata stays in the open.
+
+## encrypt, decrypt
+
+```sh
+pdfblood encrypt report.pdf -o locked.pdf                                # asks for the password twice
+pdfblood encrypt report.pdf -o locked.pdf --password-file password.txt   # its first line; - is standard input
+pdfblood encrypt report.pdf -o locked.pdf --allow print                  # asks readers to allow printing only
+pdfblood decrypt locked.pdf -o open.pdf                                  # with the password that you have
+```
+
+`encrypt` writes AES-256 as PDF 2.0 has it (revision 6 of the standard security handler), for text, pictures, attachments, titles and metadata alike. The key is made
+of random numbers of the system. Without the password nobody can open the file, pdfblood included: keep it. How large the file is, how many objects it has and which
+kinds of encryption it uses can still be seen.
+
+**Passwords** are asked for on the terminal without showing them, or come from `--password-file` or the environment variable `PDFBLOOD_PASSWORD`, in this order of
+rank: file, environment, terminal. No option takes one directly, because other programs can see the command line and shells keep it. They are in no message and in no
+output. A password can have up to 127 bytes in UTF-8, and any letters. One that is easy to guess is used, with a note: whoever has the file can try as many as they like.
+
+**`--allow`** takes `none`, `all`, or some of `print`, `copy`, `change`, `notes`, `forms` and `pages`. **This is a request to readers and no protection.** Whoever can open the file can
+do everything with it; some programs keep to the request, many do not, and `decrypt` takes it away. Reading aloud is always allowed. `--owner-password-file` names a second
+password for who may change the permissions. Without it there is none: it is random and thrown away.
+
+`decrypt` takes the password of the file, or none for a file that opens without one. It does not guess, and there is no way round a password that is missing: the status is 5. It opens what the reading commands
+open: RC4 and AES, revisions 2 to 6.
+
+Both write the file anew as `rotate` does, take several files and directories, and refuse signed files without `--break-signatures`. `--json` gives `input`, `output`, `pages`, `bytes_before`,
+`bytes` and `notes`. A file that is encrypted already and needs a password has to be decrypted first:
+`pdfblood decrypt a.pdf -o - | pdfblood encrypt - -o b.pdf --password-file new.txt`.
 
 ## from-html
 

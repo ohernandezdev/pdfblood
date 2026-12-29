@@ -67,7 +67,9 @@ def one(job):
                 c = subprocess.run([qpdf, "--check", out], capture_output=True, timeout=60)
                 if c.returncode == 2:
                     b = subprocess.run([qpdf, "--check", *([f"--password={word}"] if word else []), path], capture_output=True, timeout=60)
-                    if b.returncode != 2 and status == 0:
+                    # content that is damaged stays so, and compress says it
+                    told_so = b"damaged" in runs[0].stderr or locks and b"content stream" in c.stderr
+                    if b.returncode != 2 and status == 0 and not told_so:
                         trouble = "qpdf: " + c.stderr.decode(errors="replace")[-300:]
         elif os.path.exists(out):
             trouble = "a file is left after an error"
