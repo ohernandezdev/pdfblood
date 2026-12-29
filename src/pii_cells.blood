@@ -285,7 +285,7 @@ pub fn PiiSheet.follow_cells(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHi
         let beside = s.beside_cell(cell)
         // to its right
         // "No Account" in a row is a reason, not the head of what stands to its right
-        let reason = l.kind == PII_ACCOUNT && !s.is_first(l, cell) && s.t.byte_at(l.to.to_u64()) != ':' && s.t.byte_at(l.to.to_u64()) != '#' && beside.0
+        let reason = l.kind == PII_ACCOUNT && s.is_reason(l) && s.t.byte_at(l.to.to_u64()) != ':' && s.t.byte_at(l.to.to_u64()) != '#' && beside.0
         if ends && !found && !reason && beside.1 is .Some(r) {
             let right = s.t.cells[r]
             // "MI" beside "First name" is the next head
@@ -455,7 +455,24 @@ priv fn PiiSheet.is_first(s: PiiSheet, l: PiiLabel, c: PiiCell) -> bool {
         letters += if is_letter_or_digit(s.t.norm[i]) { 1 } else { 0 }
         i += 1
     }
-    letters <= 3
+    // "Debit account no.", "Primary phone": at most two words of a kind before it, in a cell that says no more
+    letters <= 3 || s.is_own_kind(l, c)
+}
+
+/// Whether one or two plain words before a label only say which one it is.
+priv fn PiiSheet.is_own_kind(s: PiiSheet, l: PiiLabel, c: PiiCell) -> bool {
+    let first = s.token_at(c.from.to_u64())
+    let own = s.token_at(l.from.to_u64())
+    let numbers = l.kind <= PII_DEVICE || l.kind == PII_NAME || l.kind == PII_MINOR
+    if own - first > 2 || c.to - c.from > 40 || s.is_reason(l) || l.strength == LABEL_WEAK || numbers && !s.says_number(l) {
+        return false
+    }
+    for k in first..own {
+        if s.tokens[k].form & TOKEN_DIGITS != 0 || s.begins_label(k) || s.gap(k) != 0 {
+            return false
+        }
+    }
+    true
 }
 
 /// Reads what stands under a label, row by row, for as long as it is what the label says.

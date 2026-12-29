@@ -179,6 +179,11 @@ def tables() -> None:
     check("born", page([(40, 700, "1. ROE, Jane - b. 02/20/1992, Canada. Passport: GA123456; visa 70054429")]), ["name:ROE, Jane", "birth_date:02/20/1992", "passport:GA123456", "visa:70054429"])
     check("no names", page([(40, 700, "font-family: Arial"), (40, 680, "Middle: Large")]), [])
     check("a long number in the box of the year", page([(40, 700, "Birth date"), (40, 688, "03"), (70, 688, "14"), (100, 688, "1" * 40)]), [])
+    # columns with little more than a blank between them; surnames that are heads as well; words before a head
+    path = save("close.pdf", pages(lines(*((x, y, t) for y, r in zip((700, 678, 656, 634, 612), (("Subject", "Patient name", "Birth date"), ("101-001", "B. Ashdown", "14MAR1961"), ("101-002", "T. Kilbride", "02NOV1975"), ("101-003", "R. Novotny", "30JUL1948"), ("101-004", "E. Yarborough", "09JAN1990"))) for x, t in zip((40, 83, 157), r))).replace(b"/F1 10 Tf", b"/F1 8.6 Tf")).replace(b"/BaseFont /Helvetica", b"/BaseFont /Courier"))
+    check("close columns", brief(finds(path)), [v for n, d in (("B. Ashdown", "14MAR1961"), ("T. Kilbride", "02NOV1975"), ("R. Novotny", "30JUL1948"), ("E. Yarborough", "09JAN1990")) for v in (f"name:{n}", f"birth_date:{d}")])
+    check("surnames that are heads", page([(40, 700, "Address: 77 Hill Race Way"), (40, 680, "Address: 4 Judge Page Lane, Akron, OH 44302"), (40, 660, "Patient name: Marisol Race"), (40, 640, "Patient name: Theodore Guest  Sex: M")]), ["address:77 Hill Race Way", "address:4 Judge Page Lane, Akron, OH 44302", "name:Marisol Race", "name:Theodore Guest"])
+    check("words before a head", page([(40, 700, "Debit account no."), (200, 700, "295507714112"), (40, 680, "R03 No Account"), (200, 680, "017918010092430"), (40, 660, "Spouse phone"), (200, 660, "217 555 0134")]), ["account:295507714112", "phone:217 555 0134"])
     # who is a minor
     check("pupils", page([(40, 700, "Name"), (200, 700, "Age"), (300, 700, "Guardian"), (40, 686, "Roe, Tobias"), (200, 686, "9"), (300, 686, "Jane Roe")]), ["minor:Roe, Tobias", "name:Jane Roe"])
     check("a birth date of a child", page([(40, 720, "Visit of 05/02/2026"), (40, 700, "Name"), (200, 700, "DOB"), (40, 686, "Roe, Tobias"), (200, 686, "03/14/2017")]), ["date:05/02/2026", "minor:Roe, Tobias", "birth_date:03/14/2017"])

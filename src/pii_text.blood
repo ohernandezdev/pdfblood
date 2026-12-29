@@ -375,6 +375,9 @@ priv struct BlankStrip {
     v: f32
     /// Whether it began as the room between two cells.
     room: bool
+    /// Its blanks that are none of the usual width, nor of several of them.
+    odd: u32
+    own: u32
 }
 
 /// Lines that a strip goes through at least: six where it is as narrow as a blank, as words of prose in a typewriter face stand under
@@ -385,6 +388,36 @@ const WIDE_STRIP_LINES: u32 = 3
 /// level as well, with one blank after each.
 /// Blanks of a page that are looked at for this.
 const MOST_STRIP_STEPS: u64 = 3_000_000
+
+/// Whether a gap is no blank and no row of blanks: whoever set the words beside it moved to a place of its own for the second.
+priv fn is_odd_blank(wide: f32, blank: f32) -> bool {
+    let times = std.f32.max(std.f32.round(wide / blank), 1.0)
+    std.f32.abs(wide - times * blank) > 0.22 * blank
+}
+
+/// The width of a blank in heights of its line, where at least three in ten are just as wide: in a typewriter face that of a letter. `widths` are in order.
+priv fn PiiText.even_blank(t: PiiText, widths: Vec<f32>) -> f32 {
+    let n = widths.len()
+    let best: f32 = 0.0
+    let most: u64 = 0
+    let k: u64 = 0
+    for i in 0..n {
+        // a damaged file can have any number here
+        if !(widths[i] > 0.1) || !(widths[i] < 10.0) {
+            continue
+        }
+        k = std.num.max(k, i)
+        while k < n && widths[k] <= widths[i] * 1.05 {
+            k += 1
+        }
+        // of two as frequent the narrower
+        if k - i > most + most / 4 {
+            most = k - i
+            best = widths[i] * 1.02
+        }
+    }
+    if n >= 4 && most * 10 >= n * 3 { best } else { 0.0 }
+}
 
 /// Parts lines into cells where a table has less room between its columns than the words of its lines need to be told apart: where
 /// a blank goes down through many lines, and the words beside it begin or end at the same place.
@@ -406,6 +439,8 @@ priv fn PiiText.part_columns(mut t: PiiText) {
     widths.sort_by { p, q => if p < q { std.Ordering.Less } else if p > q { std.Ordering.Greater } else { std.Ordering.Equal } }
     let usual: f32 = if widths.len() > 0 { widths[widths.len() / 2] } else { 0.25 }
     let least = std.f32.max(0.42, 1.5 * usual)
+    // the blank that words are set with here, as most of them are just as wide; 0 where they are stretched to fill the lines
+    let blank = t.even_blank(widths)
     // each blank: its strip, and where it is
     let strips: Vec<BlankStrip> = []
     let open: Vec<u32> = []
@@ -445,6 +480,7 @@ priv fn PiiText.part_columns(mut t: PiiText) {
             let a = one.1
             let b = one.2
             let wide = b - a > least * height
+            let gap_is_odd = one.0 != NO_CELL && blank > 0.0 && is_odd_blank((b - a) / height, blank)
             let found = NO_CELL
             for j in 0..open.len() {
                 steps += 1
@@ -459,10 +495,10 @@ priv fn PiiText.part_columns(mut t: PiiText) {
             }
             if found == NO_CELL {
                 found = strips.len().to_u32()
-                strips.push(BlankStrip { a, b, lines: 0, starts: 0, ends: 0, start: b, end: a, wide: true, far: 0, v, room: one.0 == NO_CELL })
+                strips.push(BlankStrip { a, b, lines: 0, starts: 0, ends: 0, start: b, end: a, wide: true, far: 0, v, room: one.0 == NO_CELL, odd: 0, own: 0 })
             }
             let s = strips[found.to_u64()]
-            strips[found.to_u64()] = BlankStrip { a: std.f32.max(s.a, a), b: std.f32.min(s.b, b), lines: s.lines + 1, starts: s.starts + (if std.f32.abs(s.start - b) < 1.2 { 1 } else { 0 }), ends: s.ends + (if std.f32.abs(s.end - a) < 1.2 { 1 } else { 0 }), start: s.start, end: s.end, wide: s.wide && wide, far: s.far + (if wide { 1 } else { 0 }), v, room: s.room }
+            strips[found.to_u64()] = BlankStrip { a: std.f32.max(s.a, a), b: std.f32.min(s.b, b), lines: s.lines + 1, starts: s.starts + (if std.f32.abs(s.start - b) < 1.2 { 1 } else { 0 }), ends: s.ends + (if std.f32.abs(s.end - a) < 1.2 { 1 } else { 0 }), start: s.start, end: s.end, wide: s.wide && wide, far: s.far + (if wide { 1 } else { 0 }), v, room: s.room, odd: s.odd + (if gap_is_odd && std.f32.abs(s.start - b) < 0.3 { 1 } else { 0 }), own: s.own + (if one.0 != NO_CELL { 1 } else { 0 }) }
             if one.0 != NO_CELL {
                 blanks.push((one.0, found))
             }
@@ -496,7 +532,7 @@ priv fn PiiText.part_columns(mut t: PiiText) {
         let i = one.0.to_u64()
         let run = t.runs[t.run_at(i)]
         let initial = i + 2 == run.to.to_u64() && is_letter(t.norm[i + 1]) && std.bytes.find_byte(t.norm.view_of(), run.from.to_u64(), i, ',') < i
-        if !initial && same * 4 >= s.lines * 3 && (s.lines >= STRIP_LINES && s.far * 5 >= s.lines || s.lines >= 4 && usual < 0.45 && s.starts == s.lines && s.far > 0 || s.wide && s.lines >= WIDE_STRIP_LINES) {
+        if !initial && same * 4 >= s.lines * 3 && (s.lines >= STRIP_LINES && s.far * 5 >= s.lines || s.lines >= 4 && usual < 0.45 && s.starts == s.lines && s.far > 0 || s.wide && s.lines >= WIDE_STRIP_LINES || s.odd >= 2 && s.odd == s.own && s.lines >= WIDE_STRIP_LINES && same == s.lines && is_letter_or_digit(t.norm[i - 1]) && is_letter_or_digit(t.norm[i + 1])) {
             t.norm[one.0.to_u64()] = '\t'
             cut = true
         }

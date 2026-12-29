@@ -235,6 +235,16 @@ pub fn PiiSheet.begins_label(s: PiiSheet, k: u64) -> bool {
     low < s.labels.len() && s.labels[low].from == at && (s.labels[low].strength == LABEL_STRONG && s.labels[low].to - at > 2 || s.t.byte_at(s.labels[low].to.to_u64()) == ':')
 }
 
+/// Whether word `k` begins a label that is no name of a person or a street: "Race", "Page" and "Judge" are surnames as well, and
+/// end what stands before them only with a colon.
+pub fn PiiSheet.ends_words(s: PiiSheet, k: u64) -> bool {
+    if !s.begins_label(k) {
+        return false
+    }
+    let l = s.labels[s.label_from(s.tokens[k].from.to_u64())]
+    l.to > s.tokens[k].to || s.t.byte_at(l.to.to_u64()) == ':' || !is_surname(s.tokens[k].hash)
+}
+
 /// Where the value after a label begins, and what stands between them.
 @derive(Copy)
 pub struct AfterLabel {
@@ -949,7 +959,7 @@ priv fn PiiSheet.follow_lines(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiH
             // what is under a label in the next line of a page is looked for by cells
             let near = !way.line || !page || s.is_under(l, way.at)
             // "No Account" in a row is a reason, not the head of the number after it
-            let reason = page && l.kind == PII_ACCOUNT && way.cell && !way.colon && s.begins_late(l)
+            let reason = page && l.kind == PII_ACCOUNT && way.cell && !way.colon && s.is_reason(l)
             if own && near && !reason && s.read(x, l, way, way.at) is .Some(h) {
                 hits.push(PiiHit { from: h.from, to: h.to, kind: h.kind, sure: h.sure, how: h.how | (if way.line && page { HOW_UNDER } else { HOW_AFTER }), phrase: l.phrase })
             }
@@ -960,13 +970,17 @@ priv fn PiiSheet.follow_lines(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiH
     }
 }
 
-/// Whether words stand before a label in its cell.
-priv fn PiiSheet.begins_late(s: PiiSheet, l: PiiLabel) -> bool {
-    let letters: u64 = 0
-    for i in s.t.runs[s.t.run_at(l.from.to_u64())].from.to_u64()..l.from.to_u64() {
-        letters += if is_letter_or_digit(s.t.norm[i]) { 1 } else { 0 }
+/// Whether a word before a label says that something is wrong with what it names: "R03 No Account", "Invalid Acct No.".
+pub fn PiiSheet.is_reason(s: PiiSheet, l: PiiLabel) -> bool {
+    let from = s.t.runs[s.t.run_at(l.from.to_u64())].from
+    let k = s.token_at(l.from.to_u64())
+    while k > 0 && s.tokens[k - 1].from >= from {
+        k -= 1
+        if is_one_of(s.tokens[k].hash, ["no", "not", "invalid", "incorrect", "wrong", "closed", "unable", "unauthorized", "frozen", "missing", "non"]) {
+            return true
+        }
     }
-    letters > 3
+    false
 }
 
 /// Whether the line after that of a label is its next line and not one of another column or paragraph.
