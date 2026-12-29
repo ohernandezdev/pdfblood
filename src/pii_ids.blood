@@ -161,7 +161,8 @@ priv fn PiiSheet.lone_values(s: PiiSheet, x: PiiLexicon, free: Vec<bool>, names:
                 }
             } else if names {
                 let home = s.t.home[from].to_u64()
-                whole = home < free.len() && !free[home]
+                let one = std.bytes.find_byte(s.t.norm.view_of(), from, to, ' ') >= to
+                whole = one || home < free.len() && !free[home]
             }
             from = to + 1
         }
@@ -427,12 +428,26 @@ pub fn PiiPage.id_columns(p: PiiPage, x: PiiLexicon, years: PiiYears, mut hits: 
     let births = levels_of(born)
     p.lone_first_names(x, levels, births, levels_of(halves), mut free, mut found)
     let columns = p.sheets[1].columns_of(p.sheets[1].lone_values(x, free, false))
-    for column in columns {
+    for all in columns {
+        let head = p.sheets[1].head_of_codes(p.sheets[1].cell(all[0].cell.to_u64()), free)
+        let asks: u8 = if head is .Some(c) { p.sheets[1].asks_for_codes(x, c) } else { 1 }
+        if asks == 0 {
+            continue
+        }
+        // few figures are a number of somebody only where the head asks for one
+        let column: Vec<CellCode> = []
+        for c in all {
+            if asks == 2 || c.letters + c.digits >= 6 && (c.letters > 0 || c.digits >= 7) {
+                column.push(c)
+            }
+        }
+        if column.len() < FEW_CODES {
+            continue
+        }
         let beside: u64 = 0
         let dated: u64 = 0
         let mixed: u64 = 0
         let twice: u64 = 0
-        let brief: u64 = 0
         let rising: u64 = 0
         // the year before the number of a case: 2026-3425, 26-18192
         let yearly: u64 = 0
@@ -446,7 +461,6 @@ pub fn PiiPage.id_columns(p: PiiPage, x: PiiLexicon, years: PiiYears, mut hits: 
             beside += if has_level(levels, b.top, near) || has_level(levels, p.sheets[1].cell(code.cell.to_u64()).v0, near) { 1 } else { 0 }
             dated += if has_level(births, b.top, near) || has_level(births, p.sheets[1].cell(code.cell.to_u64()).v0, near) { 1 } else { 0 }
             mixed += if code.letters > 0 { 1 } else { 0 }
-            brief += if code.letters + code.digits < 6 || code.letters == 0 && code.digits < 7 { 1 } else { 0 }
             lengths[(code.letters + code.digits).to_u64()] += 1
             twice += if seen.contains(code.value) { 1 } else { 0 }
             seen.insert(code.value, true)
@@ -460,12 +474,6 @@ pub fn PiiPage.id_columns(p: PiiPage, x: PiiLexicon, years: PiiYears, mut hits: 
         }
         let n = column.len()
         if beside * 10 < n * 7 || twice * 10 > n || rising * 2 > n || yearly * 10 > n * 8 || most * 10 < n * 6 && mixed * 10 < n * 3 {
-            continue
-        }
-        let head = p.sheets[1].head_of_codes(p.sheets[1].cell(column[0].cell.to_u64()), free)
-        let asks: u8 = if head is .Some(c) { p.sheets[1].asks_for_codes(x, c) } else { 1 }
-        // few figures are a number of somebody only where the head asks for one
-        if asks == 0 || asks == 1 && brief * 5 > n {
             continue
         }
         // figures alone under a head that says nothing can be numbers of anything
