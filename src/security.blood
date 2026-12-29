@@ -265,50 +265,63 @@ priv fn unlock_owner(params: EncryptParams, password: [u8], key_bytes: u64) -> O
     unlock_user(params, data.view_of(), key_bytes)
 }
 
-/// The hash of revisions 5 and 6 (algorithm 2.B).
-priv fn password_hash(tables: AesTables, revision: i64, password: [u8], salt: [u8], extra: [u8]) -> Vec<u8> {
-    let input: Vec<u8> = []
-    push_all(mut input, password)
-    push_all(mut input, salt)
-    push_all(mut input, extra)
-    let first = std.crypto.sha256(input.view_of())
-    let k: Vec<u8> = first[0..].to_vec()
+/// The hash of revisions 5 and 6 (algorithm 2.B). Every step has parts of the password in it, so they are encrypted without
+/// tables and overwritten afterwards. How many rounds there are, and by which hash, follows from the password by the standard.
+pub fn password_hash(revision: i64, password: [u8], salt: [u8], extra: [u8]) -> Vec<u8> {
+    let block: Vec<u8> = []
+    push_all(mut block, password)
+    push_all(mut block, salt)
+    push_all(mut block, extra)
+    let k: Vec<u8> = std.crypto.sha256(block.view_of())[0..].to_vec()
     if revision < 6 {
+        wipe(mut block)
         return k
     }
+    let repeated: Vec<u8> = []
+    let encrypted: Vec<u8> = []
     loop (round: u64 = 0) {
-        let block: Vec<u8> = []
+        wipe(mut block)
         push_all(mut block, password)
         push_all(mut block, k.view_of())
         push_all(mut block, extra)
-        let repeated: Vec<u8> = Vec.with_capacity(block.len() * 64)
+        repeated.clear()
         for _ in 0..64 {
-            push_all(mut repeated, block.view_of())
+            repeated.push_bytes(block)
         }
-        let encrypted: Vec<u8> = Vec.with_capacity(repeated.len())
-        aes_cbc_encrypt(tables, k.view_of()[0..16], k.view_of()[16..32], repeated.view_of(), mut encrypted)
+        encrypted.clear()
+        let start: [u8; 16] = [0u8; 16]
+        for i in 0u64..16 {
+            start[i] = k[16 + i]
+        }
+        let under = SteadyAes.new(k.view_of()[0..16])
+        under.chain(start, repeated, mut encrypted)
+        under.forget()
+        // the first 16 bytes as a number, by 3: 256 leaves 1
         let total: u64 = 0
         for i in 0u64..16 {
             total += encrypted[i].to_u64()
         }
         let remainder = total % 3
-        let next: Vec<u8> = []
+        wipe(mut k)
         if remainder == 0 {
-            let h = std.crypto.sha256(encrypted.view_of())
-            push_all(mut next, h[0..])
+            k.push_bytes(std.crypto.sha256(encrypted.view_of()))
         } else if remainder == 1 {
-            let h = std.crypto.sha384(encrypted.view_of())
-            push_all(mut next, h[0..])
+            k.push_bytes(std.crypto.sha384(encrypted.view_of()))
         } else {
-            let h = std.crypto.sha512(encrypted.view_of())
-            push_all(mut next, h[0..])
+            k.push_bytes(std.crypto.sha512(encrypted.view_of()))
         }
-        k = next
         let number = round + 1
         if number >= 64 && encrypted[encrypted.len() - 1].to_u64() + 32 <= number {
             break
         }
         continue(number)
+    }
+    wipe(mut block)
+    wipe(mut repeated)
+    wipe(mut encrypted)
+    // the rest of a longer hash is not left behind the end
+    for i in 32..k.len() {
+        k[i] = 0
     }
     k.truncate(32)
     k
@@ -319,16 +332,16 @@ priv fn unlock_v5(tables: AesTables, params: EncryptParams, password: [u8]) -> O
     let u = params.u.view_of()[0..48]
     let none: Vec<u8> = []
     let zero: [u8; 16] = [0u8; 16]
-    let user = password_hash(tables, params.r, password, u[32..40], none.view_of())
-    if std.bytes.eq(user.view_of(), u[0..32]) {
-        let k = password_hash(tables, params.r, password, u[40..48], none.view_of())
+    let user = password_hash(params.r, password, u[32..40], none.view_of())
+    if std.crypto.ct_eq(user.view_of(), u[0..32]) {
+        let k = password_hash(params.r, password, u[40..48], none.view_of())
         let out: Vec<u8> = []
         aes_cbc_decrypt(tables, k.view_of(), zero[0..], params.ue.view_of()[0..32], mut out)
         return .Some(move out)
     }
-    let owner = password_hash(tables, params.r, password, o[32..40], u)
-    if std.bytes.eq(owner.view_of(), o[0..32]) {
-        let k = password_hash(tables, params.r, password, o[40..48], u)
+    let owner = password_hash(params.r, password, o[32..40], u)
+    if std.crypto.ct_eq(owner.view_of(), o[0..32]) {
+        let k = password_hash(params.r, password, o[40..48], u)
         let out: Vec<u8> = []
         aes_cbc_decrypt(tables, k.view_of(), zero[0..], params.oe.view_of()[0..32], mut out)
         return .Some(move out)

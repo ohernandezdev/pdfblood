@@ -1,0 +1,129 @@
+// AES (FIPS 197) for writing encrypted files: CBC encryption (NIST SP 800-38A) with keys of 128 and 256 bits.
+//
+// What it does and which memory it touches does not depend on the key or the data. The usual way looks bytes up in tables
+// at places that the key decides, and another program on the same computer can measure which parts of a table are in the
+// cache. Here the whole substitution box is read for every byte: sixteen rows of sixteen, each by one instruction that looks
+// up all bytes of the block at once inside registers.
+//
+// `crypto.blood` has the faster one with tables, for reading.
+namespace pdfblood
+
+/// Which byte of the block each byte of the next one is: ShiftRows (FIPS 197 §5.1.2), a column after the other.
+const SHIFTED_ROWS: [u8; 16] = [0, 5, 10, 15, 4, 9, 14, 3, 8, 13, 2, 7, 12, 1, 6, 11]
+/// The byte below in the same column, and the one two below.
+const NEXT_IN_COLUMN: [u8; 16] = [1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12]
+const SECOND_IN_COLUMN: [u8; 16] = [2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13]
+
+/// A key that is spread out over the rounds. It has to be ended with `forget`.
+pub struct SteadyAes {
+    /// The substitution box, which is no secret.
+    box: Vec<u8> = []
+    /// Sixteen bytes for each round and one more.
+    keys: Vec<u8> = []
+    rounds: u64 = 0
+}
+
+/// The substitution box for all bytes of `v`.
+priv fn substitute(box: [u8], v: simd<u8, 16>) -> simd<u8, 16> {
+    let out = std.simd.u8x16.splat(0)
+    // a byte from 16 on gives nothing, so only the row that has it adds to the result
+    let place = v
+    let row = std.simd.u8x16.splat(16)
+    for k in 0u64..16 {
+        out = out ^ std.simd.u8x16.swizzle(std.simd.u8x16.load(box, 16 * k), place)
+        place = std.simd.u8x16.wrapping_sub(place, row)
+    }
+    out
+}
+
+/// Spreads a key of 16 or 32 bytes out (FIPS 197 §5.2).
+pub fn SteadyAes.new(key: [u8]) -> SteadyAes requires key.len == 16 || key.len == 32 {
+    let words = key.len() / 4
+    let rounds = words + 6
+    let keys: Vec<u8> = Vec.with_capacity(16 * (rounds + 1))
+    keys.push_bytes(key)
+    let box = AesTables.new().sbox
+    let constant: u32 = 1
+    let four: [u8; 16] = [0u8; 16]
+    for i in words..4 * (rounds + 1) {
+        // the word before, turned by a byte where a new round of the key begins
+        let turn: u64 = if i % words == 0 { 1 } else { 0 }
+        for k in 0u64..4 {
+            four[k] = keys[4 * (i - 1) + (k + turn) % 4]
+        }
+        if turn == 1 || (words == 8 && i % words == 4) {
+            std.simd.u8x16.store(substitute(box, std.simd.u8x16.load(four, 0)), mut four, 0)
+        }
+        if turn == 1 {
+            four[0] ^= constant.to_u8()
+            constant = if constant == 0x80 { 0x1b } else { constant << 1 }
+        }
+        for k in 0u64..4 {
+            keys.push(keys[4 * (i - words) + k] ^ four[k])
+        }
+    }
+    std.mem.volatile_zero(mut four)
+    SteadyAes { box, keys, rounds }
+}
+
+pub fn SteadyAes.forget(mut a: SteadyAes) {
+    wipe(mut a.keys)
+}
+
+/// Encrypts one block.
+priv fn SteadyAes.block(a: SteadyAes, plain: simd<u8, 16>) -> simd<u8, 16> {
+    let box: [u8] = a.box.view_of()
+    let keys: [u8] = a.keys.view_of()
+    let shifted = std.simd.u8x16.from_array(SHIFTED_ROWS)
+    let next = std.simd.u8x16.from_array(NEXT_IN_COLUMN)
+    let second = std.simd.u8x16.from_array(SECOND_IN_COLUMN)
+    let nothing = std.simd.u8x16.splat(0)
+    let reduction = std.simd.u8x16.splat(0x1b)
+    let s = plain ^ std.simd.u8x16.load(keys, 0)
+    for round in 1..a.rounds {
+        s = std.simd.u8x16.swizzle(substitute(box, s), shifted)
+        // MixColumns (§5.1.3): 2a + 3b + c + d is 2(a + b) + b + (c + d)
+        let below = std.simd.u8x16.swizzle(s, next)
+        let pair = s ^ below
+        let twice = std.simd.u8x16.wrapping_add(pair, pair) ^ std.simd.u8x16.select(std.simd.u8x16.in_range(pair, 0x80, 0xff), reduction, nothing)
+        s = twice ^ below ^ std.simd.u8x16.swizzle(pair, second) ^ std.simd.u8x16.load(keys, 16 * round)
+    }
+    std.simd.u8x16.swizzle(substitute(box, s), shifted) ^ std.simd.u8x16.load(keys, 16 * a.rounds)
+}
+
+/// Encrypts whole blocks one behind the other in CBC mode and adds them to `out`.
+pub fn SteadyAes.chain(a: SteadyAes, start: [u8; 16], data: [u8], mut out: Vec<u8>) requires data.len % 16 == 0 {
+    let from = out.len()
+    // it is overwritten block by block
+    out.push_bytes(data)
+    let last = std.simd.u8x16.load(start, 0)
+    for i in 0..data.len() / 16 {
+        last = a.block(last ^ std.simd.u8x16.load(data, 16 * i))
+        std.simd.u8x16.store(last, mut out, from + 16 * i)
+    }
+}
+
+/// Encrypts a string or a stream as PDF has it (ISO 32000-2 §7.6.3.1): the first block is the start of the chain, and at the
+/// end are 1 to 16 bytes that say how many they are.
+pub fn SteadyAes.seal(a: SteadyAes, start: [u8; 16], data: [u8], mut out: Vec<u8>) {
+    let whole = data.len() / 16 * 16
+    out.reserve(whole + 32)
+    out.push_bytes(start)
+    a.chain(start, data[0..whole], mut out)
+    let last: [u8; 16] = [(16 - (data.len() - whole)).to_u8(); 16]
+    for i in whole..data.len() {
+        last[i - whole] = data[i]
+    }
+    let before: [u8; 16] = [0u8; 16]
+    let at = out.len() - 16
+    for k in 0u64..16 {
+        before[k] = out[at + k]
+    }
+    a.chain(before, last, mut out)
+    std.mem.volatile_zero(mut last)
+}
+
+/// How long the result of `seal` is.
+pub fn sealed_len(len: u64) -> u64 {
+    16 + (len / 16 + 1) * 16
+}

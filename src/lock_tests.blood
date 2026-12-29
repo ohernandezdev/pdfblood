@@ -1,0 +1,121 @@
+// Known answers of the standards for what writes encrypted files, and what a lock makes read back by the part that opens files.
+namespace pdfblood
+
+test "AES that takes the same time for every key follows FIPS 197 appendix C" {
+    let plain = hex("00112233445566778899aabbccddeeff")
+    let zero: [u8; 16] = [0u8; 16]
+    let short: Vec<u8> = []
+    SteadyAes.new(hex("000102030405060708090a0b0c0d0e0f")).chain(zero, plain, mut short)
+    assert short == hex("69c4e0d86a7b0430d8cdb78070b4c55a")
+    let long: Vec<u8> = []
+    SteadyAes.new(hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")).chain(zero, plain, mut long)
+    assert long == hex("8ea2b7ca516745bfeafc49904b496089")
+}
+
+// NIST SP 800-38A, F.2.1 and F.2.5
+test "AES in CBC mode follows SP 800-38A" {
+    let plain = hex("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710")
+    let start: [u8; 16] = [0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    let short: Vec<u8> = []
+    SteadyAes.new(hex("2b7e151628aed2a6abf7158809cf4f3c")).chain(start, plain, mut short)
+    assert short == hex("7649abac8119b246cee98e9b12e9197d5086cb9b507219ee95db113a917678b273bed6b8e3c1743b7116e69e222295163ff1caa1681fac09120eca307586e1a7")
+    let long: Vec<u8> = []
+    SteadyAes.new(hex("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4")).chain(start, plain, mut long)
+    assert long == hex("f58c4c04d6e5f1ba779eabfb5f7bfbd69cfc4e967edb808d679f777bc6702c7d39f23369a9d9bacfa530e26304231461b2eb05e2c39be9fcda6c19078c6a9d1b")
+}
+
+test "what is sealed opens again, whatever its length" {
+    let key = hex("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4")
+    let a = SteadyAes.new(key)
+    let tables = AesTables.new()
+    let start: [u8; 16] = [7u8; 16]
+    let data: Vec<u8> = []
+    for n in 0u64..100 {
+        let sealed: Vec<u8> = [1u8]
+        a.seal(start, data, mut sealed)
+        assert sealed.len() == 1 + sealed_len(n)
+        let back: Vec<u8> = []
+        aes_pdf_decrypt(tables, key, sealed.view_of()[1..], mut back)
+        assert back == data
+        data.push((n * 37 & 255).to_u8())
+    }
+}
+
+test "strings in the dictionary of a stream are encrypted, and nothing else" {
+    let random: Vec<u8> = Vec.filled(RANDOM_BYTES, 9u8)
+    let l = Lock.of(b"user", b"owner", ALLOW_ALL, mut random)
+    assert random.len() == 0
+    let plain = b"/A(a\\(b\\)\\\\)/B<</C<616263>/D 1>>/E[(x)<>]/F/G"
+    let out = l.seal_strings(plain)
+    let shown: Vec<u8> = []
+    let i: u64 = 0
+    let found: Vec<Vec<u8>> = []
+    let tables = AesTables.new()
+    let key: Vec<u8> = Vec.filled(32, 9u8)
+    while i < out.len() {
+        if out[i] == '<' && out[i + 1] != '<' {
+            let sealed: Vec<u8> = []
+            i = read_hex(out, i + 1, true, mut sealed).end
+            let one: Vec<u8> = []
+            aes_pdf_decrypt(tables, key, sealed, mut one)
+            found.push(one)
+            shown.push('*')
+            continue
+        }
+        let n: u64 = if out[i] == '<' { 2 } else { 1 }
+        shown.push_bytes(out.view_of()[i..i + n])
+        i += n
+    }
+    assert shown == b"/A*/B<</C*/D 1>>/E[**]/F/G".to_vec()
+    assert found.len() == 4 && found[0] == b"a(b)\\".to_vec() && found[1] == b"abc".to_vec() && found[2] == b"x".to_vec() && found[3].len() == 0
+}
+
+test "a lock opens with either password and no other" {
+    let random: Vec<u8> = []
+    for k in 0..RANDOM_BYTES {
+        random.push((k * 11 & 255).to_u8())
+    }
+    let key = random.view_of()[0..32].to_vec()
+    let l = Lock.of(b"open me", b"own me", ALLOW_NONE, mut random)
+    let doc = Document.empty()
+    let text: Vec<u8> = []
+    put(mut text, "<<")
+    text.push_bytes(l.entries)
+    put(mut text, ">>")
+    let file: Vec<u8> = []
+    put(mut file, "%PDF-1.7\n1 0 obj\n")
+    file.push_bytes(text)
+    put(mut file, "\nendobj\n2 0 obj\n<</Type/Catalog/Pages 3 0 R>>\nendobj\n3 0 obj\n<</Type/Pages/Kids[]/Count 0>>\nendobj\ntrailer\n<</Root 2 0 R/Encrypt 1 0 R>>\n")
+    for word in ["open me", "own me"] {
+        let doc = Document.empty()
+        let opened = try open_document(file.clone(), .Some(std.bytes.of_str(word).view_of().to_vec()), Rules.better(), mut doc)
+        assert opened is .Ok(_)
+        assert doc.security is .Some(s) && s.key == key
+    }
+    let opened = try open_document(file.clone(), .Some(b"open me ".to_vec()), Rules.better(), mut doc)
+    assert opened is .Err(_)
+    // the permissions, encrypted once more
+    let perms = l.entries.view_of()[l.entries.len() - 33..l.entries.len() - 1]
+    let sealed: Vec<u8> = []
+    let _ = read_hex(perms, 0, true, mut sealed)
+    let back: Vec<u8> = []
+    aes_cbc_decrypt(AesTables.new(), key, [0u8; 16], sealed, mut back)
+    assert back.view_of()[0..12].to_vec() == b"\xc0\xf2\xff\xff\xff\xff\xff\xffTadb".to_vec()
+}
+
+test "weak passwords" {
+    for word in ["1234", "password", "aaaaaaaaaaaaaaaaaaaa", "19800101198001", "abcdefghijkl"] {
+        assert weakness(std.bytes.of_str(word)) is .Some(_)
+    }
+    for word in ["Tr0ub4dor&3x", "correct horse battery staple", "qzmvkwrtpxnbhgfd"] {
+        assert weakness(std.bytes.of_str(word)) is .None
+    }
+}
+
+test "the first line of a file with a password" {
+    assert first_line(b"four words\r\nmore") == b"four words".to_vec()
+    assert first_line(b"\xef\xbb\xbfa b ") == b"a b ".to_vec()
+    assert first_line(b"\xff\xfea\x00\xe9\x00\r\x00\n\x00") == b"a\xc3\xa9".to_vec()
+    assert first_line(b"\xfe\xff\xd8\x3d\xde\x00") == b"\xf0\x9f\x98\x80".to_vec()
+    assert first_line(b"").len() == 0
+}

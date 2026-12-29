@@ -287,6 +287,8 @@ pub struct PdfWriter {
     /// Of an update: where the newest cross-reference data of the file is.
     previous: u64 = 0
     finished: bool = false
+    /// The file is encrypted with this. Then it has object streams, and nothing of the document is handed on as a piece.
+    lock: Lock = Lock {}
 }
 
 priv fn PdfWriter.blank(options: PdfWriterOptions) -> PdfWriter {
@@ -403,13 +405,26 @@ priv fn PdfWriter.open(mut w: PdfWriter, num: u32) {
 priv fn PdfWriter.open_stream(mut w: PdfWriter, num: u32, entries: [u8], len: u64, compressed: bool) {
     w.open(num)
     put(mut w.out, "<<")
-    w.out.push_bytes(entries)
+    if w.lock.closes() {
+        w.out.push_bytes(w.lock.seal_strings(entries))
+    } else {
+        w.out.push_bytes(entries)
+    }
     if compressed {
         put(mut w.out, "/Filter/FlateDecode")
     }
     put(mut w.out, "/Length ")
-    put_digits(mut w.out, len)
+    put_digits(mut w.out, if w.lock.closes() { sealed_len(len) } else { len })
     put(mut w.out, ">>\nstream\n")
+}
+
+/// Writes the data of a stream that has been opened, encrypted when the file is.
+priv fn PdfWriter.put_data(mut w: PdfWriter, data: [u8]) {
+    if w.lock.closes() {
+        w.lock.seal(data, mut w.out)
+    } else {
+        w.out.push_bytes(data)
+    }
 }
 
 priv fn PdfWriter.close_stream(mut w: PdfWriter) {
@@ -426,7 +441,7 @@ pub fn PdfWriter.add_stream(mut w: PdfWriter, num: u32, entries: [u8], data: [u8
         let smaller = packed.len() + 19 < data.len()
         if smaller {
             w.open_stream(num, entries, packed.len(), true)
-            w.out.push_bytes(packed.view_of())
+            w.put_data(packed.view_of())
             w.close_stream()
         }
         w.buffer = packed
@@ -441,13 +456,13 @@ pub fn PdfWriter.add_stream(mut w: PdfWriter, num: u32, entries: [u8], data: [u8
 /// readable.
 pub fn PdfWriter.add_encoded(mut w: PdfWriter, num: u32, entries: [u8], data: [u8]) {
     w.open_stream(num, entries, data.len(), false)
-    w.out.push_bytes(data)
+    w.put_data(data)
     w.close_stream()
 }
 
 /// The same for data that lies at `start` in the source document whose bytes `OutputFile.take` gets next: `source`.
 pub fn PdfWriter.add_piece(mut w: PdfWriter, num: u32, entries: [u8], source: [u8], start: u64, len: u64) {
-    if len < LEAST_PIECE {
+    if len < LEAST_PIECE || w.lock.closes() {
         w.add_encoded(num, entries, source[start..start + len])
         return
     }
@@ -504,6 +519,17 @@ pub fn PdfWriter.finish(mut w: PdfWriter, root: u32, info: u32, id: [u8]) {
     put_hex(mut trailer, if id.len() > 0 { id } else { own.view_of() })
     put_hex(mut trailer, own.view_of())
     put(mut trailer, "]")
+    if w.lock.closes() {
+        // it stands by itself, for what is in an object stream is encrypted
+        let entries = w.lock.entries.clone()
+        let num = w.reserve()
+        w.open(num)
+        put(mut w.out, "<<")
+        w.out.push_bytes(entries)
+        put(mut w.out, ">>\nendobj\n")
+        put(mut trailer, "/Encrypt")
+        put_ref(mut trailer, num)
+    }
     if w.previous > 0 {
         put(mut trailer, "/Prev ")
         put_digits(mut trailer, w.previous)
@@ -524,7 +550,7 @@ pub fn PdfWriter.finish(mut w: PdfWriter, root: u32, info: u32, id: [u8]) {
     w.finished = true
 }
 
-priv fn put_hex(mut out: Vec<u8>, bytes: [u8]) {
+pub fn put_hex(mut out: Vec<u8>, bytes: [u8]) {
     let digits = "0123456789abcdef"
     out.push('<')
     for c in bytes {

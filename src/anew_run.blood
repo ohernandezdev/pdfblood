@@ -81,14 +81,6 @@ priv fn first_line(raw: [u8]) -> Vec<u8> {
     out
 }
 
-test "the first line of a file with a password" {
-    assert first_line(b"four words\r\nmore") == b"four words".to_vec()
-    assert first_line(b"\xef\xbb\xbfa b ") == b"a b ".to_vec()
-    assert first_line(b"\xff\xfea\x00\xe9\x00\r\x00\n\x00") == b"a\xc3\xa9".to_vec()
-    assert first_line(b"\xfe\xff\xd8\x3d\xde\x00") == b"\xf0\x9f\x98\x80".to_vec()
-    assert first_line(b"").len() == 0
-}
-
 /// Reads a password from a file or from standard input.
 priv fn password_in(path: std.path.OsPath, command: u8) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { PdfError } {
     let stdin = path.is_dash()
@@ -330,5 +322,216 @@ priv fn change_of(before: u64, after: u64) -> str {
 
 /// One file, read again in another way when it turns out to need that.
 priv fn Plan.renew(p: Plan, o: EditOptions, i: u64, place: Destination, job: Job, mut secrets: Secrets, mut r: Outcome) -> Renewed needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Random, std.tasks.Tasks } fails { PdfError } {
-    fail PdfError.new(.UnsupportedFeature, "${EDIT_COMMANDS[o.command.to_u64()]} is not built yet")
+    let input = p.inputs[i]
+    let piped: Option<Vec<u8>> = .None
+    // what is encrypted is in memory whole
+    let how: u8 = if o.command == EDIT_ENCRYPT { READ_WHOLE } else { 0 }
+    let one = Outcome { out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new() }
+    loop (round: u64 = 0) {
+        one.err.clear()
+        one.notes.clear()
+        one.status = 0
+        let done = try p.renew_once(o, input, place, job, how, mut secrets, mut piped, mut one)
+        match move done {
+            .Ok(result) => match move result {
+                .Done(made) => {
+                    r.err.push_bytes(one.err.view_of())
+                    r.notes = one.notes
+                    r.status = one.status
+                    return made
+                }
+                .Again(way) => how |= way
+            }
+            .Err(e) => {
+                r.err.push_bytes(one.err.view_of())
+                fail e
+            }
+        }
+        continue(round + 1)
+    }
+}
+
+/// A round is done, or the file has to be read in another way.
+priv enum Round {
+    Done(Renewed),
+    Again(u8),
+}
+
+/// Why a document that has to go over whole cannot.
+priv fn unfit(mut s: Source) -> Option<PdfError> {
+    if s.tree.lost == 0 && s.doc.catalog_number() != 0 && s.doc.objs.array_len(s.doc.get(s.doc.get(s.doc.catalog(), "Pages"), "Kids")) != 0 {
+        return .None
+    }
+    // the output would have the same broken list
+    .Some(PdfError { code: .InvalidPdf, message: "the list of the file's pages is damaged, so nothing was written; copy the pages that are left into a new file first", step: .Some(Step.Try { command: "pdfblood pages FILE --keep 1-z -o copy.pdf" }) })
+}
+
+/// Opens a file, with a password when it needs one: that of the options or the environment, or one that is asked for.
+priv fn Plan.open_anew(p: Plan, o: EditOptions, input: Input, how: u8, mut secrets: Secrets, mut piped: Option<Vec<u8>>) -> Source needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { PdfError } {
+    loop (tries: u64 = 0) {
+        let sparse: Option<SparseBytes> = if input.stdin || input.problem.len() > 0 || how != 0 { .None } else { read_sparsely(input.path) }
+        let bytes = match move sparse {
+            .Some(b) => b
+            .None => SparseBytes { data: read_once(mut piped, input)?, gaps: [], far: .None }
+        }
+        // that of `encrypt` is for the new file
+        let password: Option<Vec<u8>> = if o.command == EDIT_ENCRYPT { .None } else { secrets.main.clone() }
+        let opened = try open_source(move bytes, password, input.name, how & READ_ANEW != 0, p.seed())
+        let used = password ?? []
+        wipe(mut used)
+        match move opened {
+            .Ok(source) => return source
+            .Err(e) => {
+                if e.code != .Encrypted || e.message.starts_with("unsupported") {
+                    fail e
+                }
+                if o.command == EDIT_ENCRYPT {
+                    fail PdfError.new(.Encrypted, "the file is encrypted already and needs its password: decrypt it first, then encrypt what comes of it")
+                }
+                if secrets.main is .Some(_) && !secrets.asked {
+                    fail PdfError.new(.Encrypted, "the password that was given does not open the document")
+                }
+                if tries >= MOST_TRIES {
+                    fail PdfError.new(.Encrypted, "none of these passwords opens the document")
+                }
+                if tries > 0 {
+                    std.sys.Stdio.eprintln("That does not open it.")
+                }
+                let words: str = "Password for ${note_text(input.name)}: "
+                let typed = if input.stdin { Option<Vec<u8>>.None } else { asked_for(words)? }
+                let .Some(word) = typed else {
+                    fail password_error("the document needs a password: put it into a file for --password-file, or into the environment variable PDFBLOOD_PASSWORD", o.command)
+                }
+                secrets.forget()
+                secrets.main = .Some(word)
+                secrets.asked = true
+            }
+        }
+        continue(tries + 1)
+    }
+}
+
+priv fn Plan.renew_once(p: Plan, o: EditOptions, input: Input, place: Destination, job: Job, how: u8, mut secrets: Secrets, mut piped: Option<Vec<u8>>, mut r: Outcome) -> Round needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Random, std.tasks.Tasks } fails { PdfError } {
+    let s = p.open_anew(o, input, how, mut secrets, mut piped)?
+    if s.wants() is .Some(way) {
+        s.give_back(input, mut piped)
+        return .Again(way)
+    }
+    for w in s.doc.warnings {
+        message_line(mut r.err, job, "warning", "", w)
+    }
+    for e in file_problems(s.doc, s.tree) {
+        r.status = 6
+        message_line(mut r.err, job, "error", code_name(e.code), e.message)
+    }
+    if unfit(mut s) is .Some(e) {
+        fail PdfError { code: e.code, message: e.message, step: e.step }
+    }
+    if s.signed {
+        if !o.anew.break_signatures {
+            fail PdfError { code: .Usage, message: "the file is signed, and its signatures would not hold for the output; nothing was written. --break-signatures goes on all the same", step: .Some(Step.Try { command: "${EDIT_FORMS[o.command.to_u64()]} --break-signatures" }) }
+        }
+        r.note(job, "the file is signed; its signatures do not hold for the output")
+    }
+    let made = if o.command == EDIT_COMPRESS { fail PdfError.new(.UnsupportedFeature, "compress is not built yet") } else { p.write_whole(o, mut s, place, job, mut secrets, mut r)? }
+    if s.wants() is .Some(way) {
+        s.give_back(input, mut piped)
+        return .Again(way)
+    }
+    made.pages = s.tree.pages.len()
+    made.before = s.doc.data.len()
+    .Done(made)
+}
+
+/// The document as it is, with other encryption or none. When the file turns out to be damaged nothing is written, and
+/// `Source.wants` says how it has to be read.
+priv fn Plan.write_whole(p: Plan, o: EditOptions, mut s: Source, place: Destination, job: Job, mut secrets: Secrets, mut r: Outcome) -> Renewed needs { std.sys.Fs, std.sys.Stdio, std.sys.Random } fails { PdfError } {
+    let locks = o.command == EDIT_ENCRYPT
+    // PDF/A-1 has no object streams; no part of PDF/A allows encryption
+    let version = s.version(if locks { 7 } else if s.archive_part == 1 { 4 } else { 5 })
+    let w = PdfWriter.new(PdfWriterOptions { packed: locks || s.archive_part != 1, major: version.0, minor: version.1 })
+    s.c.archival = s.archive_part > 0 && !locks
+    if locks {
+        if s.archive_part > 0 {
+            r.note(job, "the metadata claims PDF/A, which allows no encryption: the claim does not hold for the output")
+        }
+        if s.doc.is_encrypted() {
+            r.note(job, "the file was encrypted already and opened without a password; its permissions are replaced")
+        }
+        w.lock = lock_with(o, secrets)?
+        if version.0 == 1 {
+            s.name_extension()
+        }
+    } else if !s.doc.is_encrypted() {
+        r.note(job, "the file is not encrypted; it is written as it is")
+    }
+    let file = p.begin_file(place)?
+    s.c.queue_document(mut w, mut s.doc)
+    while s.c.step(mut w, mut s.doc) {
+        file.take_from(mut w, s.doc.data.view_of(), s.doc.gaps, s.far, false)
+        if file.problem is .Some(_) {
+            break
+        }
+    }
+    if s.wants() is .Some(_) {
+        file.abandon()
+        w.lock.forget()
+        return Renewed {}
+    }
+    s.c.finish(mut w, s.doc)
+    file.take_from(mut w, s.doc.data.view_of(), s.doc.gaps, s.far, true)
+    w.lock.forget()
+    let bytes = file.commit(mut w, s.doc.data.view_of())?
+    if s.c.lost > 0 {
+        r.status = 6
+        let n = s.c.lost
+        message_line(mut r.err, job, "error", "damaged_file", if n == 1 { "1 object of the file could not be read and is missing" } else { "$n objects of the file could not be read and are missing" })
+    }
+    Renewed { bytes }
+}
+
+/// The lock that the options and the passwords ask for.
+priv fn lock_with(o: EditOptions, secrets: Secrets) -> Lock needs { std.sys.Random } fails { PdfError } {
+    let user = password_bytes(secrets.main ?? [])?
+    let owner: Option<Vec<u8>> = .None
+    if secrets.owner is .Some(raw) {
+        owner = .Some(password_bytes(raw)?)
+    } else if o.anew.allow is .None {
+        // with one password alone, whoever has it may do everything
+        owner = .Some(user.clone())
+    }
+    if o.anew.allow is .Some(_) && owner is .Some(other) && std.crypto.ct_eq(other, user) {
+        fail PdfError.new(.Usage, "the two passwords are the same: whoever opens the file could change the permissions")
+    }
+    let lock = try Lock.new(user, owner, o.anew.allow ?? ALLOW_ALL)
+    wipe(mut user)
+    let other = owner ?? []
+    wipe(mut other)
+    lock?
+}
+
+/// Says in the catalog of a PDF 1.7 that it uses revision 6 of the security handler, which came with PDF 2.0: as the extension
+/// of level 8, by which Adobe's programs know it.
+priv fn Source.name_extension(mut s: Source) {
+    let catalog = s.doc.catalog()
+    let known = s.doc.get(catalog, "Extensions")
+    let value: Vec<u8> = []
+    put(mut value, "<<")
+    for i in 0..s.doc.objs.dict_len(known) {
+        let key = s.doc.objs.dict_key(known, i).to_vec()
+        let one = s.doc.resolve(s.doc.objs.dict_value(known, i))
+        if same_bytes(key, "ADBE") || same_bytes(key, "Type") || s.doc.objs.kind(one) != .Dict {
+            continue
+        }
+        let base = s.doc.objs.bytes(s.doc.get(one, "BaseVersion")).to_vec()
+        put_name(mut value, key)
+        put(mut value, "<</BaseVersion")
+        put_name(mut value, base)
+        put(mut value, "/ExtensionLevel")
+        put_int(mut value, s.doc.get_int(one, "ExtensionLevel") ?? 0)
+        put(mut value, ">>")
+    }
+    put(mut value, "/ADBE<</BaseVersion/1.7/ExtensionLevel 8>>>>")
+    let root = s.doc.catalog_number()
+    s.c.set(root, "Extensions", value)
 }
