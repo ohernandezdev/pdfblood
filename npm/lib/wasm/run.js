@@ -1,7 +1,7 @@
 // Runs pdfblood inside this process, as WebAssembly: where no program can be started, such as in a browser or an edge runtime. It takes
 // the place of `../run.js`; a run is a call of one function here, over at once, and there are no files but those in memory.
 'use strict'
-const { PdfbloodError, UsageError, PartialError, parse, errorOf, errorOfAll } = require('../messages.js')
+const { PdfbloodError, UsageError, PartialError, parse, errorOf, sizeOf } = require('../messages.js')
 
 /** @typedef {import('../messages').Said} Said */
 /** @typedef {import('../index').Message} Message */
@@ -87,13 +87,8 @@ class Writer {
   }
 }
 
-/** `512M` as a number of bytes; null for what the command refuses, or takes for no limit. @param {string | undefined} text */
-function sizeOf (text) {
-  const match = /^([0-9]{1,13})([kKmMgG]?)$/.exec(text ?? '')
-  if (match === null) return null
-  const size = Number(match[1]) * ({ k: 1024, m: 1048576, g: 1073741824 }[/** @type {string} */ (match[2]).toLowerCase()] ?? 1)
-  return size >= 64 << 20 ? size : null
-}
+/** The command refuses less. */
+const LEAST = 64 << 20
 
 /** @param {Place} place */
 module.exports = (place) => {
@@ -135,10 +130,10 @@ module.exports = (place) => {
   }
 
   /** One command over files in memory.
-   * @param {WebAssembly.Module} module @param {string[]} args @param {string} password @param {[string, Uint8Array][]} given */
-  function command (module, args, password, given) {
-    const at = args.indexOf('--max-memory')
-    const limit = (at < 0 ? null : sizeOf(args[at + 1])) ?? place.most
+   * @param {WebAssembly.Module} module @param {string[]} args @param {string} password @param {[string, Uint8Array][]} given @param {string | number | undefined} most */
+  function command (module, args, password, given, most) {
+    const wanted = sizeOf(most)
+    const limit = wanted === null || wanted < LEAST ? place.most : wanted
     const request = new Writer()
     request.number(args.length)
     for (const arg of args) request.bytes(arg)
@@ -195,29 +190,36 @@ module.exports = (place) => {
   }
 
   class Run {
-    /** @param {string[]} args @param {{ input?: Uint8Array | null, password?: string | undefined, writes?: boolean, fonts?: string | null }} [options] */
-    constructor (args, { input = null, password = '', fonts = null } = {}) {
+    /** `into`: the folder for new files, which stands behind the last `-o`; `most`: the most memory that the caller allows.
+     * @param {string[]} args @param {{ input?: Uint8Array | null, password?: string | undefined, writes?: boolean, fonts?: string | null, release?: () => void, owner?: any,
+     *   among?: Set<any>, into?: string | null, most?: string | number | undefined }} [options] */
+    constructor (args, { input = null, password = '', fonts = null, among = new Set(), into = null, most } = {}) {
       if (password.includes('\0')) throw errorOf('encrypted', 'the password does not open the document')
       if (args.some((one) => one.includes('\0'))) throw errorOf('usage', 'an option or a name holds a character with the code 0')
       this.args = args
       this.password = password
       this.input = input
       this.fonts = fonts
-      this.ended = false
+      this.into = into
+      this.most = most
+      this.among = among
+      among.add(this)
+      this.gaveWay = false
+      this.stopped = false
       /** @type {{ out: Uint8Array, said: Said[], status: number } | null} */
       this.done = null
       this.at = 0
     }
 
     async work () {
+      if (this.stopped) throw new PdfbloodError('stopped', 'closed')
       if (this.done !== null) return this.done
       const module = await compiled()
-      if (this.ended) throw new PdfbloodError('stopped', 'closed')
+      if (this.stopped) throw new PdfbloodError('stopped', 'closed')
       // the folder for new files has one name inside
       const args = [...this.args]
-      const to = args.indexOf('-o') + 1
-      const folder = to > 0 && args[to] !== '-' ? args[to] : undefined
-      if (folder !== undefined) args[to] = '/out'
+      const folder = this.into
+      if (folder !== null) args[args.lastIndexOf('-o') + 1] = '/out'
       const given = files.of(args)
       if (this.input !== null) given.push(['-', this.input])
       if (this.fonts !== null) {
@@ -227,7 +229,7 @@ module.exports = (place) => {
       const start = performance.now()
       let answers
       try {
-        answers = command(module, args, this.password, given)
+        answers = command(module, args, this.password, given, this.most)
       } finally {
         busy += performance.now() - start
       }
@@ -250,14 +252,15 @@ module.exports = (place) => {
     /** The rest of the output. */
     async finish () {
       const { out, said, status } = await this.work()
-      this.ended = true
+      this.among.delete(this)
       return { out: this.at === 0 ? out : out.slice(this.at), said, status, signal: null }
     }
 
-    hold () {}
+    ask () {}
 
     async stop () {
-      this.ended = true
+      this.stopped = true
+      this.among.delete(this)
       this.done = null
       this.input = null
     }
@@ -270,14 +273,14 @@ module.exports = (place) => {
   }
 
   /** One after another, for each has the whole of this thread. Others get their turn when that has lasted, such as the timer of a signal.
-   * @template T @param {AbortSignal | undefined} signal @param {() => Promise<T>} work @returns {Promise<T>} */
-  async function turn (signal, work) {
+   * @param {AbortSignal | undefined} signal */
+  async function take (signal) {
     if (busy > BUSY) {
       busy = 0
       await new Promise((resolve) => { setTimeout(resolve, 0) })
     }
     signal?.throwIfAborted()
-    return await work()
+    return () => {}
   }
 
   /** @param {number} count */
@@ -295,10 +298,10 @@ module.exports = (place) => {
     throw new UsageError(`${what} is a path, and there are no files here: give bytes, and take the bytes that come back`, 'usage')
   }
 
-  /** @param {unknown} source @returns {Promise<{ path: string, data: null } | { path: null, data: Uint8Array }>} */
+  /** @param {unknown} source @returns {Promise<{ path: null, data: Uint8Array, mark: null }>} */
   async function readSource (source) {
-    if (ArrayBuffer.isView(source)) return { path: null, data: new Uint8Array(source.buffer, source.byteOffset, source.byteLength) }
-    if (Object.prototype.toString.call(source) === '[object ArrayBuffer]') return { path: null, data: new Uint8Array(/** @type {ArrayBuffer} */ (source)) }
+    if (ArrayBuffer.isView(source)) return { path: null, data: new Uint8Array(source.buffer, source.byteOffset, source.byteLength), mark: null }
+    if (Object.prototype.toString.call(source) === '[object ArrayBuffer]') return { path: null, data: new Uint8Array(/** @type {ArrayBuffer} */ (source)), mark: null }
     if (typeof source === 'string' || source instanceof URL) return pathOf(source, 'the source')
     throw new TypeError('a PDF is given as a Uint8Array or an ArrayBuffer')
   }
@@ -317,13 +320,6 @@ module.exports = (place) => {
     if (strict && missing.length > 0) throw new PartialError(missing)
   }
 
-  /** @param {Said[]} said @param {string} [lost] the kind of line that says that something is missing @returns {Message[]} each once */
-  function messagesOf (said, lost = 'error') {
-    const seen = new Map()
-    for (const { kind, code, text } of said) seen.set(`${kind} ${text}`, { partial: kind === 'error' || kind === lost, code, text })
-    return [...seen.values()]
-  }
-
-  const runs = { Run, findProgram, setConcurrency, onAbort, turn, pathOf, readSource, memory, tell, messagesOf, errorOfAll, textOf: (/** @type {Uint8Array} */ bytes) => decoder.decode(bytes), nowhere: '/none', ahead: AHEAD }
+  const runs = { Run, findProgram, setConcurrency, onAbort, take, keep () {}, letGo () {}, folders: new Set(), pathOf, readSource, async sameFile () {}, memory, tell, textOf: (/** @type {Uint8Array} */ bytes) => decoder.decode(bytes), bytesFrom: (/** @type {string} */ text) => encoder.encode(text), nowhere: '/none', atOnce: AHEAD }
   return { runs, node: { fs: files, os: { tmpdir: () => '' }, path } }
 }

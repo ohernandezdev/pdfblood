@@ -54,7 +54,10 @@ export const CALLS = {
     const { width } = await page.size()
     const out = [await page.crop([0, 0, width / 2, 300]).extractText(), await page.extractTables({ verticalStrategy: 'lines' }), await page.extractWords({ xTolerance: 1 }), await page.extractTable()]
     await pdf.close()
-    return [...out, await lib.read(files['A3-invoice.pdf'], { find: 'Cable' })]
+    // words that are options of the command elsewhere
+    const words = []
+    for (const find of ['Cable', '-o', '--max-memory', '--force', '-']) words.push(await lib.read(files['A3-invoice.pdf'], { find, maxBytes: 4000 }))
+    return [...out, ...words]
   },
   async editing (lib, files, said) {
     const options = { onWarning: (m) => { said.push([m.partial, m.text]) } }
@@ -125,6 +128,29 @@ export async function faults (lib, files) {
     if (deep !== null && !(deep.code === 'limit_exceeded' && deep.message.includes('nested too deeply'))) problems.push(`${page.slice(0, 60)}: ${deep.code} ${deep.message}`)
   }
   if (await text() !== want) problems.push('the file after a page that is too deep is not read as before')
+  // what is given up gives nothing, not even what is there already
+  for (const what of ['extractMarkdown', 'info', 'inspect', 'links']) {
+    for (const way of ['abort', 'close']) {
+      const control = new AbortController()
+      const pdf = await lib.open(a, { signal: control.signal })
+      const got = pdf[what]().then(() => 'a result', (e) => way === 'abort' ? e.message : e.code)
+      for (let i = 0; i < 3; i++) await null
+      if (way === 'abort') control.abort(new Error('closed'))
+      else pdf.close()
+      if (await got !== 'closed') problems.push(`${what} after ${way}: ${await got}`)
+    }
+  }
+  // memory that the caller uses again
+  const pool = new Uint8Array(files['long.pdf'])
+  const pdf = await lib.open(pool)
+  const second = await pdf.page(2).extractText()
+  pool.fill(32)
+  if (await pdf.page(3).extractText().catch(String) !== second) problems.push('the bytes of the caller are used after `open`')
+  await pdf.close()
+  const rules = await lib.open(files['rules'], { strict: true })
+  const goes = await rules.page(2).continuesPage().then((n) => `gives ${n}`, (e) => e.code)
+  if (goes !== 'limit_exceeded') problems.push(`continuesPage ${goes}`)
+  await rules.close()
   const many = await Promise.all(Array.from({ length: 50 }, text))
   if (many.some((one) => one !== want)) problems.push('many at once')
   // the clock of workerd stands still while a request computes, so nothing can come in between there

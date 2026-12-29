@@ -407,6 +407,9 @@ export interface Message {
 
 // ---- An open PDF ----
 
+/** What `await using` asks for, where the types of the language know it. */
+type Disposable = SymbolConstructor extends { readonly asyncDispose: infer S extends symbol } ? { [K in S]: () => Promise<void> } : {}
+
 /** One page. It holds no content: each call reads what it gives, and the last result of each kind is kept. */
 export interface Page {
   readonly pageNumber: number
@@ -432,7 +435,7 @@ export interface Page {
 
 /** An open PDF. `for await (const page of pdf)` goes through its pages with one run of the program for each kind of result, and
  * leaves nothing running however the loop ends. */
-export interface PDF extends AsyncIterable<Page>, AsyncDisposable {
+export interface PDF extends AsyncIterable<Page>, Disposable {
   /** The pages of the file, whatever `open` was asked for. */
   readonly pageCount: number
   readonly encrypted: boolean

@@ -1,6 +1,6 @@
 // Tests of the library. No test framework and no packages, so that they run everywhere the library does:
 //
-//   PDFBLOOD_BINARY=./pdfblood node npm/tests/test.mjs [WORDS]     also with bun, and with deno run -A
+//   PDFBLOOD_BINARY=./pdfblood node npm/tests/test.mjs [--part 1/4] [WORDS]     also with bun, and with deno run -A
 //
 // Without PDFBLOOD_BINARY, and with PDFBLOOD_MODULE=pdfblood, they test the installed package. WORDS chooses tests by name.
 import assert from 'node:assert/strict'
@@ -14,7 +14,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { inspect } from 'node:util'
 import zlib from 'node:zlib'
-import { form, line, links, manyPages } from './files.mjs'
+import { form, line, links, manyPages, tooManyRules } from './files.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const MODULE = process.env.PDFBLOOD_MODULE ?? pathToFileURL(path.join(here, '..', 'lib', 'index.mjs')).href
@@ -867,6 +867,316 @@ test('many at once', async () => {
   for (const wrong of [0, -1, 1.5, NaN, '3']) assert.throws(() => pdfblood.setConcurrency(wrong), UsageError)
 })
 
+// ---- What the reviewers found ----
+
+/** Keeps this thread at work, as a server does with another request: what happens meanwhile is only seen afterwards. */
+function busy (ms) {
+  for (const end = performance.now() + ms; performance.now() < end;);
+}
+
+test('a call that is given up never gives what it had so far', async () => {
+  const name = path.join(folder, 'given-up.pdf')
+  fs.writeFileSync(name, manyPages(60))
+  const calls = {
+    markdown: (pdf) => pdf.extractMarkdown(), info: (pdf) => pdf.info(), inspect: (pdf) => pdf.inspect(), links: (pdf) => pdf.links(),
+    page: (pdf) => pdf.page(3).extractText(), size: (pdf) => pdf.page(9).size()
+  }
+  const reason = new Error('enough')
+  for (const [what, call] of Object.entries(calls)) {
+    for (const stop of ['abort', 'close']) {
+      const control = new AbortController()
+      const pdf = await open(name, { signal: control.signal })
+      const got = call(pdf)
+      got.catch(() => {})
+      await sleep(0)
+      // the program has ended long ago, and nobody has read what it wrote
+      busy(60)
+      if (stop === 'abort') control.abort(reason)
+      else pdf.close()
+      await assert.rejects(got, (error) => stop === 'abort' ? error === reason : error.code === 'closed', `${what}, ${stop}`)
+      await pdf.close()
+    }
+  }
+  for (const [what, call] of Object.entries({
+    open: (signal) => open(name, { signal }), read: (signal) => pdfblood.read(name, { signal }), rotate: (signal) => pdfblood.rotate(name, 90, { signal }),
+    split: (signal) => pdfblood.split(name, { signal, every: 20 }), form: (signal) => pdfblood.readForm(name, { signal })
+  })) {
+    const control = new AbortController()
+    const got = call(control.signal)
+    got.catch(() => {})
+    await sleep(0)
+    busy(60)
+    control.abort(reason)
+    await assert.rejects(got, (error) => error === reason, what)
+  }
+})
+
+test('time limits near the time that a call takes', async () => {
+  const name = path.join(folder, 'near.pdf')
+  fs.writeFileSync(name, manyPages(400))
+  const pdf = await open(name)
+  const want = [await pdf.extractMarkdown(), await pdf.info(), await pdf.page(400).extractText()]
+  await pdf.close()
+  const found = { whole: 0, late: 0 }
+  for (let round = 0; round < 12; round++) {
+    await Promise.all(Array.from({ length: 24 }, async (_, i) => {
+      const signal = AbortSignal.timeout(Math.round(4 + Math.random() * 50))
+      try {
+        const pdf = await open(name, { signal })
+        const got = i % 3 === 0 ? await pdf.extractMarkdown() : i % 3 === 1 ? await pdf.info() : await pdf.page(400).extractText()
+        assert.deepEqual(got, want[i % 3])
+        found.whole++
+        await pdf.close()
+      } catch (error) {
+        assert.equal(error.name, 'TimeoutError', error.stack)
+        found.late++
+      }
+    }))
+  }
+  assert(found.late > 0, JSON.stringify(found))
+})
+
+test('output that breaks off is no result', async () => {
+  const program = path.join(folder, 'broken')
+  const info = '{"encrypted":false,"page_count":3,"pages":[{"page":1,"width":1.0,"height":1.0,"rotation":0,"has_text":true}]}'
+  const page = (n) => `{"file":"a","page":${n},"result":"text","error":null}`
+  const stand = (script) => fs.writeFileSync(program, `#!/bin/sh\ncase "$*" in "info --json --pages 1"*) echo '${info}'; exit 0;; esac\n${script}\n`, { mode: 0o755 })
+  await withProgram(program, async () => {
+    // half of the JSON, though the program says that all is well
+    stand(`printf '{"pages":[{"pa'`)
+    await using_(open(one('A1-statement.pdf')), async (pdf) => {
+      for (const call of [() => pdf.info(), () => pdf.inspect(), () => pdf.links(), () => pdf.page(2).extractText()]) await assert.rejects(call(), { name: 'PdfbloodError', code: 'internal_error' })
+    })
+    await assert.rejects(pdfblood.readForm(one('A1-statement.pdf')), { name: 'PdfbloodError', code: 'internal_error' })
+    // the last page is there, and then it fails: what it had to say about the file is missing
+    for (const end of ['exit 7', 'kill -9 $$']) {
+      stand(`echo '${page(2)}'; ${end}`)
+      await using_(open(one('A1-statement.pdf')), async (pdf) => assert.rejects(pdf.page(2).extractText(), { code: 'internal_error' }, end))
+    }
+    // something is missing, and it does not say what
+    stand(`case "$*" in *--jsonl*) echo '${page(2)}';; *) echo text;; esac; exit 6`)
+    const told = []
+    await using_(open(one('A1-statement.pdf'), { onWarning: (m) => told.push(m.partial) }), async (pdf) => {
+      assert.equal(await pdf.extractMarkdown(), 'text\n')
+      assert.equal(await pdf.page(2).extractText(), 'text')
+    })
+    assert.deepEqual(told, [true])
+    // it took half of the file, and made something of that
+    stand('head -c 10 > /dev/null; exec 0<&-; sleep 0.1; echo text')
+    await assert.rejects(pdfblood.read(Buffer.alloc(3e6, 'x')), { code: 'io_error' })
+  })
+}, WINDOWS)
+
+test('no more programs than allowed', async () => {
+  const before = left()
+  // two processes for each program
+  const allowed = 2 * 2
+  pdfblood.setConcurrency(2)
+  let most = 0
+  let done = false
+  const watching = (async () => { for (; !done; await sleep(3)) most = Math.max(most, left() - before) })()
+  const real = childProcess.spawn
+  let running = 0
+  let atOnce = 0
+  childProcess.spawn = (...args) => {
+    const child = real(...args)
+    atOnce = Math.max(atOnce, ++running)
+    child.once('exit', () => running--)
+    return child
+  }
+  try {
+    // long enough that nothing is over before its caller has asked for all of it
+    const long = path.join(folder, 'long.pdf')
+    fs.writeFileSync(long, manyPages(20000))
+    const loops = await Promise.all(Array.from({ length: 12 }, async (_, i) => using_(open(long), async (pdf) => {
+      const got = []
+      for await (const page of pdf) {
+        got.push(await page.extractText())
+        if (i % 2 === 0) assert.equal((await page.extractWords()).length, 5)
+        // such as a row for a database
+        await sleep(30)
+        if (got.length === 6) break
+      }
+      // and one that stays open
+      got.push(await pdf.page(7).extractText(), await pdf.page(8).extractText())
+      await sleep(50)
+      return got
+    })))
+    for (const got of loops) assert.deepEqual(got, [1, 2, 3, 4, 5, 6, 7, 8].map(line))
+    // loops that wait for one another
+    const pdfs = await Promise.all(Array.from({ length: 5 }, () => open(long)))
+    const nested = async ([pdf, ...rest]) => {
+      if (!pdf) return 0
+      let count = 0
+      for await (const page of pdf) {
+        await page.extractText()
+        count += 1 + await nested(rest)
+        if (page.pageNumber === 2) break
+      }
+      return count
+    }
+    assert.equal(await nested(pdfs), 62)
+    await Promise.all(pdfs.map((pdf) => pdf.close()))
+  } finally {
+    childProcess.spawn = real
+    done = true
+    await watching
+    pdfblood.setConcurrency(os.cpus().length)
+  }
+  assert(atOnce <= 2, `${atOnce} programs`)
+  assert(most <= allowed, `${most} processes`)
+})
+
+test('a long file, page by page, while others wait', async () => {
+  // it gives way again and again, and loses no page and no message
+  const source = path.join(folder, 'gives-way.pdf')
+  const count = 4000
+  fs.writeFileSync(source, manyPages(count, 3000))
+  pdfblood.setConcurrency(1)
+  try {
+    let over = false
+    const others = (async () => { let n = 0; for (; !over; n++) await pdfblood.readForm(form()); return n })()
+    const told = []
+    await using_(open(source, { onWarning: (m) => told.push(m.text) }), async (pdf) => {
+      for await (const page of pdf) {
+        const words = await page.extractWords()
+        if (page.pageNumber !== 3000) assert.equal(words[1].text, String(page.pageNumber))
+        assert.deepEqual(await page.extractTables(), [])
+        if (page.pageNumber % 200 === 0) await sleep(25)
+      }
+    })
+    over = true
+    assert(await others > 3)
+    assert.equal(told.filter((text) => text.startsWith('page 3000: ')).length, 1)
+  } finally {
+    pdfblood.setConcurrency(os.cpus().length)
+  }
+})
+
+test('bytes belong to the caller', async () => {
+  const [alice, bobby] = [manyPages(3), manyPages(3)].map((pdf, i) => i === 0 ? pdf : Buffer.from(pdf.toString('latin1').replaceAll('of the file', 'of an other'), 'latin1'))
+  assert.equal(alice.length, bobby.length)
+  // memory that is used again
+  const pool = Buffer.from(alice)
+  await using_(open(pool), async (pdf) => {
+    assert.equal(await pdf.page(1).extractText(), line(1))
+    pool.set(bobby)
+    assert.equal(await pdf.page(2).extractText(), line(2))
+  })
+  // memory that is given away
+  const memory = new Uint8Array(alice).buffer
+  await using_(open(memory), async (pdf) => {
+    structuredClone(memory, { transfer: [memory] })
+    assert.equal(memory.byteLength, 0)
+    assert.equal(await pdf.page(3).extractText(), line(3))
+  })
+  const before = left()
+  const gone = new Uint8Array(alice)
+  structuredClone(gone.buffer, { transfer: [gone.buffer] })
+  for (const call of [() => open(gone), () => pdfblood.rotate(gone, 90), () => pdfblood.merge([alice, gone])]) await assert.rejects(call(), (error) => error instanceof PdfbloodError || error instanceof TypeError)
+  await nothingLeft(before)
+})
+
+test('the file becomes another one', async () => {
+  const name = path.join(folder, 'other.pdf')
+  fs.writeFileSync(name, manyPages(3))
+  await using_(open(name), async (pdf) => {
+    assert.equal(await pdf.page(1).extractText(), line(1))
+    fs.writeFileSync(`${name}.new`, manyPages(5, 4))
+    fs.renameSync(`${name}.new`, name)
+    for (const call of [() => pdf.page(2).extractText(), () => pdf.info(), () => pdf.extractMarkdown()]) await assert.rejects(call(), (error) => error.code === 'io_error' && /changed/.test(error.message))
+    // whatever is wrong with the other one
+    for (const other of [manyPages(1), Buffer.from('no PDF')]) {
+      fs.writeFileSync(name, other)
+      for (const call of [() => pdf.page(3).extractText(), () => pdf.inspect()]) await assert.rejects(call(), (error) => error.code === 'io_error' && /changed/.test(error.message))
+    }
+  })
+})
+
+test('whether a table goes on is not known when a page cannot be read', async () => {
+  await using_(open(tooManyRules(2)), async (pdf) => {
+    await assert.rejects(pdf.page(2).continuesPage(), (error) => error.code === 'limit_exceeded' && error.page === 2)
+    await assert.rejects(pdf.page(2).extractTables(), (error) => error.code === 'limit_exceeded' && error.page === 2)
+  })
+  // nor when it is the page before, which nobody has asked for
+  const told = []
+  await using_(open(tooManyRules(1), { onWarning: (m) => told.push(m) }), async (pdf) => assert.equal(await pdf.page(2).continuesPage(), null))
+  assert(told.some((m) => m.partial && m.code === 'limit_exceeded' && m.text.startsWith('page 1: the table search')), JSON.stringify(told))
+  await using_(open(tooManyRules(1), { strict: true, pages: [2] }), async (pdf) => {
+    assert.deepEqual(await pdf.page(2).extractTables(), [])
+    await assert.rejects(pdf.page(2).continuesPage(), PartialError)
+  })
+})
+
+test('a pipe and a device obey the signal and the limit', async () => {
+  const pipes = Array.from({ length: 6 }, (_, i) => path.join(folder, `pipe${i}`))
+  for (const pipe of pipes) execFileSync('mkfifo', [pipe])
+  const reason = new Error('enough')
+  const control = new AbortController()
+  const waiting = [...pipes.map((pipe) => open(pipe, { signal: control.signal })), pdfblood.merge([pipes[0], pipes[1]], { signal: control.signal })]
+  for (const one of waiting) one.catch(() => {})
+  await sleep(50)
+  // they do not hold up the files of others, nor the turn of another call
+  pdfblood.setConcurrency(1)
+  try {
+    const got = await Promise.race([texts(one('A8-two-pages.pdf')), sleep(5000, 'held up', { ref: false })])
+    assert(Array.isArray(got), got)
+  } finally {
+    pdfblood.setConcurrency(os.cpus().length)
+  }
+  control.abort(reason)
+  for (const one of waiting) await assert.rejects(one, (error) => error === reason)
+  // somebody who writes a part and then nothing more
+  const silent = spawn('sh', ['-c', 'exec 3> "$0"; printf %%PDF- >&3; sleep 20', pipes[0]], { stdio: 'ignore' })
+  await assert.rejects(open(pipes[0], { signal: AbortSignal.timeout(200) }), { name: 'TimeoutError' })
+  silent.kill()
+  if (!LINUX) return
+  const start = performance.now()
+  await assert.rejects(open('/dev/zero', { maxMemory: '64M' }), { code: 'limit_exceeded' })
+  await assert.rejects(open('/dev/zero', { signal: AbortSignal.timeout(30) }), { name: 'TimeoutError' })
+  assert(performance.now() - start < 3000)
+}, WINDOWS)
+
+test('errors that say what is wrong', async () => {
+  const name = one('A3-invoice.pdf')
+  const long = 'x'.repeat(3e6)
+  for (const call of [() => pdfblood.read(name, { find: long }), () => open(name, { compat: long }), () => pdfblood.fromHtml('<p>', { margin: long })]) await assert.rejects(call(), (error) => error instanceof UsageError && error.message.length < 500)
+  for (const files of [{ [long.slice(0, 5000)]: 'x' }, { a: 'x', 'a/b': 'y' }, { 'a/b': 'y', a: 'x' }]) {
+    await assert.rejects(pdfblood.fromHtml('<p>x', { files }), (error) => error instanceof UsageError && error.message.startsWith('files: ') && !error.message.includes(os.tmpdir()))
+  }
+  await using_(open(name), async (pdf) => {
+    for (const box of [[5, 5, 1, 1], [0, 0, 0, 10], [NaN, 0, 9, 9], [0, 0, Infinity, 9], [0, 0, 9]]) assert.throws(() => pdf.page(1).crop(box), (error) => error instanceof UsageError && error.code === 'bad_crop')
+  })
+  await assert.rejects(pdfblood.fillForm(form(), { zzz: 1 }), (error) => error.message.includes('there is no field "zzz"') && !error.message.includes('FILE'))
+  const told = []
+  await pdfblood.fromHtml(`<img src="${pathToFileURL(path.join(folder, 'x.png'))}">`, { base: CASES, onWarning: (m) => told.push(m.text) })
+  assert(told[0].includes('outside the folder') && !told[0].includes('DIR'), told[0])
+})
+
+test('a process that ends in the middle leaves no folder', async () => {
+  const temporary = path.join(folder, 'left')
+  fs.mkdirSync(temporary)
+  const name = path.join(folder, 'many.pdf')
+  fs.writeFileSync(name, manyPages(3000))
+  // Deno tells nobody of the end after an error that nobody catches
+  for (const [ending, status] of [['process.exit(3)', 3], ['throw new Error("x")', 1]].slice(0, process.versions.deno ? 1 : 2)) {
+    const script = path.join(here, `ends-${process.pid}.mjs`)
+    fs.writeFileSync(script, `import fs from 'node:fs'
+      import process from 'node:process'
+      import { split } from ${JSON.stringify(MODULE)}
+      split(${JSON.stringify(name)})
+      setInterval(() => {
+        const [made] = fs.readdirSync(${JSON.stringify(temporary)})
+        if (made && fs.existsSync(${JSON.stringify(temporary)} + '/' + made + '/new') && fs.readdirSync(${JSON.stringify(temporary)} + '/' + made + '/new').length > 20) { ${ending} }
+      }, 1)\n`)
+    const child = spawnSync(process.execPath, [...(process.versions.deno ? ['run', '-A'] : []), script], { cwd: here, env: { ...process.env, TMPDIR: temporary, TEMP: temporary, TMP: temporary }, timeout: 20000 })
+    fs.unlinkSync(script)
+    assert.equal(child.status, status, child.stderr.toString())
+    await sleep(100)
+    assert.deepEqual(fs.readdirSync(temporary), [], ending)
+  }
+})
+
 // ---- The package ----
 
 test('require and import give the same', async () => {
@@ -881,15 +1191,21 @@ test('require and import give the same', async () => {
 // ---- Run ----
 
 const wanted = process.argv.slice(2)
+const [part, parts] = wanted[0] === '--part' ? wanted.splice(0, 2)[1].split('/').map(Number) : [1, 1]
+// when something waits for what never comes, Node.js ends without a word
+let now = ''
+process.on('exit', (status) => { if (now !== '') console.log(`FAILED: ${now}\nthe tests ended in the middle of it, with status ${status}`) })
 let failed = 0
 let count = 0
-for (const { name, work, skip } of tests) {
+for (const [i, { name, work, skip }] of tests.entries()) {
+  if (i % parts !== part - 1) continue
   if (wanted.length > 0 && !wanted.some((words) => name.includes(words))) continue
   if (skip) {
     console.log(`skipped: ${name}`)
     continue
   }
   count++
+  now = name
   folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pdfblood test ')))
   // what the library puts into the folder for temporary files has to be gone too
   const temporary = path.join(folder, 'temporary')
@@ -910,5 +1226,6 @@ for (const { name, work, skip } of tests) {
     fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5 })
   }
 }
+now = ''
 console.log(`${count - failed} of ${count} tests passed`)
 process.exitCode = failed > 0 ? 1 : 0
