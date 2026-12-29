@@ -222,6 +222,35 @@ def looks() -> None:
     check("the line of plain output", "page 1\tlook\t\t\t3 numbers that no rule knows; a person has to look" in run(save("look.pdf", pages(lines(*person, *table))))[0], True)
 
 
+def columns() -> None:
+    """Columns whose head no rule knows: what stands in them beside people says what it is."""
+    people = ["Vandermeer, Marisol", "Okonkwo, Theodore", "Brinkley, Ayodele", "Haverford, Greta"]
+
+    def table(head: str, values: list[str], other: str = "Name", beside: list[str] = people, third: str = "Born", days: list[str] = ["03/14/1962", "11/02/1975", "07/30/1988", "01/19/1951"]):
+        rows = [(40, 740, "Register of applicants"), (40, 700, other), (220, 700, head), (400, 700, third)]
+        for i, value in enumerate(values):
+            rows += [(40, 684 - 14 * i, beside[i]), (220, 684 - 14 * i, value), (400, 684 - 14 * i, days[i])]
+        found = finds(save("columns.pdf", pages(lines(*rows))))
+        return [f["value"] for f in found["findings"] if f["type"] == "id"], [entry.get("columns") for entry in found["look"]], found
+
+    codes = ["K4417093", "R8820561", "B3095718", "T6641207"]
+    for head in ("Oper. Cred.", "Kenteken", "Zzyx"):
+        got = table(head, codes)
+        check(f"codes under {head}", got[:2], (codes, [[{"head": head, "values": 4}]]))
+    check("codes of several forms", table("Zzyx", ["K4417093", "TX 88205617", "309-57-1812B", "T664-1207-331"])[0], ["K4417093", "88205617", "309-57-1812B", "T664-1207-331"])
+    check("figures under a head for a number", table("Holder no", ["441709382", "882056174", "309571824", "664120733"])[0], ["441709382", "882056174", "309571824", "664120733"])
+    for head, values in (("Order", codes), ("Invoice no.", codes), ("Lot", codes), ("Case", ["26-18192", "26-19204", "26-15463", "26-17083"]), ("Paid", ["1,204.50", "88.20", "3,095.71", "664.12"]), ("Seq", ["1000201", "1000202", "1000203", "1000204"])):
+        check(f"nothing of persons under {head}", table(head, values)[0], [])
+    check("codes beside nobody", table("Zzyx", codes, "Item", ["steel bolt", "copper pipe", "brass ring", "oak plank"], "Weight", ["12 kg", "40 kg", "7 kg", "31 kg"])[0], [])
+    children = ["Marisol", "Theodore", "Kwabena", "Greta"]
+    young = ["03/14/2015", "11/02/2017", "07/30/2014", "01/19/2019"]
+    for head in ("Child 1", "Kids", "First"):
+        found = table(head, children, "Last name", ["Vandermeer", "Okonkwo", "Brinkley", "Haverford"], "DOB", young)[2]["findings"]
+        check(f"first names of children under {head}", sorted(f["value"] for f in found if f["type"] == "minor" and f["value"] in children), sorted(children))
+    found = finds(save("second.pdf", pages(lines((40, 700, "Patient"), (220, 700, "Subscriber ID / Grp"), (40, 684, "Vandermeer, Marisol"), (220, 684, "8274-27640-7 / 0069331")))))["findings"]
+    check("the group beside the member", [f["value"] for f in found if f["type"] == "health_plan"], ["8274-27640-7", "0069331"])
+
+
 def halves() -> None:
     """Names and addresses of which only one half had a label."""
     def page(*rows):
@@ -320,7 +349,7 @@ def documents() -> None:
     check("a number over three fields", [b["type"] + ":" + b["value"] for b in finds(path)["findings"] if b["in"] == "field"], ["ssn:219", "ssn:09", "ssn:9998", "name:Marisol Vandermeer"])
 
 
-for part in (layouts, profiles, elsewhere, names, documents, tables, looks, halves, sentences, again, output):
+for part in (layouts, profiles, elsewhere, names, documents, tables, looks, columns, halves, sentences, again, output):
     part()
 print("\n".join("FAILED " + f for f in failures))
 print(f"{checks} checks, {len(failures)} failed")

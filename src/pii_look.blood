@@ -19,6 +19,8 @@ pub struct LookPlace {
     dates: u32 = 0
     guesses: u32 = 0
     boxes: Vec<Box4> = []
+    /// Columns of numbers of persons, nobody can tell which.
+    columns: Vec<IdColumn> = []
 }
 
 /// A column while its page is read from the top.
@@ -212,7 +214,7 @@ pub fn is_about_people(hits: Vec<PiiHit>) -> bool {
 }
 
 /// Says what on a page about persons no rule took.
-pub fn PiiPage.look(p: PiiPage, x: PiiLexicon, years: PiiYears, hits: Vec<PiiHit>, page: u64, least: u8, sure: bool, mut known: Vec<KnownColumn>, mut seen: Map<u64, bool>, mut out: Vec<LookPlace>) {
+pub fn PiiPage.look(p: PiiPage, x: PiiLexicon, years: PiiYears, hits: Vec<PiiHit>, ids: Vec<IdColumn>, page: u64, least: u8, sure: bool, mut known: Vec<KnownColumn>, mut seen: Map<u64, bool>, mut out: Vec<LookPlace>) {
     let look = LookPlace { page }
     for h in hits {
         look.guesses += if h.sure < least { 1 } else { 0 }
@@ -278,7 +280,8 @@ pub fn PiiPage.look(p: PiiPage, x: PiiLexicon, years: PiiYears, hits: Vec<PiiHit
     }
     // a list of people none of whom was found
     let list = look.dates >= 3 || look.names >= 5
-    if (sure || list) && look.numbers + look.names + look.dates + look.guesses > 0 {
+    look.columns = ids.clone()
+    if (sure || list) && look.numbers + look.names + look.dates + look.guesses > 0 || look.columns.len() > 0 {
         add_to(mut out, look)
     }
 }
@@ -297,6 +300,40 @@ priv fn amounts(numbers: u64, names: u64, dates: u64) -> str {
     std.text.from_utf8_lossy(said.view_of())
 }
 
+/// Heads that are named; of more it says how many.
+const NAMED_HEADS: u64 = 6
+
+/// `6 numbers of persons under "Oper. Cred." and 4 under a head that says nothing`
+priv fn column_words(columns: Vec<IdColumn>) -> str {
+    let said = std.bytes.Bytes.new()
+    let bare: u64 = 0
+    let named: u64 = 0
+    let rest: u64 = 0
+    for c in columns {
+        if c.head.len() == 0 {
+            bare += c.values
+        } else if named >= NAMED_HEADS {
+            rest += c.values
+        } else {
+            named += 1
+            say(mut said, if said.len() > 0 { ", " } else { "" })
+            say_number(mut said, c.values)
+            say(mut said, if named == 1 { " numbers of persons under \"" } else { " under \"" })
+            say(mut said, c.head)
+            say(mut said, "\"")
+        }
+    }
+    for one in [(rest, "other heads"), (bare, "no head that says what they are")] {
+        if one.0 > 0 {
+            say(mut said, if said.len() > 0 { ", " } else { "" })
+            say_number(mut said, one.0)
+            say(mut said, if said.len() > 4 && named > 0 { " under " } else { " numbers of persons under " })
+            say(mut said, one.1)
+        }
+    }
+    std.text.from_utf8_lossy(said.view_of())
+}
+
 /// What is to be looked at, in words.
 pub fn look_words(l: LookPlace) -> str {
     let said = std.bytes.Bytes.new()
@@ -309,6 +346,10 @@ pub fn look_words(l: LookPlace) -> str {
         say(mut said, if said.len() > 0 { ", " } else { "" })
         say_number(mut said, l.guesses.to_u64())
         say(mut said, if l.guesses == 1 { " guess left out" } else { " guesses left out" })
+    }
+    if l.columns.len() > 0 {
+        say(mut said, if said.len() > 0 { ", " } else { "" })
+        say(mut said, column_words(l.columns))
     }
     say(mut said, "; a person has to look")
     std.text.from_utf8_lossy(said.view_of())
@@ -352,6 +393,32 @@ pub fn look_notes(found: Findings) -> Vec<str> {
         let known = amounts(sum[0], sum[1], sum[2])
         out.push("a person has to look at $list: $known that no rule knows stay as they are")
     }
+    let under: Vec<u64> = []
+    let columns: Vec<IdColumn> = []
+    for l in found.look {
+        if l.columns.len() > 0 {
+            under.push(l.page)
+        }
+        for c in l.columns {
+            // the pages of one list have the same heads
+            let old = false
+            for i in 0..columns.len() {
+                if columns[i].head == c.head {
+                    columns[i].values += c.values
+                    old = true
+                    break
+                }
+            }
+            if !old {
+                columns.push(c.clone())
+            }
+        }
+    }
+    if under.len() > 0 {
+        let list = pages_named(under)
+        let words = column_words(columns)
+        out.push("a person has to look at $list: $words; no rule knows which they are")
+    }
     let halves: Vec<u64> = []
     for f in found.list {
         if f.partly && f.page != NO_PAGE && f.sure >= SURE_MEDIUM && (halves.len() == 0 || halves[halves.len() - 1] != f.page) {
@@ -389,6 +456,17 @@ pub fn push_look(mut out: std.bytes.Bytes, l: LookPlace) {
         say(mut out, part.0)
         say(mut out, "\":")
         say_number(mut out, part.1.to_u64())
+    }
+    if l.columns.len() > 0 {
+        say(mut out, ",\"columns\":[")
+        for i in 0..l.columns.len() {
+            say(mut out, if i > 0 { ",{\"head\":" } else { "{\"head\":" })
+            json_text(mut out, l.columns[i].head)
+            say(mut out, ",\"values\":")
+            say_number(mut out, l.columns[i].values)
+            say(mut out, "}")
+        }
+        say(mut out, "]")
     }
     say(mut out, ",\"boxes\":")
     push_boxes(mut out, l.boxes)

@@ -509,7 +509,7 @@ take that person's place: it misses things, and takes some for what they are not
 | | |
 |---|---|
 | `--profile NAME` | `all` (default), `hipaa` or `court`: which types, and what of them may stay; see below |
-| `--types LIST` | only these: `ssn`, `itin`, `atin`, `ein`, `card`, `account`, `routing`, `iban`, `medicare`, `medicaid`, `health_plan`, `mrn`, `npi`, `dea`, `license`, `driver_license`, `passport`, `green_card`, `visa`, `mrz`, `vin`, `plate`, `device`, `birth_date`, `date`, `age`, `name`, `minor`, `address`, `phone`, `fax`, `email`, `url`, `ip`, `mac`. Other usual names, such as `dob` or `credit_card`, work too |
+| `--types LIST` | only these: `ssn`, `itin`, `atin`, `ein`, `card`, `account`, `routing`, `iban`, `medicare`, `medicaid`, `health_plan`, `mrn`, `npi`, `dea`, `license`, `driver_license`, `passport`, `green_card`, `visa`, `mrz`, `vin`, `plate`, `device`, `birth_date`, `date`, `age`, `name`, `minor`, `address`, `phone`, `fax`, `email`, `url`, `ip`, `mac`, `id`. Other usual names, such as `dob` or `credit_card`, work too |
 | `--text WORDS` | a name or other words to find as well, whatever stands between their letters; can be given again. What is given so stays in the history of the shell: `--text-file FILE`, with one on each line, or `-` for standard input, does not |
 | `--sure LEVEL` | the least that is listed: `low`, `medium` (default) or `high`. The rest is counted |
 | `--show` | values whole |
@@ -520,10 +520,13 @@ take that person's place: it misses things, and takes some for what they are not
 - *A check digit*: cards (known networks, Luhn), routing numbers, NPI, DEA, VIN, IBAN, and the lines at the foot of passports, visas and identity cards. A wrong
   check digit after a clear label is still listed, and said.
 - *The form and the words beside it*: a label before it, over it, at the left of its row, at the head of its column (also when the table goes on on the next page), or that of a form
-  field. Heads of columns are read with their usual short forms (`Pt`, `Acct`, `Mbr`), over two or three lines, and with two things in one head (`DL #/State`). Numbers that every office forms in its own way (accounts, records, licences, plates, serial numbers) are found only by their label.
+  field. Heads of columns are read with their usual short forms (`Pt`, `Acct`, `Mbr`), over two or three lines, and with two things in one head (`DL #/State`). Numbers that every office forms in its own way (accounts, records, licences, plates, serial numbers) are found by their label.
   The formats of the driver's licences of each state are not checked.
 - Social Security numbers that are never given are not listed; an SSN without a label counts when it is written with dashes.
 - *The rest of its column*: where most cells of a column have a right check digit for a routing number or an NPI, or are names, the column needs no head.
+- *A column that no rule knows*: codes of letters and figures or of one length, no two alike, each on the line of a name or a birth date, are numbers of these persons, whatever the head says. Nobody can tell
+  from that whether they are licences, plans or passports: they get the type `id`, `medium`, or `low` where they are figures alone under a head that says nothing. A head for something else (order, invoice, lot, room, case and the like)
+  keeps its column out. Such columns are named among the places where a person has to look. In the same way first names by themselves under one another, each beside a surname or a birth date, are found as names or minors.
 - Dates count when a label says whose they are (birth, admission, discharge, death, service and the like), and all full dates on a page that has a number, a birth date or the like of a person; with `hipaa`
   every other full date is listed as `low`. Ages count from 90.
 - What a label told is looked for in the rest of the file, where nothing announces it: numbers of five digits and more, telephones and addresses however they are divided, and a birth date in any spelling. Such a find has
@@ -563,7 +566,13 @@ dictionary and XMP; alternate text and ActualText; links and scripts; attached f
 page 3	look			14 numbers, 2 names that no rule knows, 3 guesses left out; a person has to look
 ```
 
-It counts the numbers of seven digits and more (six, with letters among them), the first names with a surname, and the dates more than twelve years older than the paper that nothing told apart, and the finds that are less sure than
+A column of numbers of type `id` is named by its head, so that a person can tell what it is:
+
+```
+page 1	look			24 numbers of persons under "Oper. Cred."; a person has to look
+```
+
+The line counts the numbers of seven digits and more (six, with letters among them), the first names with a surname, and the dates more than twelve years older than the paper that nothing told apart, and the finds that are less sure than
 what is listed. What a label says to be something else, such as an invoice number, is not counted, and what stands on every page is counted once. The usual cause is a table whose heads pdfblood does not know. `redact` says the same of
 what it leaves, and names the pages. A page without such a line can still have a miss: a name in a sentence, a number of few digits, a date.
 
@@ -596,7 +605,7 @@ what it leaves, and names the pages. A page without such a line can still have a
 | `incomplete` | a name beside a word that may be a part of it, which nothing decides; `redact` names the page |
 | `unseen` | nobody sees it on the page |
 
-An entry of `look` has the `page`, how many `numbers`, `names`, `dates` and `guesses` it is about, and the `boxes` of the first three, 200 at most.
+An entry of `look` has the `page`, how many `numbers`, `names`, `dates` and `guesses` it is about, and the `boxes` of the first three, 200 at most; and where there are such, `columns`: the `head` of each column of type `id`, empty where it has none, and how many `values` it has.
 
 The same value is listed once for each place, so a form field is there twice: as text of the field and on the page. `--jsonl` prints one record per page, with `findings`,
 `unread` and `look` in `result`, and one with `"page": null` for the rest of the file. The exit status does not depend on whether something was found.
