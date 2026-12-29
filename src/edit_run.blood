@@ -164,6 +164,10 @@ priv fn split_place(path: std.path.OsPath, command: u8) -> Destination needs { s
     let there = try std.sys.Fs.stat_follow_os(reachable(path))
     match there {
         .Ok(s) => if !(s.kind is .Dir) {
+            // Windows 10 finds a device under names such as Aux.pdf
+            if refused_name(path) is .Some(e) {
+                fail PdfError.new(e.code, e.message)
+            }
             fail PdfError.new(.Usage, "${if command == EDIT_SPLIT { "split writes one file for each part" } else { "several files are written" }} into a directory; $shown is a file")
         }
         .Err(_) => {
@@ -249,7 +253,7 @@ pub fn Plan.begin_file(p: Plan, place: Destination) -> OutputFile needs { std.sy
 }
 
 /// Removes the unfinished file when the program has to end, and sees to it that there is no other after it.
-priv fn Plan.stop_writing(p: Plan) needs { std.sys.Fs, Processes } {
+priv fn Plan.stop_writing(p: Plan) needs { Processes, std.sys.Fs } {
     p.mend_terminal()
     while !p.gate.compare_exchange(0, 2, .SeqCst, .SeqCst).1 {
         continue
@@ -370,7 +374,7 @@ priv fn grown(name: str) -> Setback {
     setback(name, PdfError.new(.LimitExceeded, "the output would be more than $MOST_GROWTH times as large as the file; it repeats the same things over and over"))
 }
 
-pub fn Plan.work(p: Plan, o: EditOptions, password: Option<Vec<u8>>, program: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+pub fn Plan.work(p: Plan, o: EditOptions, password: Option<Vec<u8>>, program: str) -> u8 needs { Processes, std.sys.Fs, std.sys.Stdio } {
     // files that are read by scanning, whatever their cross-reference data says
     let how: Vec<u8> = Vec.filled(p.inputs.len(), 0u8)
     // standard input can be read only once: its bytes are here whenever no open document has them
@@ -514,7 +518,7 @@ priv fn rounds(picks: Vec<Pick>, first: u64) -> Vec<(Vec<Pick>, Vec<u64>)> {
     out
 }
 
-priv fn Plan.attempt(p: Plan, o: EditOptions, password: Option<Vec<u8>>, how: Vec<u8>, mut piped: Option<Vec<u8>>, mut r: Outcome) needs { std.sys.Fs, std.sys.Stdio } fails { Setback } {
+priv fn Plan.attempt(p: Plan, o: EditOptions, password: Option<Vec<u8>>, how: Vec<u8>, mut piped: Option<Vec<u8>>, mut r: Outcome) needs { Processes, std.sys.Fs, std.sys.Stdio } fails { Setback } {
     if o.command == EDIT_SPLIT {
         p.split(o, password, how, mut piped, mut r)?
         return
@@ -730,7 +734,7 @@ priv struct SplitPart {
     title: Option<str>
 }
 
-priv fn Plan.split(p: Plan, o: EditOptions, password: Option<Vec<u8>>, how: Vec<u8>, mut piped: Option<Vec<u8>>, mut r: Outcome) needs { std.sys.Fs, std.sys.Stdio } fails { Setback } {
+priv fn Plan.split(p: Plan, o: EditOptions, password: Option<Vec<u8>>, how: Vec<u8>, mut piped: Option<Vec<u8>>, mut r: Outcome) needs { Processes, std.sys.Fs, std.sys.Stdio } fails { Setback } {
     let s = p.open(0, password, how, mut piped, mut r)?
     let listed = try s.parts(o, p.inputs[0])
     let parts: Vec<SplitPart> = []

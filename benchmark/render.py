@@ -304,10 +304,14 @@ def load() -> str:
 
 def animation() -> str:
     """What the animation on top shows, in words. It has to be made anew when these numbers change."""
-    ours, next_ = one("pdfblood", "markdown"), one("PyMuPDF4LLM", "markdown")
-    tables = QUALITY["measures"][1]["values"]
-    return (f"pdfblood turns {ours['pages']} PDF pages into Markdown in {ours['seconds']:.3f} s, {times(next_['seconds'] / ours['seconds'])} faster than PyMuPDF4LLM, in {ours['peak_mb']} MB of memory, "
-            f"{times(next_['peak_mb'] / ours['peak_mb'])} less. Every table is exact on {tables['pdfblood'][0]} % of the pages, against {tables['PyMuPDF4LLM'][0]} %. One {number(ours['installed_mb'])} MB binary")
+    ours = one("pdfblood", "markdown")
+    # The invoice times are published separately in docs/benchmark.md.
+    return (
+        "Red ink drips from the page in the pdfblood logo. A PDF invoice turns into Markdown with its table intact. "
+        f"In the benchmark, pdfblood markdown reads {ours['pages']} pages in {seconds(ours['seconds'])}. "
+        "pdfblood from-html prints the same invoice from HTML in 8 ms, compared with 69 ms for Chromium. "
+        f"One {number(program_size())} MB program. No Python, no Java, no browser."
+    )
 
 
 def badges(text: str) -> str:

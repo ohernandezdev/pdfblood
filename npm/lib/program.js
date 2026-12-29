@@ -60,7 +60,9 @@ function programs (fs, path, here, resolve) {
       `there is no pdfblood for ${kind} (there is one for ${kinds.join(', ')})`,
       kind === 'darwin-x64'
         ? 'on a Mac with Apple silicon, use a Node.js built for arm64: this one is built for Intel'
-        : 'next: use a computer or container of one of those kinds, or build pdfblood from source'
+        : kind === 'win32-ia32'
+          ? 'next: install the Node.js of 64 bits from https://nodejs.org: this one has 32, which pdfblood does not run with'
+          : 'next: use a computer or container of one of those kinds, or build pdfblood from source'
     ]
   }
 

@@ -28,14 +28,15 @@ Every way gives the same program, and none has to be run as administrator.
 | | Install | Remove |
 |---|---|---|
 | Linux, macOS | `curl -fsSL https://github.com/ohernandezdev/pdfblood/releases/latest/download/install.sh \| sh` | `rm ~/.local/bin/pdfblood` |
-| Windows | `irm https://github.com/ohernandezdev/pdfblood/releases/latest/download/install.ps1 \| iex` | `Remove-Item -Recurse $env:LOCALAPPDATA\Programs\pdfblood` |
+| Windows | `irm https://github.com/ohernandezdev/pdfblood/releases/latest/download/install.ps1 \| iex` | the line that the installer prints; it takes the folder out of `PATH` too |
 | Python | `pip install pdfblood` or `uv tool install pdfblood`; without installing, `uvx pdfblood read report.pdf` | `pip uninstall pdfblood`, `uv tool uninstall pdfblood` |
 | Homebrew | `brew install ohernandezdev/tap/pdfblood` | `brew uninstall pdfblood` |
+| Scoop | `scoop bucket add ohernandezdev https://github.com/ohernandezdev/scoop-bucket`, then `scoop install pdfblood` | `scoop uninstall pdfblood` |
 | npm | `npm install -g pdfblood`; without installing, `npx -y pdfblood read report.pdf` | `npm uninstall -g pdfblood` |
 
 - **The installers** take the archive for the computer from the release on GitHub, compare it with the release's `SHA256SUMS`, and put
   one file in `~/.local/bin` (on Windows in `%LOCALAPPDATA%\Programs\pdfblood`), or in the folder that `PDFBLOOD_INSTALL_DIR` names. Run
-  them again to update. `... | sh -s -- 0.2.0` takes that version. When something goes wrong, nothing is changed.
+  them again to update. On Windows the folder goes into your own `PATH`, unless `PDFBLOOD_NO_PATH` is set; `install.sh` prints the line for it. `... | sh -s -- 0.2.0` takes that version. When something goes wrong, nothing is changed.
 - **pip** also gives `import pdfblood`: see [python.md](python.md). It needs Python 3.9 or later.
 - **npm** also gives a library with types, for Node.js 18 or later, Bun and Deno: see [node.md](node.md).
 - **npm** downloads a small package and the one with the program for the computer. That one is an optional dependency, so with
@@ -43,7 +44,8 @@ Every way gives the same program, and none has to be run as administrator.
   `npm install -g --prefix ~/.local pdfblood` puts it in `~/.local/bin`.
 - **pip on Windows:** with a Python for all users, pip puts `pdfblood.exe` in a folder that is not in `PATH`, and may not say so; `python -m pdfblood` runs it all the same.
 - **npm on Windows:** where PowerShell says that running scripts is disabled, which stops `npm` as well, write `npm.cmd`, `npx.cmd` and `pdfblood.cmd`, or use `cmd`.
-- **By hand:** the archives are on the [releases page](https://github.com/ohernandezdev/pdfblood/releases).
+- **By hand:** the archives are on the [releases page](https://github.com/ohernandezdev/pdfblood/releases). The program for Windows is not signed yet, so Windows warns when it is opened
+  with a double click.
 
 It runs on:
 
@@ -51,8 +53,9 @@ It runs on:
 - macOS 15 or later on Apple silicon: the binary uses nothing but the system library. It is not notarized. All the ways above install
   it so that it runs, but Gatekeeper stops a copy that was downloaded with a browser, until
   `xattr -d com.apple.quarantine pdfblood` takes off the mark that the browser left.
-- Windows 10 or later, x86-64, tested on Windows 11: the program needs nothing installed. It is not signed. All the ways above install it so that it runs,
-  but SmartScreen stops a copy that was downloaded with a browser when it is opened with a double click; from a terminal it runs.
+- Windows 10 or later, x86-64, tested on Windows 10 and 11: the program needs nothing installed, but a Windows, a Python and a Node.js of 64 bits. It is not signed.
+  All the ways above install it so that it runs. A copy that was downloaded with a browser and is opened with a double click stops at "Windows protected your PC":
+  *More info*, then *Run anyway*. A window then says how to use it from a terminal, where it runs without that.
 
 ## Commands
 
@@ -709,7 +712,7 @@ place of a file that the page uses, not even with `--force`.
 **Encodings.** Pages, style sheets and SVG are read in every encoding that browsers read: UTF-8, UTF-16, the windows, ISO-8859, KOI8 and Macintosh ones,
 IBM866, Shift_JIS, EUC-JP, ISO-2022-JP, GBK, gb18030, Big5 and EUC-KR. A byte order mark counts first, then `<meta charset>` or its older form with
 `http-equiv`, for a style sheet `@charset` and else the encoding of the page, for SVG the XML declaration. A page that names none is UTF-8 when its
-bytes are, else windows-1252, which is said. When it does not look like that, as an old Japanese, Chinese, Korean or Russian page does not, a warning says that
+bytes are, else windows-1252, which is said. Chromium guesses from the letters instead, so it may show another text. When it does not look like that, as an old Japanese, Chinese, Korean or Russian page does not, a warning says that
 the text may be wrong, and the exit status is 6: `<meta charset="shift_jis">` or the like in its head helps. It cannot tell one encoding with Latin letters from another, such as
 windows-1250 for Polish. Bytes that mean nothing in the encoding become `�`; a warning counts them and names the line of the first, and the
 exit status is 6 when they are in the text. A page in an encoding that browsers do not read either is refused with its name and status 4, and nothing is written. Where
@@ -724,6 +727,8 @@ transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
   the usual margins or those of `--margin`. What `@page` says about the paper comes too late for them, as in browsers. `vw` and `vh` are parts of the area of the first page.
 - Where a picture is missing, its `alt` stands, or its `title`, 16 pixels further to the right, where browsers draw a sign. So the rest of the page
   stands where it does there.
+- Counters and markers of lists have all styles that CSS Counter Styles defines, from `lower-roman` to `trad-chinese-formal`, `ethiopic-numeric` and `thai`.
+  The spelled ones of East Asia go to 9999; from there on the figures stand one by one. `@counter-style` and `symbols()` are not supported, which is said.
 - A row of a table that fits on a page is not cut, and a heading stays with what follows it. `tr { break-inside: auto }` and
   `h1, h2, h3, h4, h5, h6 { break-after: auto }` allow it.
 - Paper cannot scroll: text that a reader could only reach by scrolling a box with `overflow: auto` or `scroll` is not shown. A warning
@@ -733,7 +738,8 @@ transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
 - A box with a `transform` that goes over several pages is turned page by page, each piece around a place in that piece, as in browsers. What then
   sticks out at the end of a page goes on at the top of the next one.
 - Links are links in the PDF too, also those inside the page: to an `id`, to `<a name>`, and with `#` or `#top` to the start. Headings become bookmarks.
-  What is not seen, such as a sign beside a heading with `visibility: hidden`, is in neither.
+  What is not seen, such as a sign beside a heading with `visibility: hidden`, is in neither. A link that reaches several pages has an area on each.
+  In an inline SVG the area of a link is the box around what it paints, and an `id` leads to the drawing. SVG files in `<img>` have no links, as in browsers.
 - What a closed `<details>` holds is not printed.
 - Vertical text (`writing-mode`) is set in simple blocks and in cells, such as narrow heads of columns, and not for a whole page.
 - Formulas in MathML are set as plain letters in a row, so one half reads as 12. A warning says so, and the exit status is 6.

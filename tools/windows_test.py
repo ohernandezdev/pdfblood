@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zlib
 
@@ -295,6 +296,16 @@ def writing(home: pathlib.Path) -> None:
         now = (folder / "held.pdf").read_bytes()
         check(f"output open elsewhere, shared {share}", (code == 0 and now[:5] == b"%PDF-") if may else (code == 1 and "another program has it open" in err and now == b"mine"), (code, err, now[:10]))
         check("and nothing is left over", not left(folder), left(folder))
+    # one that looks at each new file, as those against viruses do, lets go of it soon
+    code, _, err = call(["images", "picture.pdf", "-o", "pictures", "--force"], folder)
+    check("a picture to replace", code == 0 and (folder / "pictures" / "p001-01.png").is_file(), (code, err))
+    for what, name in (("a PDF", "held.pdf"), ("a picture", "pictures\\p001-01.png")):
+        handle = kernel32.CreateFileW(str(folder / name), ctypes.c_uint32(0x80000000), 3, None, 3, 0, None)
+        letting_go = threading.Timer(0.3, kernel32.CloseHandle, (ctypes.c_void_p(handle),))
+        letting_go.start()
+        code, _, err = call([*turn, "held.pdf", "--force"] if name == "held.pdf" else ["images", "picture.pdf", "-o", "pictures", "--force"], folder)
+        letting_go.join()
+        check(f"held for a moment, {what}", code == 0 and not left(folder), (code, err))
     os.chmod(folder / "held.pdf", 0o444)
     code, _, err = call([*turn, "held.pdf", "--force"], folder)
     check("a file for reading only", (code == 0) == (len((folder / "held.pdf").read_bytes()) > 4) and code in (0, 1) and not left(folder), (code, err))
@@ -337,12 +348,17 @@ def writing(home: pathlib.Path) -> None:
         while not left(folder) and p.poll() is None:
             time.sleep(0.001)
         # of the processes of a console the newest is told first; this one joins it to find the window
+        # another console brings its own handles, which end with it: ours come back after it
+        kernel32.GetStdHandle.restype = ctypes.c_void_p
+        ours = {n: kernel32.GetStdHandle(ctypes.c_uint32(n)) for n in (-10 & 0xFFFFFFFF, -11 & 0xFFFFFFFF, -12 & 0xFFFFFFFF)}
         kernel32.FreeConsole()
         window = ctypes.c_void_p(0)
         if kernel32.AttachConsole(p.pid):
             kernel32.GetConsoleWindow.restype = ctypes.c_void_p
             window = ctypes.c_void_p(kernel32.GetConsoleWindow())
             kernel32.FreeConsole()
+            for n, handle in ours.items():
+                kernel32.SetStdHandle(ctypes.c_uint32(n), ctypes.c_void_p(handle))
         if window.value and left(folder):
             closed += bool(ctypes.windll.user32.PostMessageW(window, 0x10, 0, 0))
         p.wait(30)
@@ -548,9 +564,34 @@ def pages(home: pathlib.Path) -> None:
     check("to standard output", p.returncode == 0 and p.stdout.startswith(b"%PDF-") and p.stdout.endswith(b"%%EOF\n") and p.stderr == b"", p.stderr)
 
 
+def window(home: pathlib.Path) -> None:
+    """Without arguments: only in a window that Windows opened for pdfblood alone does it wait for a key."""
+    script = home / "window.cmd"
+    script.write_text(f'@"{BIN}"\n')
+    # as the Explorer starts a program: it says how the window is shown
+    shown = subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESHOWWINDOW, wShowWindow=1)
+    hidden = subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESHOWWINDOW, wShowWindow=0)
+    new = subprocess.CREATE_NEW_CONSOLE
+    for what, command, more, waits in (
+        ("with pipes", [BIN], {"capture_output": True}, False),
+        ("in the console of a shell", ["cmd.exe", "/d", "/c", BIN], {"creationflags": new, "startupinfo": shown}, False),
+        ("in a script that was opened with a double click", ["cmd.exe", "/d", "/c", str(script)], {"creationflags": new, "startupinfo": shown}, False),
+        ("started by a program that says nothing of a window", [BIN], {"creationflags": new}, False),
+        ("in a hidden window", [BIN], {"creationflags": new, "startupinfo": hidden}, False),
+        ("in its own window, with its output elsewhere", [BIN], {"creationflags": new, "startupinfo": shown, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "stdin": subprocess.DEVNULL}, False),
+        ("in its own window with an argument", [BIN, "--version"], {"creationflags": new, "startupinfo": shown}, False),
+        ("in its own window", [BIN], {"creationflags": new, "startupinfo": shown}, True),
+    ):
+        try:
+            status = subprocess.run(command, env=CLEAN, timeout=4, **more).returncode
+        except subprocess.TimeoutExpired:
+            status = None
+        check(f"{what}: {'waits' if waits else 'ends'}", (status is None) == waits and (waits or status == (0 if "--version" in command else 2)), status)
+
+
 def main() -> None:
     home = pathlib.Path(tempfile.mkdtemp(prefix="pdfblood-windows-")).resolve()
-    parts = {"spellings": spellings, "depths": depths, "patterns": patterns, "devices": devices, "others": others, "held": held, "streams": streams, "apart": apart, "many": many, "writing": writing, "memory": memory, "values": values, "pages": pages, "shells": shells}
+    parts = {"spellings": spellings, "depths": depths, "patterns": patterns, "devices": devices, "others": others, "held": held, "streams": streams, "apart": apart, "many": many, "writing": writing, "memory": memory, "values": values, "window": window, "pages": pages, "shells": shells}
     try:
         for name in sys.argv[1:] or parts:
             began = time.time()

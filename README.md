@@ -1,4 +1,4 @@
-![pdfblood turns 364 PDF pages into Markdown in 0.435 s, 118 times faster than PyMuPDF4LLM, in 19.4 MB of memory, 22 times less. Every table is exact on 59 % of the pages, against 41 %. One 7.7 MB binary](https://raw.githubusercontent.com/ohernandezdev/pdfblood/main/docs/demo.gif)
+![Red ink drips from the page in the pdfblood logo. A PDF invoice turns into Markdown with its table intact. In the benchmark, pdfblood markdown reads 364 pages in 0.44 s. pdfblood from-html prints the same invoice from HTML in 8 ms, compared with 69 ms for Chromium. One 7.8 MB program. No Python, no Java, no browser.](https://raw.githubusercontent.com/ohernandezdev/pdfblood/main/docs/demo.gif)
 
 # pdfblood
 
@@ -52,7 +52,11 @@ curl -fsSL https://github.com/ohernandezdev/pdfblood/releases/latest/download/in
 irm https://github.com/ohernandezdev/pdfblood/releases/latest/download/install.ps1 | iex
 ```
 
+By hand, from the [releases](https://github.com/ohernandezdev/pdfblood/releases): the program for Windows is not signed yet, so a double click on it stops at "Windows protected your PC".
+*More info* and *Run anyway* start it.
+
 **Or with what you have:** `pip install pdfblood`, `brew install ohernandezdev/tap/pdfblood` or `npm install -g pdfblood`.
+With Scoop: `scoop bucket add ohernandezdev https://github.com/ohernandezdev/scoop-bucket`, then `scoop install pdfblood`.
 To try it first: `uvx pdfblood read report.pdf` or `npx -y pdfblood read report.pdf`.
 
 ## Read
@@ -343,7 +347,7 @@ pdfimages) the start is counted; for the tools in Python, Java and JavaScript it
 - New files are not encrypted. Files over 1 GiB are not taken.
 - Forms: no XFA, and scripts are not run.
 - Linux (x86-64, arm64), macOS 15 or later on Apple silicon, Windows 10 or later (x86-64, tested on 11).
-- It is version 0.3.0, written in a language that is still pre-alpha.
+- It is version 0.3.1, written in a language that is still pre-alpha.
 
 Everything else is in the [reference](docs/reference.md), and what happens with damaged and hostile files in
 [robustness](docs/robustness.md).
