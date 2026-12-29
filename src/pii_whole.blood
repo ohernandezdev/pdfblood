@@ -57,9 +57,11 @@ priv fn PiiSheet.beside_name(s: PiiSheet, x: PiiLexicon, c: Carried, n: FoundNam
     let sign = s.t.byte_at(from)
     // the next line of the same cell, when that is all of it: "Del Rio, Mi" over "Kyung"
     let below = s.t.home.len() > 0 && (sign == '\n' && to == from + 1 || (sign == ',' || sign == ' ') && to == from + 2 && s.t.byte_at(from + 1) == '\n') && (if left { s.begins_cell(k) } else { s.ends_cell(k) })
+    // a name that goes over the end of a line of running text
+    let wraps = !below && s.t.home.len() > 0 && sign == '\n' && to == from + 1 && s.is_prose(k)
     let comma = sign == ',' && to == from + 2 && (s.t.byte_at(from + 1) == ' ' || below)
     let stop = sign == '.' && to == from + 2 && s.t.byte_at(from + 1) == ' ' && s.tok(a).to - s.tok(a).from <= 2
-    if !(sign == ' ' && to == from + 1 && !s.t.is_wide(from) || comma || stop || below) || s.in_label(k) {
+    if !(sign == ' ' && to == from + 1 && !s.t.is_wide(from) || comma || stop || below || wraps) || s.in_label(k) {
         return BESIDE_NOTHING
     }
     let long = w.to - w.from
@@ -88,10 +90,14 @@ priv fn PiiSheet.beside_name(s: PiiSheet, x: PiiLexicon, c: Carried, n: FoundNam
     let known = x.has(T_COMMON, w.hash)
     let first = x.first_name(w.hash)
     // the beginning of a cell or of its line says nothing against a word, that of a sentence does
-    let begins = left && s.begins_sentence(k) && !(s.t.home.len() > 0 && s.short_cell(k))
+    let begins = left && s.begins_sentence(k) && !(k > 0 && s.t.norm[w.from.to_u64() - 1] == ' ' && s.t.byte_at(w.from.to_u64() - std.num.min(w.from.to_u64(), 2)) == ':') && !(s.t.norm[w.from.to_u64() - std.num.min(w.from.to_u64(), 1)] == '\n' && s.is_prose(k)) && !(s.t.home.len() > 0 && s.short_cell(k))
     let next = s.tok(if left { n.first } else { n.last })
     // "Penny Roe", "Charity W. Roe", "Rose Renee Roe": words that are first names as well, before another part of a name
     if left && !comma && first == 1 && !begins && !c.is_common(w.hash) && !x.has(T_MONTH, w.hash) && !x.has(T_STATE, w.hash) && (next.to - next.from == 1 || is_given(next.hash) || !n.full && is_surname(next.hash)) {
+        return BESIDE_PART
+    }
+    // "Roberta G. Del" over "Rio": nothing ends in a particle
+    if !left && x.has(T_PARTICLE, next.hash) && next.form & TOKEN_CAPITAL != 0 && n.last > n.first {
         return BESIDE_PART
     }
     if x.is_word(w.hash) && !known || c.is_common(w.hash) {
@@ -119,7 +125,13 @@ priv fn PiiSheet.beside_name(s: PiiSheet, x: PiiLexicon, c: Carried, n: FoundNam
     BESIDE_NOTHING
 }
 
-/// Whether word `k` is the first of its cell, or of a line in it.
+/// Whether the cell of a word is running text.
+priv fn PiiSheet.is_prose(s: PiiSheet, k: u64) -> bool {
+    let c = s.cell(s.cell_at(s.tok(k).from.to_u64()))
+    c.to - c.from >= 120
+}
+
+/// Whether word `k` is the first of its cell.
 priv fn PiiSheet.begins_cell(s: PiiSheet, k: u64) -> bool {
     let c = s.cell(s.cell_at(s.tok(k).from.to_u64()))
     s.tok(k).from == c.from
@@ -199,10 +211,37 @@ priv fn PiiSheet.other_of_couple(s: PiiSheet, x: PiiLexicon, n: FoundName, left:
         }
         k = if left { k - 1 } else { k + 1 }
     }
-    if !known {
+    // where nothing else is in the cell, no list has to know the name
+    if !known && !(s.t.home.len() > 0 && s.short_cell(k) && (if left { s.begins_cell(k) } else { s.ends_cell(from) })) {
         return .None
     }
     if left { .Some((s.tok(k).from, s.tok(from).to)) } else { .Some((s.tok(from).from, s.tok(k).to)) }
+}
+
+/// A find of the lines as one of the cells, when all its words stand side by side there as well.
+priv fn PiiPage.in_cells(p: PiiPage, h: PiiHit, places: Map<u32, u32>) -> Option<PiiHit> {
+    if h.cells || p.sheets.len() < 2 {
+        return .None
+    }
+    let s: PiiSheet = p.sheets[0]
+    let c: PiiSheet = p.sheets[1]
+    let k = s.token_at(h.from.to_u64())
+    if k >= s.own || s.tok(k).from != h.from {
+        return .None
+    }
+    let .Some(at) = places.lookup(h.from) else { return .None }
+    let first = at.to_u64()
+    let j = first
+    while k + 1 < s.own && s.tok(k + 1).to <= h.to {
+        k += 1
+        j += 1
+        if j >= c.own || c.t.home[c.tok(j).from.to_u64()] != s.tok(k).from {
+            return .None
+        }
+    }
+    // a sign more after the last word, or a letter less in it
+    let to = if h.to >= s.tok(k).to { c.tok(j).to + (h.to - s.tok(k).to) } else { c.tok(j).to - std.num.min(s.tok(k).to - h.to, c.tok(j).to - c.tok(j).from) }
+    .Some(PiiHit { from: c.tok(first).from, to: std.num.min(to, c.t.norm.len().to_u32()), kind: h.kind, sure: h.sure, how: h.how, phrase: h.phrase, cells: true })
 }
 
 /// Takes the words beside each name along that belong to it. `origins` knows the places by where they begin.
@@ -217,18 +256,36 @@ pub fn PiiPage.whole_names(p: PiiPage, x: PiiLexicon, c: Carried, mut hits: Vec<
         }
     }
     let more: Vec<PiiHit> = []
+    // where each word of the lines stands in the text by cells
+    let places: Map<u32, u32> = Map.new()
+    let any = false
+    for h in hits {
+        any = any || (h.kind == PII_NAME || h.kind == PII_MINOR) && !h.cells
+    }
+    if any && p.sheets.len() > 1 {
+        let cells: PiiSheet = p.sheets[1]
+        for k in 0..cells.own {
+            let w = cells.tok(k)
+            let at = cells.t.home[w.from.to_u64()]
+            if !places.contains(at) && !cells.cell(cells.cell_at(w.from.to_u64())).made {
+                places.insert(at, k.to_u32())
+            }
+        }
+    }
     for i in 0..hits.len() {
         let h = hits[i]
         if h.kind != PII_NAME && h.kind != PII_MINOR || h.sure < SURE_MEDIUM || h.how & HOW_GIVEN != 0 {
             continue
         }
-        let s: PiiSheet = p.sheets[h.sheet()]
-        let first = s.token_at(h.from.to_u64())
+        // by cells, where the next line of a cell comes right after it
+        let found = p.in_cells(h, places) ?? h
+        let s: PiiSheet = p.sheets[found.sheet()]
+        let first = s.token_at(found.from.to_u64())
         let last = first
-        while last + 1 < s.own && s.tok(last + 1).to <= h.to {
+        while last + 1 < s.own && s.tok(last + 1).to <= found.to {
             last += 1
         }
-        if first >= s.own || s.tok(first).from != h.from {
+        if first >= s.own || s.tok(first).from != found.from {
             continue
         }
         let n = s.found_name(x, first, last)
@@ -240,7 +297,7 @@ pub fn PiiPage.whole_names(p: PiiPage, x: PiiLexicon, c: Carried, mut hits: Vec<
                 }
                 let k = if left { n.first - 1 } else { n.last + 1 }
                 let w = s.tok(k)
-                let at = p.place(PiiHit { from: w.from, to: w.to, kind: h.kind, sure: 0, how: 0, phrase: NO_PHRASE, cells: h.cells }, w.from.to_u64())
+                let at = p.place(PiiHit { from: w.from, to: w.to, kind: h.kind, sure: 0, how: 0, phrase: NO_PHRASE, cells: found.cells }, w.from.to_u64())
                 if at < taken.len() && taken[at] {
                     break
                 }
@@ -255,24 +312,27 @@ pub fn PiiPage.whole_names(p: PiiPage, x: PiiLexicon, c: Carried, mut hits: Vec<
         hits[i].partly = partly
         for left in [true, false] {
             if s.other_of_couple(x, n, left) is .Some(o) {
-                let at = p.place(PiiHit { from: o.0, to: o.1, kind: h.kind, sure: 0, how: 0, phrase: NO_PHRASE, cells: h.cells }, o.0.to_u64())
+                let at = p.place(PiiHit { from: o.0, to: o.1, kind: h.kind, sure: 0, how: 0, phrase: NO_PHRASE, cells: found.cells }, o.0.to_u64())
                 if at < taken.len() && !taken[at] {
-                    add_to(mut more, PiiHit { from: o.0, to: o.1, kind: h.kind, sure: SURE_MEDIUM, how: h.how, phrase: h.phrase, cells: h.cells })
+                    add_to(mut more, PiiHit { from: o.0, to: o.1, kind: h.kind, sure: SURE_MEDIUM, how: h.how, phrase: h.phrase, cells: found.cells })
                 }
             }
         }
-        let from = s.tok(n.first).from
-        let to = s.tok(n.last).to
-        if from != h.from {
-            if origins.lookup(origin_key(h.from, h.cells)) is .Some(o) {
-                origins.insert(origin_key(from, h.cells), o)
+        if n.first != first || n.last != last {
+            let from = s.tok(n.first).from
+            if from != h.from || h.cells != found.cells {
+                if origins.lookup(origin_key(h.from, h.cells)) is .Some(o) {
+                    origins.insert(origin_key(from, found.cells), o)
+                }
             }
+            hits[i].from = from
+            hits[i].to = if n.last == last { found.to } else { s.tok(n.last).to }
+            hits[i].cells = found.cells
         }
-        hits[i].from = from
-        hits[i].to = if n.last == last { h.to } else { to }
         // "Roe's"
+        let own: PiiSheet = p.sheets[hits[i].sheet()]
         let end = hits[i].to.to_u64()
-        if end > hits[i].from.to_u64() + 3 && (s.t.norm[end - 1] | 32) == 's' && s.t.norm[end - 2] == '\'' {
+        if end > hits[i].from.to_u64() + 3 && (own.t.norm[end - 1] | 32) == 's' && own.t.norm[end - 2] == '\'' {
             hits[i].to = (end - 2).to_u32()
         }
     }

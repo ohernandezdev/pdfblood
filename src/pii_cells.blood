@@ -399,79 +399,167 @@ priv fn half_of(phrase: str) -> u8 {
     if phrase_is_one_of(phrase, "first|given|first name|given name|given names|first and middle name|forename|forenames|nombre|nombres|fname|legal first name|spouse|spouse name|head of household") || phrase.ends_with(" first name") || phrase.ends_with(" given name") { 1 } else { 0 }
 }
 
-/// Where a page has a column for the surnames and one for the first names, a row in which one was found has the other as well,
-/// whatever word it is: "BROWN" and "DAY" are surnames there.
+/// Where a page has a column for the surnames and one for the first names, a row has both, whatever words they are: "BROWN" and
+/// "DAY" are surnames there. Heads can stand over the middle of a column whose values begin at its side.
 priv fn PiiSheet.halves_under_heads(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
-    // the heads: which half, and where they stand
-    let heads: Vec<(u8, u32, f32, f32, f32)> = []
+    // the heads: which half, the words, and the run that they are in
+    let heads: Vec<(u8, PiiLabel, u64)> = []
     for l in s.labels {
         if (l.kind == PII_NAME || l.kind == PII_MINOR) && heads.len() < 40 && l.from < s.t.heads {
             let half = half_of(x.said(l.phrase))
-            if half > 0 {
-                let run = s.t.runs[s.t.run_at(l.from.to_u64())]
-                add_to(mut heads, (half, l.phrase, s.t.along(l.from.to_u64(), run.way).0, s.t.along(l.to.to_u64() - 1, run.way).1, run.v0))
+            if half > 0 && s.t.byte_at(l.to.to_u64()) != ':' {
+                add_to(mut heads, (half, l, s.t.run_at(l.from.to_u64())))
             }
         }
     }
-    if heads.len() < 2 {
-        return
-    }
     let named: Map<u64, bool> = Map.new()
-    let n = hits.len()
     for h in hits {
         named.insert(s.t.run_at(h.from.to_u64()), true)
     }
-    for i in 0..n {
-        let h = hits[i]
-        if h.kind != PII_NAME && h.kind != PII_MINOR || h.phrase == NO_PHRASE || h.sure < SURE_MEDIUM || h.how & HOW_UNDER == 0 {
+    for which in 0..heads.len() {
+        let last = heads[which]
+        if last.0 != 2 || s.steps < 3 * s.t.runs.len() {
             continue
         }
-        let half = half_of(x.said(h.phrase))
-        if half == 0 {
-            continue
-        }
-        let c = s.t.runs[s.t.run_at(h.from.to_u64())]
-        let high = c.v1 - c.v0
-        // the head over it, the nearest of the same words
-        let own: Option<u64> = .None
-        for k in 0..heads.len() {
-            let o = heads[k]
-            if o.1 == h.phrase && o.4 < c.v0 && (own is .None || std.f32.abs(o.2 - c.u0) < std.f32.abs(heads[own ?? 0].2 - c.u0)) {
-                own = .Some(k)
-            }
-        }
-        let .Some(over) = own else { continue }
-        for other in heads {
-            if other.0 == half || std.f32.abs(other.4 - heads[over].4) > 3.0 * high {
+        s.steps -= 3 * s.t.runs.len()
+        let top = s.t.runs[last.2]
+        let high = top.v1 - top.v0
+        // all that stands in the row of the heads: where each begins and ends, and which head it is, from 0
+        let row: Vec<(f32, f32, u64)> = []
+        let firsts: Vec<(u64, PiiLabel)> = []
+        for k in 0..s.t.runs.len() {
+            let o = s.t.runs[k]
+            if o.way != top.way || std.f32.abs(o.v0 - top.v0) >= 0.6 * high || o.from >= s.t.heads || row.len() > 60 {
                 continue
             }
-            if s.steps < s.t.runs.len() {
-                return
+            // two heads can share a cell: "Last name First name"
+            let any = false
+            for j in 0..heads.len() {
+                if heads[j].2 == k {
+                    let l = heads[j].1
+                    add_to(mut row, (s.t.along(l.from.to_u64(), o.way).0, s.t.along(l.to.to_u64() - 1, o.way).1, j))
+                    any = true
+                    if heads[j].0 == 1 {
+                        add_to(mut firsts, (j, l))
+                    }
+                }
             }
-            s.steps -= s.t.runs.len()
-            let best: Option<u64> = .None
-            let near = 4.0 * high
-            for k in 0..s.t.runs.len() {
-                let o = s.t.runs[k]
-                if o.way != c.way || std.f32.abs(o.v0 - c.v0) > 0.5 * high || o.from >= s.t.heads {
+            if !any {
+                add_to(mut row, (o.u0, o.u1, NO_HEAD))
+            }
+            // one head is as wide as its cell: "First and Middle Name"
+            if any && (row.len() < 2 || row[row.len() - 2].0 < o.u0 - 0.5 || row[row.len() - 2].0 > o.u1) {
+                let n = row.len() - 1
+                row[n] = (o.u0, o.u1, row[n].2)
+            }
+        }
+        if firsts.len() == 0 {
+            continue
+        }
+        // what stands under each of the two
+        let under: Vec<(u64, u64)> = []
+        let keys: Vec<u64> = []
+        for k in 0..s.t.runs.len() {
+            let o = s.t.runs[k]
+            if o.way != top.way || o.v0 < top.v0 + 0.6 * high || o.from >= s.t.heads {
+                continue
+            }
+            let own = s.head_over(row, o)
+            let ours = own == which
+            for f in firsts {
+                ours = ours || own == f.0
+            }
+            if ours && under.len() < 4000 {
+                add_to(mut under, (k, own))
+                add_to(mut keys, float_key(o.v0))
+            }
+        }
+        let order = places_by(keys)
+        let i: u64 = 0
+        let before = top.v1
+        while i < order.len() {
+            let first = i
+            let v = s.t.runs[under[order[i].to_u64()].0].v0
+            if v - before > 7.0 * high {
+                break
+            }
+            before = v + high
+            // the next row of heads ends what stands under these
+            let heads_again = false
+            for k in first..order.len() {
+                let o = s.t.runs[under[order[k].to_u64()].0]
+                if o.v0 - v >= 0.5 * high {
+                    break
+                }
+                let l = s.label_from(o.from.to_u64())
+                heads_again = heads_again || l < s.labels.len() && s.labels[l].from == o.from && s.labels[l].strength == LABEL_STRONG && s.labels[l].to + 2 >= o.to && !named.contains(under[order[k].to_u64()].0)
+            }
+            if heads_again {
+                break
+            }
+            let surname: Option<u64> = .None
+            let known = false
+            let others = false
+            while i < order.len() && s.t.runs[under[order[i].to_u64()].0].v0 - v < 0.5 * high {
+                let one = under[order[i].to_u64()]
+                let o = s.t.runs[one.0]
+                i += 1
+                if named.contains(one.0) || s.is_words(x, o.from, o.to) {
+                    known = known || named.contains(one.0)
+                    for k in s.token_at(o.from.to_u64())..s.tokens.len() {
+                        if s.tok(k).from >= o.to {
+                            break
+                        }
+                        known = known || (if one.1 == which { is_surname(s.tok(k).hash) } else { is_given(s.tok(k).hash) })
+                    }
+                    if one.1 == which {
+                        surname = .Some(one.0)
+                    } else {
+                        others = true
+                    }
+                }
+            }
+            if surname is .None || !others || !known {
+                continue
+            }
+            for k in first..i {
+                let one = under[order[k].to_u64()]
+                let o = s.t.runs[one.0]
+                if named.contains(one.0) || !s.is_words(x, o.from, o.to) {
                     continue
                 }
-                // under the head, wherever in its column it stands
-                let off = if o.u0 < other.3 && o.u1 > other.2 { 0.1 * std.f32.min(std.f32.abs(o.u0 - other.2), 30.0 * high) / 30.0 } else { std.f32.abs(o.u0 - other.2) }
-                if off < near {
-                    near = off
-                    best = .Some(k)
+                let phrase = last.1.phrase
+                for f in firsts {
+                    phrase = if f.0 == one.1 { f.1.phrase } else { phrase }
                 }
-            }
-            if best is .Some(k) {
-                let o = s.t.runs[k]
-                if !named.contains(k) && s.is_words(x, o.from, o.to) {
-                    named.insert(k, true)
-                    add_hit(mut hits, PiiHit { from: o.from, to: s.end_of(o.from, o.to), kind: h.kind, sure: SURE_MEDIUM, how: HOW_UNDER, phrase: other.1 })
-                }
+                named.insert(one.0, true)
+                add_hit(mut hits, PiiHit { from: o.from, to: s.end_of(o.from, o.to), kind: last.1.kind, sure: SURE_MEDIUM, how: HOW_UNDER, phrase })
             }
         }
     }
+}
+
+const NO_HEAD: u64 = 0xffffffff
+
+/// The one of a row of heads that a run stands under: the one that it shares most of its width with, or whose middle is nearest.
+priv fn PiiSheet.head_over(s: PiiSheet, row: Vec<(f32, f32, u64)>, o: PiiRun) -> u64 {
+    let best = NO_HEAD
+    let most: f32 = 0.0
+    let near: f32 = 8.0 * (o.v1 - o.v0)
+    for h in row {
+        let both = std.f32.min(h.1, o.u1) - std.f32.max(h.0, o.u0)
+        if both > most {
+            most = both
+            best = h.2
+        } else if most == 0.0 {
+            let off = 0.5 * std.f32.abs(h.0 + h.1 - o.u0 - o.u1)
+            if off < near {
+                near = off
+                best = h.2
+            }
+        }
+    }
+    best
 }
 
 /// Whether a line of a cell is one to five words with capitals, small words of names between them, and no head.
@@ -482,7 +570,7 @@ priv fn PiiSheet.is_words(s: PiiSheet, x: PiiLexicon, from: u32, to: u32) -> boo
         let w = s.tok(k)
         k += 1
         let small = w.form & TOKEN_CAPITAL == 0
-        if w.form & TOKEN_DIGITS != 0 || s.begins_label(k - 1) || small && !x.has(T_PARTICLE, w.hash) && !(k > 1 && s.t.norm[w.from.to_u64() - 1] == '-') {
+        if is_one_of(w.hash, "yes no none same self unknown na first last middle suffix initial") || w.form & TOKEN_DIGITS != 0 || s.begins_label(k - 1) || small && !x.has(T_PARTICLE, w.hash) && !(k > 1 && s.t.norm[w.from.to_u64() - 1] == '-') {
             return false
         }
         words += if small { 0 } else { 1 }

@@ -236,8 +236,11 @@ def halves() -> None:
     check("whole names in a column", [v for v in page(*row(700, "Name", "DOB"), *column) if v.startswith("name")], ["name:Garcia Marquez, Maria Fernanda", "name:van der Berg Pieter", "name:Di Marco, Peggy A", "name:RAMON DE LA CRUZ", "name:Oppenheimer-Vandermeer, Theodore James", "name:Nikolai El-Amin MD"])
     check("a surname with its particle later", page((40, 700, "Patient name: Pieter Van Houten"), (40, 680, "DOB: 03/14/1962"), (40, 640, "Today Mr. Van Houten and the nurse talked.")), ["name:Pieter Van Houten", "birth_date:03/14/1962", "name:Van Houten"])
     check("people in a list", page((40, 700, "Present: Theodore Halloran, Marisol Vandermeer, Mei Ng and Bram Saltzman"),), ["name:Theodore Halloran", "name:Marisol Vandermeer", "name:Mei Ng", "name:Bram Saltzman"])
-    loose = finds(save("loose.pdf", pages(lines((40, 700, "Patient name: Theodore Halloran"), (40, 680, "DOB: 03/14/1962"), (40, 640, "Seen: Halloran Qendrimi today")))))["findings"]
-    check("a name that may go on", [(f["value"], f.get("incomplete", False)) for f in loose if f["type"] == "name"][-1:], [("Halloran", True)])
+    def beside(line):
+        found = finds(save("loose.pdf", pages(lines((40, 700, "Patient name: Theodore Halloran"), (40, 680, "DOB: 03/14/1962"), (40, 640, line)))))["findings"]
+        return [(f["value"], f.get("incomplete", False)) for f in found if f["type"] == "name"][1:]
+    check("an unknown word beside a surname in a short line", beside("Seen: Halloran Qendrimi today"), [("Halloran Qendrimi", False)])
+    check("the same in running text", beside("The clerk of the county wrote down that the nurse had told Halloran Qendrimi about all of the results of last week, and that nobody else was there."), [("Halloran", True)])
     check("a double surname", page((40, 700, "Patient name: NOURA HARBI"), (40, 680, "DOB: 03/14/1962"), (40, 640, "Seen with ABDULAZIZ AL-HARBI today")), ["name:NOURA HARBI", "birth_date:03/14/1962", "name:ABDULAZIZ AL-HARBI"])
 
 
