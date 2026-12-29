@@ -533,6 +533,18 @@ def test_cells():
     check("cells", b"jane" not in data and b"roe" not in data and b"rate" in data and b"day" in data, data[:700])
 
 
+def test_list_of_names():
+    """The surname at the end of a line and the first name on the next are two persons where a list has one name on each line."""
+    page_doc("BT /H 9 Tf 72 700 Td (Jane Roe) Tj 0 -14 Td (Jane Hollow) Tj 0 -14 Td (Ann Roe) Tj 0 -14 Td (Jane Roe) Tj ET").write("list.pdf")
+    redact("list of names", "list.pdf", "list.out.pdf", "--text", A[0])
+    text = run("text", "list.out.pdf").stdout.decode().split()
+    check("list of names", text == ["Jane", "Hollow", "Ann", "Roe"], text)
+    page_doc("BT /H 9 Tf 72 700 Td (It was signed by Roe) Tj 0 -11 Td (Jane on that day) Tj ET").write("list.pdf")
+    redact("list of names", "list.pdf", "list.out.pdf", "--text", A[0])
+    data = bytes_of("list.out.pdf")
+    check("list of names: turned over the end of a line", b"roe" not in data and b"jane" not in data, data[:600])
+
+
 def test_overlap():
     """A text that begins inside the end of the one before it, as in a column that is too narrow, is a word by itself."""
     page_doc("BT /H 9 Tf 72 700 Td (BLANCO) Tj 32 0 Td (JANE) Tj 60 0 Td (30) Tj ET").write("over.pdf")

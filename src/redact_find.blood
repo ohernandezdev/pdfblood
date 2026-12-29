@@ -202,6 +202,8 @@ pub struct WantedText {
     /// The signs with which it was given before its first letter and behind its last.
     head: str = ""
     tail: str = ""
+    /// It is a name with the surname first, which nobody gave so.
+    turned: bool = false
 }
 
 pub struct Wanted {
@@ -1035,6 +1037,8 @@ pub fn Wanted.on_page(w: Wanted, page: PageContent, orders: PageOrders) -> Vec<u
     let copies: Vec<(u32, u32)> = []
     // for each character whether there are any of it
     let copied: Vec<bool> = []
+    // surnames at the end of a line and first names on the next, each with its text
+    let parted: Vec<(Vec<u32>, u32)> = []
     for which in 0u64..orders.lists.len() + 1 {
         if which < orders.lists.len() {
             order_letters(page, orders.lists[which], mut l)
@@ -1057,6 +1061,10 @@ pub fn Wanted.on_page(w: Wanted, page: PageContent, orders: PageOrders) -> Vec<u
             // the signs between its letters go as well
             let order = if which < orders.lists.len() { orders.lists[which] } else { single }
             let (a, b) = w.texts[text].with_signs(page, order, l.owners[from].to_u64(), l.owners[to - w.texts[text].keep - 1].to_u64() + 1, l.codes[from] >= '0' && l.codes[from] <= '9')
+            if w.texts[text].turned && !is_on_one_line(page, order.view_of()[a..b]) {
+                parted.push((order.view_of()[a..b].to_vec(), text.to_u32() + 1))
+                return
+            }
             // the copies of its letters go too, when it is the text that was drawn again and not a letter of another
             // line that happens to lie there
             let letters: u64 = 0
@@ -1077,6 +1085,21 @@ pub fn Wanted.on_page(w: Wanted, page: PageContent, orders: PageOrders) -> Vec<u
                         out[other.to_u64()] = text.to_u32() + 1
                     }
                 }
+            }
+        }
+    }
+    // in a list of names the surname of one person stands before the first name of the next
+    for one in parted {
+        let taken = for i in one.0 {
+            if i < MARK_PIECE && out[i.to_u64()] != 0 && out[i.to_u64()] != one.1 {
+                break true
+            }
+        } else {
+            false
+        }
+        for i in one.0 {
+            if !taken && i < MARK_PIECE {
+                out[i.to_u64()] = one.1
             }
         }
     }
@@ -1122,6 +1145,16 @@ pub fn Wanted.on_page(w: Wanted, page: PageContent, orders: PageOrders) -> Vec<u
         }
     }
     out
+}
+
+/// Whether the first and the last of some characters stand on one line.
+priv fn is_on_one_line(page: PageContent, list: [u32]) -> bool {
+    if list.len() == 0 || list[0] >= MARK_PIECE || list[list.len() - 1] >= MARK_PIECE {
+        return true
+    }
+    let a = page.chars[list[0].to_u64()]
+    let b = page.chars[list[list.len() - 1].to_u64()]
+    a.direction == 4 || a.direction == b.direction && std.f64.abs(line_place(a).2 - line_place(b).2) < SAME_LINE * em_of(a)
 }
 
 /// Whether two characters are of one word or address: nothing stands between them, and neither is a blank.
