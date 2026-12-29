@@ -159,7 +159,7 @@ class Subset:
 HELVETICA = dict(zip(" ,-.:0123456789", [278, 278, 333, 278, 278] + [556] * 10))
 for letters, w in {"abdeghnopqu": 556, "cksvxyz": 500, "fijlt": 222, "r": 333, "m": 833, "w": 722, "ABEKPSVXY": 667, "CDHNRU": 722, "FTZ": 611, "GOQ": 778, "I": 278, "J": 500, "L": 556, "M": 833, "W": 944}.items():
     HELVETICA.update(dict.fromkeys(letters, w))
-HELVETICA["f"] = HELVETICA["t"] = 278
+HELVETICA["f"] = HELVETICA["t"] = HELVETICA["/"] = 278
 
 
 def helvetica(text, size):
