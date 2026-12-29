@@ -10,6 +10,7 @@ import base64
 import json
 import os
 import pathlib
+import random
 import re
 import shutil
 import struct
@@ -692,6 +693,49 @@ def test_shared_mask():
             drawn = group.data()
             large = areas[k] == "60,80,420,130"
             check(f"shared mask {areas}, page {k + 1}", (b"Shown" in drawn) != large and (b" c\n" in drawn) != large, drawn[:300])
+
+
+def test_ink_of_a_scan():
+    """The text layer of a scan stands lower than its letters, or higher, and is not as high: all the ink of a removed text goes, and that of the lines around it stays."""
+    wide, high, dark = 612, 792, random.Random(4)
+    for turn in ("", "/Rotate 90"):
+        for off in (-4, 0, 4):
+            rows = [bytearray(255 - dark.randrange(6) for _ in range(wide)) for _ in range(high)]
+            ink = {}
+            # three lines of letters, each three points wide and eleven high, with a dot above every other one
+            for n, top in enumerate((74, 91, 108)):
+                ink[n] = []
+                for k in range(16):
+                    for y in [*range(top, top + 11), *([top - 3, top - 2] if k % 2 else [])]:
+                        for x in range(72 + 7 * k, 75 + 7 * k):
+                            rows[y][x] = 20 + dark.randrange(60)
+                            ink[n].append((x, y))
+            before = b"".join(map(bytes, rows))
+            text = "".join(f"BT 3 Tr /H 9 Tf 72 {792 - (top + 10) + off} Td ({t}) Tj ET\n" for top, t in ((74, "The first line of it"), (91, A[1] + " " + A[1]), (108, "and the last line of it")))
+            m = page_doc(text + "q 612 0 0 792 0 0 cm /Im Do Q", resources="/XObject<</Im {im}>>", more=turn)
+            m.add("im", f"<</Type/XObject/Subtype/Image/Width {wide}/Height {high}/BitsPerComponent 8/ColorSpace/DeviceGray>>", before).write("inkscan.pdf")
+            redact("ink of a scan", "inkscan.pdf", "inkscan.out.pdf", "--text", A[1])
+            after = next(samples_of(v) for _, v in objects(Pdf((WORK / "inkscan.out.pdf").read_bytes())) if hasattr(v, "data") and v.get("Subtype") == "Image")
+            end = 72 + helvetica(A[1] + " " + A[1], 9)
+            left = [(x, y) for x, y in ink[1] if x < end - 1 and after[y * wide + x] == before[y * wide + x] != 0]
+            kept = [sum(after[y * wide + x] == before[y * wide + x] for x, y in ink[n]) / len(ink[n]) for n in (0, 2)]
+            check(f"ink of a scan {turn} {off}", not left, left[:5])
+            check(f"ink of a scan {turn} {off}: the lines beside it", min(kept) > (.8 if off > -4 else .5), kept)
+
+
+def samples_of(v):
+    """The samples of a picture whose rows are packed as differences."""
+    d, w = v.data(), v["Width"]
+    out, above = bytearray(), bytes(w)
+    for i in range(0, len(d), w + 1):
+        kind, row = d[i], bytearray(d[i + 1:i + 1 + w])
+        for x in range(w):
+            a, b, c = row[x - 1] if x else 0, above[x], above[x - 1] if x else 0
+            p = a + b - c
+            row[x] = (row[x] + (0, a, b, (a + b) // 2, min((abs(p - a), 0, a), (abs(p - b), 1, b), (abs(p - c), 2, c))[2])[kind]) & 255
+        out += row
+        above = bytes(row)
+    return bytes(out)
 
 
 def test_running_text():

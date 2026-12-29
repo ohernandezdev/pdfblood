@@ -1,0 +1,275 @@
+// Where the ink of a text is that was recognised on a scan. Programs that write such a layer know how wide a word is, and give it a height and a
+// base by rule: the letters of the picture stand higher or lower, and what stands out above a mark can be enough to read them.
+namespace pdfblood
+
+/// A picture as shades: how far each pixel is from white, or from whatever its samples say, in one byte.
+pub struct ScanView {
+    object: u32
+    width: u64
+    height: u64
+    shades: Vec<u8> = []
+}
+
+/// Marks reach so far above and below what the text says, in its sizes, where no other line is nearer: accents and the dots of letters.
+const INK_MARGIN: f64 = 0.3
+/// And follow ink that goes on from inside them up to so far.
+const INK_REACH: f64 = 1.0
+/// The side of a letter that the scan left grey, in pixels.
+const INK_EDGE: f64 = 2.0
+
+/// Lets the marks on scans reach as far as the ink under them does.
+@inline(never)
+pub fn Redactor.reach_ink(mut r: Redactor, mut doc: Document, mut s: Scene) {
+    // where all marks end before any grows
+    let old: Vec<Box4> = []
+    for m in s.plan.marks {
+        old.push(m.box)
+    }
+    for k in 0..s.plan.marks.len() {
+        let .Some(blank) = s.plan.marks[k].scanned else { continue }
+        let box = old[k]
+        // the lines of a page that is turned run up or down it
+        let level = box.x1 - box.x0 >= box.y1 - box.y0 || is_level_line(s.page, box)
+        let new = box
+        let size = if level { box.y1 - box.y0 } else { box.x1 - box.x0 }
+        let (above, below) = free_beside(s.page, box, level, size)
+        if level {
+            new.y0 -= std.f64.min(INK_MARGIN * size, above)
+            new.y1 += std.f64.min(INK_MARGIN * size, below)
+        } else {
+            new.x0 -= std.f64.min(INK_MARGIN * size, above)
+            new.x1 += std.f64.min(INK_MARGIN * size, below)
+        }
+        for d in s.page.drawn {
+            let w = std.f64.min(d.seen.x1, box.x1) - std.f64.max(d.seen.x0, box.x0)
+            let h = std.f64.min(d.seen.y1, box.y1) - std.f64.max(d.seen.y0, box.y0)
+            if d.object == 0 || w < 1.0 || h < 1.0 || !doc.spend(10_000) {
+                continue
+            }
+            if !(r.scan is .Some(v) && v.object == d.object) {
+                r.scan = scan_view(mut doc, d.object)
+            }
+            if r.scan is .Some(v) {
+                let across = INK_REACH * size
+                new = union_of(new, v.reach(s.page.geometry, d.matrix, box, level, size, (across, across)))
+                // the text layer can be shorter than the word: up to the letter beside it
+                new = union_of(new, v.reach(s.page.geometry, d.matrix, box, !level, size, next_beside(s.page, box, level, size)))
+            }
+        }
+        s.plan.marks[k].box = new
+        s.plan.blanks[blank] = new
+    }
+}
+
+/// Whether the letters in a box stand in a line across the page.
+priv fn is_level_line(page: PageContent, box: Box4) -> bool {
+    for c in page.chars {
+        let x = (c.x0 + c.x1) * 0.5
+        let y = (c.top + c.bottom) * 0.5
+        if x > box.x0 && x < box.x1 && y > box.y0 && y < box.y1 {
+            return c.direction == 0 || c.direction == 2 || c.direction == 4
+        }
+    }
+    true
+}
+
+/// Half of what is free above a box and below it, up to the letters of other lines; for a line that runs down the page, to its left and right.
+@inline(never)
+priv fn free_beside(page: PageContent, box: Box4, level: bool, size: f64) -> (f64, f64) {
+    let above = 2.0 * size
+    let below = 2.0 * size
+    for i in 0..page.chars.len() {
+        let c = page.chars[i]
+        let beside = if level { c.x1 > box.x0 && c.x0 < box.x1 } else { c.bottom > box.y0 && c.top < box.y1 }
+        if !beside || is_blank(char_text(page, i)) {
+            continue
+        }
+        let (low, high) = if level { (c.top, c.bottom) } else { (c.x0, c.x1) }
+        let (from, to) = if level { (box.y0, box.y1) } else { (box.x0, box.x1) }
+        // most of its height has to lie outside: the letters of the text itself do not count
+        if (low + high) * 0.5 < from {
+            above = std.f64.min(above, std.f64.max(from - high, 0.0))
+        } else if (low + high) * 0.5 > to {
+            below = std.f64.min(below, std.f64.max(low - to, 0.0))
+        }
+    }
+    (above * 0.5, below * 0.5)
+}
+
+/// How far it is from the ends of a box to the next letters of its line, before it and behind it; no further than half its size.
+@inline(never)
+priv fn next_beside(page: PageContent, box: Box4, level: bool, size: f64) -> (f64, f64) {
+    let before = 0.5 * size
+    let behind = 0.5 * size
+    for i in 0..page.chars.len() {
+        let c = page.chars[i]
+        let y = if level { (c.top + c.bottom) * 0.5 } else { (c.x0 + c.x1) * 0.5 }
+        // signs do not count: where a scan is speckled they are read into the end of a letter
+        if is_blank(char_text(page, i)) || is_only_sign(char_text(page, i)) || (if level { y < box.y0 || y > box.y1 } else { y < box.x0 || y > box.x1 }) {
+            continue
+        }
+        let (low, high) = if level { (c.x0, c.x1) } else { (c.top, c.bottom) }
+        let (from, to) = if level { (box.x0, box.x1) } else { (box.y0, box.y1) }
+        if (low + high) * 0.5 < from {
+            before = std.f64.min(before, std.f64.max(from - high, 0.0))
+        } else if (low + high) * 0.5 > to {
+            behind = std.f64.min(behind, std.f64.max(low - to, 0.0))
+        }
+    }
+    (before, behind)
+}
+
+@inline(never)
+priv fn scan_view(mut doc: Document, object: u32) -> Option<ScanView> {
+    let raw: Vec<u8> = if doc.objs.stream_data(object) is .Some(info) { doc.raw_stream(object, info) } else { [] }
+    let made = try recipe_of(mut doc, object, raw, 0, 1)
+    let .Ok(recipe) = move made else { return .None }
+    let left = MAX_MADE * 4
+    let read = try samples_of(recipe, mut left)
+    let .Ok(s) = move read else { return .None }
+    let view = ScanView { object, width: s.width, height: s.height, shades: Vec.with_capacity(s.width * s.height) }
+    let step = s.parts * s.bits
+    let stride = (s.width * step + 7) / 8
+    let full = if s.bits >= 8 { 255u32 } else { (1u32 << s.bits.to_u32()) - 1 }
+    for y in 0..s.height {
+        for x in 0..s.width {
+            // the brightness, near enough: ink is told by how far it is from the ground around it
+            let sum: u32 = 0
+            for k in 0..s.parts {
+                let bit = x * step + k * s.bits
+                let at = y * stride + bit / 8
+                let v = if at >= s.data.len() { 0u32 } else if s.bits >= 8 { s.data[at].to_u32() } else { (s.data[at] >> (8 - s.bits - bit % 8).to_u8()).to_u32() & full }
+                sum += v * 255 / full
+            }
+            view.shades.push((sum / std.num.max(s.parts, 1).to_u32()).to_u8())
+        }
+    }
+    let _ = doc.spend(view.shades.len() / 4)
+    .Some(view)
+}
+
+priv fn shades_apart(a: i64, b: i64) -> i64 {
+    if a > b { a - b } else { b - a }
+}
+
+/// The shade at a place of the page; none outside the picture.
+@inline
+priv fn ScanView.at(v: ScanView, back: Matrix, g: PageGeometry, x: f64, y: f64) -> Option<u8> {
+    let p = at_matrix(back, x - g.x_shift, g.height + g.y_shift - y)
+    let column = std.f64.floor(p.x * v.width.to_f64())
+    let row = std.f64.floor((1.0 - p.y) * v.height.to_f64())
+    if column < 0.0 || row < 0.0 || column >= v.width.to_f64() || row >= v.height.to_f64() {
+        return .None
+    }
+    .Some(v.shades[row.to_u64() * v.width + column.to_u64()])
+}
+
+/// A box with the ink that goes on from inside it, over its upper and lower side with `level` and else over the others, no further than `limits` on each. `matrix` leads from the unit square of the picture to the page.
+@inline(never)
+priv fn ScanView.reach(v: ScanView, g: PageGeometry, matrix: Matrix, box: Box4, level: bool, size: f64, limits: (f64, f64)) -> Box4 {
+    let .Some(back) = matrix.inverse() else { return box }
+    // a pixel on the page
+    let pitch = std.f64.sqrt(std.f64.abs(matrix.a * matrix.d - matrix.b * matrix.c) / std.f64.max(v.width.to_f64() * v.height.to_f64(), 1.0))
+    if !std.f64.is_finite(pitch) || pitch <= 0.0 {
+        return box
+    }
+    let (from, to) = if level { (box.x0, box.x1) } else { (box.y0, box.y1) }
+    let (low, high) = if level { (box.y0, box.y1) } else { (box.x0, box.x1) }
+    let step = std.f64.max(pitch, (to - from) / 6000.0)
+    let n = std.f64.ceil((to - from) / step).to_u64()
+    // the ground is the shade that is there most often, in the box and around it
+    let counts: [u32; 256] = [0u32; 256]
+    let y = low - 0.5 * size
+    while y < high + 0.5 * size {
+        for i in 0..n {
+            let x = from + (i.to_f64() + 0.5) * step
+            if v.at(back, g, if level { x } else { y }, if level { y } else { x }) is .Some(shade) {
+                counts[shade.to_u64()] += 1
+            }
+        }
+        y += std.f64.max(step, size / 60.0)
+    }
+    let ground: i64 = 255
+    let most: u32 = 0
+    for k in 0u64..256 {
+        // paper is not one shade
+        let around: u32 = 0
+        for j in (if k > 3 { k - 3 } else { 0 })..std.num.min(k + 4, 256) {
+            around += counts[j]
+        }
+        if around > most {
+            most = around
+            ground = k.to_i64()
+        }
+    }
+    let far: i64 = 0
+    for k in 0u64..256 {
+        far = if counts[k] > 0 { std.num.max(far, shades_apart(k.to_i64(), ground)) } else { far }
+    }
+    let least = std.num.max(far / 4, 24)
+    let out = box
+    for way in [-1.0f64, 1.0] {
+        let edge = if way < 0.0 { low } else { high }
+        let limit = if way < 0.0 { limits.0 } else { limits.1 }
+        // the rules of a table run through: what goes on to the limit is no letter, and is left out in a second look
+        let rules: Vec<bool> = Vec.filled(n + 2, false)
+        let reach: f64 = 0.0
+        for turn in 0u64..2 {
+            reach = 0.0
+            let ink: Vec<bool> = Vec.filled(n + 2, false)
+            // ink on the last row inside, a letter's stroke may bend there: the rows from a little way in are followed to the edge
+            let k = 0.0 - std.f64.ceil(0.25 * size / pitch)
+            let through = false
+            while k * pitch < limit {
+                let row = edge + way * (k + 0.5) * pitch
+                let now: Vec<bool> = Vec.filled(n + 2, false)
+                let any = false
+                for i in 0..n {
+                    let x = from + (i.to_f64() + 0.5) * step
+                    let dark = if rules[i + 1] { false } else if v.at(back, g, if level { x } else { row }, if level { row } else { x }) is .Some(shade) { shades_apart(shade.to_i64(), ground) > least } else { false }
+                    // outside only what goes on from the row before
+                    if dark && (k < 0.0 || ink[i] || ink[i + 1] || ink[i + 2]) {
+                        now[i + 1] = true
+                        any = true
+                    }
+                }
+                if k >= 0.0 {
+                    // and what goes on from that along the row, both ways
+                    for j in 0..2 * n {
+                        let i = if j < n { j + 1 } else { 2 * n - j }
+                        let x = from + (i.to_f64() - 0.5) * step
+                        if !now[i] && !rules[i] && (if j < n { now[i - 1] } else { now[i + 1] }) && (v.at(back, g, if level { x } else { row }, if level { row } else { x }) is .Some(shade) && shades_apart(shade.to_i64(), ground) > least) {
+                            now[i] = true
+                        }
+                    }
+                    if !any {
+                        break
+                    }
+                    reach = std.f64.min((k + 1.0) * pitch, limit)
+                }
+                ink = now
+                k += 1.0
+                through = k * pitch >= limit
+            }
+            if !through || turn > 0 || limit < INK_REACH * size {
+                break
+            }
+            for i in 0..n + 2 {
+                if ink[i] {
+                    for j in (if i > 4 { i - 4 } else { 0 })..std.num.min(i + 5, n + 2) {
+                        rules[j] = true
+                    }
+                }
+            }
+        }
+        if reach > 0.0 {
+            reach = std.f64.min(reach + INK_EDGE * pitch, std.f64.max(limit, reach))
+        }
+        if level {
+            if way < 0.0 { out.y0 -= reach } else { out.y1 += reach }
+        } else {
+            if way < 0.0 { out.x0 -= reach } else { out.x1 += reach }
+        }
+    }
+    out
+}
