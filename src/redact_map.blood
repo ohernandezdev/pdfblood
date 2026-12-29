@@ -98,6 +98,9 @@ pub fn MapNotes.put(mut m: MapNotes, g: PageGeometry, b: Box4, index: u64, outli
 /// Whether anything that was painted before a time lies in a box.
 @inline(never)
 pub fn Redactor.lies_over(mut r: Redactor, g: PageGeometry, box: Box4, time: u32) -> bool {
+    if r.covering.cut {
+        return false
+    }
     let (a, c, d, e) = map_cells(g, box)
     let steps: u64 = r.so_far.pictures.len()
     for k in 0..r.so_far.pictures.len() {
@@ -156,7 +159,19 @@ pub fn Redactor.add_strip(mut r: Redactor, page: PageContent, move parts: Vec<Dr
     if parts.len() == 0 {
         parts.push(path_of_box(page.geometry.box))
     }
-    r.map.strips.push(MapPart { parts, time, special })
+    r.keep_strip(parts, time, special)
+}
+
+/// They are kept, so each counts for more than the time that it takes.
+@inline(never)
+pub fn Redactor.keep_strip(mut r: Redactor, move parts: Vec<DrawnPath>, time: u32, special: bool) {
+    let points: u64 = 0
+    for d in parts {
+        points += d.points.len()
+    }
+    if r.covering.take(10_000 + 100 * points) {
+        r.map.strips.push(MapPart { parts, time, special })
+    }
 }
 
 /// Draws one of them: a dot is covered when its middle is.
@@ -176,25 +191,35 @@ priv fn CoverMap.draw(mut m: CoverMap, p: MapPart, mut work: CoverWork) {
     }
     let from = std.f64.max(std.f64.ceil((top - m.y0) * m.scale - 0.5), 0.0).to_u64()
     let to = std.num.min(std.f64.max(std.f64.ceil((bottom - m.y0) * m.scale - 0.5), 0.0).to_u64(), m.high)
-    if to <= from || !work.take((to - from) * (points + 20)) {
-        return
-    }
+    // so many rows at once that what is kept for them has a bound
+    let some = std.num.max(std.num.min(1_000_000 / (points + 1), 256), 1)
     let dots: u64 = 0
-    for y in from..to {
+    let y = from
+    while y < to {
+        let n = std.num.min(to - y, some)
         let at = m.y0 + (y.to_f64() + 0.5) / m.scale
-        let now = p.parts[0].spans(at)
+        let now = p.parts[0].rows(at, 1.0 / m.scale, n, mut work) ?? return
         for i in 1..p.parts.len() {
-            now = both_spans(now, p.parts[i].spans(at))
-        }
-        for s in now {
-            let a = std.f64.max(std.f64.ceil((s.0 - m.x0) * m.scale - 0.5), 0.0).to_u64()
-            let b = std.num.min(std.f64.max(std.f64.ceil((s.1 - m.x0) * m.scale - 0.5), 0.0).to_u64(), m.wide)
-            for x in a..std.num.max(a, b) {
-                let k = y * m.wide + x
-                m.last[k] = std.num.max(m.last[k], p.time + 1)
+            let next = p.parts[i].rows(at, 1.0 / m.scale, n, mut work) ?? return
+            for r in 0..n {
+                if !work.take(now[r].len() * next[r].len()) {
+                    return
+                }
+                now[r] = both_spans(now[r], next[r])
             }
-            dots += std.num.max(a, b) - a
         }
+        for r in 0..n {
+            for s in now[r] {
+                let a = std.f64.max(std.f64.ceil((s.0 - m.x0) * m.scale - 0.5), 0.0).to_u64()
+                let b = std.num.min(std.f64.max(std.f64.ceil((s.1 - m.x0) * m.scale - 0.5), 0.0).to_u64(), m.wide)
+                for x in a..std.num.max(a, b) {
+                    let k = (y + r) * m.wide + x
+                    m.last[k] = std.num.max(m.last[k], p.time + 1)
+                }
+                dots += std.num.max(a, b) - a
+            }
+        }
+        y += n
     }
     let _ = work.take(dots / 2)
 }

@@ -21,6 +21,15 @@ const MOST_NOTES: u64 = 100_000
 pub fn Redactor.notes(mut r: Redactor, mut doc: Document, mut store: FontStore, info: PageRef, index: u64, what: Removal, s: Scene, page: u32, mut form: FormUse, mut count: u64) -> Vec<u8> {
     let out: Vec<u8> = []
     let list = doc.get(info.dict, "Annots")
+    r.note_boxes = []
+    if s.plan.bands.len() > 0 {
+        for i in 0..std.num.min(doc.objs.array_len(list), 2000) {
+            let sides = doc.get(doc.item(list, i), "Rect")
+            if rectangle(mut doc, sides) is .Some(b) {
+                r.note_boxes.push(b)
+            }
+        }
+    }
     for i in 0..std.num.min(doc.objs.array_len(list), MOST_NOTES) {
         let h = doc.objs.item(list, i)
         if doc.leads_nowhere(h) || !doc.spend(200) {
@@ -78,18 +87,80 @@ priv fn shown_box(g: PageGeometry, b: Box4) -> Box4 {
 @inline(never)
 priv fn lies_on_gap(s: Scene, box: Box4) -> bool {
     for m in s.plan.marks {
-        if overlaps(m.box, box) {
+        // where a mark of a line set anew stands is no matter of what was there
+        let y = (m.box.y0 + m.box.y1) * 0.5
+        let anew = for b in s.plan.bands {
+            if y > b.old.y0 && y < b.old.y1 {
+                break true
+            }
+        } else {
+            false
+        }
+        if !anew && overlaps(m.box, box) {
             return true
         }
     }
     for b in s.plan.bands {
         for g in b.gone {
-            if overlaps(g, box) {
+            // one that begins where the text ends reaches over it by what programs round
+            if overlaps(g, box) && std.f64.min(g.x1, box.x1) - std.f64.max(g.x0, box.x0) > std.f64.min(0.5, 0.5 * (box.x1 - box.x0)) {
                 return true
             }
         }
     }
     false
+}
+
+/// Beside a line that does not run across the page nothing moves along: what stands where it ended is told.
+@inline(never)
+priv fn Redactor.tell_beside_upright(mut r: Redactor, s: Scene, box: Box4) {
+    for b in s.plan.bands {
+        if b.from.len() > 0 {
+            continue
+        }
+        let size = std.f64.min(b.old.x1 - b.old.x0, b.old.y1 - b.old.y0)
+        if overlaps(grown_box(b.old, 1.5 * size), box) {
+            note_page(mut r.measured_on, r.page)
+        }
+    }
+}
+
+/// Where a note or a field goes that stands behind or before a line set anew. One that shares its left edge with another stands in a column.
+@inline(never)
+priv fn Redactor.rect_beside(mut r: Redactor, s: Scene, rect: Box4) -> Box4 {
+    let g = s.page.geometry
+    r.tell_beside_upright(s, shown_box(g, rect))
+    if s.plan.bands.len() == 0 || g.matrix.b != 0.0 || g.matrix.a == 0.0 {
+        return rect
+    }
+    let n: u64 = 0
+    for b in r.note_boxes {
+        n += if std.f64.abs(b.x0 - rect.x0) < 0.6 && std.f64.abs(b.y0 - rect.y0) > 1.0 { 1 } else { 0 }
+    }
+    if n > 0 {
+        return rect
+    }
+    let box = shown_box(g, rect)
+    for b in s.plan.bands {
+        let shifts = false
+        if box_beside(s.page, b, box, false, mut shifts) is .Some(new) {
+            let a = (new.x0 - box.x0) / g.matrix.a
+            let c = (new.x1 - box.x1) / g.matrix.a
+            let ends = for one in r.note_boxes {
+                if std.f64.abs(one.x1 - rect.x1) < 0.6 && std.f64.abs(one.y0 - rect.y0) > 1.0 {
+                    break true
+                }
+            } else {
+                false
+            }
+            // a long one behind the line keeps its length, but for one that ends where others do
+            if !ends && c == 0.0 && box.x0 > b.old.x0 + 1.0 {
+                c = a
+            }
+            return if g.matrix.a > 0.0 { Box4 { x0: fine(rect.x0 + a), y0: rect.y0, x1: fine(rect.x1 + c), y1: rect.y1 } } else { Box4 { x0: fine(rect.x0 + c), y0: rect.y0, x1: fine(rect.x1 + a), y1: rect.y1 } }
+        }
+    }
+    rect
 }
 
 /// Whether it lies on a line that was set anew.
@@ -98,7 +169,7 @@ priv fn band_under(s: Scene, box: Box4) -> Option<u64> {
     let y = (box.y0 + box.y1) * 0.5
     for i in 0..s.plan.bands.len() {
         let b = s.plan.bands[i]
-        if y > b.old.y0 && y < b.old.y1 && box.x0 < b.old.x1 && box.x1 > b.old.x0 {
+        if y > b.old.y0 && y < b.old.y1 && box.x0 < b.old.x1 - 0.5 && box.x1 > b.old.x0 + 0.5 {
             return .Some(i)
         }
     }
@@ -192,6 +263,7 @@ priv fn Redactor.link(mut r: Redactor, mut doc: Document, mut store: FontStore, 
         r.left.links += 1
         return 0
     }
+    r.tell_beside_upright(s, box)
     let body: Vec<u8> = []
     put(mut body, "<</Type/Annot/Subtype/Link")
     let moved = rect
@@ -364,7 +436,15 @@ priv fn Redactor.remark(mut r: Redactor, mut doc: Document, mut store: FontStore
     let body: Vec<u8> = []
     put(mut body, "<</Type/Annot/Subtype")
     put_name(mut body, kind.view_of())
-    put_sides(mut body, "Rect", rect)
+    let new = r.rect_beside(s, rect)
+    for key in ["QuadPoints", "Vertices", "L", "CL", "InkList"] {
+        if new.x0 != rect.x0 && doc.objs.lookup(note, key) != 0 {
+            // its points say where it was
+            r.left.notes += 1
+            return 0
+        }
+    }
+    put_sides(mut body, "Rect", new)
     r.look_entries(mut doc, note, mut body)
     let hits: u64 = 0
     let looks = r.looks(mut doc, mut store, note, rect, info, index, what, mut hits)
@@ -723,7 +803,7 @@ priv fn Redactor.field(mut r: Redactor, mut doc: Document, mut store: FontStore,
     let body: Vec<u8> = []
     put(mut body, "<</Type/Annot/Subtype/Widget/P")
     put_ref(mut body, page)
-    put_sides(mut body, "Rect", rect)
+    put_sides(mut body, "Rect", r.rect_beside(s, rect))
     r.look_entries(mut doc, note, mut body)
     let mode = doc.get(note, "H")
     if is_listed(doc.objs.bytes(mode), "N I O P T") {

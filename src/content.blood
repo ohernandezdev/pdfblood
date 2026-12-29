@@ -173,6 +173,8 @@ pub struct PageContent {
     char_clips: Vec<u32> = []
     /// And how much was painted before it.
     char_times: Vec<u32> = []
+    /// Masks through which something is painted that would hide all under it, by their places in `asides`, from 1.
+    mask_lists: Vec<Vec<u32>> = []
     /// Where `sh` paints.
     sheens: Vec<Sheen> = []
     /// Where a clip, a mask, a pattern or a shading comes into the order of painting.
@@ -252,10 +254,8 @@ pub struct Covering {
     time: u32
     /// It is too narrow to hide anything by itself.
     thin: bool = false
-    /// It would hide what lies under it but for these masks, by their places in `PageContent.asides`, from 1.
-    masks: Vec<u32> = []
-    /// It is mixed with what lies under it in a way that is not looked into.
-    odd: bool = false
+    /// Why it does not hide what lies under it, as with pictures.
+    mixed: u32 = 0
     white: bool = false
 }
 
@@ -1139,9 +1139,9 @@ priv fn Interpreter.note_covering(it: Interpreter, mode: u8, first: u64, mut pag
         if !painted || it.is_faint() {
             continue
         }
-        let (masks, odd) = it.what_mixes(stroke)
-        if odd || masks.len() > 0 || it.state.hides(stroke) {
-            page.coverings.push(Covering { outline: it.outline(page.geometry, it.even), wide: if stroke { wide } else { 0.0 }, gaps: if stroke { it.state.dashed } else { it.state.patterned }, clip: it.state.clip, after: page.chars.len().to_u32(), over: first.to_u32(), drawn: page.drawn.len().to_u32(), time: page.time() - (page.shapes.len() - first).to_u32(), thin: if stroke { wide < LEAST_COVER } else { !large }, masks, odd, white: it.state.paint & (if stroke { PAINT_STROKE_WHITE } else { PAINT_FILL_WHITE }) != 0 })
+        let mixed = it.what_mixes(mut page, stroke)
+        if mixed != 0 || it.state.hides(stroke) {
+            page.coverings.push(Covering { outline: it.outline(page.geometry, it.even), wide: if stroke { wide } else { 0.0 }, gaps: if stroke { it.state.dashed } else { it.state.patterned }, clip: it.state.clip, after: page.chars.len().to_u32(), over: first.to_u32(), drawn: page.drawn.len().to_u32(), time: page.time() - (page.shapes.len() - first).to_u32(), thin: if stroke { wide < LEAST_COVER } else { !large }, mixed, white: it.state.paint & (if stroke { PAINT_STROKE_WHITE } else { PAINT_FILL_WHITE }) != 0 })
         }
     }
 }
@@ -1214,9 +1214,9 @@ priv fn PageContent.note_aside(mut page: PageContent, one: AsideUse) -> u32 {
 
 /// The masks that alone keep paint from hiding what lies under it, or whether a mixture alone does.
 @inline(never)
-priv fn Interpreter.what_mixes(it: Interpreter, stroke: bool) -> (Vec<u32>, bool) {
+priv fn Interpreter.what_mixes(it: Interpreter, mut page: PageContent, stroke: bool) -> u32 {
     if it.is_faint() || it.state.hides_with(stroke, true) {
-        return ([], false)
+        return 0
     }
     let bare = it.state
     bare.through = bare.through & ~THROUGH_MASK
@@ -1224,9 +1224,21 @@ priv fn Interpreter.what_mixes(it: Interpreter, stroke: bool) -> (Vec<u32>, bool
     let masks = if bare.hides_with(stroke, true) { it.masks_in_force() } else { [] }
     bare.through = bare.through & ~THROUGH_MIX
     bare.around = bare.around & ~THROUGH_MIX
-    let odd = masks.len() == 0 && bare.hides_with(stroke, true)
-    (masks, odd)
+    if masks.len() == 0 {
+        return if bare.hides_with(stroke, true) { MIXED_ODDLY } else { 0 }
+    }
+    let n = page.mask_lists.len()
+    let same = n > 0 && page.mask_lists[n - 1].len() == masks.len()
+    for k in 0..masks.len() {
+        same = same && page.mask_lists[n - 1][k] == masks[k]
+    }
+    if !same {
+        page.mask_lists.push(masks)
+    }
+    page.mask_lists.len().to_u32()
 }
+
+pub const MIXED_ODDLY: u32 = 0xffffffff
 
 /// The mask that was chosen and those around it.
 priv fn Interpreter.masks_in_force(it: Interpreter) -> Vec<u32> {
@@ -1525,8 +1537,8 @@ priv fn Interpreter.image(it: Interpreter, kind: u8, object: u32, sheer: bool, m
     let high = std.f64.max(low, std.f64.min(y_high, clip.y1))
     if it.says {
         let clear = it.state.paint & PAINT_FILL_CLEAR != 0
-        let (masks, odd) = it.what_mixes(false)
-        page.drawn.push(ShownPicture { object, matrix: m, seen: if clear { Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } } else { g.output(left, low, right, high) }, over: page.shapes.len().to_u32(), after: page.chars.len().to_u32(), visit: it.visit, op: it.op, clip: it.state.clip, hides: !clear && !it.is_faint() && it.state.hides_with(false, true), sheer, darkens: if it.state.hides_with(false, false) || masks.len() > 0 { 0 } else if it.state.dark { 2 } else { 1 }, time: page.time(), masks, odd: odd && !clear && !it.is_faint() })
+        let mixed = if clear { 0 } else { it.what_mixes(mut page, false) }
+        page.drawn.push(ShownPicture { object, matrix: m, seen: if clear { Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } } else { g.output(left, low, right, high) }, over: page.shapes.len().to_u32(), after: page.chars.len().to_u32(), visit: it.visit, op: it.op, clip: it.state.clip, hides: !clear && !it.is_faint() && it.state.hides_with(false, true), sheer, darkens: if it.state.hides_with(false, false) || mixed != 0 { 0 } else if it.state.dark { 2 } else { 1 }, time: page.time(), mixed })
     }
     if it.says && it.state.mask + it.state.outer != 0 {
         it.see_through(mut page, g.output(left, low, right, high))

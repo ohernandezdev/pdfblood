@@ -744,7 +744,11 @@ priv fn Scribe.paint(mut p: Scribe, mut r: Redactor, s: Scene, name: str, op: u3
         } else {
             false
         }
-        p.settle()
+        let by = p.only_moves(s)
+        if by is .None {
+            p.settle()
+        }
+        let begin = p.levels[t].bytes.len()
         if spoiled {
             // all is clipped away inside it, then
             put(mut p.levels[t].bytes, "0 0 0 0 re W n\n")
@@ -761,6 +765,11 @@ priv fn Scribe.paint(mut p: Scribe, mut r: Redactor, s: Scene, name: str, op: u3
                 } else {
                     p.levels[t].bytes.push_bytes(path.view_of()[sub.from..sub.to])
                 }
+            }
+            if by is .Some(far) {
+                let own = path_further(p.levels[t].bytes.view_of()[begin..], far)
+                p.levels[t].bytes.truncate(begin)
+                p.levels[t].bytes.push_bytes(own.view_of())
             }
             put(mut p.levels[t].bytes, if clip == 1 { "W n\n" } else { "W* n\n" })
         }
@@ -813,12 +822,63 @@ priv fn Scribe.paint(mut p: Scribe, mut r: Redactor, s: Scene, name: str, op: u3
     if kept.len() == 0 {
         return
     }
-    p.settle()
+    if p.only_moves(s) is .Some(by) {
+        kept = path_further(kept.view_of(), by)
+    } else {
+        p.settle()
+    }
     p.flush()
     p.end_text()
     p.out.push_bytes(kept.view_of())
     put(mut p.out, name)
     p.out.push('\n')
+}
+
+/// How far the matrices that wait only move what comes next, on a page with lines set anew. They can come from where a text began: what is drawn
+/// then says its places without them.
+@inline(never)
+priv fn Scribe.only_moves(p: Scribe, s: Scene) -> Option<Point> {
+    let t = p.top()
+    if s.plan.bands.len() == 0 || p.levels[t].moves.len() == 0 {
+        return .None
+    }
+    let m = p.levels[t].want.then(p.levels[t].done.inverse() ?? return .None)
+    if std.f64.abs(m.a - 1.0) + std.f64.abs(m.d - 1.0) + std.f64.abs(m.b) + std.f64.abs(m.c) > 0.000001 {
+        return .None
+    }
+    .Some(Point { x: m.e, y: m.f })
+}
+
+/// The same path further to the right and up.
+@inline(never)
+priv fn path_further(path: [u8], by: Point) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let numbers: Vec<f64> = []
+    let i: u64 = 0
+    while i < path.len() {
+        if is_space(path[i]) {
+            i += 1
+            continue
+        }
+        if !is_letter(path[i]) {
+            let n = read_number(path, i)
+            numbers.push(n.value_of())
+            i = std.num.max(n.end, i + 1)
+            continue
+        }
+        let end = keyword_end(path, i)
+        let word = path[i..end]
+        i = end
+        let box = same_bytes(word, "re")
+        for k in 0..numbers.len() {
+            put_number(mut out, if box && k > 1 { numbers[k] } else { fine(numbers[k] + (if k % 2 == 0 { by.x } else { by.y })) })
+        }
+        numbers.clear()
+        put_gap(mut out)
+        out.push_bytes(word)
+        out.push('\n')
+    }
+    out
 }
 
 /// A subpath with the box `old` brought to the box `new`, which differ in where they begin and end across the page.

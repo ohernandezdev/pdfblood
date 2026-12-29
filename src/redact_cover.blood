@@ -105,6 +105,67 @@ pub fn DrawnPath.spans(d: DrawnPath, y: f64) -> Vec<(f64, f64)> {
             }
         }
     }
+    d.spans_of(hits)
+}
+
+/// The same for some rows at once, the first at `at` and each `step` below the one before. None when it is too much to look into.
+@inline(never)
+pub fn DrawnPath.rows(d: DrawnPath, at: f64, step: f64, n: u64, mut work: CoverWork) -> Option<Vec<Vec<(f64, f64)>>> {
+    // where the hits of each row begin among all
+    let begins: Vec<u32> = Vec.filled(n + 1, 0u32)
+    let hits: Vec<(f64, i64)> = []
+    if !work.take(4 * d.points.len() + 20 * n) {
+        return .None
+    }
+    for fill in [false, true] {
+        for k in 0..d.starts.len() {
+            let from = d.starts[k].to_u64()
+            let to = if k + 1 < d.starts.len() { d.starts[k + 1].to_u64() } else { d.points.len() }
+            for i in from..to {
+                let a = d.points[i]
+                let b = d.points[if i + 1 < to { i + 1 } else { from }]
+                let low = (std.f64.min(a.y, b.y) - at) / step
+                let high = (std.f64.max(a.y, b.y) - at) / step
+                if high < 0.0 || low >= n.to_f64() {
+                    continue
+                }
+                for r in std.f64.max(std.f64.floor(low), 0.0).to_u64()..std.f64.min(std.f64.ceil(high) + 1.0, n.to_f64()).to_u64() {
+                    let y = at + r.to_f64() * step
+                    if a.y <= y && b.y > y || b.y <= y && a.y > y {
+                        if fill {
+                            hits[begins[r].to_u64()] = (a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y), if a.y < b.y { 1 } else { -1 })
+                        }
+                        begins[r] += 1
+                    }
+                }
+            }
+        }
+        if !fill {
+            // from how many there are to where they begin
+            let sum: u32 = 0
+            for r in 0..n + 1 {
+                let own = begins[r]
+                begins[r] = sum
+                sum += own
+            }
+            if !work.take(12 * sum.to_u64()) {
+                return .None
+            }
+            hits = Vec.filled(sum.to_u64(), (0.0, 0i64))
+        }
+    }
+    let out: Vec<Vec<(f64, f64)>> = []
+    let first: u64 = 0
+    for r in 0..n {
+        let last = begins[r].to_u64()
+        out.push(if last > first { d.spans_of(hits[first..last].to_vec()) } else { [] })
+        first = last
+    }
+    .Some(out)
+}
+
+@inline(never)
+priv fn DrawnPath.spans_of(d: DrawnPath, hits: Vec<(f64, i64)>) -> Vec<(f64, f64)> {
     let out: Vec<(f64, f64)> = []
     let wound: i64 = 0
     let start = 0.0
@@ -496,12 +557,17 @@ priv fn Redactor.add_masked(mut r: Redactor, mut doc: Document, page: PageConten
     let ways: Vec<Vec<DrawnPath>> = [parts.clone()]
     for mask in through {
         if !masks.contains(mask) {
-            masks.insert(mask, white_parts(mut doc, page, mask))
+            let white = white_parts(mut doc, page, mask)
+            let _ = r.covering.take(4000 * white.len() + 4000)
+            masks.insert(mask, white)
         }
         let list = masks.remove(mask) ?? []
         let next: Vec<Vec<DrawnPath>> = []
         for w in ways {
             for one in list {
+                if next.len() > 1000 || !r.covering.take(500) {
+                    break
+                }
                 let both = w.clone()
                 for d in one.parts {
                     both.push(d.clone())
@@ -533,7 +599,7 @@ priv fn white_parts(mut doc: Document, page: PageContent, mask: u32) -> Vec<MapP
     }
     let shown: u64 = 0
     for c in s.page.coverings {
-        if !c.white || c.gaps || c.odd || c.masks.len() > 0 || c.all {
+        if !c.white || c.gaps || c.mixed != 0 || c.all {
             return []
         }
         shown += 1
@@ -666,12 +732,12 @@ pub fn Redactor.find_covers(mut r: Redactor, mut doc: Document, page: PageConten
         if !c.all {
             parts.push(if c.wide > 0.0 { stroke_outline(c.outline, c.wide) } else { c.outline.clone() })
         }
-        if c.odd {
+        if c.mixed == MIXED_ODDLY {
             r.map.unsure = r.map.unsure || parts.len() > 0 && box_of_path(parts[0]) is .Some(b) && r.lies_over(g, b, first.time + c.time)
             continue
         }
-        if c.masks.len() > 0 {
-            r.add_masked(mut doc, page, parts, c.masks, c.clip, first.time + c.time, mut masks)
+        if c.mixed != 0 {
+            r.add_masked(mut doc, page, parts, page.mask_lists[c.mixed.to_u64() - 1].clone(), c.clip, first.time + c.time, mut masks)
             continue
         }
         if c.thin {
@@ -683,9 +749,9 @@ pub fn Redactor.find_covers(mut r: Redactor, mut doc: Document, page: PageConten
     let stencil: u64 = 0
     for k in 0..page.drawn.len() {
         let d = page.drawn[k]
-        if !d.hides && d.masks.len() == 0 {
+        if !d.hides && (d.mixed == 0 || d.mixed == MIXED_ODDLY) {
             // a mixture other than those that darken
-            r.map.unsure = r.map.unsure || d.odd && r.lies_over(g, d.seen, first.time + d.time)
+            r.map.unsure = r.map.unsure || d.mixed != 0 && r.lies_over(g, d.seen, first.time + d.time)
             continue
         }
         let small = d.seen.x1 - d.seen.x0 < LEAST_COVER || d.seen.y1 - d.seen.y0 < LEAST_COVER
@@ -696,7 +762,7 @@ pub fn Redactor.find_covers(mut r: Redactor, mut doc: Document, page: PageConten
             }
         }
         let order = SceneCounts { letters: first.letters + d.after, shapes: first.shapes + d.over, pictures: first.pictures + k.to_u32(), time: first.time + d.time }
-        if if small || d.masks.len() > 0 { !r.lies_over(g, d.seen, order.time) } else { !r.hides_any(d.seen, order) } {
+        if if small || d.mixed != 0 { !r.lies_over(g, d.seen, order.time) } else { !r.hides_any(d.seen, order) } {
             continue
         }
         let outline = DrawnPath {}
@@ -718,8 +784,8 @@ pub fn Redactor.find_covers(mut r: Redactor, mut doc: Document, page: PageConten
                 outline.points.push(p)
             }
         }
-        if outline.starts.len() > 0 && d.masks.len() > 0 {
-            r.add_masked(mut doc, page, [outline], d.masks, d.clip, order.time, mut masks)
+        if outline.starts.len() > 0 && d.mixed != 0 {
+            r.add_masked(mut doc, page, [outline], page.mask_lists[d.mixed.to_u64() - 1].clone(), d.clip, order.time, mut masks)
         } else if outline.starts.len() > 0 && small {
             r.add_strip(page, [outline], d.clip, order.time, true)
         } else if outline.starts.len() > 0 {
@@ -804,7 +870,7 @@ pub fn Redactor.add_cover(mut r: Redactor, page: PageContent, move parts: Vec<Dr
         parts.push(path_of_box(page.geometry.box))
     }
     if !gaps {
-        r.map.strips.push(MapPart { parts: parts.clone(), time: order.time, special: false })
+        r.keep_strip(parts.clone(), order.time, false)
     }
     let spent: u64 = 0
     let boxes = boxes_within(parts, COVER_ROW, MOST_ROWS, mut spent)
