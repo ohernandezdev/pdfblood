@@ -1635,6 +1635,16 @@ def test_names_of_parts():
         check(f"names of parts: {out}, said", (b"the name of the new file" in r.stderr) == bool(said) and b"Vexmoor" not in r.stderr, r.stderr)
 
 
+def test_aslant():
+    """Letters that a matrix sets aslant keep their distances when their line is set anew."""
+    word = "".join(f"({c})-20" for c in "Rural-Jane Roe Survey 2011")
+    for name, matrix in (("upright", "10 0 0 10 300 56"), ("aslant", "10 0 2.1256 10 300 56")):
+        page_doc(f"BT /H 1 Tf {matrix} Tm [{word}] TJ ET 80 70 400 .5 re f").write("aslant.pdf")
+        redact(f"aslant: {name}", "aslant.pdf", "aslant.out.pdf", "--text", "Jane Roe")
+        at = [float(l.split("\t")[1]) for l in run("chars", "aslant.out.pdf").stdout.decode().splitlines() if l.split("\t")[5] in "Survey"]
+        check(f"aslant: {name}, distances", len(at) >= 8 and 24 < at[-1] - at[-6] < 27, at)
+
+
 def test_order_of_messages():
     """What asks for a deed stands first; the width of a number says nothing, and that of a name is told with the place and what to do."""
     page_doc(lines_of([(72, 700, "Name"), (72, 685, "Quillon Vexmoor"), (170, 685, "Ward 7"), (72, 640, "SSN"), (72, 625, "536-22-8147"), (140, 625, "Ward 9"), (72, 500, "Dr. Vexmoor saw Quillon.")])).write("order.pdf")

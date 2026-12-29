@@ -54,11 +54,11 @@ priv fn moved_origin(c: Char, t: Trace, along: f64) -> Point {
     }
 }
 
-/// How far a character moves what follows it, by its own width.
+/// How far a character moves what follows it, by its own width. The box around a letter that is set aslant is wider than that.
 @inline(never)
-priv fn advance_of(c: Char) -> f64 {
+priv fn advance_of(c: Char, t: Trace) -> f64 {
     let (a, b, _) = line_place(c)
-    b - a
+    if c.direction == 5 || b - a <= t.advance + 0.01 { b - a } else { t.advance }
 }
 
 /// Whether nobody sees a character: it is drawn without paint, or under a picture.
@@ -252,7 +252,7 @@ priv fn LineEdges.find_joints(mut e: LineEdges, page: PageContent, trace: Vec<Tr
             if open && at - end > (if is_one_text(trace, before, i) { PLACED_GAP } else { WORD_TOUCH }) * em_of(page.chars[i]) {
                 e.joints.push((end, at, r.line))
             }
-            end = at + advance_of(page.chars[i])
+            end = at + advance_of(page.chars[i], trace[i])
             before = i
             open = true
         }
@@ -281,7 +281,7 @@ priv fn edges_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, gone: Ve
             let last = k == r.to.to_u64()
             let i = if last { 0 } else { lines.members[k].to_u64() }
             if !last && is_blank(char_text(page, i)) {
-                extra = if blank { 0.0 } else { std.f64.max(advance_of(page.chars[i]) - USUAL_BLANK * em_of(page.chars[i]), 0.0) }
+                extra = if blank { 0.0 } else { std.f64.max(advance_of(page.chars[i], trace[i]) - USUAL_BLANK * em_of(page.chars[i]), 0.0) }
                 blank = true
                 continue
             }
@@ -303,7 +303,7 @@ priv fn edges_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, gone: Ve
                 open = true
             }
             held = held || gone[i] != 0
-            end = at + advance_of(page.chars[i])
+            end = at + advance_of(page.chars[i], trace[i])
             before = i
             blank = false
             extra = 0.0
@@ -650,7 +650,7 @@ priv fn cells_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, r: LineR
         if is_blank(char_text(page, i)) {
             blank = true
             blanks += 1
-            wide = advance_of(c)
+            wide = advance_of(c, trace[i])
             continue
         }
         let at = origin_of(c, trace[i])
@@ -671,7 +671,7 @@ priv fn cells_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, r: LineR
         before = i
         blank = false
         blanks = 0
-        end = if begun { std.f64.max(end, at + advance_of(c)) } else { at + advance_of(c) }
+        end = if begun { std.f64.max(end, at + advance_of(c, trace[i])) } else { at + advance_of(c, trace[i]) }
         begun = true
     }
     if ruled.len() == 0 && is_one_stretch(page, lines, r.from.to_u64(), r.to.to_u64()) {
@@ -728,7 +728,7 @@ priv fn is_shared(page: PageContent, trace: Vec<Trace>, lines: LineRuns, e: Line
     for k in from..to {
         let i = lines.members[k].to_u64()
         if !is_blank(char_text(page, i)) {
-            end = std.f64.max(end, origin_of(page.chars[i], trace[i]) + advance_of(page.chars[i]))
+            end = std.f64.max(end, origin_of(page.chars[i], trace[i]) + advance_of(page.chars[i], trace[i]))
         }
     }
     let n: u64 = 0
@@ -751,7 +751,7 @@ priv fn is_anchored(page: PageContent, trace: Vec<Trace>, lines: LineRuns, e: Li
     for k in from..to {
         let i = lines.members[k].to_u64()
         if !is_blank(char_text(page, i)) {
-            end = std.f64.max(end, origin_of(page.chars[i], trace[i]) + advance_of(page.chars[i]))
+            end = std.f64.max(end, origin_of(page.chars[i], trace[i]) + advance_of(page.chars[i], trace[i]))
         }
     }
     let n: u64 = 0
@@ -1419,7 +1419,7 @@ priv fn ScenePlan.set_lines(mut plan: ScenePlan, page: PageContent, trace: Vec<T
             for k in (if n == 0 { cells[n] } else { cells[n - 1] })..cells[n] {
                 let i = lines.members[k].to_u64()
                 if !is_blank(char_text(page, i)) {
-                    floor = std.f64.max(floor, origin_of(page.chars[i], trace[i]) + advance_of(page.chars[i]))
+                    floor = std.f64.max(floor, origin_of(page.chars[i], trace[i]) + advance_of(page.chars[i], trace[i]))
                 }
             }
             let known = plan.measured
@@ -1481,7 +1481,7 @@ priv fn tells_by_column(page: PageContent, trace: Vec<Trace>, list: [u32], gone:
         }
         let at = origin_of(page.chars[k], trace[k])
         start = .Some(start ?? at)
-        end = std.f64.max(end, at + advance_of(page.chars[k]))
+        end = std.f64.max(end, at + advance_of(page.chars[k], trace[k]))
         last = gone[k] != 0
     }
     let .Some(from) = start else { return false }
@@ -1537,7 +1537,7 @@ priv fn tells_below(page: PageContent, trace: Vec<Trace>, list: [u32], gone: Vec
         if gone[i] == 0 || k + 1 < list.len() && gone[list[k + 1].to_u64()] != 0 {
             continue
         }
-        let end = origin_of(page.chars[i], trace[i]) + advance_of(page.chars[i])
+        let end = origin_of(page.chars[i], trace[i]) + advance_of(page.chars[i], trace[i])
         let near = false
         let n: u64 = 0
         for s in e.starts {
@@ -1657,7 +1657,7 @@ priv fn ScenePlan.set_anew(mut plan: ScenePlan, page: PageContent, trace: Vec<Tr
     let old_end = old_start
     for k in a..b {
         let i = list[k].to_u64()
-        old_end = std.f64.max(old_end, origin_of(page.chars[i], trace[i]) + advance_of(page.chars[i]))
+        old_end = std.f64.max(old_end, origin_of(page.chars[i], trace[i]) + advance_of(page.chars[i], trace[i]))
     }
     let size = 0.0
     for k in a..b {
@@ -1792,8 +1792,8 @@ priv fn ScenePlan.set_anew(mut plan: ScenePlan, page: PageContent, trace: Vec<Tr
         if r.direction == 0 {
             band.from.push(at + g.x_shift)
             band.to.push(start + places[k] + g.x_shift)
-            band.from.push(at + advance_of(c) + g.x_shift)
-            band.to.push(start + places[k] + advance_of(c) + g.x_shift)
+            band.from.push(at + advance_of(c, trace[i]) + g.x_shift)
+            band.to.push(start + places[k] + advance_of(c, trace[i]) + g.x_shift)
         }
     }
     for m in marks {
@@ -1978,7 +1978,7 @@ priv fn lay_line(page: PageContent, trace: Vec<Trace>, list: [u32], a: u64, b: u
         let i = list[k].to_u64()
         let p = list[k - 1].to_u64()
         if gone[i] == 0 && gone[p] == 0 && !is_blank(char_text(page, i)) && !is_blank(char_text(page, p)) {
-            common = std.f64.min(common, (origin_of(page.chars[p], trace[p]) + advance_of(page.chars[p]) - origin_of(page.chars[i], trace[i])) / em_of(page.chars[i]))
+            common = std.f64.min(common, (origin_of(page.chars[p], trace[p]) + advance_of(page.chars[p], trace[p]) - origin_of(page.chars[i], trace[i])) / em_of(page.chars[i]))
         }
     }
     common = if common > 1.0 { 0.0 } else { std.f64.max(common, 0.0) }
@@ -1989,7 +1989,7 @@ priv fn lay_line(page: PageContent, trace: Vec<Trace>, list: [u32], a: u64, b: u
         let is_gap = is_blank(char_text(page, i))
         if gone[i] != 0 {
             if before < b && gone[list[before].to_u64()] != 0 {
-                end = std.f64.max(end, at + advance_of(c))
+                end = std.f64.max(end, at + advance_of(c, trace[i]))
                 before = k
                 continue
             }
@@ -2017,7 +2017,7 @@ priv fn lay_line(page: PageContent, trace: Vec<Trace>, list: [u32], a: u64, b: u
                 marks.push((pen, pen + width, k))
                 pen += width
             }
-            end = at + advance_of(c)
+            end = at + advance_of(c, trace[i])
             before = k
             blank = false
             continue
@@ -2026,11 +2026,11 @@ priv fn lay_line(page: PageContent, trace: Vec<Trace>, list: [u32], a: u64, b: u
             let p = list[before].to_u64()
             let back = at - origin_of(page.chars[p], trace[p])
             // an accent over the letter before, the letter drawn once more hardly beside it, or a raised one over a lowered one
-            let stacked = at < end - 0.2 * advance_of(c) && std.f64.abs(line_place(c).2 - line_place(page.chars[p]).2) > 0.1 * em_of(c)
-            if !is_gap && (advance_of(c) < 0.01 * em_of(c) || is_drawn_again(page, p, i) && back <= 0.4 * advance_of(c) || stacked) {
+            let stacked = at < end - 0.2 * advance_of(c, trace[i]) && std.f64.abs(line_place(c).2 - line_place(page.chars[p]).2) > 0.1 * em_of(c)
+            if !is_gap && (advance_of(c, trace[i]) < 0.01 * em_of(c) || is_drawn_again(page, p, i) && back <= 0.4 * advance_of(c, trace[i]) || stacked) {
                 places[k] = places[before] + back
-                pen = std.f64.max(pen, places[k] + advance_of(c))
-                end = std.f64.max(end, at + advance_of(c))
+                pen = std.f64.max(pen, places[k] + advance_of(c, trace[i]))
+                end = std.f64.max(end, at + advance_of(c, trace[i]))
                 continue
             }
         }
@@ -2039,7 +2039,7 @@ priv fn lay_line(page: PageContent, trace: Vec<Trace>, list: [u32], a: u64, b: u
         } else if before < b && gone[list[before].to_u64()] == 0 {
             let p = list[before].to_u64()
             // the letter before as it stands, not the end of one that was drawn over it
-            let wide = advance_of(page.chars[p])
+            let wide = advance_of(page.chars[p], trace[p])
             let over = origin_of(page.chars[p], trace[p]) + wide - at - common * em_of(c)
             if !blank && over > (if is_gap { LOOSE_BLANK } else { TIGHT }) * em_of(c) {
                 // letters that join, or that the font gives more room than they are shown with
@@ -2049,8 +2049,8 @@ priv fn lay_line(page: PageContent, trace: Vec<Trace>, list: [u32], a: u64, b: u
             }
         }
         places[k] = pen
-        pen += advance_of(c) / (if loosened[i] { trace[i].stretch } else { 1.0 })
-        end = at + advance_of(c)
+        pen += advance_of(c, trace[i]) / (if loosened[i] { trace[i].stretch } else { 1.0 })
+        end = at + advance_of(c, trace[i])
         before = k
         blank = is_gap
     }
