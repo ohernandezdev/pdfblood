@@ -10,7 +10,7 @@ which must stay under 1 GB together and give the same output as one job.
 
   hostile.py                 everything
   hostile.py --mutants 40    more mutations per file
-  hostile.py --part bombs    one part: oss-fuzz, bombs, small, pictures, annotations, cuts
+  hostile.py --part bombs    one part: oss-fuzz, bombs, small, pictures, annotations, smaller, cuts
   hostile.py --part bombs --share 1/4   the first of four shares of the bombs, which take the longest
   hostile.py --files 100     cut and mutate a seeded sample of that many files
 """
@@ -60,6 +60,9 @@ COMMANDS = [
     ["read"],
     ["read", "--find", "a|line 3"],
 ]
+# what is packed anew is all in memory, and worked on by every processor at once
+SMALLER_COMMANDS = [["compress", "--dry-run"], ["compress", "--dry-run", "--for", "screen"], ["compress", "--dry-run", "--max-size", "20KB"]]
+SMALLER_RSS_KB = 1536 << 10
 # damage has to be said by each way of reading a file
 SAY_COMMANDS = [["text"], ["words", "--json"], ["markdown"], ["inspect"], ["read"]]
 
@@ -666,7 +669,7 @@ def main() -> None:
     parser.add_argument("--mutants", type=int, default=8)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--files", type=int, default=0, help="how many corpus files to cut and mutate; 0 is all")
-    parser.add_argument("--part", choices=["oss-fuzz", "bombs", "small", "pictures", "annotations", "cuts"], help="only this part")
+    parser.add_argument("--part", choices=["oss-fuzz", "bombs", "small", "pictures", "annotations", "smaller", "cuts"], help="only this part")
     parser.add_argument("--share", default="1/1", help="K/N: with --part bombs, only the K-th of N shares; all at once with the last")
     args = parser.parse_args()
     share, shares = map(int, args.share.split("/"))
@@ -681,7 +684,7 @@ def main() -> None:
     slower = slowdown()
     print(f"this computer takes {slower:.1f} times as long as the one of the limits: {SECONDS * slower:.0f} s for each run", flush=True)
 
-    def check(name: str, path: pathlib.Path, commands=COMMANDS) -> None:
+    def check(name: str, path: pathlib.Path, commands=COMMANDS, most_rss=RSS_KB) -> None:
         nonlocal count, worst_time, worst_rss, slower
         for command in commands:
             code, seconds, rss, err = run(args.binary, command, str(path), slower)
@@ -697,7 +700,7 @@ def main() -> None:
             label = f"{name} [{' '.join(command)}]"
             worst_time = max(worst_time, (seconds, label))
             worst_rss = max(worst_rss, (rss, label))
-            if code not in ALLOWED or seconds > SECONDS * slower or rss > RSS_KB + path.stat().st_size // 1024:
+            if code not in ALLOWED or seconds > SECONDS * slower or rss > most_rss + path.stat().st_size // 1024:
                 first = err.decode("utf-8", "replace").strip().split("\n")[0][:300]
                 fails.append(f"{label}: exit {code}, {seconds:.1f} s, {rss // 1024} MB: {first}")
                 keep = work / f"fail-{len(fails)}.pdf"
@@ -779,6 +782,13 @@ def main() -> None:
             scratch.write_bytes(data)
             check(f"annotations:{name}", scratch, [["text"], ["markdown"], ["inspect", "--json"], ["read"]])
         print(f"annotations done: {count} runs, {len(fails)} failures", flush=True)
+
+    if wanted("smaller"):
+        rng = random.Random(args.seed)
+        for name, data in {**bombs(), **repeated_work(), **picture_bombs(), **large_pictures(), **picture_fuzz(rng, args.mutants), **annotation_bombs(rng, args.mutants)}.items():
+            scratch.write_bytes(data)
+            check(f"smaller:{name}", scratch, SMALLER_COMMANDS, SMALLER_RSS_KB)
+        print(f"made smaller done: {count} runs, {len(fails)} failures", flush=True)
 
     chosen = sorted(corpus.rglob("*.pdf")) if wanted("cuts") else []
     if args.files and args.files < len(chosen):

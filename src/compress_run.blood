@@ -88,6 +88,8 @@ priv fn Graph.parcel(mut g: Graph, mut doc: Document, i: u64, archival: bool, th
 priv fn Graph.pack_all(mut g: Graph, mut doc: Document, archival: bool, thorough: bool) needs { std.tasks.Tasks } {
     let next: u64 = 0
     let left = most_work(doc.data.len())
+    // as much as there is, and something for streams that are encrypted or that a damaged file has twice
+    let there = 2 * doc.data.len() + 1_048_576
     while next < g.items.len() {
         let parcels: Vec<Parcel> = []
         let size: u64 = 0
@@ -95,7 +97,14 @@ priv fn Graph.pack_all(mut g: Graph, mut doc: Document, archival: bool, thorough
             if g.items[next].is_stream {
                 let scanned = doc.scanned
                 let mark = doc.pass_by()
-                if g.parcel(mut doc, next, archival, thorough) is .Some(p) {
+                let parcel = g.parcel(mut doc, next, archival, thorough)
+                if g.items[next].before > there {
+                    doc.let_go(mark, scanned)
+                    g.overlaps = true
+                    return
+                }
+                there -= g.items[next].before
+                if parcel is .Some(p) {
                     if left > 0 {
                         size += p.cost()
                         parcels.push(p)
@@ -151,6 +160,9 @@ pub fn Plan.write_smaller(p: Plan, o: EditOptions, mut s: Source, place: Destina
         return Renewed {}
     }
     g.pack_all(mut s.doc, archival, o.anew.purpose == FOR_ARCHIVE)
+    if g.overlaps {
+        fail PdfError.new(.LimitExceeded, "the streams of this file lie over each other: written one by one they would be many times as large as the file; nothing was written")
+    }
     g.pack_bits(mut s.doc)
     let wanted: Option<Detail> = if o.anew.purpose == FOR_SCREEN { .Some(LEVEL_SCREEN) } else if o.anew.purpose == FOR_PRINT { .Some(LEVEL_PRINT) } else { .None }
     let options = PdfWriterOptions { packed: !opened, major: version.0, minor: version.1, pack_objects: 1000, pack_bytes: 1_048_576 }
@@ -164,7 +176,7 @@ pub fn Plan.write_smaller(p: Plan, o: EditOptions, mut s: Source, place: Destina
             let seen = seen_pictures(mut s, g)
             let fits = false
             // the few bytes that a change of sizes brings elsewhere
-            let found = g.fit(mut s.doc, seen, wanted, now, o.anew.most - std.num.min(o.anew.most, 256), mut fits)
+            let found = g.fit(mut s.doc, mut seen, wanted, now, o.anew.most - std.num.min(o.anew.most, 256), mut fits)
             if !fits {
                 fail PdfError.new(.LimitExceeded, "the file cannot be brought to ${o.anew.most} bytes: with pictures of ${std.f64.to_u64(found.detail.density)} pixels an inch it still has ${now - found.saved}; nothing was written")
             }
@@ -175,7 +187,7 @@ pub fn Plan.write_smaller(p: Plan, o: EditOptions, mut s: Source, place: Destina
     if shrunk is .None && wanted is .Some(w) {
         g.settle(mut s.doc)
         let seen = seen_pictures(mut s, g)
-        let made = g.shrink_all(mut s.doc, seen, w)
+        let made = g.shrink_all(mut s.doc, mut seen, w)
         g.apply(made)
         shrunk = .Some(made)
     }

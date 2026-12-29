@@ -607,8 +607,14 @@ layers, attachments and metadata stay. What makes the file smaller:
 - small pictures of pages (`/Thumb`) and private data of programs (`/PieceInfo`) are left out, which is said.
 
 **With less detail.** `--for screen` brings pictures to 150 pixels an inch and JPEG quality 70, `--for print` to 300 and 82. How many pixels an inch a picture has
-follows from the largest place where a page draws it, and one with less than half as many again as it needs keeps its size. A picture that takes most of a page is a
-scan as a rule: it keeps a third more pixels an inch, so that its letters stay readable. Pictures of text and drawings stay without loss when that is about as short. These always stay as they
+follows from the largest place where a page draws it, and one with less than half as many again as it needs keeps its size.
+
+A picture with writing in it, such as a scanned page, is measured by its letters instead: the small ones among them keep 14 pixels for the height of an x, however many an
+inch that makes, and the quality is 8 higher. So a page of ordinary print comes to about 170 to 200 pixels an inch, one with small print stays at 300, and a photograph goes down to 150.
+Programs that read scans find the same words and figures afterwards as before, but for one or two in a hundred, which is what they differ by when the same scan is drawn twice. A size
+from `--max-size` that is too small for that goes before the letters.
+
+Pictures of text and drawings stay without loss when that is about as short. These always stay as they
 are: pictures of one bit, those with a palette or with 16 bits, those with a colour that is not painted, and those that no page draws. When a layer is switched
 off, all pictures keep their size. `--for archive` changes no pixel and takes about four times as long, for files some 4 %
 smaller: it looks for the shortest packing, and writes JPEG pictures in passes (progressive), which take a viewer a little more time to open.

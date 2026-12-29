@@ -300,6 +300,53 @@ def group_less():
     check(f"sizes {lossless}", lossless < size)
 
 
+# five by seven dots each
+DOTS = {"a": "0e01 0f11 0f", "e": "0e11 1f10 0e", "h": "1010 1e11 11", "n": "1619 1111 11", "o": "0e11 1111 0e", "r": "1619 1010 10", "s": "0f10 0e01 1e", "t": "081c 0808 06", "3": "1e01 0e01 1e", "8": "0e11 0e11 0e", "5": "1f10 1e01 1e"}
+
+
+def written(width, height, dot, gap):
+    """A grey picture full of lines of letters, five dots high, in random order."""
+    rng = random.Random(6)
+    marks = {c: [int(x, 16) for x in re.findall("..", d.replace(" ", ""))] for c, d in DOTS.items()}
+    page = [bytearray(b"\xe8" * width) for _ in range(height)]
+    for top in range(4 * dot, height - 12 * dot, 12 * dot):
+        left = 6 * dot
+        while left < width - 12 * dot:
+            for _ in range(rng.randrange(3, 9)):
+                if left > width - 12 * dot:
+                    break
+                for y, bits in enumerate(marks[rng.choice("aehnorst358")]):
+                    for x in range(5):
+                        if bits >> 4 - x & 1:
+                            for k in range(dot):
+                                page[top + y * dot + k][left + x * dot:left + (x + 1) * dot] = b"\x20" * dot
+                left += 6 * dot
+            left += gap * dot
+    return b"".join(page)
+
+
+def group_letters():
+    """Scans of small letters keep the pixels that these need, whatever is usual for a screen."""
+    got = {}
+    # letters of 10, 20 and 50 pixels at 300 an inch, and a picture without any
+    for name, dot in (("small", 2), ("usual", 4), ("large", 10), ("none", 0)):
+        width, height = 1500, 2100
+        data = written(width, height, dot, 4) if dot else bytes(min(255, (x // 11 + y // 13) % 160 + 40) for y in range(height) for x in range(width))
+        # the grain of a scan
+        data = bytes(a + (b & 15) for a, b in zip(data, noise(len(data), dot)))
+        m = maker(1, "/Resources<</XObject<</I{i}>>>>")
+        m.add("c0", "<<>>", b"q 360 0 0 504 0 0 cm /I Do Q")
+        m.add("p0", "<</Type/Page/Parent{pages}/MediaBox[0 0 360 504]/Contents{c0}/Resources<</XObject<</I{i}>>>>>>")
+        m.add("i", "<</Type/XObject/Subtype/Image/Width %d/Height %d/BitsPerComponent 8/ColorSpace/DeviceGray/Filter/FlateDecode>>" % (width, height), zlib.compress(data, 1))
+        m.write(WORK / f"{name}.pdf")
+        d, r = compressed(f"{name}.pdf", "--for", "screen")
+        got[name] = streams(d, Subtype="Image")[0]["Width"]
+        d, _ = compressed(f"{name}.pdf", "--max-size", "200KB")
+        got[name + " in 200 KB"] = streams(d, Subtype="Image")[0]["Width"]
+    check("the smaller the letters, the more pixels stay", got["small"] == 1500 and 750 < got["usual"] < 1300 and got["large"] == got["none"] == 750, got)
+    check("less when it has to fit", got["small in 200 KB"] < 1500, got)
+
+
 def group_archive():
     """PDF/A stays what it is."""
     claim = b'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:Description pdfaid:part="1" pdfaid:conformance="B"/></x:xmpmeta>' + b" " * 400
