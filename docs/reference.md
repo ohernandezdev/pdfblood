@@ -17,6 +17,8 @@ Every command, its output, and how pdfblood decides. The [README](../README.md) 
 - [pii](#pii)
 - [redact](#redact)
 - [merge, split, rotate, pages](#merge-split-rotate-pages)
+- [compress](#compress)
+- [encrypt, decrypt](#encrypt-decrypt)
 - [from-html](#from-html)
 
 What pdfblood does with damaged and hostile files is in [robustness.md](robustness.md).
@@ -28,14 +30,15 @@ Every way gives the same program, and none has to be run as administrator.
 | | Install | Remove |
 |---|---|---|
 | Linux, macOS | `curl -fsSL https://github.com/ohernandezdev/pdfblood/releases/latest/download/install.sh \| sh` | `rm ~/.local/bin/pdfblood` |
-| Windows | `irm https://github.com/ohernandezdev/pdfblood/releases/latest/download/install.ps1 \| iex` | `Remove-Item -Recurse $env:LOCALAPPDATA\Programs\pdfblood` |
+| Windows | `irm https://github.com/ohernandezdev/pdfblood/releases/latest/download/install.ps1 \| iex` | the line that the installer prints; it takes the folder out of `PATH` too |
 | Python | `pip install pdfblood` or `uv tool install pdfblood`; without installing, `uvx pdfblood read report.pdf` | `pip uninstall pdfblood`, `uv tool uninstall pdfblood` |
 | Homebrew | `brew install ohernandezdev/tap/pdfblood` | `brew uninstall pdfblood` |
+| Scoop | `scoop bucket add ohernandezdev https://github.com/ohernandezdev/scoop-bucket`, then `scoop install pdfblood` | `scoop uninstall pdfblood` |
 | npm | `npm install -g pdfblood`; without installing, `npx -y pdfblood read report.pdf` | `npm uninstall -g pdfblood` |
 
 - **The installers** take the archive for the computer from the release on GitHub, compare it with the release's `SHA256SUMS`, and put
   one file in `~/.local/bin` (on Windows in `%LOCALAPPDATA%\Programs\pdfblood`), or in the folder that `PDFBLOOD_INSTALL_DIR` names. Run
-  them again to update. `... | sh -s -- 0.2.0` takes that version. When something goes wrong, nothing is changed.
+  them again to update. On Windows the folder goes into your own `PATH`, unless `PDFBLOOD_NO_PATH` is set; `install.sh` prints the line for it. `... | sh -s -- 0.2.0` takes that version. When something goes wrong, nothing is changed.
 - **pip** also gives `import pdfblood`: see [python.md](python.md). It needs Python 3.9 or later.
 - **npm** also gives a library with types, for Node.js 18 or later, Bun and Deno: see [node.md](node.md).
 - **npm** downloads a small package and the one with the program for the computer. That one is an optional dependency, so with
@@ -43,7 +46,8 @@ Every way gives the same program, and none has to be run as administrator.
   `npm install -g --prefix ~/.local pdfblood` puts it in `~/.local/bin`.
 - **pip on Windows:** with a Python for all users, pip puts `pdfblood.exe` in a folder that is not in `PATH`, and may not say so; `python -m pdfblood` runs it all the same.
 - **npm on Windows:** where PowerShell says that running scripts is disabled, which stops `npm` as well, write `npm.cmd`, `npx.cmd` and `pdfblood.cmd`, or use `cmd`.
-- **By hand:** the archives are on the [releases page](https://github.com/ohernandezdev/pdfblood/releases).
+- **By hand:** the archives are on the [releases page](https://github.com/ohernandezdev/pdfblood/releases). The program for Windows is not signed yet, so Windows warns when it is opened
+  with a double click.
 
 It runs on:
 
@@ -51,8 +55,9 @@ It runs on:
 - macOS 15 or later on Apple silicon: the binary uses nothing but the system library. It is not notarized. All the ways above install
   it so that it runs, but Gatekeeper stops a copy that was downloaded with a browser, until
   `xattr -d com.apple.quarantine pdfblood` takes off the mark that the browser left.
-- Windows 10 or later, x86-64, tested on Windows 11: the program needs nothing installed. It is not signed. All the ways above install it so that it runs,
-  but SmartScreen stops a copy that was downloaded with a browser when it is opened with a double click; from a terminal it runs.
+- Windows 10 or later, x86-64, tested on Windows 10 and 11: the program needs nothing installed, but a Windows, a Python and a Node.js of 64 bits. It is not signed.
+  All the ways above install it so that it runs. A copy that was downloaded with a browser and is opened with a double click stops at "Windows protected your PC":
+  *More info*, then *Run anyway*. A window then says how to use it from a terminal, where it runs without that.
 
 ## Commands
 
@@ -75,6 +80,9 @@ pdfblood merge    FILE [--pages SPEC] FILE [--pages SPEC]... -o OUT [--force] [-
 pdfblood split    FILE -o DIR [--every N|--ranges SPEC|--bookmarks] [--pages SPEC] [--force] [--json]
 pdfblood rotate   FILE --by 90|180|270 [--pages SPEC] -o OUT [--force] [--json]
 pdfblood pages    FILE --keep SPEC|--drop SPEC -o OUT [--force] [--json]
+pdfblood compress FILE... -o OUT|DIR [--for screen|print|archive] [--max-size SIZE] [--dry-run] [--decrypt] [--break-signatures] [--password-file FILE] [--force] [--json]
+pdfblood encrypt  FILE... -o OUT|DIR [--password-file FILE] [--owner-password-file FILE] [--allow LIST] [--break-signatures] [--force] [--json]
+pdfblood decrypt  FILE... -o OUT|DIR [--password-file FILE] [--break-signatures] [--force] [--json]
 pdfblood from-html FILE.html -o OUT.pdf [--paper SIZE] [--landscape] [--margin LENGTHS] [--base DIR] [--allow DIR]... [--tagged] [--pdf-ua] [--force] [--json]
 pdfblood --licenses | --version | --help
 ```
@@ -82,13 +90,22 @@ pdfblood --licenses | --version | --help
 - `FILE` is a PDF, a directory (its `.pdf` files by name; `--recursive` goes further down) or `-` for standard input,
   which can be named once. In a directory, a `.pdf` name that is not a regular file is reported, not opened, and links
   to directories are not followed (which is said).
+- **A pipe ends in the same way when all of a file was sent and when its sender was ended in the middle.** pdfblood cannot tell the two apart by itself: it takes the part for a damaged file, and with `--force` what
+  it makes of it takes the place of an older file. Who sends a file can say what is to come, before the command: `pdfblood --stdin-bytes 10394130 rotate - --by 90 -o out.pdf` takes exactly so many bytes (lines with
+  [passwords](#encrypt-decrypt) before them do not count). When the length is not known beforehand, `--stdin-end WORD` waits for a word behind the file, which is not part of it. Choose one that no PDF holds, and not `%%EOF`:
+  `(curl -f https://example.com/a.pdf && echo all-of-it) | pdfblood --stdin-end all-of-it rotate - --by 90 -o out.pdf`. If less or more comes, or no such word, the status is 3 and nothing is written.
+  The libraries for [Node.js](node.md) and [Python](python.md) always say the length. A version of pdfblood that does not know these options refuses the command.
 - In output and messages, control characters and bytes that are not UTF-8 in a file name are written `\xHH`, and a
   backslash is doubled (not on Windows), so that two files never look alike.
 - `--jobs N` reads several files at the same time (default: the CPU count, at most 8). The output is always in input
   order and does not depend on `N`.
+- `--max-memory SIZE` ends the work on a file that takes more: status 6 when pages are read, and 4, with nothing written, when a file is made. It is looked at every few milliseconds, so what grows fast gets somewhat
+  above it before it ends. With 64 MB, a page of 300,000 words got to 82 MB on several processors and to 113 MB on a single one. The limit of a container (`docker run --memory`) is not known to pdfblood: give a
+  `--max-memory` that leaves some 50 MB below it. More in [robustness.md](robustness.md).
 - `SPEC` is `1,3-5,8-`; `z` or `end` is the last page. `BOX` is `x0,top,x1,bottom` in output coordinates.
 - `--set` takes pdfplumber's setting names (`x_tolerance`, `snap_tolerance`, `vertical_strategy`, `text_layout`, ...).
-- A password is read only from the environment variable `PDFBLOOD_PASSWORD`.
+- A password is read from the environment variable `PDFBLOOD_PASSWORD`. `compress`, `encrypt` and `decrypt` also take
+  `--password-file`, or ask for it on a terminal. No command takes one as an argument, which other programs can see.
 
 ## On Windows
 
@@ -439,7 +456,7 @@ what a viewer shows, and `"approximate": true` says so.
 | `places` | the page, `box` (`x0, top, x1, bottom`) and `dpi` across and down of each, at most 1,000 |
 | `error` | why it was not written, or what is damaged in it |
 
-A picture that cannot be read is listed with its error, and the status is 6. Brotli data is not read.
+A picture that cannot be read is listed with its error, and the status is 6. Brotli data is not read. The pictures of a file that needs a password are written without one, with a warning.
 
 ## form
 
@@ -484,7 +501,7 @@ beyond that, by one long value in thousands of places for instance, is refused w
 - scripts are not run: not those that calculate a field, nor those that check or format a value;
 - XFA, a second description of a form, is not read or written. It is left out of the output, which would show old values
   otherwise. A form that is XFA alone is refused;
-- the output of an encrypted file is not encrypted.
+- the output of an encrypted file is not encrypted, which is a warning; `pdfblood encrypt` gives it a password.
 
 **Signed files.** The new values are appended and the bytes that were signed stay as they are, so the signature can still be
 checked; a note says whether its rules allow the change. `--flatten` rewrites the file, and its signatures are gone.
@@ -883,7 +900,7 @@ What a page uses comes whole: a font with all its letters, a form field with the
 the one that it answers. What describes the document as a whole also stays: title, author and metadata, and the titles of bookmarks over
 one that is kept.
 
-**Encryption and signatures.** An encrypted file opens with `PDFBLOOD_PASSWORD`; the output is not encrypted, which is said.
+**Encryption and signatures.** An encrypted file opens with `PDFBLOOD_PASSWORD`; the output is not encrypted, and a warning says so.
 One password serves all files of a `merge`. Signatures hold for the bytes of the original only: they are kept as they are, no
 viewer will take them for valid, and that is said.
 
@@ -900,6 +917,129 @@ same bytes. Only one document is held in memory at a time, and the data of large
 Checked on 1,616 PDFs from public test collections, many of them odd or damaged: 82 were refused with a reason. The pages of
 the others look the same to the pixel and give the same text after they were merged, split, turned and put in another order,
 as far as Poppler can draw them (it cannot in 17), but for 28 damaged files.
+
+## compress
+
+```sh
+pdfblood compress report.pdf -o small.pdf                      # nothing is lost
+pdfblood compress report.pdf -o small.pdf --for screen         # pictures about 150 pixels an inch
+pdfblood compress report.pdf -o small.pdf --max-size 5MB       # the best pictures with which it fits
+pdfblood compress reports -o smaller                           # every PDF of a directory, under its own name
+pdfblood compress report.pdf --dry-run                         # what would come of it; nothing is written
+```
+
+Nothing leaves the computer. The file that is read is never changed, and the new one is never larger: when nothing can be saved it is a copy.
+
+**Without `--for` and `--max-size` nothing that is seen or read is lost.** Pages look the same to the pixel; text, links, bookmarks, form fields, tags,
+layers, attachments and metadata stay. What makes the file smaller:
+
+- objects that nothing leads to, and older versions of the file, are left out;
+- objects that are equal are written once, whole fonts and pictures with all that belongs to them too. Pages, notes, fields, layers and tags
+  are never taken for the same, though they may look alike;
+- everything that is not a picture codec is compressed again, objects go into object streams (but not in PDF/A-1), and the rows of pictures are written
+  as differences where that is shorter;
+- JPEG pictures get codes of their own. No pixel changes, for the coefficients stay as they are. What the JPEG file says about the camera, its profile and
+  its small preview go: PDF viewers do not look at them;
+- pictures of one bit for each pixel (scans, fax) become JBIG2. Every pixel is coded by itself. The way to save more, one drawing for all letters that look alike,
+  is not used, because it can turn one digit into another;
+- TrueType and OpenType fonts lose the tables that nothing in a PDF uses: kerning, ligatures, signatures, names, metrics for old screens. Outlines and hints
+  stay to the byte, and the glyphs that no page uses stay too;
+- small pictures of pages (`/Thumb`) and private data of programs (`/PieceInfo`) are left out, which is said.
+
+**With less detail.** `--for screen` brings pictures to 150 pixels an inch and JPEG quality 70, `--for print` to 300 and 82. How many pixels an inch a picture has
+follows from the largest place where a page draws it, and one with less than half as many again as it needs keeps its size.
+
+**Print keeps the pixels that it needs, and what cannot be told counts as print.** Only a picture that is clearly a photograph, soft all over, goes down to these
+numbers. Lines of letters are looked for upright and turned by a quarter, also in soft masks, and where both seem to be there, as in a table of numbers, the smaller letters decide. The small letters among them keep 12 pixels for the height of an x and the smallest line of all 10,
+however many pixels an inch that makes, and the quality is 8 higher. Everything else with thin strokes keeps what letters with such strokes would need: slanted print, handwriting, figures that touch,
+letters that only their colour shows, a single number in a photograph, but also hair, grass and dirt. A mask with anything but soft shades in it stays as it is, and so does a picture less than 32 pixels wide or high. So a
+soft photograph goes down to 150 pixels an inch, while many scans of print keep all their pixels and get smaller by the quality alone, if at all. A page that was scanned in strips or halves counts as one.
+
+**This also holds for `--max-size`: no size that is asked for makes print smaller than that, and the quality of JPEG stays at 64 or more.** With less, a figure can
+turn into another one without anybody noticing. Measured with 98,575 figures of known value on 69 made-up scans, with 15 fonts, blur and noise: a
+program for reading scans takes 11 of them for others at the smallest size that is allowed, and 10 in the scans as they were; the figures that it reads differently look the same to the eye. In 20 real scans it reads 99 of a
+hundred words again that it read with certainty before `--for screen`, and 96 when the same scan is only drawn anew; on 60 pages with words in soft masks it reads 99 of a hundred words with figures again at the smallest size.
+
+What is not seen: ink that is less than about 20 of 255 levels darker or lighter than the paper, and as weak a colour on a ground of the same brightness. That can hardly be read, but where it
+matters, as with a worn stamp or pencil, compare before you throw the scan away.
+
+Pictures of text and drawings stay without loss when that is about as short. These always stay as they
+are: pictures of one bit, those with a palette or with 16 bits, those with a colour that is not painted, and those that no page draws. When a layer is switched
+off, all pictures keep their size. `--for archive` changes no pixel and takes about four times as long, for files some 4 %
+smaller: it looks for the shortest packing, and writes JPEG pictures in passes (progressive), which take a viewer a little more time to open.
+
+`--max-size` takes `5MB`, `800KB` or a number of bytes; a megabyte is a million bytes here, so that the limit is kept by either count. If the file fits without
+loss, nothing is lost. Else the most detail that fits is looked for, not more than `--for` allows. Photographs go down to 72 pixels an inch and quality 36, all others only as far as
+is said above. When that does not fit, the status is 4, the message says how small the file gets, and nothing is written.
+
+**Output.** For each file its size before and after, and where the bytes were and are: pictures, fonts, content of pages, and all other objects. When the PDF goes to standard output, only `--json` tells this, as one line on standard error. `--json` gives one object, or
+with several files `{"files":[...]}` with one for each:
+
+| Field | |
+|---|---|
+| `input`, `output`, `pages` | the names of the files; `output` is missing with `--dry-run` |
+| `bytes_before`, `bytes` | the size of the file |
+| `bytes_before_by_kind`, `bytes_by_kind` | the same for `pictures`, `fonts`, `content` and `other` |
+| `encrypted` | `true` when the output needs the password; missing otherwise |
+| `replaced` | `true` when the output took the place of an older file; missing otherwise |
+| `output_mark` | by what a program can know the output again: its number in the file system and the time when it was written, in nanoseconds |
+| `pictures_with_less_detail` | `count`, and `pixels_per_inch` and `quality` as `[least, most]`; missing when nothing was lost |
+| `notes` | what was left out or changed otherwise |
+| `error` | instead of all these, for a file that could not be read |
+
+**Signed files** are refused, because their signatures would not hold: `--break-signatures` goes on all the same.
+
+**Encrypted files** stay encrypted: one that needed a password gets the same one again, now with AES-256, and keeps the permissions that it asked readers for. Only the
+password that was given opens it afterwards; a second one, which pdfblood cannot know, is gone. Given the password of the owner, the output opens
+with that one alone, and asks readers for no restrictions. `--decrypt` writes the file without encryption. One that opens without a password
+has nothing to protect, and is written without encryption, with a warning. PDF/A stays PDF/A as far as compression goes: metadata stays in the open.
+
+## encrypt, decrypt
+
+```sh
+pdfblood encrypt report.pdf -o locked.pdf                                # asks for the password twice
+pdfblood encrypt report.pdf -o locked.pdf --password-file password.txt   # its first line; - is standard input
+pdfblood encrypt report.pdf -o locked.pdf --allow print                  # asks readers to allow printing only
+pdfblood decrypt locked.pdf -o open.pdf                                  # with the password that you have
+```
+
+`encrypt` writes AES-256 as PDF 2.0 has it (revision 6 of the standard security handler), for text, pictures, attachments, titles and metadata alike. The key is made
+of random numbers of the system. Without the password the file does not open, in pdfblood either: keep it. One that is easy to guess can be found by trying.
+
+**What encryption does not do.** It hides what is in the file and does not protect against changes: whoever can write to the file can damage or swap parts of it without the password, and PDF has no
+seal that would show it. `decrypt` says which pages have data that no longer fits its checksum, with status 6; that finds accidents, not every change made on purpose.
+Without the password these can still be seen: the size of the file, how many objects it has, the width and height of pictures, the kind of attachments
+(such as `text/csv`), some names in the descriptions of streams, the names and the shape of the catalog (which features the file has, and names of
+destinations where an old file has them written there), the first half of the file's old `/ID`, by which it can be known as made from the same document, and the kind of encryption.
+
+**Passwords** are asked for on the terminal without showing them, or come from `--password-file` or the environment variable `PDFBLOOD_PASSWORD`, in this order of
+rank: file, environment, terminal. No option takes one directly, because other programs can see the command line and shells keep it. They are in no message and in no
+output. Standard input can hold them and the file together: with `--password-file -`, `--owner-password-file -` and `-` as `FILE`, or two of these, its first line is the password, the next one
+that of the owner, and the PDF comes behind them. So that a password that was forgotten is noticed, no line may begin with `%PDF-` then and the PDF has to:
+a password or a PDF for which that is not so goes into a file. One case cannot be told apart: a single line of something else before `%PDF-` looks like a password. With `--stdin-bytes` there is no doubt, and none of this
+holds: bytes that were taken for a password are missing then. The lines are UTF-8; a file with a password alone can be UTF-16 with a mark as well, as PowerShell writes it. Do not send one with letters such as `ñ` through a pipe in Windows PowerShell or `cmd`, which put a `?` in their place: a note says so when there is one. A password can have up to 127 bytes in UTF-8, and any letters. One that is easy to guess is used, with a note: whoever has the file can try as many as they like.
+Letters and blanks that can be written in several ways are stored in one of them, as the standard has it (SASLprep). Some programs do not do that and will not take such a password as it was typed; a note says so.
+macOS takes letters such as `ñ`, `é`, `й` or `한` apart before it tries a password, against the standard, so Preview and Safari refuse the right one in files of most programs. With one password alone `encrypt` stores the form of macOS as that of the owner, and they open the file
+(tried on macOS 27). The one difference: another program may treat who types such a password as a reader and not as the owner, though all is allowed. With `--owner-password-file`, with `--allow`, for emoji, and for a password that takes more than 127 bytes in that form (43 times `ñ`) there is no room for that, and a note says so.
+When the program is ended while it asks, the terminal shows again what is typed. `PDFBLOOD_PASSWORD` can be read by other programs of the same user as long as the command runs; a file or the terminal is better.
+
+**`--allow`** takes `none`, `all`, or some of `print`, `copy`, `change`, `notes`, `forms` and `pages`. **This is a request to readers and no protection.** Whoever can open the file can
+do everything with it; some programs keep to the request, many do not, and `decrypt` takes it away. Reading aloud is always allowed. `--owner-password-file` names a second
+password for who may change the permissions. Without it there is none: it is random and thrown away.
+
+`decrypt` takes the password of the file, or none for a file that opens without one. It does not guess, and there is no way round a password that is missing: the status is 5. It opens what the reading commands
+open: RC4 and AES, revisions 2 to 6. Others may read the output only if they may read the input, whatever is usual for new files. Usage rights that were signed for Adobe's Reader do not hold
+for the output, which is said.
+
+A file that is damaged already is written as far as it can be read, and what is damaged is said, with status 6, as `rotate` does: look at that before you throw the old file away.
+
+Before the file that `compress` made gets its name, it is opened again and each page that can be read in the old file is compared: what it draws, and how many of its fonts and pictures are there. If a page is not the same,
+the status is 4, the message names the page, and nothing is written; an older file under that name stays. This takes about a tenth of the time.
+
+Both write the file anew as `rotate` does, take several files and directories, and refuse signed files without `--break-signatures`. When one of the three commands is ended (Ctrl+C) before it has said
+that the new file is there, there is none. A new file that has taken the place of an older one by then (`--force`) stays, for a whole file is better than none, and so do those of several files that were
+complete. `--json` gives `input`, `output`, `pages`, `bytes_before`, `bytes` and `notes`, `replaced` as below, and `output_mark`. A file that is encrypted already and needs a password has to be decrypted first:
+`pdfblood decrypt a.pdf -o - | pdfblood encrypt - -o b.pdf --password-file new.txt`.
 
 ## from-html
 
@@ -923,7 +1063,7 @@ place of a file that the page uses, not even with `--force`.
 **Encodings.** Pages, style sheets and SVG are read in every encoding that browsers read: UTF-8, UTF-16, the windows, ISO-8859, KOI8 and Macintosh ones,
 IBM866, Shift_JIS, EUC-JP, ISO-2022-JP, GBK, gb18030, Big5 and EUC-KR. A byte order mark counts first, then `<meta charset>` or its older form with
 `http-equiv`, for a style sheet `@charset` and else the encoding of the page, for SVG the XML declaration. A page that names none is UTF-8 when its
-bytes are, else windows-1252, which is said. When it does not look like that, as an old Japanese, Chinese, Korean or Russian page does not, a warning says that
+bytes are, else windows-1252, which is said. Chromium guesses from the letters instead, so it may show another text. When it does not look like that, as an old Japanese, Chinese, Korean or Russian page does not, a warning says that
 the text may be wrong, and the exit status is 6: `<meta charset="shift_jis">` or the like in its head helps. It cannot tell one encoding with Latin letters from another, such as
 windows-1250 for Polish. Bytes that mean nothing in the encoding become `�`; a warning counts them and names the line of the first, and the
 exit status is 6 when they are in the text. A page in an encoding that browsers do not read either is refused with its name and status 4, and nothing is written. Where
@@ -938,6 +1078,8 @@ transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
   the usual margins or those of `--margin`. What `@page` says about the paper comes too late for them, as in browsers. `vw` and `vh` are parts of the area of the first page.
 - Where a picture is missing, its `alt` stands, or its `title`, 16 pixels further to the right, where browsers draw a sign. So the rest of the page
   stands where it does there.
+- Counters and markers of lists have all styles that CSS Counter Styles defines, from `lower-roman` to `trad-chinese-formal`, `ethiopic-numeric` and `thai`.
+  The spelled ones of East Asia go to 9999; from there on the figures stand one by one. `@counter-style` and `symbols()` are not supported, which is said.
 - A row of a table that fits on a page is not cut, and a heading stays with what follows it. `tr { break-inside: auto }` and
   `h1, h2, h3, h4, h5, h6 { break-after: auto }` allow it.
 - Paper cannot scroll: text that a reader could only reach by scrolling a box with `overflow: auto` or `scroll` is not shown. A warning
@@ -947,7 +1089,8 @@ transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
 - A box with a `transform` that goes over several pages is turned page by page, each piece around a place in that piece, as in browsers. What then
   sticks out at the end of a page goes on at the top of the next one.
 - Links are links in the PDF too, also those inside the page: to an `id`, to `<a name>`, and with `#` or `#top` to the start. Headings become bookmarks.
-  What is not seen, such as a sign beside a heading with `visibility: hidden`, is in neither.
+  What is not seen, such as a sign beside a heading with `visibility: hidden`, is in neither. A link that reaches several pages has an area on each.
+  In an inline SVG the area of a link is the box around what it paints, and an `id` leads to the drawing. SVG files in `<img>` have no links, as in browsers.
 - What a closed `<details>` holds is not printed.
 - Vertical text (`writing-mode`) is set in simple blocks and in cells, such as narrow heads of columns, and not for a whole page.
 - Formulas in MathML are set as plain letters in a row, so one half reads as 12. A warning says so, and the exit status is 6.

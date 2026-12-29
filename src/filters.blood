@@ -76,6 +76,18 @@ priv fn ends_flushed(d: [u8]) -> bool {
     n >= 6 && d[n - 4] == 0 && d[n - 3] == 0 && d[n - 2] == 255 && d[n - 1] == 255
 }
 
+/// Whether what is left of a checksum, less than its four bytes, is how the right one begins. Some programs lose the end of it: in 3,130
+/// real files that was so in 8 of 140,000 streams, each time with the right bytes in front. When data was changed and ends early by that,
+/// other bytes stand there.
+priv fn ends_right(rest: [u8], right: u32) -> bool {
+    for i in 0..rest.len() {
+        if rest[i] != (right >> (24 - 8 * i.to_u32()) & 255).to_u8() {
+            return false
+        }
+    }
+    true
+}
+
 /// Appends the zlib stream's data to `out`. A truncated stream gives what decompressed, a broken
 /// one nothing. A wrong Adler-32 keeps the data and says it is damaged: bytes changed on the way
 /// often still decompress, and the checksum is then the only sign.
@@ -120,6 +132,8 @@ pub fn flate_decode(input: [u8], max_out: u64, mut out: Vec<u8>) -> u32 {
                 } else {
                     status = DECODE_CHECKED
                 }
+            } else if !ends_right(input[consumed + 2..], adler32(out.view_of()[base..out.len()])) {
+                status = DECODE_DAMAGED
             }
             .PrefixReached { .. } => status = DECODE_LIMIT
             // some programs write out all they have without closing the stream: it then ends in the mark of a flush

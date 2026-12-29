@@ -1,10 +1,10 @@
-// Finding the texts that `redact` was told to remove, wherever and however they are written. Letters are compared without
+// Finding the texts that `redact` was told to remove, wherever and however they are written. TextLetters are compared without
 // case, accents and signs: `Rich-` at the end of a line and `ARDSON` on the next are `Richardson`, and `123 45 6789` is
 // `123-45-6789`. The same comparison removes a text and proves at the end that it is gone.
 namespace pdfblood
 
 /// The letters and figures of some text, folded, with whose they are.
-pub struct Letters {
+pub struct TextLetters {
     codes: Vec<u32> = []
     owners: Vec<u32> = []
     /// Whether a word may begin here: after a blank, a sign or a gap, or where small letters turn to capitals or figures.
@@ -36,7 +36,7 @@ pub const SIGN_WIDE: u8 = 64
 pub const SIGN_APART: u8 = 128
 
 /// What a sign or a blank between two letters says.
-priv fn sign_of(c: u32) -> u8 {
+priv fn sign_kind(c: u32) -> u8 {
     if c == ',' || c == ';' || c == 0x3001 || c == 0xff0c || c == 0x60c {
         SIGN_COMMA
     } else if c == '.' || c == '!' || c == '?' || c == 0x3002 {
@@ -207,7 +207,7 @@ priv fn has_alike(text: [u8]) -> bool {
 
 /// Adds the letters of `text`, which belong to `owner`.
 @inline(never)
-pub fn Letters.add(mut l: Letters, text: [u8], owner: u32) {
+pub fn TextLetters.add(mut l: TextLetters, text: [u8], owner: u32) {
     let i: u64 = 0
     let plain = true
     while i < text.len() {
@@ -244,7 +244,7 @@ pub fn Letters.add(mut l: Letters, text: [u8], owner: u32) {
 }
 
 @inline(never)
-priv fn Letters.one(mut l: Letters, given: u32, owner: u32) {
+priv fn TextLetters.one(mut l: TextLetters, given: u32, owner: u32) {
     let c = given
     if l.alike {
         let look = latin_look(c)
@@ -262,7 +262,7 @@ priv fn Letters.one(mut l: Letters, given: u32, owner: u32) {
     c = if c == 0x24ff || c == 0x1f10c { '0' } else { c }
     if is_no_letter(c) {
         l.apart = true
-        l.signs |= sign_of(c)
+        l.signs |= sign_kind(c)
         l.blanks = if c == 32 || c == 0xa0 { l.blanks + 1 } else { 0 }
         l.signs |= if l.blanks >= 3 { SIGN_WIDE } else { 0 }
         return
@@ -291,7 +291,7 @@ priv fn Letters.one(mut l: Letters, given: u32, owner: u32) {
     }
 }
 
-priv fn Letters.push(mut l: Letters, c: u32, owner: u32, begins: bool) {
+priv fn TextLetters.push(mut l: TextLetters, c: u32, owner: u32, begins: bool) {
     l.codes.push(c)
     l.owners.push(owner)
     l.starts.push(begins)
@@ -300,7 +300,7 @@ priv fn Letters.push(mut l: Letters, c: u32, owner: u32, begins: bool) {
 }
 
 @inline(never)
-pub fn Letters.clear(mut l: Letters) {
+pub fn TextLetters.clear(mut l: TextLetters) {
     l.codes.clear()
     l.owners.clear()
     l.starts.clear()
@@ -395,7 +395,7 @@ pub fn beginning(codes: [u32], from: u64, n: u64) -> u64 {
 /// Adds a text. False when it has no letters or figures, so that nothing could be compared.
 @inline(never)
 pub fn Wanted.add(mut w: Wanted, text: [u8], label: str, keep: u64) -> bool {
-    let l = Letters {}
+    let l = TextLetters {}
     l.add(text, 0)
     let n = l.codes.len()
     if n == 0 {
@@ -420,7 +420,7 @@ pub fn Wanted.add(mut w: Wanted, text: [u8], label: str, keep: u64) -> bool {
     others.push(w.texts.len().to_u32())
     w.known.insert(whole, others)
     let capitals: Vec<bool> = []
-    let one = Letters {}
+    let one = TextLetters {}
     let place: u32 = 0
     let large: Vec<bool> = []
     for c in std.text.from_utf8_lossy(text).chars() {
@@ -458,7 +458,7 @@ pub fn letters_number(codes: [u32]) -> u64 {
 /// Which of them has the same letters as this text.
 @inline(never)
 pub fn Wanted.place_of(w: Wanted, text: str) -> Option<u64> {
-    let l = Letters {}
+    let l = TextLetters {}
     l.add(std.bytes.of_str(text).view_of(), 0)
     w.place_of_letters(l.codes)
 }
@@ -534,7 +534,7 @@ pub fn Wanted.complete(mut w: Wanted, texts: Vec<str>) {
         if figures == own.len() {
             continue
         }
-        let l = Letters { alike: true }
+        let l = TextLetters { alike: true }
         l.add(std.bytes.of_str(text).view_of(), 0)
         alike.add_letters(l.codes, index)
         if figures > 0 {
@@ -642,7 +642,7 @@ priv fn is_address(text: [u8]) -> bool {
 const SHORT_NUMBER: u64 = 5
 
 /// Whether some figures from `i` to `to` are a part of a longer number or sign: `12` in `12.5`, `3,012` and `12A`.
-priv fn Letters.goes_on_as_number(l: Letters, i: u64, to: u64) -> bool {
+priv fn TextLetters.goes_on_as_number(l: TextLetters, i: u64, to: u64) -> bool {
     for k in i..to {
         if !is_figure(l.codes[k]) {
             return false
@@ -652,7 +652,7 @@ priv fn Letters.goes_on_as_number(l: Letters, i: u64, to: u64) -> bool {
 }
 
 /// Whether nothing stands before the letter at `i`, or only the point or the comma of a number with figures on both sides.
-priv fn Letters.is_joined_at(l: Letters, i: u64) -> bool {
+priv fn TextLetters.is_joined_at(l: TextLetters, i: u64) -> bool {
     if i == 0 || i >= l.codes.len() || l.codes[i] == 0 || l.codes[i - 1] == 0 {
         return false
     }
@@ -680,13 +680,13 @@ priv fn Letters.is_joined_at(l: Letters, i: u64) -> bool {
 
 /// Calls `each` with every place in `l` where a wanted text stands: from, to, and which.
 @inline(never)
-pub fn Wanted.each(w: Wanted, l: Letters, each: (u64, u64, u64) -> ()) {
+pub fn Wanted.each(w: Wanted, l: TextLetters, each: (u64, u64, u64) -> ()) {
     w.each_place(l, false, each)
 }
 
 /// The same, or with `inside` those places where one stands in a longer word.
 @inline(never)
-pub fn Wanted.each_place(w: Wanted, l: Letters, inside: bool, each: (u64, u64, u64) -> ()) {
+pub fn Wanted.each_place(w: Wanted, l: TextLetters, inside: bool, each: (u64, u64, u64) -> ()) {
     let n = l.codes.len()
     if w.texts.len() == 0 {
         return
@@ -762,7 +762,7 @@ const CUT_SHARE: f64 = 0.6
 /// Calls `each` with every beginning of a wanted text that ends within a word, where the string that shows it ends as well: a cell that was too narrow for
 /// it. `from`, `to`, which text, and whether it is most of it.
 @inline(never)
-pub fn Wanted.each_cut(w: Wanted, page: PageContent, order: Vec<u32>, l: Letters, each: (u64, u64, u64, bool) -> ()) {
+pub fn Wanted.each_cut(w: Wanted, page: PageContent, order: Vec<u32>, l: TextLetters, each: (u64, u64, u64, bool) -> ()) {
     let n = l.codes.len()
     for i in 0..n {
         if !l.starts[i] || i + 3 > n || !w.lengths[3] {
@@ -844,7 +844,7 @@ pub fn ends_string(page: PageContent, order: Vec<u32>, k: u64) -> bool {
 /// Whether a wanted text stands in `text`.
 @inline(never)
 pub fn Wanted.is_in(w: Wanted, text: [u8]) -> bool {
-    let l = Letters {}
+    let l = TextLetters {}
     l.add(text, 0)
     let found = false
     w.each(l) { _a, _b, _which => found = true }
@@ -857,7 +857,7 @@ pub fn Wanted.is_in(w: Wanted, text: [u8]) -> bool {
 /// `text` with a mark for every wanted text in it; none when there is nothing to change.
 @inline(never)
 pub fn Wanted.cleaned(w: Wanted, text: str) -> Option<str> {
-    let l = Letters {}
+    let l = TextLetters {}
     let at: Vec<u64> = []
     let i: u64 = 0
     for c in text.chars() {
@@ -912,7 +912,7 @@ pub fn Wanted.cleaned(w: Wanted, text: str) -> Option<str> {
         }
     }
     if w.alike.len() > 0 && has_alike(bytes.view_of()) {
-        let other = Letters { alike: true }
+        let other = TextLetters { alike: true }
         for k in 0..at.len() - 1 {
             other.add(bytes.view_of()[at[k]..at[k + 1]], k.to_u32())
         }
@@ -945,7 +945,7 @@ pub struct PageOrders {
     /// Characters, with `NEXT_PIECE` where the reading starts anew.
     lists: Vec<Vec<u32>> = []
     /// The letters of each, once they are read.
-    letters: Vec<Letters> = []
+    letters: Vec<TextLetters> = []
 }
 
 const MOST_KEPT_LETTERS: u64 = 1_000_000
@@ -960,7 +960,7 @@ pub fn PageOrders.read(mut o: PageOrders, page: PageContent) {
         return
     }
     for list in o.lists {
-        let l = Letters {}
+        let l = TextLetters {}
         order_letters(page, list, mut l)
         o.letters.push(l)
     }
@@ -968,7 +968,7 @@ pub fn PageOrders.read(mut o: PageOrders, page: PageContent) {
 
 /// The letters of one of them.
 @inline(never)
-pub fn PageOrders.letters_of(o: PageOrders, page: PageContent, which: u64, mut l: Letters) {
+pub fn PageOrders.letters_of(o: PageOrders, page: PageContent, which: u64, mut l: TextLetters) {
     if which < o.letters.len() && !l.alike {
         l = o.letters[which].clone()
     } else {
@@ -1025,7 +1025,7 @@ pub fn Wanted.is_among_marks(w: Wanted, page: PageContent, orders: PageOrders, m
         if n == 0 {
             continue
         }
-        let l = Letters {}
+        let l = TextLetters {}
         order_letters(page, list, mut l)
         w.each(l) { from, to, text =>
             let between = (marks[l.owners[to - 1].to_u64()] - marks[l.owners[from].to_u64()]).to_u64()
@@ -1492,7 +1492,7 @@ const WIDE_SPACE: f64 = 0.7
 /// The letters of a page in one of its orders. A gap of a sixth of the size parts words, as nobody spaces letters so far
 /// but in titles and boxes, whose letters are found all the same. The owners are places in `order`.
 @inline(never)
-pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: Letters) {
+pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
     l.clear()
     let have = false
     // the gap between the two characters before
@@ -1537,7 +1537,7 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: Letters) {
                 let gap = (b.0 - a.1) / std.f64.max(em_of(c), 0.1)
                 l.apart = l.apart || gap > NARROW_BLANK && gap > usual + NARROW_BLANK
                 // another string can be another text, however close it begins: that of the next column, where this one fills its own to
-                // the edge, or a label behind it. Letters shown one by one never end just there. In doubt it is one: what is
+                // the edge, or a label behind it. TextLetters shown one by one never end just there. In doubt it is one: what is
                 // looked for is found all the same when it goes on over such a place.
                 let other = show_of(page, before) != show_of(page, i.to_u64()) && (in_a_string(page, before) || in_a_string(page, i.to_u64()))
                 l.apart = l.apart || (show_of(page, before) == SAID_ALONE) != (show_of(page, i.to_u64()) == SAID_ALONE)
@@ -1597,7 +1597,7 @@ priv fn without_copies(page: PageContent, order: Vec<u32>, mut copies: Vec<(u32,
     single
 }
 
-/// For each character of the page the wanted text it belongs to, from 1, or 0. Letters drawn twice in one place, as some
+/// For each character of the page the wanted text it belongs to, from 1, or 0. TextLetters drawn twice in one place, as some
 /// programs do for bold faces and shadows, are read once.
 @inline(never)
 pub fn Wanted.on_page(w: Wanted, page: PageContent, orders: PageOrders) -> Vec<u32> {
@@ -1611,7 +1611,7 @@ pub fn Wanted.on_part(w: Wanted, page: PageContent, orders: PageOrders, cuts: bo
     if w.texts.len() == 0 || page.chars.len() == 0 {
         return out
     }
-    let l = Letters {}
+    let l = TextLetters {}
     let single: Vec<u32> = []
     let copies: Vec<(u32, u32)> = []
     // for each character whether there are any of it
@@ -1778,7 +1778,7 @@ pub fn Wanted.on_part(w: Wanted, page: PageContent, orders: PageOrders, cuts: bo
 pub fn Wanted.short_cuts(w: Wanted, page: PageContent, orders: PageOrders) -> u64 {
     let n: u64 = 0
     if orders.lists.len() > 1 && page.chars.len() > 0 {
-        let l = Letters {}
+        let l = TextLetters {}
         orders.letters_of(page, 1, mut l)
         w.each_cut(page, orders.lists[1], l) { _from, _to, text, most => n += if most || w.texts[text].turned { 0 } else { 1 } }
         w.each_piece(page, orders.lists[1], l) { _from, _to, _text, most => n += if most { 0 } else { 1 } }
@@ -1877,7 +1877,7 @@ priv fn are_one_word(page: PageContent, a: u32, b: u32) -> bool {
 /// How many longer words of a page have a wanted text in them.
 @inline(never)
 pub fn Wanted.inside_on_page(w: Wanted, page: PageContent, orders: PageOrders, least: u64) -> u64 {
-    let l = Letters {}
+    let l = TextLetters {}
     let seen: Map<u32, bool> = []
     let n: u64 = 0
     if w.texts.len() == 0 || orders.lists.len() < 2 {
@@ -1951,14 +1951,14 @@ priv fn follows_on(a: Char, b: Char) -> bool {
 /// The letters at an end of a page, for texts that go on over it. Page numbers, headers and footers stand between them,
 /// so there are three of each: with all lines, without the outermost one and without two.
 pub struct PageEnds {
-    heads: Vec<Letters> = []
-    tails: Vec<Letters> = []
+    heads: Vec<TextLetters> = []
+    tails: Vec<TextLetters> = []
     /// The boxes of the characters that the owners count.
     boxes: Vec<Box4> = []
 }
 
-priv fn Letters.again(l: Letters) -> Letters {
-    Letters { codes: l.codes.clone(), owners: l.owners.clone(), starts: l.starts.clone(), marks: l.marks.clone() }
+priv fn TextLetters.again(l: TextLetters) -> TextLetters {
+    TextLetters { codes: l.codes.clone(), owners: l.owners.clone(), starts: l.starts.clone(), marks: l.marks.clone() }
 }
 
 /// Adds another reading of the same page.
@@ -1992,7 +1992,7 @@ pub fn page_ends(page: PageContent, lines: LineRuns) -> PageEnds {
         count = std.num.max(count, r.line + 1)
     }
     for skip in 0u32..3 {
-        let head = Letters {}
+        let head = TextLetters {}
         let from: Vec<u32> = []
         let to: Vec<u32> = []
         for r in lines.runs {
@@ -2005,7 +2005,7 @@ pub fn page_ends(page: PageContent, lines: LineRuns) -> PageEnds {
                 }
             }
         }
-        let tail = Letters {}
+        let tail = TextLetters {}
         if to.len() > END_LETTERS {
             to = to.view_of()[to.len() - END_LETTERS..].to_vec()
         }
@@ -2021,7 +2021,7 @@ pub fn page_ends(page: PageContent, lines: LineRuns) -> PageEnds {
 
 /// Owners as characters of the page, not as places in an order.
 @inline(never)
-priv fn Letters.name_owners(mut l: Letters, order: Vec<u32>) {
+priv fn TextLetters.name_owners(mut l: TextLetters, order: Vec<u32>) {
     for k in 0..l.owners.len() {
         l.owners[k] = order[l.owners[k].to_u64()]
     }
@@ -2035,7 +2035,7 @@ pub fn Wanted.over_pages(w: Wanted, a: PageEnds, b: PageEnds, each: (u64, [u32],
     }
     for tail in a.tails {
         for head in b.heads {
-            let l = Letters { codes: tail.codes.clone(), owners: tail.owners.clone(), starts: tail.starts.clone(), marks: tail.marks.clone() }
+            let l = TextLetters { codes: tail.codes.clone(), owners: tail.owners.clone(), starts: tail.starts.clone(), marks: tail.marks.clone() }
             let n = l.codes.len()
             for k in 0..head.codes.len() {
                 l.push(head.codes[k], head.owners[k], head.starts[k] || k == 0)

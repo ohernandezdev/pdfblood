@@ -80,6 +80,16 @@ pub struct Painter {
     /// The last link and the words that stand for it: it may have an annotation for each of its lines.
     link_node: u32 = 0
     link_words: str = ""
+    /// While a drawing of the page itself is painted: the areas of the links in it, by their `<a>`, in the pixels that the drawing stands in;
+    /// the `<a>` that is painted now, and the box that shows anything.
+    hits_on: bool = false
+    hits: Vec<LinkHit> = []
+    hit_open: u32 = 0
+    hit_box: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    /// From those pixels to those of the paper, through all layers that are open.
+    whole: pdfblood.Matrix = pdfblood.Matrix.identity()
+    /// By its `<a>`: the place of a target plus one. Made for the first drawing that has links.
+    target_of: Map<u32, u32> = Map.new()
 }
 
 /// The contents of pages beyond so many bytes, some 70 pages full of text, are packed with less care: that takes half the time and
@@ -114,6 +124,7 @@ pub fn paint(doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts
         p.ink.transform(p.page_matrix)
         p.area = page.area
         p.area_matrix = p.page_matrix
+        p.whole = pdfblood.Matrix.identity()
         p.mark_id = 0
         p.mark_key = i.to_u32()
         let links: Vec<u8> = []
@@ -216,6 +227,13 @@ pub fn paint(doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts
     (done, catalog, about)
 }
 
+/// The area of a link in a drawing.
+@derive(Copy)
+pub struct LinkHit {
+    node: u32
+    rect: Rect
+}
+
 /// A clip or a layer that is open.
 @derive(Copy)
 pub struct LayerKept {
@@ -223,8 +241,9 @@ pub struct LayerKept {
     opacity: f32
     blend: u8 = 0
     group: bool = false
-    /// `Painter.page_matrix` outside.
+    /// `Painter.page_matrix` outside, and `Painter.whole`.
     matrix: pdfblood.Matrix
+    whole: pdfblood.Matrix
 }
 
 /// Says once that something cannot be painted.
@@ -252,7 +271,12 @@ pub fn Painter.item(mut p: Painter, doc: Doc, styles: Styles, images: Images, lo
         .Box { rect, style, node, open, whole, before } => p.box(styles, images, loader, mut fonts, rect, style, open, whole, before, mut notes)
         .Text { x, y, run, from, to, node } => p.text(styles, mut fonts, pages, x, y, pages.runs[run.to_u64()], from, to)
         .Image { rect, image, style, node } => p.image(styles, images, loader, mut fonts, rect, image, style, mut notes)
-        .Svg { rect, node } => p.svg_element(doc, styles, images, loader, mut fonts, rect, node, mut notes)
+        .Svg { rect, node } => {
+            p.hits_on = p.parts == 0 && pages.targets.len() > 0
+            p.hit_box = rect
+            p.svg_element(doc, styles, images, loader, mut fonts, rect, node, mut notes)
+            p.put_hits(doc, styles, pages, numbers, k, mut links)
+        }
         .Line { x0, y0, x1, y1, width, style, color } => if !p.underline(mut fonts, pages, k) {
             p.line(x0, y0, x1, y1, width, style, color)
         }
@@ -260,20 +284,21 @@ pub fn Painter.item(mut p: Painter, doc: Doc, styles: Styles, images: Images, lo
             p.ink.save()
             p.ink.rounded(p.padding_shape(styles, rect, styles.list[style.to_u64()]))
             p.ink.clip(false)
-            layers.push(LayerKept { opacity: 1.0, matrix: p.page_matrix })
+            layers.push(LayerKept { opacity: 1.0, matrix: p.page_matrix, whole: p.whole })
         }
         .Layer { rect, style, words } => p.begin_layer(doc, styles, rect, style, words, mut layers)
         .Scale { x, y, by } => {
             let k = by.to_f64()
             let m = pdfblood.Matrix { a: k, b: 0.0, c: 0.0, d: k, e: x.to_f64() * (1.0 - k), f: y.to_f64() * (1.0 - k) }
             p.ink.save()
-            layers.push(LayerKept { opacity: 1.0, matrix: p.page_matrix })
+            layers.push(LayerKept { opacity: 1.0, matrix: p.page_matrix, whole: p.whole })
             p.ink.transform(m)
             p.page_matrix = m.then(p.page_matrix)
+            p.whole = m.then(p.whole)
         }
         .End => p.end_layer(mut layers)
         .Bullet { rect, shape, color, node } => p.bullet(rect, shape, color)
-        .Link { rect, target, node } => p.link(doc, styles, pages, rect, target, node, numbers, k, mut links)
+        .Link { rect, target, node } => p.link(doc, styles, pages, rect, target, numbers, k, if k < pages.marks.len() { pages.marks[k] } else { 0 }, mut links)
     }
 }
 
@@ -360,8 +385,10 @@ pub fn Painter.begin_layer(mut p: Painter, doc: Doc, styles: Styles, rect: Rect,
     let group = if words { g.is_blended() } else { g.is_group() }
     p.ink.save()
     let outside = p.page_matrix
+    let around = p.whole
     if g.transform_count > 0 && !words {
         let m = styles.transform_matrix(g, rect)
+        p.whole = m.then(p.whole)
         p.ink.transform(m)
         p.page_matrix = m.then(p.page_matrix)
     }
@@ -378,7 +405,7 @@ pub fn Painter.begin_layer(mut p: Painter, doc: Doc, styles: Styles, rect: Rect,
         p.mark_key = p.next_key
         p.next_key += 1
     }
-    layers.push(LayerKept { opacity: if words { 1.0 } else { g.opacity }, blend: g.blend, group, matrix: outside })
+    layers.push(LayerKept { opacity: if words { 1.0 } else { g.opacity }, blend: g.blend, group, matrix: outside, whole: around })
 }
 
 pub fn Painter.end_layer(mut p: Painter, mut layers: Vec<LayerKept>) {
@@ -411,6 +438,7 @@ pub fn Painter.end_layer(mut p: Painter, mut layers: Vec<LayerKept>) {
     }
     p.ink.restore()
     p.page_matrix = layer.matrix
+    p.whole = layer.whole
 }
 
 /// Writes a content stream as a form, painted as one when `group`; the stream names what `p.ink` has named.
@@ -546,7 +574,46 @@ priv fn put_place(mut out: Vec<u8>, pages: Pages, numbers: Vec<u32>, spot: Spot)
     pdfblood.put(mut out, " 0]")
 }
 
-pub fn Painter.link(mut p: Painter, doc: Doc, styles: Styles, pages: Pages, rect: Rect, target: u32, node: u32, numbers: Vec<u32>, item: u64, mut links: Vec<u8>) {
+/// Makes links of the areas that a drawing has left.
+priv fn Painter.put_hits(mut p: Painter, doc: Doc, styles: Styles, pages: Pages, numbers: Vec<u32>, item: u64, mut links: Vec<u8>) {
+    if !p.hits_on {
+        return
+    }
+    p.hits_on = false
+    let hits = std.mem.take(mut p.hits)
+    if hits.len() > 0 && p.target_of.len() == 0 {
+        for i in 0..pages.targets.len() {
+            p.target_of.insert(pages.targets[i].from, i.to_u32() + 1)
+        }
+    }
+    for h in hits {
+        let target = p.target_of.lookup(h.node) ?? 0
+        if target == 0 {
+            continue
+        }
+        let r = rect_through(p.whole, h.rect)
+        let x = std.f32.max(r.x, p.area.x)
+        let y = std.f32.max(r.y, p.area.y)
+        let w = std.f32.min(r.x + r.w, p.area.x + p.area.w) - x
+        let tall = std.f32.min(r.y + r.h, p.area.y + p.area.h) - y
+        if w > 0.01 && tall > 0.01 {
+            p.link(doc, styles, pages, Rect { x, y, w, h: tall }, target - 1, numbers, item, pages.targets[(target - 1).to_u64()].tag, mut links)
+        }
+    }
+}
+
+/// The smallest upright rectangle around `r` when it has gone through `m`.
+pub fn rect_through(m: pdfblood.Matrix, r: Rect) -> Rect {
+    let x = r.x.to_f64()
+    let y = r.y.to_f64()
+    let w = r.w.to_f64()
+    let h = r.h.to_f64()
+    let left = m.a * x + m.c * y + m.e + std.f64.min(m.a * w, 0.0) + std.f64.min(m.c * h, 0.0)
+    let top = m.b * x + m.d * y + m.f + std.f64.min(m.b * w, 0.0) + std.f64.min(m.d * h, 0.0)
+    Rect { x: left.to_f32(), y: top.to_f32(), w: (std.f64.abs(m.a * w) + std.f64.abs(m.c * h)).to_f32(), h: (std.f64.abs(m.b * w) + std.f64.abs(m.d * h)).to_f32() }
+}
+
+pub fn Painter.link(mut p: Painter, doc: Doc, styles: Styles, pages: Pages, rect: Rect, target: u32, numbers: Vec<u32>, item: u64, tag: u32, mut links: Vec<u8>) {
     let t = pages.targets[target.to_u64()]
     let page: u64 = 0
     while page + 1 < pages.pages.len() && item >= pages.pages[page].to.to_u64() {
@@ -582,13 +649,12 @@ pub fn Painter.link(mut p: Painter, doc: Doc, styles: Styles, pages: Pages, rect
         pdfblood.put(mut body, "/Dest")
         put_place(mut body, pages, numbers, spot)
     }
-    if pages.tags.accessible && pages.marks[item] == 0 {
+    if pages.tags.accessible && tag == 0 {
         // one that readers are not to see cannot be there for the keyboard either
         return
     }
     let num = p.w.reserve()
     if pages.tags.list.len() > 0 {
-        let tag = pages.marks[item]
         if tag != 0 {
             // what a reader says of the link when it does not read what stands there
             let of = pages.tags.list[tag.to_u64()]
@@ -600,7 +666,7 @@ pub fn Painter.link(mut p: Painter, doc: Doc, styles: Styles, pages: Pages, rect
                     p.link_words = words_of(doc, styles, pages.seen, of.node, true)
                 }
                 if p.link_words.len() == 0 {
-                    p.link_words = if t.url.len() > 0 { t.url.clone() } else { std.text.from_utf8_lossy(doc.attr(of.node, ATTR_HREF)) }
+                    p.link_words = if t.url.len() > 0 { t.url.clone() } else { std.text.from_utf8_lossy(doc.attr(of.node, link_attr(doc, of.node))) }
                 }
                 p.link_words = shortened(p.link_words)
             }

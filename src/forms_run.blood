@@ -4,6 +4,7 @@ namespace pdfblood
 pub struct FormOptions {
     /// A JSON file with values, or `-`.
     fill: std.path.OsPath = std.path.OsPath.new()
+    due: Due = Due.Open
     sets: Vec<(str, str)> = []
     flatten: bool = false
     /// A TrueType font for characters that the fonts of the form lack.
@@ -298,7 +299,7 @@ priv fn FormOutcome.note(mut r: FormOutcome, text: str) {
     r.notes.push(text.clone())
 }
 
-pub fn Plan.run_form(p: Plan, o: EditOptions, password: Option<Vec<u8>>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+pub fn Plan.run_form(p: Plan, o: EditOptions, password: Option<Vec<u8>>) -> u8 needs { Processes, std.sys.Fs, std.sys.Stdio } {
     // a file that turns out to be damaged on the way is read again by scanning
     let kept = FormBytes {}
     for round in 0u64..2 {
@@ -350,7 +351,7 @@ priv fn read_once(mut kept: Option<Vec<u8>>, input: Input) -> Vec<u8> needs { st
 }
 
 /// One try. True when it has to be done again because the file is damaged.
-priv fn Plan.form_round(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew: bool, mut kept: FormBytes, mut r: FormOutcome) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { PdfError } {
+priv fn Plan.form_round(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew: bool, mut kept: FormBytes, mut r: FormOutcome) -> bool needs { Processes, std.sys.Fs, std.sys.Stdio } fails { PdfError } {
     let data = read_once(mut kept.file, p.inputs[0])?
     let doc = Document.empty()
     open_document(move data, password, Rules.better(), mut doc)?
@@ -388,7 +389,7 @@ priv fn Plan.form_round(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew
     }
     let values: Vec<(str, Given)> = []
     if o.form.fill.len() > 0 {
-        let input = Input { path: o.form.fill.clone(), stdin: std.path.OsPath.is_dash(o.form.fill), name: shown_path(o.form.fill) }
+        let input = Input { path: o.form.fill.clone(), stdin: std.path.OsPath.is_dash(o.form.fill), name: shown_path(o.form.fill), due: o.form.due.clone() }
         let text = read_once(mut kept.values, input)?
         if text.len() > MOST_VALUES {
             fail PdfError.new(.LimitExceeded, "the file with values is larger than 64 MB")
@@ -466,6 +467,11 @@ priv fn Plan.form_round(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew
             r.status = 6
             message_line(mut r.err, nobody(), "error", "damaged_stream", "${page_words(broken.view_of())}: part of the page could not be read; it is as damaged in the output")
         }
+    }
+    if doc.is_encrypted() {
+        let text = unlocked_words(mut doc)
+        message_line(mut r.err, nobody(), "warning", "", text)
+        r.notes.push(text)
     }
     for text in filler.notes(mut doc, form) {
         r.note(text)

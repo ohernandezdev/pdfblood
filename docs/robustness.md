@@ -16,6 +16,11 @@ Memory: what is kept of one file is bounded by its size, 128 MB for a small one;
 340 MB, never over three quarters of the machine's memory), or what `--max-memory` says. The file that reaches it ends
 with an error and status 6, what was written of it stands and its JSON is closed, and the other files are read as usual.
 
+The process that reads looks at its own memory every 5 ms, in a thread. Where the program may use one processor only (`docker run --cpuset-cpus 0`, a small server), that thread gets no turn while a page is
+read. There the first process, which waits for the output, looks at the other one every 10 ms and ends it when it is above the ceiling twice in a row. It does so on every Linux and macOS computer. A share of the time
+on several processors (`docker run --cpus 0.5`) is not the same as one processor: threads take turns there. When reading without `--max-memory`, the first process does not know the size of the file and goes by the
+largest, so on one processor the usual ceiling is 4 GB, or three quarters of the machine's memory. On Windows with one processor only the second limit below holds.
+
 The files are read by a second process whose output goes through the first. So a fault of pdfblood that ends it (status
 7) costs the file that caused it and no other, and no line is lost or written twice. With `--json` and `--jsonl` a page
 is written once it is complete, so the JSON is valid whenever that process ends; the first one holds one page at most.
@@ -44,6 +49,20 @@ format, or codes that count up. When something is found the status is 4 and ther
 `tools/redact_proof_test.py` puts a text into an object chosen at random, under keys and in kinds of objects that no reader knows too, in all these ways of writing, and fails when the proof does not see it. With `--redact` it does so before `redact`, and fails when the text is still there after it.
 `tools/redact_fuzz.py` damages files that say a name in every known place. It fails on a crash, on a
 file that is not whole, when the name is still in it, and when a message says it.
+
+## Making files smaller, and passwords
+
+`compress`, `encrypt` and `decrypt` run in a second process under the same ceiling. What `compress` unpacks for one file is bounded by 8 GB and 400 times the size of
+the file, in bytes and samples; beyond that data stays as it was, which is said. A file whose streams lie over each other, so that together they are more than twice as long as the file, is refused. A JPEG picture with anything odd in it, and a stream that is damaged, stay as they are. Two
+objects are only written as one after their bytes have been compared, so a file that is made to have equal digests gains nothing by it.
+
+What `encrypt` writes is made of random numbers of the system: the key of the file, the salts, and a key of its own for the first block of each string and stream.
+AES runs without tables that are looked up by secret bytes, so that its time does not depend on the key, and keys and passwords are overwritten when they are no longer
+needed. As long as a password is held the program writes no core dump, and on Linux other programs of the same user cannot look into its memory. On Windows, which writes such a dump only where somebody has set that up, nothing is done against it. Copies that the compiler or the system
+keep in registers and buffers are out of reach, and so is `PDFBLOOD_PASSWORD`, which stays in the environment of the process. How long the hash of a password takes depends on the password, as the standard has it. The cryptography is unaudited.
+
+`tools/lock_test.py` opens what `encrypt` writes with a decryption that was written for the test by the standard alone, and `tests/locked` holds files that six
+other programs have locked. `tools/compress_test.py` compares what `compress` writes with what went in, and `tools/compress_fuzz.py` damages files and runs all three commands over them.
 
 ## Pages of HTML
 

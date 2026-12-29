@@ -1,0 +1,198 @@
+// What is packed comes back as it was.
+namespace pdfblood
+
+priv fn comes_back(d: [u8]) -> u64 {
+    let least: u64 = 0
+    for effort in [EFFORT_USUAL, EFFORT_MOST] {
+        let packed = pack_well(d, effort)
+        let back = try std.compress.deflate.inflate_zlib(packed, std.compress.deflate.Options { max_out: d.len() + 1, max_blocks: 1_000_000, size_hint: 0 })
+        assert back is .Ok(got) && got == d.to_vec()
+        least = packed.len()
+    }
+    least
+}
+
+test "deflate: short data, runs, text, noise and long distances" {
+    let _ = comes_back(b"")
+    let _ = comes_back(b"a")
+    let _ = comes_back(b"abcabcabc")
+    let run: Vec<u8> = Vec.filled(600_000, 'x')
+    assert comes_back(run) < 700
+    let text: Vec<u8> = []
+    let noise: Vec<u8> = []
+    let v: u64 = 12345
+    for i in 0u64..90_000 {
+        v = std.u64.wrapping_add(std.u64.wrapping_mul(v, 6364136223846793005), 1442695040888963407)
+        noise.push((v >> 40 & 255).to_u8())
+        text.push('a' + ((v >> 40) % 7).to_u8())
+        if i % 9 == 0 {
+            put(mut text, " and the same words again ")
+        }
+    }
+    assert comes_back(noise) <= noise.len() + 30
+    let _ = comes_back(text)
+    // a repetition from as far as can be reached, and one from a byte further
+    for gap in [32768u64, 32769] {
+        let far = noise.view_of()[0..300].to_vec()
+        far.push_bytes(noise.view_of()[1000..1000 + gap - 300])
+        far.push_bytes(noise.view_of()[0..300])
+        let _ = comes_back(far)
+    }
+    // of several kinds, so that it is cut
+    let mixed: Vec<u8> = text.view_of()[0..100_000].to_vec()
+    mixed.push_bytes(noise)
+    mixed.push_bytes(run.view_of()[0..70_000])
+    mixed.push_bytes(text.view_of()[0..100_000])
+    let _ = comes_back(mixed)
+}
+
+test "code lengths are the best there are within the limit" {
+    assert code_lengths([1u32, 1, 2, 4, 8, 16], 15) == [5u8, 5, 4, 3, 2, 1]
+    assert code_lengths([1u32, 1, 2, 4, 8, 16], 3) == [3u8, 3, 3, 3, 2, 2]
+    assert code_lengths([0u32, 5, 0], 15) == [0u8, 1, 0]
+    let steep: Vec<u32> = []
+    let a: u32 = 1
+    let b: u32 = 1
+    for _ in 0u64..40 {
+        steep.push(a)
+        let c = a + b
+        a = b
+        b = c
+    }
+    let lengths = code_lengths(steep, 15)
+    let room: u64 = 0
+    for l in lengths {
+        assert l >= 1 && l <= 15
+        room += 32768u64 >> l.to_u32()
+    }
+    assert room == 32768
+}
+
+/// A picture with soft slopes, edges and some noise.
+priv fn made_up(width: u64, height: u64, parts: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(width * height * parts)
+    let v: u64 = 99
+    for y in 0..height {
+        for x in 0..width {
+            v = std.u64.wrapping_add(std.u64.wrapping_mul(v, 6364136223846793005), 1442695040888963407)
+            let edge: u64 = if (x / 23 + y / 17) % 2 == 0 { 90 } else { 0 }
+            for k in 0..parts {
+                out.push(((x * (k + 1) + y * 2) / 3 % 140 + edge + (v >> 50) % 9).to_u8())
+            }
+        }
+    }
+    out
+}
+
+priv fn same_waves(a: Waves, b: Waves) -> bool {
+    if a.stores.len() != b.stores.len() {
+        return false
+    }
+    for k in 0..a.stores.len() {
+        let c = a.j.parts[k]
+        // blocks beyond the picture are not in every file
+        for row in 0..c.down {
+            for column in 0..c.across {
+                let at = (row * c.stored_across + column) * 64
+                for i in 0u64..64 {
+                    if a.stores[k][at + i] != b.stores[k][at + i] {
+                        return false
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+test "jpeg: the same coefficients in one scan and in passes, at every size and kind" {
+    for size in [(1u64, 1u64), (8, 8), (17, 9), (64, 48), (161, 243)] {
+        for kind in [(1u64, MIX_NONE), (3, MIX_NONE), (3, MIX_LIGHT), (4, MIX_NONE), (4, MIX_INKS)] {
+            for quality in [10u64, 75, 100] {
+                let data = made_up(size.0, size.1, kind.0)
+                let file = write_jpeg(size.0, size.1, kind.0, data, kind.1, quality, false)
+                let .Some(w) = read_waves(file) else { fail PdfError.new(.Internal, "cannot be read") }
+                for again in [w.write_plain(), w.write_passes()] {
+                    let .Some(back) = read_waves(again) else { fail PdfError.new(.Internal, "cannot be read again") }
+                    assert same_waves(w, back)
+                }
+                let cramped = false
+                let left: u64 = 1_000_000_000
+                let .Some(seen) = jpeg_samples(w.write_passes(), .None, 100_000_000, mut cramped, mut left) else { fail PdfError.new(.Internal, "no samples") }
+                assert seen.width == size.0 && seen.height == size.1 && seen.parts == kind.0 && !seen.cut
+                if quality == 100 {
+                    for i in 0..data.len() {
+                        let far = seen.data[i].to_i32() - data[i].to_i32()
+                        assert far <= 6 && far >= -6
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "jpeg: what is odd or cut is left alone" {
+    let file = write_jpeg(100, 80, 3, made_up(100, 80, 3), MIX_LIGHT, 80, false)
+    assert read_waves(file) is .Some(_)
+    for cut in [2u64, 3, 10, 200, file.len() / 2] {
+        assert read_waves(file.view_of()[0..file.len() - cut]) is .None
+    }
+    let hurt: u64 = 0
+    for at in 700u64..file.len() - 2 {
+        let bad = file.clone()
+        bad[at] ^= 0x10
+        if read_waves(bad) is .Some(_) {
+            hurt += 1
+        }
+    }
+    // a wrong bit nearly always leads to a code that there is not, or to an end at the wrong place
+    assert hurt * 2 < file.len()
+}
+
+test "scaling keeps plain areas and the middle of things" {
+    let plain: Vec<u8> = Vec.filled(200 * 100 * 3, 77u8)
+    for v in scale_down(200, 100, 3, plain, 61, 33) {
+        assert v == 77
+    }
+    let slope: Vec<u8> = []
+    for _ in 0u64..50 {
+        for x in 0u64..200 {
+            slope.push(x.to_u8())
+        }
+    }
+    let small = scale_down(200, 50, 1, slope, 50, 25)
+    for x in 2u64..48 {
+        let want = 4 * x + 1
+        assert small[50 * 12 + x].to_u64() >= want && small[50 * 12 + x].to_u64() <= want + 1
+    }
+    assert scale_down(5, 5, 1, Vec.filled(25, 9u8), 1, 1) == [9u8]
+}
+
+test "jbig2: every pixel comes back" {
+    for size in [(1u64, 1u64), (7, 3), (8, 8), (65, 40), (333, 211)] {
+        let stride = (size.0 + 7) / 8
+        for kind in 0u64..4 {
+            let rows: Vec<u8> = []
+            let v: u64 = 7
+            for y in 0..size.1 {
+                for x in 0..stride {
+                    v = std.u64.wrapping_add(std.u64.wrapping_mul(v, 6364136223846793005), 1442695040888963407)
+                    rows.push(if kind == 0 { 255 } else if kind == 1 { 0 } else if kind == 2 { (v >> 40 & 255).to_u8() } else if (y / 9 + x / 2) % 3 == 0 { 0x3c } else { 0xff })
+                }
+            }
+            let packed = write_jbig2(size.0, size.1, rows)
+            let cramped = false
+            let left: u64 = 1_000_000_000
+            let s = Shrink.packing(size.0)
+            assert jbig2_rows(packed, b"", size.0, size.1, 100_000_000, mut cramped, mut left, mut s)
+            assert s.rows == size.1
+            for y in 0..size.1 {
+                for x in 0..size.0 {
+                    let a = s.data[y * s.out_width + x / 8] >> (7 - x % 8).to_u8() & 1
+                    let b = rows[y * stride + x / 8] >> (7 - x % 8).to_u8() & 1
+                    assert a == b
+                }
+            }
+        }
+    }
+}

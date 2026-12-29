@@ -10,12 +10,13 @@ or, for one version:
   & ([scriptblock]::Create((irm https://github.com/ohernandezdev/pdfblood/releases/latest/download/install.ps1))) 0.2.0
 
 It downloads the archive from the project's releases on GitHub, checks it against the release's list of checksums, and puts one
-file in %LOCALAPPDATA%\Programs\pdfblood, or in the folder that PDFBLOOD_INSTALL_DIR names. Run it again to update. When
-anything goes wrong, all is as before. PDFBLOOD_RELEASES names another place with the same files, for a mirror or a test.
+file in %LOCALAPPDATA%\Programs\pdfblood, or in the folder that PDFBLOOD_INSTALL_DIR names. That folder goes into your own PATH, for
+this window too; `$env:PDFBLOOD_NO_PATH = 1` before the command, or -NoPath, leaves PATH alone. Run it again to update. When anything
+goes wrong, all is as before. PDFBLOOD_RELEASES names another place with the same files, for a mirror or a test.
 #>
-param([string] $Version = 'latest')
+param([string] $Version = 'latest', [switch] $NoPath)
 
-function Install-Pdfblood([string] $Version) {
+function Install-Pdfblood([string] $Version, [bool] $NoPath) {
     $ErrorActionPreference = 'Stop'
     # the progress bar of Windows PowerShell makes downloads many times slower
     $ProgressPreference = 'SilentlyContinue'
@@ -66,7 +67,9 @@ function Install-Pdfblood([string] $Version) {
         if ($want -ne $have) {
             throw "the checksum of $archive is wrong. It should be $want and is $have. The download broke off, or the file is not the one that was published. Try again"
         }
-        Expand-Archive -LiteralPath $zip -DestinationPath $work
+        # not Expand-Archive: it draws a progress bar whatever is asked of it, and fails where there is no console to draw on
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::ExtractToDirectory($zip, $work)
 
         $old = if (Test-Path -LiteralPath $target) { try { & $target --version } catch { '' } } else { '' }
         $null = New-Item -ItemType Directory -Force -Path $folder
@@ -93,15 +96,43 @@ function Install-Pdfblood([string] $Version) {
     if (-not $old) { "$now is installed: $target" }
     elseif ($old -eq $now) { "$now was installed already, and is again: $target" }
     else { "$now is installed in place of $($old -replace '^pdfblood ', ''): $target" }
-    $listed = $env:Path -split [IO.Path]::PathSeparator | ForEach-Object { $_.TrimEnd('\', '/') }
-    if ($listed -contains $folder.TrimEnd('\', '/')) {
+    # between single quotes, as the lines that are shown have it
+    $quoted = $folder.Replace("'", "''")
+    $remove = if ($env:PDFBLOOD_INSTALL_DIR) { "Remove-Item '$($target.Replace("'", "''"))'" } else { "Remove-Item -Recurse '$quoted'" }
+    # The PATH of the user as it is written, with %NAMES% that stay names. [Environment] would put their values in.
+    $key = $null
+    $own = $null
+    try {
+        $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+        $own = [string] $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+    } catch { $key = $null }
+    $holds = { param($path, $by) @($path -split $by | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\', '/') }) -contains $folder.TrimEnd('\', '/') }
+    $here = & $holds $env:Path ([regex]::Escape([IO.Path]::PathSeparator))
+    $kept = $key -and (& $holds $own ';')
+    $added = $false
+    if (-not $here -and -not $kept -and -not $NoPath -and $key -and -not $folder.Contains(';')) {
+        try {
+            $kind = if ($own) { $key.GetValueKind('Path') } else { 'ExpandString' }
+            $key.SetValue('Path', $(if ($own) { "$($own.TrimEnd(';'));$folder" } else { $folder }), $kind)
+            $added = $kept = $true
+            # Windows tells the desktop of a change only when it makes it itself, so it makes one and takes it back
+            $name = "pdfblood-$([Guid]::NewGuid())"
+            [Environment]::SetEnvironmentVariable($name, '1', 'User')
+            [Environment]::SetEnvironmentVariable($name, [NullString]::Value, 'User')
+        } catch { }
+    }
+    if ($key) { $key.Dispose() }
+    if ($kept -and -not $here -and -not $NoPath) { $env:Path = "$($env:Path.TrimEnd([IO.Path]::PathSeparator))$([IO.Path]::PathSeparator)$folder"; $here = $true }
+    if ($added) { "$folder is in your PATH now: ``pdfblood`` works in this window and in new ones" }
+    if ($here) {
         $first = Get-Command pdfblood -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($first -and $first.Source -ne $target) { "But ``pdfblood`` still runs $($first.Source), which comes first in your PATH" }
-    } else {
+    } elseif (-not $kept) {
         "$folder is not in your PATH. This adds it for you alone, and new terminals have it:"
-        "  [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ';$folder', 'User')"
+        "  [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ';$quoted', 'User')"
     }
-    if ($env:PDFBLOOD_INSTALL_DIR) { "To remove it: Remove-Item '$target'" } else { "To remove it: Remove-Item -Recurse '$folder'" }
+    if ($kept) { $remove += "; `$k = Get-Item HKCU:\Environment; Set-ItemProperty HKCU:\Environment Path (`$k.GetValue('Path', '', 'DoNotExpandEnvironmentNames').Split(';').Where({ `$_ -ne '$quoted' }) -join ';') -Type ExpandString" }
+    "To remove it: $remove"
 }
 
-Install-Pdfblood $Version
+Install-Pdfblood $Version ($NoPath -or [bool] $env:PDFBLOOD_NO_PATH)

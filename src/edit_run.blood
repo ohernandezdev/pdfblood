@@ -50,16 +50,43 @@ pub struct Plan {
     origins: Vec<u64>
     /// The permissions that new files do not get.
     mask: u32 = 0
-    /// Who may begin a file: nobody has asked (0), one is being begun (1), or no more are, because the program ends (2).
+    /// Who may begin a file, or give a complete one its name: nobody has asked (0), it is being done (1), or no more are, because the
+    /// program ends (2). While somebody is told of a file it is 3.
     gate: std.sync.Atomic<u8> = std.sync.Atomic.new(0u8)
+    /// The output that was written last has its name: where there was no file before (1), or in the place of one (2); and its mark.
+    made: std.sync.Atomic<u8> = std.sync.Atomic.new(0u8)
+    made_number: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    made_time: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    /// The one output is a new file, and nobody has been told of it (1). When the program has to end now, whoever asked for the file will
+    /// never know that it is there, so it goes. One that took the place of an older file stays: a whole file is better than none.
+    untold: std.sync.Atomic<u8> = std.sync.Atomic.new(0u8)
+    /// How the terminal was before a password was asked for, behind a 1 while that lasts.
+    terminal: Vec<std.sync.Atomic<u64>> = []
     /// In the second process, the pipe to the first and what `left_alone` knows that by.
     first: Option<(i32, i32)> = Option.None
+}
+
+/// Notes how much has to come through standard input; false when nothing but a password does.
+pub fn Plan.await_input(mut p: Plan, due: Due) -> bool {
+    let found = false
+    for i in 0..p.inputs.len() {
+        if p.inputs[i].stdin {
+            p.inputs[i].due = due.clone()
+            found = true
+        }
+    }
+    if p.o.form.fill.is_dash() {
+        p.o.form.due = due.clone()
+        found = true
+    }
+    found
 }
 
 priv fn prepare(move o: EditOptions, program: str, machine: u64, taken: Option<Taken>) -> Plan needs { std.sys.Fs, std.sys.Stdio } fails { PdfError } {
     let inputs: Vec<Input> = []
     let pages: Vec<Vec<PageItem>> = []
     let origins: Vec<u64> = []
+    let several = false
     if taken is .Some(t) {
         // the first process has looked for them
         for i in 0..t.inputs.list.len() {
@@ -70,8 +97,8 @@ priv fn prepare(move o: EditOptions, program: str, machine: u64, taken: Option<T
     }
     for i in 0..(if taken is .None { o.files.len() } else { 0 }) {
         let one: Vec<std.path.OsPath> = [o.files[i].clone()]
-        let found = gather_inputs(one, false)
-        if found.named && o.command != EDIT_MERGE {
+        let found = gather_inputs(one, o.recursive)
+        if found.named && o.command != EDIT_MERGE && !writes_anew(o.command) {
             fail PdfError.new(.Usage, "${EDIT_COMMANDS[o.command.to_u64()]} takes one file, ${if is_pattern(o.files[i].view_of()) { "and several have a name like this" } else { "not a directory" }}")
         }
         if found.list.len() == 0 {
@@ -80,6 +107,7 @@ priv fn prepare(move o: EditOptions, program: str, machine: u64, taken: Option<T
         for w in found.warnings {
             std.sys.Stdio.eprintln("pdfblood: warning: ${note_text(w)}")
         }
+        several = several || found.named
         for input in found.list {
             inputs.push(input.clone())
             pages.push(o.pages[i].clone())
@@ -112,8 +140,8 @@ priv fn prepare(move o: EditOptions, program: str, machine: u64, taken: Option<T
         found.push(own)
         same.push(first)
     }
-    // the values and the font for a form are read as well
-    for path in [o.form.fill.clone(), o.form.font.clone(), o.redact.from.clone(), o.redact.query.text_file.clone()] {
+    // the values and the font for a form are read as well, and files with passwords, texts and finds
+    for path in [o.form.fill.clone(), o.form.font.clone(), o.anew.password_file.clone(), o.anew.owner_file.clone(), o.redact.from.clone(), o.redact.query.text_file.clone()] {
         if path.len() > 0 {
             let own: Option<std.sys.Stat> = if path.is_dash() { standard_file(0) } else if (try std.sys.Fs.stat_follow_os(reachable(path))) is .Ok(s) { .Some(s) } else { .None }
             if own is .Some(s) {
@@ -127,14 +155,32 @@ priv fn prepare(move o: EditOptions, program: str, machine: u64, taken: Option<T
         first = .Some(t.first)
         settled = t.output.clone()
     }
+    // several files go into a directory, and so does one when that is what is named
+    let folder = o.command == EDIT_SPLIT || (writes_anew(o.command) && !o.output.is_dash() && (inputs.len() > 1 || several || names_folder(o.output)))
+    if inputs.len() > 1 && writes_anew(o.command) && o.output.is_dash() {
+        fail edit_error("several files go into a directory: -o DIR", o.command)
+    }
     // a form that is only read has no output
-    let place = if settled is .Some(d) { d.clone() } else if (o.command == EDIT_FORM || o.command == EDIT_REDACT) && o.output.len() == 0 { Destination { target: o.output.clone(), temporary: o.output.clone(), replace: false, mode: 0, direct: true } } else if o.command == EDIT_SPLIT { split_place(o.output)? } else { find_destination(o.output, o.replace, stats)? }
+    let place = if settled is .Some(d) { d.clone() } else if o.output.len() == 0 { Destination { target: o.output.clone(), temporary: o.output.clone(), replace: false, mode: 0, direct: true } } else if folder { split_place(o.output, o.command)? } else { find_destination(o.output, o.replace, stats)? }
     let room = ceiling(o.max_memory, machine, size)
-    Plan { o, program: program.clone(), inputs, pages, same, stats, place, room, origins, first }
+    let terminal: Vec<std.sync.Atomic<u64>> = []
+    for _ in 0u64..10 {
+        terminal.push(std.sync.Atomic.new(0u64))
+    }
+    Plan { terminal, o, program: program.clone(), inputs, pages, same, stats, place, room, origins, first }
+}
+
+/// Whether a path is that of a directory, or can be none of a file.
+priv fn names_folder(path: std.path.OsPath) -> bool needs { std.sys.Fs } {
+    let raw: [u8] = path.view_of()
+    if raw.len() > 0 && parts_path(raw[raw.len() - 1]) {
+        return true
+    }
+    (try std.sys.Fs.stat_follow_os(reachable(path))) is .Ok(s) && s.kind is .Dir
 }
 
 /// Makes the directory for the parts when it is not there.
-priv fn split_place(path: std.path.OsPath) -> Destination needs { std.sys.Fs } fails { PdfError } {
+priv fn split_place(path: std.path.OsPath, command: u8) -> Destination needs { std.sys.Fs } fails { PdfError } {
     let shown = shown_path(path)
     if path.len() == 0 || path.has_nul() {
         fail PdfError.new(.Usage, "-o takes the name of a directory")
@@ -142,15 +188,18 @@ priv fn split_place(path: std.path.OsPath) -> Destination needs { std.sys.Fs } f
     let there = try std.sys.Fs.stat_follow_os(reachable(path))
     match there {
         .Ok(s) => if !(s.kind is .Dir) {
-            fail PdfError.new(.Usage, "split writes one file for each part into a directory; $shown is a file")
+            // Windows 10 finds a device under names such as Aux.pdf
+            if refused_name(path) is .Some(e) {
+                fail PdfError.new(e.code, e.message)
+            }
+            fail PdfError.new(.Usage, "${if command == EDIT_SPLIT { "split writes one file for each part" } else { "several files are written" }} into a directory; $shown is a file")
         }
         .Err(_) => {
             if refused_name(path) is .Some(e) {
                 fail PdfError.new(e.code, e.message)
             }
-            let made = try std.sys.Fs.create_dir_os(reachable(path))
-            if made is .Err(e) {
-                fail write_problem("the directory $shown", e.kind)
+            if make_directory(path, "the directory $shown") is .Some(e) {
+                fail PdfError.new(e.code, e.message)
             }
         }
     }
@@ -165,19 +214,28 @@ pub fn Plan.hand_over(mut p: Plan, words: Vec<std.bytes.Bytes>) -> Option<u8> ne
         let inputs = Inputs { list: p.inputs.clone() }
         handed = hand_plan(words, inputs, p.origins, p.place)
     }
+    let terminal = if writes_anew(p.o.command) { terminal_mode() } else { Option<[u64; 9]>.None }
     match split_off(handed, p.room, true) {
         .Copy { pipe, first } => {
             p.first = .Some((pipe, first))
             .None
         }
         .First { second } => {
-            let orderly = follow(second.pipe)
+            let warden = Warden.new(second, p.room)
+            let heard = follow(mut warden)
             close_pipe(second.pipe)
-            let ending = wait_for(second, orderly)
+            let ending = warden.verdict(wait_for(second, heard.orderly))
             if ending is .Status { code } {
                 return .Some(code)
             }
             p.place.sweep()
+            if heard.made == 1 && !heard.told {
+                take_back(p.place.target, p.place.temporary, heard.mark)
+            }
+            // it may have died while it asked for a password
+            if terminal is .Some(before) && terminal_mode() is .Some(now) && now != before {
+                set_terminal_mode(before)
+            }
             if ending is .Unheard {
                 if !p.place.stdout {
                     return .Some(0)
@@ -189,9 +247,9 @@ pub fn Plan.hand_over(mut p: Plan, words: Vec<std.bytes.Bytes>) -> Option<u8> ne
                 return .Some(128 + signal)
             }
             let e = if ending is .AtCeiling {
-                PdfError.new(.LimitExceeded, "this takes more than ${size_text(p.room)} of memory; ${p.left_behind()} (--max-memory allows more)")
+                PdfError.new(.LimitExceeded, "this takes more than ${size_text(p.room)} of memory; ${p.left_behind(heard)} (--max-memory allows more)")
             } else {
-                PdfError.new(.Internal, "pdfblood itself failed on this; ${p.left_behind()}. Please report it")
+                PdfError.new(.Internal, "pdfblood itself failed on this; ${p.left_behind(heard)}. Please report it")
             }
             stop(e, "", p.program)
             .Some(exit_status(e.code))
@@ -201,8 +259,8 @@ pub fn Plan.hand_over(mut p: Plan, words: Vec<std.bytes.Bytes>) -> Option<u8> ne
 }
 
 /// What there is of the output when the second process died.
-priv fn Plan.left_behind(p: Plan) -> str {
-    if p.o.command == EDIT_SPLIT { "files written before that are complete, the others are missing" } else { "nothing was written" }
+priv fn Plan.left_behind(p: Plan, heard: Heard) -> str {
+    if heard.made == 2 { "the new file is whole and has taken the place of the older one" } else if heard.told { "the new file is whole" } else if p.o.command == EDIT_SPLIT || p.inputs.len() > 1 && writes_anew(p.o.command) { "files written before that are complete, the others are missing" } else { "nothing was written" }
 }
 
 /// Begins a file, unless the program is about to end: what was begun then would stay.
@@ -221,34 +279,171 @@ pub fn Plan.begin_file(p: Plan, place: Destination) -> OutputFile needs { std.sy
     }
 }
 
-/// Removes the unfinished file when the program has to end, and sees to it that there is no other after it.
-priv fn Plan.stop_writing(p: Plan) needs { std.sys.Fs } {
-    while !p.gate.compare_exchange(0, 2, .SeqCst, .SeqCst).1 {
-        continue
-    }
-    p.place.sweep()
+/// Writes the rest of a file and gives it its name, unless the program is about to end. Until `told` it can still be taken back.
+pub fn Plan.commit_file(p: Plan, move file: OutputFile, mut w: PdfWriter, source: [u8]) -> u64 needs { Processes, std.sys.Fs, std.sys.Stdio } fails { PdfError } {
+    file.commit_with(mut w, source) { place, shown =>
+        let mark = file_mark(place.temporary) ?? FileMark { number: 0, time: 0 }
+        while !p.gate.compare_exchange(0, 1, .SeqCst, .SeqCst).1 {
+            // as in `begin_file`
+            continue
+        }
+        // to look first whether there is a file would not do: another program can put one there in between
+        let as_new = place.clone()
+        as_new.replace = false
+        let made: u8 = 1
+        let problem = as_new.publish(shown)
+        if place.replace && problem is .Some(e) && e.code == .OutputExists {
+            made = 2
+            problem = place.publish(shown)
+        }
+        if problem is .None {
+            p.made.store(made, .SeqCst)
+            p.made_number.store(mark.number, .SeqCst)
+            p.made_time.store(mark.time, .SeqCst)
+            // of several files each is told of when it is done, and stays
+            if std.bytes.eq(place.target.view_of(), p.place.target.view_of()) {
+                p.untold.store(if made == 1 { 1 } else { 0 }, .SeqCst)
+                if p.first is .Some(first) {
+                    let words: Vec<u8> = [FILE_NAMED, made, 0, 0, 0, 0, 0, 0]
+                    for n in [mark.number, mark.time] {
+                        for shift in [0u64, 8, 16, 24, 32, 40, 48, 56] {
+                            words.push((n >> shift & 255).to_u8())
+                        }
+                    }
+                    let _ = push_through(first.0, words)
+                }
+            }
+        }
+        p.gate.store(0, .SeqCst)
+        problem
+    }?
 }
 
-/// Waits until the second process closes the pipe; whether it announced its end.
-priv fn follow(pipe: i32) -> bool needs { Processes } {
-    let buffer: Vec<u8> = Vec.filled(64, 0u8)
-    let said = false
-    loop (k: u64 = 0) {
-        if take_from(pipe, mut buffer) == 0 {
-            break said
+/// For the JSON: whether the output took the place of an older file, and by what a program can know it again.
+pub fn Plan.made_fields(p: Plan, mut fields: std.bytes.Bytes) {
+    let made = p.made.load(.SeqCst)
+    if made == 2 {
+        fields.push_str(",\"replaced\":true")
+    }
+    if made != 0 {
+        fields.push_str(",\"output_mark\":\"${p.made_number.load(.SeqCst)}-${p.made_time.load(.SeqCst)}\"")
+    }
+}
+
+/// Says on standard output what was made, and from then on it stays: what `write_bytes` gives.
+pub fn Plan.tell(p: Plan, words: [u8]) -> u8 needs { std.sys.Stdio, Processes } {
+    while !p.gate.compare_exchange(0, 3, .SeqCst, .SeqCst).1 {
+        continue
+    }
+    let state = write_bytes(words)
+    p.untold.store(0, .SeqCst)
+    if p.made.load(.SeqCst) != 0 && p.first is .Some(first) {
+        let _ = push_through(first.0, [FILE_TOLD, 0, 0, 0, 0, 0, 0, 0])
+    }
+    p.gate.store(0, .SeqCst)
+    state
+}
+
+/// How long the end of the program waits for somebody to read what was made, in milliseconds.
+const HEARD_WITHIN: u32 = 1000
+
+/// Removes the unfinished file when the program has to end, and sees to it that there is no other after it.
+priv fn Plan.stop_writing(p: Plan) needs { Processes, std.sys.Fs } {
+    p.mend_terminal()
+    loop (waited: u32 = 0) {
+        let seen = p.gate.compare_exchange(0, 2, .SeqCst, .SeqCst)
+        if seen.1 || waited >= HEARD_WITHIN {
+            break
         }
-        said = true
+        if seen.0 == 3 {
+            pause(1)
+            continue(waited + 1)
+        }
+        continue(waited)
+    }
+    p.place.sweep()
+    if p.gate.load(.SeqCst) == 2 && p.untold.load(.SeqCst) == 1 && !p.place.direct {
+        take_back(p.place.target, p.place.temporary, FileMark { number: p.made_number.load(.SeqCst), time: p.made_time.load(.SeqCst) })
+    }
+}
+
+/// Notes how the terminal is, before letters that are typed are no longer shown.
+pub fn Plan.note_terminal(p: Plan) needs { Processes } {
+    if terminal_mode() is .Some(mode) {
+        for k in 0u64..9 {
+            p.terminal[1 + k].store(mode[k], .SeqCst)
+        }
+        p.terminal[0].store(1, .SeqCst)
+    }
+}
+
+/// A password has been read, and the terminal is as it was.
+pub fn Plan.leave_terminal(p: Plan) {
+    p.terminal[0].store(0, .SeqCst)
+}
+
+/// Has the terminal show again what is typed, when the program ends while it asks for a password.
+priv fn Plan.mend_terminal(p: Plan) needs { Processes } {
+    if p.terminal[0].load(.SeqCst) != 0 {
+        let mode: [u64; 9] = [0u64; 9]
+        for k in 0u64..9 {
+            mode[k] = p.terminal[1 + k].load(.SeqCst)
+        }
+        set_terminal_mode(mode)
+    }
+}
+
+/// What the first process has heard of the second.
+priv struct Heard {
+    /// It announced its end.
+    orderly: bool = false
+    /// The output has its name, as in `Plan.made`; its mark; and somebody was told of it.
+    made: u8 = 0
+    mark: FileMark = FileMark { number: 0, time: 0 }
+    told: bool = false
+}
+
+/// Listens until the second process closes the pipe.
+priv fn follow(mut warden: Warden) -> Heard needs { Processes, std.sys.Fs } {
+    let buffer: Vec<u8> = Vec.filled(64, 0u8)
+    let all: Vec<u8> = []
+    let heard = Heard {}
+    loop (k: u64 = 0) {
+        let n = warden.take(0, mut buffer)
+        if n == 0 {
+            break
+        }
+        // a few messages of a few bytes
+        all.push_bytes(buffer[0..n])
         continue(k + 1)
     }
+    let at: u64 = 0
+    while at + 8 <= all.len() {
+        let kind = all[at]
+        if kind == FILE_NAMED {
+            if at + 24 > all.len() {
+                break
+            }
+            heard.made = all[at + 1]
+            heard.mark = FileMark { number: std.bytes.load_u64_le(all, at + 8), time: std.bytes.load_u64_le(all, at + 16) }
+            at += 16
+        } else if kind == FILE_TOLD {
+            heard.told = true
+        } else {
+            heard.orderly = true
+        }
+        at += 8
+    }
+    heard
 }
 
 /// Does the work beside a watch on the memory and on the first process.
-pub fn Plan.carry_out(p: Plan, password: Option<Vec<u8>>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.sys.Signals, Processes } {
+pub fn Plan.carry_out(p: Plan, password: Option<Vec<u8>>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Random, std.tasks.Tasks, std.sys.Signals, Processes } {
     let room = p.room
     limit_addresses(room)
     let requests = if p.first is .Some(_) { heed_requests() } else { Option<std.sys.SignalWatcher>.None }
     // what is made goes to standard output, and not to a file that is wanted whoever listens
-    let speaks = p.place.stdout || ((p.o.command == EDIT_FORM || p.o.command == EDIT_REDACT) && p.o.output.len() == 0)
+    let speaks = p.place.stdout || p.o.output.len() == 0
     let done: std.sync.Channel<u64> = std.sync.Channel.new(0)
     let status: u8 = 0
     scope {
@@ -278,7 +473,7 @@ pub fn Plan.carry_out(p: Plan, password: Option<Vec<u8>>) -> u8 needs { std.sys.
             }
             heed_no_more(move asked)
         }
-        status = if p.o.command == EDIT_FORM { p.run_form(p.o, password) } else if p.o.command == EDIT_REDACT { p.run_redact(p.o, password) } else { p.work(p.o, password, p.program) }
+        status = if p.o.command == EDIT_FORM { p.run_form(p.o, password) } else if p.o.command == EDIT_REDACT { p.run_redact(p.o, password) } else if writes_anew(p.o.command) { p.run_anew(p.o, password) } else { p.work(p.o, password, p.program) }
         done.close()
         std.tasks.Task.join_ok(move watch)
     }
@@ -289,7 +484,7 @@ pub fn Plan.carry_out(p: Plan, password: Option<Vec<u8>>) -> u8 needs { std.sys.
 }
 
 /// What came of a run.
-priv struct Outcome {
+pub struct Outcome {
     /// Lines for standard output.
     out: std.bytes.Bytes
     err: std.bytes.Bytes
@@ -316,7 +511,7 @@ priv fn grown(name: str) -> Setback {
     setback(name, PdfError.new(.LimitExceeded, "the output would be more than $MOST_GROWTH times as large as the file; it repeats the same things over and over"))
 }
 
-pub fn Plan.work(p: Plan, o: EditOptions, password: Option<Vec<u8>>, program: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+pub fn Plan.work(p: Plan, o: EditOptions, password: Option<Vec<u8>>, program: str) -> u8 needs { Processes, std.sys.Fs, std.sys.Stdio } {
     // files that are read by scanning, whatever their cross-reference data says
     let how: Vec<u8> = Vec.filled(p.inputs.len(), 0u8)
     // standard input can be read only once: its bytes are here whenever no open document has them
@@ -347,7 +542,7 @@ pub fn Plan.work(p: Plan, o: EditOptions, password: Option<Vec<u8>>, program: st
     }
 }
 
-priv fn Plan.seed(p: Plan) -> u64 {
+pub fn Plan.seed(p: Plan) -> u64 {
     std.hash.xxh64(p.place.temporary.view_of(), 0)
 }
 
@@ -392,7 +587,7 @@ priv fn Plan.open(p: Plan, i: u64, password: Option<Vec<u8>>, how: Vec<u8>, mut 
                     message_line(mut r.err, job, "error", code_name(e.code), e.message)
                 }
                 if s.doc.is_encrypted() {
-                    r.note(job, "the file is encrypted; the output is not")
+                    r.warn(job, unlocked_words(mut s.doc))
                 }
                 if s.signed {
                     r.note(job, "the file is signed; its signatures do not hold for the output")
@@ -406,7 +601,7 @@ priv fn Plan.open(p: Plan, i: u64, password: Option<Vec<u8>>, how: Vec<u8>, mut 
 }
 
 /// Keeps the bytes of standard input for another round. To be called when the document is done with.
-priv fn Source.give_back(mut s: Source, input: Input, mut piped: Option<Vec<u8>>) {
+pub fn Source.give_back(mut s: Source, input: Input, mut piped: Option<Vec<u8>>) {
     if input.stdin {
         piped = .Some(std.mem.replace(mut s.doc.data, []))
     }
@@ -414,7 +609,7 @@ priv fn Source.give_back(mut s: Source, input: Input, mut piped: Option<Vec<u8>>
 
 /// Another way in which the file has to be read after all: a damaged one, or one of which something was needed that was
 /// left out.
-priv fn Source.wants(s: Source) -> Option<u8> {
+pub fn Source.wants(s: Source) -> Option<u8> {
     if s.doc.gaps.len() > 0 && (s.doc.gap_hits > 0 || s.doc.scanned) {
         .Some(READ_WHOLE)
     } else if s.doc.scanned != s.scanned {
@@ -424,9 +619,24 @@ priv fn Source.wants(s: Source) -> Option<u8> {
     }
 }
 
-priv fn Outcome.note(mut r: Outcome, job: Job, text: str) {
+pub fn Outcome.note(mut r: Outcome, job: Job, text: str) {
     message_line(mut r.err, job, "note", "", text)
     r.notes.push(if job.named { "${job.name}: $text" } else { text.clone() })
+}
+
+/// The same for what somebody has to know.
+pub fn Outcome.warn(mut r: Outcome, job: Job, text: str) {
+    message_line(mut r.err, job, "warning", "", text)
+    r.notes.push(if job.named { "${job.name}: $text" } else { text.clone() })
+}
+
+/// What there is to say when an encrypted file comes out without encryption.
+pub fn unlocked_words(mut doc: Document) -> str {
+    if doc.opens_freely() {
+        "the file is encrypted, though it opens without a password; the output is not, and the permissions it asked for are gone"
+    } else {
+        "the file is encrypted and needs a password; the output is not, and opens without one. pdfblood encrypt gives it one"
+    }
 }
 
 /// Splits pages with repetitions into rounds without: a document that gives a page twice is put in twice.
@@ -445,7 +655,7 @@ priv fn rounds(picks: Vec<Pick>, first: u64) -> Vec<(Vec<Pick>, Vec<u64>)> {
     out
 }
 
-priv fn Plan.attempt(p: Plan, o: EditOptions, password: Option<Vec<u8>>, how: Vec<u8>, mut piped: Option<Vec<u8>>, mut r: Outcome) needs { std.sys.Fs, std.sys.Stdio } fails { Setback } {
+priv fn Plan.attempt(p: Plan, o: EditOptions, password: Option<Vec<u8>>, how: Vec<u8>, mut piped: Option<Vec<u8>>, mut r: Outcome) needs { Processes, std.sys.Fs, std.sys.Stdio } fails { Setback } {
     if o.command == EDIT_SPLIT {
         p.split(o, password, how, mut piped, mut r)?
         return
@@ -643,7 +853,7 @@ priv fn Outcome.written(mut r: Outcome, o: EditOptions, place: Destination, page
     r.out.push_str("${shown_path(o.output)}: $pages ${if pages == 1 { "page" } else { "pages" }}, $bytes bytes\n")
 }
 
-priv fn Outcome.notes_value(mut r: Outcome) {
+pub fn Outcome.notes_value(mut r: Outcome) {
     r.out.push_str(",\"notes\":[")
     for i in 0..r.notes.len() {
         if i > 0 {
@@ -661,7 +871,7 @@ priv struct SplitPart {
     title: Option<str>
 }
 
-priv fn Plan.split(p: Plan, o: EditOptions, password: Option<Vec<u8>>, how: Vec<u8>, mut piped: Option<Vec<u8>>, mut r: Outcome) needs { std.sys.Fs, std.sys.Stdio } fails { Setback } {
+priv fn Plan.split(p: Plan, o: EditOptions, password: Option<Vec<u8>>, how: Vec<u8>, mut piped: Option<Vec<u8>>, mut r: Outcome) needs { Processes, std.sys.Fs, std.sys.Stdio } fails { Setback } {
     let s = p.open(0, password, how, mut piped, mut r)?
     let listed = try s.parts(o, p.inputs[0])
     let parts: Vec<SplitPart> = []

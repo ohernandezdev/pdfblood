@@ -53,7 +53,6 @@ priv fn gf_mul(a: u32, b: u32) -> u32 {
 pub struct AesTables {
     sbox: Vec<u8>
     inverse: Vec<u8>
-    encrypt: Vec<u32>
     decrypt: Vec<u32>
 }
 
@@ -77,20 +76,16 @@ pub fn AesTables.new() -> AesTables {
     for i in 0u64..256 {
         inverse[sbox[i].to_u64()] = i.to_u8()
     }
-    let encrypt: Vec<u32> = Vec.filled(1024, 0u32)
     let decrypt: Vec<u32> = Vec.filled(1024, 0u32)
     for i in 0u64..256 {
-        let s = sbox[i].to_u32()
-        let e = (gf_mul(s, 2) << 24) | (s << 16) | (s << 8) | gf_mul(s, 3)
         let r = inverse[i].to_u32()
         let d = (gf_mul(r, 14) << 24) | (gf_mul(r, 9) << 16) | (gf_mul(r, 13) << 8) | gf_mul(r, 11)
         for t in 0u64..4 {
             let shift = (8 * t).to_u32()
-            encrypt[256 * t + i] = if t == 0 { e } else { (e >> shift) | (e << (32 - shift)) }
             decrypt[256 * t + i] = if t == 0 { d } else { (d >> shift) | (d << (32 - shift)) }
         }
     }
-    AesTables { sbox, inverse, encrypt, decrypt }
+    AesTables { sbox, inverse, decrypt }
 }
 
 /// An expanded key: `rounds` is 10, 12 or 14.
@@ -147,28 +142,6 @@ pub fn AesKey.decryption(t: AesTables, key: [u8]) -> AesKey {
     AesKey { words, rounds: enc.rounds }
 }
 
-priv fn encrypt_block(t: AesTables, k: AesKey, input: [u8], at: u64, mut chain: [u32; 4]) {
-    let s0 = load_word(input, at) ^ chain[0] ^ k.words[0]
-    let s1 = load_word(input, at + 4) ^ chain[1] ^ k.words[1]
-    let s2 = load_word(input, at + 8) ^ chain[2] ^ k.words[2]
-    let s3 = load_word(input, at + 12) ^ chain[3] ^ k.words[3]
-    for r in 1..k.rounds {
-        let n0 = t.encrypt[(s0 >> 24).to_u64()] ^ t.encrypt[256 + ((s1 >> 16) & 255).to_u64()] ^ t.encrypt[512 + ((s2 >> 8) & 255).to_u64()] ^ t.encrypt[768 + (s3 & 255).to_u64()] ^ k.words[4 * r]
-        let n1 = t.encrypt[(s1 >> 24).to_u64()] ^ t.encrypt[256 + ((s2 >> 16) & 255).to_u64()] ^ t.encrypt[512 + ((s3 >> 8) & 255).to_u64()] ^ t.encrypt[768 + (s0 & 255).to_u64()] ^ k.words[4 * r + 1]
-        let n2 = t.encrypt[(s2 >> 24).to_u64()] ^ t.encrypt[256 + ((s3 >> 16) & 255).to_u64()] ^ t.encrypt[512 + ((s0 >> 8) & 255).to_u64()] ^ t.encrypt[768 + (s1 & 255).to_u64()] ^ k.words[4 * r + 2]
-        let n3 = t.encrypt[(s3 >> 24).to_u64()] ^ t.encrypt[256 + ((s0 >> 16) & 255).to_u64()] ^ t.encrypt[512 + ((s1 >> 8) & 255).to_u64()] ^ t.encrypt[768 + (s2 & 255).to_u64()] ^ k.words[4 * r + 3]
-        s0 = n0
-        s1 = n1
-        s2 = n2
-        s3 = n3
-    }
-    let last = 4 * k.rounds
-    chain[0] = sub_word(t, (s0 & 0xff000000) | (s1 & 0x00ff0000) | (s2 & 0x0000ff00) | (s3 & 0xff)) ^ k.words[last]
-    chain[1] = sub_word(t, (s1 & 0xff000000) | (s2 & 0x00ff0000) | (s3 & 0x0000ff00) | (s0 & 0xff)) ^ k.words[last + 1]
-    chain[2] = sub_word(t, (s2 & 0xff000000) | (s3 & 0x00ff0000) | (s0 & 0x0000ff00) | (s1 & 0xff)) ^ k.words[last + 2]
-    chain[3] = sub_word(t, (s3 & 0xff000000) | (s0 & 0x00ff0000) | (s1 & 0x0000ff00) | (s2 & 0xff)) ^ k.words[last + 3]
-}
-
 priv fn inverse_sub(t: AesTables, a: u32, b: u32, c: u32, d: u32) -> u32 {
     (t.inverse[(a >> 24).to_u64()].to_u32() << 24) | (t.inverse[((b >> 16) & 255).to_u64()].to_u32() << 16) | (t.inverse[((c >> 8) & 255).to_u64()].to_u32() << 8) | t.inverse[(d & 255).to_u64()].to_u32()
 }
@@ -200,22 +173,6 @@ priv fn decrypt_block(t: AesTables, k: AesKey, input: [u8], at: u64, chain: [u32
     push_word(mut out, inverse_sub(t, s1, s0, s3, s2) ^ k.words[last + 1] ^ chain[1])
     push_word(mut out, inverse_sub(t, s2, s1, s0, s3) ^ k.words[last + 2] ^ chain[2])
     push_word(mut out, inverse_sub(t, s3, s2, s1, s0) ^ k.words[last + 3] ^ chain[3])
-}
-
-/// CBC encryption of whole blocks; a trailing partial block is ignored.
-pub fn aes_cbc_encrypt(t: AesTables, key: [u8], iv: [u8], input: [u8], mut out: Vec<u8>) {
-    let k = AesKey.encryption(t, key)
-    let chain: [u32; 4] = [load_word(iv, 0), load_word(iv, 4), load_word(iv, 8), load_word(iv, 12)]
-    loop (at: u64 = 0) {
-        if at + 16 > input.len() {
-            break
-        }
-        encrypt_block(t, k, input, at, mut chain)
-        for c in 0u64..4 {
-            push_word(mut out, chain[c])
-        }
-        continue(at + 16)
-    }
 }
 
 /// CBC decryption of whole blocks; a trailing partial block is ignored.

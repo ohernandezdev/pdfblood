@@ -163,6 +163,16 @@ pub fn find_destination(path: std.path.OsPath, replace: bool, inputs: Vec<std.sy
     let exact = false
     let direct = false
     let there = try std.sys.Fs.stat_follow_os(reachable(path))
+    if there is .Err(e) && e.kind is .NotFound {
+        if (try std.sys.Fs.stat_os(reachable(path))) is .Ok(own) {
+            if own.kind is .Symlink {
+                // writing through it could create a file anywhere
+                fail write_error("cannot write $shown: it is a link that leads nowhere")
+            }
+            // another program has made it between the two looks: it counts as one that was there before
+            there = try std.sys.Fs.stat_follow_os(reachable(path))
+        }
+    }
     match there {
         .Ok(found) => {
             if found.kind is .Dir {
@@ -187,10 +197,6 @@ pub fn find_destination(path: std.path.OsPath, replace: bool, inputs: Vec<std.sy
         .Err(e) => {
             if !(e.kind is .NotFound) {
                 fail write_problem(shown, e.kind)
-            }
-            // a link whose target is missing: writing through it could create a file anywhere
-            if (try std.sys.Fs.stat_os(reachable(path))) is .Ok(_) {
-                fail write_error("cannot write $shown: it is a link that leads nowhere")
             }
         }
     }
@@ -236,6 +242,21 @@ pub fn find_part(path: std.path.OsPath, temporary: std.path.OsPath, replace: boo
     d
 }
 
+/// Makes a directory that was not there a moment ago. One that another program has made since is as good.
+pub fn make_directory(path: std.path.OsPath, what: str) -> Option<PdfError> needs { std.sys.Fs } {
+    let made = try std.sys.Fs.create_dir_os(reachable(path))
+    let .Err(e) = made else { return .None }
+    if e.kind is .Exists {
+        if (try std.sys.Fs.stat_follow_os(reachable(path))) is .Ok(s) && s.kind is .Dir {
+            return .None
+        }
+        if (try std.sys.Fs.stat_os(reachable(path))) is .Ok(own) && own.kind is .Symlink {
+            return .Some(write_error("cannot write $what: it is a link that leads nowhere"))
+        }
+    }
+    .Some(write_problem(what, e.kind))
+}
+
 /// `name` in the directory of `path`.
 pub fn beside(path: std.path.OsPath, name: str) -> std.path.OsPath {
     match path.parent() {
@@ -250,6 +271,10 @@ priv fn real_path(path: std.path.OsPath, shown: str) -> std.path.OsPath needs { 
     if own is .Ok(s) && !(s.kind is .Symlink) {
         return path.clone()
     }
+    // somebody has removed it since the look before this one
+    if own is .Err(e) && e.kind is .NotFound {
+        return path.clone()
+    }
     if (try path.to_str()) is .Ok(name) {
         if (try std.sys.Fs.resolve(name)) is .Ok(real) {
             return std.path.OsPath.from_str(real)
@@ -259,18 +284,22 @@ priv fn real_path(path: std.path.OsPath, shown: str) -> std.path.OsPath needs { 
 }
 
 /// Removes what is left of a file that was never completed.
-pub fn Destination.sweep(d: Destination) needs { std.sys.Fs } {
+pub fn Destination.sweep(d: Destination) needs { Processes, std.sys.Fs } {
     if !d.direct {
         sweep_file(d.temporary)
     }
 }
 
 /// The same by its name, if there is one.
-pub fn sweep_file(temporary: std.path.OsPath) needs { std.sys.Fs } {
+pub fn sweep_file(temporary: std.path.OsPath) needs { Processes, std.sys.Fs } {
     if temporary.len() > 0 {
-        let removed = try std.sys.Fs.remove_os(reachable(temporary))
-        if removed is .Err(_) {
-            // it was completed, or never begun
+        loop (k: u32 = 0) {
+            let removed = try std.sys.Fs.remove_os(reachable(temporary))
+            // when there is none it was completed, or never begun
+            if removed is .Err(e) && may_pass(e.kind, reachable(temporary), k) {
+                continue(k + 1)
+            }
+            break
         }
     }
 }
@@ -407,7 +436,12 @@ priv fn FarFile.pass_on(f: FarFile, start: u64, len: u64, put_out: ([u8]) -> boo
 }
 
 /// Writes the rest and gives the file its name; the number of bytes in it.
-pub fn OutputFile.commit(move file: OutputFile, mut w: PdfWriter, source: [u8]) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { PdfError } {
+pub fn OutputFile.commit(move file: OutputFile, mut w: PdfWriter, source: [u8]) -> u64 needs { Processes, std.sys.Fs, std.sys.Stdio } fails { PdfError } {
+    file.commit_with(mut w, source) { place, shown => place.publish(shown) }?
+}
+
+/// The same; `name_it` is to call `publish`, and can do something before and after.
+pub fn OutputFile.commit_with(move file: OutputFile, mut w: PdfWriter, source: [u8], name_it: (Destination, str) -> Option<PdfError>) -> u64 needs { Processes, std.sys.Fs, std.sys.Stdio } fails { PdfError } {
     let none: Vec<(u64, u64)> = []
     file.write(mut w, source, none, .None)
     if file.problem is .None && file.put_out(file.held.view_of()) is .Some(kind) {
@@ -429,7 +463,7 @@ pub fn OutputFile.commit(move file: OutputFile, mut w: PdfWriter, source: [u8]) 
         .None => {}
     }
     if trouble is .None && !place.direct {
-        trouble = place.publish(shown)
+        trouble = name_it(place, shown)
     }
     if trouble is .Some(e) {
         place.sweep()
@@ -453,7 +487,7 @@ priv fn Destination.settle(d: Destination, fd: std.os.Fd) -> Option<std.sys.IoKi
 }
 
 /// Gives the complete file its name.
-priv fn Destination.publish(d: Destination, shown: str) -> Option<PdfError> needs { std.sys.Fs } {
+pub fn Destination.publish(d: Destination, shown: str) -> Option<PdfError> needs { Processes, std.sys.Fs } {
     if !d.replace {
         // unlike a rename, a link never takes the place of a file that somebody else made in the meantime
         let linked = try std.sys.Fs.link_os(reachable(d.temporary), reachable(d.target))
@@ -471,15 +505,38 @@ priv fn Destination.publish(d: Destination, shown: str) -> Option<PdfError> need
             return .Some(PdfError.new(.OutputExists, "$shown exists; --force replaces it"))
         }
     }
-    let renamed = try std.sys.Fs.rename_os(reachable(d.temporary), reachable(d.target))
-    match renamed {
-        .Ok(_) => .None
-        .Err(e) => .Some(write_problem(shown, e.kind))
+    loop (k: u32 = 0) {
+        let renamed = try std.sys.Fs.rename_os(reachable(d.temporary), reachable(d.target))
+        if renamed is .Err(e) {
+            if may_pass(e.kind, reachable(d.target), k) {
+                continue(k + 1)
+            }
+            break .Some(write_problem(shown, e.kind))
+        }
+        break .None
+    }
+}
+
+/// Writes the rest, so that all of the file can be looked at before it has its name, and gives what there is of it; none when it could not
+/// be written or read. `commit` says why.
+pub fn OutputFile.look_back(mut file: OutputFile, mut w: PdfWriter, source: [u8]) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Stdio } {
+    let none: Vec<(u64, u64)> = []
+    file.write(mut w, source, none, .None)
+    if file.problem is .Some(_) {
+        return .None
+    }
+    if file.place.direct {
+        return .Some(file.held.clone())
+    }
+    let read = try std.sys.Fs.read_os(reachable(file.place.temporary))
+    match move read {
+        .Ok(bytes) => .Some(bytes)
+        .Err(_) => .None
     }
 }
 
 /// Gives up: nothing is left of the file, and what stood in its place stays.
-pub fn OutputFile.abandon(move file: OutputFile) needs { std.sys.Fs } {
+pub fn OutputFile.abandon(move file: OutputFile) needs { Processes, std.sys.Fs } {
     let OutputFile { fd, place, problem: _, written: _, held: _ } = move file
     match move fd {
         .Some(open) => {
@@ -493,8 +550,57 @@ pub fn OutputFile.abandon(move file: OutputFile) needs { std.sys.Fs } {
     place.sweep()
 }
 
+/// What tells one file from any other that ever has its name: the number that the file system gives it, which another file can get when it
+/// is gone, and the time when it was written, in nanoseconds since 1970.
+@derive(Copy)
+pub struct FileMark {
+    number: u64
+    time: u64
+}
+
+/// The mark of a file, none when there is no file of that name.
+pub fn file_mark(path: std.path.OsPath) -> Option<FileMark> needs { std.sys.Fs } {
+    let found = try std.sys.Fs.stat_os(reachable(path))
+    if found is .Ok(s) && s.kind is .File { .Some(FileMark { number: s.inode, time: std.num.max(s.modified.ns, 0).to_u64() }) } else { .None }
+}
+
+pub fn FileMark.same(a: FileMark, b: Option<FileMark>) -> bool {
+    b is .Some(other) && a.number == other.number && a.time == other.time
+}
+
+/// Removes a file that this program has made, unless another one has its name by now. `spare` is a name in the same directory that nobody
+/// else uses.
+pub fn take_back(target: std.path.OsPath, spare: std.path.OsPath, mark: FileMark) needs { Processes, std.sys.Fs } {
+    if !mark.same(file_mark(target)) {
+        return
+    }
+    // Between a look and a removal another file could come to stand there. So it loses its name first, and is looked at again
+    let moved = loop (k: u32 = 0) {
+        let renamed = try std.sys.Fs.rename_os(reachable(target), reachable(spare))
+        if renamed is .Err(e) {
+            if may_pass(e.kind, reachable(target), k) {
+                continue(k + 1)
+            }
+            break false
+        }
+        break true
+    }
+    if !moved {
+        return
+    }
+    if !mark.same(file_mark(spare)) {
+        // it is that of somebody else, and goes back, but not over one that is newer still
+        let back = try std.sys.Fs.link_os(reachable(spare), reachable(target))
+        if back is .Err(e) && !(e.kind is .Exists) && file_mark(target) is .None {
+            let _ = try std.sys.Fs.rename_os(reachable(spare), reachable(target))
+            return
+        }
+    }
+    sweep_file(spare)
+}
+
 /// Writes a whole file that is in memory already.
-pub fn save_bytes(place: Destination, bytes: [u8]) needs { std.sys.Fs } fails { PdfError } {
+pub fn save_bytes(place: Destination, bytes: [u8]) needs { Processes, std.sys.Fs } fails { PdfError } {
     let shown = shown_path(place.target)
     let opened = try std.sys.Fs.open_mode_os(reachable(place.temporary), std.sys.OpenHow.CreateNew, place.mode & ~place.masked)
     match move opened {

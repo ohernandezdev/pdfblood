@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 from pathlib import Path
 from typing import List, Optional, Sequence, TypedDict, Union
 
@@ -200,6 +201,48 @@ class ImageData(_MadeImage):
     """A picture that `extract_images` took out."""
 
     data: "Optional[bytes]"
+
+
+class BytesByKind(TypedDict):
+    """`content` is that of the pages, and `other` all that is none of the rest."""
+
+    pictures: int
+    fonts: int
+    content: int
+    other: int
+
+
+class LessDetail(TypedDict, total=False):
+    """How many pictures lost detail, and the least and the most of their pixels an inch and of their JPEG quality."""
+
+    count: int
+    pixels_per_inch: List[int]
+    quality: List[int]
+
+
+class _Compressed(TypedDict):
+    pages: int
+    bytes_before: int
+    bytes: int
+    bytes_before_by_kind: BytesByKind
+    bytes_by_kind: BytesByKind
+    notes: List[str]
+
+
+class Compressed(_Compressed, total=False):
+    """What `compress` did. `encrypted` is there when the new file needs the password, as the old one does, and
+    `pictures_with_less_detail` when a picture lost some. `notes` say what was left out, or is different otherwise."""
+
+    encrypted: bool
+    pictures_with_less_detail: LessDetail
+
+
+class CompressedFile(Compressed):
+    output: Path
+
+
+class CompressedData(Compressed):
+    data: "builtins.bytes"
 
 
 class _FieldPlace(TypedDict):

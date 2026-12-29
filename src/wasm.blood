@@ -34,8 +34,27 @@ priv fn answer(mut out: std.bytes.Bytes, part: [u8]) {
     out.push_bytes(part)
 }
 
+/// What WebAssembly does not have, and what `compress` never asks for when no password is in play.
+priv layer NoRandom: std.sys.Random {
+    fn bytes(_n: u64) -> Vec<u8> fails { std.os.Errno } {
+        fail std.os.Errno { code: 38 }
+    }
+}
+
+priv layer NoTerminal: std.sys.Tty {
+    fn winsize(_fd: std.os.Fd) -> std.sys.Winsize fails { std.sys.IoError } {
+        fail std.sys.IoError { kind: .NotFound, path: "" }
+    }
+    fn raw_mode(_fd: std.os.Fd) -> std.sys.TtyMode fails { std.sys.IoError } {
+        fail std.sys.IoError { kind: .NotFound, path: "" }
+    }
+    fn restore(_fd: std.os.Fd, _mode: std.sys.TtyMode) fails { std.sys.IoError } {
+        fail std.sys.IoError { kind: .NotFound, path: "" }
+    }
+}
+
 /// Runs one command over files that are in memory already; the exit status.
-priv fn run_here(args: Vec<std.bytes.Bytes>, password: Option<Vec<u8>>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks, Processes } {
+priv fn run_here(args: Vec<std.bytes.Bytes>, password: Option<Vec<u8>>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Tty, std.sys.Random, std.tasks.Tasks, Processes } {
     let first = std.text.from_utf8_lossy(args[0].view_of())
     let status: u8 = 0
     if first == "--version" {
@@ -60,8 +79,13 @@ priv fn run_here(args: Vec<std.bytes.Bytes>, password: Option<Vec<u8>>) -> u8 ne
         }
     }
     if edit_command(first) is .Some(command) {
+        // a password needs random numbers of the system, which are not there, and a memory that nobody else looks into
+        if command == EDIT_ENCRYPT || command == EDIT_DECRYPT {
+            say_failure(PdfError.new(.UnsupportedFeature, "$first is not part of the WebAssembly version"), "pdfblood")
+            return exit_status(.UnsupportedFeature)
+        }
         let .Some(plan) = plan_edit(command, args, "pdfblood", 0, .None, mut status) else { return status }
-        return if command == EDIT_FORM { plan.run_form(plan.o, password) } else { plan.work(plan.o, password, "pdfblood") }
+        return if command == EDIT_FORM { plan.run_form(plan.o, password) } else if command == EDIT_COMPRESS { plan.run_anew(plan.o, .None) } else { plan.work(plan.o, password, "pdfblood") }
     }
     match (try parse_options(args)) {
         .Ok(o) => {
@@ -93,7 +117,7 @@ pub fn pdfblood_run(request: [u8]) -> Option<std.ffi.MutPtr<u8>> {
     let out = std.bytes.Bytes.new()
     // for the length of the rest
     out.push_u32_le(0)
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.tasks.PoolTasks, Processes } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, NoRandom, NoTerminal, std.tasks.PoolTasks, Processes } {
         let r = Request {}
         let args: Vec<std.bytes.Bytes> = []
         for _ in 0..r.number(request) {

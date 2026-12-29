@@ -67,6 +67,16 @@ export const CALLS = {
     return [both, await lib.rotate(both, 90, { pages: [1, 3], ...options }), await lib.selectPages(both, { keep: 'z-1', ...options }), await lib.split(both, { ranges: ['1-2', [2, 3]], ...options }),
       await lib.extractImages(await lib.fromHtml('<img src="logo.png">', { files: { 'logo.png': files['logo.png'] }, fonts: [] }))]
   },
+  async smaller (lib, files, said) {
+    const options = { onWarning: (m) => { said.push([m.partial, m.code, m.text]) } }
+    const out = []
+    for (const [name, data] of Object.entries(files).filter(([name]) => name.endsWith('.pdf') && !/^locked|password/.test(name))) {
+      for (const more of [{}, { for: 'archive' }, { for: 'screen' }, { dryRun: true }, { maxSize: 2000 }]) {
+        out.push([name, await lib.compress(data, { ...more, ...options }).catch((error) => [error.name, error.code, error.message])])
+      }
+    }
+    return out
+  },
   async forms (lib, files) {
     const form = files['N1-filled-form.pdf']
     const filled = await lib.fillForm(form, { t: 'Grace' })
@@ -128,6 +138,13 @@ export async function faults (lib, files) {
     if (deep !== null && !(deep.code === 'limit_exceeded' && deep.message.includes('nested too deeply'))) problems.push(`${page.slice(0, 60)}: ${deep.code} ${deep.message}`)
   }
   if (await text() !== want) problems.push('the file after a page that is too deep is not read as before')
+  // passwords have no place here, and nothing is done with them
+  const refused = { 'encrypt is': () => lib.encrypt(a, { password: 'geheim' }), 'decrypt is': () => lib.decrypt(files['locked.pdf'], { password: 'pass€' }), 'compress with a password is': () => lib.compress(files['locked.pdf'], { password: 'pass€' }),
+    'the file needs a password, and compress with a password is': () => lib.compress(files['locked.pdf']) }
+  for (const [what, call] of Object.entries(refused)) {
+    const e = await call().then(() => null, (e) => e)
+    if (e?.code !== 'unsupported_feature' || !(e instanceof lib.PdfbloodError) || !e.message.startsWith(`${what} not part of the WebAssembly version`)) problems.push(`${what} refused: ${e?.code} ${e?.message}`)
+  }
   // what is given up gives nothing, not even what is there already
   for (const what of ['extractMarkdown', 'info', 'inspect', 'links']) {
     for (const way of ['abort', 'close']) {
@@ -149,10 +166,18 @@ export async function faults (lib, files) {
   const second = await pdf.page(2).extractText()
   if (await pdf.page(3).extractText().catch(String) !== second) problems.push('the bytes of the caller are used after `open`')
   await pdf.close()
-  const rules = await lib.open(files['rules'], { strict: true })
-  const goes = await rules.page(2).continuesPage().then((n) => `gives ${n}`, (e) => e.code)
-  if (goes !== 'limit_exceeded') problems.push(`continuesPage ${goes}`)
-  await rules.close()
+  if (globalThis.navigator?.userAgent === 'Cloudflare-Workers') {
+    // A file of 60 MB is more than a Worker can hold, where all together may take 128. Cloudflare ends one that takes more, and `workerd` by
+    // itself does not: so what counts is that this is refused before, and that the next call works.
+    const large = await lib.open(files['rules']).then(() => null, (e) => e)
+    if (large?.code !== 'limit_exceeded' || !large.message.includes('too large for the memory')) problems.push(`a file larger than the place: ${large?.code} ${large?.message}`)
+    if (await text() !== want) problems.push('the file after one that is too large is not read as before')
+  } else {
+    const rules = await lib.open(files['rules'], { strict: true })
+    const goes = await rules.page(2).continuesPage().then((n) => `gives ${n}`, (e) => e.code)
+    if (goes !== 'limit_exceeded') problems.push(`continuesPage ${goes}`)
+    await rules.close()
+  }
   const many = await Promise.all(Array.from({ length: 50 }, text))
   if (many.some((one) => one !== want)) problems.push('many at once')
   // the clock of workerd stands still while a request computes, so nothing can come in between there

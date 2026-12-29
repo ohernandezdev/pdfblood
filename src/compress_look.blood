@@ -1,0 +1,553 @@
+// What a picture shows that has to stay readable: lines of letters, and every thin stroke that nobody could make out as one.
+//
+// Letters that are found say by their height how many pixels they need. But there is always print that is not found: slanted, written by
+// hand, pushed together, in a colour as bright as its ground. So the rule is the other way round: a picture may only lose what
+// letters need when it is clearly a photograph, soft all over. Thin strokes outside the lines that were found count as print,
+// whatever they are, and keep the pixels that such strokes need.
+namespace pdfblood
+
+/// What there is in a picture that has to stay readable, in its pixels; 0 for what it does not have.
+@derive(Copy)
+pub struct Letters {
+    /// How many letters there are, how high an x is among the small ones, and in the smallest line.
+    count: u64 = 0
+    small: f64 = 0.0
+    least: f64 = 0.0
+    /// How wide the thin strokes are that belong to no line.
+    stroke: f64 = 0.0
+    /// There are strokes that show by their colour only and are as bright as their ground. JPEG usually keeps colours less sharp than brightness.
+    hued: bool = false
+}
+
+/// The brightness of a picture, for looking at it.
+priv fn brightness(s: Samples) -> Vec<u8> {
+    if s.parts == 1 {
+        return s.data.clone()
+    }
+    let out: Vec<u8> = Vec.with_capacity(s.width * s.height)
+    for i in 0..s.width * s.height {
+        let at = i * s.parts
+        let v = (77 * s.data[at].to_u32() + 151 * s.data[at + 1].to_u32() + 28 * s.data[at + 2].to_u32()) >> 8
+        // four inks: black covers the others, and all of it is dark where the numbers are high, which does not matter here
+        out.push((if s.parts == 4 { std.num.min(v + s.data[at + 3].to_u32(), 255) } else { v }).to_u8())
+    }
+    out
+}
+
+/// How much higher than an x the marks of a line are: figures and capitals, and the usual mix of letters with and without a stem.
+const EVEN_HEIGHT: f64 = 1.45
+const MIXED_HEIGHT: f64 = 1.2
+/// A line with an x of fewer pixels than this cannot be read as it is: figures would be six pixels high. Dirt and dotted lines are.
+const NEVER_READ: f64 = 4.8
+/// This share of the letters may be smaller than what counts as the small ones: dots of an i, dirt, a stamp.
+const SMALLER_STILL: u64 = 20
+/// With more lines than this nobody looks which lie in others: then all count, and the picture keeps more than it needs.
+const LINES_COMPARED: u64 = 6000
+
+/// So much of the box around it a hole fills on average, in parts of a hundred: that of an o has 78. Figures have 35 to 60.
+const HOLE_FILLED: u32 = 65
+
+/// How much of `a` lies in `b`, in pixels.
+priv fn WritingLine.shared(a: WritingLine, b: WritingLine) -> u64 {
+    if a.x0 >= b.x1 || b.x0 >= a.x1 || a.y0 >= b.y1 || b.y0 >= a.y1 {
+        return 0
+    }
+    (std.num.min(a.x1, b.x1) - std.num.max(a.x0, b.x0)).to_u64() * (std.num.min(a.y1, b.y1) - std.num.max(a.y0, b.y0)).to_u64()
+}
+
+priv fn WritingLine.room(a: WritingLine) -> u64 {
+    (a.x1 - a.x0).to_u64() * (a.y1 - a.y0).to_u64()
+}
+
+/// The lines without those that are the white in the letters of other lines: the holes of an e or an R stand in rows as well, and are half as
+/// high as the letters. A hole is light where its letter is dark and has nothing in it; small print in the same shade stays, and so do figures in
+/// a row of boxes, which are the dark in something light. The lines are all of one direction.
+priv fn without_holes(lines: Vec<WritingLine>) -> Vec<WritingLine> {
+    if lines.len() > LINES_COMPARED {
+        return lines.clone()
+    }
+    let out: Vec<WritingLine> = []
+    for a in lines {
+        let own = a.room()
+        let hole = a.filled >= HOLE_FILLED && for b in lines {
+            if b.light != a.light && b.height * 10 >= a.height * 13 && a.shared(b) * 5 >= own * 4 {
+                break true
+            }
+        } else {
+            false
+        }
+        if !hole {
+            out.push(a)
+        }
+    }
+    out
+}
+
+/// The words of letters that touch, one long mark each, that have a line of the other direction over them. Alone a long mark can be a dash, but what lies
+/// below a line is print, and it may be smaller than the line says.
+priv fn below(words: Vec<WritingLine>, lines: Vec<WritingLine>) -> Vec<WritingLine> {
+    if lines.len() > LINES_COMPARED || words.len() > LINES_COMPARED {
+        return words.clone()
+    }
+    words.filter { w =>
+        for l in lines {
+            if w.shared(l) * 5 >= w.room() * 4 {
+                break true
+            }
+        } else {
+            false
+        }
+    }
+}
+
+/// The lines and groups without those whose marks have smaller marks of their kind inside: boxes with something in them.
+priv fn without_boxes(groups: Vec<WritingLine>, spots: Vec<MarkSpot>, width: u64, height: u64) -> Vec<WritingLine> {
+    // the marks in squares of 64 pixels
+    let across = width / 64 + 1
+    let squares: Vec<Vec<u32>> = []
+    for _ in 0..across * (height / 64 + 1) {
+        squares.push([])
+    }
+    for k in 0..spots.len() {
+        squares[spots[k].y.to_u64() / 64 * across + spots[k].x.to_u64() / 64].push(k.to_u32())
+    }
+    let out: Vec<WritingLine> = []
+    for g in groups {
+        let inside: u32 = 0
+        for r in g.y0.to_u64() / 64..std.num.min(g.y1.to_u64(), height - 1) / 64 + 1 {
+            for c in g.x0.to_u64() / 64..std.num.min(g.x1.to_u64(), width - 1) / 64 + 1 {
+                for k in squares[r * across + c] {
+                    let m = spots[k.to_u64()]
+                    if m.light == g.light && m.height * 5 < g.height * 4 && m.x >= g.x0 && m.x <= g.x1 && m.y >= g.y0 && m.y <= g.y1 {
+                        inside += 1
+                    }
+                }
+            }
+        }
+        // a point among figures is no box
+        if inside * 2 < g.marks {
+            out.push(g)
+        }
+    }
+    out
+}
+
+/// A plane lying on its side: what was a column is a row.
+priv fn on_its_side(grey: [u8], width: u64, height: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(grey.len(), 0u8)
+    let from: u64 = 0
+    // some rows at a time, which stay in the cache
+    while from < height {
+        let to = std.num.min(from + 32, height)
+        for x in 0..width {
+            for y in from..to {
+                out[x * height + y] = grey[y * width + x]
+            }
+        }
+        from = to
+    }
+    out
+}
+
+/// The letters of a picture, and its strokes that are in no line.
+pub fn letters_seen_in(s: Samples) -> Letters {
+    let grey = brightness(s)
+    let level: Vec<WritingLine> = []
+    let spots: Vec<MarkSpot> = []
+    writing_lines(grey, s.width, s.height, true, mut level, mut spots)
+    // tables stand on their side beside upright print, so both ways are looked at
+    let upright: Vec<WritingLine> = []
+    let others: Vec<MarkSpot> = []
+    writing_lines(on_its_side(grey, s.width, s.height), s.height, s.width, true, mut upright, mut others)
+    upright = upright.map(turned)
+    let groups = level.filter { l => l.short }
+    let words = groups.filter { l => l.letters >= 4 }
+    let turned_words = upright.filter { l => l.short && l.letters >= 4 }
+    level = level.filter { l => !l.short }
+    upright = upright.filter { l => !l.short }
+    // Figures that stand below each other look like a line too, and nothing tells for certain which way is the right one. So all count, and the
+    // smaller letters decide.
+    let sound = without_holes(level)
+    for l in without_holes(upright) {
+        sound.push(l)
+    }
+    for l in below(words, upright) {
+        sound.push(l)
+    }
+    for l in below(turned_words, level) {
+        sound.push(l)
+    }
+    let lines = without_boxes(sound.filter { l => l.alike }, spots, s.width, s.height)
+    for l in sound {
+        if !l.alike {
+            lines.push(l)
+        }
+    }
+    let out = Letters { count: letters_in(lines) }
+    let seen: u64 = 0
+    let least: u32 = 0
+    let heights: Vec<f64> = lines.map { l => l.height.to_f64() / (if l.even { EVEN_HEIGHT } else { MIXED_HEIGHT }) }
+    for i in sorted_order(lines.len(), { a, b => heights[a] > heights[b] }) {
+        if out.least == 0.0 && heights[i] >= NEVER_READ {
+            out.least = heights[i]
+            least = lines[i].height
+        }
+        seen += lines[i].letters.to_u64()
+        if out.small == 0.0 && seen * SMALLER_STILL >= out.count {
+            out.small = heights[i]
+        }
+    }
+    if least > 0 {
+        // what is as high as the smallest line at least needs no more than the lines do
+        for g in without_boxes(groups.filter { g => g.height >= least }, spots, s.width, s.height) {
+            lines.push(g)
+        }
+    }
+    out.look_for_strokes(s, grey, lines)
+    out
+}
+
+// ---- Strokes ----
+
+/// How much lighter it has to be on both sides of a dark stroke, or darker on both sides of a light one, after the picture was softened a little.
+/// Fainter print than this can hardly be seen; the noise of scans mostly stays below.
+const STROKE_STEP: i32 = 10
+/// Beside strong ink the paper is uneven, and the edges of thick lines are: there it has to be this part of the whole range of a square.
+const STROKE_PART: i32 = 8
+/// Both sides are looked for within so many pixels. Wider strokes are looked for in a third of the size.
+const STROKE_REACH: u64 = 12
+/// Strokes are counted in squares of so many pixels.
+pub const PATCH: u64 = 32
+/// A square has strokes when it has so many pixels of them: two small figures, or one that is not so small.
+const PATCH_INK: u32 = 24
+/// The marks of a line are at most so many times higher than its strokes are wide, in the lightest of 15 fonts. Thinner strokes inside the line are
+/// something else: small print between large letters, or print that was taken for a line of large ones.
+const HEIGHT_OF_STROKES: u64 = 15
+/// No stroke is measured as less than this.
+const THINNEST: u8 = 2
+/// A stroke that is so much longer than twelve times its width is a line of a table or the edge of the paper, and no part of a letter.
+const RULE_LENGTH: u64 = 40
+
+/// Looks for the thin strokes of a picture in its brightness and in each of its colours.
+priv fn Letters.look_for_strokes(mut l: Letters, s: Samples, grey: Vec<u8>, lines: Vec<WritingLine>) {
+    let whole = cover_of(s.width, s.height, 1, lines)
+    let third = cover_of(s.width / 3, s.height / 3, 3, lines)
+    let seen = [strokes_of(grey.view_of(), s.width, s.height, 1, whole), strokes_in_third(grey.view_of(), s, third)]
+    for one in seen {
+        l.stroke = smaller_of(l.stroke, thinnest_of(one))
+    }
+    // a scan of black print in three equal colours has no more to show
+    let coloured: u32 = if s.parts == 4 { PATCH_INK } else { 0 }
+    if s.parts == 3 {
+        for i in 0..s.width * s.height {
+            let g = s.data[i * 3 + 1].to_i32()
+            if std.i32.abs(s.data[i * 3].to_i32() - g) > STROKE_STEP || std.i32.abs(s.data[i * 3 + 2].to_i32() - g) > STROKE_STEP {
+                coloured += 1
+                if coloured == PATCH_INK {
+                    break
+                }
+            }
+        }
+    }
+    if coloured < PATCH_INK {
+        return
+    }
+    for p in 0..s.parts {
+        if l.hued && l.stroke > 0.0 && l.stroke <= STROKE_PIXELS {
+            // it keeps all its pixels and its colours already
+            return
+        }
+        let plane: Vec<u8> = Vec.with_capacity(s.width * s.height)
+        for i in 0..s.width * s.height {
+            plane.push(s.data[i * s.parts + p])
+        }
+        let found = [strokes_of(plane.view_of(), s.width, s.height, 1, whole), strokes_in_third(plane.view_of(), s, third)]
+        for k in 0u64..2 {
+            l.stroke = smaller_of(l.stroke, thinnest_of(found[k]))
+            // red letters on a green ground can be as bright as it
+            for i in 0..found[k].len() {
+                l.hued = l.hued || found[k][i] != 0 && seen[k][i] == 0
+            }
+        }
+    }
+}
+
+/// The strokes that are wider, in a third of the size.
+priv fn strokes_in_third(plane: [u8], s: Samples, cover: Cover) -> Vec<u64> {
+    if s.width < 96 || s.height < 96 {
+        return []
+    }
+    strokes_of(in_third(plane, s.width, s.height).view_of(), s.width / 3, s.height / 3, 3, cover)
+}
+
+/// How wide the strokes are in the square that has the thinnest, 0 without any. No square is forgiven as chance: a page number fills but one or two.
+priv fn thinnest_of(widths: Vec<u64>) -> f64 {
+    let least: u64 = 0
+    for w in widths {
+        least = if least == 0 || w != 0 && w < least { w } else { least }
+    }
+    least.to_f64()
+}
+
+/// A plane with each pixel mixed with its neighbours, one part of four on both sides.
+@overflow(wrap)
+priv fn softened(data: [u8], width: u64, height: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(width * height, 0u8)
+    // the sums of three rows, with the first and the last once more at the ends
+    let sums: Vec<u16> = Vec.filled(width + 2, 0u16)
+    for y in 0..height {
+        let row = data[y * width..(y + 1) * width]
+        let high = y.saturating_sub(1) * width
+        let up = data[high..high + width]
+        let low = std.num.min(y + 1, height - 1) * width
+        let down = data[low..low + width]
+        for x in 0..width {
+            sums[x + 1] = up[x].to_u16() + 2 * row[x].to_u16() + down[x].to_u16()
+        }
+        sums[0] = sums[1]
+        sums[width + 1] = sums[width]
+        for x in 0..width {
+            out[y * width + x] = ((sums[x] + 2 * sums[x + 1] + sums[x + 2] + 8) >> 4).to_u8()
+        }
+    }
+    out
+}
+
+/// A plane in a third of its size: each pixel is the mean of nine.
+@overflow(wrap)
+priv fn in_third(data: [u8], width: u64, height: u64) -> Vec<u8> {
+    let across = width / 3
+    let out: Vec<u8> = Vec.with_capacity(across * (height / 3))
+    for y in 0..height / 3 {
+        let one = data[3 * y * width..(3 * y + 1) * width]
+        let two = data[(3 * y + 1) * width..(3 * y + 2) * width]
+        let three = data[(3 * y + 2) * width..(3 * y + 3) * width]
+        for x in 0..across {
+            let k = 3 * x
+            let sum = one[k].to_u32() + one[k + 1].to_u32() + one[k + 2].to_u32() + two[k].to_u32() + two[k + 1].to_u32() + two[k + 2].to_u32() + three[k].to_u32() + three[k + 1].to_u32() + three[k + 2].to_u32()
+            out.push((sum / 9).to_u8())
+        }
+    }
+    out
+}
+
+/// How wide the stroke is that goes through the pixel at `at`, measured in steps of `step`, with `before` and `after` pixels on its sides; 0 for none.
+/// Both sides have to be `far` lighter or darker.
+@inline
+priv fn width_at(data: [u8], at: u64, step: u64, before: u64, after: u64, far: i32) -> u8 {
+    let v = data[at].to_i32()
+    let left = std.num.min(before, STROKE_REACH)
+    let right = std.num.min(after, STROKE_REACH)
+    let dark: u64 = 0
+    let light: u64 = 0
+    for k in 1..left + 1 {
+        let d = data[at - k * step].to_i32() - v
+        if d >= far && dark == 0 {
+            dark = k
+        }
+        if d <= 0 - far && light == 0 {
+            light = k
+        }
+        if dark != 0 && light != 0 {
+            break
+        }
+    }
+    if dark == 0 && light == 0 {
+        return 0
+    }
+    let best = STROKE_REACH + 1
+    for k in 1..right + 1 {
+        let d = data[at + k * step].to_i32() - v
+        if d >= far && dark != 0 {
+            best = std.num.min(best, dark + k - 1)
+            dark = 0
+        }
+        if d <= 0 - far && light != 0 {
+            best = std.num.min(best, light + k - 1)
+            light = 0
+        }
+        if dark == 0 && light == 0 {
+            break
+        }
+    }
+    if best > STROKE_REACH { 0 } else { best.to_u8() }
+}
+
+/// Where the lines are in a plane, at one of its sizes.
+priv struct Cover {
+    /// How wide a stroke has to be at each pixel to belong to the line there; 255 where there is no line.
+    least: Vec<u8>
+    /// The squares where a stroke can be thinner than that.
+    open: Vec<bool>
+}
+
+priv fn cover_of(width: u64, height: u64, scale: u64, lines: Vec<WritingLine>) -> Cover {
+    let covered: Vec<u8> = Vec.filled(width * height, 255u8)
+    for l in lines {
+        let least = (l.height.to_u64() / scale / HEIGHT_OF_STROKES).to_u8()
+        // with the points and tails that stick out
+        let more = l.height.to_u64() / 2
+        let x0 = l.x0.to_u64().saturating_sub(more) / scale
+        let x1 = std.num.min((l.x1.to_u64() + more) / scale + 1, width)
+        for y in l.y0.to_u64().saturating_sub(more) / scale..std.num.min((l.y1.to_u64() + more) / scale + 1, height) {
+            for x in x0..x1 {
+                covered[y * width + x] = std.num.min(covered[y * width + x], least)
+            }
+        }
+    }
+    let across = (width + PATCH - 1) / PATCH
+    let open: Vec<bool> = Vec.filled(across * ((height + PATCH - 1) / PATCH), false)
+    for y in 0..height {
+        for c in 0..across {
+            let most: u8 = 0
+            for v in covered[y * width + c * PATCH..y * width + std.num.min((c + 1) * PATCH, width)] {
+                most = std.num.max(most, v)
+            }
+            if most > THINNEST {
+                open[y / PATCH * across + c] = true
+            }
+        }
+    }
+    Cover { least: covered, open }
+}
+
+/// How wide the strokes usually are in each square of a plane, 0 in those without any.
+priv fn strokes_of(plane: [u8], width: u64, height: u64, scale: u64, cover: Cover) -> Vec<u64> {
+    let soft = softened(plane, width, height)
+    let data: [u8] = soft.view_of()
+    let across = (width + PATCH - 1) / PATCH
+    let rows = (height + PATCH - 1) / PATCH
+    // squares where nothing changes are most of a page
+    let low: Vec<u8> = Vec.filled(across * rows, 255u8)
+    let high: Vec<u8> = Vec.filled(across * rows, 0u8)
+    for y in 0..height {
+        for c in 0..across {
+            let k = y / PATCH * across + c
+            let least = low[k]
+            let most = high[k]
+            for v in data[y * width + c * PATCH..y * width + std.num.min((c + 1) * PATCH, width)] {
+                least = std.num.min(least, v)
+                most = std.num.max(most, v)
+            }
+            low[k] = least
+            high[k] = most
+        }
+    }
+    // the width of the stroke at each pixel, across for strokes that go down, in columns, and down for those that go across, in rows
+    let upright: Vec<u8> = Vec.filled(width * height, 0u8)
+    let level: Vec<u8> = Vec.filled(width * height, 0u8)
+    let in_column: Vec<bool> = Vec.filled(width, false)
+    let in_row: Vec<bool> = Vec.filled(height, false)
+    for r in 0..rows {
+        for c in 0..across {
+            if !cover.open[r * across + c] {
+                continue
+            }
+            // strokes that lie on the border of two squares are seen from the next one too
+            let least = 255u8
+            let most = 0u8
+            for i in r.saturating_sub(1)..std.num.min(r + 2, rows) {
+                for k in c.saturating_sub(1)..std.num.min(c + 2, across) {
+                    least = std.num.min(least, low[i * across + k])
+                    most = std.num.max(most, high[i * across + k])
+                }
+            }
+            if most.to_i32() - least.to_i32() < STROKE_STEP {
+                continue
+            }
+            let own = (high[r * across + c].to_i32() - low[r * across + c].to_i32()) / STROKE_PART
+            let far = std.num.max(STROKE_STEP, own)
+            for y in r * PATCH..std.num.min((r + 1) * PATCH, height) {
+                for x in c * PATCH..std.num.min((c + 1) * PATCH, width) {
+                    let at = y * width + x
+                    // where the line has thin letters nothing can be thinner
+                    if cover.least[at] > THINNEST {
+                        let one = width_at(data, at, 1, x, width - 1 - x, far)
+                        if one != 0 {
+                            upright[x * height + y] = one
+                            in_column[x] = true
+                        }
+                        let two = width_at(data, at, width, y, height - 1 - y, far)
+                        if two != 0 {
+                            level[at] = two
+                            in_row[y] = true
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // in each square the strokes outside of lines and those in lines
+    let counts: Vec<u32> = Vec.filled(across * rows * SLOTS, 0u32)
+    // a stroke goes on for some pixels, noise does not, and lines of tables go on for ever
+    for x in 0..width {
+        if in_column[x] {
+            count_strokes(upright.view_of()[x * height..(x + 1) * height], cover.least.view_of(), x, width, width, across, mut counts)
+        }
+    }
+    for y in 0..height {
+        if in_row[y] {
+            count_strokes(level.view_of()[y * width..(y + 1) * width], cover.least.view_of(), y * width, 1, width, across, mut counts)
+        }
+    }
+    let widths: Vec<u64> = []
+    for at in 0..across * rows {
+        let own = usual_width(counts.view_of()[at * SLOTS..at * SLOTS + WIDTHS])
+        let inner = usual_width(counts.view_of()[at * SLOTS + WIDTHS..at * SLOTS + 2 * WIDTHS])
+        // the strokes in a line only count when they are too thin for it
+        let thin = inner != 0 && inner < counts[at * SLOTS + 2 * WIDTHS].to_u64()
+        widths.push((if thin && (own == 0 || inner < own) { inner } else { own }) * scale)
+    }
+    widths
+}
+
+/// The numbers for each square: strokes of each width, outside and inside of lines, and how wide the strokes of the line have to be.
+const WIDTHS: u64 = STROKE_REACH + 1
+const SLOTS: u64 = 2 * WIDTHS + 1
+
+/// How wide the thin strokes of a square are, 0 when there are too few. An eighth of all may be thinner, as their ends are. The room between
+/// strokes is counted too and is wider, so more would make a single number look thicker than it is.
+priv fn usual_width(counts: [u32]) -> u64 {
+    let all: u32 = 0
+    for n in counts {
+        all += n
+    }
+    if all < PATCH_INK {
+        return 0
+    }
+    let seen: u32 = 0
+    for k in 0..counts.len() {
+        seen += counts[k]
+        if seen * 8 >= all {
+            return k
+        }
+    }
+    0
+}
+
+/// Counts the strokes along one row or column, whose pixels lie `step` apart from `from` on, in the squares where they lie.
+priv fn count_strokes(found: [u8], covered: [u8], from: u64, step: u64, width: u64, across: u64, mut counts: Vec<u32>) {
+    let start: u64 = 0
+    let sum: u64 = 0
+    for i in 0..found.len() + 1 {
+        let own = if i < found.len() { found[i] } else { 0u8 }
+        if own != 0 {
+            sum += own.to_u64()
+            continue
+        }
+        let long = i - start
+        if long >= 3 && long < RULE_LENGTH + 12 * sum / long {
+            for k in start..i {
+                let at = from + k * step
+                let square = (at / width / PATCH * across + at % width / PATCH) * SLOTS
+                let inside = covered[at] != 255
+                counts[square + (if inside { WIDTHS } else { 0 }) + found[k].to_u64()] += 1
+                if inside {
+                    counts[square + 2 * WIDTHS] = std.num.max(counts[square + 2 * WIDTHS], covered[at].to_u32())
+                }
+            }
+        }
+        start = i + 1
+        sum = 0
+    }
+}

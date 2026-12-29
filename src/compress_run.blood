@@ -1,0 +1,437 @@
+// A run of `compress` over one document: reads what it holds, packs every stream anew, takes together what is the same, and
+// writes the result.
+namespace pdfblood
+
+/// What the streams that are worked on at the same time may take, by a guess of what each does.
+const PACKED_TOGETHER: u64 = 201_326_592
+/// Work that may go into one file, in bytes and samples unpacked: this much, and more for each of its bytes. Real files take less than
+/// 100 for each; data that was made to unpack to a thousand times its size stays as it is from there on.
+const MOST_WORK: u64 = 8_000_000_000
+const MOST_WORK_PER_BYTE: u64 = 400
+
+pub fn most_work(size: u64) -> u64 {
+    MOST_WORK + MOST_WORK_PER_BYTE * size
+}
+
+/// How the last filter of a chain is one for pictures.
+priv fn codec_of(mut doc: Document, h: u32, steps: Vec<FilterStep>) -> u8 {
+    if steps.len() == 0 || steps[steps.len() - 1].filter != FILTER_IMAGE {
+        return STAYS_NONE
+    }
+    let filter = doc.get(h, "Filter")
+    if doc.objs.kind(filter) == .Array {
+        filter = doc.item(filter, doc.objs.array_len(filter) - 1)
+    }
+    if doc.objs.is_name(filter, "DCTDecode") || doc.objs.is_name(filter, "DCT") { STAYS_JPEG } else { STAYS_CODED }
+}
+
+/// What it takes to pack a stream anew; none when nothing can be made of it.
+priv fn Graph.parcel(mut g: Graph, mut doc: Document, i: u64, archival: bool, thorough: bool) -> Option<Parcel> {
+    let num = g.items[i].num
+    let h = doc.resolve(doc.load(num.to_u64()))
+    let held: Vec<u8> = []
+    let place = doc.encoded_stream(h, mut held)
+    let raw: Vec<u8> = if place is .Some(p) { doc.data.view_of()[p.0..p.0 + p.1].to_vec() } else { held }
+    g.items[i].before = raw.len()
+    g.items[i].after = raw.len()
+    g.items[i].digest = std.hash.xxh64(raw, 0)
+    let status: u32 = 0
+    let steps = doc.filter_steps(h, mut status)
+    let filter = doc.get(h, "Filter")
+    let named = if doc.objs.kind(filter) == .Array { doc.objs.array_len(filter) } else if doc.objs.is_null(filter) { 0 } else { 1 }
+    let cut = doc.objs.stream_data(h) is .Some(info) && info.cut
+    if status != 0 || cut || named != steps.len() || doc.objs.lookup(h, "F") != 0 || raw.len() > MAX_STREAM {
+        return .None
+    }
+    for k in 0..steps.len() {
+        if steps[k].filter == FILTER_UNKNOWN || (steps[k].filter == FILTER_IMAGE && k + 1 < steps.len()) {
+            return .None
+        }
+    }
+    let p = Parcel { item: i.to_u32(), raw, steps, codec: codec_of(mut doc, h, steps), thorough }
+    p.entries_len = g.items[i].to - g.items[i].filters_from
+    p.open = archival && num == g.open
+    if p.codec == STAYS_JPEG || (p.codec != STAYS_NONE && p.steps.len() > 1) {
+        // its parameters can hold references, which only the text of the item has: a codec with some stays as it is
+        let parms = doc.get(h, "DecodeParms")
+        if doc.objs.kind(parms) == .Array {
+            parms = doc.item(parms, p.steps.len() - 1)
+        }
+        let last = if doc.objs.kind(filter) == .Array { doc.item(filter, p.steps.len() - 1) } else { filter }
+        put(mut p.codec_entries, "/Filter")
+        put_name(mut p.codec_entries, doc.objs.bytes(last))
+        if p.codec == STAYS_JPEG && doc.get_int(parms, "ColorTransform") is .Some(way) {
+            put(mut p.codec_entries, "/DecodeParms<</ColorTransform")
+            put_int(mut p.codec_entries, way)
+            put(mut p.codec_entries, ">>")
+        } else if doc.objs.dict_of(parms) != 0 && p.codec != STAYS_JPEG {
+            return .None
+        }
+    }
+    p.font = g.items[i].kind == KIND_FONT
+    p.upright = g.upright
+    p.says_length = doc.objs.lookup(h, "Length1") != 0 && doc.objs.lookup(h, "Length2") == 0
+    if g.items[i].kind == KIND_PICTURE {
+        let width = doc.get_int(h, "Width") ?? 0
+        let height = doc.get_int(h, "Height") ?? 0
+        if width < 1 || height < 1 || width > 1_000_000 || height > 1_000_000 {
+            return .None
+        }
+        p.width = width.to_u64()
+        p.height = height.to_u64()
+        p.bits = if doc.objs.boolean(doc.get(h, "ImageMask")) ?? false { 1 } else { (doc.get_int(h, "BitsPerComponent") ?? 0).to_u64() }
+    }
+    .Some(p)
+}
+
+/// Packs all streams, many at a time.
+priv fn Graph.pack_all(mut g: Graph, mut doc: Document, archival: bool, thorough: bool) needs { std.tasks.Tasks } {
+    let next: u64 = 0
+    let left = most_work(doc.data.len())
+    // as much as there is, and something for streams that are encrypted or that a damaged file has twice
+    let there = 2 * doc.data.len() + 1_048_576
+    while next < g.items.len() {
+        let parcels: Vec<Parcel> = []
+        let size: u64 = 0
+        while next < g.items.len() && size < PACKED_TOGETHER {
+            if g.items[next].is_stream {
+                let scanned = doc.scanned
+                let mark = doc.pass_by()
+                let parcel = g.parcel(mut doc, next, archival, thorough)
+                if g.items[next].before > there {
+                    doc.let_go(mark, scanned)
+                    g.overlaps = true
+                    return
+                }
+                there -= g.items[next].before
+                if parcel is .Some(p) {
+                    if left > 0 {
+                        size += p.cost()
+                        parcels.push(p)
+                    }
+                }
+                doc.let_go(mark, scanned)
+            }
+            next += 1
+        }
+        let made = std.tasks.par_map_dynamic(parcels, 1) { p => p.pack() }
+        for k in 0..parcels.len() {
+            left -= std.num.min(left, made[k].work)
+            g.damaged += if made[k].damaged { 1 } else { 0 }
+            if made[k].better is .Some(r) {
+                let i = parcels[k].item.to_u64()
+                g.items[i].digest = std.hash.xxh64(r.data, 1)
+                g.repack(i, r.data.clone(), r.entries)
+            }
+        }
+    }
+    g.limited = left == 0
+}
+
+/// The data of an item as it goes into the new file, for comparing.
+@inline(never)
+priv fn Graph.data_of(g: Graph, mut doc: Document, i: u32, mut held: Vec<u8>) {
+    if g.items[i.to_u64()].packed is .Some(data) {
+        held = data.clone()
+        return
+    }
+    let scanned = doc.scanned
+    let mark = doc.pass_by()
+    let h = doc.resolve(doc.load(g.items[i.to_u64()].num.to_u64()))
+    let place = doc.encoded_stream(h, mut held)
+    if place is .Some(p) {
+        held = doc.data.view_of()[p.0..p.0 + p.1].to_vec()
+    }
+    doc.let_go(mark, scanned)
+}
+
+/// Writes the document smaller.
+pub fn Plan.write_smaller(p: Plan, o: EditOptions, mut s: Source, place: Destination, job: Job, secrets: Secrets, mut r: Outcome) -> Renewed needs { Processes, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.tasks.Tasks } fails { PdfError } {
+    // a file that needed a password keeps one
+    let locked = s.doc.is_encrypted() && !o.anew.unlocks && !s.doc.opens_freely()
+    // no part of PDF/A allows encryption, so whatever the metadata claims does not hold
+    let archival = s.archive_part > 0 && !locked
+    let opened = s.archive_part == 1 && !locked
+    let version = s.version(if locked { 7 } else if opened { 4 } else { 5 })
+    let g = read_graph(mut s.doc, s.nameless(), if locked && version.0 == 1 { s.extensions() } else { [] })
+    let metadata = s.doc.objs.node(s.doc.objs.lookup(s.doc.catalog(), "Metadata"))
+    g.open = if metadata.kind == .Ref { metadata.a } else { 0 }
+    if s.wants() is .Some(_) {
+        return Renewed {}
+    }
+    g.pack_all(mut s.doc, archival, o.anew.purpose == FOR_ARCHIVE)
+    if g.overlaps {
+        fail PdfError.new(.LimitExceeded, "the streams of this file lie over each other: written one by one they would be many times as large as the file; nothing was written")
+    }
+    g.pack_bits(mut s.doc)
+    let wanted: Option<Detail> = if o.anew.purpose == FOR_SCREEN { .Some(LEVEL_SCREEN) } else if o.anew.purpose == FOR_PRINT { .Some(LEVEL_PRINT) } else { .None }
+    let options = PdfWriterOptions { packed: !opened, major: version.0, minor: version.1, pack_objects: 1000, pack_bytes: 1_048_576 }
+    let shrunk: Option<Shrunk> = .None
+    if o.anew.most > 0 {
+        // what it takes without any loss
+        // encryption takes up to 32 bytes for each stream, and some 700 for its dictionary
+        let more: u64 = if locked { 1024 + 48 * g.count_streams() } else { 0 }
+        let now = g.measure(mut s, options) + more
+        if now > o.anew.most {
+            let seen = seen_pictures(mut s, g)
+            g.find_letters(mut s.doc, mut seen)
+            let fits = false
+            // the few bytes that a change of sizes brings elsewhere
+            let found = g.fit(mut s.doc, seen, wanted, now, o.anew.most - std.num.min(o.anew.most, 256), mut fits)
+            if !fits {
+                fail PdfError.new(.LimitExceeded, "the file cannot be brought to ${o.anew.most} bytes: it still has ${now - found.saved} where its pictures have as little detail as is safe; with less, figures in them could be taken for others. Nothing was written")
+            }
+            g.apply(found)
+            shrunk = .Some(found)
+        }
+    }
+    if shrunk is .None && wanted is .Some(w) {
+        g.settle(mut s.doc)
+        let seen = seen_pictures(mut s, g)
+        g.find_letters(mut s.doc, mut seen)
+        let made = g.shrink_all(mut s.doc, seen, w)
+        g.apply(made)
+        shrunk = .Some(made)
+    }
+    // what nobody wants to keep goes nowhere
+    let where_to = place.clone()
+    where_to.stdout = where_to.stdout || o.anew.dry_run
+    let file = p.begin_file(where_to)?
+    let w = PdfWriter.new(options)
+    let alone = true
+    if locked {
+        let lock = try lock_again(mut s.doc, secrets)
+        match move lock {
+            .Ok(l) => {
+                w.lock = l.0
+                alone = l.1
+            }
+            .Err(e) => {
+                file.abandon()
+                fail e
+            }
+        }
+    }
+    let needed = g.write_all(mut s, mut w) { w => file.take(mut w, []) }
+    w.lock.forget()
+    if s.wants() is .Some(_) {
+        file.abandon()
+        return Renewed {}
+    }
+    let before = s.doc.data.len()
+    let bytes = w.position()
+    r.damaged(job, g.doubtful, g.cut)
+    if s.doc.limit_hits > 0 {
+        r.status = 6
+        message_line(mut r.err, job, "error", "limit_exceeded", "a limit was reached; part of the file is missing")
+    }
+    if g.lost > 0 {
+        r.status = 6
+        message_line(mut r.err, job, "error", "damaged_file", if g.lost == 1 { "1 object of the file could not be read and is missing" } else { "${g.lost} objects of the file could not be read and are missing" })
+    }
+    if o.anew.most > 0 && bytes > o.anew.most {
+        file.abandon()
+        fail PdfError.new(.LimitExceeded, "the file cannot be brought to ${o.anew.most} bytes; nothing was written")
+    }
+    // what loses its encryption is written anew, whatever its size
+    let stays = bytes >= before && (locked || !s.doc.is_encrypted())
+    if !stays && file.look_back(mut w, []) is .Some(all) && s.lost_page(move all, secrets.main) is .Some(page) {
+        file.abandon()
+        fail PdfError.new(.InvalidPdf, "page $page can be read in the file and would not be the same in a smaller one, which the damage of the file can bring about; nothing was written")
+    }
+    if o.anew.dry_run {
+        file.abandon()
+    } else if stays {
+        file.abandon()
+        let copy = PdfWriter.new(PdfWriterOptions {})
+        copy.out = s.doc.data.clone()
+        let again = p.begin_file(place)?
+        let _ = p.commit_file(again, mut copy, [])?
+    } else {
+        let _ = p.commit_file(file, mut w, [])?
+    }
+    let made = Renewed { bytes: if stays { before } else { bytes } }
+    if stays {
+        r.note(job, "nothing in the file can be made smaller: it is copied as it is")
+    }
+    if locked {
+        made.fields.push_str(",\"encrypted\":true")
+        if !stays {
+            r.note(job, "the output is encrypted as the file is, now with AES-256, and opens with the password that was given and no other")
+            if secrets.main is .Some(word) && is_changed(word) {
+                r.note(job, CHANGED_WORDS)
+            }
+            if secrets.main is .Some(word) && fails_on_macs(word, alone) {
+                r.note(job, NOT_ON_MACS)
+            }
+        }
+    } else if s.doc.is_encrypted() && !o.anew.unlocks {
+        // it opened without a password
+        r.warn(job, unlocked_words(mut s.doc))
+    }
+    if !stays {
+        g.left_out(mut r, job, needed)
+    }
+    g.tell_bytes(needed, before, made.bytes, stays, mut made)
+    if shrunk is .Some(d) && !stays && d.list.len() > 0 {
+        let n = d.list.len()
+        // letters keep more pixels than a photograph, so it is told from where to where
+        let dense: Vec<u64> = d.list.map({ one => std.f64.to_u64(std.f64.round(one.1.density)) })
+        let fine: Vec<u64> = d.list.filter({ one => one.1.quality > 0 }).map({ one => one.1.quality })
+        made.fields.push_str(",\"pictures_with_less_detail\":{\"count\":")
+        made.fields.push_u64(n)
+        made.lines.push_str("  ${if n == 1 { "1 picture has" } else { "$n pictures have" }} less detail: ")
+        made.lines.push_str("${from_to(mut made.fields, "pixels_per_inch", dense)} pixels an inch")
+        if fine.len() > 0 {
+            made.lines.push_str(", JPEG quality ${from_to(mut made.fields, "quality", fine)}")
+        }
+        made.fields.push_str("}")
+        made.lines.push_str("\n")
+    }
+    made
+}
+
+/// The least and the most of a list: `"name":[least,most]` in the JSON, and in words what is returned.
+priv fn from_to(mut fields: std.bytes.Bytes, name: str, list: Vec<u64>) -> str {
+    let least = list[0]
+    let most = list[0]
+    for one in list {
+        least = std.num.min(least, one)
+        most = std.num.max(most, one)
+    }
+    fields.push_str(",\"$name\":[$least,$most]")
+    if least == most { "$least" } else { "$least to $most" }
+}
+
+/// Finds what is the same, and looks at the data of streams byte by byte before it is believed.
+@inline(never)
+priv fn Graph.settle(mut g: Graph, mut doc: Document) {
+    let a: Vec<u8> = []
+    let b: Vec<u8> = []
+    g.merge()
+    for i in 0..g.items.len() {
+        if g.items[i].is_stream && g.same_as[i] != i.to_u32() {
+            g.data_of(mut doc, g.same_as[i], mut a)
+            g.data_of(mut doc, i.to_u32(), mut b)
+            if !std.bytes.eq(a, b) {
+                g.part()
+                break
+            }
+        }
+    }
+}
+
+/// Finds what is the same, and writes all that is needed. `take` gets the writer now and then, and says whether to go on. The items
+/// that were written.
+priv fn Graph.write_all(mut g: Graph, mut s: Source, mut w: PdfWriter, take: (mut PdfWriter) -> bool) -> Vec<bool> {
+    g.settle(mut s.doc)
+    let a: Vec<u8> = []
+    let needed = g.needed()
+    let numbers: Vec<u32> = Vec.filled(g.items.len(), 0u32)
+    // programs write what belongs together, and looks alike, one behind the other
+    let order = sorted_order(g.items.len()) { a, b => g.items[a].num > g.items[b].num }
+    for i in order {
+        if needed[i] {
+            numbers[i] = w.reserve()
+        }
+    }
+    let root = numbers[g.same_as[g.root.to_u64()].to_u64()]
+    w.catalog = root
+    let body: Vec<u8> = []
+    for i in order {
+        if !needed[i] {
+            continue
+        }
+        body.clear()
+        g.write_value(i, numbers, mut body)
+        if !g.items[i].is_stream {
+            w.add(numbers[i], body)
+        } else if g.items[i].packed is .Some(data) {
+            w.add_encoded(numbers[i], body, data)
+        } else {
+            g.data_of(mut s.doc, i.to_u32(), mut a)
+            w.add_encoded(numbers[i], body, a)
+        }
+        if !take(mut w) {
+            break
+        }
+    }
+    w.finish(root, if g.info == 0 { 0 } else { numbers[g.same_as[g.info.to_u64() - 1].to_u64()] }, s.doc.id0.view_of())
+    needed
+}
+
+priv fn Graph.count_streams(g: Graph) -> u64 {
+    let n: u64 = 0
+    for item in g.items {
+        n += if item.is_stream { 1 } else { 0 }
+    }
+    n
+}
+
+/// How long the new file is as things are.
+priv fn Graph.measure(mut g: Graph, mut s: Source, options: PdfWriterOptions) -> u64 {
+    let w = PdfWriter.new(options)
+    let _ = g.write_all(mut s, mut w) { w =>
+        w.hand_on() { _bytes, _from, _len, _digest => true }
+    }
+    w.position()
+}
+
+/// Says what is not in the new file any more.
+priv fn Graph.left_out(g: Graph, mut r: Outcome, job: Job, needed: Vec<bool>) {
+    if g.thumbnails > 0 {
+        r.note(job, "left out: ${if g.thumbnails == 1 { "1 small picture of a page" } else { "${g.thumbnails} small pictures of pages" }}, which viewers make themselves")
+    }
+    if g.damaged > 0 {
+        r.note(job, "the data of ${if g.damaged == 1 { "1 object is" } else { "${g.damaged} objects is" }} damaged, and stays as it was")
+    }
+    if g.limited {
+        r.note(job, "the data of this file unpacks to far more than its size: some of it stays as it was")
+    }
+    if g.private_data > 0 {
+        r.note(job, "left out: private data of the programs that made the file")
+    }
+}
+
+const KIND_NAMES: [str; 4] = ["other", "pictures", "fonts", "content"]
+
+/// Where the bytes were and are: for people a line for each kind that takes some, for programs all of them.
+priv fn Graph.tell_bytes(g: Graph, needed: Vec<bool>, before: u64, after: u64, stays: bool, mut made: Renewed) {
+    let old: [u64; 4] = [0u64; 4]
+    let new: [u64; 4] = [0u64; 4]
+    for i in 0..g.items.len() {
+        let item = g.items[i]
+        old[item.kind.to_u64()] += item.before
+        new[item.kind.to_u64()] += if needed[i] { item.after } else { 0 }
+    }
+    // all that is no data of a stream that is in use: objects, cross-reference data, older versions, what nothing leads to
+    old[0] = before - std.num.min(before, old[1] + old[2] + old[3])
+    new[0] = after - std.num.min(after, new[1] + new[2] + new[3])
+    if stays {
+        new = old
+    }
+    for list in [("bytes_before_by_kind", old), ("bytes_by_kind", new)] {
+        made.fields.push_str(",\"")
+        made.fields.push_str(list.0)
+        made.fields.push_str("\":{\"pictures\":")
+        made.fields.push_u64(list.1[1])
+        count_field(mut made.fields, "fonts", list.1[2])
+        count_field(mut made.fields, "content", list.1[3])
+        count_field(mut made.fields, "other", list.1[0])
+        made.fields.push_str("}")
+    }
+    if stays {
+        return
+    }
+    for k in 1u64..5 {
+        if old[k % 4] > 0 {
+            made.lines.push_str("  ")
+            made.lines.push_str(KIND_NAMES[k % 4])
+            made.lines.push_str(": ")
+            made.lines.push_u64(old[k % 4])
+            made.lines.push_str(" -> ")
+            made.lines.push_u64(new[k % 4])
+            made.lines.push_str(" bytes\n")
+        }
+    }
+}

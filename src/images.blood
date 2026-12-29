@@ -357,7 +357,7 @@ priv fn push_line(mut out: std.bytes.Bytes, g: Gallery, l: Listed, m: Made, path
 }
 
 /// Runs the command over one file. `stem` is what the names of its pictures begin with.
-pub fn run_images(move data: Vec<u8>, input: Input, o: Options, password: Option<Vec<u8>>, job: Job, stem: str, emit: (move Chunk) -> bool) -> FileResult needs { std.sys.Fs } {
+pub fn run_images(move data: Vec<u8>, input: Input, o: Options, password: Option<Vec<u8>>, job: Job, stem: str, emit: (move Chunk) -> bool) -> FileResult needs { Processes, std.sys.Fs } {
     let size = data.len()
     let doc = Document.empty()
     let opened = try open_document(move data, password, o.rules, mut doc)
@@ -380,6 +380,9 @@ pub fn run_images(move data: Vec<u8>, input: Input, o: Options, password: Option
     let status: u8 = 0
     let head = Chunk.new()
     doc_warnings(mut doc, job, mut head.err)
+    if doc.is_encrypted() && !doc.opens_freely() {
+        message_line(mut head.err, job, "warning", "", "the file is encrypted and needs a password; the pictures that are written can be opened by everybody")
+    }
     if o.format == FORMAT_JSON {
         head.out.push_str("{")
         if job.named {
@@ -514,21 +517,23 @@ pub fn run_images(move data: Vec<u8>, input: Input, o: Options, password: Option
 priv fn make_folder(folder: std.path.OsPath) -> Option<PdfError> needs { std.sys.Fs } {
     let there = try std.sys.Fs.stat_follow_os(reachable(folder))
     if there is .Ok(s) {
-        return if s.kind is .Dir { .None } else { .Some(PdfError.new(.Usage, "-o takes a directory; ${shown_path(folder)} is a file")) }
+        if s.kind is .Dir {
+            return .None
+        }
     }
+    // before it is called a file: Windows 10 finds a device under names such as Aux.pdf
     if refused_name(folder) is .Some(e) {
         return .Some(PdfError.new(e.code, e.message))
     }
-    let made = try std.sys.Fs.create_dir_os(reachable(folder))
-    match made {
-        .Ok(_) => .None
-        .Err(e) => .Some(write_problem(shown_path(folder), e.kind))
+    if there is .Ok(_) {
+        return .Some(PdfError.new(.Usage, "-o takes a directory; ${shown_path(folder)} is a file"))
     }
+    make_directory(folder, shown_path(folder))
 }
 
 /// Writes a picture under its name in the directory. What has that name already is never written through: a link is replaced
 /// itself, whatever it leads to, and what is no file stays.
-priv fn save_picture(path: std.path.OsPath, replace: bool, inputs: Vec<std.sys.Stat>, temporary: std.path.OsPath, bytes: [u8]) needs { std.sys.Fs } fails { PdfError } {
+priv fn save_picture(path: std.path.OsPath, replace: bool, inputs: Vec<std.sys.Stat>, temporary: std.path.OsPath, bytes: [u8]) needs { Processes, std.sys.Fs } fails { PdfError } {
     let shown = shown_path(path)
     if (try std.sys.Fs.stat_os(reachable(path))) is .Ok(found) {
         if !(found.kind is .File) && !(found.kind is .Symlink) {

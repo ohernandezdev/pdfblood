@@ -1,0 +1,292 @@
+// The commands that write a whole document anew: compress, encrypt and decrypt. What they need from the command line.
+//
+//   anew.blood           the options
+//   anew_run.blood       a run over one file or several
+//
+// A password never comes from the arguments, which every program of the computer can see, and is in no message.
+namespace pdfblood
+
+pub const EDIT_COMPRESS: u8 = 5
+pub const EDIT_ENCRYPT: u8 = 6
+pub const EDIT_DECRYPT: u8 = 7
+
+/// What the smaller file is for. Without one no picture loses anything.
+pub const FOR_ANYTHING: u8 = 0
+pub const FOR_SCREEN: u8 = 1
+pub const FOR_PRINT: u8 = 2
+pub const FOR_ARCHIVE: u8 = 3
+
+/// What a reader is asked to allow (ISO 32000-2, table 22), by the names of `--allow`. The bit for programs that read aloud
+/// is always set, as the standard asks.
+const ALLOWED: [str; 6] = ["print", "copy", "change", "notes", "forms", "pages"]
+const ALLOWED_BITS: [u32; 6] = [0x804, 0x10, 0x8, 0x20, 0x100, 0x400]
+/// Every bit that has to be one, and that for reading aloud.
+const ALLOW_NONE: u32 = 0xffff_f2c0
+pub const ALLOW_ALL: u32 = 0xffff_fffc
+
+pub struct AnewOptions {
+    /// `compress`: what for, and the most bytes; 0 for no limit.
+    purpose: u8 = FOR_ANYTHING
+    most: u64 = 0
+    /// Nothing is written, only said.
+    dry_run: bool = false
+    /// `compress`: a file that needed a password comes out without one.
+    unlocks: bool = false
+    /// A signed file is written though its signatures will not hold.
+    break_signatures: bool = false
+    /// Files with passwords in them, or `-`.
+    password_file: std.path.OsPath = std.path.OsPath.new()
+    owner_file: std.path.OsPath = std.path.OsPath.new()
+    /// `encrypt`: the permissions, when some were chosen.
+    allow: Option<u32> = Option.None
+}
+
+/// Whether a command writes whole documents anew.
+pub fn writes_anew(command: u8) -> bool {
+    command >= EDIT_COMPRESS && command <= EDIT_DECRYPT
+}
+
+/// `5MB`, `800KB`, `1.5M` or a number of bytes. A megabyte is a million bytes here, the smaller of the two that are in use:
+/// a limit that somebody has to keep is kept by either count.
+priv fn parse_limit(text: str) -> Option<u64> {
+    let t = std.text.lower(text.trim())
+    let end = t.len()
+    let unit: u64 = 1
+    for u in [("kb", 1000u64), ("mb", 1_000_000), ("gb", 1_000_000_000), ("k", 1000), ("m", 1_000_000), ("g", 1_000_000_000), ("b", 1)] {
+        if t.ends_with(u.0) {
+            unit = u.1
+            end -= u.0.len()
+            break
+        }
+    }
+    let whole: u64 = 0
+    // of a whole, in thousandths
+    let rest: u64 = 0
+    let scale: u64 = 0
+    let digits: u64 = 0
+    for b in std.bytes.of_str(t).view_of()[0..end] {
+        if b == '.' && scale == 0 && unit > 1 {
+            scale = 1000
+        } else if b == ' ' {
+            continue
+        } else if !is_digit(b) || whole > 100_000_000_000 {
+            return .None
+        } else if scale == 0 {
+            whole = whole * 10 + (b - '0').to_u64()
+            digits += 1
+        } else if scale > 1 {
+            scale /= 10
+            rest += (b - '0').to_u64() * scale
+        }
+    }
+    if digits == 0 { .None } else { .Some(whole * unit + rest * (unit / 1000)) }
+}
+
+priv fn parse_allow(text: str) -> Option<u32> {
+    if text == "none" {
+        return .Some(ALLOW_NONE)
+    }
+    if text == "all" {
+        return .Some(ALLOW_ALL)
+    }
+    let bits = ALLOW_NONE
+    for part in text.split(",") {
+        let word = part.trim()
+        let found = for k in 0u64..6 {
+            if word == ALLOWED[k] {
+                bits |= ALLOWED_BITS[k]
+                break true
+            }
+        } else {
+            false
+        }
+        if !found {
+            return .None
+        }
+    }
+    .Some(bits)
+}
+
+/// Parses what follows `compress`, `encrypt` or `decrypt`.
+pub fn parse_anew(command: u8, args: Vec<std.bytes.Bytes>) -> EditOptions fails { PdfError } {
+    let o = EditOptions { command, output: std.path.OsPath.new() }
+    let only_files = false
+    let i: u64 = 1
+    while i < args.len() {
+        let raw: [u8] = args[i].view_of()
+        i += 1
+        if only_files || raw.len() < 2 || raw[0] != '-' {
+            o.files.push(std.path.OsPath.from_bytes(raw))
+            o.pages.push([])
+            continue
+        }
+        if same_bytes(raw, "--") {
+            only_files = true
+            continue
+        }
+        if same_bytes(raw, "--json") {
+            o.json = true
+            continue
+        }
+        if same_bytes(raw, "--force") {
+            o.replace = true
+            continue
+        }
+        if same_bytes(raw, "--break-signatures") {
+            o.anew.break_signatures = true
+            continue
+        }
+        if same_bytes(raw, "--recursive") {
+            o.recursive = true
+            continue
+        }
+        if same_bytes(raw, "--decrypt") && command == EDIT_COMPRESS {
+            o.anew.unlocks = true
+            continue
+        }
+        if same_bytes(raw, "--dry-run") && command == EDIT_COMPRESS {
+            o.anew.dry_run = true
+            continue
+        }
+        // the first five are for all three, the others for the command in `whose`
+        let names: [str; 8] = ["-o", "--output", "--max-memory", "--password-file", "--for", "--max-size", "--owner-password-file", "--allow"]
+        let whose: [u8; 8] = [command, command, command, command, EDIT_COMPRESS, EDIT_COMPRESS, EDIT_ENCRYPT, EDIT_ENCRYPT]
+        let which: u64 = 8
+        let value: Vec<u8> = []
+        for k in 0u64..8 {
+            let n = names[k].len()
+            if same_bytes(raw, names[k]) {
+                // without one it is empty, which is said below
+                if i < args.len() {
+                    value = args[i].view_of().to_vec()
+                }
+                i += 1
+                which = k
+                break
+            }
+            if k > 0 && raw.len() > n && raw[n] == '=' && same_bytes(raw[0..n], names[k]) {
+                value = raw[n + 1..].to_vec()
+                which = k
+                break
+            }
+        }
+        if which == 8 {
+            // it may hold a password: only what stands before `=` is told, and no more than an option can have
+            let end = std.num.min(std.bytes.find_byte(raw, 0, raw.len(), '='), 24)
+            let word = std.text.from_utf8_lossy(raw[..end])
+            if word.starts_with("--password") || word == "-p" || word.starts_with("--user-p") || word.starts_with("--owner-p") {
+                fail edit_error("a password is not taken from the command line, where other programs can see it: put it into a file for --password-file, or leave it out to be asked", command)
+            }
+            fail edit_error("unknown option $word", command)
+        }
+        if whose[which] != command {
+            fail edit_error("${names[which]} is for ${EDIT_COMMANDS[whose[which].to_u64()]}", command)
+        }
+        if value.len() == 0 {
+            fail edit_error("${names[which]} needs a value", command)
+        }
+        let path = std.path.OsPath.from_bytes(value.view_of())
+        let text = std.text.from_utf8_lossy(value.view_of())
+        if which < 2 {
+            if o.output.len() > 0 {
+                fail edit_error("-o is given twice", command)
+            }
+            o.output = path
+        } else if which == 2 {
+            let n = parse_size(text) ?? 1
+            if n != 0 && n < LEAST_CEILING {
+                fail edit_error("--max-memory takes a size from 64M, such as 512M or 4G, or 0 for no limit", command)
+            }
+            o.max_memory = .Some(n)
+        } else if which == 3 {
+            o.anew.password_file = path
+        } else if which == 4 {
+            o.anew.purpose = if text == "screen" { FOR_SCREEN } else if text == "print" { FOR_PRINT } else if text == "archive" { FOR_ARCHIVE } else { fail edit_error("--for takes screen, print or archive", command) }
+        } else if which == 5 {
+            o.anew.most = parse_limit(text) ?? 0
+            if o.anew.most == 0 {
+                fail edit_error("--max-size takes a size, such as 5MB or 800KB", command)
+            }
+        } else if which == 6 {
+            o.anew.owner_file = path
+        } else {
+            o.anew.allow = parse_allow(text)
+            if o.anew.allow is .None {
+                fail edit_error("--allow takes none, all, or some of print, copy, change, notes, forms and pages, with commas", command)
+            }
+        }
+    }
+    if o.files.len() == 0 {
+        fail edit_error("no file given", command)
+    }
+    if o.output.len() == 0 && !o.anew.dry_run {
+        fail edit_error("-o says where the output goes: a file, or a directory for several", command)
+    }
+    if o.output.len() > 0 && o.anew.dry_run {
+        fail edit_error("--dry-run writes nothing: leave out -o", command)
+    }
+    if o.anew.most > 0 && o.anew.purpose == FOR_ARCHIVE {
+        fail edit_error("--for archive changes no picture, so it cannot promise a size: leave out --for or --max-size", command)
+    }
+    let dashes: u64 = 0
+    for f in o.files {
+        dashes += if f.is_dash() { 1 } else { 0 }
+    }
+    // passwords can come before the file: `Secrets.from_one_stream`
+    if dashes > 1 {
+        fail edit_error("standard input (-) can be one file only", command)
+    }
+    o
+}
+
+/// The help of the three commands.
+pub fn anew_help(command: u8) -> str {
+    match command {
+        EDIT_COMPRESS => """
+            usage: pdfblood compress FILE -o OUT.pdf [--for screen|print|archive] [--max-size 5MB]
+                   pdfblood compress FILE... -o DIR
+
+            Makes PDFs smaller. Pages, text, links, forms and tags stay the same to the pixel, unless --for or
+            --max-size allows pictures to lose detail. Says what became smaller, and where the bytes were.
+
+              --for screen           pictures as sharp as a screen shows them, about 150 pixels an inch
+              --for print            pictures as sharp as print needs them, about 300 pixels an inch
+              --for archive          no picture changes, and more time is taken to pack everything well
+              --max-size SIZE        the best pictures with which the file is not larger than 5MB, 800KB, ...
+              --decrypt              write an encrypted file without its encryption; else it keeps its password
+              --dry-run              says what would come of it, and writes nothing
+            """
+        EDIT_ENCRYPT => """
+            usage: pdfblood encrypt FILE -o OUT.pdf [--password-file FILE] [--allow print,copy]
+                   pdfblood encrypt FILE... -o DIR
+
+            Writes a PDF that opens only with a password, encrypted with AES-256. The password is asked for, or comes
+            from --password-file or the environment variable PDFBLOOD_PASSWORD. Nobody can open the file without it.
+
+              --owner-password-file FILE   a second password, for who may change the permissions
+              --allow LIST           what readers are asked to allow: none, all, or some of print, copy, change,
+                                     notes, forms, pages. A request: whoever can open the file can do all of it
+            """
+        _ => """
+            usage: pdfblood decrypt FILE -o OUT.pdf [--password-file FILE]
+                   pdfblood decrypt FILE... -o DIR
+
+            Writes a PDF that opens without a password. It takes the password, unless the file opens without one: it
+            is asked for, or comes from --password-file or the environment variable PDFBLOOD_PASSWORD.
+            """
+    }
+}
+
+pub const ANEW_HELP: str = """
+      --password-file FILE   the password is the first line of this file; - is standard input, also when FILE is -:
+                             then the PDF follows the line of the password, which has to be UTF-8
+      --break-signatures     go on with a signed file, whose signatures do not hold any more afterwards
+      --recursive            look into the directories inside a directory
+      -o, --output PATH      the new file, or the directory for several; - is standard output
+      --force                replace files that are there; a file that is read is never changed
+      --json                 tell what was written as JSON
+      --max-memory SIZE      the most memory to use, such as 512M or 4G; 0 for no limit
+
+    FILE can be - for standard input, or a directory for the PDFs in it.
+
+    """

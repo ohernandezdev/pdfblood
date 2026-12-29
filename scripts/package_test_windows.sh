@@ -15,10 +15,11 @@ same() { # HAVE WANT WHAT
 }
 
 # ---- The packages, with a real but empty program ----
-mkdir -p "$work/native/win32-x64" "$work/native/linux-x64"
+mkdir -p "$work/native/win32-x64" "$work/native/linux-x64" "$work/native/wasm"
 echo "__declspec(dllexport) const char version[] = \"pdfblood $version\"; int start(void) { return 0; }" > "$work/stand-in.c"
 clang --target=x86_64-pc-windows-msvc -nostdlib -fuse-ld=lld -Wl,-entry:start -Wl,-subsystem:console -o "$work/native/win32-x64/pdfblood.exe" "$work/stand-in.c"
 cp npm/native/linux-x64/pdfblood "$work/native/linux-x64/"
+cp npm/native/wasm/pdfblood.wasm "$work/native/wasm/"
 python3 -I scripts/package_files.py make "$work/native" "$work/release" HEAD
 python3 -I tools/addresses.py "$work"/release/npm/* "$work"/release/pypi/* "$work"/release/github/pdfblood-*
 

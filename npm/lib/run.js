@@ -116,12 +116,16 @@ module.exports = (node) => {
     /**
      * @param {string[]} args
      * @param {{ input?: Uint8Array | null, password?: string | undefined, writes?: boolean, fonts?: string | null, release?: () => void,
-     *   owner?: Owner | null, among?: Set<any>, into?: string | null, most?: string | number | undefined }} [options]
+     *   owner?: Owner | null, among?: Set<any>, into?: string | null, most?: string | number | undefined, secret?: Uint8Array | null, tells?: boolean }} [options]
      *   `writes`: it makes files where the caller wants them, and is asked to end instead of being killed, so that it can take back what it
      *   has begun; `fonts`: a folder that takes the place of the fonts of the computer; `release`: gives back its place among the programs;
-     *   `owner`: the PDF that it belongs to; `among`: a set that it is in while it runs
+     *   `owner`: the PDF that it belongs to; `among`: a set that it is in while it runs; `secret`: lines with passwords, which go in before
+     *   `input`; `tells`: what it says at the end is read also when it was given up, and `report` has it
      */
-    constructor (args, { input = null, password, writes = false, fonts = null, release = () => {}, owner = null, among = new Set() } = {}) {
+    constructor (args, { input = null, password, writes = false, fonts = null, release = () => {}, owner = null, among = new Set(), secret = null, tells = false } = {}) {
+      this.tells = tells
+      /** @type {Buffer | null} */
+      this.report = null
       this.writes = writes
       this.owner = owner
       this.among = among
@@ -153,15 +157,15 @@ module.exports = (node) => {
       /** @type {(() => void)[]} */
       this.waiting = []
       try {
-        this.child = this.start(args, input, password, fonts)
+        this.child = this.start(args, input, password, fonts, secret)
       } catch (error) {
         release()
         throw error
       }
     }
 
-    /** @param {string[]} args @param {Uint8Array | null} input @param {string | undefined} password @param {string | null} fonts */
-    start (args, input, password, fonts) {
+    /** @param {string[]} args @param {Uint8Array | null} input @param {string | undefined} password @param {string | null} fonts @param {Uint8Array | null} secret */
+    start (args, input, password, fonts, secret) {
       // The password goes through the environment: the arguments of a process can be read by every user. That of the command is not ours.
       const env = { ...process.env }
       // Windows takes a name in small letters for the same one
@@ -174,10 +178,13 @@ module.exports = (node) => {
       if (fonts !== null) env.PDFBLOOD_FONTS = fonts
       if (args.some((one) => one.includes('\0'))) throw errorOf('usage', 'an option or a name holds a character with the code 0')
       const program = findProgram()
+      // A pipe ends in the same way when all of the bytes were sent and when this process was ended in the middle. The program is to know the
+      // difference: it must not take a part for the whole, and put that in the place of a file.
+      const words = input === null ? args : ['--stdin-bytes', String(input.byteLength), ...args]
       /** @type {import('node:child_process').ChildProcess} */
       let child
       try {
-        child = childProcess.spawn(program, args, { stdio: [input === null ? 'ignore' : 'pipe', 'pipe', 'pipe'], env, windowsHide: true })
+        child = childProcess.spawn(program, words, { stdio: [input === null && secret === null ? 'ignore' : 'pipe', 'pipe', 'pipe'], env, windowsHide: true })
       } catch (cause) {
         throw cannotStart(program, cause)
       }
@@ -206,11 +213,13 @@ module.exports = (node) => {
       child.stdout?.on('end', () => { this.whole = true })
       // then the end never comes
       child.stdout?.on('error', () => {})
-      if (input !== null) {
+      if (input !== null || secret !== null) {
         // it may end early, and says why; but it cannot have done its work then
         child.stdin?.on('error', () => { this.cut = true })
         try {
-          child.stdin?.end(input)
+          if (secret !== null) child.stdin?.write(secret)
+          if (input === null) child.stdin?.end()
+          else child.stdin?.end(input)
         } catch (cause) {
           // memory that was given to another thread meanwhile
           this.failure = new PdfbloodError('the bytes are not there any more', 'usage', null, { cause })
@@ -252,7 +261,7 @@ module.exports = (node) => {
     /** Takes what has come. When nobody asks, what goes beyond `AHEAD` stays in the pipe, and the program waits. */
     pull () {
       const pipe = this.child.stdout
-      while (pipe && !this.stopped && (this.asked || this.size < AHEAD)) {
+      while (pipe && (!this.stopped || this.tells) && (this.asked || this.size < AHEAD)) {
         const part = pipe.read()
         if (part === null) break
         this.parts.push(part)
@@ -289,13 +298,18 @@ module.exports = (node) => {
     async finish () {
       this.pull()
       while (!this.ended) await this.news()
+      if (this.tells) this.report = joined(this.parts)
       if (this.failure) throw this.failure
       if (this.stopped || this.gaveWay) throw new PdfbloodError('the program was stopped', 'closed')
       const { status, signal } = this
+      const errors = textOf(Buffer.concat(this.errors))
+      if (status === 2 && /^pdfblood: error\[usage\]: unknown command /m.test(errors)) {
+        throw new PdfbloodError('the pdfblood program is older than this library: install both in the same version, or look at PDFBLOOD_BINARY', 'cannot_start')
+      }
       const well = status === 0 || status === 6
       if (well && this.cut) throw new PdfbloodError('pdfblood did not take all of the bytes', 'io_error')
       if (well && !this.whole) throw new PdfbloodError('the output of pdfblood broke off', 'io_error')
-      return { out: joined(this.parts.splice(0)), said: parse(textOf(Buffer.concat(this.errors))), status, signal }
+      return { out: joined(this.parts.splice(0)), said: parse(errors), errors, status, signal }
     }
 
     /** Whether somebody waits for it. When nobody does it may work ahead; but it does not keep this process alive, and gives way to others.
@@ -336,7 +350,7 @@ module.exports = (node) => {
       ahead.delete(this)
       this.kill()
       this.child.stdin?.destroy()
-      this.child.stdout?.destroy()
+      if (!this.tells) this.child.stdout?.destroy()
       this.stir()
     }
 
@@ -546,6 +560,40 @@ module.exports = (node) => {
     if (now !== mark) throw new PdfbloodError('the file has changed since it was opened; open it again', 'io_error')
   }
 
+  // ---- Passwords ----
+
+  /** Passwords as lines for standard input, where nobody else can see them; null when there are none. The memory is of its own, and the caller
+   * overwrites it. Messages never hold them, nor does a regular expression see them: JavaScript keeps the last text that matched.
+   * @param {[words: unknown, what: string, isNew: boolean][]} passwords */
+  function linesOf (passwords) {
+    /** @type {string[]} */
+    const lines = []
+    for (const [words, what, isNew] of passwords) {
+      if (words === undefined || (words === '' && !isNew)) continue
+      if (typeof words !== 'string') throw new TypeError(`${what} is a string`)
+      if (words === '') throw new UsageError(`${what} is empty`, 'usage')
+      if (words.includes('\n') || words.includes('\r')) throw new UsageError(`${what} has a line break, which no password can have here`, 'usage')
+      if (isNew) {
+        for (const one of words) {
+          const code = /** @type {number} */ (one.codePointAt(0))
+          if (code >= 0xd800 && code < 0xe000) throw new UsageError(`${what} has half of a character, which would become another one`, 'usage')
+        }
+      }
+      lines.push(words)
+    }
+    if (lines.length === 0) return null
+    // Small buffers from a string would lie in memory that others get, and a string with more in it would be one more copy. In front of each line
+    // stands the mark that the program takes off, so that it takes off no other.
+    const bytes = Buffer.alloc(lines.reduce((sum, line) => sum + 4 + Buffer.byteLength(line), 0))
+    let at = 0
+    for (const line of lines) {
+      at = bytes.writeUIntBE(0xefbbbf, at, 3)
+      at += bytes.write(line, at)
+      at = bytes.writeUInt8(10, at)
+    }
+    return bytes
+  }
+
   /** @param {{ maxMemory?: string | number | undefined }} options */
   const memory = ({ maxMemory }) => maxMemory === undefined ? [] : ['--max-memory', String(maxMemory)]
 
@@ -565,5 +613,5 @@ module.exports = (node) => {
   /** A folder that is not there and never will be: nothing can lie below something that is a file itself. */
   const nowhere = path.join(process.execPath, 'none')
 
-  return { Run, findProgram, setConcurrency, onAbort, take, keep, letGo, folders, pathOf, readSource, sameFile, memory, tell, textOf, bytesFrom: (/** @type {string} */ text) => Buffer.from(text), nowhere, atOnce: Infinity }
+  return { Run, findProgram, setConcurrency, onAbort, take, keep, letGo, folders, pathOf, readSource, sameFile, memory, tell, textOf, bytesFrom: (/** @type {string} */ text) => Buffer.from(text), nowhere, atOnce: Infinity, linesOf }
 }

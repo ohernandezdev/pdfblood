@@ -82,8 +82,8 @@ pub fn punctuation(c: u32, mut either: bool) -> Punctuation {
 }
 
 /// Finds which characters `i..j` give up half of their width, into `halved`: 1 for one that opens, 2 for one that closes, 3 for one
-/// that may do so at the end of a line.
-pub fn Fonts.find_halves(mut f: Fonts, i: u64, j: u64) needs { std.sys.Fs } {
+/// that may do so at the end of a line. `lang` is the atom of the language, which can change where a sign stands in its square.
+pub fn Fonts.find_halves(mut f: Fonts, i: u64, j: u64, lang: u32) needs { std.sys.Fs } {
     f.halved.clear()
     f.halved.resize_u8(j - i, 0)
     for k in i..j {
@@ -96,18 +96,18 @@ pub fn Fonts.find_halves(mut f: Fonts, i: u64, j: u64) needs { std.sys.Fs } {
         let beside = if raw == .Opens { if k > 0 { f.chars[k - 1] } else { 0 } } else if raw == .Closes && k + 1 < f.chars.len() { f.chars[k + 1] } else { 0 }
         if punctuation(beside, mut either) == .None {
             let _ = punctuation(f.chars[k], mut either)
-            if raw == .Closes && !either && f.punctuation_at(k) == .Closes {
+            if raw == .Closes && !either && f.punctuation_at(k, lang) == .Closes {
                 f.halved[k - i] = 3
             }
             continue
         }
-        let own = f.punctuation_at(k)
+        let own = f.punctuation_at(k, lang)
         if own == .Opens && k > 0 {
-            if f.punctuation_at(k - 1) is .Opens | .Closes | .Middle {
+            if f.punctuation_at(k - 1, lang) is .Opens | .Closes | .Middle {
                 f.halved[k - i] = 1
             }
         } else if own == .Closes && k + 1 < f.chars.len() {
-            if f.punctuation_at(k + 1) is .Closes | .Middle | .Quote {
+            if f.punctuation_at(k + 1, lang) is .Closes | .Middle | .Quote {
                 f.halved[k - i] = 2
             } else {
                 let _ = punctuation(f.chars[k], mut either)
@@ -118,38 +118,71 @@ pub fn Fonts.find_halves(mut f: Fonts, i: u64, j: u64) needs { std.sys.Fs } {
 }
 
 /// The kind of a character in the font that it has.
-priv fn Fonts.punctuation_at(mut f: Fonts, k: u64) -> Punctuation needs { std.sys.Fs } {
+priv fn Fonts.punctuation_at(mut f: Fonts, k: u64, lang: u32) -> Punctuation needs { std.sys.Fs } {
     let c = f.chars[k]
     let either = false
     let kind = punctuation(c, mut either)
-    if kind == .None || kind == .Middle {
+    let quote = c >= 0x2018 && c <= 0x201d
+    if kind == .None || kind == .Middle || !either && !quote {
         return kind
     }
+    let i = f.sign(f.uses[k].font, c, f.scripts[k], lang)
     let open = f.uses[k].font.to_u64()
-    let glyph = f.set.glyph(f.uses[k].font, c)
     let em = f.set.open[open].layout.face.units.to_f64()
-    if c >= 0x2018 && c <= 0x201d && f.set.open[open].layout.advance(f.set.open[open].data, glyph).to_f64() < 0.9 * em {
-        return if kind == .Closes { .Quote } else { .None }
+    if quote {
+        return if f.signs[i].advance.to_f64() >= 0.9 * em { kind } else if kind == .Closes { .Quote } else { .None }
     }
-    if either {
+    if !f.signs[i].measured {
         // in Taiwan these stand in the middle, in Japan only the colons do
-        if f.set.open[open].crossing(glyph, 0.0 - 10.0 * em, 10.0 * em) is .Some((_, right)) {
-            return if right <= 0.55 * em { .Closes } else { .Middle }
+        f.signs[i].measured = true
+        if f.set.open[open].crossing(f.signs[i].glyph, 0.0 - 10.0 * em, 10.0 * em) is .Some((_, right)) {
+            f.signs[i].central = right > 0.55 * em
         }
     }
-    kind
+    if f.signs[i].central { .Middle } else { kind }
 }
 
-/// What the font takes off a glyph to give it half its width (its feature `halt`): the change of the advance and the move, both
-/// in units of the font. 0 for a font that does not have it, which is then left alone as browsers do.
-pub fn Fonts.half_of(mut f: Fonts, font: u32, c: u32, script: u8, languages: Vec<u32>) -> (i32, i32) {
-    for (known, sign, by, move_by) in f.halves {
-        if known == font && sign == c {
-            return (by, move_by)
+/// A character of punctuation as a font has it in a language.
+@derive(Copy)
+pub struct Sign {
+    font: u32
+    char: u32
+    script: u8
+    lang: u32
+    glyph: u32
+    /// In units of the font.
+    advance: i32
+    /// What the font takes off to give it half its width (its feature `halt`): the change of the advance and the move. 0 for a font
+    /// that does not have it, which is then left alone as browsers do.
+    less: i32
+    moved: i32
+    /// Whether its outline was looked at, and stands in the middle.
+    measured: bool = false
+    central: bool = false
+}
+
+/// Signs that are remembered. A page has a few languages with a dozen signs each; one that names a language at every word must not
+/// make each look at the list longer.
+const MOST_SIGNS: u64 = 256
+
+/// The place in `signs` of a character.
+priv fn Fonts.sign(mut f: Fonts, font: u32, c: u32, script: u8, lang: u32) -> u64 {
+    for i in 0..f.signs.len() {
+        let s = f.signs[i]
+        if s.font == font && s.char == c && s.lang == lang && s.script == script {
+            return i
+        }
+    }
+    let languages: Vec<u32> = []
+    for (atom, tags) in f.languages {
+        if atom == lang {
+            languages = tags.clone()
+            break
         }
     }
     let k = font.to_u64()
     let v: [i32; 4] = [0i32; 4]
+    let glyph = f.set.glyph(font, c)
     for round in 0u64..2 {
         let wanted: Vec<pdfblood.fonts.Wanted> = [pdfblood.fonts.Wanted { tag: 0x68616c74, value: round.to_u32() }]
         let plan = f.set.open[k].layout.plan(f.set.open[k].data, script, languages, false, wanted)
@@ -159,11 +192,23 @@ pub fn Fonts.half_of(mut f: Fonts, font: u32, c: u32, script: u8, languages: Vec
         if f.other.slots.len() == 1 {
             v[2 * round] = f.other.slots[0].advance
             v[2 * round + 1] = f.other.slots[0].dx
+            if round == 0 {
+                glyph = f.other.slots[0].glyph
+            }
         }
     }
-    let answer = if v[0] == f.set.open[k].layout.face.units.to_i32() { (v[2] - v[0], v[3] - v[1]) } else { (0, 0) }
-    f.halves.push((font, c, answer.0, answer.1))
-    answer
+    let whole = v[0] == f.set.open[k].layout.face.units.to_i32()
+    if f.signs.len() == MOST_SIGNS {
+        f.signs.clear()
+    }
+    f.signs.push(Sign { font, char: c, script, lang, glyph, advance: v[0], less: if whole { v[2] - v[0] } else { 0 }, moved: if whole { v[3] - v[1] } else { 0 } })
+    f.signs.len() - 1
+}
+
+/// What a font takes off a sign to give it half its width: the change of the advance and the move.
+pub fn Fonts.half_of(mut f: Fonts, font: u32, c: u32, script: u8, lang: u32) -> (i32, i32) {
+    let s = f.signs[f.sign(font, c, script, lang)]
+    (s.less, s.moved)
 }
 
 test "signs that stand alone, and punctuation" {

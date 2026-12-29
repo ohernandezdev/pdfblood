@@ -25,6 +25,7 @@ with pdfblood.open("warn-report.pdf") as pdf:
 - [Links](#links)
 - [What needs OCR](#what-needs-ocr)
 - [New files: merge, split, rotate, select pages](#new-files)
+- [Smaller files](#smaller-files), [files with a password](#files-with-a-password)
 - [Images](#images)
 - [Forms](#forms)
 - [HTML to PDF](#html-to-pdf)
@@ -286,6 +287,88 @@ What goes along and what is left out, such as bookmarks to pages that are not ta
 [reference](reference.md#merge-split-rotate-pages). What is left out is said with a warning: here, that tags for accessibility
 were, and that links to pages in other parts lead nowhere now.
 
+## Smaller files
+
+`compress(source, output)` writes a smaller PDF, never a larger one, and says what was done.
+
+```python
+import pdfblood
+
+small = pdfblood.compress("attention-paper.pdf", "small.pdf")
+print(small["output"], f"{small['bytes'] / small['bytes_before']:.0%}", "pictures_with_less_detail" in small)
+
+screen = pdfblood.compress("bert-paper.pdf", for_="screen")
+print(screen["data"][:5], "pictures_with_less_detail" in screen)
+
+try:
+    pdfblood.compress("attention-paper.pdf", "tiny.pdf", max_size="100KB")
+except pdfblood.PdfbloodError as error:
+    print(error.code)
+```
+
+```text
+small.pdf 72% False
+b'%PDF-' True
+limit_exceeded
+```
+
+Without `for_` and `max_size` nothing that is seen or read is lost. The result has `bytes_before` and `bytes`, the same by kind (`pictures`, `fonts`, `content`, `other`), `notes` on what was
+left out, and `pictures_with_less_detail` with their `count`, `pixels_per_inch` and `quality`. The path is in `output`, or the bytes in `data`.
+
+| Argument | |
+|---|---|
+| `for_` | `"screen"` brings pictures to about 150 pixels an inch, `"print"` to 300; print in them keeps the pixels that it needs. `"archive"` changes no picture, takes longer and saves a little more |
+| `max_size` | `"5MB"`, `"800KB"` or bytes: the best pictures with which the file is not larger. When it cannot be had safely, nothing is written and the exception says how small the file gets |
+| `dry_run` | `True` writes nothing and only tells what would come of it |
+| `password` | that of an encrypted file, which the new one keeps |
+| `decrypt` | `True` writes an encrypted file without its encryption |
+| `break_signatures` | `True` goes on with a signed file, whose signatures do not hold afterwards; else it is refused |
+
+What makes a file smaller, and what is never touched, is in the [reference](reference.md#compress).
+
+## Files with a password
+
+```python
+import pdfblood
+
+password = "correct horse battery staple"
+print(pdfblood.encrypt("inbox/invoice.pdf", "locked.pdf", password=password))
+
+try:
+    pdfblood.open("locked.pdf")
+except pdfblood.PasswordError as error:
+    print(error)
+
+with pdfblood.open("locked.pdf", password=password) as pdf:
+    print(pdf.pages[0].extract_text().splitlines()[0])
+
+print(pdfblood.decrypt("locked.pdf", password=password)[:5])
+```
+
+```text
+locked.pdf
+the document needs a password
+Kraxi Systems, Inc.
+b'%PDF-'
+```
+
+`encrypt` writes AES-256 as PDF 2.0 has it. Without the password the file does not open, in pdfblood either. A password has 1 to 127 bytes of UTF-8 and no line break or other control
+character. What is good to know, such as that a password is easy to guess, is a `PdfbloodWarning`. A file that needs a password already is refused: `decrypt` it first. Signed files are refused too, unless you say `break_signatures=True`.
+
+- `allow` is what readers are asked to let people do: `"none"`, `"all"`, or some of `["print", "copy", "change", "notes", "forms", "pages"]`. **This is a request and no protection**: who can
+  open the file can do everything with it.
+- `owner_password` is a second password, for who may change that. It opens the file as well.
+- What encryption hides and what it does not is in the [reference](reference.md#encrypt-decrypt).
+
+**Where the password goes.** These functions, and `compress`, hand it to the program through its standard input: it is not among the arguments or in the environment of the process, where others could see it,
+and in no message or exception, nor in the variables of its frames that belong to this package. The memory in which it was sent is overwritten when the call ends; the string is yours, and Python
+cannot overwrite it. When you give the PDF as bytes, both go the same way, and nothing of either is written to a disk but the output. `open`, `merge` and the
+others take `password` too, and hand it over in the environment of the program, which other programs of the same user can read as long as it runs.
+
+**No new file after an exception.** When one of these three functions raises, whatever the reason, there is nothing at the output that was not there before: also after Ctrl+C, and when you turn
+warnings into exceptions. With `overwrite=True` either the old file is there or, when the call failed after the new one had taken its place, that one, whole: after an exception from `decrypt` this can
+be the file without its password. A file that somebody else has put there meanwhile is never removed.
+
 ## Images
 
 `extract_images(source, directory)` writes the pictures that the pages draw, each once, and tells where they stand. Without a directory
@@ -389,7 +472,7 @@ A file or a page that cannot be read raises an exception.
 The first four are all `PdfbloodError`. What can be read of a damaged file is given, and what is missing is said with a Python
 warning, once for each file and trouble: `pdfblood.PartialWarning` when something is missing, and its parent
 `pdfblood.PdfbloodWarning` for what is good to know. `pdf.messages` lists them too.
-When you turn warnings into exceptions, a file that was being written is there all the same.
+When you turn warnings into exceptions, a file that was being written is there all the same, but for [`compress`, `encrypt` and `decrypt`](#files-with-a-password).
 
 ```python
 import warnings
@@ -458,7 +541,8 @@ WARN
 The package holds the pdfblood program and runs it for each file. That costs about a millisecond, and what a file does to the
 program stays there: memory, time and faults are its own, and your process gets an exception. Bytes go through a pipe. Only `merge`
 with several of them, `fill_form` with bytes, and `split` and `extract_images` without a directory use a private temporary folder,
-which is gone when they return. Reading in several threads works, and threads do run side by side, because the work is done outside Python.
+which is gone when they return; after SIGTERM or KILL in the middle of such a call it stays. The program is told how many bytes will come: when your process is ended while it sends them, nothing is written,
+and an older file at the output stays. Reading in several threads works, and threads do run side by side, because the work is done outside Python.
 
 `pdfblood.find_program()` gives the path of the program, `python -m pdfblood` runs it, and the environment variable
 `PDFBLOOD_BINARY` names another one to use.

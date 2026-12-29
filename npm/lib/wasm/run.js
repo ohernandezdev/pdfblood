@@ -8,8 +8,9 @@ const { PdfbloodError, UsageError, PartialError, parse, errorOf, sizeOf, viewOf 
 /** @typedef {import('../index').RunOptions} RunOptions */
 /** @typedef {{ memory: WebAssembly.Memory, blood_alloc: (size: number, align: number) => number, blood_free: (at: number, size: number) => void,
  *   pdfblood_run: (at: number, size: number) => number, __blood_last_trap_ptr?: () => number, __wasm_call_ctors?: () => void }} Engine */
-/** @typedef {{ compile: () => Promise<WebAssembly.Module> | WebAssembly.Module, pages: number, most: number }} Place `pages`: what the module begins
- *   with, of 64 KiB; `most`: how many bytes it may grow to when the caller does not say */
+/** @typedef {{ compile: () => Promise<WebAssembly.Module> | WebAssembly.Module, pages: number, most: number, whole?: number }} Place `pages`: what the module
+ *   begins with, of 64 KiB; `most`: how many bytes it may grow to when the caller does not say; `whole`: how many it and the files that go in may
+ *   take together, where the place ends a program that takes more */
 
 const PAGE = 65536
 /** An instance that has grown beyond this is let go: memory of WebAssembly never gets smaller. */
@@ -133,7 +134,15 @@ module.exports = (place) => {
    * @param {WebAssembly.Module} module @param {string[]} args @param {string} password @param {[string, Uint8Array][]} given @param {string | number | undefined} most */
   function command (module, args, password, given, most) {
     const wanted = sizeOf(most)
-    const limit = wanted === null || wanted < LEAST ? place.most : wanted
+    let limit = wanted === null || wanted < LEAST ? place.most : wanted
+    if (wanted === null && place.whole !== undefined) {
+      // twice: the bytes of the caller, and the copy that `open` makes or the result
+      const files = 2 * given.reduce((sum, [, data]) => sum + data.length, 0)
+      limit = Math.min(limit, place.whole - files)
+      if (limit < files / 2 + place.pages * PAGE) {
+        throw new PdfbloodError(`a file of ${Math.floor(files / 2 / 1048576)} MB is too large for the memory that there is here`, 'limit_exceeded')
+      }
+    }
     const request = new Writer()
     request.number(args.length)
     for (const arg of args) request.bytes(arg)
@@ -206,7 +215,9 @@ module.exports = (place) => {
       among.add(this)
       this.gaveWay = false
       this.stopped = false
-      /** @type {{ out: Uint8Array, said: Said[], status: number } | null} */
+      /** @type {Uint8Array | null} what it printed when it was given up: here it is over by then, or never began */
+      this.report = null
+      /** @type {{ out: Uint8Array, said: Said[], errors: string, status: number } | null} */
       this.done = null
       this.at = 0
     }
@@ -235,7 +246,8 @@ module.exports = (place) => {
       }
       const [status, out, errors, ...made] = answers
       for (let i = 0; i + 1 < made.length; i += 2) files.held.set(`${folder}/${decoder.decode(made[i])}`, /** @type {Uint8Array} */ (made[i + 1]))
-      this.done = { out: /** @type {Uint8Array} */ (out), said: parse(decoder.decode(errors)), status: /** @type {Uint8Array} */ (status)[0] ?? 1 }
+      const words = decoder.decode(errors)
+      this.done = { out: /** @type {Uint8Array} */ (out), said: parse(words), errors: words, status: /** @type {Uint8Array} */ (status)[0] ?? 1 }
       return this.done
     }
 
@@ -251,9 +263,9 @@ module.exports = (place) => {
 
     /** The rest of the output. */
     async finish () {
-      const { out, said, status } = await this.work()
+      const { out, said, errors, status } = await this.work()
       this.among.delete(this)
-      return { out: this.at === 0 ? out : out.slice(this.at), said, status, signal: null }
+      return { out: this.at === 0 ? out : out.slice(this.at), said, errors, status, signal: null }
     }
 
     ask () {}
@@ -320,6 +332,7 @@ module.exports = (place) => {
     if (strict && missing.length > 0) throw new PartialError(missing)
   }
 
-  const runs = { Run, findProgram, setConcurrency, onAbort, take, keep () {}, letGo () {}, folders: new Set(), pathOf, readSource, async sameFile () {}, memory, tell, textOf: (/** @type {Uint8Array} */ bytes) => decoder.decode(bytes), bytesFrom: (/** @type {string} */ text) => encoder.encode(text), nowhere: '/none', atOnce: AHEAD }
+  // passwords have no place here
+  const runs = { linesOf: null, Run, findProgram, setConcurrency, onAbort, take, keep () {}, letGo () {}, folders: new Set(), pathOf, readSource, async sameFile () {}, memory, tell, textOf: (/** @type {Uint8Array} */ bytes) => decoder.decode(bytes), bytesFrom: (/** @type {string} */ text) => encoder.encode(text), nowhere: '/none', atOnce: AHEAD }
   return { runs, node: { fs: files, os: { tmpdir: () => '' }, path } }
 }

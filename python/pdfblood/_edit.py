@@ -1,4 +1,4 @@
-"""New files from old ones: merge, split, rotate, select pages, take out images, read and fill forms; and from HTML.
+"""New files from old ones: merge, split, rotate, select pages, take out images, compress, encrypt, decrypt, read and fill forms; and from HTML.
 
 Each function is one run of the program. A source is never changed. Without an output the result comes as bytes.
 """
@@ -9,15 +9,17 @@ import json
 import os
 import pathlib
 import shutil
+import stat
 import subprocess
 import tempfile
+import time
 import weakref
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union, cast, overload
+from typing import Any, Dict, Iterable, List, Literal, Mapping, Optional, Sequence, Tuple, Union, cast, overload
 
 from ._document import MOST_RANGES, Source, read_source, spec_of
 from ._messages import Message, UsageError, error_of_all, json_of, parse, warn
-from ._program import Running
-from ._types import Form, ImageData, ImageFile, PartData, PartFile
+from ._program import Running, Secret, Told
+from ._types import Compressed, CompressedData, CompressedFile, Form, ImageData, ImageFile, PartData, PartFile
 
 StrPath = Union[str, "os.PathLike[str]"]
 PageSpec = Union[int, str, Iterable[int]]
@@ -46,6 +48,11 @@ class _Run:
         self._remover: Optional[Any] = None
         # whether the warnings of a run that gave nothing are its reasons
         self.reasons = False
+        self.secret: Optional[Secret] = None
+        # gets what the program says on standard output, also when the call is interrupted
+        self.told: Optional[Told] = None
+        # all that it said on standard error
+        self.errors = b""
 
     def __enter__(self) -> "_Run":
         return self
@@ -82,12 +89,13 @@ class _Run:
 
     def __call__(self, *arguments: str, lost: str = "error") -> Tuple[bytes, List[Message]]:
         """`lost` is the kind of message with which the program says that something is missing."""
-        running = Running(arguments, self.input, self.password)
+        running = Running(arguments, self.input, self.password, self.secret, self.told)
         try:
             out, errors, status = running.finish()
         except BaseException:
             _end(running)
             raise
+        self.errors = errors
         messages = parse(errors, status, lost)
         if self.folder is not None:
             inside = self.folder + os.sep
@@ -272,6 +280,218 @@ def extract_images(
         _results(images, "path", into, directory)
     _tell(messages)
     return cast(Union[List[ImageData], List[ImageFile]], images)
+
+
+def _anew(command: str, source: Source, output: Optional[StrPath], overwrite: bool, secret: Secret, arguments: Sequence[str], reports: bool = False) -> Any:
+    """compress, encrypt or decrypt: the path of the new file or its bytes, or with `reports` what the program tells, with these in it.
+    When the call does not end well, whatever the reason, there is no new file where there was none before. So all is done in here, and who calls this only returns
+    what it gives: an exception from outside, such as that of Ctrl+C, can come between any two calls."""
+    told = Told()
+    path = None if output is None else os.path.abspath(output)
+    try:
+        if secret.problem is not None:
+            raise secret.problem
+        if path is not None and os.path.isdir(path):
+            # the command would make a file of its own name in there
+            raise UsageError(f"the output takes the name of a file; {output!s} is a directory", "usage")
+        with _Run(None) as run:
+            run.secret = secret
+            data: Optional[bytes] = None
+            report: Dict[str, Any] = {}
+            words = [command, run.source(source), *secret.options, *arguments, "--json"]
+            if path is None and "--dry-run" not in words:
+                # the PDF takes standard output for itself, and what the program tells is a line beside its messages
+                data, messages = run(*words, "-o", "-")
+                report = json_of(next((line for line in reversed(run.errors.split(b"\n")) if line.startswith(b"{")), b""))
+            else:
+                run.told = told
+                out, messages = run(*words, *([] if path is None else ["-o", path]), *(["--force"] if overwrite else []))
+                report = json_of(out)
+        _tell(messages)
+        result: Any = data if output is None else pathlib.Path(output)
+        if reports:
+            del report["input"]
+            for name in ("output", "output_mark", "replaced"):
+                report.pop(name, None)
+            if result is not None:
+                report["data" if output is None else "output"] = result
+            result = report
+        secret.forget()
+        return result
+    except BaseException:
+        try:
+            if path is not None:
+                _take_back(path, told.text())
+        finally:
+            secret.forget()
+        raise
+
+
+def _is_made(path: str, report: Dict[str, Any]) -> bool:
+    """Whether a file is the one that the program made, by what it told of it: another one can stand there by now."""
+    found = os.lstat(path)
+    number, time_ns = map(int, report["output_mark"].split("-"))
+    # some file systems have longer numbers, and some places know the time in milliseconds only
+    return stat.S_ISREG(found.st_mode) and found.st_size == report["bytes"] and found.st_ino & (1 << 64) - 1 == number and found.st_mtime_ns // 1_000_000 == time_ns // 1_000_000
+
+
+def _take_back(path: str, told: bytes) -> None:
+    """Removes the new file of a call that did not end well, if the program has said that there is one: a whole line. One that took the
+    place of an older file stays: a whole file is better than none."""
+    if not told.endswith(b"\n"):
+        return
+    report = json.loads(told)
+    if report.get("replaced") or "output_mark" not in report:
+        return
+    # Between a look and a removal another file could come to stand there. So it loses its name first, and is looked at again.
+    spare = os.path.join(os.path.dirname(path), f".pdfblood-{os.getpid()}-{time.time_ns()}.tmp")
+    moved = False
+    for tries in range(1, 11):
+        try:
+            if not moved:
+                if not _is_made(path, report):
+                    return
+                os.rename(path, spare)
+                moved = True
+            if not _is_made(spare, report):
+                # it is that of somebody else, and goes back, but not over one that is newer still
+                try:
+                    os.link(spare, path)
+                except FileExistsError:
+                    pass
+                except OSError:
+                    # a file system without links
+                    with open(spare, "rb") as old, open(path, "xb") as new:
+                        shutil.copyfileobj(old, new)
+            os.unlink(spare)
+            return
+        except FileNotFoundError:
+            return
+        except OSError as error:
+            # Windows does not move or remove what another program looks into
+            if tries == 10:
+                warn(Message("error", "io_error", f"the new file '{path}' could not be removed ({error.strerror})"))
+            time.sleep(0.01 * tries)
+
+
+@overload
+def compress(
+    source: Source, output: None = None, *, for_: Optional[str] = None, max_size: Union[int, str, None] = None, dry_run: Literal[False] = False,
+    decrypt: bool = False, break_signatures: bool = False, password: Optional[str] = None, overwrite: bool = False,
+) -> CompressedData: ...  # fmt: skip
+
+
+@overload
+def compress(
+    source: Source, output: StrPath, *, for_: Optional[str] = None, max_size: Union[int, str, None] = None, dry_run: Literal[False] = False,
+    decrypt: bool = False, break_signatures: bool = False, password: Optional[str] = None, overwrite: bool = False,
+) -> CompressedFile: ...  # fmt: skip
+
+
+@overload
+def compress(
+    source: Source, output: None = None, *, for_: Optional[str] = None, max_size: Union[int, str, None] = None, dry_run: Literal[True],
+    decrypt: bool = False, break_signatures: bool = False, password: Optional[str] = None, overwrite: bool = False,
+) -> Compressed: ...  # fmt: skip
+
+
+def compress(
+    source: Source,
+    output: Optional[StrPath] = None,
+    *,
+    for_: Optional[str] = None,
+    max_size: Union[int, str, None] = None,
+    dry_run: bool = False,
+    decrypt: bool = False,
+    break_signatures: bool = False,
+    password: Optional[str] = None,
+    overwrite: bool = False,
+) -> Union[Compressed, CompressedData, CompressedFile]:
+    """A smaller PDF, never a larger one, and what was done. With an output its path is in `output`; without one the bytes are in
+    `data`. `dry_run` writes nothing and tells what would come of it.
+
+    Nothing that is seen or read is lost, unless `for_` lets pictures lose detail: `"screen"` keeps about 150 pixels an inch and
+    `"print"` 300. `"archive"` changes no picture and packs everything as well as it can, which takes longer. `max_size` (`"5MB"`,
+    `"800KB"` or bytes) looks for the best pictures with which the file is not larger; when it cannot be had safely the exception
+    says how small the file gets.
+
+    An encrypted file stays encrypted with the password that was given, unless `decrypt` says otherwise. `break_signatures` goes
+    on with a signed file, whose signatures do not hold afterwards."""
+    secret = Secret((password, "the password", "--password-file", False))
+    del password
+    if dry_run and output is not None:
+        secret.problem = UsageError("dry_run writes nothing: leave out the output", "usage")
+    if for_ == "archive" and max_size is not None:
+        secret.problem = UsageError('for_="archive" changes no picture, so it cannot promise a size: leave out for_ or max_size', "usage")
+    arguments: List[str] = []
+    if for_ is not None:
+        arguments += ["--for", str(for_)]
+    if max_size is not None:
+        arguments += ["--max-size", str(max_size)]
+    if decrypt:
+        arguments.append("--decrypt")
+    if break_signatures:
+        arguments.append("--break-signatures")
+    if dry_run:
+        arguments.append("--dry-run")
+    report: Union[Compressed, CompressedData, CompressedFile] = _anew("compress", source, output, overwrite, secret, arguments, reports=True)
+    return report
+
+
+@overload
+def encrypt(
+    source: Source, output: None = None, *, password: str, owner_password: Optional[str] = None, allow: Union[str, Iterable[str], None] = None,
+    break_signatures: bool = False, overwrite: bool = False,
+) -> bytes: ...  # fmt: skip
+
+
+@overload
+def encrypt(
+    source: Source, output: StrPath, *, password: str, owner_password: Optional[str] = None, allow: Union[str, Iterable[str], None] = None,
+    break_signatures: bool = False, overwrite: bool = False,
+) -> pathlib.Path: ...  # fmt: skip
+
+
+def encrypt(
+    source: Source,
+    output: Optional[StrPath] = None,
+    *,
+    password: str,
+    owner_password: Optional[str] = None,
+    allow: Union[str, Iterable[str], None] = None,
+    break_signatures: bool = False,
+    overwrite: bool = False,
+) -> Union[bytes, pathlib.Path]:
+    """A PDF that opens only with `password`, encrypted with AES-256. Nobody gets in without it, so keep it.
+
+    `allow` is what readers are asked to allow: `"all"`, `"none"`, or some of `["print", "copy", "change", "notes", "forms", "pages"]`.
+    This is a request and no protection: who can open the file can do everything with it. `owner_password` is a second password, for
+    who may change that. A file that needs a password already has to go through `decrypt` first."""
+    secret = Secret((password if password is not None else "", "the password", "--password-file", True), (owner_password, "owner_password", "--owner-password-file", True))
+    del password, owner_password
+    arguments: List[str] = []
+    if allow is not None:
+        arguments += ["--allow", allow if isinstance(allow, str) else ",".join(allow) or "none"]
+    if break_signatures:
+        arguments.append("--break-signatures")
+    made: Union[bytes, pathlib.Path] = _anew("encrypt", source, output, overwrite, secret, arguments)
+    return made
+
+
+@overload
+def decrypt(source: Source, output: None = None, *, password: Optional[str] = None, break_signatures: bool = False, overwrite: bool = False) -> bytes: ...
+
+
+@overload
+def decrypt(source: Source, output: StrPath, *, password: Optional[str] = None, break_signatures: bool = False, overwrite: bool = False) -> pathlib.Path: ...
+
+
+def decrypt(source: Source, output: Optional[StrPath] = None, *, password: Optional[str] = None, break_signatures: bool = False, overwrite: bool = False) -> Union[bytes, pathlib.Path]:
+    """A PDF that opens without a password, of one whose password you have."""
+    secret = Secret((password, "the password", "--password-file", False))
+    del password
+    made: Union[bytes, pathlib.Path] = _anew("decrypt", source, output, overwrite, secret, ["--break-signatures"] if break_signatures else [])
+    return made
 
 
 def _results(found: List[Dict[str, Any]], key: str, into: str, directory: Optional[StrPath]) -> None:

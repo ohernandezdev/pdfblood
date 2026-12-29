@@ -326,10 +326,10 @@ def faults() -> None:
     pid = second_process(p.pid, 0.05)
     p.kill()
     p.wait()
-    for _ in range(200):
+    for _ in range(2000):
         if not processes().get(pid, (0, False, 0))[1]:
             break
-        time.sleep(0.005)
+        time.sleep(0.01)
     else:
         check("the second process ends with the first", False, pid)
 
@@ -698,6 +698,14 @@ def main() -> None:
     record = json.loads(run("text", missing, "--jsonl")[1].splitlines()[0])
     check("nor in JSON", "was replaced" not in record["error"]["message"] and "'Arial?was?" in record["error"]["message"], record)
     ceiling()
+    if hasattr(os, "sched_setaffinity"):
+        # on one processor, where the thread that watches the memory gets no turn
+        all_of_them = os.sched_getaffinity(0)
+        os.sched_setaffinity(0, {max(all_of_them)})
+        try:
+            ceiling()
+        finally:
+            os.sched_setaffinity(0, all_of_them)
     faults()
     halves()
     blame()

@@ -43,9 +43,13 @@ pub fn Guard.hand_over(mut g: Guard, words: Vec<std.bytes.Bytes>, input: Input) 
             .None
         }
         .First { second } => {
-            let orderly = follow(second.pipe)
+            let warden = Warden.new(second, g.room)
+            // a second later than its own watch
+            warden.until = std.perf.now_ns() + (LONGEST + 1) * 1_000_000_000
+            warden.late = OUT_OF_TIME.to_u8()
+            let orderly = follow(mut warden).orderly
             close_pipe(second.pipe)
-            let ending = wait_for(second, orderly)
+            let ending = warden.verdict(wait_for(second, orderly))
             if ending is .Status { code } && code != OUT_OF_TIME.to_u8() {
                 return .Some(code)
             }
@@ -86,7 +90,7 @@ pub fn Guard.begin_file(g: Guard) -> OutputFile needs { std.sys.Fs } fails { Pdf
 }
 
 /// Removes the unfinished file when the program has to end, and sees to it that there is no other after it.
-priv fn Guard.stop_writing(g: Guard) needs { std.sys.Fs } {
+priv fn Guard.stop_writing(g: Guard) needs { Processes, std.sys.Fs } {
     while !g.gate.compare_exchange(0, 2, .SeqCst, .SeqCst).1 {
         continue
     }

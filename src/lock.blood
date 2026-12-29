@@ -1,0 +1,306 @@
+// The standard security handler for writing (ISO 32000-2 §7.6.4): AES-256, revision 6. What opens files is in
+// security.blood.
+//
+// The key of the file is 32 random bytes of the system and has nothing to do with the passwords. Each password leads to a key
+// of its own, by a hash that takes long on purpose, and with that the key of the file is stored in the file.
+namespace pdfblood
+
+/// The bytes of the system that one file takes: the key, the key that makes the starts of the chains, two salts of 8 bytes for
+/// each password, and what fills up the permissions.
+const RANDOM_BYTES: u64 = 32 + 32 + 16 + 16 + 4
+
+/// The one of `Lock {}` is open: files stay as they are.
+pub struct Lock {
+    file: SteadyAes = SteadyAes {}
+    /// Makes the first block of every string and stream: numbers that nobody can foretell and that never come twice are what
+    /// CBC asks for, and a count encrypted under a key that is used for nothing else is that (SP 800-38A, appendix C).
+    starts: SteadyAes = SteadyAes {}
+    count: u64 = 0
+    /// The entries of the encryption dictionary.
+    entries: Vec<u8> = []
+}
+
+/// The permissions as the encryption dictionary has them once more, encrypted (algorithm 10).
+priv fn sealed_permissions(file: SteadyAes, allowed: u32, filling: [u8]) -> Vec<u8> {
+    let block: [u8; 16] = [0u8; 16]
+    for k in 0u64..4 {
+        block[k] = (allowed >> (8 * k).to_u32() & 255).to_u8()
+        block[4 + k] = 255
+        block[12 + k] = filling[k]
+    }
+    // the metadata is encrypted too
+    block[8] = 'T'
+    block[9] = 'a'
+    block[10] = 'd'
+    block[11] = 'b'
+    let out: Vec<u8> = []
+    // one block alone, as without a chain
+    file.chain([0u8; 16], block, mut out)
+    out
+}
+
+/// What the dictionary holds for one password (algorithms 8 and 9): its hash with the salts behind it, and the key of the file
+/// under it. `user` is empty for the user password, and the 48 bytes of that for the owner password.
+@inline(never)
+priv fn entry_for(password: [u8], salts: [u8], user: [u8], file_key: [u8]) -> (Vec<u8>, Vec<u8>) {
+    let known = password_hash(6, password, salts[0..8], user)
+    known.push_bytes(salts)
+    let own = password_hash(6, password, salts[8..16], user)
+    let under = SteadyAes.new(own)
+    let stored: Vec<u8> = []
+    under.chain([0u8; 16], file_key, mut stored)
+    under.forget()
+    wipe(mut own)
+    (known, stored)
+}
+
+/// A lock with these passwords, prepared by `password_bytes`. `random` are `RANDOM_BYTES` of the system, and are wiped.
+pub fn Lock.with(user: [u8], owner: [u8], allowed: u32, mut random: Vec<u8>) -> Lock {
+    let key = random.view_of()[0..32]
+    let file = SteadyAes.new(key)
+    let starts = SteadyAes.new(random.view_of()[32..64])
+    let u = entry_for(user, random.view_of()[64..80], b"", key)
+    let o = entry_for(owner, random.view_of()[80..96], u.0, key)
+    let perms = sealed_permissions(file, allowed, random.view_of()[96..100])
+    wipe(mut random)
+    let e: Vec<u8> = []
+    put(mut e, "/Filter/Standard/V 5/R 6/Length 256/CF<</StdCF<</AuthEvent/DocOpen/CFM/AESV3/Length 32>>>>/StmF/StdCF/StrF/StdCF/P")
+    // the standard has it as a number with a sign, of 32 bits
+    put_int(mut e, allowed.to_i64() - 0x1_0000_0000)
+    put(mut e, "/U")
+    put_hex(mut e, u.0)
+    put(mut e, "/UE")
+    put_hex(mut e, u.1)
+    put(mut e, "/O")
+    put_hex(mut e, o.0)
+    put(mut e, "/OE")
+    put_hex(mut e, o.1)
+    put(mut e, "/Perms")
+    put_hex(mut e, perms)
+    Lock { file, starts, entries: e }
+}
+
+/// A new lock. Without an owner password nobody gets one: it is random and thrown away.
+pub fn Lock.new(user: [u8], owner: Option<Vec<u8>>, allowed: u32) -> Lock needs { std.sys.Random } fails { PdfError } {
+    let got = try std.sys.Random.bytes(RANDOM_BYTES + 32)
+    match move got {
+        .Ok(bytes) => {
+            let random = bytes
+            let nobody = random.view_of()[RANDOM_BYTES..].to_vec()
+            for k in RANDOM_BYTES..random.len() {
+                random[k] = 0
+            }
+            random.truncate(RANDOM_BYTES)
+            let lock = Lock.with(user, if owner is .Some(o) { o.view_of() } else { nobody.view_of() }, allowed, mut random)
+            wipe(mut nobody)
+            lock
+        }
+        .Err(_) => fail PdfError.new(.IoError, "the system gives no random numbers; nothing was encrypted")
+    }
+}
+
+pub fn Lock.closes(l: Lock) -> bool {
+    l.entries.len() > 0
+}
+
+@inline(never)
+pub fn Lock.forget(mut l: Lock) {
+    l.file.forget()
+    l.starts.forget()
+}
+
+/// Encrypts a string or the data of a stream and adds it to `out`.
+@inline(never)
+pub fn Lock.seal(mut l: Lock, data: [u8], mut out: Vec<u8>) {
+    let number: [u8; 16] = [0u8; 16]
+    for k in 0u64..8 {
+        number[k] = (l.count >> (8 * k) & 255).to_u8()
+    }
+    l.count += 1
+    let made: Vec<u8> = []
+    l.starts.chain([0u8; 16], number, mut made)
+    let start: [u8; 16] = [0u8; 16]
+    for k in 0u64..16 {
+        start[k] = made[k]
+    }
+    l.file.seal(start, data, mut out)
+}
+
+/// A dictionary or an array that is being read.
+@derive(Copy)
+priv struct Nest {
+    array: bool = false
+    /// A key has been read, and its value comes.
+    keyed: bool = false
+    /// That key was /Contents.
+    holds: bool = false
+    ranged: bool = false
+    /// Where the string of /Contents begins, and one more; 0 for none.
+    contents: u64 = 0
+}
+
+/// Where the strings begin that are signatures, from the first to the last: /Contents in a dictionary with /ByteRange. The standard leaves
+/// them out of encryption (ISO 32000-2, 7.6.2).
+priv fn signatures_in(entries: [u8]) -> Vec<u64> {
+    let found: Vec<u64> = []
+    if std.bytes.find(entries, 0, entries.len(), b"/ByteRange") == entries.len() {
+        return found
+    }
+    let nests: Vec<Nest> = [Nest {}]
+    let i: u64 = 0
+    while i < entries.len() {
+        let c = entries[i]
+        let top = nests.len() - 1
+        let twice = i + 1 < entries.len() && entries[i + 1] == c
+        if c == '/' {
+            let end = i + 1
+            while end < entries.len() && !is_space(entries[end]) && !is_delimiter(entries[end]) {
+                end += 1
+            }
+            if !nests[top].array {
+                let key = !nests[top].keyed
+                nests[top].keyed = key
+                nests[top].holds = key && same_bytes(entries[i..end], "/Contents")
+                nests[top].ranged = nests[top].ranged || key && same_bytes(entries[i..end], "/ByteRange")
+            }
+            i = end
+            continue
+        }
+        if is_space(c) {
+            i += 1
+            continue
+        }
+        if c == '>' || c == ']' {
+            let done = nests[top]
+            if done.ranged && done.contents > 0 {
+                found.push(done.contents - 1)
+            }
+            if top > 0 {
+                nests.truncate(top)
+            }
+            i += if c == '>' { 2 } else { 1 }
+            continue
+        }
+        // it is a value, or a part of one
+        let holds = nests[top].holds
+        nests[top].keyed = false
+        nests[top].holds = false
+        if c == '[' || c == '<' && twice {
+            nests.push(Nest { array: c == '[' })
+            i += if c == '[' { 1 } else { 2 }
+        } else if c == '(' || c == '<' {
+            if holds {
+                nests[top].contents = i + 1
+            }
+            let skipped: Vec<u8> = []
+            i = if c == '<' { read_hex(entries, i + 1, true, mut skipped).end } else { read_literal(entries, i + 1, StringRules { keep_escaped: true, normalise_eol: false }, mut skipped).end }
+        } else {
+            i += 1
+        }
+    }
+    let last = nests[0]
+    if last.ranged && last.contents > 0 {
+        found.push(last.contents - 1)
+    }
+    // a dictionary is done after those inside of it, though its own string may stand before theirs
+    let order = sorted_order(found.len()) { a, b => found[a] > found[b] }
+    order.map { k => found[k] }
+}
+
+/// The entries of the dictionary of a stream, or the catalog, as the `put_` functions write them, with their strings encrypted. All else
+/// that has strings goes into object streams, which are encrypted as a whole. What a signature consists of stays in the open.
+@inline(never)
+pub fn Lock.seal_strings(mut l: Lock, entries: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(entries.len())
+    let open = signatures_in(entries)
+    let next: u64 = 0
+    let i: u64 = 0
+    while i < entries.len() {
+        let hexed = entries[i] == '<' && i + 1 < entries.len() && entries[i + 1] != '<'
+        if entries[i] == '(' || hexed {
+            let plain: Vec<u8> = []
+            let start = i
+            i = if hexed { read_hex(entries, i + 1, true, mut plain).end } else { read_literal(entries, i + 1, StringRules { keep_escaped: true, normalise_eol: false }, mut plain).end }
+            if next < open.len() && open[next] == start {
+                next += 1
+                out.push_bytes(entries[start..i])
+                continue
+            }
+            let sealed: Vec<u8> = []
+            l.seal(plain, mut sealed)
+            put_hex(mut out, sealed)
+            continue
+        }
+        // both signs of a dictionary at once, so that the second is not taken for a string
+        let n: u64 = if entries[i] == '<' { 2 } else { 1 }
+        out.push_bytes(entries[i..i + n])
+        i += n
+    }
+    out
+}
+
+/// What SASLprep forbids (RFC 4013 §2.3, with the tables of RFC 3454): control characters, those for private use, those that
+/// are none, and those that only change how others are shown. From the first to the last of each kind.
+const FORBIDDEN: [(u32, u32); 21] = [
+    (0x0, 0x1f), (0x7f, 0x9f), (0x340, 0x341), (0x6dd, 0x6dd), (0x70f, 0x70f), (0x180e, 0x180e), (0x200c, 0x200f), (0x2028, 0x202e), (0x2060, 0x2063),
+    (0x206a, 0x206f), (0x2ff0, 0x2ffb), (0xe000, 0xf8ff), (0xfdd0, 0xfdef), (0xfeff, 0xfeff), (0xfff9, 0xffff), (0x1d173, 0x1d17a), (0x1fffe, 0x1ffff),
+    (0x2fffe, 0x2ffff), (0xe0001, 0xe0001), (0xe0020, 0xe007f), (0xf0000, 0x10ffff),
+]
+
+priv fn is_forbidden(text: [u8]) -> bool {
+    let .Ok(good) = try std.text.from_utf8_slice(text) else { return true }
+    for c in good.chars() {
+        let c: u32 = c
+        for range in FORBIDDEN {
+            if c >= range.0 && c <= range.1 {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// A password as the standard wants it for revision 6 (algorithm 2.A): UTF-8, in the form of SASLprep, at most 127 bytes.
+pub fn password_bytes(raw: [u8]) -> Vec<u8> fails { PdfError } {
+    let .Some(prepared) = saslprep(raw) else {
+        fail PdfError.new(.Usage, "the password is not UTF-8")
+    }
+    let out = prepared
+    if is_forbidden(out) {
+        wipe(mut out)
+        fail PdfError.new(.Usage, "the password has characters that the standard does not allow, such as control characters")
+    }
+    if out.len() > MOST_PASSWORD {
+        wipe(mut out)
+        fail PdfError.new(.Usage, "the password is longer than 127 bytes, the most that the standard allows")
+    }
+    if out.len() == 0 {
+        fail PdfError.new(.Usage, "the password is empty")
+    }
+    out
+}
+
+/// What there is to say about a password that is easy to guess: programs try thousands of them in a second for whoever has the file.
+pub fn weakness(password: [u8]) -> Option<str> {
+    let letters: u64 = 0
+    let kinds: [bool; 4] = [false; 4]
+    let seen: [bool; 256] = [false; 256]
+    let different: u64 = 0
+    for c in password {
+        // the later bytes of a letter that has several are not counted
+        letters += if c & 0xc0 == 0x80 { 0 } else { 1 }
+        kinds[if is_digit(c) { 0 } else if c >= 'a' && c <= 'z' { 1 } else if c >= 'A' && c <= 'Z' { 2 } else { 3 }] = true
+        different += if seen[c.to_u64()] { 0 } else { 1 }
+        seen[c.to_u64()] = true
+    }
+    let used: u64 = 0
+    for k in kinds {
+        used += if k { 1 } else { 0 }
+    }
+    // twelve letters of any kind, or a longer one of small letters alone, take years to try; figures alone only from twenty on
+    if letters < 12 || different < 6 || (used == 1 && letters < (if kinds[0] { 20 } else { 16 })) {
+        .Some("this password is easy to guess for a program that tries many; four or more words that do not belong together are better")
+    } else {
+        .None
+    }
+}

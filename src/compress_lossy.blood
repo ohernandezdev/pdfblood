@@ -1,0 +1,282 @@
+// Pictures with less detail: brought to the size at which they are seen, and written as JPEG (ITU-T T.81).
+namespace pdfblood
+
+/// The steps that the examples of the standard give for brightness and colour (T.81 annex K.1), in rows. They were found by looking.
+const LUMA_STEPS: [u8; 64] = [
+    16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62,
+    18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99,
+]
+const CHROMA_STEPS: [u8; 64] = [
+    17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99, 24, 26, 56, 99, 99, 99, 99, 99, 47, 66, 99, 99, 99, 99, 99, 99,
+    99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99,
+]
+
+/// Steps for a quality from 1 to 100, in the order of the file; 50 is the table of the standard, and 100 loses next to nothing.
+@inline(never)
+pub fn steps_for(quality: u64, colour: bool) -> [i32; 64] {
+    let scale = if quality < 50 { 5000 / std.num.max(quality, 1) } else { 200 - 2 * std.num.min(quality, 100) }
+    let out: [i32; 64] = [0i32; 64]
+    for i in 0u64..64 {
+        let place = ZIGZAG[i].to_u64()
+        let v = (if colour { CHROMA_STEPS[place] } else { LUMA_STEPS[place] }).to_u64()
+        out[i] = std.num.clamp((v * scale + 50) / 100, 1, 255).to_i32()
+    }
+    out
+}
+
+/// Eight values through the forward transform, the reverse of `eight`: their sum scaled by 2^13 and by the root of 8.
+@inline
+@overflow(wrap)
+priv fn eight_forward(v: [i32; 8]) -> [i32; 8] {
+    let s0 = v[0] + v[7]
+    let d0 = v[0] - v[7]
+    let s1 = v[1] + v[6]
+    let d1 = v[1] - v[6]
+    let s2 = v[2] + v[5]
+    let d2 = v[2] - v[5]
+    let s3 = v[3] + v[4]
+    let d3 = v[3] - v[4]
+    let a0 = s0 + s3
+    let a3 = s0 - s3
+    let a1 = s1 + s2
+    let a2 = s1 - s2
+    let turn = (a2 + a3) * C_0_541
+    let both = (d3 + d1 + d2 + d0) * C_1_175
+    let p = 0 - (d3 + d0) * C_0_899
+    let q = 0 - (d2 + d1) * C_2_562
+    let r = both - (d3 + d1) * C_1_961
+    let s = both - (d2 + d0) * C_0_390
+    [(a0 + a1) << 13, d0 * C_1_501 + p + s, turn + a3 * C_0_765, d1 * C_3_072 + q + r, (a0 - a1) << 13, d2 * C_2_053 + q + s, turn - a2 * C_1_847, d3 * C_0_298 + p + r]
+}
+
+/// The coefficients of a block of samples less 128, in the order of the file, each in steps of its table.
+@overflow(wrap)
+priv fn forward_block(samples: [i32; 64], steps: [i32; 64], mut store: Vec<i16>, at: u64) {
+    let middle: [i32; 64] = [0i32; 64]
+    for y in 0u64..8 {
+        let m = 8 * y
+        let v = eight_forward([samples[m], samples[m + 1], samples[m + 2], samples[m + 3], samples[m + 4], samples[m + 5], samples[m + 6], samples[m + 7]])
+        for x in 0u64..8 {
+            middle[m + x] = (v[x] + 1024) >> 11
+        }
+    }
+    let block: [i32; 64] = [0i32; 64]
+    for x in 0u64..8 {
+        let v = eight_forward([middle[x], middle[8 + x], middle[16 + x], middle[24 + x], middle[32 + x], middle[40 + x], middle[48 + x], middle[56 + x]])
+        for y in 0u64..8 {
+            // eight times the coefficient, with two bits behind it gone
+            block[8 * y + x] = (v[y] + 16384) >> 15
+        }
+    }
+    for i in 0u64..64 {
+        let v = block[ZIGZAG[i].to_u64()]
+        let step = 8 * steps[i]
+        // the average is rounded to the nearest. For the others it pays to be a little on the small side: more of them are zero
+        let more = if i == 0 { step / 2 } else { step * 2 / 5 }
+        store[at + i] = (if v < 0 { 0 - (more - v) / step } else { (v + more) / step }).to_i16()
+    }
+}
+
+/// How the parts of a pixel are written.
+pub const MIX_NONE: u8 = 0
+/// Red, green and blue as brightness and two differences.
+pub const MIX_LIGHT: u8 = 1
+/// Four inks: the first three as the light that they leave, mixed in the same way.
+pub const MIX_INKS: u8 = 2
+
+/// A JPEG file of samples of 8 bits, those of a pixel together. With `sharp` colours are kept as well as brightness.
+pub fn write_jpeg(width: u64, height: u64, parts: u64, data: [u8], mix: u8, quality: u64, sharp: bool) -> Vec<u8> {
+    let w = Waves { j: Jpeg { width, height, tables: [steps_for(quality, false), steps_for(quality, !sharp)] } }
+    // colours are seen less sharply than brightness: at half the size, unless a lot of quality is asked for
+    let halved = mix != MIX_NONE && quality < 90 && !sharp
+    if halved {
+        w.j.unit_h = 2
+        w.j.unit_v = 2
+    }
+    let marks: Vec<u8> = []
+    if parts == 1 || (parts == 3 && mix == MIX_LIGHT) {
+        marks.push_bytes(b"\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00")
+    } else {
+        marks.push_bytes(b"\xff\xee\x00\x0eAdobe\x00\x64\x00\x00\x00\x00")
+        marks.push(if mix == MIX_INKS { 2 } else { 0 })
+    }
+    w.marks = marks
+    for k in 0..parts {
+        let colour = mix != MIX_NONE && (k == 1 || k == 2)
+        let size: u64 = if halved && !colour { 2 } else { 1 }
+        let shrink: u64 = if halved && colour { 2 } else { 1 }
+        let own_width = (width + shrink - 1) / shrink
+        let own_height = (height + shrink - 1) / shrink
+        let units_across = (width + 8 * w.j.unit_h - 1) / (8 * w.j.unit_h)
+        let units_down = (height + 8 * w.j.unit_v - 1) / (8 * w.j.unit_v)
+        let c = Component { id: (k + 1).to_u8(), h: size, v: size, table: if colour { 1 } else { 0 }, dc: 0, ac: 0, last: 0, across: (own_width + 7) / 8, down: (own_height + 7) / 8, stored_across: units_across * size, stored_down: units_down * size }
+        let plane = plane_of(width, height, parts, data, mix, k, shrink)
+        let steps = w.j.tables[c.table]
+        let store: Vec<i16> = Vec.filled(c.stored_across * c.stored_down * 64, 0i16)
+        let samples: [i32; 64] = [0i32; 64]
+        for row in 0..c.stored_down {
+            for column in 0..c.stored_across {
+                for y in 0u64..8 {
+                    // what is beyond the edge is like the edge, which costs least
+                    let line = std.num.min(8 * row + y, own_height - 1) * own_width
+                    for x in 0u64..8 {
+                        samples[8 * y + x] = plane[line + std.num.min(8 * column + x, own_width - 1)].to_i32() - 128
+                    }
+                }
+                forward_block(samples, steps, mut store, (row * c.stored_across + column) * 64)
+            }
+        }
+        w.j.parts.push(c)
+        w.stores.push(store)
+    }
+    // passes pay from some 10,000 bytes on
+    let plain = w.write_plain()
+    if plain.len() < 8192 {
+        return plain
+    }
+    let passes = w.write_passes()
+    if passes.len() < plain.len() { passes } else { plain }
+}
+
+/// One part of all pixels, mixed (JFIF, clause 7) and at 1/`shrink` of the size: the average of four.
+@overflow(wrap)
+@inline(never)
+priv fn plane_of(width: u64, height: u64, parts: u64, data: [u8], mix: u8, k: u64, shrink: u64) -> Vec<u8> {
+    let whole: Vec<u8> = Vec.with_capacity(width * height)
+    if mix == MIX_NONE || k == 3 {
+        for i in 0..width * height {
+            whole.push(data[i * parts + k])
+        }
+    } else {
+        let f: [i32; 3] = if k == 0 { [19595, 38470, 7471] } else if k == 1 { [-11059, -21709, 32768] } else { [32768, -27439, -5329] }
+        let add: i32 = if k == 0 { 32768 } else { 32768 + (128i32 << 16) - 1 }
+        let turned = mix == MIX_INKS
+        for i in 0..width * height {
+            let r = data[i * parts].to_i32()
+            let g = data[i * parts + 1].to_i32()
+            let b = data[i * parts + 2].to_i32()
+            if turned {
+                r = 255 - r
+                g = 255 - g
+                b = 255 - b
+            }
+            whole.push(clamp_sample((f[0] * r + f[1] * g + f[2] * b + add) >> 16))
+        }
+    }
+    if shrink == 1 {
+        return whole
+    }
+    let across = (width + 1) / 2
+    let out: Vec<u8> = Vec.with_capacity(across * ((height + 1) / 2))
+    for y in 0..(height + 1) / 2 {
+        let a = 2 * y * width
+        let b = std.num.min(2 * y + 1, height - 1) * width
+        for x in 0..across {
+            let i = 2 * x
+            let j = std.num.min(i + 1, width - 1)
+            // up and down in turn, so that nothing gets brighter
+            let more = 1 + (x % 2).to_u32()
+            out.push(((whole[a + i].to_u32() + whole[a + j].to_u32() + whole[b + i].to_u32() + whole[b + j].to_u32() + more) >> 2).to_u8())
+        }
+    }
+    out
+}
+
+/// For each place along a side of the smaller picture: where its samples begin in the larger one, and how much each counts, in
+/// parts of 16384.
+priv struct Weights {
+    from: Vec<u64> = []
+    /// `reach` for each place.
+    parts: Vec<i32> = []
+    reach: u64 = 0
+}
+
+/// A cubic curve (Catmull and Rom, 1974) as wide as a sample of the smaller picture asks for: it keeps edges sharp and lets no fine
+/// pattern through that would turn into a coarse one.
+@inline(never)
+priv fn weights_for(from: u64, to: u64) -> Weights {
+    let scale = from.to_f64() / to.to_f64()
+    let reach = std.num.min(std.f64.to_u64(std.f64.ceil(4.0 * scale)) + 1, from)
+    let w = Weights { reach }
+    for i in 0..to {
+        let middle = (i.to_f64() + 0.5) * scale
+        let start = std.f64.floor(middle - 2.0 * scale + 0.5)
+        let first: u64 = if start < 0.0 { 0 } else { std.num.min(std.f64.to_u64(start), from - reach) }
+        let parts: Vec<f64> = []
+        let sum = 0.0
+        for k in 0..reach {
+            let x = std.f64.abs((first + k).to_f64() + 0.5 - middle) / scale
+            let v = if x < 1.0 { 1.5 * x * x * x - 2.5 * x * x + 1.0 } else if x < 2.0 { -0.5 * x * x * x + 2.5 * x * x - 4.0 * x + 2.0 } else { 0.0 }
+            parts.push(v)
+            sum += v
+        }
+        let left: i32 = 16384
+        let largest: u64 = 0
+        let begin = w.parts.len()
+        for k in 0..reach {
+            let v = std.f64.to_i64(std.f64.round(parts[k] / sum * 16384.0)).to_i32()
+            left -= v
+            w.parts.push(v)
+            if parts[k] > parts[largest] {
+                largest = k
+            }
+        }
+        // together they are one, so that plain areas stay as they are
+        w.parts[begin + largest] += left
+        w.from.push(first)
+    }
+    w
+}
+
+/// Brings samples of 8 bits to a smaller size.
+pub fn scale_down(width: u64, height: u64, parts: u64, data: [u8], to_width: u64, to_height: u64) -> Vec<u8> {
+    let across = weights_for(width, to_width)
+    let down = weights_for(height, to_height)
+    let row = to_width * parts
+    // rows that are narrow already, as many as are needed for one new row
+    let ring: Vec<Vec<i32>> = []
+    for _ in 0..down.reach {
+        ring.push(Vec.filled(row, 0i32))
+    }
+    let out: Vec<u8> = Vec.with_capacity(row * to_height)
+    let ready: u64 = 0
+    let sums: Vec<i64> = Vec.filled(row, 0i64)
+    for y in 0..to_height {
+        let first = down.from[y]
+        ready = std.num.max(ready, first)
+        while ready < first + down.reach {
+            let line = data[ready * width * parts..(ready + 1) * width * parts]
+            let slot = ready % down.reach
+            for x in 0..to_width {
+                let base = across.from[x] * parts
+                let own = across.parts.view_of()[x * across.reach..(x + 1) * across.reach]
+                for k in 0..parts {
+                    let sum: i32 = 0
+                    for i in 0..across.reach {
+                        sum += own[i] * line[base + i * parts + k].to_i32()
+                    }
+                    ring[slot][x * parts + k] = (sum + 32) >> 6
+                }
+            }
+            ready += 1
+        }
+        for i in 0..row {
+            sums[i] = 0
+        }
+        for k in 0..down.reach {
+            let part = down.parts[y * down.reach + k].to_i64()
+            if part == 0 {
+                continue
+            }
+            let line = ring[(first + k) % down.reach].view_of()
+            for i in 0..row {
+                sums[i] += part * line[i].to_i64()
+            }
+        }
+        for i in 0..row {
+            let v = (sums[i] + (1i64 << 21)) >> 22
+            out.push(if v < 0 { 0 } else if v > 255 { 255 } else { v.to_u8() })
+        }
+    }
+    out
+}

@@ -1718,7 +1718,7 @@ priv fn PiiSheet.find_machine_lines(s: PiiSheet, mut hits: Vec<PiiHit>) {
 }
 
 /// What counts more of two finds in one place.
-priv fn weight(h: PiiHit) -> u64 {
+priv fn hit_weight(h: PiiHit) -> u64 {
     // a check digit beats a label, a label on the same line one above, and any label a form; "account" is said of many numbers
     let labelled: u64 = if h.how & HOW_AFTER != 0 { 5 } else if h.how & HOW_UNDER != 0 { 3 } else { 1 }
     let rank: u64 = if h.how & HOW_GIVEN != 0 { 9 } else if h.kind == PII_MRZ || h.kind == PII_IBAN { 8 } else if h.how & HOW_CHECK != 0 && (h.kind != PII_ROUTING && h.kind != PII_NPI || h.how & HOW_COLUMN != 0) || h.kind == PII_MEDICARE && h.how & HOW_FORM != 0 { 7 } else if labelled > 1 && (h.kind == PII_ACCOUNT || h.kind == PII_NAME) { labelled - 1 } else { labelled }
@@ -1853,7 +1853,7 @@ priv fn finds_by(hits: Vec<PiiHit>, key: (PiiHit) -> u64) -> Vec<PiiHit> {
 pub fn PiiPage.settle(p: PiiPage, mut hits: Vec<PiiHit>) {
     // by weight, and of as much those of the lines first, from the top
     let order = finds_by(p.joined(hits)) { h => (if h.cells { 1u64 << 40 } else { 0 }) | (h.from.to_u64() << 8) | h.kind.to_u64() }
-    order = finds_by(order) { h => ~weight(h) }
+    order = finds_by(order) { h => ~hit_weight(h) }
     let taken: Vec<bool> = Vec.filled(p.sheets[0].t.norm.len(), false)
     let kept: Vec<(u32, u32)> = []
     for i in 0..order.len() {
@@ -1900,7 +1900,7 @@ pub fn PiiPage.settle(p: PiiPage, mut hits: Vec<PiiHit>) {
 /// The finds, each at least as sure as those of its kind that are a part of it: a street with its city, and the city alone
 /// under the label. The parts stay, for the case that something else in its place counts more than the whole.
 priv fn PiiPage.joined(p: PiiPage, hits: Vec<PiiHit>) -> Vec<PiiHit> {
-    let order = finds_by(finds_by(hits) { h => ~weight(h) }) { h => ~(h.to - h.from).to_u64() }
+    let order = finds_by(finds_by(hits) { h => ~hit_weight(h) }) { h => ~(h.to - h.from).to_u64() }
     let out: Vec<PiiHit> = []
     // which find of a kind holds a letter, from 1
     let owner: Vec<u32> = Vec.filled(p.sheets[0].t.norm.len(), 0u32)
@@ -1921,7 +1921,7 @@ priv fn PiiPage.joined(p: PiiPage, hits: Vec<PiiHit>) -> Vec<PiiHit> {
         }
         if within && first != 0 && out[first.to_u64() - 1].kind == h.kind {
             let i = first.to_u64() - 1
-            if weight(h) >> 32 > weight(out[i]) >> 32 && h.how & HOW_WRONG == 0 {
+            if hit_weight(h) >> 32 > hit_weight(out[i]) >> 32 && h.how & HOW_WRONG == 0 {
                 out[i].sure = h.sure
                 out[i].how = out[i].how | h.how
                 out[i].phrase = if h.phrase != NO_PHRASE { h.phrase } else { out[i].phrase }

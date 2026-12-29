@@ -34,6 +34,7 @@ console.log(JSON.stringify(items.slice(0, 2), null, 1))
 - [Opening](#opening), [pages](#pages) and large files
 - [Text, tables and Markdown](#text-tables-and-markdown), [links](#links), [what needs OCR](#what-needs-ocr), [for agents](#for-agents)
 - [New files](#new-files): merge, split, rotate, select pages, images
+- [Smaller files](#smaller-files), [files with a password](#files-with-a-password)
 - [Forms](#forms)
 - [HTML to PDF](#html-to-pdf), [pages that need JavaScript](#pages-that-need-javascript), [coming from Puppeteer](#coming-from-puppeteer)
 - [Errors and warnings](#errors-and-warnings)
@@ -263,6 +264,85 @@ png 1520 2239 on page 3 true
 `split` and `extractImages` take a `directory` instead of `output`, and give a list with the `path` of each file, or its `data`. When a `signal` ends them, the files that
 were complete by then stay in the directory; an `output` is there whole or not at all. What is left out of a new file, such as links to pages that are not in it, is said to `onWarning`.
 
+## Smaller files
+
+```ts
+import { compress, PdfbloodError } from 'pdfblood'
+
+const small = await compress('attention-paper.pdf', { output: 'small.pdf' })
+console.log(small.path, `${Math.round(100 * small.bytes / small.bytesBefore)} %`, small.picturesWithLessDetail)
+
+const { data, picturesWithLessDetail } = await compress('bert-paper.pdf', { for: 'screen' })
+console.log(data.subarray(0, 5).toString(), picturesWithLessDetail !== undefined)
+
+try {
+  await compress('attention-paper.pdf', { maxSize: '100KB', output: 'tiny.pdf' })
+} catch (error) {
+  if (error instanceof PdfbloodError) console.log(error.code)
+}
+```
+
+```text
+small.pdf 72 % undefined
+%PDF- true
+limit_exceeded
+```
+
+Without `for` and `maxSize` nothing that is seen or read is lost, and the new file is never larger than the old one. The result says what was done: `bytesBefore` and `bytes`, the same by kind
+(`pictures`, `fonts`, `content`, `other`), `notes` on what was left out, and `picturesWithLessDetail` with their number, pixels an inch and JPEG quality. The file is in `path`, or its bytes in `data`.
+
+| Option | |
+|---|---|
+| `for` | `'screen'` brings pictures to about 150 pixels an inch, `'print'` to 300; print in them keeps the pixels that it needs. `'archive'` changes no picture, takes longer and saves a little more |
+| `maxSize` | `'5MB'`, `'800KB'` or bytes: the best pictures with which the file is not larger. When it cannot be had safely, nothing is written and the error says how small the file gets |
+| `dryRun` | `true` writes nothing and only tells what would come of it |
+| `password` | that of an encrypted file, which the new one keeps |
+| `decrypt` | `true` writes an encrypted file without its encryption |
+| `breakSignatures` | `true` goes on with a signed file, whose signatures do not hold afterwards; else it is refused |
+
+What makes a file smaller, and what is never touched, is in the [reference](reference.md#compress).
+
+## Files with a password
+
+```ts
+import { decrypt, encrypt, open, PasswordError } from 'pdfblood'
+
+const password = 'correct horse battery staple'
+console.log(await encrypt('inbox/invoice.pdf', { password, output: 'locked.pdf' }))
+
+await open('locked.pdf').catch((error) => console.log(error instanceof PasswordError, error.message))
+const pdf = await open('locked.pdf', { password })
+console.log(pdf.encrypted, (await pdf.page(1).extractText()).split('\n')[0])
+await pdf.close()
+
+const plain = await decrypt('locked.pdf', { password })
+console.log(plain.subarray(0, 5).toString())
+```
+
+```text
+locked.pdf
+true the document needs a password
+true Kraxi Systems, Inc.
+%PDF-
+```
+
+`encrypt` writes AES-256 as PDF 2.0 has it. Without the password the file does not open, in pdfblood either. A password has 1 to 127 bytes of UTF-8 and no line break or other control
+character. What is good to know, such as that a password is easy to guess, goes to `onWarning`. A file that needs a password already is refused: `decrypt` it first. Signed files are refused too, unless you say `breakSignatures: true`.
+
+- `allow` is what readers are asked to let people do: `'none'`, `'all'`, or some of `['print', 'copy', 'change', 'notes', 'forms', 'pages']`. **This is a request and no protection**: who can
+  open the file can do everything with it.
+- `ownerPassword` is a second password, for who may change that. It opens the file as well.
+- What encryption hides and what it does not is in the [reference](reference.md#encrypt-decrypt).
+
+**Where the password goes.** These functions, and `compress`, hand it to the program through its standard input: it is not among the arguments or in the environment of the process, where others could see it,
+and in no message or error. The memory in which it was sent is overwritten when the call ends; the string is yours, and JavaScript cannot overwrite it. When you give the PDF as
+bytes, both go the same way, and nothing of either is written to a disk but the `output`. The functions that read, `merge` and the others above take
+`password` too, and hand it over in the environment of the program, which other programs of the same user can read as long as it runs.
+
+**No new file after an error.** When one of these three functions rejects, whatever the reason, there is nothing at `output` that was not there before: also when a `signal` comes at the last
+moment, `strict` finds something missing, or your `onWarning` throws. With `overwrite: true` either the old file is there or, when the call failed after the new one had taken its place, that one, whole:
+after an error from `decrypt` this can be the file without its password. A file that somebody else has put there meanwhile is never removed.
+
 ## Forms
 
 ```ts
@@ -488,7 +568,8 @@ code `closed`, also when the result was nearly there.
 
 What can be read of a damaged file is given, and what is missing is never passed over in silence: it is a warning of the process
 (`process.on('warning')`), or yours with `onWarning`. That also gets what is only good to know, with `partial: false`; the program says this after its last
-page, so a loop can miss some of it. With `strict: true` something missing is an error. Then too a file named by `output` is there.
+page, so a loop can miss some of it. With `strict: true` something missing is an error. Then too a file named by `output` is there, but for
+[`compress`, `encrypt` and `decrypt`](#files-with-a-password).
 
 ```ts
 import { fromHtml, open, PdfbloodError } from 'pdfblood'
@@ -666,7 +747,7 @@ cp node_modules/pdfblood-linux-x64/pdfblood dist/
 
 ## In browsers and on the edge
 
-`import { open } from 'pdfblood'` gives the same functions there, with the same results, from a WebAssembly module of 6.2 MB, 2.8 MB with gzip. Bundlers choose it by the
+`import { open } from 'pdfblood'` gives the same functions there, with the same results, from a WebAssembly module of 6.5 MB, 3 MB with gzip. Bundlers choose it by the
 conditions `browser`, `workerd` and `edge-light` of the package. `import { open } from 'pdfblood/wasm'` asks for it anywhere, also in Node.js, Bun and Deno, and with `require`.
 
 **Cloudflare Workers.** Nothing to set for `wrangler dev` and `wrangler deploy`, and no `nodejs_compat`:
@@ -691,12 +772,14 @@ What is different there:
 
 - **Bytes in, bytes out.** There are no files: sources, pictures and fonts are given as bytes, results come back as a `Uint8Array`, and a path is a `UsageError`.
   `split` and `extractImages` give the `data` of each part.
+- **No `encrypt` and `decrypt`**, and no `compress` with a `password`: they are refused with a `PdfbloodError` with the code `unsupported_feature`. `open` and the others take a `password` as everywhere.
 - **Fonts are yours to give.** The one that is built in has Latin, Greek and Cyrillic letters. For others, or for the look of your page, give `fonts` to
   `fromHtml`: `fonts: [await (await fetch('/fonts/inter.ttf')).arrayBuffer()]`. Letters that no font has are said to `onWarning`.
 - **It works in your thread**, and nothing else does meanwhile. Between two calls, and between every 32 pages of `for await`, others get their turn; only there does a
   `signal` stop it. A warning about many pages comes in as many parts. In a browser, put large files into a Web Worker, which you can also end.
-- **Memory has a limit:** 100 MB in Workers and on the edge, where everything together may take 128 MB, 1 GB in browsers and 2 GB in Node.js. `maxMemory` sets another.
-  100 MB are enough to read files of 14 MB and to print 100 pages of HTML; to edit a file takes about seven times its size.
+- **Memory has a limit:** 1 GB in browsers and 2 GB in Node.js. In Workers and on the edge everything together may take 128 MB, and Cloudflare ends a Worker that takes more. So
+  the module gets 100 MB there, and less when the file is large, for its bytes count as well. That is enough to read common files of up to 14 MB, to edit those of up to 10 MB, to `compress` 5 MB without `for`
+  and 2 MB with `for: 'screen'` (which can take seconds of processor time), and to print 100 pages of HTML, one at a time: requests that come at the same moment share the 128 MB. `maxMemory` sets another limit.
   A file that needs more ends in a `PdfbloodError` with the code `limit_exceeded`, and the next call works as before. That holds for every fault: the
   instance is thrown away, and a new one takes a millisecond or two. A page with more than 256 boxes inside one another may end so too, as the stack of the place is small.
 - **For files from strangers** the program is the better wall: it is a process of its own, which can be stopped at any time.
@@ -728,9 +811,10 @@ The import takes 7 ms, and the tables of a one-page file 3 ms after that (`npm/t
 ## How it works
 
 The package holds the pdfblood program and runs it for each file, never through a shell. That costs two or three milliseconds, and what a file does to the program
-stays there: memory, time and faults are its own, and your process gets an error. Bytes go through a pipe. Only `merge` with several of
+stays there: memory, time and faults are its own, and your process gets an error. Bytes go through a pipe, and the program is told how many will come: when your process is ended while it sends them, nothing is written,
+and an older file at the `output` stays. Only `merge` with several of
 them, `fillForm` with bytes, `fromHtml` with `files` or `fonts`, and `split` and `extractImages` without a `directory` use a private folder for temporary files. It is gone
-when they return, and when your process ends by `process.exit` or an error. When it is killed, or a worker thread is terminated, in the middle of such a call, a folder
+when they return, and when your process ends by `process.exit` or an error. When a signal ends it, such as that of Ctrl+C, or a worker thread is terminated, in the middle of such a call, a folder
 `pdfblood-...` stays among the temporary files of the system. The programs end with your process in every case. [In browsers and on the edge](#in-browsers-and-on-the-edge) the same code runs as WebAssembly, inside your process.
 
 `findProgram()` gives the path of the program, and the environment variable `PDFBLOOD_BINARY` names another one to use.

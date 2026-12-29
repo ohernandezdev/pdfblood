@@ -67,17 +67,18 @@ class Counted:
 
     def __enter__(self) -> "Counted":
         self.started = []
-        self.real = subprocess.Popen
+        self.real = subprocess.Popen.__init__
 
-        def start(arguments, *rest, **options):
-            self.started.append(arguments[1:])
-            return self.real(arguments, *rest, **options)
+        def start(process, arguments, *rest, **options):
+            # what is said of standard input stands before the command
+            self.started.append(arguments[3:] if arguments[1] == "--stdin-bytes" else arguments[1:])
+            self.real(process, arguments, *rest, **options)
 
-        subprocess.Popen = start
+        subprocess.Popen.__init__ = start
         return self
 
     def __exit__(self, *_: object) -> None:
-        subprocess.Popen = self.real
+        subprocess.Popen.__init__ = self.real
 
 
 class Test(unittest.TestCase):
@@ -580,6 +581,10 @@ class Test(unittest.TestCase):
             self.assertEqual((len(pids), alive), (9, []))
         del caught
         gc.collect()
+        # the thread that reads the errors of the last one closes its pipe by itself, on a busy computer a moment later
+        end = time.monotonic() + 20
+        while len(os.listdir("/proc/self/fd")) > pipes and time.monotonic() < end:
+            time.sleep(0.01)
         self.assertEqual(len(os.listdir("/proc/self/fd")), pipes)
 
     def left(self) -> int:
@@ -597,7 +602,7 @@ class Test(unittest.TestCase):
         return count
 
     def assert_nothing_left(self, before: int) -> None:
-        for _ in range(100):
+        for _ in range(1000):
             if self.left() <= before:
                 return
             time.sleep(0.02)

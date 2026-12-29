@@ -517,9 +517,25 @@ priv fn Document.decrypt_strings(mut doc: Document, first: u64, num: u64, gen: u
         return
     }
     let last = doc.objs.count()
+    // the signature itself, /Contents beside /ByteRange, is never encrypted (ISO 32000-2, 7.6.2)
+    let open: Vec<u32> = []
+    for i in first..last {
+        if doc.objs.kind(i.to_u32()) == .Dict && doc.objs.lookup(i.to_u32(), "ByteRange") != 0 {
+            open.push(doc.objs.lookup(i.to_u32(), "Contents"))
+        }
+    }
+    // in the order of the strings, so that one look along both lists is enough however many there are
+    let order = sorted_order(open.len()) { a, b => open[a] > open[b] }
+    let next: u64 = 0
     for i in first..last {
         let h = i.to_u32()
         if doc.objs.kind(h) != .Text {
+            continue
+        }
+        while next < order.len() && open[order[next]] < h {
+            next += 1
+        }
+        if next < order.len() && open[order[next]] == h {
             continue
         }
         let plain: Vec<u8> = []
@@ -1709,6 +1725,43 @@ pub fn Document.read_by_scanning(mut doc: Document) {
 /// Whether the file declares encryption, whether or not it can be opened.
 pub fn Document.is_encrypted(doc: Document) -> bool {
     doc.encrypt != 0
+}
+
+/// Whether an encrypted document opens without a password too: it only asks readers to forbid something.
+@inline(never)
+pub fn Document.opens_freely(mut doc: Document) -> bool {
+    let params = doc.encrypt_params(doc.resolve(doc.encrypt))
+    (try open_security(params, .None)) is .Ok(_)
+}
+
+/// The permissions (ISO 32000-2, table 22) that an encrypted document asks readers for, when it was opened with its user password;
+/// none when `password` is that of the owner, who may do everything.
+@inline(never)
+pub fn Document.asked_of(mut doc: Document, password: [u8]) -> Option<u32> {
+    let params = doc.encrypt_params(doc.resolve(doc.encrypt))
+    let key_bytes: u64 = if params.r == 2 { 5 } else { std.num.min(std.num.max(params.length ?? 40, 40), 128).to_u64() / 8 }
+    let user = if params.r >= 5 {
+        let none: Vec<u8> = []
+        let any = false
+        let words = password_forms(password)
+        for word in words {
+            let n = std.num.min(word.len(), 127)
+            any = any || std.crypto.ct_eq(password_hash(params.r, word.view_of()[..n], params.u.view_of()[32..40], none), params.u.view_of()[..32])
+        }
+        wipe_all(mut words)
+        any
+    } else {
+        password_candidates(password).any({ word => unlock_user(params, word, if params.v == 4 { 16 } else { key_bytes }) is .Some(_) })
+    }
+    if !user {
+        return .None
+    }
+    let p = (params.p & 0xffff_ffff).to_u32()
+    if params.r > 2 {
+        return .Some(p | ALLOW_NONE)
+    }
+    // revision 2 has four of them, which stand for those that came later as well
+    .Some(ALLOW_NONE | (if p & 4 != 0 { 0x804 } else { 0 }) | (if p & 8 != 0 { 0x408 } else { 0 }) | p & 0x10 | (if p & 32 != 0 { 0x120 } else { 0 }))
 }
 
 priv fn Document.open_encryption(mut doc: Document, password: Option<Vec<u8>>) fails { PdfError } {

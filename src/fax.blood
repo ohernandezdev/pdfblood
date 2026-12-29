@@ -27,6 +27,8 @@ priv struct FaxReader {
     /// By the next 13 bits: `length << 12 | run`, 0 where there is no such code.
     white: Vec<u16>
     black: Vec<u16>
+    /// Something that is no fault for reading on, but that no writer makes and that programs take in different ways.
+    odd: bool = false
 }
 
 priv fn add_codes(codes: str, first: u64, mut table: Vec<u16>) {
@@ -53,12 +55,17 @@ priv fn add_codes(codes: str, first: u64, mut table: Vec<u16>) {
 
 @inline
 priv fn FaxReader.peek(r: FaxReader, d: [u8], n: u64) -> u64 {
-    let at = r.bit / 8
+    r.peek_at(d, r.bit, n)
+}
+
+@inline
+priv fn FaxReader.peek_at(_r: FaxReader, d: [u8], bit: u64, n: u64) -> u64 {
+    let at = bit / 8
     let v: u64 = 0
     for k in 0u64..4 {
         v = (v << 8) | (if at + k < d.len() { d[at + k].to_u64() } else { 0 })
     }
-    (v >> (32 - r.bit % 8 - n)) & ((1u64 << n) - 1)
+    (v >> (32 - bit % 8 - n)) & ((1u64 << n) - 1)
 }
 
 /// A whole run: any number of codes for multiples of 64, then one for the rest. Nothing on damage.
@@ -107,12 +114,16 @@ pub fn fax_rows(d: [u8], o: FaxOptions, mut left: u64, mut out: Shrink) -> u64 {
     let pixels: Vec<u8> = Vec.filled(columns, 255u8)
     let total = d.len() * 8
     let y: u64 = 0
+    // rows with a mark in front of them: all or none
+    let marks: u64 = 0
     let ink: u8 = if o.black_is_one { 255 } else { 0 }
     let ground: u8 = 255 - ink
     while y < o.rows && r.bit < total && take_work(mut left, columns) {
         // before a mark the filling is so long that the mark ends on a byte, and is passed over with the mark's zeros
         if o.byte_align && !(o.marked && o.k >= 0) {
-            r.bit = (r.bit + 7) / 8 * 8
+            let fill = (8 - r.bit % 8) % 8
+            r.odd = r.odd || (fill > 0 && r.peek(d, fill) != 0)
+            r.bit += fill
         }
         let flat = o.k == 0
         if o.k >= 0 {
@@ -124,6 +135,7 @@ pub fn fax_rows(d: [u8], o: FaxOptions, mut left: u64, mut out: Shrink) -> u64 {
             }
             if r.peek(d, 12) == 1 {
                 r.bit += 12
+                marks += 1
                 if o.k > 0 {
                     flat = r.peek(d, 1) == 1
                     r.bit += 1
@@ -132,15 +144,19 @@ pub fn fax_rows(d: [u8], o: FaxOptions, mut left: u64, mut out: Shrink) -> u64 {
                     // six in a row end the picture
                     break
                 }
-            } else if o.k > 0 {
-                flat = r.peek(d, 1) == 1
-                r.bit += 1
+            } else {
+                r.odd = r.odd || zeros > 0
+                if o.k > 0 {
+                    flat = r.peek(d, 1) == 1
+                    r.bit += 1
+                }
             }
         } else if r.peek(d, 12) == 1 {
             break
         }
         line.clear()
         let sound = if flat { r.flat_line(d, columns, mut line) } else { r.coded_line(d, columns, above, mut line) }
+        out.flawed = out.flawed || !sound
         if !sound && o.k < 0 {
             break
         }
@@ -168,6 +184,13 @@ pub fn fax_rows(d: [u8], o: FaxOptions, mut left: u64, mut out: Shrink) -> u64 {
         std.mem.swap(mut above, mut line)
         y += 1
     }
+    // behind the last row is a mark for the end, or what fills up the last bytes
+    let more = r.bit
+    while more < total && r.peek_at(d, more, 1) == 0 {
+        more += 1
+    }
+    let ends = more >= total || (o.k >= 0 && more - r.bit >= 11) || (o.k < 0 && r.peek(d, 24) == 0x1001) || marks > y
+    out.flawed = out.flawed || r.odd || !ends || (marks > 0 && marks < y) || (o.marked && marks == 0)
     // the mark that ends Group 4 data
     if o.k < 0 && r.peek(d, 24) == 0x1001 { r.bit + 24 } else { r.bit }
 }
@@ -190,6 +213,7 @@ priv fn FaxReader.flat_line(mut r: FaxReader, d: [u8], columns: u64, mut line: V
     let black = false
     while x < columns {
         let .Some(run) = r.run(d, black) else { return false }
+        r.odd = r.odd || run > columns - x || (run == 0 && line.len() > 0)
         x = if run > columns - x { columns } else { x + run }
         line.push(x.to_u32())
         black = !black
@@ -226,6 +250,7 @@ priv fn FaxReader.coded_line(mut r: FaxReader, d: [u8], columns: u64, above: Vec
             let from: u64 = if a0 < 0 { 0 } else { a0.to_u64() }
             let .Some(one) = r.run(d, black) else { return false }
             let .Some(two) = r.run(d, !black) else { return false }
+            r.odd = r.odd || one > columns - from || two > columns - std.num.min(columns, from + one)
             let a1 = if one > columns - from { columns } else { from + one }
             let a2 = if two > columns - a1 { columns } else { a1 + two }
             if a1 < columns {
@@ -242,6 +267,7 @@ priv fn FaxReader.coded_line(mut r: FaxReader, d: [u8], columns: u64, above: Vec
         } else if next >> 3 == 1 {
             // pass over a run of the line above
             r.bit += 4
+            r.odd = r.odd || b2 >= columns
             a0 = b2.to_i64()
             continue
         } else if next >> 1 == 3 {
@@ -265,6 +291,7 @@ priv fn FaxReader.coded_line(mut r: FaxReader, d: [u8], columns: u64, above: Vec
             return false
         }
         if a1 >= columns.to_i64() {
+            r.odd = r.odd || a1 > columns.to_i64()
             break
         }
         line.push(a1.to_u32())

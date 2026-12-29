@@ -43,6 +43,8 @@ $CAP python3 -I tools/redact_fuzz.py --cases 1500
 $CAP blood build pdfblood.redactprobe.main -o build/redact_proof
 $CAP python3 -I tools/redact_proof_test.py build/redact_proof --cases 4000
 $CAP python3 -I tools/redact_proof_test.py build/redact_proof --cases 1500 --redact ./pdfblood
+$CAP python3 -I tools/lock_test.py
+$CAP python3 -I tools/compress_test.py
 $CAP python3 -I tools/readme_test.py
 scripts/check_python.sh
 scripts/check_node.sh

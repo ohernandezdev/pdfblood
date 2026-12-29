@@ -44,8 +44,14 @@ shareable extern service Processes {
     @target(os: "linux", os: "macos") fn write(end: i32, @ptr from: [u8], n: u64) -> i64 fails { std.os.Errno } = "write"
     @target(os: "linux", os: "macos") fn poll(@ptr mut set: [u32], n: u64, milliseconds: i32) -> i32 = "poll"
 
+    @target(os: "linux", os: "macos") fn send_signal(process: i32, signal: i32) -> i32 = "kill"
+
+    @target(os: "linux", os: "macos") fn tcgetattr(end: i32, @ptr mut mode: [u64]) -> i32 = "tcgetattr"
+    @target(os: "linux", os: "macos") fn tcsetattr(end: i32, when: i32, @ptr mode: [u64]) -> i32 = "tcsetattr"
+
     @target(os: "linux") fn getrlimit(kind: i32, mut limit: AddressLimit) -> i32 = "getrlimit"
-    @target(os: "linux") fn setrlimit(kind: i32, limit: AddressLimit) -> i32 = "setrlimit"
+    @target(os: "linux") fn prctl(what: i32, a: u64, b: u64, c: u64, d: u64) -> i32 = "prctl"
+    @target(os: "linux", os: "macos") fn setrlimit(kind: i32, limit: AddressLimit) -> i32 = "setrlimit"
 
     @target(os: "macos") fn usage_of(pid: i32, flavor: i32, @ptr mut words: [u64]) -> i32 = "proc_pid_rusage"
     @target(os: "macos") fn system_value(name: std.ffi.CStr, @ptr mut value: [u64], @ptr mut size: [u64], @ptr new: Option<[u8]>, new_size: u64) -> i32 = "sysctlbyname"
@@ -62,6 +68,13 @@ shareable extern service Processes {
     @target(os: "windows") fn write_file(handle: Option<Handle>, @ptr from: [u8], n: u32, mut sent: Option<WrittenCount>, overlapped: Option<Handle>) -> i32 = "WriteFile"
     @target(os: "windows") fn own_path(module: u64, @ptr mut into: [u16], n: u32) -> u32 = "GetModuleFileNameW"
     @target(os: "windows") fn console_code_page() -> u32 = "GetConsoleCP"
+    @target(os: "windows") fn console_programs(@ptr mut numbers: [u32], n: u32) -> u32 = "GetConsoleProcessList"
+    @target(os: "windows") fn console_mode(handle: u64, mut mode: u32) -> i32 = "GetConsoleMode"
+    @target(os: "windows") fn set_console_mode(handle: u64, mode: u32) -> i32 = "SetConsoleMode"
+    @target(os: "windows") fn forget_keys(handle: u64) -> i32 = "FlushConsoleInputBuffer"
+    @target(os: "windows") fn open_file(@ptr path: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    @target(os: "windows") fn sleep(milliseconds: u32) = "Sleep"
+    @target(os: "windows") fn startup_of(@ptr mut startup: [u64]) = "GetStartupInfoW"
     @target(os: "windows") fn create_process(@ptr path: [u16], @ptr mut line: [u16], process_security: u64, thread_security: u64, inherit: i32, flags: u32, environment: u64, folder: u64, @ptr startup: [u64], @ptr mut made: [u64]) -> i32 = "CreateProcessW"
     @target(os: "windows") fn terminate(process: Option<Handle>, status: u32) -> i32 = "TerminateProcess"
     @target(os: "windows") fn wait_for(handle: u64, milliseconds: u32) -> u32 = "WaitForSingleObject"
@@ -196,6 +209,53 @@ pub fn left_alone(first: i32) -> bool needs { Processes } {
     if std.os.target() is .Windows { Processes.wait_for(first.to_u64(), 0) == 0 } else { Processes.parent() != first }
 }
 
+/// The number of the limit for core dumps on Linux and macOS, and what prctl calls the right to look into a process.
+const CORE_SIZE: i32 = 4
+const DUMPABLE: i32 = 4
+
+/// From here on the system writes no picture of the memory of this process to a disk when it crashes, and other processes of the same
+/// user cannot look into it: it holds a password.
+pub fn keep_out_of_dumps() needs { Processes } {
+    if std.os.target() is .Windows || std.os.target() is .Wasm {
+        return
+    }
+    let _ = Processes.setrlimit(CORE_SIZE, AddressLimit { now: 0, most: 0 })
+    if std.os.linux() {
+        let _ = Processes.prctl(DUMPABLE, 0, 0, 0, 0)
+    }
+}
+
+/// How the terminal behind standard input treats what is typed, none when there is no terminal: what the C library has in a `termios`,
+/// which is shorter than this, and on Windows a number.
+pub fn terminal_mode() -> Option<[u64; 9]> needs { Processes } {
+    let mode: [u64; 9] = [0u64; 9]
+    if std.os.target() is .Wasm {
+        return .None
+    }
+    if std.os.target() is .Windows {
+        let one: u32 = 0
+        let .Some(h) = Processes.standard_handle(-10) else { return .None }
+        if Processes.console_mode(h.raw, mut one) == 0 {
+            return .None
+        }
+        mode[0] = one.to_u64()
+        return .Some(mode)
+    }
+    let good = Processes.tcgetattr(0, mut mode) == 0
+    if good { .Some(mode) } else { .None }
+}
+
+/// Sets that at once.
+pub fn set_terminal_mode(mode: [u64; 9]) needs { Processes } {
+    if std.os.target() is .Windows {
+        if Processes.standard_handle(-10) is .Some(h) {
+            let _ = Processes.set_console_mode(h.raw, (mode[0] & 0xffff_ffff).to_u32())
+        }
+    } else {
+        let _ = Processes.tcsetattr(0, 0, mode)
+    }
+}
+
 /// The permissions that new files do not get. From here on the system does not take them away by itself, so that a file can
 /// get exactly those of another one.
 pub fn take_mask() -> u32 needs { Processes } {
@@ -238,9 +298,78 @@ pub fn heed_no_more(move watched: Option<std.sys.SignalWatcher>) needs { std.sys
     }
 }
 
+const POLL_READ: u32 = 0x1
 const POLL_WRITE: u32 = 0x4
 const POLL_ERROR: u32 = 0x8
 const POLL_HANG_UP: u32 = 0x10
+
+/// Whether Windows opened a window for this program alone, as a double click in the Explorer does, and closes it when the program ends.
+/// A script, a pipe or a terminal has other programs in its console, or other handles than those of the console.
+pub fn has_own_window() -> bool needs { Processes } {
+    if !(std.os.target() is .Windows) {
+        return false
+    }
+    // whoever starts a program from a program seldom says how its window is to be shown, and 0 is not at all
+    let startup: Vec<u64> = Vec.filled(13, 0u64)
+    Processes.startup_of(mut startup)
+    if (startup[7] >> 32) & USE_SHOW == 0 || (startup[7] >> 32) & USE_HANDLES_FLAG != 0 || startup[8] & 0xffff == 0 {
+        return false
+    }
+    let numbers: Vec<u32> = Vec.filled(4, 0u32)
+    if Processes.console_programs(mut numbers, 4) != 1 {
+        return false
+    }
+    for which in 0..3 {
+        let mode: u32 = 0
+        let .Some(h) = Processes.standard_handle(-10 - which.to_i32()) else { return false }
+        if Processes.console_mode(h.raw, mut mode) == 0 {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether to try once more what Windows refused for `path`, after a wait that grows with `tries`. A program that looks at each new file,
+/// as those against viruses do, holds it for a moment, and as long as it does, it cannot be replaced or removed. All waits together are
+/// 1.3 seconds, and 5 when no program has the file open: then it is still in the memory of one, which was seen to last a second and more.
+pub fn may_pass(kind: std.sys.IoKind, path: std.path.OsPath, tries: u32) -> bool needs { Processes } {
+    if !(std.os.target() is .Windows) || !(kind is .Denied || kind is .NotPermitted) || tries > 9 {
+        return false
+    }
+    if tries > 6 {
+        let name = std.sys.utf8_to_utf16_nul(std.text.from_utf8_lossy(path.view_of()))
+        // to write, which a file for reading only refuses, and with nobody else beside us
+        let alone = Processes.open_file(name.view_of(), 0x4000_0000, 0, 0, OPEN_EXISTING, 0, 0)
+        if alone == NO_FILE {
+            return false
+        }
+        let _ = Processes.close_handle(alone)
+    }
+    Processes.sleep(if tries < 7 { 10u32 << tries } else { 1250 })
+    true
+}
+
+/// Waits for so many milliseconds.
+pub fn pause(milliseconds: u32) needs { Processes } {
+    if std.os.target() is .Windows {
+        Processes.sleep(milliseconds)
+    } else {
+        let none: [u32; 2] = [0, 0]
+        let _ = Processes.poll(mut none, 0, milliseconds.to_i32())
+    }
+}
+
+/// Waits until somebody presses a key in the console.
+pub fn wait_for_key() needs { Processes } {
+    if std.os.target() is .Windows && Processes.standard_handle(-10) is .Some(h) {
+        // each key at once, and not a line; those that were pressed before do not count
+        let _ = Processes.set_console_mode(h.raw, 0)
+        let _ = Processes.forget_keys(h.raw)
+        let key: Vec<u8> = Vec.filled(4, 0u8)
+        let got: Option<WrittenCount> = .Some(WrittenCount { n: 0 })
+        let _ = Processes.read_file(.Some(h), mut key, 1, mut got, .None)
+    }
+}
 
 /// Whether nobody can read standard output any more. A process that computes for long and writes only then would not find out:
 /// when a program that waits for it is killed, it would go on for nobody.
@@ -311,6 +440,69 @@ pub fn take_from(pipe: i32, mut buffer: Vec<u8>) -> u64 needs { Processes } {
     }
 }
 
+/// How often the first process looks at the memory of the second, in milliseconds.
+const LOOKS_EVERY: i32 = 10
+
+/// The first process beside the second: it takes what comes through the pipe, and looks at the memory of the other one meanwhile. That one
+/// has a watch of its own, which acts sooner; but on a single processor Blood runs one thread at a time, and the watch gets its turn only
+/// when the work stops for something. Between two processes the system shares the processor out. Not on Windows, where a job has a second line.
+pub struct Warden {
+    second: Second
+    /// The most memory that may be in use; 0 for no limit.
+    room: u64
+    /// When to look next, in nanoseconds, and how often in a row there was too much.
+    due: u64
+    over: u64 = 0
+    ended: bool = false
+    /// When the work has to be done, in nanoseconds, and the status if it is not; 0 for no such time.
+    until: u64 = 0
+    late: u8 = 0
+}
+
+pub fn Warden.new(second: Second, room: u64) -> Warden {
+    Warden { second, room, due: std.perf.now_ns() + LOOKS_EVERY.to_u64() * 1_000_000 }
+}
+
+/// As `take_from`. `held` is what counts besides the memory of the second process.
+pub fn Warden.take(mut w: Warden, held: u64, mut buffer: Vec<u8>) -> u64 needs { Processes, std.sys.Fs } {
+    if std.os.target() is .Linux || std.os.target() is .MacOs {
+        while w.room > 0 || w.until > 0 {
+            let set: [u32; 2] = [w.second.pipe.to_u32(), POLL_READ]
+            let ready = Processes.poll(mut set, 1, LOOKS_EVERY) > 0
+            let now = std.perf.now_ns()
+            if now >= w.due {
+                w.due = now + LOOKS_EVERY.to_u64() * 1_000_000
+                w.over = if w.room > 0 && (memory_of(w.second.number) ?? 0) + held > w.room { w.over + 1 } else { 0 }
+                let late = w.until > 0 && now > w.until
+                // twice in a row: its own watch comes first where it can, and clears up
+                if w.over >= 2 || late {
+                    w.ended = !late
+                    w.room = 0
+                    w.until = 0
+                    let _ = Processes.send_signal(w.second.number, 9)
+                }
+            }
+            if ready {
+                break
+            }
+        }
+    }
+    take_from(w.second.pipe, mut buffer)
+}
+
+/// How the second process ended, when `ending` is what the system says.
+pub fn Warden.verdict(w: Warden, ending: Ending) -> Ending {
+    if !(ending is .Fault) {
+        ending
+    } else if w.ended {
+        .AtCeiling
+    } else if w.late > 0 && w.until == 0 {
+        .Status { code: w.late }
+    } else {
+        ending
+    }
+}
+
 pub fn close_pipe(pipe: i32) needs { Processes } {
     if std.os.target() is .Windows {
         let _ = Processes.close_handle(pipe.to_u64())
@@ -340,6 +532,31 @@ pub fn memory_used() -> Option<u64> needs { Processes } {
         }
     }
     resident
+}
+
+/// The memory that another process of ours has in use.
+priv fn memory_of(process: i32) -> Option<u64> needs { Processes, std.sys.Fs } {
+    if std.os.target() is .MacOs {
+        let words: Vec<u64> = Vec.filled(DARWIN_USAGE_WORDS, 0u64)
+        return if Processes.usage_of(process, DARWIN_USAGE, mut words) == 0 { .Some(words[DARWIN_FOOTPRINT]) } else { .None }
+    }
+    let read = try std.sys.Fs.read("/proc/$process/status")
+    let .Ok(text) = read else { return .None }
+    let at = std.bytes.find(text, 0, text.len(), b"VmRSS:")
+    // `VmRSS:     1234 kB`; a process that has ended has no such line
+    if at == text.len() {
+        return .None
+    }
+    let n: u64 = 0
+    for b in text.view_of()[at..] {
+        if b == '\n' {
+            break
+        }
+        if is_digit(b) && n < 1_000_000_000_000 {
+            n = n * 10 + (b - '0').to_u64()
+        }
+    }
+    .Some(1024 * n)
 }
 
 /// The machine's memory in bytes, where it says so.
@@ -450,6 +667,11 @@ const THIS_PROCESS: u64 = 0xffff_ffff_ffff_ffff
 const INHERIT: u32 = 1
 const SYNCHRONIZE: u32 = 0x10_0000
 const PIPE_TYPE: u32 = 3
+// of the flags in STARTUPINFOW: how the window is shown, and that there are other handles
+const USE_SHOW: u64 = 0x1
+const USE_HANDLES_FLAG: u64 = 0x100
+const OPEN_EXISTING: u32 = 3
+const NO_FILE: u64 = 0xffff_ffff_ffff_ffff
 const CREATE_NO_WINDOW: u32 = 0x0800_0000
 /// STARTF_USESTDHANDLES, in the upper half of its word.
 const USE_HANDLES: u64 = 0x100_0000_0000

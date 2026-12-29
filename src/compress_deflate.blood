@@ -1,0 +1,650 @@
+// Deflate (RFC 1951) that looks for the shortest result and not for the first good one. Any program unpacks what it makes, and just
+// as fast as the usual kind.
+//
+// The usual way takes the longest repetition at each place. Whether that is best depends on what comes after it, and on how many
+// bits each length and distance takes, which depends on all the others in the block. So here:
+//
+//   1. all repetitions at every place are found once and kept, for each length the nearest one;
+//   2. the cheapest way through the data is found from its end to its beginning, for the prices of a first guess;
+//   3. the data is cut into blocks where its nature changes, so that each has codes that suit it;
+//   4. each block gets the prices of its own codes, and the cheapest way again, some times over.
+namespace pdfblood
+
+const WINDOW_BYTES: u64 = 32768
+const LONGEST_MATCH: u64 = 258
+/// How much is worked on at a time. Longer parts find no more repetitions, for these reach back over the beginning.
+const PART: u64 = 262_144
+/// Symbols in the smallest piece that can become a block: the codes of a block take some 60 to 80 bytes, which has to pay.
+const PIECE: u64 = 1024
+/// Prices are in parts of a bit.
+const BIT: u32 = 32
+
+/// How much work goes into one result.
+@derive(Copy)
+pub struct Effort {
+    /// Places that are compared for one repetition.
+    depth: u64
+    /// A repetition of this length is taken without looking for a better one.
+    enough: u64
+    /// How often the prices are made anew.
+    rounds: u64
+}
+
+pub const EFFORT_USUAL: Effort = Effort { depth: 24, enough: 96, rounds: 2 }
+pub const EFFORT_MOST: Effort = Effort { depth: 200, enough: 258, rounds: 8 }
+
+/// Lengths and distances share codes with their neighbours (RFC 1951 §3.2.5): the symbol for each length, and for each distance less
+/// one, those from 256 on in steps of 128.
+priv struct Symbols {
+    length: Vec<u8>
+    near: Vec<u8>
+}
+
+priv fn Symbols.new() -> Symbols {
+    let length: Vec<u8> = Vec.filled(LONGEST_MATCH + 1, 0u8)
+    for s in 0u64..29 {
+        let from = std.compress.deflate.LENGTH_BASE[s].to_u64()
+        for k in 0..1u64 << std.compress.deflate.LENGTH_EXTRA[s].to_u32() {
+            if from + k <= LONGEST_MATCH {
+                length[from + k] = s.to_u8()
+            }
+        }
+    }
+    // it has a code of its own, though the one before could reach it
+    length[LONGEST_MATCH] = 28
+    let near: Vec<u8> = Vec.filled(512, 0u8)
+    for s in 0u64..30 {
+        let from = std.compress.deflate.DIST_BASE[s].to_u64() - 1
+        for k in 0..1u64 << std.compress.deflate.DIST_EXTRA[s].to_u32() {
+            let d = from + k
+            if d < 256 {
+                near[d] = s.to_u8()
+            } else {
+                near[256 + (d >> 7)] = s.to_u8()
+            }
+        }
+    }
+    Symbols { length, near }
+}
+
+@inline
+priv fn Symbols.distance(s: Symbols, d: u64) -> u64 {
+    let v = d - 1
+    s.near[if v < 256 { v } else { 256 + (v >> 7) }].to_u64()
+}
+
+/// Finds repetitions: the places with the same first three bytes, the nearest first, in a tree for each hash that is sorted by what
+/// follows. So every comparison halves what is left, and a run of equal bytes costs no more than anything else.
+priv struct Finder {
+    heads: Vec<u32>
+    /// For each place in reach the two branches below it: what sorts before it, and what sorts behind it. Places are from 1.
+    below: Vec<u32>
+}
+
+const HASH_BITS: u32 = 15
+
+priv fn Finder.new() -> Finder {
+    Finder { heads: Vec.filled(1u64 << HASH_BITS, 0u32), below: Vec.filled(2 * WINDOW_BYTES, 0u32) }
+}
+
+/// Puts place `at` in and adds its repetitions to `found` when `wanted`: length and distance, each longer than the one before.
+@inline
+priv fn Finder.visit(mut f: Finder, d: [u8], at: u64, effort: Effort, wanted: bool, mut found: Vec<u32>) {
+    let room = std.num.min(d.len() - at, LONGEST_MATCH)
+    if room < 4 {
+        return
+    }
+    let key = d[at].to_u32() | d[at + 1].to_u32() << 8 | d[at + 2].to_u32() << 16
+    let slot = (std.u32.wrapping_mul(key, 0x9e3779b1) >> (32 - HASH_BITS)).to_u64()
+    let other = f.heads[slot].to_u64()
+    f.heads[slot] = (at + 1).to_u32()
+    let mine = 2 * (at % WINDOW_BYTES)
+    let less = mine
+    let more = mine + 1
+    // what is sorted before and behind shares at least so much with this place
+    let same_less: u64 = 0
+    let same_more: u64 = 0
+    let best: u64 = 2
+    let tries = effort.depth
+    while other > 0 && other + WINDOW_BYTES > at + 1 && tries > 0 {
+        tries -= 1
+        let there = other - 1
+        let n = std.num.min(same_less, same_more)
+        while n < room && d[there + n] == d[at + n] {
+            n += 1
+        }
+        if n > best && wanted {
+            best = n
+            found.push(((at - there) << 9 | n).to_u32())
+        }
+        let node = 2 * (there % WINDOW_BYTES)
+        if n >= room || n >= effort.enough {
+            // this place takes the other's in the tree
+            f.below[less] = f.below[node]
+            f.below[more] = f.below[node + 1]
+            return
+        }
+        if d[there + n] < d[at + n] {
+            f.below[less] = other.to_u32()
+            less = node + 1
+            same_less = n
+            other = f.below[less].to_u64()
+        } else {
+            f.below[more] = other.to_u32()
+            more = node
+            same_more = n
+            other = f.below[more].to_u64()
+        }
+    }
+    f.below[less] = 0
+    f.below[more] = 0
+}
+
+/// How often each symbol comes in a block.
+priv struct Tally {
+    letters: Vec<u32>
+    distances: Vec<u32>
+}
+
+@inline(never)
+priv fn Tally.new() -> Tally {
+    Tally { letters: Vec.filled(286, 0u32), distances: Vec.filled(30, 0u32) }
+}
+
+/// A step of the way: a byte (the length is 1), or a repetition. `length | distance << 9`.
+@inline(never)
+priv fn Tally.count(mut t: Tally, s: Symbols, d: [u8], steps: [u32], from: u64) {
+    let at = from
+    for step in steps {
+        let n = (step & 511).to_u64()
+        if n == 1 {
+            t.letters[d[at].to_u64()] += 1
+        } else {
+            t.letters[257 + s.length[n].to_u64()] += 1
+            t.distances[s.distance((step >> 9).to_u64())] += 1
+        }
+        at += n
+    }
+}
+
+priv fn Tally.add(mut t: Tally, other: Tally) {
+    for i in 0u64..286 {
+        t.letters[i] += other.letters[i]
+    }
+    for i in 0u64..30 {
+        t.distances[i] += other.distances[i]
+    }
+}
+
+/// What the symbols take at best, in bits, with something for the codes themselves: some five bits for each symbol that is used.
+@inline(never)
+priv fn Tally.price(t: Tally) -> f64 {
+    let out = 0.0
+    for list in [t.letters.view_of(), t.distances.view_of()] {
+        let all: u64 = 0
+        let used: u64 = 0
+        let sum = 0.0
+        for c in list {
+            if c > 0 {
+                all += c.to_u64()
+                used += 1
+                sum += c.to_f64() * std.f64.log2(c.to_f64())
+            }
+        }
+        if all > 0 {
+            out += all.to_f64() * std.f64.log2(all.to_f64()) - sum + 5.0 * used.to_f64()
+        }
+    }
+    out
+}
+
+/// The price of each byte, of each length (by the length itself) and of each symbol for distances, with their extra bits.
+priv struct Prices {
+    bytes: [u32; 256]
+    lengths: [u32; 259]
+    distances: [u32; 30]
+}
+
+/// The price of a symbol that comes `count` times; `whole` is the logarithm of how often all of them come.
+@inline
+priv fn price(whole: f64, count: u32) -> u32 {
+    let bits = whole - std.f64.log2(std.num.max(count, 1).to_f64())
+    // no code is shorter than 1 bit or longer than 15
+    std.f64.to_i64(std.f64.min(std.f64.max(bits, 1.0), 15.0) * BIT.to_f64()).to_u32()
+}
+
+/// Prices from how often each symbol came. One that never came is taken to come once: it may be worth it in the next round.
+@inline(never)
+priv fn prices_of(t: Tally, s: Symbols) -> Prices {
+    let p = Prices { bytes: [0u32; 256], lengths: [0u32; 259], distances: [0u32; 30] }
+    let all: u64 = 1
+    for c in t.letters {
+        all += c.to_u64()
+    }
+    let whole = std.f64.log2(all.to_f64())
+    for i in 0u64..256 {
+        p.bytes[i] = price(whole, t.letters[i])
+    }
+    for n in 3u64..259 {
+        let k = s.length[n].to_u64()
+        p.lengths[n] = price(whole, t.letters[257 + k]) + BIT * std.compress.deflate.LENGTH_EXTRA[k].to_u32()
+    }
+    let far: u64 = 1
+    for c in t.distances {
+        far += c.to_u64()
+    }
+    whole = std.f64.log2(far.to_f64())
+    for k in 0u64..30 {
+        p.distances[k] = price(whole, t.distances[k]) + BIT * std.compress.deflate.DIST_EXTRA[k].to_u32()
+    }
+    p
+}
+
+/// A first guess: a byte takes what is usual for text, and a repetition some 5 bits for its length and 5 for its distance.
+priv fn first_prices(d: [u8], s: Symbols) -> Prices {
+    let t = Tally.new()
+    for b in d {
+        t.letters[b.to_u64()] += 1
+    }
+    let p = prices_of(t, s)
+    for n in 3u64..259 {
+        p.lengths[n] = BIT * (5 + std.compress.deflate.LENGTH_EXTRA[s.length[n].to_u64()].to_u32())
+    }
+    for k in 0u64..30 {
+        p.distances[k] = BIT * (5 + std.compress.deflate.DIST_EXTRA[k].to_u32())
+    }
+    p
+}
+
+/// The repetitions at every place of a part, one place after the other.
+priv struct Finds {
+    list: Vec<u32> = []
+    /// Where those of each place begin; one more for the end.
+    from: Vec<u32> = []
+}
+
+/// The cheapest way through the places `a` to `b` of a part that begins at `base`.
+@inline(never)
+priv fn cheapest(d: [u8], base: u64, a: u64, b: u64, finds: Finds, s: Symbols, p: Prices, mut cost: Vec<u32>, mut choice: Vec<u32>, mut steps: Vec<u32>) {
+    let n = b - a
+    cost[n] = 0
+    let i = n
+    while i > 0 {
+        i -= 1
+        let place = a + i
+        let best = p.bytes[d[base + place].to_u64()] + cost[i + 1]
+        let way: u32 = 1
+        let length: u64 = 3
+        for k in finds.from[place].to_u64()..finds.from[place + 1].to_u64() {
+            let find = finds.list[k]
+            let last = std.num.min((find & 511).to_u64(), n - i)
+            let distance = find >> 9
+            let price = p.distances[s.distance(distance.to_u64())]
+            while length <= last {
+                let c = price + p.lengths[length] + cost[i + length]
+                if c < best {
+                    best = c
+                    way = distance << 9 | length.to_u32()
+                }
+                length += 1
+            }
+        }
+        cost[i] = best
+        choice[i] = way
+    }
+    steps.clear()
+    while i < n {
+        steps.push(choice[i])
+        i += (choice[i] & 511).to_u64()
+    }
+}
+
+/// Bits, the lowest first (RFC 1951 §3.1.1).
+priv struct LowBits {
+    out: Vec<u8>
+    held: u64 = 0
+    count: u32 = 0
+}
+
+@inline
+priv fn LowBits.put(mut b: LowBits, v: u64, n: u32) {
+    b.held |= v << b.count
+    b.count += n
+    while b.count >= 8 {
+        b.out.push((b.held & 255).to_u8())
+        b.held >>= 8
+        b.count -= 8
+    }
+}
+
+@inline(never)
+priv fn reversed(codes: Vec<u32>, lengths: [u8]) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(codes.len())
+    for i in 0..codes.len() {
+        out.push(if lengths[i] == 0 { 0 } else { std.compress.deflate.reverse_bits(codes[i], lengths[i].to_u64()) })
+    }
+    out
+}
+
+/// The lengths of the two codes as a block with codes of its own has them (§3.2.7): repeated ones are counted.
+priv struct Head {
+    symbols: Vec<(u8, u8)>
+    lengths: Vec<u8>
+    letters: u64
+    distances: u64
+    used: u64
+    bits: u64
+}
+
+priv fn head_of(letters: [u8], distances: [u8]) -> Head {
+    let n: u64 = 286
+    while n > 257 && letters[n - 1] == 0 {
+        n -= 1
+    }
+    let m: u64 = 30
+    while m > 1 && distances[m - 1] == 0 {
+        m -= 1
+    }
+    let all = letters[0..n].to_vec()
+    all.push_bytes(distances[0..m])
+    let symbols: Vec<(u8, u8)> = []
+    let i: u64 = 0
+    while i < all.len() {
+        let run: u64 = 1
+        while i + run < all.len() && all[i + run] == all[i] {
+            run += 1
+        }
+        let left = run
+        if all[i] == 0 {
+            while left >= 11 {
+                let k = std.num.min(left, 138)
+                symbols.push((18, (k - 11).to_u8()))
+                left -= k
+            }
+            if left >= 3 {
+                symbols.push((17, (left - 3).to_u8()))
+                left = 0
+            }
+        } else if left >= 4 {
+            symbols.push((all[i], 0))
+            left -= 1
+            while left >= 3 {
+                // two of 6 and 4 leave none over where 7 and 3 would
+                let k = if left == 7 { 4 } else if left == 8 { 5 } else { std.num.min(left, 6) }
+                symbols.push((16, (k - 3).to_u8()))
+                left -= k
+            }
+        }
+        for _ in 0..left {
+            symbols.push((all[i], 0))
+        }
+        i += run
+    }
+    let counts: Vec<u32> = Vec.filled(19, 0u32)
+    for s in symbols {
+        counts[s.0.to_u64()] += 1
+    }
+    let lengths = code_lengths(counts, 7)
+    let used: u64 = 19
+    while used > 4 && lengths[std.compress.deflate.CL_ORDER[used - 1].to_u64()] == 0 {
+        used -= 1
+    }
+    let bits = 17 + 3 * used
+    for s in symbols {
+        bits += lengths[s.0.to_u64()].to_u64() + (if s.0 == 16 { 2 } else if s.0 == 17 { 3 } else if s.0 == 18 { 7 } else { 0 })
+    }
+    Head { symbols, lengths, letters: n, distances: m, used, bits }
+}
+
+/// The codes that every reader knows (§3.2.6).
+priv fn fixed_lengths() -> (Vec<u8>, Vec<u8>) {
+    let letters: Vec<u8> = Vec.filled(288, 8u8)
+    for i in 144u64..256 {
+        letters[i] = 9
+    }
+    for i in 256u64..280 {
+        letters[i] = 7
+    }
+    (letters, Vec.filled(30, 5u8))
+}
+
+@inline(never)
+priv fn weight(t: Tally, letters: [u8], distances: [u8]) -> u64 {
+    let bits: u64 = 0
+    for i in 0u64..286 {
+        bits += t.letters[i].to_u64() * (letters[i].to_u64() + (if i > 256 { std.compress.deflate.LENGTH_EXTRA[i - 257].to_u64() } else { 0 }))
+    }
+    for i in 0u64..30 {
+        bits += t.distances[i].to_u64() * (distances[i].to_u64() + std.compress.deflate.DIST_EXTRA[i].to_u64())
+    }
+    bits
+}
+
+/// Writes one block, in the shortest of the three ways that there are.
+priv fn LowBits.block(mut b: LowBits, d: [u8], from: u64, to: u64, steps: [u32], t: Tally, s: Symbols, last: bool) {
+    let final: u64 = if last { 1 } else { 0 }
+    let letters = code_lengths(t.letters, 15)
+    let distances = code_lengths(t.distances, 15)
+    // a code for distances has to be there, though it is never used
+    if t.distances.all({ c => c == 0 }) {
+        distances[0] = 1
+    }
+    let head = head_of(letters, distances)
+    let own = head.bits + weight(t, letters, distances)
+    let known = fixed_lengths()
+    let fixed = weight(t, known.0, known.1)
+    let stored = 8 * (to - from) + 40 * ((to - from) / 65535 + 1)
+    if stored < own && stored < fixed {
+        let at = from
+        while at < to {
+            let n = std.num.min(to - at, 65535)
+            b.put(if at + n == to { final } else { 0 }, 3)
+            if b.count > 0 {
+                b.put(0, 8 - b.count)
+            }
+            b.put(n, 16)
+            b.put(65535 - n, 16)
+            b.out.push_bytes(d[at..at + n])
+            at += n
+        }
+        return
+    }
+    if fixed <= own {
+        b.put(final | 1 << 1, 3)
+        b.steps(d, from, steps, s, known.0, known.1)
+        return
+    }
+    b.put(final | 2 << 1, 3)
+    b.put(head.letters - 257, 5)
+    b.put(head.distances - 1, 5)
+    b.put(head.used - 4, 4)
+    for k in 0..head.used {
+        b.put(head.lengths[std.compress.deflate.CL_ORDER[k].to_u64()].to_u64(), 3)
+    }
+    let codes = reversed(codes_of(head.lengths), head.lengths)
+    for one in head.symbols {
+        let k = one.0.to_u64()
+        b.put(codes[k].to_u64(), head.lengths[k].to_u32())
+        if k > 15 {
+            b.put(one.1.to_u64(), if k == 16 { 2 } else if k == 17 { 3 } else { 7 })
+        }
+    }
+    b.steps(d, from, steps, s, letters, distances)
+}
+
+@inline(never)
+priv fn LowBits.steps(mut b: LowBits, d: [u8], from: u64, steps: [u32], s: Symbols, letters: Vec<u8>, distances: Vec<u8>) {
+    let l = reversed(codes_of(letters), letters)
+    let f = reversed(codes_of(distances), distances)
+    let at = from
+    for step in steps {
+        let n = (step & 511).to_u64()
+        if n == 1 {
+            let c = d[at].to_u64()
+            b.put(l[c].to_u64(), letters[c].to_u32())
+        } else {
+            let k = s.length[n].to_u64()
+            b.put(l[257 + k].to_u64(), letters[257 + k].to_u32())
+            b.put(n - std.compress.deflate.LENGTH_BASE[k].to_u64(), std.compress.deflate.LENGTH_EXTRA[k].to_u32())
+            let distance = (step >> 9).to_u64()
+            let m = s.distance(distance)
+            b.put(f[m].to_u64(), distances[m].to_u32())
+            b.put(distance - std.compress.deflate.DIST_BASE[m].to_u64(), std.compress.deflate.DIST_EXTRA[m].to_u32())
+        }
+        at += n
+    }
+    b.put(l[256].to_u64(), letters[256].to_u32())
+}
+
+priv fn tallies_of(x: Tally, y: Tally) -> Tally {
+    let t = Tally { letters: x.letters.clone(), distances: x.distances.clone() }
+    t.add(y)
+    t
+}
+
+/// Where a part is cut into blocks: the way through it is cut into small pieces, and neighbours are put together as long as one code
+/// for both takes less than two codes. The places are in the part, the first is 0 and the last its end.
+priv fn cuts(d: [u8], base: u64, steps: [u32], s: Symbols) -> Vec<u64> {
+    let places: Vec<u64> = [0]
+    let tallies: Vec<Tally> = []
+    let at: u64 = 0
+    let i: u64 = 0
+    while i < steps.len() {
+        // a short rest goes with the last piece
+        let to = if steps.len() - i < 2 * PIECE { steps.len() } else { i + PIECE }
+        let t = Tally.new()
+        t.count(s, d, steps[i..to], base + at)
+        t.letters[256] = 1
+        for k in i..to {
+            at += (steps[k] & 511).to_u64()
+        }
+        tallies.push(t)
+        places.push(at)
+        i = to
+    }
+    let prices: Vec<f64> = tallies.map { t => t.price() }
+    // what putting each together with the next one saves
+    let saves: Vec<f64> = []
+    for k in 1..tallies.len() {
+        saves.push(prices[k - 1] + prices[k] - tallies_of(tallies[k - 1], tallies[k]).price())
+    }
+    while saves.len() > 0 {
+        let best: u64 = 0
+        for k in 0..saves.len() {
+            if saves[k] > saves[best] {
+                best = k
+            }
+        }
+        if saves[best] <= 0.0 {
+            break
+        }
+        let t = tallies_of(tallies[best], tallies[best + 1])
+        prices[best] = t.price()
+        tallies[best] = t
+        let _ = try tallies.remove(best + 1)
+        let _ = try prices.remove(best + 1)
+        let _ = try places.remove(best + 1)
+        let _ = try saves.remove(best)
+        if best > 0 {
+            saves[best - 1] = prices[best - 1] + prices[best] - tallies_of(tallies[best - 1], tallies[best]).price()
+        }
+        if best < saves.len() {
+            saves[best] = prices[best] + prices[best + 1] - tallies_of(tallies[best], tallies[best + 1]).price()
+        }
+    }
+    places
+}
+
+/// Packs `d` as a zlib stream (RFC 1950).
+pub fn pack_well(d: [u8], effort: Effort) -> Vec<u8> {
+    let b = LowBits { out: Vec.with_capacity(d.len() / 3 + 64) }
+    b.out.push_bytes([0x78, 0xda])
+    let s = Symbols.new()
+    let finder = Finder.new()
+    let finds = Finds {}
+    let cost: Vec<u32> = Vec.filled(std.num.min(d.len(), PART) + 1, 0u32)
+    let choice: Vec<u32> = Vec.filled(cost.len(), 0u32)
+    let steps: Vec<u32> = []
+    let base: u64 = 0
+    loop (part: u64 = 0) {
+        let n = std.num.min(d.len() - base, PART)
+        finds.list.clear()
+        finds.from.clear()
+        // places inside a long repetition are only put into the tree
+        let quiet: u64 = 0
+        for i in 0..n {
+            finds.from.push(finds.list.len().to_u32())
+            finder.visit(d, base + i, effort, i >= quiet, mut finds.list)
+            let first = finds.from[i].to_u64()
+            if finds.list.len() > first {
+                let longest = (finds.list[finds.list.len() - 1] & 511).to_u64()
+                if longest >= effort.enough {
+                    quiet = i + longest
+                }
+            }
+        }
+        finds.from.push(finds.list.len().to_u32())
+        cheapest(d, base, 0, n, finds, s, first_prices(d[base..base + n], s), mut cost, mut choice, mut steps)
+        // the first guess is far off for some data: once more with what came of it, before anything is cut
+        let whole = Tally.new()
+        whole.count(s, d, steps, base)
+        cheapest(d, base, 0, n, finds, s, prices_of(whole, s), mut cost, mut choice, mut steps)
+        let places = cuts(d, base, steps, s)
+        let from_step: u64 = 0
+        let first_steps = steps.clone()
+        for k in 1..places.len() {
+            let a = places[k - 1]
+            let e = places[k]
+            let to_step = from_step
+            let at = a
+            while at < e {
+                at += (first_steps[to_step] & 511).to_u64()
+                to_step += 1
+            }
+            let best = first_steps.view_of()[from_step..to_step].to_vec()
+            from_step = to_step
+            let t = Tally.new()
+            t.count(s, d, best, base + a)
+            t.letters[256] = 1
+            let best_bits = real_bits(t)
+            let best_tally = Tally { letters: t.letters.clone(), distances: t.distances.clone() }
+            for _ in 0..effort.rounds {
+                cheapest(d, base, a, e, finds, s, prices_of(t, s), mut cost, mut choice, mut steps)
+                t = Tally.new()
+                t.count(s, d, steps, base + a)
+                t.letters[256] = 1
+                let bits = real_bits(t)
+                if bits >= best_bits {
+                    break
+                }
+                best_bits = bits
+                best = steps.clone()
+                best_tally = Tally { letters: t.letters.clone(), distances: t.distances.clone() }
+            }
+            b.block(d, base + a, base + e, best, best_tally, s, base + n == d.len() && k + 1 == places.len())
+        }
+        base += n
+        if base >= d.len() {
+            // an empty input has a block all the same
+            if places.len() < 2 {
+                b.put(1 | 1 << 1, 3)
+                b.put(0, 7)
+            }
+            break
+        }
+        continue(part + 1)
+    }
+    if b.count > 0 {
+        b.put(0, 8 - b.count)
+    }
+    let sum = std.compress.deflate.adler32(d)
+    b.out.push_bytes([(sum >> 24).to_u8(), (sum >> 16 & 255).to_u8(), (sum >> 8 & 255).to_u8(), (sum & 255).to_u8()])
+    b.out
+}
+
+@inline(never)
+priv fn real_bits(t: Tally) -> u64 {
+    let letters = code_lengths(t.letters, 15)
+    let distances = code_lengths(t.distances, 15)
+    head_of(letters, distances).bits + weight(t, letters, distances)
+}

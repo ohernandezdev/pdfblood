@@ -24,14 +24,14 @@ test "AES-128 and AES-256 follow FIPS 197 appendix C" {
     let plain = hex("00112233445566778899aabbccddeeff")
     let zero = hex("00000000000000000000000000000000")
     let cipher: Vec<u8> = []
-    aes_cbc_encrypt(t, hex("000102030405060708090a0b0c0d0e0f").view_of(), zero.view_of(), plain.view_of(), mut cipher)
+    SteadyAes.new(hex("000102030405060708090a0b0c0d0e0f").view_of()).chain([0u8; 16], plain.view_of(), mut cipher)
     assert std.bytes.eq(cipher.view_of(), hex("69c4e0d86a7b0430d8cdb78070b4c55a").view_of())
     let back: Vec<u8> = []
     aes_cbc_decrypt(t, hex("000102030405060708090a0b0c0d0e0f").view_of(), zero.view_of(), cipher.view_of(), mut back)
     assert std.bytes.eq(back.view_of(), plain.view_of())
     let long: Vec<u8> = []
     let key = hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
-    aes_cbc_encrypt(t, key.view_of(), zero.view_of(), plain.view_of(), mut long)
+    SteadyAes.new(key.view_of()).chain([0u8; 16], plain.view_of(), mut long)
     assert std.bytes.eq(long.view_of(), hex("8ea2b7ca516745bfeafc49904b496089").view_of())
     let again: Vec<u8> = []
     aes_cbc_decrypt(t, key.view_of(), zero.view_of(), long.view_of(), mut again)
@@ -84,6 +84,26 @@ test "a flushed stream without an end is whole, a cut one is not" {
     assert std.bytes.eq(out.view_of(), text_bytes("abc").view_of())
     out.clear()
     assert flate_decode(hex("789c4a4c4a060000").view_of(), 100, mut out) == DECODE_DAMAGED
+}
+
+test "what is left of a checksum has to be how it begins" {
+    // "abc", whose checksum is 024d0127
+    let whole = hex("789c4b4c4a0600024d0127")
+    let out: Vec<u8> = []
+    assert flate_decode(whole.view_of(), 100, mut out) == DECODE_CHECKED
+    let n = whole.len()
+    for left in 0u64..4 {
+        out.clear()
+        assert flate_decode(whole.view_of()[..n - 4 + left], 100, mut out) == 0
+        assert out == b"abc".to_vec()
+        for at in 0..left {
+            let wrong = whole.view_of()[..n - 4 + left].to_vec()
+            wrong[n - 4 + at] ^= 1
+            out.clear()
+            assert flate_decode(wrong.view_of(), 100, mut out) == DECODE_DAMAGED
+            assert out == b"abc".to_vec()
+        }
+    }
 }
 
 test "numbers are correctly rounded and stop where they cannot go on" {

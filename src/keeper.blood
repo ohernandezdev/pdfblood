@@ -75,6 +75,11 @@ const FILE_ENDS: u8 = 4
 const TOGETHER: u8 = 5
 /// The reading process is done and ends with a status of its own.
 const ALL_ENDS: u8 = 6
+/// The one output of a command that writes files has its name; the first number is 2 when it took the place of an older file, and
+/// its mark comes behind the header, in 16 bytes.
+pub const FILE_NAMED: u8 = 7
+/// Somebody was told of it.
+pub const FILE_TOLD: u8 = 8
 
 /// Sends one message; false once nobody reads.
 priv fn Keeper.send(k: Keeper, kind: u8, a: u8, b: u8, data: [u8]) -> bool needs { Processes } {
@@ -334,11 +339,13 @@ pub fn keep(words: Vec<std.bytes.Bytes>, inputs: Inputs, o: Options, machine: u6
         match split_off(handed, ceiling(o.max_memory, machine, MAX_FILE), inputs.temporary.len() > 0) {
             .Copy { pipe, first } => break .Reader { place, first: .Some((pipe, first)) }
             .First { second } => {
-                let state = pass_on(second.pipe, holds_pages(o), mut place)
+                // without a limit that was asked for it goes by the size of the file, which only the second process knows
+                let warden = Warden.new(second, ceiling(o.max_memory, machine, MAX_FILE))
+                let state = pass_on(mut warden, holds_pages(o), mut place)
                 close_pipe(second.pipe)
                 // nothing, unless the second ended in the middle of one
                 sweep_file(inputs.temporary)
-                if go_on(wait_for(second, place.ended), state, inputs, o, machine, mut place) is .Some(status) {
+                if go_on(warden.verdict(wait_for(second, place.ended)), state, inputs, o, machine, mut place) is .Some(status) {
                     break .Keeper { status }
                 }
             }
@@ -350,7 +357,7 @@ pub fn keep(words: Vec<std.bytes.Bytes>, inputs: Inputs, o: Options, machine: u6
 
 /// Writes what comes through the pipe until that ends, and keeps count of it: as it comes, or with `whole_pages` each chunk
 /// once it is complete. What there is of one that never is goes nowhere.
-priv fn pass_on(pipe: i32, whole_pages: bool, mut place: Place) -> u8 needs { std.sys.Stdio, Processes } {
+priv fn pass_on(mut warden: Warden, whole_pages: bool, mut place: Place) -> u8 needs { std.sys.Fs, std.sys.Stdio, Processes } {
     let buffer: Vec<u8> = Vec.filled(65_536, 0u8)
     // the header in hand, and how many bytes of its message are still to come
     let header: Vec<u8> = []
@@ -358,7 +365,7 @@ priv fn pass_on(pipe: i32, whole_pages: bool, mut place: Place) -> u8 needs { st
     let held = Chunk.new()
     let state = WRITE_OK
     loop (k: u64 = 0) {
-        let n = take_from(pipe, mut buffer)
+        let n = warden.take(held.out.cap() + held.err.cap(), mut buffer)
         if n == 0 {
             break
         }

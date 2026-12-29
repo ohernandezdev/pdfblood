@@ -16,14 +16,15 @@ priv struct RedactOutcome {
     told: Vec<(str, str, str)> = []
 }
 
-pub fn Plan.run_redact(p: Plan, o: EditOptions, password: Option<Vec<u8>>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+pub fn Plan.run_redact(p: Plan, o: EditOptions, password: Option<Vec<u8>>) -> u8 needs { Processes, std.sys.Fs, std.sys.Stdio } {
     let r = RedactOutcome { out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new() }
     let done = try p.redact_file(o, password, mut r)
     r.settle()
     match done {
         .Ok(_) => {
             write_errors(r.err.view_of())
-            if write_bytes(r.out.view_of()) == WRITE_FAILED {
+            // until this is said the new file goes again when the program is ended
+            if p.tell(r.out.view_of()) == WRITE_FAILED {
                 std.sys.Stdio.eprintln("pdfblood: error[io_error]: cannot write the output")
                 return 1
             }
@@ -105,7 +106,7 @@ priv fn read_whole(path: std.path.OsPath) -> Vec<u8> needs { std.sys.Fs, std.sys
     std.bytes.Bytes.into_vec(move data)
 }
 
-priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut r: RedactOutcome) needs { std.sys.Fs, std.sys.Stdio } fails { PdfError } {
+priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut r: RedactOutcome) needs { Processes, std.sys.Fs, std.sys.Stdio } fails { PdfError } {
     let what = o.redact
     let query = what.query.clone()
     let typed = query.texts.len()
@@ -299,7 +300,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
             }
             // a text can be spread over several fields, each of which is written by itself
             if f.kind == PII_TEXT {
-                let l = Letters {}
+                let l = TextLetters {}
                 l.add(std.bytes.of_str(f.value).view_of(), 0)
                 for k in 0..wanted.texts.len() {
                     if wanted.texts[k].letters == l.codes {
@@ -486,7 +487,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     }
     r.tell_doubtful(doubtful)
     if doc.is_encrypted() {
-        r.tell("note", "", "the file is encrypted; the output is not")
+        r.tell("warning", "", unlocked_words(mut doc))
     }
     // names that were found within an address, a link or the name of a file only
     let in_places: Vec<bool> = Vec.filled(numbers.len(), false)
@@ -506,7 +507,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     }
     r.settle()
     if what.dry_run {
-        r.redaction(o, count, marks, 0, outcomes, kinds, maker.covers, maker.on_paper)
+        r.redaction(o, count, marks, 0, [], outcomes, kinds, maker.covers, maker.on_paper)
         return
     }
     let opened = try p.begin_file(p.place)
@@ -515,9 +516,11 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
             let file = made
             let w = PdfWriter.new(PdfWriterOptions {})
             w.out = move bytes
-            let written = file.commit(mut w, [])?
+            let written = p.commit_file(file, mut w, [])?
             if !p.place.stdout {
-                r.redaction(o, count, marks, written, outcomes, kinds, maker.covers, maker.on_paper)
+                let known = std.bytes.Bytes.new()
+                p.made_fields(mut known)
+                r.redaction(o, count, marks, written, known.view_of(), outcomes, kinds, maker.covers, maker.on_paper)
             }
         }
         .Err(e) => fail e
@@ -816,12 +819,12 @@ priv fn RedactOutcome.tell_unsure(mut r: RedactOutcome, m: Redactor) {
 @inline(never)
 priv fn RedactOutcome.tell_covers(mut r: RedactOutcome, m: Redactor, taken: bool) {
     let letters: u64 = 0
-    let under: Vec<Cover> = []
-    let over_pictures: Vec<Cover> = []
-    let proposed: Vec<Cover> = []
-    let gaps: Vec<Cover> = []
+    let under: Vec<PageCover> = []
+    let over_pictures: Vec<PageCover> = []
+    let proposed: Vec<PageCover> = []
+    let gaps: Vec<PageCover> = []
     let scans: Vec<u64> = []
-    let alike: Vec<Cover> = []
+    let alike: Vec<PageCover> = []
     let same: u64 = 0
     for c in m.covers {
         if c.exact.len() > 0 {
@@ -847,7 +850,7 @@ priv fn RedactOutcome.tell_covers(mut r: RedactOutcome, m: Redactor, taken: bool
         bare += c.letters
     }
     if taken {
-        let lying: Vec<Cover> = []
+        let lying: Vec<PageCover> = []
         for c in m.covers {
             if c.exact.len() == 0 {
                 lying.push(c.clone())
@@ -901,7 +904,7 @@ priv fn RedactOutcome.tell_covers(mut r: RedactOutcome, m: Redactor, taken: bool
 
 /// `page 1 at 60,82,460,142 (21 letters), page 2 at ...`; the first of many.
 @inline(never)
-priv fn places_text(list: Vec<Cover>, counts: bool) -> str {
+priv fn places_text(list: Vec<PageCover>, counts: bool) -> str {
     let out: str = ""
     let single: Vec<u64> = []
     for i in 0..list.len() {
@@ -1105,13 +1108,14 @@ priv fn RedactOutcome.count_entry(mut r: RedactOutcome, before: str, n: u64, one
 
 /// What was written, or would be.
 @inline(never)
-priv fn RedactOutcome.redaction(mut r: RedactOutcome, o: EditOptions, pages: u64, marks: u64, bytes: u64, outcomes: Vec<PageOutcome>, kinds: Vec<u64>, covers: Vec<Cover>, on_paper: Vec<Cover>) {
+priv fn RedactOutcome.redaction(mut r: RedactOutcome, o: EditOptions, pages: u64, marks: u64, bytes: u64, known: [u8], outcomes: Vec<PageOutcome>, kinds: Vec<u64>, covers: Vec<PageCover>, on_paper: Vec<PageCover>) {
     let dry = o.redact.dry_run
     if o.json {
         r.out.push_str("{")
         if !dry {
             json_path(mut r.out, o.output)
             r.number_entry(",\"bytes\":", bytes)
+            r.out.push_bytes(known)
             r.out.push_str(",")
         }
         r.number_entry("\"pages\":", pages)

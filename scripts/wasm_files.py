@@ -11,13 +11,15 @@ import pathlib
 import re
 import sys
 
-EXPORTS = """open, read, merge, rotate, selectPages, split, extractImages, readForm, fillForm, fromHtml, findProgram, setConcurrency,
+EXPORTS = """open, read, merge, rotate, selectPages, split, extractImages, compress, encrypt, decrypt, readForm, fillForm, fromHtml, findProgram, setConcurrency,
   PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError"""
 MODULES = ["messages.js", "scripts.js", "document.js", "edit.js", "wasm/run.js", "wasm/core.js"]
 # what scripts/wasm.sh asks the linker for
 STACK = 4 << 20
 # Workers have 128 MB for everything; elsewhere as much as the command takes on a small computer
 MOST = {"node": 1 << 31, "browser": 1 << 30, "workerd": 100 << 20, "edge": 100 << 20}
+# the module and the files that go in; the rest is for the module as code and for what else the Worker does
+WHOLE = {"workerd": 118 << 20, "edge": 118 << 20}
 
 
 def number(data: bytes, at: int) -> tuple[int, int]:
@@ -110,7 +112,7 @@ export default load('wasm/core.js')
 }""",
     }
     for name in ways:
-        (out / f"{name}.mjs").write_text(f"{head}{ways[name]}import make from './core.mjs'\n\nexport const {{\n  {EXPORTS}\n}} = make({{ pages: {pages}, most: {MOST[name]}, compile: {compiled[name]} }})\n")
+        (out / f"{name}.mjs").write_text(f"{head}{ways[name]}import make from './core.mjs'\n\nexport const {{\n  {EXPORTS}\n}} = make({{ pages: {pages}, most: {MOST[name]}, {f"whole: {WHOLE[name]}, " if name in WHOLE else ""}compile: {compiled[name]} }})\n")
     # `import` of a module is not there for `require` in Node.js 18, and TypeScript refuses it
     (out / "index.js").write_text(f"""{head}'use strict'
 const {{ readFile }} = require('node:fs/promises')
