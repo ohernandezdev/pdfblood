@@ -1011,13 +1011,25 @@ pub fn make_plan(page: PageContent, trace: Vec<Trace>, gone: Vec<u32>, labels: V
     let cut: Vec<u32> = []
     let cut_stays: Vec<u32> = []
     let slanted: Vec<u32> = []
+    let covers: Vec<bool> = Vec.with_capacity(n)
+    for i in 0..n {
+        covers.push(is_covered(page, i))
+    }
+    let under = covers.clone()
+    for i in 0..n {
+        under[i] = covers[i] || gone[i] != 0 && is_under_drawing(page, i)
+    }
+    let drawn = stands_on_drawing(page, gone, under)
+    if drawn {
+        covers = under
+    }
     for i in 0..n {
         if gone[i] != 0 {
             plan.deeds[i] = DEED_DROP
         }
         let c = page.chars[i]
-        let covered = is_covered(page, i)
-        if is_slanted(c, trace[i]) && !look.fixed && !trace[i].cut && !(covered && on_picture(page, c)) {
+        let covered = covers[i]
+        if is_slanted(c, trace[i]) && !look.fixed && !trace[i].cut && !(covered && (drawn || on_picture(page, c))) {
             slanted.push(i.to_u32())
         } else if trace[i].cut {
             if look.fixed || c.direction == 4 {
@@ -1025,7 +1037,7 @@ pub fn make_plan(page: PageContent, trace: Vec<Trace>, gone: Vec<u32>, labels: V
             } else {
                 cut.push(i.to_u32())
             }
-        } else if look.fixed || c.direction == 4 || covered && on_picture(page, c) {
+        } else if look.fixed || c.direction == 4 || covered && (drawn || on_picture(page, c)) {
             stays.push(i.to_u32())
         } else if covered {
             hidden.push(i.to_u32())
@@ -1033,7 +1045,9 @@ pub fn make_plan(page: PageContent, trace: Vec<Trace>, gone: Vec<u32>, labels: V
             seen.push(i.to_u32())
         }
     }
+    plan.drawn = drawn
     plan.stay(page, stays, gone, labels, look)
+    plan.drawn = false
     plan.set_lines(page, trace, seen, gone, labels, look)
     plan.set_lines(page, trace, hidden, gone, labels, look)
     plan.set_slanted(page, trace, slanted, gone, labels, look)
@@ -1480,7 +1494,7 @@ priv fn ScenePlan.stay(mut plan: ScenePlan, page: PageContent, list: Vec<u32>, g
                     box.x1 = std.f64.max(box.x1, b.x1 + std.f64.clamp(after, 0.0, 0.3 * size))
                 }
                 plan.kept += 1
-                plan.marks.push(HideMark { box, label: labels[which.to_u64() - 1].clone(), scanned: if look.fixed && !scan { .None } else { .Some(plan.blanks.len()) } })
+                plan.marks.push(HideMark { box, label: labels[which.to_u64() - 1].clone(), scanned: if look.fixed && !scan && !plan.drawn { .None } else { .Some(plan.blanks.len()) }, drawn: plan.drawn })
                 plan.blanks.push(box)
                 open = .None
             }
@@ -1495,11 +1509,11 @@ priv fn ScenePlan.stay(mut plan: ScenePlan, page: PageContent, list: Vec<u32>, g
         if c.direction == 4 && gone[i.to_u64()] != 0 {
             let box = Box4 { x0: c.x0, y0: c.top, x1: c.x1, y1: c.bottom }
             // the box of a slanted letter reaches over what stands beside it, and the letter itself is gone; on a scan it is not
-            let scan = on_picture(page, c)
+            let scan = plan.drawn || on_picture(page, c)
             let dx = if scan { 0.0 } else { 0.2 * (box.x1 - box.x0) }
             let dy = if scan { 0.0 } else { 0.2 * (box.y1 - box.y0) }
             plan.kept += 1
-            plan.marks.push(HideMark { box: Box4 { x0: box.x0 + dx, y0: box.y0 + dy, x1: box.x1 - dx, y1: box.y1 - dy }, label: "", scanned: if scan { .Some(plan.blanks.len()) } else { .None } })
+            plan.marks.push(HideMark { box: Box4 { x0: box.x0 + dx, y0: box.y0 + dy, x1: box.x1 - dx, y1: box.y1 - dy }, label: "", scanned: if scan || plan.drawn { .Some(plan.blanks.len()) } else { .None }, drawn: plan.drawn })
             plan.blanks.push(box)
         }
     }

@@ -1,0 +1,190 @@
+// Invisible text over drawings. Programs that make outlines of letters, and those that recognise them, put a text over them that nobody sees, as over a
+// scan. There the drawing is what is read: when the text goes, what stands under it has to go as well, and nothing can be set anew.
+namespace pdfblood
+
+/// No letter is wider or higher than this, in the size of the text that stands over it.
+const LETTER_SPAN: f64 = 2.0
+/// Outlines nearer to each other than this belong to one word, in the same size.
+const OUTLINE_GAP: f64 = 0.1
+
+/// Whether something that can be read is drawn where a text goes that is not painted itself: outlines, strokes, a pattern with a drawing, or
+/// letters that say something else. `covered` tells for each character whether nobody sees it.
+@inline(never)
+pub fn stands_on_drawing(page: PageContent, gone: Vec<u32>, covered: Vec<bool>) -> bool {
+    let tiled = for one in page.asides {
+        if one.pattern {
+            break true
+        }
+    } else {
+        false
+    }
+    // letters of one text in a row have the same under them: three of them are asked
+    let asked: u64 = 0
+    let last: u32 = 0
+    for i in 0..page.chars.len() {
+        if gone[i] == 0 || !covered[i] || is_blank(char_text(page, i)) {
+            last = if gone[i] == 0 { 0 } else { last }
+            continue
+        }
+        asked = if gone[i] == last { asked + 1 } else { 1 }
+        last = gone[i]
+        if asked > 3 {
+            continue
+        }
+        let c = page.chars[i]
+        let quarter = 0.25 * (c.bottom - c.top)
+        let body = Box4 { x0: c.x0, y0: c.top + quarter, x1: std.f64.max(c.x1, c.x0 + 0.01), y1: c.bottom - quarter }
+        if tiled {
+            for w in page.washes {
+                if overlaps(w, body) {
+                    return true
+                }
+            }
+        }
+        for s in page.shapes {
+            if is_letter_ink(page, s, body, em_of(c)) {
+                return true
+            }
+        }
+        // letters can be a clip as well, through which a picture or a shading is painted
+        for k in 1..page.clip_paths.len() {
+            let d = page.clip_paths[k].outline
+            if d.points.len() <= 5 {
+                continue
+            }
+            for p in d.points {
+                if p.x > body.x0 && p.x < body.x1 && p.y > body.y0 && p.y < body.y1 {
+                    return true
+                }
+            }
+        }
+        for j in 0..page.chars.len() {
+            let d = page.chars[j]
+            let x = (d.x0 + d.x1) * 0.5
+            let y = (d.top + d.bottom) * 0.5
+            if x > body.x0 && x < body.x1 && y > body.y0 && y < body.y1 && gone[j] == 0 && !covered[j] && d.shade & CHAR_CROPPED == 0 && !is_blank(char_text(page, j)) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Whether a text that has paint is not seen either, where a drawing stands: it is white and the drawing was painted over it, or something opaque lies
+/// between them. Only plain boxes are looked for here: `--under-boxes` sees to the others.
+@inline(never)
+pub fn is_under_drawing(page: PageContent, i: u64) -> bool {
+    let c = page.chars[i]
+    let quarter = 0.25 * (c.bottom - c.top)
+    let body = Box4 { x0: c.x0, y0: c.top + quarter, x1: std.f64.max(c.x1, c.x0 + 0.01), y1: c.bottom - quarter }
+    if c.shade & CHAR_WHITE != 0 {
+        for k in 0..page.shapes.len() {
+            if k < page.painted.len() && page.painted[k].after.to_u64() > i && is_letter_ink(page, page.shapes[k], body, em_of(c)) {
+                return true
+            }
+        }
+    }
+    for d in page.coverings {
+        if d.after.to_u64() > i && !d.gaps && d.wide == 0.0 && !d.all && d.outline.points.len() <= 5 && d.outline.starts.len() == 1 && box_of_path(d.outline) is .Some(b) && box_holds(b, body) {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether a shape is seen in a box and can be a part of a letter: rules, shades and frames are not.
+priv fn is_letter_ink(page: PageContent, s: Shape, body: Box4, size: f64) -> bool {
+    let filled = s.paint & PAINT_FILL != 0 && s.paint & PAINT_FILL_CLEAR == 0
+    let stroked = s.paint & PAINT_STROKE != 0 && s.paint & PAINT_STROKE_CLEAR == 0
+    let half = if stroked { 0.5 * s.width.to_f64() } else { 0.0 }
+    let box = Box4 { x0: s.x0 - half, y0: s.top - half, x1: s.x1 + half, y1: s.bottom + half }
+    if !filled && !stroked || !overlaps(grown_box(box, 0.01), body) {
+        return false
+    }
+    if box.x1 - box.x0 < LETTER_SPAN * size && box.y1 - box.y0 < LETTER_SPAN * size {
+        // a box around the letter is the ground of it
+        return s.kind == SHAPE_CURVE || !box_holds(grown_box(box, 0.1 * size), body)
+    }
+    // a line of writing in one stroke: some of its corners lie there
+    if s.kind == SHAPE_CURVE {
+        for k in s.first.to_u64()..std.num.min(s.first.to_u64() + s.count.to_u64(), page.points.len()) {
+            let p = page.points[k]
+            if p.x > body.x0 && p.x < body.x1 && p.y > body.y0 && p.y < body.y1 {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Takes away all that is drawn under the marks of such texts, as under an area. The outlines are not as wide as the text says: those that touch
+/// what a mark covers belong to it, up to the first gap between words.
+@inline(never)
+pub fn Redactor.clear_drawings(mut r: Redactor, mut s: Scene) {
+    for k in 0..s.plan.marks.len() {
+        let m = s.plan.marks[k].clone()
+        if !m.drawn || m.corners is .Some(_) {
+            continue
+        }
+        let level = m.box.x1 - m.box.x0 >= m.box.y1 - m.box.y0 || is_level_line(s.page, m.box)
+        let size = if level { m.box.y1 - m.box.y0 } else { m.box.x1 - m.box.x0 }
+        let (before, behind) = next_beside(s.page, m.box, level, size)
+        let box = with_outlines(s.page, m.box, level, size, before, behind)
+        s.plan.marks[k].box = box
+        if m.scanned is .Some(blank) {
+            s.plan.blanks[blank] = box
+        }
+        s.plan.areas.push(box)
+        for i in 0..s.page.chars.len() {
+            let c = s.page.chars[i]
+            let w = std.f64.min(c.x1, box.x1) - std.f64.max(c.x0, box.x0)
+            let h = std.f64.min(c.bottom, box.y1) - std.f64.max(c.top, box.y0)
+            // of what is seen all that the mark lies on; the letters beside it that are not seen say what stands beside it
+            if w > 0.0 && h > 0.0 && c.shade & CHAR_UNSEEN == 0 && w * h > 0.1 * (c.x1 - c.x0) * (c.bottom - c.top) {
+                s.plan.deeds[i] = DEED_DROP
+            }
+        }
+    }
+}
+
+/// A box that goes on along its line with the outlines that touch it.
+@inline(never)
+priv fn with_outlines(page: PageContent, box: Box4, level: bool, size: f64, before: f64, behind: f64) -> Box4 {
+    let new = box
+    let gap = OUTLINE_GAP * size
+    for _ in 0..16 {
+        let grown = false
+        for s in page.shapes {
+            let one = Box4 { x0: s.x0, y0: s.top, x1: s.x1, y1: s.bottom }
+            // of the line, and no rule under it
+            let middle = if level { (one.y0 + one.y1) * 0.5 } else { (one.x0 + one.x1) * 0.5 }
+            let inside = if level { middle > box.y0 && middle < box.y1 } else { middle > box.x0 && middle < box.x1 }
+            if !inside || one.x1 - one.x0 > LETTER_SPAN * size || one.y1 - one.y0 > LETTER_SPAN * size {
+                continue
+            }
+            let (from, to) = if level { (one.x0, one.x1) } else { (one.y0, one.y1) }
+            let (a, b) = if level { (new.x0, new.x1) } else { (new.y0, new.y1) }
+            let (first, end) = if level { (box.x0, box.x1) } else { (box.y0, box.y1) }
+            if from < b + gap && to > b && from < end + behind {
+                grown = true
+                if level {
+                    new.x1 = to
+                } else {
+                    new.y1 = to
+                }
+            }
+            if to > a - gap && from < a && to > first - before {
+                grown = true
+                if level {
+                    new.x0 = from
+                } else {
+                    new.y0 = from
+                }
+            }
+        }
+        if !grown {
+            break
+        }
+    }
+    new
+}

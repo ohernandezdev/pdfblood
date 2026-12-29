@@ -845,6 +845,71 @@ def test_cut_short():
         check(f"cut short: a note {n} deep", (r.returncode == 0) == good and (r.returncode != 4 or b"limit_exceeded" in r.stderr), (r.returncode, r.stderr))
 
 
+def drawn_letters(text, x, y, size, wide=1.0, lines=False):
+    """Letters as outlines or as strokes, each of its own form: for each its box on the page and its corners."""
+    out = []
+    for i, c in enumerate(text):
+        w = helvetica(c, size) * wide
+        if c != " ":
+            n = ord(c)
+            form = [(.1, 0), (.12 + n % 7 * .01, .71), (.5, .4 + n % 5 * .03), (.86, .7), (.9, .01), (.55, .2 + n % 11 * .01)]
+            points = [(x + w * a, y + size * b) for a, b in form]
+            if lines:
+                out.append((x, w, " ".join(f"{a:.3f} {b:.3f} m {c:.3f} {d:.3f} l" for (a, b), (c, d) in zip(points, points[1:]))))
+            else:
+                out.append((x, w, " ".join(f"{a:.3f} {b:.3f} {'l' if k else 'm'}" for k, (a, b) in enumerate(points)) + " h"))
+        x += w
+    return out
+
+
+def test_drawn_letters():
+    """Letters as drawings, with their text over them or under them that nobody sees: the drawing of a text that goes has to go, and all others stay."""
+    line, first = f"Patient {A[0]} seen today", len("Patient")
+    base = lambda **k: [d for _, _, d in drawn_letters(line, 72, 700, 14, **k)]
+    unseen = f"BT 3 Tr /H 14 Tf 72 700 Td ({line}) Tj ET "
+    shade = "/Shading<</S<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 612 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[.3]/N 1>>/Extend[true true]>>>>"
+    things = "/XObject<</Fm {fm}/One {one}>>/Pattern<</P {pt}>>/ExtGState<</Clear<</ca 0>>>>" + shade
+    cases = {
+        "one path": (base(), "", " ", "f " + unseen), "a path for each": (base(), "", " f ", "f " + unseen), "stroked": (base(), ".5 w ", " ", "S " + unseen), "lines": (base(lines=True), "1 w ", " S ", "S " + unseen),
+        "text first": (base(), unseen, " ", "f"), "in a form": (base(), "/Fm", " ", "f"), "as a pattern": (base(), "/P", " ", "f"), "clear text": (base(), "", " ", f"f /Clear gs BT /H 14 Tf 72 700 Td ({line}) Tj ET"),
+        "white text under it": (base(), f"1 g BT /H 14 Tf 72 700 Td ({line}) Tj ET 0 g ", " f ", "f"), "text under a white box": (base(), f"BT /H 14 Tf 72 700 Td ({line}) Tj ET 1 g 60 690 400 30 re f 0 g ", " f ", "f"),
+        "wider than the text": (base(wide=1.03), "", " f ", "f " + unseen), "narrower": (base(wide=.97), "", " f ", "f " + unseen),
+        "a clip for a shading": (base(), "q ", " ", "W n /S sh Q " + unseen), "a clip for a picture": (base(), "q ", " ", "W n 400 0 0 40 60 690 cm /One Do Q " + unseen),
+        "turned": (base(), "q 0 1 -1 0 800 0 cm ", " f ", "f " + unseen + "Q"),
+    }
+    letters = [c for c in line if c != " "]
+    name = range(len("Patient"), len("Patient") + len(A[0].replace(" ", "")))
+    for case, (drawn, head, between, tail) in cases.items():
+        content = (head + between.join(drawn) + " " + tail) if head[:1] != "/" else between.join(drawn) + " f"
+        text = content if head[:1] != "/" else ("/Fm Do " if head == "/Fm" else "/Pattern cs /P scn 0 0 612 792 re f 0 g ") + unseen
+        for args in ((), ("--keep-places",)):
+            m = page_doc(text, resources=things, more="/Rotate 0" if case != "turned" else "/Rotate 90")
+            m.add("fm", "<</Type/XObject/Subtype/Form/BBox[0 0 612 792]>>", content.encode()).add("pt", "<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 612 792]/XStep 612/YStep 792/Resources<<>>>>", content.encode())
+            m.add("one", "<</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray>>", b"\0").write("drawn.pdf")
+            r = redact(f"drawn letters: {case}", "drawn.pdf", "drawn.out.pdf", "--text", A[0], *args)
+            data = bytes_of("drawn.out.pdf")
+            # by the second corner of each, whose height tells the letter
+            corner = lambda d: b" ".join(b"%g" % round(float(v), 2) for v in d.split()[3 if not between.strip() == "S" else 6:][:2])
+            found = [d.split()[3:5] for d in drawn]
+            left = [i for i, d in enumerate(found) if b"%s %s" % (d[0].rstrip("0").rstrip(".").encode(), d[1].rstrip("0").rstrip(".").encode()) in data]
+            check(f"drawn letters: {case} {args}", not set(left) & set(name) and b"jane" not in data, (left, r.stderr))
+            if "clip" not in case:
+                check(f"drawn letters: {case} {args}, the others", len(left) >= len(letters) - len(name) - 1, (left, r.stderr))
+            check(f"drawn letters: {case} {args}, said", b"enough to guess" in r.stderr, r.stderr)
+    # letters of a font that says something else, under the text that was recognised
+    page_doc(f"BT /X 14 Tf 72 700 Td (Patient {A[0]} seen) Tj ET " + unseen.replace(" today", ""), fonts="/X {x}").add("x", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/ToUnicode {map}>>").add("map", "<<>>", to_unicode([(ord(c), chr(97 + (ord(c) * 7) % 26)) for c in set(line) if c != " "], 2)).write("drawn.pdf")
+    r = redact("drawn letters: a font that says something else", "drawn.pdf", "drawn.out.pdf", "--text", A[0])
+    data = bytes_of("drawn.out.pdf")
+    check("drawn letters: a font that says something else", len(run("text", "drawn.out.pdf").stdout.decode().split()) <= 5 and data.count(b"tj") >= 1, run("text", "drawn.out.pdf").stdout)
+    # an unseen text beside visible ones is set anew as before, and tells nothing
+    twins = []
+    for v in (A[0], B[0]):
+        page_doc(f"BT /H 12 Tf 72 700 Td (Patient {v} came) Tj ET BT 3 Tr /H 12 Tf 72 640 Td (Patient {v} came) Tj ET 300 300 m 340 350 l 380 310 l 350 260 l 310 270 l h f").write("drawn.pdf")
+        redact("drawn letters: none under it", "drawn.pdf", "drawn.out.pdf", "--text", v)
+        twins.append((WORK / "drawn.out.pdf").read_bytes())
+    check("drawn letters: none under it", twins[0] == twins[1])
+
+
 def scan_of(file):
     return next(samples_of(v) for _, v in objects(Pdf((WORK / file).read_bytes())) if hasattr(v, "data") and v.get("Width") == 612)
 
