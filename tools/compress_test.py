@@ -2,6 +2,7 @@
 """End-to-end tests of compress on PDFs built here and on the pictures under tests/pictures. What comes out is read with the strict
 reader of pdf_reader.py. Run from the root of the repository after building ./pdfblood; words choose groups, such as `same fonts`."""
 
+import base64
 import json
 import multiprocessing
 import os
@@ -363,6 +364,24 @@ def group_letters():
     check("strips are one page", min(wide) > 800, wide)
 
 
+# Two columns of numbers with figures eight pixels high, 110 by 250 pixels, as a screen shows them. The numbers below each other were once taken for
+# lines of large letters.
+NUMBERS = (
+    "c-rlp-D_P{5XJuuA4I4=3WXLVm*$=}7=tE;#$J_*U=2#z)D*6!FO3yz+7!Q_K?o|w600O7(uZPDh+us2qwPaQB@m>AHrNW<R-v`#ntRT8_Fl91Ip=-m#m?_xvq|6%Cm;7N)|we2!!QiPxHDM2yI!v^"
+    "f0`fnze*o>cTNx;OOh8;O2-Bo!~Y0ZTkhveHn4KJ_IJDg>^I%5_Vxw(`Z1#2bHdfWe~K^jWAx!T(eyaAh(=D*#pJge{bz)$EpG1H@<RUlY4STwyifGmaQ?*$wLghot91>vg{%GgWtu)eMYQl7(b2rx"
+    ">Agfh)qfybdLpCIX@$R(*(TAR1)`ZlMDHD;bDbCRFHRmM`s5|yN~fAxIyghL@e<M1+O1ai`M)|=-8a5yWYqjXxZ2v@WZQu@rFZ4OJDTa}c$=m-<o^!u5RE^&V_(bOA`HVY3@Ltmq`?PGbUl=RSVL@O"
+    "hm);)*2Jp~%{Ta1>ixIX^9zfu#m7^6`jq^`ooVp#ZZ5grnhIj8O;>u(D^~lecfI}OD^YCizVCHXtVUzWj**E%Y_08_)2x<r@C1vk+c$}hk1AGMeL1_f={k$8nO$i%C@v>2*Eio&Kje<dY=3RbX=1Up"
+    "zCTG!av6qU7=l1(5sfs6-7ZC+i-i__zTJO%X9FvmJ{JqEKYGvlYV%{H>2tBrdiLDUu9|bZNYUql(3*XNd^P8GY5QCUPaNp$>$;cSE=`|{g%;u2oZF@8a|NO0t9iG}d@jQ<3_}BCi#RLUB70x5AX~&)"
+    "$rj;#34?4AXC+%K92-H9E#j<ZiyGCCE#j<Xiz?L|E?abGC0kUfhHMdMC0kUfhHQ}&#&Wjk4X{aji!cnsFr<LOg4=~Vl$VOn1%(B-3wJ0l9iIydi`_1NXXT~hb3tK+Skc{s@>21+ps)}t`a3Hx9iJ;G"
+    "EEg;KJ1Z|0p9=~LZWr!QUOGM(6c*erR$E?qna^byhGEFU4%c^EJBM1(Ttz3>h`6Z$hpXLjk=|T}=8BzM95+e=hwIy2h5ibiTp@0h1P<59!Do5~ZxcIQ=;Y$KQ4}~_A9bx$b1FJqu9GXojpEEU7l(-E"
+    "MxnX5lPkoHqQK$0^}sb6J`T-QbaKf*8#`P}4?noC1<h4-a_Rge4Z|>uJCqP1<^qeYEzTA-G*^faoxp;%6|zMQ&Bala7g%g<aki+TxwskxR<O3b^3u>;s0M)*tSzs+lr)#C27$%a7Mw2?%@rfW{6S!C"
+    "#cWaG*<ys~UfNq*p`Xh%mth!&Aqnd&?{l%|#bOH)qb$%_@VUa?2rsrcVw43s3qBX`jeywVh*21?v*2^_-Ux`T*xV%vbQXLrcwQ{FLUWfW&{^zrk@LJ*Y;nXW3v?EIuCO=4KO0Ak!XQHQJ{NmlEVeje"
+    "Gz`Nq3=w!%v9vLQd%MCsqcqvTN@-&RPcnviMseJ%VrkC-db_y8OJ2YFS;e9ndb?tWmoS)BEbVYWZx?rXN#kb~s~aO+Z&y5JakGl$YUu5X^Nhm3HaDwS+8Du;jB%dPFbu;mM1Z#y8|I6R5sGt*p<%w*"
+    "7@;}0$f;s^V}#<|BBzSgjS*^di*UQD8zc1Q7U6bPHbyAUEyjlVxG{nh=N4nbeB2mebBl&y7=|p|F<<t!Ahu%AD5^_*$9%=xg4l`+>P7J#^Hp!le`v=A^|H8*`Kq_&tAz#i;$mUvT-Dq1)xv^$QHtHC"
+    "g|`*u&#ZJm7dqyv-j=TxgGNcvF<<t!SZu|h(J=lm{0G7r_8I"
+)
+
+
 def group_unseen():
     """Only what is clearly a photograph gets less detail than print needs: print that no row of letters shows counts too."""
     width, height = 1200, 1200
@@ -414,6 +433,25 @@ def group_unseen():
     dots = with_print(b"\0" * (width * height), ink=lambda v: 1)
     got, r = small(b"".join(b"\xd7\x5c\x5c" if v else b"\x5a\x96\x5a" for v in dots), "colours", "/DeviceRGB")
     check("letters that only their colour shows", got == [1200], (got, r))
+    # nobody can tell for certain whether rows or columns are the lines, so the smaller letters decide
+    m = maker(1)
+    m.add("c0", "<<>>", b"q 40.8 0 0 92.8 10 10 cm /I Do Q")
+    m.add("p0", "<</Type/Page/Parent{pages}/MediaBox[0 0 200 200]/Contents{c0}/Resources<</XObject<</I{i}>>>>>>")
+    m.add("i", "<</Type/XObject/Subtype/Image/Width 110/Height 250/BitsPerComponent 8/ColorSpace/DeviceGray/Filter/FlateDecode>>", base64.b85decode(NUMBERS))
+    m.write(WORK / "numbers.pdf")
+    r = run("compress", "numbers.pdf", "--dry-run", "--max-size", "500")
+    least = int((re.search(rb"it still has (\d+)", r.stderr) or [0, 0])[1])
+    r = run("compress", "numbers.pdf", "--dry-run", "--json", "--max-size", str(least + 300))
+    check("a table of small numbers", least > 0 and r.returncode == 0 and "pictures_with_less_detail" not in json.loads(r.stdout), r)
+    # nothing else on the page: figures of ten pixels fill one of the squares that are looked at
+    for word, count in (("one figure", 10), ("two figures", 22)):
+        lone = bytearray(shades)
+        for y in range(10):
+            for x in range(count):
+                if page[(8 + y) * 400 + 12 + x] == 0x20:
+                    lone[(680 + y) * width + 611 + x] = 0
+        got, r = small(bytes(lone), "lone")
+        check(f"{word} alone in soft shades", got == [1200], (got, r))
     # one number is a whole picture
     tiny = bytearray(b"\xe8" * (48 * 40))
     for y in range(12):
