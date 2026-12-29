@@ -1,0 +1,128 @@
+// Names of typefaces in a redacted file. A name in a PDF can be any word, and fonts made of somebody's handwriting are named
+// after that person. So a name stays only when it is made of words from the lists below, which say nothing of anybody.
+namespace pdfblood
+
+/// Families that computers, printers and publishers have in common, as PostScript names write them.
+const FAMILIES: str = "Helvetica HelveticaNeue Times TimesNew TimesNewRoman Courier CourierNew CourierStd CourierPrime Arial ArialUnicode ArialRounded ArialNarrow Symbol ZapfDingbats Wingdings Wingdings2 Wingdings3 Webdings Calibri Cambria CambriaMath Candara Consolas Constantia Corbel SegoeUI SegoeUISymbol SegoeUIEmoji Aptos Verdana Tahoma Trebuchet Trebuchet Georgia Garamond EBGaramond AGaramond AdobeGaramond Palatino PalatinoLinotype Bookman BookmanOldStyle BookAntiqua Century CenturySchoolbook CenturyGothic NewCenturySchlbk AvantGarde ITCAvantGarde Futura Univers Frutiger Myriad Minion Optima Rockwell Impact LucidaSans LucidaConsole LucidaGrande LucidaBright LucidaSansUnicode MSSansSerif MicrosoftSansSerif FranklinGothic ITCFranklinGothic Gothic GillSans Baskerville Bodoni Caslon Didot Monaco Menlo Geneva SFPro SFNS Lato Roboto RobotoMono RobotoSlab OpenSans Noto NotoSans NotoSerif NotoSansMono NotoSansCJK NotoSerifCJK NotoSansCJKjp NotoSansCJKsc NotoSansCJKkr SourceSans SourceSans3 SourceSerif SourceSerif4 SourceCode SourceHanSans SourceHanSerif Inter Montserrat Poppins Oswald Raleway Merriweather Ubuntu UbuntuMono PTSans PTSerif PTMono IBMPlexSans IBMPlexSerif IBMPlexMono DejaVuSans DejaVuSerif DejaVuSansMono LiberationSans LiberationSerif LiberationMono LiberationSansNarrow NimbusSans NimbusSanL NimbusRoman NimbusRomNo9L NimbusMonL NimbusMono FreeSans FreeSerif FreeMono TeXGyreTermes TeXGyreHeros Bitstream BitstreamVeraSans CMR CMMI CMSY CMEX CMTT CMBX CMTI CMSS LMRoman LMSans LMMono OCRA OCRB MICR MSGothic MSPGothic MSMincho MSPMincho Meiryo YuGothic YuMincho HeiseiMin HeiseiKakuGo KozMin KozGo HiraMinPro HiraKakuPro Ryumin GothicBBB SimSun NSimSun SimHei KaiTi FangSong MicrosoftYaHei STSong STHeiti STKaiti STFangsong MSung MHei PMingLiU MingLiU DFKaiSB MicrosoftJhengHei Batang BatangChe Dotum Gulim GulimChe MalgunGothic HYSMyeongJo HYGoThic TraditionalArabic SimplifiedArabic ArabicTypesetting Mangal Latha Nirmala NirmalaUI David Miriam Kartika Vrinda Shruti Leelawadee AngsanaNew CordiaNew"
+/// What stands behind a family: weights, slants, widths, and the marks of makers and formats.
+const FACE_WORDS: str = "Bold Italic Oblique Regular Roman Light Medium Semibold SemiBold Semi DemiBold Demibold Demi Black Heavy Thin Extra Ultra ExtraBold ExtraLight Condensed Cond Compressed Extended Narrow Book Normal Text Display Caption Sans Serif Mono Math Linotype New Neue Std Pro Pr6 Pr6N ProN Pro6N PS PSMT MT LT BT ITC MS UI L It Ital Bd Obl Kana JP KR SC TC CN TW W3 W4 W5 W6 W7 W8 W9 H V EUC UniJIS UCS2 Acro Identity"
+
+/// Whether a name of a face is made of words that everybody uses.
+priv fn is_common_face(name: [u8]) -> bool {
+    // the longest beginning that is a family, without blanks and hyphens; behind it only words for faces
+    let at = name.len()
+    while at > 1 {
+        let family: Vec<u8> = []
+        for b in name[..at] {
+            if b != ' ' && b != '-' {
+                family.push(b)
+            }
+        }
+        if is_listed(family.view_of(), FAMILIES) && is_face_words(name[at..]) {
+            return true
+        }
+        at -= 1
+    }
+    false
+}
+
+/// Whether the rest of a name is words for faces, sizes and signs between them, read from the front.
+priv fn is_face_words(rest: [u8]) -> bool {
+    let at: u64 = 0
+    while at < rest.len() {
+        if rest[at] == ' ' || rest[at] == '-' || rest[at] == ',' || rest[at] == '_' {
+            at += 1
+            continue
+        }
+        // `CMR10`: the size that it was drawn for
+        if is_digit(rest[at]) && at < 3 && (at + 1 >= rest.len() || is_digit(rest[at + 1]) && at + 2 >= rest.len()) {
+            return true
+        }
+        let long = std.num.min(rest.len() - at, 12)
+        while long > 0 && !is_listed(rest[at..at + long], FACE_WORDS) {
+            long -= 1
+        }
+        if long == 0 {
+            return false
+        }
+        at += long
+    }
+    true
+}
+
+/// A name for the face that a font of the source names: its own, or one that says no more than how it looks.
+@inline(never)
+pub fn face_name(name: [u8]) -> Vec<u8> {
+    let plain = plain_font_name(name)
+    if is_common_face(plain) {
+        return plain.to_vec()
+    }
+    let small: Vec<u8> = []
+    for b in plain {
+        small.push(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
+    }
+    let d: [u8] = small.view_of()
+    // viewers choose what stands in for a font by these words
+    let out: Vec<u8> = (b"Font").to_vec()
+    let sign: str = "-"
+    for one in [("bold", "Bold"), ("black", "Bold"), ("heavy", "Bold"), ("italic", "Italic"), ("oblique", "Italic")] {
+        if contains_bytes(d, one.0) && !contains_bytes(out.view_of(), one.1) {
+            put(mut out, sign)
+            put(mut out, one.1)
+            sign = ""
+        }
+    }
+    out
+}
+
+/// Whether a name in the new file is one of a face as `face_name` gives it, with or without the mark of a subset.
+pub fn is_plain_face(name: [u8]) -> bool {
+    let plain = plain_font_name(name)
+    same_bytes(plain, "Font") || same_bytes(plain, "Font-Bold") || same_bytes(plain, "Font-Italic") || same_bytes(plain, "Font-BoldItalic") || is_common_face(plain)
+}
+
+/// Names that forms give their fonts, which programs write by themselves.
+const STYLE_NAMES: str = "Helv HeBo HeOb HeBO Helvetica Helvetica-Bold Cour CoBo CoOb CoBO Courier TiRo TiBo TiIt TiBI Times-Roman ZaDb ZapfDingbats Symb Symbol Arial ArialMT"
+
+/// The name in the new file of a font that the style of a field names.
+@inline(never)
+pub fn Redactor.style_name(mut r: Redactor, name: [u8]) -> Vec<u8> {
+    if is_listed(name, STYLE_NAMES) {
+        return name.to_vec()
+    }
+    let k = for i in 0..r.style_fonts.len() {
+        if std.bytes.eq(r.style_fonts[i].view_of(), name) {
+            break i
+        }
+    } else {
+        r.style_fonts.len()
+    }
+    if k == r.style_fonts.len() {
+        r.style_fonts.push(name.to_vec())
+    }
+    let out: Vec<u8> = []
+    put(mut out, "Ft")
+    put_digits(mut out, k + 1)
+    out
+}
+
+/// The name in the source of a font that has this one in the new file.
+pub fn Redactor.style_source(r: Redactor, name: [u8]) -> Vec<u8> {
+    for i in 0..r.style_fonts.len() {
+        let own: Vec<u8> = []
+        put(mut own, "Ft")
+        put_digits(mut own, i + 1)
+        if std.bytes.eq(own.view_of(), name) {
+            return r.style_fonts[i].clone()
+        }
+    }
+    name.to_vec()
+}
+
+test "faces of somebody lose their names" {
+    assert is_common_face(b"TimesNewRomanPS-BoldItalicMT")
+    assert is_common_face(b"Arial,Bold") && is_common_face(b"ArialMT") && is_common_face(b"CMR10") && is_common_face(b"MyriadPro-Regular") && is_common_face(b"Trebuchet MS")
+    assert !is_common_face(b"JaneRoethlow") && !is_common_face(b"ArialJane") && !is_common_face(b"Helvetica-JaneRoe") && !is_common_face(b"") && !is_common_face(b"Roe-Bold") && !is_common_face(b"Arial-123456789")
+    assert face_name(b"ABCDEF+JaneRoe-BoldItalic") == b"Font-BoldItalic"
+    assert is_plain_face(b"ABCDEF+Font-Bold") && !is_plain_face(b"Jane")
+}

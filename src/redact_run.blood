@@ -35,6 +35,40 @@ pub fn Plan.run_redact(p: Plan, o: EditOptions, password: Option<Vec<u8>>) -> u8
 }
 
 @inline(never)
+/// A text can be spread over several fields and notes, each of which is written by itself: finds it on the pages as they are
+/// seen, with all that lies on them.
+priv fn find_over_notes(mut doc: Document, tree: PageTree, wanted: Wanted, mut what: Removal, mut spread: Vec<bool>) {
+    let store = FontStore.new()
+    for i in 0..tree.pages.len() {
+        let list = doc.get(tree.pages[i].dict, "Annots")
+        let shows = for k in 0..std.num.min(doc.objs.array_len(list), MOST_NOTES) {
+            let kind = doc.get(doc.item(list, k), "Subtype")
+            if !doc.objs.is_name(kind, "Link") && !doc.objs.is_name(kind, "Popup") {
+                break true
+            }
+        } else {
+            false
+        }
+        if !shows {
+            continue
+        }
+        let page = read_page(mut doc, mut store, tree.pages[i])
+        let found = wanted.on_page(page, page_orders(page.chars.view_of(), line_runs(page.chars.view_of())))
+        for k in 0..found.len() {
+            if found[k] != 0 {
+                let c = page.chars[k]
+                let x = (c.x0 + c.x1) * 0.5
+                let y = (c.top + c.bottom) * 0.5
+                let w = 0.2 * (c.x1 - c.x0)
+                let h = 0.2 * (c.bottom - c.top)
+                let which = found[k].to_u64() - 1
+                spread[which] = true
+                what.spots.push(PageSpot { page: i, box: Box4 { x0: x - w, y0: y - h, x1: x + w, y1: y + h }, label: wanted.texts[which].label.clone() })
+            }
+        }
+    }
+}
+
 /// When the work that a file may take is used up, lookups give up in many places, and nobody can say what is missing.
 priv fn Redactor.check_work(mut r: Redactor, doc: Document) {
     if r.problem is .None && doc.work_left == 0 {
@@ -121,11 +155,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
             }
         }
     }
-    // texts are looked for by the search for personal data as well, which reads the pages in ways of its own
     let search = query.clone()
-    if !what.personal {
-        search.types = Vec.filled(PII_KINDS, false)
-    }
     let finds: Vec<Finding> = []
     let kinds: Vec<u64> = Vec.filled(PII_KINDS, 0u64)
     let spread: Vec<bool> = Vec.filled(wanted.texts.len(), false)
@@ -135,7 +165,10 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
             finds.push(f.clone())
         }
     }
-    if what.personal || query.texts.len() > 0 {
+    if !what.personal && wanted.texts.len() > 0 {
+        find_over_notes(mut doc, tree, wanted, mut removal, mut spread)
+    }
+    if what.personal {
         let every: Vec<u64> = []
         for i in 0..count {
             every.push(i)
@@ -143,10 +176,6 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         let found = find_personal(mut doc, tree, every, search)
         unsure = found.unsure
         for f in found.list {
-            if f.kind == PII_TEXT && f.sure < SURE_HIGH && !what.personal {
-                // a surname alone, which can be that of others: the user is told that it stands there
-                continue
-            }
             // a text can be spread over several fields, each of which is written by itself
             if f.kind == PII_TEXT {
                 let l = Letters {}
