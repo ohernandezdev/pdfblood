@@ -648,7 +648,8 @@ with several files `{"files":[...]}` with one for each:
 **Signed files** are refused, because their signatures would not hold: `--break-signatures` goes on all the same.
 
 **Encrypted files** stay encrypted: one that needed a password gets the same one again, now with AES-256, and keeps the permissions that it asked readers for. Only the
-password that was given opens it afterwards; a second one, which pdfblood cannot know, is gone. `--decrypt` writes the file without encryption. One that opens without a password
+password that was given opens it afterwards; a second one, which pdfblood cannot know, is gone. Given the password of the owner, the output opens
+with that one alone, and asks readers for no restrictions. `--decrypt` writes the file without encryption. One that opens without a password
 has nothing to protect, and is written without encryption, with a warning. PDF/A stays PDF/A as far as compression goes: metadata stays in the open.
 
 ## encrypt, decrypt
