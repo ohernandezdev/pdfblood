@@ -133,15 +133,8 @@ def takes_name(name: bytes) -> bool:
         shutil.rmtree(folder)
 
 
-# the watch over the memory is a thread, and on a single processor it gets its turn up to some 0.2 s late: small files are done by then
-ONE_PROCESSOR = hasattr(os, "sched_getaffinity") and len(os.sched_getaffinity(0)) == 1
-
-
 def ceiling() -> None:
     """The program's own ceiling on memory: the file that reaches it ends with an error, and the others come out whole."""
-    if ONE_PROCESSOR:
-        print("NOT TRIED: the ceiling on memory, which is noticed late on a single processor")
-        return
     # 300,000 words take some 200 MB; the pages around them next to nothing
     crowd = stream(zlib.compress(b"BT /F1 2 Tf " + b"".join(b"1 0 0 1 %d %d Tm (%d) Tj " % (i * 7 % 200, i * 13 % 199, i % 97) for i in range(300_000)) + b"ET"), b"/Filter /FlateDecode ")
     heavy = write("heavy.pdf", document([text_page(b"before"), crowd, text_page(b"after")]))
@@ -245,7 +238,7 @@ def halves() -> None:
         p = subprocess.run([BIN, "chars", form, "--jobs", "1", "--max-memory", f"{mb}M", large, last], capture_output=True, timeout=60, env=env)
         return p.returncode, p.stdout
 
-    for form in () if ONE_PROCESSOR else ("--json", "--jsonl"):
+    for form in ("--json", "--jsonl"):
         codes = []
         sizes = [*range(64, 256, 12), 1024]
         with concurrent.futures.ThreadPoolExecutor(4) as pool:
@@ -705,6 +698,14 @@ def main() -> None:
     record = json.loads(run("text", missing, "--jsonl")[1].splitlines()[0])
     check("nor in JSON", "was replaced" not in record["error"]["message"] and "'Arial?was?" in record["error"]["message"], record)
     ceiling()
+    if hasattr(os, "sched_setaffinity"):
+        # on one processor, where the thread that watches the memory gets no turn
+        all_of_them = os.sched_getaffinity(0)
+        os.sched_setaffinity(0, {max(all_of_them)})
+        try:
+            ceiling()
+        finally:
+            os.sched_setaffinity(0, all_of_them)
     faults()
     halves()
     blame()

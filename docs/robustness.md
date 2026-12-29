@@ -16,6 +16,11 @@ Memory: what is kept of one file is bounded by its size, 128 MB for a small one;
 340 MB, never over three quarters of the machine's memory), or what `--max-memory` says. The file that reaches it ends
 with an error and status 6, what was written of it stands and its JSON is closed, and the other files are read as usual.
 
+The process that reads looks at its own memory every 5 ms, in a thread. Where the program may use one processor only (`docker run --cpuset-cpus 0`, a small server), that thread gets no turn while a page is
+read. There the first process, which waits for the output, looks at the other one every 10 ms and ends it when it is above the ceiling twice in a row. It does so on every Linux and macOS computer. A share of the time
+on several processors (`docker run --cpus 0.5`) is not the same as one processor: threads take turns there. When reading without `--max-memory`, the first process does not know the size of the file and goes by the
+largest, so on one processor the usual ceiling is 4 GB, or three quarters of the machine's memory. On Windows with one processor only the second limit below holds.
+
 The files are read by a second process whose output goes through the first. So a fault of pdfblood that ends it (status
 7) costs the file that caused it and no other, and no line is lost or written twice. With `--json` and `--jsonl` a page
 is written once it is complete, so the JSON is valid whenever that process ends; the first one holds one page at most.

@@ -44,6 +44,8 @@ shareable extern service Processes {
     @target(os: "linux", os: "macos") fn write(end: i32, @ptr from: [u8], n: u64) -> i64 fails { std.os.Errno } = "write"
     @target(os: "linux", os: "macos") fn poll(@ptr mut set: [u32], n: u64, milliseconds: i32) -> i32 = "poll"
 
+    @target(os: "linux", os: "macos") fn send_signal(process: i32, signal: i32) -> i32 = "kill"
+
     @target(os: "linux", os: "macos") fn tcgetattr(end: i32, @ptr mut mode: [u64]) -> i32 = "tcgetattr"
     @target(os: "linux", os: "macos") fn tcsetattr(end: i32, when: i32, @ptr mode: [u64]) -> i32 = "tcsetattr"
 
@@ -296,6 +298,7 @@ pub fn heed_no_more(move watched: Option<std.sys.SignalWatcher>) needs { std.sys
     }
 }
 
+const POLL_READ: u32 = 0x1
 const POLL_WRITE: u32 = 0x4
 const POLL_ERROR: u32 = 0x8
 const POLL_HANG_UP: u32 = 0x10
@@ -437,6 +440,69 @@ pub fn take_from(pipe: i32, mut buffer: Vec<u8>) -> u64 needs { Processes } {
     }
 }
 
+/// How often the first process looks at the memory of the second, in milliseconds.
+const LOOKS_EVERY: i32 = 10
+
+/// The first process beside the second: it takes what comes through the pipe, and looks at the memory of the other one meanwhile. That one
+/// has a watch of its own, which acts sooner; but on a single processor Blood runs one thread at a time, and the watch gets its turn only
+/// when the work stops for something. Between two processes the system shares the processor out. Not on Windows, where a job has a second line.
+pub struct Warden {
+    second: Second
+    /// The most memory that may be in use; 0 for no limit.
+    room: u64
+    /// When to look next, in nanoseconds, and how often in a row there was too much.
+    due: u64
+    over: u64 = 0
+    ended: bool = false
+    /// When the work has to be done, in nanoseconds, and the status if it is not; 0 for no such time.
+    until: u64 = 0
+    late: u8 = 0
+}
+
+pub fn Warden.new(second: Second, room: u64) -> Warden {
+    Warden { second, room, due: std.perf.now_ns() + LOOKS_EVERY.to_u64() * 1_000_000 }
+}
+
+/// As `take_from`. `held` is what counts besides the memory of the second process.
+pub fn Warden.take(mut w: Warden, held: u64, mut buffer: Vec<u8>) -> u64 needs { Processes, std.sys.Fs } {
+    if std.os.target() is .Linux || std.os.target() is .MacOs {
+        while w.room > 0 || w.until > 0 {
+            let set: [u32; 2] = [w.second.pipe.to_u32(), POLL_READ]
+            let ready = Processes.poll(mut set, 1, LOOKS_EVERY) > 0
+            let now = std.perf.now_ns()
+            if now >= w.due {
+                w.due = now + LOOKS_EVERY.to_u64() * 1_000_000
+                w.over = if w.room > 0 && (memory_of(w.second.number) ?? 0) + held > w.room { w.over + 1 } else { 0 }
+                let late = w.until > 0 && now > w.until
+                // twice in a row: its own watch comes first where it can, and clears up
+                if w.over >= 2 || late {
+                    w.ended = !late
+                    w.room = 0
+                    w.until = 0
+                    let _ = Processes.send_signal(w.second.number, 9)
+                }
+            }
+            if ready {
+                break
+            }
+        }
+    }
+    take_from(w.second.pipe, mut buffer)
+}
+
+/// How the second process ended, when `ending` is what the system says.
+pub fn Warden.verdict(w: Warden, ending: Ending) -> Ending {
+    if !(ending is .Fault) {
+        ending
+    } else if w.ended {
+        .AtCeiling
+    } else if w.late > 0 && w.until == 0 {
+        .Status { code: w.late }
+    } else {
+        ending
+    }
+}
+
 pub fn close_pipe(pipe: i32) needs { Processes } {
     if std.os.target() is .Windows {
         let _ = Processes.close_handle(pipe.to_u64())
@@ -466,6 +532,31 @@ pub fn memory_used() -> Option<u64> needs { Processes } {
         }
     }
     resident
+}
+
+/// The memory that another process of ours has in use.
+priv fn memory_of(process: i32) -> Option<u64> needs { Processes, std.sys.Fs } {
+    if std.os.target() is .MacOs {
+        let words: Vec<u64> = Vec.filled(DARWIN_USAGE_WORDS, 0u64)
+        return if Processes.usage_of(process, DARWIN_USAGE, mut words) == 0 { .Some(words[DARWIN_FOOTPRINT]) } else { .None }
+    }
+    let read = try std.sys.Fs.read("/proc/$process/status")
+    let .Ok(text) = read else { return .None }
+    let at = std.bytes.find(text, 0, text.len(), b"VmRSS:")
+    // `VmRSS:     1234 kB`; a process that has ended has no such line
+    if at == text.len() {
+        return .None
+    }
+    let n: u64 = 0
+    for b in text.view_of()[at..] {
+        if b == '\n' {
+            break
+        }
+        if is_digit(b) && n < 1_000_000_000_000 {
+            n = n * 10 + (b - '0').to_u64()
+        }
+    }
+    .Some(1024 * n)
 }
 
 /// The machine's memory in bytes, where it says so.
