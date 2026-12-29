@@ -35,6 +35,7 @@ Every way gives the same program, and none has to be run as administrator.
   one file in `~/.local/bin` (on Windows in `%LOCALAPPDATA%\Programs\pdfblood`), or in the folder that `PDFBLOOD_INSTALL_DIR` names. Run
   them again to update. `... | sh -s -- 0.2.0` takes that version. When something goes wrong, nothing is changed.
 - **pip** also gives `import pdfblood`: see [python.md](python.md). It needs Python 3.9 or later.
+- **npm** also gives a library with types, for Node.js 18 or later, Bun and Deno: see [node.md](node.md).
 - **npm** downloads a small package and the one with the program for the computer. That one is an optional dependency, so with
   `--omit=optional` it is missing, and `pdfblood` says so. Where `npm install -g` asks for administrator rights,
   `npm install -g --prefix ~/.local pdfblood` puts it in `~/.local/bin`.

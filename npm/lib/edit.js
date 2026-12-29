@@ -1,0 +1,298 @@
+// New files from old ones: merge, split, rotate, select pages, take out images, read and fill forms; from HTML; and `read`.
+// Each function is one run of the program. A source is never changed.
+'use strict'
+const { UsageError, fromJson } = require('./messages.js')
+const { waitsForScripts } = require('./scripts.js')
+
+const FINISH_FIRST = 'the page has scripts and almost nothing else, and scripts are not run: what they would show is missing. Finish the HTML first, ' +
+  'as in https://github.com/ohernandezdev/pdfblood/blob/main/docs/node.md#pages-that-need-javascript'
+
+/** @typedef {import('./index').Source} Source */
+/** @typedef {import('./index').RunOptions} RunOptions */
+/** @typedef {import('./index').PageSpec} PageSpec */
+/** @typedef {{ output?: string | URL | undefined, overwrite?: boolean | undefined }} Output */
+
+/**
+ * @param {import('./core').Builtins} node
+ * @param {ReturnType<typeof import('./run.js')>} runs
+ * @param {(pages: PageSpec) => string} pagesOf
+ */
+module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, memory, tell, messagesOf, errorOfAll, textOf, nowhere }, pagesOf) => {
+  const encoder = new TextEncoder()
+
+  /** One call: its sources as arguments, and a private folder, made when needed and gone afterwards. */
+  class Call {
+    /** @param {RunOptions} options */
+    constructor (options) {
+      this.options = options
+      /** @type {Uint8Array | null} */
+      this.input = null
+      /** @type {string | null} */
+      this.folder = null
+      this.held = 0
+      /** @type {string | null} the folder with the fonts that the caller gave */
+      this.fonts = null
+      /** @type {((text: string) => string) | null} puts a message into the words of this library */
+      this.explain = null
+    }
+
+    /** A path in the folder, which nobody else can look into. @param {string} name */
+    async place (name) {
+      this.folder ??= await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pdfblood-'))
+      return path.join(this.folder, name)
+    }
+
+    /** @param {Uint8Array} data @param {string} name */
+    async hold (data, name) {
+      const file = await this.place(name)
+      await fs.promises.mkdir(path.dirname(file), { recursive: true })
+      await fs.promises.writeFile(file, data)
+      return file
+    }
+
+    /** Files that the caller gives as bytes, in a folder of their own; its path.
+     * @param {string} folder @param {Iterable<[string, unknown]>} files @param {string} what */
+    async holdAll (folder, files, what) {
+      for (const [name, data] of files) {
+        const parts = name.split('/')
+        if (name.includes('\0') || name.includes('\\') || parts.some((part) => part === '' || part === '.' || part === '..' || part.includes(':'))) {
+          throw new UsageError(`${what}: '${name}' is no name inside a folder, such as 'images/logo.png'`, 'usage')
+        }
+        await this.hold(bytesOf(data, `${what}: '${name}'`), path.join(folder, ...parts))
+      }
+      return await this.place(folder)
+    }
+
+    /** @param {unknown} source */
+    async source (source) {
+      const { path: file, data } = await readSource(source)
+      this.held++
+      if (data === null) return file
+      // standard input can be named once; what comes after goes through a file
+      if (this.input === null) {
+        this.input = data
+        return '-'
+      }
+      return await this.hold(data, `bytes-${this.held}.pdf`)
+    }
+
+    /** Runs it once. `lost` is the kind of line with which the program says that something is missing.
+     * @param {string[]} args @param {string} [lost] */
+    async run (args, lost) {
+      const { signal, password } = this.options
+      signal?.throwIfAborted()
+      const run = new Run([...args, ...memory(this.options)], { input: this.input, password, writes: true, fonts: this.fonts })
+      const forget = onAbort(signal, () => { run.stop() })
+      let done
+      try {
+        done = await run.finish()
+      } finally {
+        forget()
+      }
+      signal?.throwIfAborted()
+      if (this.folder !== null) {
+        const inside = this.folder + path.sep
+        for (const one of done.said) one.text = one.text.replaceAll(inside, '')
+      }
+      if (this.explain !== null) for (const one of done.said) one.text = this.explain(one.text)
+      // 6: something is missing, and the messages say what
+      if ((done.status !== 0 && done.status !== 6) || (done.status === 6 && done.out.length === 0)) throw errorOfAll(done.said, done.status, done.signal)
+      return { out: done.out, messages: messagesOf(done.said, lost) }
+    }
+  }
+
+  /** What a file holds, given as bytes or as text. @param {unknown} data @param {string} what @returns {Uint8Array} */
+  function bytesOf (data, what) {
+    if (typeof data === 'string') return encoder.encode(data)
+    if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+    if (Object.prototype.toString.call(data) === '[object ArrayBuffer]') return new Uint8Array(/** @type {ArrayBuffer} */ (data))
+    throw new TypeError(`${what} is given as bytes, or as text`)
+  }
+
+  /** @param {unknown} value */
+  const isPath = (value) => typeof value === 'string' || value instanceof URL
+
+  /** @template T @param {RunOptions} options @param {(call: Call) => Promise<{ value: T, messages: import('./index').Message[] }>} work */
+  async function calling (options, work) {
+    const { value, messages } = await turn(options.signal, async () => {
+      const call = new Call(options)
+      try {
+        return await work(call)
+      } finally {
+        if (call.folder !== null) await fs.promises.rm(call.folder, { recursive: true, force: true, maxRetries: 3 })
+      }
+    })
+    tell(messages, messages, options)
+    return value
+  }
+
+  /** A command that makes one PDF: as bytes, or as a file whose path comes back.
+   * @param {RunOptions & Output} options @param {(call: Call) => Promise<string[]>} args @param {string} [lost]
+   * @param {import('./index').Message[]} [more] what this library has to say itself @returns {Promise<any>} */
+  async function write (options, args, lost, more = []) {
+    const { output, overwrite } = options
+    const file = output === undefined ? null : pathOf(output, 'output')
+    const to = file === null ? ['-o', '-'] : ['-o', path.resolve(file), '--json', ...(overwrite ? ['--force'] : [])]
+    return await calling(options, async (call) => {
+      const { out, messages } = await call.run([...await args(call), ...to], lost)
+      return { value: file ?? out, messages: [...more, ...messages] }
+    })
+  }
+
+  /** A command that makes several files: in a folder, or as bytes. @param {RunOptions & { directory?: string | URL | undefined, overwrite?: boolean | undefined }} options
+   * @param {string} command @param {Source} source @param {string[]} args @param {string} list the name of the list in the JSON @param {string} key and of the path in it */
+  async function several (options, command, source, args, list, key) {
+    const { directory, overwrite } = options
+    const folder = directory === undefined ? null : pathOf(directory, 'directory')
+    const full = folder === null ? null : path.resolve(folder)
+    return await calling(options, async (call) => {
+      const file = await call.source(source)
+      const into = full ?? await call.place('new')
+      const { out, messages } = await call.run([command, file, ...args, '-o', into, '--json', ...(overwrite ? ['--force'] : [])])
+      const value = fromJson(textOf(out))[list]
+      for (const one of value) {
+        // in the JSON, odd characters of the caller's own folder are written as escapes; the name of a file has none
+        const name = one[key] === null ? null : path.basename(one[key])
+        delete one[key]
+        if (folder === null) one.data = name === null ? null : await fs.promises.readFile(path.join(into, name))
+        else one.path = name === null ? null : path.join(folder, name)
+      }
+      return { value, messages }
+    })
+  }
+
+  /** @param {Iterable<Source | { source: Source, pages?: PageSpec }>} sources @param {RunOptions & Output} [options] */
+  async function merge (sources, options = {}) {
+    if (typeof sources === 'string' || sources instanceof Uint8Array || typeof sources?.[Symbol.iterator] !== 'function') throw new TypeError('merge takes a list of files')
+    const list = [...sources]
+    return await write(options, async (call) => {
+      const args = ['merge']
+      for (const one of list) {
+        const { source, pages } = typeof one === 'object' && one !== null && 'source' in one ? one : { source: one, pages: undefined }
+        args.push(await call.source(source))
+        if (pages !== undefined) args.push('--pages', pagesOf(pages))
+      }
+      return args
+    })
+  }
+
+  /** @param {Source} source @param {number} by @param {RunOptions & Output & { pages?: PageSpec }} [options] */
+  async function rotate (source, by, options = {}) {
+    const chosen = options.pages === undefined ? [] : ['--pages', pagesOf(options.pages)]
+    return await write(options, async (call) => ['rotate', await call.source(source), '--by', String(by), ...chosen])
+  }
+
+  /** @param {Source} source @param {RunOptions & Output & { keep?: PageSpec, drop?: PageSpec }} options */
+  async function selectPages (source, options) {
+    const { keep, drop } = options ?? {}
+    if ((keep === undefined) === (drop === undefined)) throw new UsageError('selectPages takes one of keep and drop', 'usage')
+    const chosen = keep !== undefined ? ['--keep', pagesOf(keep)] : ['--drop', pagesOf(/** @type {PageSpec} */ (drop))]
+    return await write(options, async (call) => ['pages', await call.source(source), ...chosen])
+  }
+
+  /** @param {Source} source @param {any} [options] */
+  async function split (source, options = {}) {
+    const { every, ranges, bookmarks, pages } = options
+    /** @type {string[]} */
+    const args = []
+    if (every !== undefined) args.push('--every', String(every))
+    if (ranges !== undefined) {
+      const items = typeof ranges === 'string' ? [ranges] : [...ranges]
+      args.push('--ranges', items.map((one) => typeof one === 'string' ? one : `${one[0]}-${one[1]}`).join(','))
+    }
+    if (bookmarks) args.push('--bookmarks')
+    if (pages !== undefined) args.push('--pages', pagesOf(pages))
+    return await several(options, 'split', source, args, 'files', 'output')
+  }
+
+  /** @param {Source} source @param {any} [options] */
+  async function extractImages (source, options = {}) {
+    const { pages, minSize } = options
+    /** @type {string[]} */
+    const args = []
+    if (pages !== undefined) args.push('--pages', pagesOf(pages))
+    if (minSize !== undefined) args.push('--min-size', typeof minSize === 'number' ? String(minSize) : `${minSize[0]}x${minSize[1]}`)
+    return await several(options, 'images', source, args, 'images', 'path')
+  }
+
+  /** @param {Source} source @param {RunOptions} [options] */
+  async function readForm (source, options = {}) {
+    return await calling(options, async (call) => {
+      const { out, messages } = await call.run(['form', await call.source(source), '--json'])
+      return { value: fromJson(textOf(out)), messages }
+    })
+  }
+
+  /** @param {Source} source @param {object | null | undefined} values @param {RunOptions & Output & { font?: string | URL | Uint8Array | ArrayBuffer | undefined, flatten?: boolean | undefined }} [options] */
+  async function fillForm (source, values, options = {}) {
+    const args = options.flatten ? ['--flatten'] : []
+    const { font } = options
+    if (isPath(font)) args.push('--font', path.resolve(pathOf(font, 'font')))
+    // not as arguments, which every user of the computer can read
+    const data = values === undefined || values === null ? null : encoder.encode(JSON.stringify(values))
+    return await write(options, async (call) => {
+      const file = await call.source(source)
+      if (font !== undefined && !isPath(font)) args.push('--font', await call.hold(bytesOf(font, 'font'), 'font.ttf'))
+      if (data === null) return ['form', file, ...args]
+      if (call.input === null) {
+        call.input = data
+        return ['form', file, ...args, '--fill', '-']
+      }
+      return ['form', file, ...args, '--fill', await call.hold(data, 'values.json')]
+    })
+  }
+
+  /** A collection of fonts is known by its first letters, and looked for by the ending of its name. @param {unknown} font */
+  function fontEnding (font) {
+    return textOf(bytesOf(font, 'fonts').subarray(0, 4)) === 'ttcf' ? 'ttc' : 'ttf'
+  }
+
+  /** @param {string | Uint8Array | { file: string | URL }} page @param {RunOptions & Output & import('./index').HtmlOptions} [options] */
+  async function fromHtml (page, options = {}) {
+    if (typeof page === 'string' && !page.includes('<')) throw new TypeError("fromHtml takes the page itself, and this has no tag in it; a file is given as { file: 'page.html' }")
+    const { paper, landscape, margin, base, allow, files, fonts } = options
+    /** @type {Source} */
+    const source = typeof page === 'string' ? encoder.encode(page) : 'file' in page ? page.file : page
+    if (files !== undefined && base !== undefined) throw new UsageError('fromHtml takes one of base and files', 'usage')
+    /** @type {string[]} */
+    const args = []
+    if (paper !== undefined) args.push('--paper', paper)
+    if (landscape) args.push('--landscape')
+    if (margin !== undefined) args.push('--margin', margin)
+    // A page that is not a file has no folder. Without one that the caller names it gets none, not the one this process
+    // happens to be in.
+    const lost = base === undefined && files === undefined && !(typeof page === 'object' && 'file' in page)
+    if (base !== undefined) args.push('--base', path.resolve(pathOf(base, 'base')))
+    else if (lost) args.push('--base', nowhere)
+    for (const folder of allow === undefined ? [] : typeof allow === 'string' || allow instanceof URL ? [allow] : allow) args.push('--allow', path.resolve(pathOf(folder, 'allow')))
+    /** @type {import('./index').Message[]} */
+    const more = []
+    return await write(options, async (call) => {
+      const file = await call.source(source)
+      // a page is a hundred times smaller than what it takes to print it, so to look at it costs nothing
+      const text = call.input ?? await fs.promises.readFile(file)
+      if (waitsForScripts(textOf(text))) more.push({ partial: true, code: null, text: FINISH_FIRST })
+      if (files !== undefined) args.push('--base', await call.holdAll('page', Object.entries(files), 'files'))
+      if (fonts !== undefined) call.fonts = await call.holdAll('fonts', [...fonts].map((font, i) => [`${i}.${fontEnding(font)}`, font]), 'fonts')
+      if (lost) call.explain = (text) => text.replace(/ was not loaded: no such file/, '$&: the page has no folder; `base` names one')
+      return ['from-html', file, ...args]
+    }, 'warning', more)
+  }
+
+  /** @param {Source} source @param {import('./index').ReadOptions} [options] */
+  async function read (source, options = {}) {
+    const { pages, find, maxBytes, links } = options
+    /** @type {string[]} */
+    const args = []
+    if (pages !== undefined) args.push('--pages', pagesOf(pages))
+    if (find !== undefined) args.push('--find', find)
+    if (maxBytes !== undefined) args.push('--max-bytes', String(maxBytes))
+    if (links !== undefined) args.push('--links', links)
+    return await calling(options, async (call) => {
+      const { out, messages } = await call.run(['read', await call.source(source), ...args])
+      return { value: textOf(out), messages }
+    })
+  }
+
+  return { merge, rotate, selectPages, split, extractImages, readForm, fillForm, fromHtml, read }
+}

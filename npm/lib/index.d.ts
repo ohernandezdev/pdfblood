@@ -1,0 +1,614 @@
+/// <reference types="node" />
+
+/** A PDF: the path of a file, a `file:` URL, or its bytes. Text is always a path. */
+export type Source = string | URL | Uint8Array | ArrayBuffer
+/** One page, numbers of pages from 1, or what the command takes: `'1-3,8-'`, and `'z-1'` for all of them backwards. */
+export type PageSpec = number | string | Iterable<number>
+/** x0, top, x1, bottom, in points from the top left corner of the page. */
+export type Box = [x0: number, top: number, x1: number, bottom: number]
+/** A Buffer with memory of its own, so that it can be the body of a `Response`. */
+export type Bytes = ReturnType<typeof Buffer.alloc>
+
+// ---- Options ----
+
+export interface RunOptions {
+  /** For encrypted files. It is never among the arguments of a process, and `PDFBLOOD_PASSWORD` is not looked at. */
+  password?: string | undefined
+  /** Stops the program, and what waits for it is rejected with the reason of the signal. */
+  signal?: AbortSignal | undefined
+  /** The most memory that the program may use for this file, such as `'512M'`, or bytes. */
+  maxMemory?: string | number | undefined
+  /** Gets all that is said about the file, each thing once. Without it, what is missing is a warning of the process. */
+  onWarning?: ((message: Message) => void) | undefined
+  /** Rejects with a `PartialError` when something is missing, instead of giving what could be read. */
+  strict?: boolean | undefined
+}
+
+export interface OpenOptions extends RunOptions {
+  /** Only these pages, numbered from 1. */
+  pages?: Iterable<number> | undefined
+  /** `'pdfplumber'` gives what pdfplumber gives; or names of rules, with commas. */
+  compat?: string | undefined
+}
+
+export interface ToFile {
+  /** The path of the new file. */
+  output: string | URL
+  /** Replaces a file that is there. */
+  overwrite?: boolean | undefined
+}
+
+export interface ToBytes {
+  output?: undefined
+  overwrite?: undefined
+}
+
+export interface ToDirectory {
+  /** Where the new files go. It is made when it is not there. */
+  directory: string | URL
+  /** Replaces files that are there. */
+  overwrite?: boolean | undefined
+}
+
+export interface ToMemory {
+  directory?: undefined
+  overwrite?: undefined
+}
+
+/** pdfplumber's settings for words. */
+export interface WordOptions {
+  xTolerance?: number | undefined
+  yTolerance?: number | undefined
+  xToleranceRatio?: number | undefined
+  keepBlankChars?: boolean | undefined
+  useTextFlow?: boolean | undefined
+  splitAtPunctuation?: boolean | string | undefined
+  expandLigatures?: boolean | undefined
+}
+
+export interface TextOptions extends WordOptions {
+  /** Keeps the places of the words on the page. */
+  layout?: boolean | undefined
+  xDensity?: number | undefined
+  yDensity?: number | undefined
+}
+
+export type TableStrategy = 'auto' | 'lines' | 'lines_strict' | 'text' | 'explicit'
+
+/** pdfplumber's settings for tables. The strategy is `auto` unless another one is given. */
+export interface TableSettings {
+  verticalStrategy?: TableStrategy | undefined
+  horizontalStrategy?: TableStrategy | undefined
+  explicitVerticalLines?: readonly number[] | undefined
+  explicitHorizontalLines?: readonly number[] | undefined
+  snapTolerance?: number | undefined
+  snapXTolerance?: number | undefined
+  snapYTolerance?: number | undefined
+  joinTolerance?: number | undefined
+  joinXTolerance?: number | undefined
+  joinYTolerance?: number | undefined
+  edgeMinLength?: number | undefined
+  edgeMinLengthPrefilter?: number | undefined
+  minWordsVertical?: number | undefined
+  minWordsHorizontal?: number | undefined
+  intersectionTolerance?: number | undefined
+  intersectionXTolerance?: number | undefined
+  intersectionYTolerance?: number | undefined
+  textTolerance?: number | undefined
+  textXTolerance?: number | undefined
+  textYTolerance?: number | undefined
+  textXToleranceRatio?: number | undefined
+  textKeepBlankChars?: boolean | undefined
+  textUseTextFlow?: boolean | undefined
+  textSplitAtPunctuation?: boolean | string | undefined
+  textExpandLigatures?: boolean | undefined
+}
+
+/** Which links Markdown has as `[text](target)`: those to the web, mail addresses and telephones, also those to pages of the file, or none. */
+export type LinkMode = 'web' | 'all' | 'none'
+
+export interface MarkdownOptions extends TableSettings {
+  /** `'web'` unless something else is given. */
+  links?: LinkMode | undefined
+}
+
+export interface InspectOptions {
+  /** Looks into the pictures too, for writing that the text does not have. Slower. */
+  look?: boolean | undefined
+}
+
+// ---- What comes out ----
+
+/** Rows of cells. `null` is a cell that is not there, such as those that a heading over several columns covers. */
+export type Table = (string | null)[][]
+
+export interface Word {
+  text: string
+  x0: number
+  x1: number
+  top: number
+  bottom: number
+}
+
+export interface Char extends Word {
+  size: number
+  upright: boolean
+}
+
+export interface PageSize {
+  width: number
+  height: number
+  rotation: 0 | 90 | 180 | 270
+}
+
+/** Why a page, a file or a picture is not complete. */
+export interface Problem {
+  code: ErrorCode
+  message: string
+}
+
+/** A page of which nothing could be read, in place of a `T`. */
+export type LostPage<T> = { page: number, error: Problem } & { [K in Exclude<keyof T, 'page' | 'error'>]?: undefined }
+
+export interface PageInfo extends PageSize {
+  page: number
+  hasText: boolean
+  error?: Problem
+}
+
+export interface Info {
+  encrypted: boolean
+  pageCount: number
+  pages: (PageInfo | LostPage<PageInfo>)[]
+  error?: Problem
+}
+
+export interface OcrArea {
+  reason: 'undecodable' | 'poor_layer' | 'drawn_text' | 'annotation_text' | 'damaged' | 'unread_picture' | 'picture_text'
+  box: Box
+}
+
+export interface LargeImage {
+  /** The part of the page that it covers, from 0 to 1. */
+  coverage: number
+  /** Readable characters over it. */
+  characters: number
+  type: 'bilevel' | 'grey' | 'colour' | 'unknown'
+}
+
+export interface PageInspection {
+  page: number
+  width: number
+  height: number
+  kind: 'text' | 'mixed' | 'scan' | 'empty'
+  hasText: boolean
+  needsOcr: boolean
+  ocrAreas: OcrArea[]
+  /** Of a scan with hidden text; else `null`. */
+  textLayer: 'usable' | 'poor' | null
+  characters: number
+  unreadableCharacters: number
+  images: number
+  /** The part of the page that images cover, from 0 to 1. */
+  imageCoverage: number
+  largeImages: LargeImage[]
+  error?: Problem
+}
+
+export interface Inspection {
+  encrypted: boolean
+  pageCount: number
+  /** In bytes. */
+  fileSize: number
+  /** The program that made the file; empty when it does not say. */
+  producer: string
+  pages: (PageInspection | LostPage<PageInspection>)[]
+  error?: Problem
+}
+
+interface LinkBase {
+  /** The words under it, whole; the title of a bookmark. */
+  text: string
+  /** The place on the page that it leads to, as far as the file says. */
+  toX?: number
+  toTop?: number
+  /** Its destination by name. */
+  name?: string
+  /** The target was longer than 8,192 bytes. */
+  targetCut?: true
+  /** There is more text under it. */
+  textCut?: true
+}
+
+/** A page of the same file, or `null` for a link that leads nowhere. */
+interface ToPage {
+  kind: 'page'
+  target: `#page=${number}` | null
+  toPage: number | null
+}
+
+/** What stands in the file, whoever wrote it: look at it before you open it. */
+interface ToElsewhere {
+  kind: 'web' | 'mail' | 'phone' | 'file' | 'program' | 'script' | 'data' | 'action' | 'other'
+  target: string
+  /** The page of another file. */
+  toPage?: number
+}
+
+/** Where a link of a page leads. Nothing of it was opened. */
+export type Link = LinkBase & (ToPage | ToElsewhere) & {
+  /** A link, a field of a form that does something when it is pressed, or another annotation with an action. */
+  from: 'link' | 'button' | 'note'
+  over: 'text' | 'picture' | 'nothing'
+  box: Box | null
+  /** One for each line, when there are several. */
+  areas?: Box[]
+  /** Viewers do not show it. */
+  hidden?: true
+}
+
+export type Bookmark = LinkBase & (ToPage | ToElsewhere) & {
+  from: 'bookmark'
+  /** How deep it stands, from 1. */
+  level: number
+}
+
+export interface PageLinks {
+  page: number
+  links: Link[]
+  error?: Problem
+}
+
+export interface Links {
+  pages: (PageLinks | LostPage<PageLinks>)[]
+  /** There when all pages of the file were asked for. */
+  bookmarks?: Bookmark[]
+  error?: Problem
+}
+
+export interface Part {
+  firstPage: number
+  lastPage: number
+  bytes: number
+  /** That of its bookmark, with `bookmarks`. */
+  title?: string
+}
+
+export interface PartFile extends Part {
+  path: string
+}
+
+export interface PartData extends Part {
+  data: Bytes
+}
+
+export interface ImagePlace {
+  page: number
+  box: Box
+  /** Across and down. */
+  dpi: [x: number, y: number]
+  tiled?: true
+  mask?: true
+}
+
+interface Drawn {
+  /** How many times the pages draw it. */
+  drawn: number
+  places: ImagePlace[]
+}
+
+export interface Image extends Drawn {
+  format: 'png' | 'jpeg' | 'jpeg2000'
+  width: number
+  height: number
+  bytes: number
+  color: 'gray' | 'rgb' | 'cmyk'
+  /** The bytes are those in the PDF. */
+  original: boolean
+  /** Colours for printing were brought to RGB by formula. */
+  approximate: boolean
+  /** What is damaged in it. */
+  error: Problem | null
+}
+
+/** A picture that could not be read. */
+export interface LostImage extends Drawn {
+  error: Problem
+  format?: undefined
+  width?: undefined
+  height?: undefined
+  bytes?: undefined
+  color?: undefined
+  original?: undefined
+  approximate?: undefined
+}
+
+export type ImageFile = (Image & { path: string }) | (LostImage & { path: null })
+export type ImageData = (Image & { data: Bytes }) | (LostImage & { data: null })
+
+export interface FieldPlace {
+  /** `null` when no page has it. */
+  page: number | null
+  box: Box
+}
+
+/** One of several buttons: the value that it stands for, and what the page says beside it. */
+export interface ButtonPlace extends FieldPlace {
+  value?: string
+  words?: string
+}
+
+interface FieldBase {
+  name: string
+  required: boolean
+  readOnly: boolean
+  /** What the file, or else the page, calls the field. */
+  label: string | null
+  /** The label was taken from the words nearest to the field. */
+  labelGuessed?: true
+  default?: string
+  hidden?: true
+  /** It has scripts that check, format or calculate its value; they are not run. */
+  scripts?: true
+}
+
+export interface TextField extends FieldBase {
+  type: 'text'
+  value: string | null
+  multiline: boolean
+  maxLength?: number
+  places: FieldPlace[]
+}
+
+export interface ButtonField extends FieldBase {
+  type: 'checkbox' | 'radio'
+  value: string | null
+  allowed: string[]
+  places: ButtonPlace[]
+}
+
+export interface ChoiceField extends FieldBase {
+  type: 'combo' | 'list'
+  /** An array when the field takes several values. */
+  value: string | string[] | null
+  allowed: string[]
+  /** The words for `allowed` that the reader sees, where they are others. */
+  shownAs?: string[]
+  /** It takes other values than those of `allowed` too. */
+  otherValues?: true
+  places: FieldPlace[]
+}
+
+/** A button to press, or a place for a signature: neither can be filled. */
+export interface ValuelessField extends FieldBase {
+  type: 'button' | 'signature'
+  value: null
+  places: FieldPlace[]
+}
+
+export type Field = TextField | ButtonField | ChoiceField | ValuelessField
+
+export interface Form {
+  fields: Field[]
+  /** There is a second description of the form, which was not read. */
+  xfa: boolean
+  signed: boolean
+}
+
+export type FieldValue = string | number | boolean | readonly string[] | null | undefined
+
+/** One thing that was said about a file. */
+export interface Message {
+  /** Something is missing from the result. Else it is only good to know. */
+  partial: boolean
+  code: ErrorCode | null
+  text: string
+}
+
+// ---- An open PDF ----
+
+/** One page. It holds no content: each call reads what it gives, and the last result of each kind is kept. */
+export interface Page {
+  readonly pageNumber: number
+  /** The part of the page inside a box. Characters on its edge belong to it. */
+  crop(box: Readonly<Box>): Page
+  /** The size of the page, or of the part that `crop` gave, and how the page is turned. */
+  size(): Promise<PageSize>
+  /** The text in reading order. */
+  extractText(options?: TextOptions): Promise<string>
+  extractWords(options?: WordOptions): Promise<Word[]>
+  extractChars(): Promise<Char[]>
+  extractTables(settings?: TableSettings): Promise<Table[]>
+  /** The table with the most cells, or `null` when there is none. */
+  extractTable(settings?: TableSettings): Promise<Table | null>
+  /** The number of the page before, when the first table of this one goes on from its last; else `null`. */
+  continuesPage(): Promise<number | null>
+  extractMarkdown(options?: MarkdownOptions): Promise<string>
+  /** Where the links and buttons of the page lead, and the text under them. */
+  links(): Promise<Link[]>
+  /** What the page holds, and what needs OCR. It is about the whole page, also after `crop`. */
+  inspect(options?: InspectOptions): Promise<PageInspection>
+}
+
+/** An open PDF. `for await (const page of pdf)` goes through its pages with one run of the program for each kind of result, and
+ * leaves nothing running however the loop ends. */
+export interface PDF extends AsyncIterable<Page>, AsyncDisposable {
+  /** The pages of the file, whatever `open` was asked for. */
+  readonly pageCount: number
+  readonly encrypted: boolean
+  /** All pages, or those that `open` was asked for. */
+  readonly pages: readonly Page[]
+  /** All that was said about the file so far. */
+  readonly messages: Message[]
+  /** A page by its number, from 1. */
+  page(number: number): Page
+  /** The size and rotation of every page, and whether it has text. */
+  info(): Promise<Info>
+  /** What every page holds, and which need OCR. */
+  inspect(options?: InspectOptions): Promise<Inspection>
+  /** All pages as one text, with a line `<!-- page 2 -->` before each page after the first. */
+  extractMarkdown(options?: MarkdownOptions): Promise<string>
+  /** The links of every page, and the bookmarks. */
+  links(): Promise<Links>
+  /** Stops what reads on in the background. */
+  close(): Promise<void>
+}
+
+/** Opens a PDF. */
+export function open(source: Source, options?: OpenOptions): Promise<PDF>
+
+export interface ReadOptions extends RunOptions {
+  pages?: PageSpec | undefined
+  /** Gives the lines with these words and the pages that say most about them; `'a|b'` finds either. */
+  find?: string | undefined
+  /** 25,000 unless another number is given; 0 is no limit. */
+  maxBytes?: number | undefined
+  /** `'web'` unless something else is given. */
+  links?: LinkMode | undefined
+}
+
+/** A file as Markdown for a reader with little room, such as a coding agent: as much as fits, an outline of the rest, and the
+ * commands that print more. */
+export function read(source: Source, options?: ReadOptions): Promise<string>
+
+// ---- New files ----
+
+/** One PDF of several. A source with only some of its pages is `{ source, pages }`. */
+export function merge(sources: Iterable<Source | { source: Source, pages?: PageSpec | undefined }>, options: RunOptions & ToFile): Promise<string>
+export function merge(sources: Iterable<Source | { source: Source, pages?: PageSpec | undefined }>, options?: RunOptions & ToBytes): Promise<Bytes>
+
+export interface RotateOptions extends RunOptions {
+  /** These pages only. */
+  pages?: PageSpec | undefined
+}
+
+/** Turns pages clockwise, on top of the turn they have. */
+export function rotate(source: Source, by: 90 | 180 | 270, options: RotateOptions & ToFile): Promise<string>
+export function rotate(source: Source, by: 90 | 180 | 270, options?: RotateOptions & ToBytes): Promise<Bytes>
+
+/** The pages of `keep`, in that order, or all but those of `drop`. */
+export type Selection = { keep: PageSpec, drop?: undefined } | { drop: PageSpec, keep?: undefined }
+
+/** A PDF with some of the pages. */
+export function selectPages(source: Source, options: RunOptions & Selection & ToFile): Promise<string>
+export function selectPages(source: Source, options: RunOptions & Selection & ToBytes): Promise<Bytes>
+
+export interface SplitOptions extends RunOptions {
+  /** So many pages in each file; one unless something else is asked for. */
+  every?: number | undefined
+  /** `['1-3', [4, 9]]` */
+  ranges?: Iterable<string | readonly [first: number, last: number]> | undefined
+  /** One file for each bookmark at the top. */
+  bookmarks?: boolean | undefined
+  /** These pages only. */
+  pages?: PageSpec | undefined
+}
+
+/** Several PDFs of one. */
+export function split(source: Source, options: SplitOptions & ToDirectory): Promise<PartFile[]>
+export function split(source: Source, options?: SplitOptions & ToMemory): Promise<PartData[]>
+
+export interface ImageOptions extends RunOptions {
+  pages?: PageSpec | undefined
+  /** In pixels, for both sides, or across and down. Smaller ones are left out. */
+  minSize?: number | readonly [width: number, height: number] | undefined
+}
+
+/** The pictures that the pages draw, each once, as PNG, JPEG or JPEG 2000. */
+export function extractImages(source: Source, options: ImageOptions & ToDirectory): Promise<ImageFile[]>
+export function extractImages(source: Source, options?: ImageOptions & ToMemory): Promise<ImageData[]>
+
+/** The fields of a form with their values and what they take. */
+export function readForm(source: Source, options?: RunOptions): Promise<Form>
+
+export interface FillOptions extends RunOptions {
+  /** A TrueType file for letters that the fonts of the form do not have. */
+  font?: string | URL | Uint8Array | ArrayBuffer | undefined
+  /** Makes the fields part of the page. */
+  flatten?: boolean | undefined
+}
+
+/** Fills the fields of a form: `{ name: 'Ada', agree: true, days: ['Mon', 'Wed'] }`, or what `readForm` gave with other values in
+ * it. All values are accepted or nothing is written. */
+export function fillForm(source: Source, values: Record<string, FieldValue> | Form | null, options: FillOptions & ToFile): Promise<string>
+export function fillForm(source: Source, values: Record<string, FieldValue> | Form | null, options?: FillOptions & ToBytes): Promise<Bytes>
+
+export interface HtmlOptions {
+  /** `'A4'`, `'letter'` or `'210mmx297mm'`; wins over the `@page` rules of the page. */
+  paper?: string | undefined
+  landscape?: boolean | undefined
+  /** One to four lengths as in CSS: `'20mm 15mm'`. */
+  margin?: string | undefined
+  /** The folder where relative addresses begin. Files in it and below it can be read. A page that is not a file has none without this. */
+  base?: string | URL | undefined
+  /** More folders that the page may read files from. */
+  allow?: string | URL | Iterable<string | URL> | undefined
+  /** Files of the page by their names, as bytes or as text: `{ 'style.css': css, 'images/logo.png': bytes }`. They take the place of `base`. */
+  files?: Record<string, string | Uint8Array | ArrayBuffer> | undefined
+  /** Fonts as bytes, instead of those of the computer: the page names them by their families. */
+  fonts?: Iterable<Uint8Array | ArrayBuffer> | undefined
+}
+
+/** A PDF from a page of HTML and CSS: the page itself, or `{ file: 'invoice.html' }`. Scripts do not run, and nothing comes
+ * from the network. */
+export function fromHtml(page: string | Uint8Array | { file: string | URL }, options: RunOptions & HtmlOptions & ToFile): Promise<string>
+export function fromHtml(page: string | Uint8Array | { file: string | URL }, options?: RunOptions & HtmlOptions & ToBytes): Promise<Bytes>
+
+// ---- The program ----
+
+/** The path of the program. `PDFBLOOD_BINARY` in the environment names another one. */
+export function findProgram(): string
+
+/** How many programs may work at the same time, over all calls; more wait for their turn. As many as there are processors, and at
+ * least 2, unless this says something else. */
+export function setConcurrency(count: number): void
+
+// ---- Errors ----
+
+export type ErrorCode =
+  /** Not a PDF, or too damaged. */
+  | 'invalid_pdf'
+  /** Too big, or it takes more memory than allowed. */
+  | 'limit_exceeded'
+  | 'unsupported_feature'
+  | 'damaged_stream'
+  | 'io_error'
+  /** `PasswordError` */
+  | 'encrypted'
+  /** `UsageError` */
+  | 'usage' | 'bad_page_range' | 'bad_crop' | 'bad_value'
+  /** `OutputExistsError` */
+  | 'output_exists'
+  /** The package with the program for this computer is not installed. */
+  | 'missing_program'
+  /** This place does not start programs, or not this one. */
+  | 'cannot_start'
+  /** The PDF was closed. */
+  | 'closed'
+  /** A `PartialError` whose messages have no code. */
+  | 'partial'
+  /** A fault of pdfblood itself. */
+  | 'internal_error'
+
+/** Something that cannot be read or made. A file that is not there gives the error of Node.js, with the code `ENOENT`. */
+export class PdfbloodError extends Error {
+  constructor(message: string, code?: ErrorCode, page?: number | null, options?: { cause?: unknown })
+  readonly code: ErrorCode
+  /** The number of the page, or `null` when it is about the whole file. */
+  readonly page: number | null
+}
+
+/** The file is encrypted, and there is no password or not the right one. */
+export class PasswordError extends PdfbloodError {}
+
+/** A setting, a page number, a box or the value of a field that does not fit. */
+export class UsageError extends PdfbloodError {}
+
+/** There is a file already where the output is to go; `overwrite: true` replaces it. */
+export class OutputExistsError extends PdfbloodError {}
+
+/** Something is missing, and `strict` was asked for. */
+export class PartialError extends PdfbloodError {
+  constructor(messages: Message[])
+  readonly messages: Message[]
+}

@@ -10,7 +10,8 @@
   package_files.py pypi OUT                      the same for the files of PyPI, the source package last
 
 The folders of PROGRAMS have npm's names for the kinds of computers. What is made of the same programs and the same commit is
-the same to the byte: no clock, user or path gets in.
+the same to the byte: no clock, user or path gets in. PROGRAMS/wasm/pdfblood.wasm is the WebAssembly module, from scripts/wasm.sh;
+the package `pdfblood` holds it with what scripts/wasm_files.py makes beside it.
 
   OUT/github     one archive for each kind, install.sh, install.ps1, registry-packages.tar, and SHA256SUMS over all of them.
                  The tar holds everything below: .github/workflows/release.yml publishes npm and PyPI from it
@@ -44,6 +45,7 @@ CHECKOUT = pathlib.Path(__file__).resolve().parent.parent
 ROOT = CHECKOUT
 REPOSITORY = "https://github.com/ohernandezdev/pdfblood"
 NOTICES = ["LICENSE", "THIRD_PARTY.md"]
+WASM = "pdfblood-wasm"
 PACKAGES = "registry-packages.tar"
 NPM = "https://registry.npmjs.org"
 PYPI = "https://pypi.org/pypi/pdfblood"
@@ -160,7 +162,7 @@ def metadata(number: str) -> bytes:
         "Metadata-Version: 2.4",
         "Name: pdfblood",
         f"Version: {number}",
-        "Summary: Read PDFs from Python and the command line: text, words, tables, Markdown, and what needs OCR",
+        "Summary: Read, edit and make PDFs from Python and the command line: text, tables, Markdown, forms, HTML to PDF",
         f"Author: {about['author']['name']}",
         "License-Expression: MIT",
         *(f"License-File: {name}" for name in NOTICES),
@@ -217,7 +219,7 @@ def no_wheel(out: pathlib.Path, kinds: List[Kind], number: str, time: int) -> No
     tar_gz(out / f"{top}.tar.gz", files, time)
 
 
-def npm(out: pathlib.Path, kinds: List[Kind], programs: Dict[str, bytes], number: str) -> None:
+def npm(out: pathlib.Path, kinds: List[Kind], programs: Dict[str, bytes], module: bytes, number: str) -> None:
     about = json.loads((ROOT / "npm" / "package.json").read_text(encoding="utf-8"))
     with tempfile.TemporaryDirectory() as place:
         folders = []
@@ -239,6 +241,10 @@ def npm(out: pathlib.Path, kinds: List[Kind], programs: Dict[str, bytes], number
         main = pathlib.Path(place, "pdfblood")
         (main / "bin").mkdir(parents=True)
         shutil.copy(ROOT / "npm" / "bin" / "pdfblood.js", main / "bin")
+        shutil.copytree(ROOT / "npm" / "lib", main / "lib")
+        (main / "wasm").mkdir()
+        pathlib.Path(place, "module").write_bytes(module)
+        subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "wasm_files.py"), str(pathlib.Path(place, "module")), str(main / "lib"), str(main / "wasm")], check=True, stdout=subprocess.DEVNULL)
         (main / "bin" / "pdfblood.js").chmod(0o755)
         shutil.copy(ROOT / "README.md", main)
         about["version"] = number
@@ -250,7 +256,7 @@ def npm(out: pathlib.Path, kinds: List[Kind], programs: Dict[str, bytes], number
             subprocess.run(["npm", "pack", str(folder), "--pack-destination", str(out), "--silent"], check=True, stdout=subprocess.DEVNULL, cwd=place)
 
 
-def github(out: pathlib.Path, kinds: List[Kind], programs: Dict[str, bytes], time: int) -> Dict[str, str]:
+def github(out: pathlib.Path, kinds: List[Kind], programs: Dict[str, bytes], module: bytes, time: int) -> Dict[str, str]:
     """The archives and installers of the release; their checksums by name."""
     for kind in kinds:
         top = f"pdfblood-{kind.release}"
@@ -260,6 +266,7 @@ def github(out: pathlib.Path, kinds: List[Kind], programs: Dict[str, bytes], tim
             zip_file(out / f"{top}.zip", files, (1980, 1, 1, 0, 0, 0))
         else:
             tar_gz(out / f"{top}.tar.gz", files, time)
+    tar_gz(out / f"{WASM}.tar.gz", {f"{WASM}/pdfblood.wasm": (module, 0o644)} | {f"{WASM}/{name}": ((ROOT / name).read_bytes(), 0o644) for name in NOTICES}, time)
     for name in ("install.sh", "install.ps1"):
         shutil.copy(ROOT / "scripts" / name, out)
     return sums_of(out)
@@ -305,15 +312,22 @@ def wanted(program: bytes, kind: Kind, number: str, name: str) -> None:
         sys.exit(f"{name} is not version {number}")
 
 
-def fill_all(out: pathlib.Path, commit: str, programs: Dict[str, bytes], number: str, sums: "Dict[str, str] | None" = None) -> None:
+def wanted_module(module: bytes, number: str, name: str) -> None:
+    if module[:8] != b"\0asm\1\0\0\0":
+        sys.exit(f"{name} is no WebAssembly module")
+    if number.encode() not in module:
+        sys.exit(f"{name} is not version {number}")
+
+
+def fill_all(out: pathlib.Path, commit: str, programs: Dict[str, bytes], module: bytes, number: str, sums: "Dict[str, str] | None" = None) -> None:
     """Everything but the packages' tar and SHA256SUMS. `sums` stand in the formula and the manifests for those of the archives."""
     time = int(git("show", "-s", "--format=%ct", commit))
     kinds = [kind for kind in KINDS if kind.npm in programs]
     for folder in ("github", "npm", "pypi"):
         (out / folder).mkdir(parents=True)
     (out / "commit").write_text(commit + "\n")
-    made = github(out / "github", kinds, programs, time)
-    npm(out / "npm", kinds, programs, number)
+    made = github(out / "github", kinds, programs, module, time)
+    npm(out / "npm", kinds, programs, module, number)
     for kind in kinds:
         wheel(out / "pypi", kind, programs[kind.npm], number)
     no_wheel(out / "pypi", kinds, number, time)
@@ -334,9 +348,14 @@ def make(programs_at: pathlib.Path, out: pathlib.Path, commit: str) -> None:
         wanted(programs[kind.npm], kind, number, str(path))
     if not programs:
         sys.exit(f"there are no programs in {programs_at}")
+    path = programs_at / "wasm" / "pdfblood.wasm"
+    if not path.is_file():
+        sys.exit(f"there is no {path}: scripts/wasm.sh makes it")
+    module = path.read_bytes()
+    wanted_module(module, number, str(path))
     if out.exists():
         shutil.rmtree(out)
-    fill_all(out, commit, programs, number)
+    fill_all(out, commit, programs, module, number)
     # last: the formula and the manifests in it hold the checksums of the archives
     (out / "github" / PACKAGES).write_bytes(tar_of(beside_github(out), int(git("show", "-s", "--format=%ct", commit))))
     (out / "github" / "SHA256SUMS").write_text(sums_text(sums_of(out / "github")))
@@ -403,8 +422,16 @@ def check(out: pathlib.Path, given: "pathlib.Path | None") -> str:
             if given and (given / kind.npm / kind.program).read_bytes() != programs[kind.npm]:
                 sys.exit(f"{archive.name} holds another program than {given}")
             print(f"{hashlib.sha256(programs[kind.npm]).hexdigest()}  {kind.npm}", file=sys.stderr)
+        archive = out / "github" / f"{WASM}.tar.gz"
+        if not archive.is_file():
+            sys.exit(f"{out} is not a complete release: there is no {archive.name}")
+        module = unpacked(archive).get(f"{WASM}/pdfblood.wasm", (b"", 0))[0]
+        wanted_module(module, number, f"the module in {archive.name}")
+        if given and (given / "wasm" / "pdfblood.wasm").read_bytes() != module:
+            sys.exit(f"{archive.name} holds another module than {given}")
+        print(f"{hashlib.sha256(module).hexdigest()}  wasm", file=sys.stderr)
         sums = sums_of(out / "github")
-        fill_all(again, commit, programs, number, sums)
+        fill_all(again, commit, programs, module, number, sums)
 
         have = {p.relative_to(out).as_posix() for p in out.rglob("*") if not p.is_dir()}
         expected = {p.relative_to(again).as_posix() for p in again.rglob("*") if p.is_file()} | {"github/SHA256SUMS", f"github/{PACKAGES}"}
