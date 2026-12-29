@@ -50,8 +50,12 @@ pub struct Plan {
     origins: Vec<u64>
     /// The permissions that new files do not get.
     mask: u32 = 0
-    /// Who may begin a file: nobody has asked (0), one is being begun (1), or no more are, because the program ends (2).
+    /// Who may begin a file, or give a complete one its name: nobody has asked (0), it is being done (1), or no more are, because the
+    /// program ends (2). While somebody is told of a file it is 3.
     gate: std.sync.Atomic<u8> = std.sync.Atomic.new(0u8)
+    /// The one output has its name, and nobody has been told of it (1). When the program has to end now, whoever asked for the file will
+    /// never know that it is there, so it goes.
+    untold: std.sync.Atomic<u8> = std.sync.Atomic.new(0u8)
     /// How the terminal was before a password was asked for, behind a 1 while that lasts.
     terminal: Vec<std.sync.Atomic<u64>> = []
     /// In the second process, the pipe to the first and what `left_alone` knows that by.
@@ -252,13 +256,55 @@ pub fn Plan.begin_file(p: Plan, place: Destination) -> OutputFile needs { std.sy
     }
 }
 
+/// Writes the rest of a file and gives it its name, unless the program is about to end. Until `told` it can still be taken back.
+pub fn Plan.commit_file(p: Plan, move file: OutputFile, mut w: PdfWriter, source: [u8]) -> u64 needs { Processes, std.sys.Fs, std.sys.Stdio } fails { PdfError } {
+    file.commit_with(mut w, source) { place, shown =>
+        while !p.gate.compare_exchange(0, 1, .SeqCst, .SeqCst).1 {
+            // as in `begin_file`
+            continue
+        }
+        let problem = place.publish(shown)
+        // of several files each is told of when it is done, and stays
+        if problem is .None && std.bytes.eq(place.target.view_of(), p.place.target.view_of()) {
+            p.untold.store(1, .SeqCst)
+        }
+        p.gate.store(0, .SeqCst)
+        problem
+    }?
+}
+
+/// Says on standard output what was made, and from then on it stays: what `write_bytes` gives.
+pub fn Plan.tell(p: Plan, words: [u8]) -> u8 needs { std.sys.Stdio } {
+    while !p.gate.compare_exchange(0, 3, .SeqCst, .SeqCst).1 {
+        continue
+    }
+    let state = write_bytes(words)
+    p.untold.store(0, .SeqCst)
+    p.gate.store(0, .SeqCst)
+    state
+}
+
+/// How long the end of the program waits for somebody to read what was made, in milliseconds.
+const HEARD_WITHIN: u32 = 1000
+
 /// Removes the unfinished file when the program has to end, and sees to it that there is no other after it.
 priv fn Plan.stop_writing(p: Plan) needs { Processes, std.sys.Fs } {
     p.mend_terminal()
-    while !p.gate.compare_exchange(0, 2, .SeqCst, .SeqCst).1 {
-        continue
+    loop (waited: u32 = 0) {
+        let seen = p.gate.compare_exchange(0, 2, .SeqCst, .SeqCst)
+        if seen.1 || waited >= HEARD_WITHIN {
+            break
+        }
+        if seen.0 == 3 {
+            pause(1)
+            continue(waited + 1)
+        }
+        continue(waited)
     }
     p.place.sweep()
+    if p.gate.load(.SeqCst) == 2 && p.untold.load(.SeqCst) == 1 && !p.place.direct {
+        sweep_file(p.place.target)
+    }
 }
 
 /// Notes how the terminal is, before letters that are typed are no longer shown.

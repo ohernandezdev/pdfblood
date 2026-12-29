@@ -26,6 +26,8 @@ pub struct Secrets {
     owner: Option<Vec<u8>> = Option.None
     /// It has been asked for, or cannot be.
     asked: bool = false
+    /// The file that came through standard input behind the passwords.
+    file: Option<Vec<u8>> = Option.None
 }
 
 /// Overwrites a secret, whatever the compiler thinks of writes that nobody reads: all the memory of the list, for behind its end can be
@@ -108,6 +110,70 @@ priv fn password_in(path: std.path.OsPath, command: u8) -> Vec<u8> needs { std.s
     line
 }
 
+/// Reads what standard input holds when several things come from there: a line for each password that `main` and `owner` ask for, the
+/// first one first, and behind them, with `file`, the PDF. So a program that has the file in memory needs no other way in for them.
+@inline(never)
+priv fn Secrets.from_one_stream(mut s: Secrets, main: bool, owner: bool, file: bool, command: u8) needs { std.sys.Fs, std.sys.Stdio, Processes } fails { PdfError } {
+    keep_out_of_dumps()
+    let input = Input { path: std.path.OsPath.from_str("-"), stdin: true, name: "standard input" }
+    // it never grows, for that would leave a copy of the passwords behind
+    let head = std.bytes.Bytes.with_capacity(4 * MOST_PASSWORD_FILE)
+    let lines: u64 = (if main { 1u64 } else { 0 }) + if owner { 1u64 } else { 0 }
+    let ends: Vec<u64> = []
+    let from: u64 = 0
+    let problem: Option<PdfError> = .None
+    while ends.len() < lines && problem is .None {
+        let n = try std.sys.Stdio.read_in_max(mut head, MOST_PASSWORD_FILE)
+        match n {
+            .Ok(count) => {
+                while ends.len() < lines {
+                    let end = std.bytes.find_byte(head.view_of(), from, head.len(), '\n')
+                    if end == head.len() && count > 0 {
+                        break
+                    }
+                    // the last line may have no end, when no file follows
+                    ends.push(end)
+                    from = std.num.min(end + 1, head.len())
+                }
+                if ends.len() < lines && head.len() > 2 * MOST_PASSWORD_FILE {
+                    problem = .Some(password_error("there is no line with a password at the beginning of standard input", command))
+                }
+            }
+            .Err(e) => problem = .Some(unreadable(input, e.kind, true))
+        }
+    }
+    let start: u64 = 0
+    for k in 0..ends.len() {
+        let line = first_line(head.view_of()[start..ends[k]])
+        if line.len() == 0 && problem is .None {
+            problem = .Some(password_error("there is no password in line ${k + 1} of standard input", command))
+        }
+        if k == 0 && main {
+            s.main = .Some(line)
+        } else {
+            s.owner = .Some(line)
+        }
+        start = std.num.min(ends[k] + 1, head.len())
+    }
+    let rest = std.bytes.Bytes.new()
+    if file && problem is .None {
+        rest.push_bytes(head.view_of()[start..])
+    }
+    let raw = std.bytes.Bytes.into_vec(move head)
+    wipe(mut raw)
+    if problem is .Some(e) {
+        s.forget()
+        fail PdfError { code: e.code, message: e.message, step: e.step }
+    }
+    if file {
+        if read_input(input, false, mut rest) is .Some(e) {
+            s.forget()
+            fail e
+        }
+        s.file = .Some(std.bytes.Bytes.into_vec(move rest))
+    }
+}
+
 /// Asks for a password on the terminal, without showing it. None when there is no terminal.
 @inline(never)
 priv fn Plan.asked_for(p: Plan, words: str) -> Option<Vec<u8>> needs { std.sys.Stdio, std.sys.Tty, Processes } fails { PdfError } {
@@ -133,11 +199,20 @@ priv fn Plan.asked_for(p: Plan, words: str) -> Option<Vec<u8>> needs { std.sys.S
 /// needs is asked for when nothing names it.
 priv fn Plan.secrets(p: Plan, o: EditOptions, move given: Option<Vec<u8>>) -> Secrets needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, Processes } fails { PdfError } {
     let s = Secrets { main: given }
+    let main_first = o.anew.password_file.is_dash()
+    let owner_first = o.anew.owner_file.is_dash()
+    let file_last = p.inputs.any { one => one.stdin }
+    let together = main_first && owner_first || (main_first || owner_first) && file_last
     if o.anew.password_file.len() > 0 {
         s.forget()
-        s.main = .Some(password_in(o.anew.password_file, o.command)?)
+        if !(together && main_first) {
+            s.main = .Some(password_in(o.anew.password_file, o.command)?)
+        }
     }
-    if o.anew.owner_file.len() > 0 {
+    if together {
+        s.from_one_stream(main_first, owner_first, file_last, o.command)?
+    }
+    if o.anew.owner_file.len() > 0 && !(together && owner_first) {
         s.owner = .Some(password_in(o.anew.owner_file, o.command)?)
     }
     if o.command != EDIT_ENCRYPT {
@@ -269,7 +344,7 @@ priv fn Plan.renew_all(p: Plan, o: EditOptions, mut secrets: Secrets) -> u8 need
         write_errors(r.err.view_of())
         if !place.stdout {
             r.renewed(o, p.inputs[i], outputs[i], made, problem, several, first)
-            if write_bytes(r.out.view_of()) == WRITE_FAILED {
+            if p.tell(r.out.view_of()) == WRITE_FAILED {
                 std.sys.Stdio.eprintln("pdfblood: error[io_error]: cannot write the output")
                 return 1
             }
@@ -353,7 +428,7 @@ priv fn change_of(before: u64, after: u64) -> str {
 /// One file, read again in another way when it turns out to need that.
 priv fn Plan.renew(p: Plan, o: EditOptions, i: u64, place: Destination, job: Job, mut secrets: Secrets, mut r: Outcome) -> Renewed needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, Processes, std.sys.Random, std.tasks.Tasks } fails { PdfError } {
     let input = p.inputs[i]
-    let piped: Option<Vec<u8>> = .None
+    let piped: Option<Vec<u8>> = if input.stdin { std.mem.replace(mut secrets.file, .None) } else { .None }
     // what comes out open is for nobody who could not read the file before
     let where_to = place.clone()
     if !where_to.exact && !input.stdin && (try std.sys.Fs.stat_follow_os(reachable(input.path))) is .Ok(own) && own.kind is .File && !(std.os.target() is .Windows) {
@@ -550,14 +625,12 @@ priv fn Plan.write_whole(p: Plan, o: EditOptions, mut s: Source, place: Destinat
     s.c.finish(mut w, s.doc)
     file.take_from(mut w, s.doc.data.view_of(), s.doc.gaps, s.far, true)
     w.lock.forget()
-    let bytes = file.commit(mut w, s.doc.data.view_of())?
-    // encryption has no checksum, so this is where a change in the file shows
-    if s.doc.is_encrypted() {
-        let broken = broken_pages(mut s.doc, s.tree)
-        if broken.len() > 0 {
-            r.status = 6
-            message_line(mut r.err, job, "error", "damaged_stream", "${page_words(broken.view_of())}: part of the page could not be read; it is as damaged in the output")
-        }
+    // encryption has no checksum, so this is where a change in the file shows; it takes a while, and the file it replaces stays until then
+    let broken: Vec<u64> = if s.doc.is_encrypted() { broken_pages(mut s.doc, s.tree) } else { [] }
+    let bytes = p.commit_file(file, mut w, s.doc.data.view_of())?
+    if broken.len() > 0 {
+        r.status = 6
+        message_line(mut r.err, job, "error", "damaged_stream", "${page_words(broken.view_of())}: part of the page could not be read; it is as damaged in the output")
     }
     let n = s.c.lost + s.c.missed.len()
     if n > 0 {

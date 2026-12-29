@@ -433,6 +433,79 @@ def group_words():
         check(f"{command} --help", r.returncode == 0 and r.stdout.startswith(b"usage: pdfblood " + command.encode()) and not r.stderr, r)
 
 
+def group_stream():
+    """Passwords and the file, one behind the other in standard input."""
+    plain, owner = sample(), "the owner of it"
+    (WORK / "a.pdf").write_bytes(plain)
+    for name, end in (("lines", b"\n"), ("Windows lines", b"\r\n")):
+        r = run("encrypt", "-", "-o", "s.pdf", "--force", "--password-file", "-", stdin=WORD.encode() + end + plain)
+        check(f"{name}: a password and the file", r.returncode == 0 and opened(WORK / "s.pdf", WORD), r)
+        r = run("encrypt", "-", "-o", "s.pdf", "--force", "--owner-password-file", "-", "--password-file", "-", stdin=WORD.encode() + end + owner.encode() + end + plain)
+        check(f"{name}: two passwords and the file", r.returncode == 0 and opened(WORK / "s.pdf", WORD), r)
+        for word in (WORD, owner):
+            r = run("decrypt", "s.pdf", "-o", "-", "--password-file", "-", stdin=word.encode())
+            back = run("decrypt", "-", "-o", "-", "--password-file", "-", stdin=word.encode() + end + (WORK / "s.pdf").read_bytes())
+            check(f"{name}: and opened, {len(word)}", r.returncode == back.returncode == 0 and r.stdout == back.stdout and r.stdout.startswith(b"%PDF"), (r.returncode, back.stderr))
+        r = run("compress", "-", "-o", "c.pdf", "--force", "--password-file", "-", stdin=WORD.encode() + end + (WORK / "s.pdf").read_bytes())
+        check(f"{name}: compress", r.returncode == 0 and opened(WORK / "c.pdf", WORD), r)
+    r = run("encrypt", "a.pdf", "-o", "two.pdf", "--password-file", "-", "--owner-password-file", "-", stdin=f"{WORD}\n{owner}".encode())
+    check("two passwords, the last without an end", r.returncode == 0 and opened(WORK / "two.pdf", WORD), r)
+    (WORK / "w.txt").write_bytes(WORD.encode())
+    r = run("encrypt", "-", "-o", "three.pdf", "--password-file", "w.txt", "--owner-password-file", "-", stdin=owner.encode() + b"\n" + plain)
+    check("one from a file and one before the PDF", r.returncode == 0 and opened(WORK / "three.pdf", WORD), r)
+    # a large file does not come in one piece, and a password can come in several
+    large = plain + b"\n%" + b"x" * 3_000_000
+    r = run("encrypt", "-", "-o", "-", "--password-file", "-", stdin=WORD.encode() + b"\n" + large)
+    check("a large file", r.returncode == 0 and r.stdout.startswith(b"%PDF"), r.stderr)
+    p = subprocess.Popen([BIN, "encrypt", "-", "-o", "slow.pdf", "--password-file", "-"], cwd=WORK, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    for piece in (WORD.encode()[:5], WORD.encode()[5:], b"\n", plain[:9], plain[9:]):
+        p.stdin.write(piece)
+        p.stdin.flush()
+        time.sleep(0.02)
+    p.communicate(timeout=30)
+    check("in pieces", p.returncode == 0 and opened(WORK / "slow.pdf", WORD))
+    for name, args, data, why in (
+        ("no password", ["-", "--password-file", "-"], b"\n" + plain, b"no password in line 1"), ("no second one", ["a.pdf", "--password-file", "-", "--owner-password-file", "-"], WORD.encode() + b"\n\n", b"no password in line 2"),
+        ("nothing at all", ["-", "--password-file", "-"], b"", b"no password in line 1"), ("no file", ["-", "--password-file", "-"], WORD.encode() + b"\n", b"too short"),
+        ("no line", ["-", "--password-file", "-"], b"x" * 1_000_000, b"no line with a password"), ("two files", ["-", "-", "--password-file", "-"], b"", b"one file only"),
+    ):
+        r = run("encrypt", *args, "-o", "no.pdf", stdin=data)
+        check(f"{name}", r.returncode in (2, 4, 5) and why in r.stderr and not (WORK / "no.pdf").exists(), r)
+
+
+def group_ended():
+    """Ended at any moment, the new file is there exactly when it was told: whoever gives up a call can remove what it hears of."""
+    if WINDOWS:
+        return
+    import random
+    from concurrent.futures import ThreadPoolExecutor
+    (WORK / "a.pdf").write_bytes(sample())
+    run("encrypt", "a.pdf", "-o", "locked.pdf", PDFBLOOD_PASSWORD=STRONG)
+
+    def one(n):
+        command, out, old = ("encrypt", "decrypt", "compress")[n % 3], WORK / f"o{n}.pdf", n % 2 == 0
+        if old:
+            out.write_bytes(b"old")
+        p = subprocess.Popen([BIN, command, "a.pdf" if command == "encrypt" else "locked.pdf", "-o", out, "--json", "--password-file", "-", *(["--force"] if old else [])], cwd=WORK, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        p.stdin.write(STRONG.encode())
+        p.stdin.close()
+        time.sleep(random.random() * 0.012)
+        p.send_signal(signal.SIGKILL if n % 5 == 0 else signal.SIGTERM)
+        told = p.stdout.read()
+        p.wait()
+        there = out.read_bytes() if out.exists() else b""
+        out.unlink(missing_ok=True)
+        return told.endswith(b"}\n"), told == b"" and there in (b"", b"old") or told.endswith(b"}\n") and there.startswith(b"%PDF"), (command, told, there[:20])
+
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(one, range(600)))
+    wrong = [r[2] for r in results if not r[1]]
+    check("the new file is there when it was told", not wrong, wrong[:3])
+    check("some were ended and some were not", 0 < sum(r[0] for r in results) < 600, sum(r[0] for r in results))
+    left = sorted(set(os.listdir(WORK)) - {"a.pdf", "locked.pdf"})
+    check("nothing is left", not left, left[:3])
+
+
 def group_told():
     """What somebody has to know about a password or a file."""
     (WORK / "a.pdf").write_bytes(sample())

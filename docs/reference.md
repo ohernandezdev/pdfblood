@@ -674,7 +674,8 @@ Without the password these can still be seen: the size of the file, how many obj
 
 **Passwords** are asked for on the terminal without showing them, or come from `--password-file` or the environment variable `PDFBLOOD_PASSWORD`, in this order of
 rank: file, environment, terminal. No option takes one directly, because other programs can see the command line and shells keep it. They are in no message and in no
-output. A password can have up to 127 bytes in UTF-8, and any letters. One that is easy to guess is used, with a note: whoever has the file can try as many as they like.
+output. Standard input can hold them and the file together: with `--password-file -`, `--owner-password-file -` and `-` as `FILE`, or two of these, its first line is the password, the next one
+that of the owner, and the PDF comes behind them. A password can have up to 127 bytes in UTF-8, and any letters. One that is easy to guess is used, with a note: whoever has the file can try as many as they like.
 Letters and blanks that can be written in several ways are stored in one of them, as the standard has it (SASLprep). Some programs do not do that and will not take such a password as it was typed; a note says so.
 When the program is ended while it asks, the terminal shows again what is typed. `PDFBLOOD_PASSWORD` can be read by other programs of the same user as long as the command runs; a file or the terminal is better.
 
@@ -686,7 +687,8 @@ password for who may change the permissions. Without it there is none: it is ran
 open: RC4 and AES, revisions 2 to 6. Others may read the output only if they may read the input, whatever is usual for new files. Usage rights that were signed for Adobe's Reader do not hold
 for the output, which is said.
 
-Both write the file anew as `rotate` does, take several files and directories, and refuse signed files without `--break-signatures`. `--json` gives `input`, `output`, `pages`, `bytes_before`,
+Both write the file anew as `rotate` does, take several files and directories, and refuse signed files without `--break-signatures`. When one of the three commands is ended (Ctrl+C) before it has said
+that the new file is there, there is none; of several files, those that were complete stay. `--json` gives `input`, `output`, `pages`, `bytes_before`,
 `bytes` and `notes`. A file that is encrypted already and needs a password has to be decrypted first:
 `pdfblood decrypt a.pdf -o - | pdfblood encrypt - -o b.pdf --password-file new.txt`.
 
