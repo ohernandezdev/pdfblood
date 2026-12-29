@@ -54,6 +54,15 @@ WANT = {
 }
 
 
+def unpacked(data):
+    # the streams of a PDF as they are before packing
+    for part in re.findall(rb"stream\r?\n(.*?)endstream", data, re.S):
+        try:
+            yield zlib.decompressobj().decompress(part)
+        except zlib.error:
+            pass
+
+
 def run(binary, *args, data=None):
     return subprocess.run([binary, *map(str, args)], input=data, capture_output=True, timeout=60)
 
@@ -318,6 +327,43 @@ def main():
         check("what PDF/UA lacks", done.returncode == 4 and not out.exists() and "no title" in said and "language" in said and "(line 2)" in said and "nothing was written" in said, said)
         done = run(args.binary, "from-html", "-", "-o", out, "--tagged", data=b"<p>x</p><svg width=9 height=9></svg>")
         check("tags without all that", done.returncode == 0 and out.exists() and not done.stderr, done.stderr.decode())
+        # what is not on the paper does not count, every link has words, and rows are equally long
+        def tagged(body, *more):
+            done = run(args.binary, "from-html", "-", "-o", out, "--force", "--pdf-ua", *more, data=b"<!DOCTYPE html><html lang=en><title>T</title>" + body)
+            data = out.read_bytes() if done.returncode == 0 else b""
+            return done, data + b"".join(unpacked(data))
+        done, data = tagged(b"<style>.s{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}</style><h1 class=s></h1><h1 hidden>Site</h1><h2>Bill</h2><p>x</p>")
+        check("PDF/UA: a heading that is not on the paper", b"/S/H1" in data and b"/S/H2" not in data, done.stderr.decode())
+        done, data = tagged(b"<style>.s::before{content:'#'}</style><p id=q><a class=s href='#q'></a>Text <a href='#q'><svg width=9 height=9 aria-hidden=true><path d='M0 0h9v9'/></svg></a></p>")
+        check("PDF/UA: a link whose words the style sheet makes", b"/Contents(#)" in data and b"/Contents()" not in data, done.stderr.decode())
+        done, data = tagged(b"<table border=1><tr><td colspan=2 rowspan=2>a<tr></tr><tr><td>c<td>d</table>")
+        check("PDF/UA: a row without cells", data.count(b"/S/TR") == 2 and b"/RowSpan" not in data, done.stderr.decode())
+        # what is turned over several pages: each page turns its own piece, and what sticks out of a page goes on the next one
+        def by_page(body, *more):
+            done = run(args.binary, "from-html", "-", "-o", out, "--force", *more, data=("<!DOCTYPE html><style>@page{size:400px 300px;margin:50px}body{margin:0;font:16px/20px sans-serif}p{margin:0}</style>" + body).encode())
+            return done, [re.findall(r"\bq\d+z\b", x) for x in run(args.binary, "text", out).stdout.decode().split("\f")]
+        lines = "".join(f"<p>q{i}z</p>" for i in range(24))
+        for name, style, want in (
+            ("smaller", "scale(.5);transform-origin:0 0", [(0, 7), (7, 17), (17, 24)]),
+            ("smaller to the end", "scale(.5);transform-origin:100% 100%", [(0, 7), (7, 17), (17, 24)]),
+            ("lower", "translateY(20px)", [(0, 6), (6, 16), (16, 24)]),
+            ("higher", "translateY(-20px)", [(0, 8), (8, 18), (18, 24)]),
+            ("moved to the side", "translateX(9px)", [(0, 7), (7, 17), (17, 24)]),
+        ):
+            done, got = by_page(f"<div style='height:60px'></div><div style='width:200px;transform:{style}'>{lines}</div>")
+            check(f"turned over pages: {name}", done.returncode == 0 and got[:3] == [[f"q{i}z" for i in range(a, b)] for a, b in want], (got, done.stderr.decode()))
+        done, got = by_page(f"<div style='height:60px'></div><div style='width:200px;transform:scale(1.5);transform-origin:0 0'>{lines}</div>")
+        check("turned over pages: larger", done.returncode == 0 and {w for x in got for w in x} == {f"q{i}z" for i in range(24)}, (got, done.stderr.decode()))
+        done, got = by_page("<p>q0z</p><p style='transform:translateY(-300px)'>q1z</p>")
+        check("moved off the first page", done.returncode == 0 and got[0] == ["q0z"], (got, done.stderr.decode()))
+        # text that the author made invisible is not missing, and layers in a line do not meet the text of margin boxes
+        done, got = by_page(f"{lines}<p><b style='font-size:0'>q90z</b></p><div style='overflow:hidden;height:20px'><i style='font-size:0'>q91z</i></div>")
+        check("text of size 0", done.returncode == 0 and not done.stderr, done.stderr.decode())
+        for style in ("mix-blend-mode:multiply", "isolation:isolate", "clip-path:inset(0)"):
+            done, got = by_page(f"<style>@page{{@bottom-center{{content:'page ' counter(page)}}}}</style><p>q1z <s style='{style}'>q2z</s></p>")
+            check(f"margin boxes and {style}", done.returncode == 0 and got[0] == ["q1z", "q2z"], (done.returncode, got, done.stderr.decode()))
+        done, got = by_page("<div style='display:block'><table style='display:block'><thead></thead><tr><td><div style='opacity:.5'>q1z</div></table></div>")
+        check("rows after an empty head", got[0] == ["q1z"], got)
         # a page that asks for more paper than there may be is refused, also when only painting finds out
         page = b"<style>{()}:first-child,:is(a){();margin-top:max(1e30px)</style><v style='display:flex'><x><v style='display:flex'><m><svg>"
         done = run(args.binary, "from-html", "-", "-o", folder / "long.pdf", data=page)
