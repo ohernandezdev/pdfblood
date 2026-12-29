@@ -634,7 +634,7 @@ def test_cells():
 def test_list_of_names():
     """The surname at the end of a line and the first name on the next are two persons where a list has one name on each line."""
     page_doc("BT /H 9 Tf 72 700 Td (Jane Roe) Tj 0 -14 Td (Jane Hollow) Tj 0 -14 Td (Ann Roe) Tj 0 -14 Td (Jane Roe) Tj ET").write("list.pdf")
-    redact("list of names", "list.pdf", "list.out.pdf", "--text", A[0])
+    redact("list of names", "list.pdf", "list.out.pdf", "--text", A[0], status=6)
     text = run("text", "list.out.pdf").stdout.decode().split()
     check("list of names", text == ["Jane", "Hollow", "Ann", "Roe"], text)
     page_doc("BT /H 9 Tf 72 700 Td (It was signed by Roe) Tj 0 -11 Td (Jane on that day) Tj ET").write("list.pdf")
@@ -1168,6 +1168,33 @@ def test_names_in_addresses():
     page_doc(lines_of([(72, 700, "Nobody is here")])).write("mail.pdf")
     r = redact("addresses: not there at all", "mail.pdf", "mail.out.pdf", "--text", "Quillon Vexmoor")
     check("addresses: not there at all, said", b"found nowhere" in r.stderr, r.stderr)
+
+
+def test_lines_of_lists():
+    """Lines that say more than a name: labels, brackets, dates, numbers, what somebody is, two people, tags and braces."""
+    page_doc(lines_of([(72, 700, "Seen today: Quillon Vexmoor, with Brisa Talmoor."), (72, 660, "No. 00482917 and more")])).write("lines.pdf")
+    for line in ("Quillon Vexmoor (patient)", "Quillon Vexmoor: 00482917", "Quillon Vexmoor DOB 03/14/1961", "Quillon Vexmoor | 00482917 | F", "Quillon Vexmoor - plaintiff", "Name: Quillon Vexmoor", "Patient: Vexmoor, Quillon", "Patient Name: Vexmoor, Quillon A", "- Quillon Vexmoor", "* Vexmoor, Quillon", "Quillon Vexmoor, born 1961",
+                 "Quillon Vexmoor (DOB 03/14/1961)", "Last,MI,First\nVexmoor,A,Quillon", "Last Name|First Name|MI\nVexmoor|Quillon|A", "<li>Quillon Vexmoor</li>", '{"name": "Quillon Vexmoor", "id": 7}', '{"last": "Vexmoor", "first": "Quillon"}'):
+        (WORK / "lines.txt").write_text(line + "\n")
+        r = redact(f"lines of lists: {line}", "lines.pdf", "lines.out.pdf", "--text-file", "lines.txt")
+        left = run("text", "lines.out.pdf").stdout.decode()
+        check(f"lines of lists: {line}, text", "Vexmoor" not in left and "Quillon" not in left and "Brisa Talmoor" in left and "and more" in left and ("00482917" in left) == ("0048" not in line), (left, r.stderr))
+    (WORK / "lines.txt").write_text("Quillon Vexmoor and Brisa Talmoor\n")
+    redact("lines of lists: two people", "lines.pdf", "lines.out.pdf", "--text-file", "lines.txt")
+    left = run("text", "lines.out.pdf").stdout.decode()
+    check("lines of lists: two people, text", not any(w in left for w in ("Vexmoor", "Quillon", "Brisa", "Talmoor")), left)
+    # a text that is no name is not taken apart
+    page_doc(lines_of([(72, 700, "Main Street is long. Main Street: 120400 is a number."), (72, 660, "12 and 12.5 and 12A and 12,000 and $12. The 12, 13 and 14, on 12/13. No 12")])).write("lines.pdf")
+    redact("lines of lists: a street", "lines.pdf", "lines.out.pdf", "--text", "Main Street: 120400")
+    check("lines of lists: a street, text", "Main Street is long" in run("text", "lines.out.pdf").stdout.decode())
+    redact("lines of lists: a short number", "lines.pdf", "lines.out.pdf", "--text", "12")
+    left = run("text", "lines.out.pdf").stdout.decode()
+    check("lines of lists: a short number, text", left.count("12") == 4 and "12.5" in left and "12A" in left and "12,000" in left and "120400" in left and ", 13 and 14" in left, left)
+    # a short first name is not the beginning of another one
+    page_doc(lines_of([(72, 700, "Vexmoor, Quillon was here. Quil Vexmoor too, and Vexmoor, Quil.")])).write("lines.pdf")
+    redact("lines of lists: a short first name", "lines.pdf", "lines.out.pdf", "--text", "Quil Vexmoor")
+    left = run("text", "lines.out.pdf").stdout.decode()
+    check("lines of lists: a short first name, text", "Vexmoor, Quillon was here" in left and "Quil " not in left and left.count("Vexmoor") == 1, left)
 
 
 def test_long_lists():
