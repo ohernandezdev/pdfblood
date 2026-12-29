@@ -1,4 +1,4 @@
-![pdfblood turns 364 PDF pages into Markdown in 0.435 s, 118 times faster than PyMuPDF4LLM, in 19.4 MB of memory, 22 times less. Every table is exact on 59 % of the pages, against 41 %. One 7.7 MB binary](https://raw.githubusercontent.com/ohernandezdev/pdfblood/main/docs/demo.gif)
+![Red ink drips from the page in the pdfblood logo. A PDF invoice turns into Markdown with its table intact. In the benchmark, pdfblood markdown reads 364 pages in 0.44 s. pdfblood from-html prints the same invoice from HTML in 8 ms, compared with 69 ms for Chromium. One 7.8 MB program. No Python, no Java, no browser.](https://raw.githubusercontent.com/ohernandezdev/pdfblood/main/docs/demo.gif)
 
 # pdfblood
 
