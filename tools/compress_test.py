@@ -363,6 +363,70 @@ def group_letters():
     check("strips are one page", min(wide) > 800, wide)
 
 
+def group_unseen():
+    """Only what is clearly a photograph gets less detail than print needs: print that no row of letters shows counts too."""
+    width, height = 1200, 1200
+    shades = bytes(min(255, (x // 11 + y // 13) % 160 + 60) for y in range(height) for x in range(width))
+    # small figures in a corner of soft shades, or in the middle of plain paper
+    page = written(400, 300, 2, 4)
+
+    def with_print(ground, place=lambda x, y: (x, y), at=(300, 300), ink=lambda v: 0):
+        out = bytearray(ground)
+        for y in range(300):
+            for x in range(400):
+                if page[y * 400 + x] == 0x20:
+                    u, v = place(x, y)
+                    k = (at[1] + v) * width + at[0] + u
+                    out[k] = ink(out[k])
+        return bytes(out)
+
+    def small(picture, name, space="/DeviceGray", mask=None, size=(width, height)):
+        m = maker(1)
+        m.add("c0", "<<>>", b"q 144 0 0 144 10 10 cm /I Do Q")
+        m.add("p0", "<</Type/Page/Parent{pages}/MediaBox[0 0 200 200]/Contents{c0}/Resources<</XObject<</I{i}>>>>>>")
+        m.add("i", "<</Type/XObject/Subtype/Image/Width %d/Height %d/BitsPerComponent 8/ColorSpace%s%s/Filter/FlateDecode>>" % (*size, space, "/SMask{s}" if mask else ""), zlib.compress(picture, 1))
+        if mask:
+            m.add("s", "<</Type/XObject/Subtype/Image/Width %d/Height %d/BitsPerComponent 8/ColorSpace/DeviceGray/Filter/FlateDecode>>" % size, zlib.compress(mask, 1))
+        m.write(WORK / f"{name}.pdf")
+        d, r = compressed(f"{name}.pdf", "--for", "screen")
+        return sorted(s["Width"] for s in streams(d, Subtype="Image")), r
+
+    paper = b"\xe8" * (width * height)
+    got, r = small(shades, "shades")
+    check("soft shades alone get less", got == [300], (got, r))
+    got, r = small(with_print(shades), "on_shades")
+    check("small print on shades", got == [1200], (got, r))
+    got, r = small(with_print(paper, lambda x, y: (y, 400 - x)), "turned")
+    check("print on its side", got == [1200], (got, r))
+    # one row up for every three across, about 18 degrees
+    got, r = small(with_print(paper, lambda x, y: (x, y + x // 3)), "slanted")
+    check("slanted print", got == [1200], (got, r))
+    # large letters upright, small ones on their side below
+    large = written(width, 500, 9, 4)
+    got, r = small(with_print(large + paper[len(large):], lambda x, y: (y, 400 - x), (300, 600)), "beside")
+    check("print on its side beside upright print", got == [1200], (got, r))
+    # dark all over, and the letters are in the mask
+    got, r = small(b"\x20" * (width * height), "in_mask", mask=with_print(b"\0" * (width * height), ink=lambda v: 255))
+    check("letters in a soft mask", got == [1200, 1200], (got, r))
+    got, r = small(shades, "soft_mask", mask=shades)
+    check("soft shades in a mask get less", got == [300, 300], (got, r))
+    # red on a green that is as bright
+    dots = with_print(b"\0" * (width * height), ink=lambda v: 1)
+    got, r = small(b"".join(b"\xd7\x5c\x5c" if v else b"\x5a\x96\x5a" for v in dots), "colours", "/DeviceRGB")
+    check("letters that only their colour shows", got == [1200], (got, r))
+    # one number is a whole picture
+    tiny = bytearray(b"\xe8" * (48 * 40))
+    for y in range(12):
+        tiny[(10 + y) * 48 + 8:(10 + y) * 48 + 38] = page[(8 + y) * 400 + 12:(8 + y) * 400 + 42]
+    m = maker(1)
+    m.add("c0", "<<>>", b"q 6 0 0 5 10 10 cm /I Do Q")
+    m.add("p0", "<</Type/Page/Parent{pages}/MediaBox[0 0 200 200]/Contents{c0}/Resources<</XObject<</I{i}>>>>>>")
+    m.add("i", "<</Type/XObject/Subtype/Image/Width 48/Height 40/BitsPerComponent 8/ColorSpace/DeviceGray>>", bytes(tiny))
+    m.write(WORK / "tiny_one.pdf")
+    d, r = compressed("tiny_one.pdf", "--for", "screen")
+    check("a picture of one number", [s["Width"] for s in streams(d, Subtype="Image")] == [48], r)
+
+
 def group_archive():
     """PDF/A stays what it is."""
     claim = b'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:Description pdfaid:part="1" pdfaid:conformance="B"/></x:xmpmeta>' + b" " * 400

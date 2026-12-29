@@ -30,15 +30,11 @@ const WORTH_SCALING: f64 = 1.5
 const LETTER_PIXELS: f64 = 12.0
 const LEAST_PIXELS: f64 = 10.0
 const LETTER_QUALITY: u64 = 64
-/// A line with an x of fewer pixels than this cannot be read as it is: figures would be six pixels high. Dirt and dotted lines are.
-const NEVER_READ: f64 = 4.8
-/// How much higher than an x the marks of a line are: figures and capitals, and the usual mix of letters with and without a stem.
-const EVEN_HEIGHT: f64 = 1.45
-const MIXED_HEIGHT: f64 = 1.2
+/// And what thin strokes keep that are in no line that was found: pixels for their width. In the boldest of the 15 fonts an x is 3.3 times as high as its
+/// strokes are wide here, so with 3 it has 10 pixels in all of them.
+const STROKE_PIXELS: f64 = 3.0
 /// Letters that make a picture one with writing. Bricks, leaves and hatching give a few dozen by chance.
 const SOME_WRITING: u64 = 60
-/// This share of the letters may be smaller than what counts as the small ones: dots of an i, dirt, a stamp.
-const SMALLER_STILL: u64 = 20
 
 /// The edges of letters suffer first from coarse steps.
 priv fn Detail.quality_for(d: Detail, writing: bool) -> u64 {
@@ -58,12 +54,23 @@ pub struct SeenPicture {
     mask: bool
     /// The page where that is.
     page: u32
+    /// It has to stay as it is.
+    barred: bool = false
     /// Somebody has looked for letters in it.
     looked: bool = false
     /// How many there are, how high an x is among the small ones and in the smallest line, in its pixels.
     letters: u64 = 0
     small: f64 = 0.0
     least: f64 = 0.0
+    /// How wide the thin strokes are that belong to no line, 0 for a picture that is soft all over but for its letters.
+    stroke: f64 = 0.0
+    /// Some of them show by their colour only.
+    hued: bool = false
+    /// Its size in pixels, once it was looked at.
+    across: u64 = 0
+    down: u64 = 0
+    /// Where its soft mask is in the list, counted from 1.
+    soft: u64 = 0
     /// Its samples, as long as there is room for them.
     kept: Option<Samples> = Option.None
 }
@@ -104,6 +111,7 @@ pub fn seen_pictures(mut s: Source, g: Graph) -> Vec<SeenPicture> {
         let hard = s.doc.get(found.dict, "Mask")
         // colours that are mixed with a ground beforehand have to fit their mask, and colours that cut out have to be exact
         let bound = s.doc.objs.array_len(s.doc.get(soft, "Matte")) > 0 || s.doc.objs.array_len(hard) > 0 || (s.doc.get_int(found.dict, "SMaskInData") ?? 0) != 0
+        let own: u64 = 0
         for h in [found.dict, soft] {
             let .Some(info) = s.doc.objs.stream_data(h) else { continue }
             if info.num.to_u64() >= g.item_of.len() || g.item_of[info.num.to_u64()] == 0 {
@@ -113,7 +121,13 @@ pub fn seen_pictures(mut s: Source, g: Graph) -> Vec<SeenPicture> {
             if bound {
                 barred.insert(item, true)
             }
-            if places.lookup(item) is .Some(at) {
+            let at = places.lookup(item) ?? out.len()
+            if h == found.dict {
+                own = at + 1
+            } else if own != 0 && own != at + 1 {
+                out[own - 1].soft = at + 1
+            }
+            if at < out.len() {
                 out[at].width = std.f64.max(out[at].width, largest[k].0)
                 out[at].height = std.f64.max(out[at].height, largest[k].1)
             } else {
@@ -122,8 +136,14 @@ pub fn seen_pictures(mut s: Source, g: Graph) -> Vec<SeenPicture> {
             }
         }
     }
-    // on a layer that is off it may be larger
-    out.filter({ one => !barred.contains(one.item) && gallery.hidden == 0 })
+    if gallery.hidden > 0 {
+        // on a layer that is off it may be larger
+        return []
+    }
+    for k in 0..out.len() {
+        out[k].barred = barred.contains(out[k].item)
+    }
+    out
 }
 
 /// One picture on its way to less detail.
@@ -138,6 +158,9 @@ priv struct Lesser {
     /// Its small letters and its smallest, in its pixels; 0 for a picture without writing, or without a single line of it.
     small: f64
     least: f64
+    /// The width of thin strokes that nobody can name, or 0.
+    stroke: f64
+    hued: bool
     mask: bool
     /// What it takes now.
     now: u64
@@ -152,95 +175,6 @@ pub struct Lessened {
     /// Pixels an inch where it is seen largest, and the quality of JPEG; 0 for one without loss.
     density: f64 = 0.0
     quality: u64 = 0
-}
-
-/// The brightness of a picture, for looking at it.
-priv fn brightness(s: Samples) -> Vec<u8> {
-    if s.parts == 1 {
-        return s.data.clone()
-    }
-    let out: Vec<u8> = Vec.with_capacity(s.width * s.height)
-    for i in 0..s.width * s.height {
-        let at = i * s.parts
-        let v = (77 * s.data[at].to_u32() + 151 * s.data[at + 1].to_u32() + 28 * s.data[at + 2].to_u32()) >> 8
-        // four inks: black covers the others, and all of it is dark where the numbers are high, which does not matter here
-        out.push((if s.parts == 4 { std.num.min(v + s.data[at + 3].to_u32(), 255) } else { v }).to_u8())
-    }
-    out
-}
-
-/// What letters there are in a picture: how many, the height of an x among the small ones, and that in the smallest line.
-@derive(Copy)
-priv struct Letters {
-    count: u64 = 0
-    small: f64 = 0.0
-    least: f64 = 0.0
-}
-
-/// With more lines than this nobody looks which lie in others: then all count, and the picture keeps more than it needs.
-const LINES_COMPARED: u64 = 6000
-
-/// The lines without those that are the white in the letters of other lines: the holes of an e or an R stand in rows as well, and are half as
-/// high as the letters.
-priv fn without_holes(lines: Vec<WritingLine>) -> Vec<WritingLine> {
-    if lines.len() > LINES_COMPARED {
-        return lines.clone()
-    }
-    let out: Vec<WritingLine> = []
-    for a in lines {
-        let own = (a.x1 - a.x0).to_u64() * (a.y1 - a.y0).to_u64()
-        let hole = for b in lines {
-            if b.height * 10 >= a.height * 13 && a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1 {
-                let across = std.num.min(a.x1, b.x1) - std.num.max(a.x0, b.x0)
-                let down = std.num.min(a.y1, b.y1) - std.num.max(a.y0, b.y0)
-                if across.to_u64() * down.to_u64() * 5 >= own * 4 {
-                    break true
-                }
-            }
-        } else {
-            false
-        }
-        if !hole {
-            out.push(a)
-        }
-    }
-    out
-}
-
-priv fn letters_seen_in(s: Samples) -> Letters {
-    let grey = brightness(s)
-    let lines: Vec<WritingLine> = []
-    let spots: Vec<MarkSpot> = []
-    writing_lines(grey, s.width, s.height, mut lines, mut spots)
-    if letters_in(lines) < SOME_WRITING {
-        // a page that was scanned lying on its side
-        let turn: Vec<u8> = Vec.filled(grey.len(), 0u8)
-        for y in 0..s.height {
-            for x in 0..s.width {
-                turn[x * s.height + y] = grey[y * s.width + x]
-            }
-        }
-        let upright: Vec<WritingLine> = []
-        spots.clear()
-        writing_lines(turn, s.height, s.width, mut upright, mut spots)
-        if letters_in(upright) > letters_in(lines) {
-            lines = upright
-        }
-    }
-    lines = without_holes(lines)
-    let out = Letters { count: letters_in(lines) }
-    let seen: u64 = 0
-    let heights: Vec<f64> = lines.map { l => l.height.to_f64() / (if l.even { EVEN_HEIGHT } else { MIXED_HEIGHT }) }
-    for i in sorted_order(lines.len(), { a, b => heights[a] > heights[b] }) {
-        if out.least == 0.0 && heights[i] >= NEVER_READ {
-            out.least = heights[i]
-        }
-        seen += lines[i].letters.to_u64()
-        if out.small == 0.0 && seen * SMALLER_STILL >= out.count {
-            out.small = heights[i]
-        }
-    }
-    out
 }
 
 /// The samples of a picture that can do with less detail; none for one that is not for that.
@@ -260,7 +194,7 @@ priv fn plain_samples(r: Recipe, mask: bool) -> Option<Samples> {
 /// scaled: JPEG needs more for the same, and unpacking it takes seconds. `kept` are its samples, when they are there still.
 priv fn Lesser.make(p: Lesser, kept: Option<Samples>) -> Option<Lessened> {
     let r = p.recipe
-    let quality = if p.least > 0.0 { std.num.max(p.level.quality_for(p.small > 0.0), LETTER_QUALITY) } else { p.level.quality }
+    let quality = if p.least > 0.0 || p.stroke > 0.0 { std.num.max(p.level.quality_for(p.small > 0.0), LETTER_QUALITY) } else { p.level.quality }
     // letters keep the pixels that they need, however many an inch that makes
     let more = p.more
     if p.small > 0.0 {
@@ -268,6 +202,9 @@ priv fn Lesser.make(p: Lesser, kept: Option<Samples>) -> Option<Lessened> {
     }
     if p.least > 0.0 {
         more = std.f64.min(more, p.least / LEAST_PIXELS)
+    }
+    if p.stroke > 0.0 {
+        more = std.f64.min(more, p.stroke / STROKE_PIXELS)
     }
     let scaled = more >= (if p.small > 0.0 { WORTH_SCALING_LETTERS } else { WORTH_SCALING })
     if !scaled && (r.codec == CODEC_JPEG && is_coarse(r, quality) || r.codec == CODEC_JPEG2000 && r.data.len() * 16 < r.width * r.height) {
@@ -288,7 +225,7 @@ priv fn Lesser.make_from(p: Lesser, s: Samples, scaled: bool, more: f64, quality
     let small: Vec<u8> = if scaled { scale_down(s.width, s.height, s.parts, s.data, width, height) } else { [] }
     let data: [u8] = if scaled { small.view_of() } else { s.data.view_of() }
     let mix = if s.parts == 4 && family == SPACE_CMYK { MIX_INKS } else if s.parts == 3 && family != SPACE_LAB && family != SPACE_INKS { MIX_LIGHT } else { MIX_NONE }
-    let file = write_jpeg(width, height, s.parts, data, mix, quality)
+    let file = write_jpeg(width, height, s.parts, data, mix, quality, p.hued)
     let best: Option<Lessened> = .None
     let least = p.now
     // drawings and pictures of text stay sharp without loss, and are small so too
@@ -380,8 +317,11 @@ pub fn Graph.find_letters(g: Graph, mut doc: Document, mut seen: Vec<SeenPicture
         while next < seen.len() && samples < UNPACKED_TOGETHER {
             let k = next
             next += 1
+            if seen[k].barred {
+                continue
+            }
             let .Some(found) = g.recipe_for(mut doc, seen[k]) else { continue }
-            if !take_work(mut budget, 6 * found.0.width * found.0.height) {
+            if !take_work(mut budget, 12 * found.0.width * found.0.height) {
                 break
             }
             samples += found.0.samples()
@@ -389,15 +329,20 @@ pub fn Graph.find_letters(g: Graph, mut doc: Document, mut seen: Vec<SeenPicture
         }
         let made = std.tasks.par_map_dynamic(list, 1) { p =>
             let s = plain_samples(p.1, p.2)
-            let l = if s is .Some(there) && !p.2 { letters_seen_in(there) } else { Letters {} }
+            let l = if s is .Some(there) { letters_seen_in(there) } else { Letters {} }
             (s, l)
         }
         for k in 0..list.len() {
             let at = list[k].0
-            seen[at].looked = made[k].0 is .Some(_)
+            // in a strip of a few rows letters are cut to pieces, and nobody can tell what it shows
+            seen[at].looked = made[k].0 is .Some(_) && std.num.min(list[k].1.width, list[k].1.height) >= PATCH
             seen[at].letters = made[k].1.count
             seen[at].small = made[k].1.small
             seen[at].least = made[k].1.least
+            seen[at].stroke = made[k].1.stroke
+            seen[at].hued = made[k].1.hued
+            seen[at].across = list[k].1.width
+            seen[at].down = list[k].1.height
             if made[k].0 is .Some(s) && s.data.len() <= room {
                 room -= s.data.len()
                 seen[at].kept = .Some(s.clone())
@@ -408,12 +353,12 @@ pub fn Graph.find_letters(g: Graph, mut doc: Document, mut seen: Vec<SeenPicture
     let sums: Map<u32, u64> = []
     let heights: Map<u32, f64> = []
     for one in seen {
-        if one.letters == 0 {
+        if one.letters == 0 || one.mask {
             continue
         }
         sums.insert(one.page, (sums.lookup(one.page) ?? 0) + one.letters)
         if one.letters >= FEW_LETTERS_SEEN {
-            let points = g.points_of(mut doc, one, one.small)
+            let points = one.points_of(one.small)
             heights.insert(one.page, std.f64.min(heights.lookup(one.page) ?? points, points))
         }
     }
@@ -425,19 +370,49 @@ pub fn Graph.find_letters(g: Graph, mut doc: Document, mut seen: Vec<SeenPicture
             seen[k].small = 0.0
         } else if seen[k].letters < FEW_LETTERS_SEEN && heights.lookup(seen[k].page) is .Some(points) {
             // a strip with little in it goes by the rest of its page
-            let one = g.points_of(mut doc, seen[k], 1.0)
+            let one = seen[k].points_of(1.0)
             seen[k].small = if one > 0.0 { points / one } else { 0.0 }
         }
     }
+    join_masks(mut seen)
 }
 
 /// With so many letters a picture says by itself how high they are.
 const FEW_LETTERS_SEEN: u64 = 12
 
 /// How many points `pixels` of a picture are where it is seen largest.
-priv fn Graph.points_of(g: Graph, mut doc: Document, one: SeenPicture, pixels: f64) -> f64 {
-    let rows = if one.kept is .Some(s) { s.height } else if g.recipe_for(mut doc, one) is .Some(found) { found.0.height } else { 1 }
-    pixels * one.height / rows.to_f64()
+priv fn SeenPicture.points_of(one: SeenPicture, pixels: f64) -> f64 {
+    pixels * one.height / std.num.max(one.down, 1).to_f64()
+}
+
+/// The smaller of two sizes, where 0 stands for none.
+pub fn smaller_of(a: f64, b: f64) -> f64 {
+    if a == 0.0 || b == 0.0 { a + b } else { std.f64.min(a, b) }
+}
+
+/// Many programs write a drawing as a dark picture and its letters as the soft mask of it. A mask that shows anything but soft shades stays as it
+/// is, and its picture keeps what the letters of the mask need. Only when both are soft all over is what they show together soft too.
+priv fn join_masks(mut seen: Vec<SeenPicture>) {
+    for k in 0..seen.len() {
+        if seen[k].soft == 0 {
+            continue
+        }
+        let m = seen[k].soft - 1
+        if !seen[m].looked {
+            seen[k].barred = true
+            continue
+        }
+        // from pixels of the mask to those of the picture, which cover the same place
+        let times = std.f64.min(seen[k].across.to_f64() / seen[m].across.to_f64(), seen[k].down.to_f64() / seen[m].down.to_f64())
+        seen[k].small = smaller_of(seen[k].small, seen[m].small * times)
+        seen[k].least = smaller_of(seen[k].least, seen[m].least * times)
+        seen[k].stroke = smaller_of(seen[k].stroke, seen[m].stroke * times)
+    }
+    for k in 0..seen.len() {
+        if seen[k].mask && (seen[k].letters > 0 || seen[k].stroke > 0.0) {
+            seen[k].barred = true
+        }
+    }
 }
 
 /// Makes the pictures with less detail. Nothing changes in the document before `apply`. `find_letters` has to have been there.
@@ -452,7 +427,7 @@ pub fn Graph.shrink_all(g: Graph, mut doc: Document, seen: Vec<SeenPicture>, lev
             let k = next
             next += 1
             // nobody could look into it
-            if !seen[k].looked {
+            if !seen[k].looked || seen[k].barred {
                 continue
             }
             let one = seen[k]
@@ -463,7 +438,7 @@ pub fn Graph.shrink_all(g: Graph, mut doc: Document, seen: Vec<SeenPicture>, lev
             }
             let more = std.f64.min(r.width.to_f64() * 72.0 / std.f64.max(one.width * level.density, 1.0), r.height.to_f64() * 72.0 / std.f64.max(one.height * level.density, 1.0))
             samples += r.samples()
-            list.push(Lesser { place: k, item: one.item, recipe: r, more, level, small: one.small, least: one.least, mask: one.mask, now: g.items[one.item.to_u64()].after, says_bits: found.1 })
+            list.push(Lesser { place: k, item: one.item, recipe: r, more, level, small: one.small, least: one.least, stroke: one.stroke, hued: one.hued, mask: one.mask, now: g.items[one.item.to_u64()].after, says_bits: found.1 })
         }
         let made = std.tasks.par_map_dynamic(list, 1) { p => p.make(seen[p.place].kept) }
         for k in 0..list.len() {

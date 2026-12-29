@@ -609,14 +609,19 @@ layers, attachments and metadata stay. What makes the file smaller:
 **With less detail.** `--for screen` brings pictures to 150 pixels an inch and JPEG quality 70, `--for print` to 300 and 82. How many pixels an inch a picture has
 follows from the largest place where a page draws it, and one with less than half as many again as it needs keeps its size.
 
-A picture with writing in it, such as a scanned page, is measured by its letters instead. The small ones among them keep 12 pixels for the height of an x and the smallest line
-of all 10, however many pixels an inch that makes, and the quality is 8 higher. So a page of ordinary print comes to 150 to 200 pixels an inch, one with small print stays at 300,
-and a photograph goes down to 150. A page that was scanned in strips or halves counts as one. Texture and dirt can look like small letters; such a picture keeps more than it needs.
+**Print keeps the pixels that it needs, and what cannot be told counts as print.** Only a picture that is clearly a photograph, soft all over, goes down to these
+numbers. Lines of letters are looked for upright and turned by a quarter, also in soft masks. The small letters among them keep 12 pixels for the height of an x and the smallest line of all 10,
+however many pixels an inch that makes, and the quality is 8 higher. Everything else with thin strokes keeps what letters with such strokes would need: slanted print, handwriting, figures that touch,
+letters that only their colour shows, but also hair, grass and dirt. A mask with anything but soft shades in it stays as it is, and so does a picture less than 32 pixels wide or high. So a page of
+ordinary print comes to 150 to 200 pixels an inch, one with small print stays at 300, and a soft photograph goes down to 150. A page that was scanned in strips or halves counts as one.
 
-**This also holds for `--max-size`: no size that is asked for makes letters smaller than that, and the quality of JPEG stays at 64 or more where there are any.** With less, a figure can
-turn into another one without anybody noticing. Measured with 98,575 figures of known value on 69 made-up scans, with 15 fonts, blur and noise: at the smallest size that is allowed a program for reading
-scans took 9 of them for others, all on three pages with narrow or tiny print that had kept all their pixels. Of the words that such a program reads with certainty in 20 real scans it finds 98 in a hundred
-again after `--for screen`, and 96 when the same scan is only drawn anew. Letters are looked for by their shape; handwriting and letters that touch may not be found, so compare before you throw the scan away.
+**This also holds for `--max-size`: no size that is asked for makes print smaller than that, and the quality of JPEG stays at 64 or more.** With less, a figure can
+turn into another one without anybody noticing. Measured with 98,575 figures of known value on 69 made-up scans, with 15 fonts, blur and noise: at
+the smallest size that is allowed a program for reading scans took 9 of them for others, all on three pages with narrow or tiny print that had kept all their pixels. In 20 real scans it reads 99 of a hundred words again that it
+read with certainty before `--for screen`, and 96 when the same scan is only drawn anew; on 60 pages with words in soft masks it reads 99 of a hundred figures again at the smallest size.
+
+What is not seen: ink that is less than about 20 of 255 levels darker or lighter than the paper, and as weak a colour on a ground of the same brightness. That can hardly be read, but where it
+matters, as with a worn stamp or pencil, compare before you throw the scan away.
 
 Pictures of text and drawings stay without loss when that is about as short. These always stay as they
 are: pictures of one bit, those with a palette or with 16 bits, those with a colour that is not painted, and those that no page draws. When a layer is switched
@@ -624,7 +629,7 @@ off, all pictures keep their size. `--for archive` changes no pixel and takes ab
 smaller: it looks for the shortest packing, and writes JPEG pictures in passes (progressive), which take a viewer a little more time to open.
 
 `--max-size` takes `5MB`, `800KB` or a number of bytes; a megabyte is a million bytes here, so that the limit is kept by either count. If the file fits without
-loss, nothing is lost. Else the most detail that fits is looked for, not more than `--for` allows. Photographs go down to 72 pixels an inch and quality 36, pictures with letters only as far as
+loss, nothing is lost. Else the most detail that fits is looked for, not more than `--for` allows. Photographs go down to 72 pixels an inch and quality 36, all others only as far as
 is said above. When that does not fit, the status is 4, the message says how small the file gets, and nothing is written.
 
 **Output.** For each file its size before and after, and where the bytes were and are: pictures, fonts, content of pages, and all other objects. `--json` gives one object, or
