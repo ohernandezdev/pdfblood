@@ -51,6 +51,8 @@ pub struct Carried {
     lower: std.SecureMap<u64, u32> = carry_map()
     upper: std.SecureMap<u64, u32> = carry_map()
     steps: u64 = CARRY_STEPS
+    /// The file is about persons: a surname or first name of one of them by itself is that person.
+    persons: bool = false
 }
 
 /// The keys come from the file, which could choose them to be alike.
@@ -407,7 +409,10 @@ priv fn Carried.spread_over(mut c: Carried, x: PiiLexicon, s: PiiSheet, cells: b
             let first = carried_at(c.firsts, w.hash)
             if first > 0 && w.form & TOKEN_CAPITAL != 0 {
                 let name = c.names[first.to_u64() - 1]
-                found.push(PiiHit { from: w.from, to: w.to, kind: name.kind, sure: SURE_LOW, how: HOW_SAME, phrase: NO_PHRASE, cells })
+                // in papers about persons it is one of them, unless another word with a capital makes it somebody else
+                let other = k + 1 < n && s.gap(k) == 0 && s.t.byte_at(w.to.to_u64()) == ' ' && s.tokens[k + 1].form & TOKEN_CAPITAL != 0 && !x.is_word(s.tokens[k + 1].hash)
+                let own = c.persons && !other && w.form & TOKEN_WORD != 0 && x.first_name(w.hash) == 2 && !c.is_common(w.hash)
+                found.push(PiiHit { from: w.from, to: w.to, kind: name.kind, sure: if own { SURE_MEDIUM } else { SURE_LOW }, how: HOW_SAME, phrase: NO_PHRASE, cells })
             }
         }
     }
@@ -475,6 +480,17 @@ priv fn PiiSheet.value_end(s: PiiSheet, k: u64, v: CarriedValue) -> Option<u64> 
         return .None
     }
     .Some(i)
+}
+
+/// Whether word `k` is the first of a sentence or a line, where every word has a capital.
+priv fn PiiSheet.begins_sentence(s: PiiSheet, k: u64) -> bool {
+    let from = s.tokens[k].from.to_u64()
+    if from < 2 {
+        return true
+    }
+    let b = s.t.norm[from - 1]
+    let c = s.t.norm[from - 2]
+    b < ' ' || b == ' ' && (c == '.' || c == '!' || c == '?' || c == ':') && !(k > 0 && s.tokens[k - 1].to - s.tokens[k - 1].from <= 2)
 }
 
 /// Whether the words around one are in capitals too, so that its own say nothing.
@@ -554,7 +570,7 @@ priv fn PiiSheet.around(s: PiiSheet, c: Carried, x: PiiLexicon, k: u64, last: u6
     let relative = false
     if matched == 0 && capital && k > 0 && s.gap(k - 1) == 0 && s.t.norm[s.tokens[k - 1].to.to_u64()] == ' ' {
         let p = s.tokens[k - 1]
-        if p.to - p.from > 2 && p.form & TOKEN_CAPITAL != 0 && p.form & TOKEN_DIGITS == 0 && !x.is_word(p.hash) && !x.titles.contains(p.hash) && !name.holds(p.hash) && !is_one_of(p.hash, LEAD_WORDS) && !is_one_of(p.hash, FIRM_WORDS) && !s.begins_label(k - 1) && (x.first_name(p.hash) == 2 || name.clear && !c.is_common(p.hash) && !c.is_common(name.surname.hash)) {
+        if p.to - p.from > 2 && p.form & TOKEN_CAPITAL != 0 && p.form & TOKEN_DIGITS == 0 && !x.is_word(p.hash) && !x.titles.contains(p.hash) && !name.holds(p.hash) && !is_one_of(p.hash, LEAD_WORDS) && !is_one_of(p.hash, FIRM_WORDS) && !s.begins_label(k - 1) && (x.first_name(p.hash) == 2 || (name.clear || c.persons) && !c.is_common(p.hash) && !c.is_common(name.surname.hash)) {
             relative = true
             from = k - 1
         }
@@ -570,7 +586,10 @@ priv fn PiiSheet.around(s: PiiSheet, c: Carried, x: PiiLexicon, k: u64, last: u6
         SURE_MEDIUM
     } else {
         let next = last + 1 < n && s.gap(last) == 0 && (x.streets.lookup(s.tokens[last + 1].hash) == .Some(true) || is_one_of(s.tokens[last + 1].hash, FIRM_WORDS)) && s.tokens[last + 1].form & TOKEN_CAPITAL != 0
-        if next || !name.clear || c.is_common(name.surname.hash) || name.surname.long < 3 || name.surname.long < 5 && w.form & TOKEN_ALL_CAPITALS != 0 && !s.all_capitals(from) || x.common.contains(name.surname.hash) || x.no_name.contains(name.surname.hash) { SURE_LOW } else { SURE_MEDIUM }
+        let own = c.persons && !next && name.given.len() > 0 && name.surname.long > 2 && !x.no_name.contains(name.surname.hash) && !c.is_common(name.surname.hash) && !s.begins_sentence(from) && s.tokens[last].form & TOKEN_WORD != 0
+        if own {
+            SURE_MEDIUM
+        } else if next || !name.clear || c.is_common(name.surname.hash) || name.surname.long < 3 || name.surname.long < 5 && w.form & TOKEN_ALL_CAPITALS != 0 && !s.all_capitals(from) || x.common.contains(name.surname.hash) || x.no_name.contains(name.surname.hash) { SURE_LOW } else { SURE_MEDIUM }
     }
     // the parent of a child has its surname, and is none
     let kind: u8 = if name.kind == PII_MINOR && (relative || titled) { PII_NAME } else { name.kind }

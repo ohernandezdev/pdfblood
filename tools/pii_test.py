@@ -140,11 +140,11 @@ def names() -> None:
     path = save("names.pdf", pages(lines(
         (30, 750, "Patient Name: Marisol Q. Vandermeer"), (30, 730, "Ms. Vandermeer came with M. Vandermeer and VANDERMEER, MARISOL."), (30, 700, "It was Vander-"), (30, 688, "meer who said so. Marisol left."),
         (30, 660, "Vandermeer Street is a street."), (30, 640, "The Halloran file, ref. HX 77 - 12, is closed.")), lines((30, 700, "vandermeer in small letters"))))
-    check("names", brief(finds(path)), ["name:Marisol Q. Vandermeer", "name:Vandermeer", "name:M. Vandermeer", "name:VANDERMEER, MARISOL", "name:Vander- meer"])
+    check("names", brief(finds(path)), ["name:Marisol Q. Vandermeer", "name:Vandermeer", "name:M. Vandermeer", "name:VANDERMEER, MARISOL", "name:Vander- meer", "name:Marisol"])
     low = [f["value"] for f in finds(path, "--sure", "low")["findings"] if f["sure"] == "low"]
-    check("less sure names", low, ["Marisol", "Vandermeer"])
+    check("less sure names", low, ["Vandermeer"])
     same = finds(path)["findings"]
-    check("same as the first", [f.get("same_as") for f in same], [None, None, 1, 1, 1])
+    check("same as the first", [f.get("same_as") for f in same], [None, None, 1, 1, 1, None])
     check("given", [b for b in brief(finds(path, "--text", "Halloran", "--text", "hx7712")) if b.startswith("text")], ["text:Halloran", "text:HX 77 - 12"])
     out, err = run(path, "--text-file", "-", "--json", given="Halloran\r\n\r\nNobody Here\r\n".encode("utf-16"))
     check("given in a file", [f["type"] for f in json.loads(out)["findings"] if f["type"] == "text"], ["text"])
