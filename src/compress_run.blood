@@ -2,8 +2,16 @@
 // writes the result.
 namespace pdfblood
 
-/// Data that is worked on at the same time, in bytes as they are in the file. Unpacked it can be many times that.
-const PACKED_TOGETHER: u64 = 33_554_432
+/// What the streams that are worked on at the same time may take, by a guess of what each does.
+const PACKED_TOGETHER: u64 = 201_326_592
+/// Work that may go into one file, in bytes and samples unpacked: this much, and more for each of its bytes. Real files take less than
+/// 100 for each; data that was made to unpack to a thousand times its size stays as it is from there on.
+const MOST_WORK: u64 = 8_000_000_000
+const MOST_WORK_PER_BYTE: u64 = 400
+
+pub fn most_work(size: u64) -> u64 {
+    MOST_WORK + MOST_WORK_PER_BYTE * size
+}
 
 /// How the last filter of a chain is one for pictures.
 priv fn codec_of(mut doc: Document, h: u32, steps: Vec<FilterStep>) -> u8 {
@@ -79,8 +87,7 @@ priv fn Graph.parcel(mut g: Graph, mut doc: Document, i: u64, archival: bool, th
 /// Packs all streams, many at a time.
 priv fn Graph.pack_all(mut g: Graph, mut doc: Document, archival: bool, thorough: bool) needs { std.tasks.Tasks } {
     let next: u64 = 0
-    // the same data is packed once
-    let met: Map<u64, u32> = []
+    let left = most_work(doc.data.len())
     while next < g.items.len() {
         let parcels: Vec<Parcel> = []
         let size: u64 = 0
@@ -89,8 +96,10 @@ priv fn Graph.pack_all(mut g: Graph, mut doc: Document, archival: bool, thorough
                 let scanned = doc.scanned
                 let mark = doc.pass_by()
                 if g.parcel(mut doc, next, archival, thorough) is .Some(p) {
-                    size += p.raw.len()
-                    parcels.push(p)
+                    if left > 0 {
+                        size += p.cost()
+                        parcels.push(p)
+                    }
                 }
                 doc.let_go(mark, scanned)
             }
@@ -98,13 +107,15 @@ priv fn Graph.pack_all(mut g: Graph, mut doc: Document, archival: bool, thorough
         }
         let made = std.tasks.par_map_dynamic(parcels, 1) { p => p.pack() }
         for k in 0..parcels.len() {
-            if made[k] is .Some(r) {
+            left -= std.num.min(left, made[k].work)
+            if made[k].better is .Some(r) {
                 let i = parcels[k].item.to_u64()
                 g.items[i].digest = std.hash.xxh64(r.data, 1)
                 g.repack(i, r.data.clone(), r.entries)
             }
         }
     }
+    g.limited = left == 0
 }
 
 /// The data of an item as it goes into the new file, for comparing.
@@ -277,6 +288,9 @@ priv fn Graph.measure(mut g: Graph, mut s: Source, options: PdfWriterOptions) ->
 priv fn Graph.left_out(g: Graph, mut r: Outcome, job: Job, needed: Vec<bool>) {
     if g.thumbnails > 0 {
         r.note(job, "left out: ${if g.thumbnails == 1 { "1 small picture of a page" } else { "${g.thumbnails} small pictures of pages" }}, which viewers make themselves")
+    }
+    if g.limited {
+        r.note(job, "the data of this file unpacks to far more than its size: some of it stays as it was")
     }
     if g.private_data > 0 {
         r.note(job, "left out: private data of the programs that made the file")

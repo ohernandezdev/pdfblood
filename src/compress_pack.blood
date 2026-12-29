@@ -32,10 +32,16 @@ pub const STAYS_NONE: u8 = 0
 pub const STAYS_JPEG: u8 = 1
 pub const STAYS_CODED: u8 = 2
 
-/// What came of a parcel; none when the stream is best left as it is.
+/// New data for a stream, and the entries that say how it is packed.
 pub struct Repacked {
     data: Vec<u8>
     entries: Vec<u8>
+}
+
+/// What came of a parcel: none when the stream is best left as it is. And how many bytes went through it.
+pub struct Packing {
+    better: Option<Repacked>
+    work: u64
 }
 
 pub fn size_entries(width: u64, height: u64) -> Vec<u8> {
@@ -47,14 +53,28 @@ pub fn size_entries(width: u64, height: u64) -> Vec<u8> {
     out
 }
 
-/// New data, if there is better.
-pub fn Parcel.pack(p: Parcel) -> Option<Repacked> {
+/// About how much memory it takes to work on it, in bytes.
+pub fn Parcel.cost(p: Parcel) -> u64 {
+    if p.width > 0 && p.codec == STAYS_JPEG {
+        // two bytes for each coefficient of up to four parts
+        p.raw.len() + 4 * p.width * p.height
+    } else if p.width > 0 && p.codec == STAYS_NONE {
+        // the samples and two arrangements of them
+        p.raw.len() + std.num.min(p.width * p.height * p.bits / 2, 3 * MAX_STREAM)
+    } else {
+        10 * p.raw.len()
+    }
+}
+
+/// Looks for a shorter way to pack it.
+pub fn Parcel.pack(p: Parcel) -> Packing {
     let status: u32 = 0
     let coded = if p.codec == STAYS_NONE { p.steps.len() } else { p.steps.len() - 1 }
     let plain: Vec<u8> = if coded == 0 { p.raw.clone() } else { decode_chain(p.raw, p.steps.view_of()[0..coded], MAX_STREAM, mut status) }
+    let work = plain.len() + (if p.codec == STAYS_JPEG { p.width * p.height } else { 0 })
     // what is damaged stays as it is: a reader may make more of it than we do
     if status & ~DECODE_CHECKED != 0 || p.open {
-        return .None
+        return Packing { better: .None, work }
     }
     let best = p.raw.len() + p.entries_len
     if p.font && slim_font(plain, p.upright) is .Some(slim) {
@@ -69,9 +89,9 @@ pub fn Parcel.pack(p: Parcel) -> Option<Repacked> {
             put(mut entries, "/Length1")
             put_int(mut entries, plain.len().to_i64())
         }
-        return .Some(Repacked { data: r.data.clone(), entries })
+        return Packing { better: .Some(Repacked { data: r.data.clone(), entries }), work }
     }
-    found
+    Packing { better: found, work }
 }
 
 /// Packs data that has no filters any more; none when that takes no less than `best` bytes.
