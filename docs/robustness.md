@@ -45,7 +45,7 @@ What `encrypt` writes is made of random numbers of the system: the key of the fi
 AES runs without tables that are looked up by secret bytes, so that its time does not depend on the key, and keys and passwords are overwritten when they are no longer
 needed; copies that the compiler or the system keep in registers and buffers are out of reach. How long the hash of a password takes depends on the password, as the standard has it. The cryptography is unaudited.
 
-`tools/lock_test.py` opens what `encrypt` writes with a decryption that was written for the test by the standard alone, and `tests/locked` holds files that seven
+`tools/lock_test.py` opens what `encrypt` writes with a decryption that was written for the test by the standard alone, and `tests/locked` holds files that six
 other programs have locked. `tools/compress_test.py` compares what `compress` writes with what went in, and `tools/compress_fuzz.py` damages files and runs all three commands over them.
 
 ## Pages of HTML

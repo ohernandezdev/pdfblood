@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """End-to-end tests of encrypt and decrypt. What encrypt writes is opened here by the standard alone (ISO 32000-2, §7.6),
-with a decryption written for this test, and files locked by seven other programs (tests/locked) are opened. Run from the root of
+with a decryption written for this test, and files locked by six other programs (tests/locked) are opened. Run from the root of
 the repository after building ./pdfblood; words choose groups, such as `prompt refused`."""
 
 import hashlib
