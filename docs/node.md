@@ -641,7 +641,7 @@ cp node_modules/pdfblood-linux-x64/pdfblood dist/
 
 ## In browsers and on the edge
 
-`import { open } from 'pdfblood'` gives the same functions there, with the same results, from a WebAssembly module of 5.9 MB, 2.7 MB with gzip. Bundlers choose it by the
+`import { open } from 'pdfblood'` gives the same functions there, with the same results, from a WebAssembly module of 6.1 MB, 2.8 MB with gzip. Bundlers choose it by the
 conditions `browser`, `workerd` and `edge-light` of the package. `import { open } from 'pdfblood/wasm'` asks for it anywhere, also in Node.js, Bun and Deno.
 
 **Cloudflare Workers.** Nothing to set for `wrangler dev` and `wrangler deploy`, and no `nodejs_compat`:
