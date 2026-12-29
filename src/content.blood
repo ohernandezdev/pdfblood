@@ -175,6 +175,8 @@ pub struct PageContent {
     moments: Vec<Moment> = []
     /// Its pictures, those that nobody sees too, and for each of `shapes` what it is painted over.
     drawn: Vec<ShownPicture> = []
+    /// Of `drawn` the stencils that are written inside the content, with their entries and data.
+    stencils: Vec<InnerStencil> = []
     painted: Vec<Painted> = []
     /// What is painted so that nothing under it is seen, and the outlines that clip: each with the one around it.
     coverings: Vec<Covering> = []
@@ -202,6 +204,12 @@ pub struct DrawnPath {
     starts: Vec<u32> = []
     /// By the rule of odd and even; else by that of the winding number.
     even: bool = false
+}
+
+pub struct InnerStencil {
+    drawn: u32
+    dict: u32
+    data: Vec<u8>
 }
 
 /// A shading that is painted by itself: visit, operator, what clipping leaves, its clip and its time.
@@ -2344,6 +2352,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
     let rules = doc.rules
     let pos = from
     let inline_mark: u64 = floor
+    let inline_from: u64 = 0
     while pos < d.len() {
         let c = d[pos]
         if c == 32 || c == 10 || c == 13 || c == 9 || c == 0 || c == 12 || c == 11 {
@@ -2700,6 +2709,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                 it.state.ly = 0.0
             } else if c == 'B' && second == 'I' {
                 inline_mark = it.operands.len()
+                inline_from = end
             } else if c == 'I' && second == 'D' {
                 let mark = if inline_mark > it.operands.len() { it.operands.len() } else { inline_mark }
                 let known = rules.has(RULE_INLINE_IMAGES)
@@ -2707,7 +2717,22 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                 let image = if known { it.inline_entries(mark, mut doc, resources) } else { InlineImage {} }
                 it.clear_stack(mark)
                 inline_mark = floor
-                it.image(IMAGE_UNKNOWN, 0, false, mut page, doc.limits.shapes)
+                let sheer = false
+                if it.says && inline_from > 0 {
+                    // it goes by the place of its first word
+                    it.op = inline_from.to_u32()
+                    let (dict, from, to, _) = inline_parts(mut doc, d, inline_from, resources)
+                    if doc.objs.boolean(doc.get(dict, "ImageMask")) ?? false {
+                        sheer = true
+                        page.stencils.push(InnerStencil { drawn: page.drawn.len().to_u32(), dict, data: d[from..to].to_vec() })
+                    }
+                }
+                let before = page.images.len()
+                it.image(IMAGE_UNKNOWN, 0, sheer, mut page, doc.limits.shapes)
+                if sheer && page.images.len() > before {
+                    // what reads the page takes all of these alike
+                    page.images[page.images.len() - 1].sheer = false
+                }
                 if known {
                     let found = inline_end(mut doc, d, end, image)
                     pos = found.0

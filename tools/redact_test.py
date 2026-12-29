@@ -738,7 +738,7 @@ def test_covers():
         "round corners": ("0 g 64 650 m 456 650 l 460 650 460 654 460 654 c 460 706 l 460 710 456 710 456 710 c 64 710 l 60 710 60 706 60 706 c 60 654 l 60 650 64 650 64 650 c f", 1),
         "sides that are off by a point": ("0 g 60 650 m 460 651 l 461 710 l 59 709 l h f", 1), "a box that is not closed": ("0 g 60 650 m 460 650 l 460 710 l 60 710 l f", 1),
         "an ellipse": ("0 g 20 680 m 20 760 500 760 500 680 c 500 600 20 600 20 680 c f", 1), "a stroke of a pen": ("0 G 60 w 60 680 m 460 680 l S", 1), "a bent stroke": ("0 G 50 w 1 J 50 670 m 200 690 l 470 675 l S", 1),
-        "a picture": ("q 400 0 0 60 60 650 cm /One Do Q", 1), "a stencil": ("q 0 g 400 0 0 60 60 650 cm /Stencil Do Q", 1), "a shading": ("q 60 650 400 60 re W n /S sh Q", 1), "black that multiplies": ("q /Dark gs 0 g 60 650 400 60 re f Q", 1),
+        "a picture": ("q 400 0 0 60 60 650 cm /One Do Q", 1), "a stencil": ("q 0 g 400 0 0 60 60 650 cm /Stencil Do Q", 1), "a shading": ("q 60 650 400 60 re W n /S sh Q", 1), "a stencil in the content": ("q 0 g 400 0 0 60 60 650 cm BI /W 1 /H 1 /IM true /BPC 1 /F /AHx ID 00> EI Q", 1), "a clear one": ("q 0 g 400 0 0 60 60 650 cm BI /W 1 /H 1 /IM true /BPC 1 /F /AHx ID 80> EI Q", 0), "black that multiplies": ("q /Dark gs 0 g 60 650 400 60 re f Q", 1),
         "two halves": ("0 g 60 650 200 60 re 260 650 200 60 re f", 1), "a form": ("/Box Do", 1), "blocks of ink": ("0 g BT /H 12 Tf 72 672 Td (x) Tj ET 60 650 400 60 re f", 1),
         "half clear": ("q /Half gs 0 g 60 650 400 60 re f Q", 0), "yellow that multiplies": ("q /Dark gs 1 1 0 rg 60 650 400 60 re f Q", 0), "a frame": ("0 g 60 650 400 60 re 62 652 396 56 re f*", 0), "a frame by its turns": ("0 g 60 650 400 60 re 62 652 m 62 708 l 458 708 l 458 652 l h f", 0),
         "clipped away": ("q 0 0 40 40 re W n 0 g 60 650 400 60 re f Q", 0), "beside it": ("0 g 60 500 400 60 re f", 0), "a thin line": ("60 676 400 2 re f", 0),
@@ -767,6 +767,12 @@ def test_covers():
     r = redact("covers: seen in part", "cover.pdf", "cover.out.pdf", "--under-boxes")
     data = bytes_of("cover.out.pdf")
     check("covers: seen in part", data.count(b" c\n") >= 4 and A[0] in run("text", "cover.out.pdf").stdout.decode(), (data[:300], r.stderr))
+    # a picture that is written inside the content loses what lies under a box as well
+    row = "".join("%02x" % (37 * i % 200 + 20) for i in range(60))
+    page_doc(f"q 400 0 0 60 60 650 cm BI /W 60 /H 10 /BPC 8 /CS /G /F /AHx ID {row * 10}> EI Q 60 650 200 60 re f").write("cover.pdf")
+    r = redact("covers: a picture in the content", "cover.pdf", "cover.out.pdf", "--under-boxes")
+    after = next(samples_of(v) for _, v in objects(Pdf((WORK / "cover.out.pdf").read_bytes())) if hasattr(v, "data") and v.get("Width") == 60)
+    check("covers: a picture in the content", len(set(after[122:148])) == 1 and after[155:178] == bytes.fromhex(row)[35:58], (after[120:180].hex(), r.stderr))
     # a dry run and the list for programs name the place
     page_doc(f"BT /H 14 Tf 72 672 Td ({A[0]}) Tj ET 60 650 400 60 re f").write("cover.pdf")
     r = run("redact", "cover.pdf", "--under-boxes", "--dry-run", "--json")
@@ -796,7 +802,7 @@ def test_cover_notes():
     """Annotations that hide: with a drawing or without one; one that is hidden itself, one in part clear; a note under a later one; and proposed redactions."""
     look = "<</Type/XObject/Subtype/Form/BBox[60 650 460 710]>>"
     for name, note, hides in (
-        ("a square with its drawing", "/Subtype/Square/IC[0 0 0]/AP<</N {look}>>", 1), ("a square without", "/Subtype/Square/IC[1 1 1]", 1), ("a square without a ground", "/Subtype/Square/C[0 0 0]", 0), ("a hidden square", "/Subtype/Square/IC[0 0 0]/F 2", 0),
+        ("a square with its drawing", "/Subtype/Square/IC[0 0 0]/AP<</N {look}>>", 1), ("a square without", "/Subtype/Square/IC[1 1 1]", 1), ("a square without a ground", "/Subtype/Square/C[0 0 0]", 0), ("a hidden square", "/Subtype/Square/IC[0 0 0]/F 2", 0), ("a hidden square with its drawing", "/Subtype/Square/IC[0 0 0]/F 6/AP<</N {look}>>", 0),
         ("a clear square", "/Subtype/Square/IC[0 0 0]/CA .4", 0), ("a circle", "/Subtype/Circle/IC[0 0 0]", 1), ("a stroke", "/Subtype/Ink/C[0 0 0]/BS<</W 58>>/InkList[[60 680 200 681 460 680]]", 1), ("a black marker", "/Subtype/Highlight/C[0 0 0]/QuadPoints[60 710 460 710 60 650 460 650]", 1),
         ("a yellow marker", "/Subtype/Highlight/C[1 1 0]/QuadPoints[60 710 460 710 60 650 460 650]", 0), ("a proposed redaction", "/Subtype/Redact/QuadPoints[60 710 460 710 60 650 460 650]", 1),
     ):

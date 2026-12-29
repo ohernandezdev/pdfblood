@@ -324,12 +324,19 @@ const MASK_SHARE: f64 = 0.75
 /// Where a picture with a mask is opaque, as boxes in its unit square; all of it when it has none.
 @inline(never)
 priv fn Redactor.opaque_parts(mut r: Redactor, mut doc: Document, object: u32) -> Vec<Box4> {
-    let whole: Vec<Box4> = [Box4 { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }]
     if r.opaque.get_view(object) is .Some(known) {
         return known.map { b => b }
     }
-    let out = whole
-    if alpha_of_picture(mut doc, object) is .Some(a) {
+    let out = opaque_of(alpha_of_picture(mut doc, object))
+    r.opaque.insert(object, out.clone())
+    out
+}
+
+/// The parts of its unit square that a picture hides with this opacity: all of it without one.
+@inline(never)
+priv fn opaque_of(alpha: Option<Alpha>) -> Vec<Box4> {
+    let out: Vec<Box4> = [Box4 { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }]
+    if alpha is .Some(a) {
         out = []
         let across = std.num.min(a.width, MASK_CELLS)
         let down = std.num.min(a.height, MASK_CELLS)
@@ -364,7 +371,6 @@ priv fn Redactor.opaque_parts(mut r: Redactor, mut doc: Document, object: u32) -
             }
         }
     }
-    r.opaque.insert(object, out.clone())
     out
 }
 
@@ -380,7 +386,13 @@ pub fn alpha_of_picture(mut doc: Document, object: u32) -> Option<Alpha> {
         return .None
     }
     let raw: Vec<u8> = if doc.objs.stream_data(mask) is .Some(info) { doc.raw_stream(mask, info) } else { [] }
-    let made = try recipe_of(mut doc, mask, raw, 0, 1)
+    alpha_of_mask(mut doc, mask, raw)
+}
+
+/// The opacity that a mask says, by its entries and data.
+@inline(never)
+priv fn alpha_of_mask(mut doc: Document, mask: u32, raw: Vec<u8>) -> Option<Alpha> {
+    let made = try recipe_of(mut doc, mask, raw.clone(), 0, 1)
     let .Ok(recipe) = move made else { return .None }
     let left = MAX_MADE * 2
     let trouble = Made {}
@@ -429,6 +441,7 @@ pub fn Redactor.find_covers(mut r: Redactor, mut doc: Document, page: PageConten
         }
         r.add_cover(mut doc, page, parts, c.clip, c.gaps, SceneCounts { letters: first.letters + c.after, shapes: first.shapes + c.over, pictures: first.pictures + c.drawn, time: first.time + c.time }, first.time)
     }
+    let stencil: u64 = 0
     for k in 0..page.drawn.len() {
         let d = page.drawn[k]
         if !d.hides || d.seen.x1 - d.seen.x0 < LEAST_COVER || d.seen.y1 - d.seen.y0 < LEAST_COVER {
@@ -442,6 +455,14 @@ pub fn Redactor.find_covers(mut r: Redactor, mut doc: Document, page: PageConten
         let opaque: Vec<Box4> = [Box4 { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }]
         if d.object != 0 && d.sheer {
             opaque = r.opaque_parts(mut doc, d.object)
+        } else if d.sheer {
+            // they are in the order of `drawn`
+            while stencil < page.stencils.len() && page.stencils[stencil].drawn.to_u64() < k {
+                stencil += 1
+            }
+            if stencil < page.stencils.len() && page.stencils[stencil].drawn.to_u64() == k {
+                opaque = opaque_of(alpha_of_mask(mut doc, page.stencils[stencil].dict, page.stencils[stencil].data.clone()))
+            }
         }
         for b in opaque {
             outline.starts.push(outline.points.len().to_u32())
@@ -528,7 +549,7 @@ pub fn Redactor.add_cover(mut r: Redactor, mut doc: Document, page: PageContent,
     }
     let cover = Cover { page: r.page, boxes, around: all, after: order.letters, over: order.shapes, drawn: order.pictures, time: order.time, since, clips: chain_of(page, clip), gaps }
     for i in 0..std.num.min(order.letters.to_u64(), r.so_far.letters.len()) {
-        cover.letters += if cover.hides(r.so_far.letters[i]) { 1 } else { 0 }
+        cover.letters += if cover.hides(r.so_far.letters[i], r.least_hidden) { 1 } else { 0 }
     }
     for i in 0..std.num.min(order.pictures.to_u64(), r.so_far.pictures.len()) {
         cover.pictures = cover.pictures || cover.lies_on(r.so_far.pictures[i])
@@ -544,15 +565,15 @@ pub fn Redactor.add_cover(mut r: Redactor, mut doc: Document, page: PageContent,
 /// An outline of which a cover hides this much goes; one of which it hides less is seen, stays whole, and is told.
 pub const COVERED_SHARE: f64 = 0.97
 /// The same for a letter, of which the part between the lines counts, and for an annotation.
-const HIDDEN_SHARE: f64 = 0.5
+pub const HIDDEN_SHARE: f64 = 0.5
 
 /// Whether a letter lies under it: most of it does, and not only a stroke of a pen that crosses it.
-pub fn Cover.hides(c: Cover, b: Box4) -> bool {
+pub fn Cover.hides(c: Cover, b: Box4, least: f64) -> bool {
     if b.x1 <= b.x0 || !overlaps(b, c.around) {
         return false
     }
     let part = 0.25 * (b.y1 - b.y0)
-    c.share_of(Box4 { x0: b.x0, y0: b.y0 + part, x1: b.x1, y1: b.y1 - part }) >= HIDDEN_SHARE
+    c.share_of(Box4 { x0: b.x0, y0: b.y0 + part, x1: b.x1, y1: b.y1 - part }) >= least
 }
 
 /// Whether it hides enough of a picture to hold a word.
@@ -608,7 +629,7 @@ pub fn Scene.lay_covers(mut s: Scene, covers: Vec<Cover>, before: SceneCounts) {
         }
         for i in 0..std.num.min(own.after.to_u64(), s.page.chars.len()) {
             let c = s.page.chars[i]
-            if own.hides(Box4 { x0: c.x0, y0: c.top, x1: std.f64.max(c.x1, c.x0 + 0.01), y1: std.f64.max(c.bottom, c.top + 0.01) }) {
+            if own.hides(Box4 { x0: c.x0, y0: c.top, x1: std.f64.max(c.x1, c.x0 + 0.01), y1: std.f64.max(c.bottom, c.top + 0.01) }, HIDDEN_SHARE) {
                 s.plan.deeds[i] = DEED_DROP
             }
         }
