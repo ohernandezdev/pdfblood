@@ -9,8 +9,9 @@ From the npm tarball copy wasm/{browser.mjs,core.mjs,pdfblood.wasm},
 LICENSE and THIRD_PARTY.md into engine/. Keep these five files together.
 
 To check the reader, start with an empty browser cache and watch Network.
-No worker, sample or engine should load until a PDF is selected or dropped,
-or the sample button is pressed. After the first result, go offline.
+No worker, sample, viewer or engine should load until a PDF is selected
+or dropped, the sample button is pressed or HTML to PDF is selected.
+After the first result, go offline.
 Switch formats, drop a non-PDF, then drop a PDF and try the sample again.
 Expect a readable error for the non-PDF and local results for both PDFs.
 
@@ -50,3 +51,20 @@ original mark. mark.svg removes only the background and extra space.
 Check both motion preferences and the WebGL fallback. In still mode
 the race is already complete and the time table is open. The copy,
 file, command and format controls work in either mode.
+
+## Printing
+
+The editor passes plain text to fromHtml in the same worker as the
+reader. It never inserts that HTML into the DOM. Only the fonts supplied
+by the module and the input are available. The demo accepts 500,000
+UTF-16 code units and stops the worker after 30 seconds per request.
+
+The preview renders the bytes of the download. It uses Mozilla PDF.js
+under Apache-2.0, solely as a viewer for the newly generated PDF.
+Copy build/pdf.min.mjs, build/pdf.worker.min.mjs and LICENSE unmodified
+from pdfjs-dist@6.5.438 into viewer/. Load it with the first demo request
+to keep both directions available offline. No external fonts or services.
+
+Change the invoice, try a document with a page break, visit both pages
+and download. Read that file in the other direction and compare the text.
+An empty input should clear the download. Reset should restore the invoice.

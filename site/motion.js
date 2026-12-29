@@ -396,7 +396,7 @@ const render = {
     const fixed = still || paused
     command(fixed ? Math.max(0,showing) : Math.floor(t/5)%commands.length, fixed ? 10 : t%5)
   },
-  try: (t,drops) => { if (privatePage) bleed(privatePage,t,drops) }
+  try: (t,drops) => { if (privatePage && !select('#reader').hidden) bleed(privatePage,t,drops) }
 }
 // The meniscus moves between the actual data marks in the viewport.
 // The route is measured again after reflow, including when a file opens.
@@ -408,7 +408,7 @@ const route = [
   ['.size i', .56, .76],
   ['.edit canvas', .5, .5],
   ['#action', .5, .5],
-  ['.upload svg', .5, .5],
+  ['#directions', .5, .5],
   ['footer img', .35, .9]
 ].map(([selector,x,y]) => ({ el: select(selector), x, y }))
 let stream = []
@@ -519,6 +519,7 @@ function measure() {
   if (privatePage) privatePage.measured = false
 }
 addEventListener('resize',measure)
+document.addEventListener('direction-change',measure)
 document.fonts.ready.then(measure)
 document.addEventListener('visibilitychange',playback)
 reduced.addEventListener('change',preferences)
