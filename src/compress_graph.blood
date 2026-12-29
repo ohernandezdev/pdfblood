@@ -62,12 +62,14 @@ pub struct Graph {
     thumbnails: u64 = 0
     private_data: u64 = 0
     lost: u64 = 0
+    /// Some font may be for text that runs from top to bottom.
+    upright: bool = false
     /// What the value that is written next leads to.
     next_kind: u8 = KIND_OTHER
 }
 
 /// The entries of a stream that say how its data is packed.
-const ABOUT_FILTERS: str = "Filter DecodeParms DP"
+const ABOUT_FILTERS: str = "Filter DecodeParms DP Length1"
 
 priv fn kind_under(key: [u8]) -> u8 {
     if same_bytes(key, "FontFile") || same_bytes(key, "FontFile2") || same_bytes(key, "FontFile3") {
@@ -143,9 +145,18 @@ priv fn Graph.put(mut g: Graph, mut doc: Document, h: u32, value: bool) {
     }
 }
 
+/// Whether a composite font may be for text that runs from top to bottom: the names of such encodings end in V, and one that is in the
+/// file can be anything.
+priv fn writes_down(mut doc: Document, font: u32) -> bool {
+    let encoding = doc.get(font, "Encoding")
+    let name = doc.objs.bytes(encoding)
+    doc.objs.kind(encoding) != .Name || (name.len() > 0 && name[name.len() - 1] == 'V')
+}
+
 /// Writes the entries of a dictionary, without those in `leave`.
 priv fn Graph.put_entries(mut g: Graph, mut doc: Document, h: u32, value: bool, leave: str) {
     let counts = last_ones(doc.objs, h)
+    g.upright = g.upright || (doc.objs.is_name(doc.objs.lookup(h, "Subtype"), "Type0") && writes_down(mut doc, h))
     let is_page = doc.objs.is_name(doc.objs.lookup(h, "Type"), "Page")
     for i in 0..counts.len() {
         if !counts[i] {
@@ -186,7 +197,8 @@ priv fn Graph.put_about_filters(mut g: Graph, mut doc: Document, h: u32) {
     let counts = last_ones(doc.objs, h)
     for i in 0..counts.len() {
         let one = doc.objs.dict_value(h, i)
-        if counts[i] && !doc.objs.is_null(one) && is_listed(doc.objs.dict_key(h, i), ABOUT_FILTERS) {
+        let whole = same_bytes(doc.objs.dict_key(h, i), "Length1") && doc.objs.lookup(h, "Length2") != 0
+        if counts[i] && !whole && !doc.objs.is_null(one) && is_listed(doc.objs.dict_key(h, i), ABOUT_FILTERS) {
             put_name(mut g.text, doc.objs.dict_key(h, i))
             g.put(mut doc, one, true)
         }
@@ -246,7 +258,8 @@ pub fn read_graph(mut doc: Document) -> Graph {
         let value = g.items[next].merges
         let is_stream = doc.objs.kind(h) == .Stream
         if is_stream {
-            g.put_entries(mut doc, h, value, "Length Filter DecodeParms DP")
+            // the length of a font without filters changes with its data; that of a Type 1 font is of a part of it
+            g.put_entries(mut doc, h, value, if doc.objs.lookup(h, "Length2") == 0 { "Length Filter DecodeParms DP Length1" } else { "Length Filter DecodeParms DP" })
             g.items[next].filters_from = g.text.len()
             g.items[next].filters_pointer = g.pointers.len()
             g.put_about_filters(mut doc, h)

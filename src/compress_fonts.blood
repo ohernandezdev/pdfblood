@@ -1,0 +1,86 @@
+// Embedded TrueType and OpenType fonts without the tables that nothing in a PDF uses. The codes, widths and places of the letters
+// come from the PDF; of the font a viewer needs the outlines, their hints, and what leads to them (ISO 32000-2 §9.9.1). Programs that
+// make PDFs often leave the rest in, and that can be most of a font: pairs of letters to be moved together, ligatures, signatures,
+// widths for the screens of the nineties. The outlines and hints stay to the byte.
+namespace pdfblood
+
+/// Tables without a use in a PDF: for laying out text, for the metrics of old screens and printers, for programs that make fonts,
+/// the signature of the font, and its names. What is not known stays, and so do bitmaps and colours.
+const IDLE_TABLES: str = "GPOS GSUB GDEF BASE JSTF MATH DSIG kern kerx mort morx feat trak just prop bsln lcar opbd acnt fmtx Zapf name meta LTSH VDMX hdmx PCLT FFTM PfEd TeX TSI0 TSI1 TSI2 TSI3 TSI5 TSIV TSIB TSIC TSIJ TSIP TSIS TSID TSIO edt0 ASCP MERG STAT"
+
+/// The font without them; none when it is no such font, is damaged, or has none of them. `upright`: some text of the document runs from
+/// top to bottom, and viewers look into GSUB for the forms of its letters.
+pub fn slim_font(d: [u8], upright: bool) -> Option<Vec<u8>> {
+    if d.len() < 12 {
+        return .None
+    }
+    let kind = fonts.u32_at(d, 0)
+    // TrueType 1.0, "true" and "OTTO"
+    if kind != 0x00010000 && kind != 0x74727565 && kind != 0x4f54544f {
+        return .None
+    }
+    let n = d[4].to_u64() * 256 + d[5].to_u64()
+    if n == 0 || 12 + 16 * n > d.len() {
+        return .None
+    }
+    // where each table that stays has its entry, by the place of its data
+    let kept: Vec<u64> = []
+    let dropped = false
+    for i in 0..n {
+        let at = 12 + 16 * i
+        let from = fonts.u32_at(d, at + 8).to_u64()
+        let len = fonts.u32_at(d, at + 12).to_u64()
+        if from + len > d.len() {
+            return .None
+        }
+        let end = at + 4
+        while end > at && d[end - 1] == ' ' {
+            end -= 1
+        }
+        let tag = d[at..end]
+        if is_listed(tag, IDLE_TABLES) && !(upright && same_bytes(tag, "GSUB")) {
+            dropped = true
+        } else {
+            kept.push(at)
+        }
+    }
+    if !dropped || kept.len() == 0 {
+        return .None
+    }
+    let order = sorted_order(kept.len()) { a, b => fonts.u32_at(d, kept[a] + 8) > fonts.u32_at(d, kept[b] + 8) }
+    let head: u64 = 12 + 16 * kept.len()
+    let places: Vec<u64> = Vec.filled(kept.len(), 0u64)
+    let body: Vec<u8> = []
+    for k in order {
+        places[k] = head + body.len()
+        let from = fonts.u32_at(d, kept[k] + 8).to_u64()
+        let len = fonts.u32_at(d, kept[k] + 12).to_u64()
+        body.push_bytes(d[from..from + len])
+        while body.len() % 4 != 0 {
+            body.push(0)
+        }
+    }
+    let out: Vec<u8> = Vec.with_capacity(head + body.len())
+    out.push_bytes(d[0..4])
+    // the count, and three numbers for a search by halves
+    let half: u64 = 1
+    let steps: u64 = 0
+    while half * 2 <= kept.len() {
+        half *= 2
+        steps += 1
+    }
+    for v in [kept.len(), 16 * half, steps, 16 * (kept.len() - half)] {
+        out.push((v >> 8 & 255).to_u8())
+        out.push((v & 255).to_u8())
+    }
+    for k in 0..kept.len() {
+        // the tag and the checksum of the table stay
+        out.push_bytes(d[kept[k]..kept[k] + 8])
+        for shift in [24u32, 16, 8, 0] {
+            out.push((places[k] >> shift & 255).to_u8())
+        }
+        out.push_bytes(d[kept[k] + 12..kept[k] + 16])
+    }
+    out.push_bytes(body)
+    .Some(out)
+}

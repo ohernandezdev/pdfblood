@@ -16,6 +16,10 @@ pub struct Parcel {
     width: u64 = 0
     height: u64 = 0
     bits: u64 = 0
+    /// It is a font, which may be for text that runs from top to bottom, and its dictionary says how long it is without filters.
+    font: bool = false
+    upright: bool = false
+    says_length: bool = false
     /// How long the entries about filters are now.
     entries_len: u64 = 0
     /// More time is taken for less than it saves otherwise.
@@ -34,19 +38,32 @@ pub struct Repacked {
     entries: Vec<u8>
 }
 
-/// A digest and new data, if there is better.
+/// New data, if there is better.
 pub fn Parcel.pack(p: Parcel) -> Option<Repacked> {
     let status: u32 = 0
     let coded = if p.codec == STAYS_NONE { p.steps.len() } else { p.steps.len() - 1 }
     let plain: Vec<u8> = if coded == 0 { p.raw.clone() } else { decode_chain(p.raw, p.steps.view_of()[0..coded], MAX_STREAM, mut status) }
     // what is damaged stays as it is: a reader may make more of it than we do
-    if status & ~DECODE_CHECKED != 0 {
+    if status & ~DECODE_CHECKED != 0 || p.open {
         return .None
     }
     let best = p.raw.len() + p.entries_len
-    if p.open {
-        return .None
+    if p.font && slim_font(plain, p.upright) is .Some(slim) {
+        plain = slim
     }
+    let found = p.pack_plain(plain, best)
+    if found is .Some(r) && p.says_length {
+        let entries = r.entries.clone()
+        put(mut entries, "/Length1")
+        put_int(mut entries, plain.len().to_i64())
+        return .Some(Repacked { data: r.data.clone(), entries })
+    }
+    found
+}
+
+/// Packs data that has no filters any more; none when that takes no less than `best` bytes.
+priv fn Parcel.pack_plain(p: Parcel, plain: Vec<u8>, move best: u64) -> Option<Repacked> {
+    let coded = if p.codec == STAYS_NONE { p.steps.len() } else { p.steps.len() - 1 }
     if p.codec != STAYS_NONE {
         if p.codec == STAYS_JPEG && read_waves(plain) is .Some(w) {
             let better = w.write_plain()
@@ -55,7 +72,7 @@ pub fn Parcel.pack(p: Parcel) -> Option<Repacked> {
             }
         }
         // a codec for pictures leaves nothing for another filter
-        return if coded > 0 && plain.len() + p.codec_entries.len() < best { .Some(Repacked { data: plain, entries: p.codec_entries.clone() }) } else { .None }
+        return if coded > 0 && plain.len() + p.codec_entries.len() < best { .Some(Repacked { data: plain.clone(), entries: p.codec_entries.clone() }) } else { .None }
     }
     let found: Option<Repacked> = .None
     if plain.len() < best {
