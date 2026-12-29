@@ -85,17 +85,71 @@ priv fn letters_key(text: str) -> u64 {
     key
 }
 
+/// A name that a rule found, as a list would have it.
+pub struct RuleName {
+    listed: ListedText
+    label: str
+    keep: u64
+}
+
+/// Names of several words, each by its letters: those that hold another one with words beside it were read over a gap between columns, and only their
+/// own place goes.
+@inline(never)
+priv fn names_with_more(list: Vec<Finding>) -> Map<u64, bool> {
+    let out: Map<u64, bool> = []
+    let count: Map<u64, u64> = []
+    let words: Vec<(u64, Vec<str>)> = []
+    for f in list {
+        if (f.kind == PII_NAME || f.kind == PII_MINOR) && f.value.contains(" ") {
+            let key = letters_key(f.value)
+            let n = count.lookup(key) ?? 0
+            count.insert(key, n + 1)
+            if n == 0 && words.len() < 20_000 {
+                let own: Vec<str> = []
+                for w in std.text.lower(f.value).split(" ") {
+                    own.push(w.clone())
+                }
+                words.push((key, own))
+            }
+        }
+    }
+    for one in words {
+        let n = one.1.len()
+        for from in 0..n {
+            for to in from + 2..n + 1 {
+                if to - from == n {
+                    continue
+                }
+                let part: str = ""
+                for k in from..to {
+                    part.push(if k == from { "" } else { " " })
+                    part.push(one.1[k])
+                }
+                let other = letters_key(part)
+                if (count.lookup(other) ?? 0) > (count.lookup(one.0) ?? 0) {
+                    out.insert(one.0, true)
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Adds the finds to what is removed. `word` stands in every mark, when the user gave one. `removed` gets the values that the
 /// proof looks for.
 /// `doubtful` are places that stay: a value that stands in one of them goes only where a find says. `all` is false for finds
 /// that the user chose.
-pub fn take_finds(mut doc: Document, tree: PageTree, list: Vec<Finding>, doubtful: Vec<Finding>, all: bool, word: str, mut wanted: Wanted, mut removed: Vec<str>, mut what: Removal) fails { PdfError } {
+pub fn take_finds(mut doc: Document, tree: PageTree, list: Vec<Finding>, doubtful: Vec<Finding>, all: bool, word: str, mut wanted: Wanted, mut removed: Vec<str>, mut what: Removal, mut names: Vec<RuleName>) fails { PdfError } {
     let store = FontStore.new()
     let read: Option<(u64, PageContent)> = .None
     let stays: Map<u64, bool> = []
     for d in doubtful {
-        stays.insert(letters_key(d.value), true)
+        // a name of several words that a rule is sure of means that person in every place: `Quil-` and `lon Vexmoor` around a footnote
+        if !(d.value.contains(" ") && (d.kind == PII_NAME || d.kind == PII_MINOR)) {
+            stays.insert(letters_key(d.value), true)
+        }
     }
+    let more = names_with_more(list)
     for f in list {
         let label: str = if word.len() > 0 { "[$word]" } else if f.kind == PII_TEXT { "[REDACTED]" } else { "[${kind_mark(f.kind)}]" }
         // of a child the initials stay, where the rule wants that
@@ -150,7 +204,7 @@ pub fn take_finds(mut doc: Document, tree: PageTree, list: Vec<Finding>, doubtfu
                 }
             }
         }
-        if value.len() > 0 && goes_everywhere(f.kind, value, all) && !stays.contains(letters_key(value)) {
+        if value.len() > 0 && goes_everywhere(f.kind, value, all) && !stays.contains(letters_key(value)) && !more.contains(letters_key(value)) {
             let keep: u64 = 0
             if f.rest.len() > 0 && !initials && value.ends_with(f.rest) {
                 for b in std.bytes.of_str(f.rest) {
@@ -160,6 +214,12 @@ pub fn take_finds(mut doc: Document, tree: PageTree, list: Vec<Finding>, doubtfu
             let before = wanted.texts.len()
             let _ = wanted.add(std.bytes.of_str(value).view_of(), label, keep)
             if wanted.texts.len() > before {
+                if f.kind == PII_NAME && keep == 0 {
+                    // the same way as a name of a list
+                    for one in read_list([value.clone()], 1) {
+                        names.push(RuleName { listed: one.clone(), label: label.clone(), keep })
+                    }
+                }
                 removed.push(value)
             }
         }

@@ -244,9 +244,6 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
             finds.push(f.clone())
         }
     }
-    if !what.personal && wanted.texts.len() > 0 {
-        find_over_notes(mut doc, tree, wanted, mut removal, mut spread)?
-    }
     // places of what goes that are left, as they may mean something else
     let doubtful: Vec<Finding> = []
     if what.personal || what.everywhere {
@@ -303,12 +300,33 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         kinds[f.kind.to_u64()] += 1
     }
     let before_finds = removed.len()
-    take_finds(mut doc, tree, finds, doubtful, given is .None, what.word, mut wanted, mut removed, mut removal)?
+    let names: Vec<RuleName> = []
+    take_finds(mut doc, tree, finds, doubtful, given is .None, what.word, mut wanted, mut removed, mut removal, mut names)?
     for k in before_finds..removed.len() {
         let _ = same.add(std.bytes.of_str(removed[k]).view_of(), "", 0)
     }
+    // names that rules found are looked for as those of a list are
+    for k in 0..names.len() {
+        let nothing: Vec<str> = []
+        let _ = same.add_listed(names[k].listed, FOUND_BY_RULE + k, names[k].label, 0, mut nothing)
+        let _ = wanted.add_listed(names[k].listed, FOUND_BY_RULE + k, names[k].label, names[k].keep, mut removed)
+    }
     wanted.complete(removed)
     same.complete(removed)
+    // what still has no place of its own although a rule left it
+    let left: Vec<Finding> = []
+    for d in doubtful {
+        if d.value.len() == 0 || wanted.place_of(d.value) is .None {
+            left.push(d.clone())
+        }
+    }
+    doubtful = left
+    while spread.len() < wanted.texts.len() {
+        spread.push(false)
+    }
+    if wanted.texts.len() > 0 {
+        find_over_notes(mut doc, tree, wanted, mut removal, mut spread)?
+    }
     // values that only a reader puts together, such as the full name of a field
     let no_labels = false
     let hit: Vec<bool> = Vec.filled(wanted.texts.len(), false)
@@ -502,6 +520,23 @@ priv fn RedactOutcome.tell_rest(mut r: RedactOutcome, proof: ProofResult) {
     }
 }
 
+/// Texts from this number on are names that a rule found, and no texts of the user's.
+const FOUND_BY_RULE: u64 = 0x40000000
+
+priv fn add_source(source: u64, numbers: Vec<u64>, mut which: Vec<u64>, mut found: Vec<u64>) {
+    if source >= FOUND_BY_RULE {
+        if !found.contains(source) {
+            found.push(source)
+        }
+    } else if source < numbers.len() && !which.contains(numbers[source]) {
+        which.push(numbers[source])
+    }
+}
+
+priv fn in_the_order(which: Vec<u64>) -> str {
+    if which.len() == 0 { "" } else { ": number ${numbers_text(which)} in the order given" }
+}
+
 /// Says which names can be somebody of the list and stayed: nobody but a person can tell.
 @inline(never)
 priv fn RedactOutcome.tell_doubts(mut r: RedactOutcome, proof: ProofResult, numbers: Vec<u64>) {
@@ -514,30 +549,27 @@ priv fn RedactOutcome.tell_doubts(mut r: RedactOutcome, proof: ProofResult, numb
     for kind in 0u64..4 {
         let which: Vec<u64> = []
         let pages: Vec<u64> = []
+        let found: Vec<u64> = []
         for d in proof.doubts {
-            if d.0.to_u64() == kind && d.1.to_u64() < numbers.len() {
-                let k = numbers[d.1.to_u64()]
-                if !which.contains(k) {
-                    which.push(k)
-                }
+            if d.0.to_u64() == kind {
+                add_source(d.1.to_u64(), numbers, mut which, mut found)
                 note_page(mut pages, d.2 - 1)
             }
         }
-        if which.len() == 0 {
+        if which.len() + found.len() == 0 {
             continue
         }
         r.status = 6
-        r.tell_count("error", code_name(.UnsupportedFeature), which.len(), "name to remove can still stand", "names to remove can still stand", " ${ways[kind]} on ${page_words(pages.view_of())}: number ${numbers_text(which)} in the order given; a person has to look, and to give what has to go as a text too")
+        r.tell_count("error", code_name(.UnsupportedFeature), which.len() + found.len(), "name to remove can still stand", "names to remove can still stand", " ${ways[kind]} on ${page_words(pages.view_of())}${in_the_order(which)}; a person has to look, and to give what has to go as a text too")
     }
     let which: Vec<u64> = []
+    let found: Vec<u64> = []
     for who in proof.outside.doubts {
-        if who.to_u64() < numbers.len() && !which.contains(numbers[who.to_u64()]) {
-            which.push(numbers[who.to_u64()])
-        }
+        add_source(who.to_u64(), numbers, mut which, mut found)
     }
-    if which.len() > 0 {
+    if which.len() + found.len() > 0 {
         r.status = 6
-        r.tell_count("error", code_name(.UnsupportedFeature), which.len(), "name to remove can still stand", "names to remove can still stand", " in another form in ${proof.outside.where_it_is()}: number ${numbers_text(which)} in the order given; a person has to look")
+        r.tell_count("error", code_name(.UnsupportedFeature), which.len() + found.len(), "name to remove can still stand", "names to remove can still stand", " in another form in ${proof.outside.where_it_is()}${in_the_order(which)}; a person has to look")
     }
 }
 
