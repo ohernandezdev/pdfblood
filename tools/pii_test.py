@@ -241,6 +241,7 @@ def columns() -> None:
     check("figures under a head for a number", table("Holder no", ["441709382", "882056174", "309571824", "664120733"])[0], ["441709382", "882056174", "309571824", "664120733"])
     for head, values in (("Order", codes), ("Invoice no.", codes), ("Lot", codes), ("Case", ["26-18192", "26-19204", "26-15463", "26-17083"]), ("Paid", ["1,204.50", "88.20", "3,095.71", "664.12"]), ("Seq", ["1000201", "1000202", "1000203", "1000204"])):
         check(f"nothing of persons under {head}", table(head, values)[0], [])
+    check("codes that say what they are", table("Zzyx", ["ICN 6845103416196", "ICN 3375331143627", "ICN 2883098907736", "ICN 8388070013722"])[0], [])
     check("codes beside nobody", table("Zzyx", codes, "Item", ["steel bolt", "copper pipe", "brass ring", "oak plank"], "Weight", ["12 kg", "40 kg", "7 kg", "31 kg"])[0], [])
     children = ["Marisol", "Theodore", "Kwabena", "Greta"]
     young = ["03/14/2015", "11/02/2017", "07/30/2014", "01/19/2019"]

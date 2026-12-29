@@ -613,19 +613,25 @@ The same value is listed once for each place, so a form field is there twice: as
 `unread` and `look` in `result`, and one with `"page": null` for the rest of the file. The exit status does not depend on whether something was found.
 
 **How well it works.** Counted on 221 made documents of 55 kinds (claim forms, rolls, statements, court and travel papers) with 20,170 invented values. They were drawn with other programs than ours from public forms, and nobody
-who wrote the rules has seen them; only their totals were looked at while the rules were made. Found whole and under their type:
+who wrote the rules has seen them; only their totals were looked at while the rules were made.
 
-| | |
-|---|---|
-| SSN, EIN, cards, IBAN, NPI, DEA, passport lines, Medicare, immigration numbers, IP and MAC addresses | 100 % |
-| routing numbers, record numbers, accounts, telephones, plates | 98 to 99 % |
-| birth dates 97 %, dates 95 %, licences 95 %, names 95 %, addresses 95 %, devices 94 %, VIN 93 %, e-mail 90 % | |
-| visa numbers 83 %, ages over 89: 75 %, passport numbers 65 %, minors 62 % (most of the others with a word more, or as a name), numbers of health plans 51 %, driver's licences 20 % | weak: whether they are found depends on the paper |
-| all | 92 % |
+| | whole and under their type | found at all, also as `id` or another type |
+|---|---|---|
+| SSN, EIN, cards, IBAN, NPI, DEA, passport lines, Medicare, immigration numbers, IP and MAC addresses | 100 % | 100 % |
+| routing numbers, record numbers, accounts, telephones, plates | 98 to 99 % | 98 to 100 % |
+| birth dates, dates, licences, names, addresses, devices, VIN, e-mail | 90 to 97 % | 93 to 100 % |
+| visa numbers | 83 % | 92 % |
+| ages over 89 | 75 % | 75 % |
+| passport numbers | 65 % | 87 % |
+| minors | 62 % | 95 %, with a word more or as a name |
+| numbers of health plans | 51 % | 93 % |
+| driver's licences | 20 % | 97 %, most of them as `id` |
+| all | 92 % | 97 % |
 
-Of 100 values fewer than one is given in part. The weak ones are weak because a table whose heads pdfblood does not know loses all of its numbers. On 40 further made papers, most of them tables of offices, 92 % was found, and in 20 of the 40
-nothing was missed. So expect a miss in every second one of such papers. The lines of type `look` help: of 139 made papers with a miss 101 had one, and of 176 without a miss 28;
-so had 20 of 4,756 public pages. Those without a line missed a name that no list knows, a part of an address or a date. In 4,756 pages of public documents no number with
+Of 100 values fewer than one is given in part. On 48 further papers, made from 24 other public forms and layouts of exports that nobody who wrote the rules has seen, 86 % was found whole and under its type and 89 % at all, and in 27 of the 48
+nothing was missed; the program before the rules for columns and exports found 78 % there. So expect a miss in every second paper of such a kind. A find of type `id` is a number of somebody more often than it is a licence, a plan or a passport: numbers of
+employees and customers get it too. The lines of type `look` help: of 138 made papers with a miss 101 had one, and of 177 without a miss 38;
+so had 21 of 4,756 public pages. Those without a line missed a name that no list knows, a part of an address or a date. In 4,756 pages of public documents no number with
 a check digit was false but one that passes by chance; about one in eight of the different names listed there is no person (a guess from 75 of them, by eye). `tools/pii_make.py` makes documents and counts.
 
 ## redact
