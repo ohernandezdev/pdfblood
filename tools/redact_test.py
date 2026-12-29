@@ -846,6 +846,11 @@ def test_unseen_pixels():
     redact("unseen: a range", "keyed.pdf", "keyed.out.pdf", "--text", A[0])
     after = scan_of("keyed.out.pdf")
     check("unseen: a range", len({after[y * 612 + x] for y in range(84, 140) for x in range(62, 458)}) == 1)
+    # a figure with a foot on a large picture: what is seen beside its stem stays
+    scan_page(SCAN + "0 g 100 100 m 112 100 l 112 104 l 108 104 l 108 160 l 104 160 l 104 104 l 100 104 l h f").write("foot.pdf")
+    redact("unseen: a foot", "foot.pdf", "foot.out.pdf", "--under-boxes")
+    after = scan_of("foot.out.pdf")
+    check("unseen: a foot", all(after[y * 612 + x] == NOISE[y * 612 + x] for y in range(634, 686) for x in (*range(90, 103), *range(109, 122))))
     # a mask that is a JPEG loses whole blocks: none of which something is seen, though the picture itself goes by pixels
     mask = base64.b64decode("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//wAALCABAAEABAREA/8QAFwABAQEBAAAAAAAAAAAAAAAAAAYHBf/EACYQAQAAAQsFAQAAAAAAAAAAAAASBgcRFBdFZYOkwuIBFiQxQ2H/2gAIAQEAAD8AzAAAAAAHfkvJvuGteZV6vB844oqf3pR6d+zfF9NyLN8X03JAgC+muvTK3r0YIAL6a69MrevRggAAAAAAAAP/2Q==")
     page_doc("q 100 100 78 100 re W n 100 0 0 100 100 100 cm /Im Do Q", resources="/XObject<</Im {im}>>").add("im", "<</Type/XObject/Subtype/Image/Width 64/Height 64/BitsPerComponent 8/ColorSpace/DeviceGray/SMask {soft}>>", bytes(i % 251 for i in range(4096))).add("soft", "<</Type/XObject/Subtype/Image/Width 64/Height 64/BitsPerComponent 8/ColorSpace/DeviceGray/Filter/DCTDecode>>", mask).write("soft.pdf")
