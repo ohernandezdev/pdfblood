@@ -38,9 +38,9 @@ const LABEL_ROWS: [(u8, u8, str); 56] = [
     (14, 2, "license cert no|licensure no|rn license|rn license no|lpn license no|md license no|physician license no|provider license no|credential no|credential id|certificate id|registration id|teacher license no|educator id|real estate license no|broker license no|agent license no|bar card no|cpa license no|pe no|nmls|nmls id|nmls no|license id|state license id|st license id|contact license id|license no|licence no|lic no|professional license|medical license|nursing license|state license|certificate no|certification no|cert no|bar no|state bar|state bar no|attorney no|attorney id|notary commission|commission no|permit no|registration no|contractors license|business license|teaching certificate|pilot certificate|license certificate|state license no|license or certificate no|bar id|concealed carry"),
     (14, 1, "license|licence|lic|certificate|permit"),
     (15, 2, "drivers lic no|driver lic no|drivers license no state|driver license no|operator no|operators no|operator lic no|license no operator|id no driver|motorist id no|motorist id|driver no|state id card no|id license no|driver lic id|dl id no|dl state no|dmv no|client id dmv|permit license no|id state|id no state|id type and no|drivers license|driver license|drivers licence|driver licence|drivers lic|driver lic|dl no|dl|dln|d l|d l no|dlid|cdl|operators license|operator license|state id|state id no|state identification|state issued id|drivers license or state id|identification card|id card|dl id|driver id|drivers id|driving licence|driving license|non driver id|drivers license state|chauffeurs license|ol no|oln|license no class"),
-    (16, 2, "passport number and country|passport id|passport document no|ppt no|ppt|pass no|passport book no|passport card no|passport no country of issuance|passport nr|passport or id no|nature and no of identity document passport|nature and no of identity document|no of identity document|identity document no|identity document|travel doc no|travel doc|passport|passport no|us passport|u s passport|passport book|passport card|travel document|passport or travel document|passport or travel document no|foreign passport"),
+    (16, 2, "pp no|passport number and country|passport id|passport document no|ppt no|ppt|pass no|passport book no|passport card no|passport no country of issuance|passport nr|passport or id no|nature and no of identity document passport|nature and no of identity document|no of identity document|identity document no|identity document|travel doc no|travel doc|passport|passport no|us passport|u s passport|passport book|passport card|travel document|passport or travel document|passport or travel document no|foreign passport"),
     (17, 2, "alien registration|alien no|alien|a no|uscis|uscis no|uscis online account|green card|permanent resident card|resident alien|permanent resident no|uscis a no|alien file|a file|alien registration no uscis no|alien registration no or uscis no|receipt no|uscis receipt|ead|ead card|employment authorization|employment authorization document|a registration"),
-    (18, 2, "admission i 94 record no|i 94 record no|admission record no|visa document no|red visa no|petition no|case number uscis|i 20 no|ds 160 confirmation no|application id|visa foil no|visa no|visa foil|visa control no|nonimmigrant visa|immigrant visa|i 94|i 94 admission|admission no|form i 94|sevis|sevis id|sevis no|visa foil no|i 94 no|i 94 arrival departure record|arrival departure record|consular"),
+    (18, 2, "admission i 94 no|admission i 94|admission i 94 record no|i 94 record no|admission record no|visa document no|red visa no|petition no|case number uscis|i 20 no|ds 160 confirmation no|application id|visa foil no|visa no|visa foil|visa control no|nonimmigrant visa|immigrant visa|i 94|i 94 admission|admission no|form i 94|sevis|sevis id|sevis no|visa foil no|i 94 no|i 94 arrival departure record|arrival departure record|consular"),
     (20, 2, "vin|v i n|vehicle identification|vehicle id|vin no|vehicle identification no vin|vehicle identifier|chassis no"),
     (21, 2, "license plate|licence plate|lic plate|plate no|plate|vehicle plate|registration plate|tag no|vehicle tag|license tag|plate state|vehicle license|vehicle license plate|license plate no state|vehicle registration no|vehicle registration"),
     (21, 1, "tag"),
@@ -63,7 +63,7 @@ const LABEL_ROWS: [(u8, u8, str); 56] = [
     (28, 1, "state|home|lives|living at|from address|to address|location"),
     (5, 1, "swift account|sort code account"),
     (11, 1, "record id|chart"),
-    (22, 1, "device|s n|sn|serial"),
+    (22, 1, "ser no|asset serial|device|s n|sn|serial"),
     (17, 1, "receipt"),
     (24, 1, "date|notice date|date signed|signed on|other date|statement date"),
     (15, 1, "license state no"),
@@ -224,6 +224,12 @@ pub fn pii_tokens(t: PiiText) -> Vec<PiiToken> {
             continue
         }
         let from = i
+        // "I.D." is one word
+        if (b == 'I' || b == 'i') && i + 3 < n && t.norm[i + 1] == '.' && (t.norm[i + 2] | 32) == 'd' && !is_letter_or_digit(t.norm[i + 3]) && (i == 0 || !is_letter_or_digit(t.norm[i - 1])) {
+            out.push(PiiToken { from: i.to_u32(), to: (i + 3).to_u32(), hash: word_hash("id"), form: TOKEN_CAPITAL | TOKEN_LETTERS })
+            i += 3
+            continue
+        }
         let h = HASH_START
         let capitals: u64 = 0
         let letters: u64 = 0
@@ -305,6 +311,35 @@ pub fn PiiLexicon.labels(x: PiiLexicon, t: PiiText, tokens: Vec<PiiToken>) -> Ve
             taken += 1
         }
         let p = x.phrases[which.to_u64()]
+        // "MRN-448210" is a number that begins with its own name
+        let own = tokens[last].to.to_u64()
+        if best == 1 && (p.kind == PII_MRN || p.kind == PII_ACCOUNT || p.kind == PII_LICENSE || p.kind == PII_HEALTH_PLAN) && t.byte_at(own) == '-' && is_digit(t.byte_at(own + 1)) {
+            i += 1
+            continue
+        }
+        // "DL #/State", "Policy/Group No.": the second word says what else is in the box
+        while taken + 1 < n && p.kind != LABEL_OTHER && p.kind != PII_NAME && p.kind != PII_ADDRESS && is_joined(t, tokens[taken], tokens[taken + 1]) && is_one_of(tokens[taken + 1].hash, COMPANION_WORDS) {
+            taken += 1
+            while taken + 1 < n && close_words(t, tokens[taken], tokens[taken + 1]) && is_number_word(tokens[taken + 1].hash, numbers) {
+                taken += 1
+            }
+        }
+        // "Model/Serial No.", "State & DL No."
+        let begin = i
+        if p.kind != LABEL_OTHER && p.kind != PII_NAME && p.kind != PII_ADDRESS && p.strength == LABEL_STRONG && i > 0 && is_joined(t, tokens[i - 1], tokens[i]) {
+            let before = last_label(out)
+            let companion = is_one_of(tokens[i - 1].hash, COMPANION_WORDS)
+            if before is .Some(o) && o.to == tokens[i - 1].to {
+                if o.kind == LABEL_OTHER || o.strength == LABEL_WEAK || o.kind == p.kind {
+                    out.truncate(out.len() - 1)
+                    while begin > 0 && tokens[begin].from > o.from {
+                        begin -= 1
+                    }
+                }
+            } else if companion {
+                begin = i - 1
+            }
+        }
         if tokens[i].from.to_u64() < bracket {
             i = taken + 1
             continue
@@ -318,10 +353,34 @@ pub fn PiiLexicon.labels(x: PiiLexicon, t: PiiText, tokens: Vec<PiiToken>) -> Ve
                 bracket = std.num.min(std.bytes.find_byte(t.norm.view_of(), at, t.norm.len(), ')'), at + 60)
             }
         }
-        out.push(PiiLabel { from: tokens[i].from, to: tokens[taken].to, kind: p.kind, strength: p.strength, phrase: which })
+        out.push(PiiLabel { from: tokens[begin].from, to: tokens[taken].to, kind: p.kind, strength: p.strength, phrase: which })
         i = taken + 1
     }
     out
+}
+
+priv fn last_label(list: Vec<PiiLabel>) -> Option<PiiLabel> {
+    if list.len() > 0 { .Some(list[list.len() - 1]) } else { .None }
+}
+
+/// Words that share the head of a box with a number: whose it is, and what else is written there.
+const COMPANION_WORDS: [str; 28] = ["state", "st", "country", "province", "type", "class", "group", "id", "no", "number", "cert", "certificate", "exp", "expiration", "issuer", "issuing", "jurisdiction", "lot", "model", "make", "asset", "case", "file", "driver", "suffix", "plan", "code", "ref"]
+
+/// Whether two words are the two sides of a stroke or an ampersand.
+priv fn is_joined(t: PiiText, a: PiiToken, b: PiiToken) -> bool {
+    let sign = false
+    if b.from <= a.to || b.from - a.to > 4 {
+        return false
+    }
+    for i in a.to.to_u64()..b.from.to_u64() {
+        let c = t.norm[i]
+        if c == '/' || c == '&' {
+            sign = true
+        } else if c != ' ' && c != '.' && c != '\n' {
+            return false
+        }
+    }
+    sign
 }
 
 /// Whether two words can be of one phrase: at most three signs between them, and one end of a line.
@@ -331,7 +390,7 @@ priv fn close_words(t: PiiText, a: PiiToken, b: PiiToken) -> bool {
         return false
     }
     // "Patient / DOB" are two labels, "c/o" and "S/N" are one
-    let single = a.to - a.from == 1 && b.to - b.from == 1
+    let single = a.to - a.from == 1 && b.to - b.from == 1 || b.hash == word_hash("no") || b.hash == word_hash("number")
     for i in a.to.to_u64()..b.from.to_u64() {
         let c = t.norm[i]
         if c == '\t' || c == CELL_END || c == ':' || c == ';' || c == '?' || c == '!' || c == '/' && !single {

@@ -52,6 +52,10 @@ pub fn PiiSheet.street(s: PiiSheet, x: PiiLexicon, k: u64) -> Option<(u64, bool)
     let n = s.tokens.len()
     let first = s.tokens[k]
     let long = first.to - first.from
+    // "Figure 6P-13" ends in no number of a house
+    if k > 0 && s.t.norm[first.from.to_u64() - 1] == '-' {
+        return .None
+    }
     // 221B and 12-34 count, 1st does not
     if first.form & TOKEN_DIGITS == 0 || long > 7 || first.form & TOKEN_LETTERS != 0 && (long > 6 || !is_digit(s.t.norm[first.from.to_u64()]) || s.t.norm[first.to.to_u64() - 1] >= 'a' && !is_digit(s.t.norm[first.to.to_u64() - 2])) {
         return .None
@@ -62,6 +66,10 @@ pub fn PiiSheet.street(s: PiiSheet, x: PiiLexicon, k: u64) -> Option<(u64, bool)
         return .None
     }
     if j < n && s.gap(k) == 0 && s.tokens[j].form & TOKEN_LETTERS == 0 && s.t.norm[first.to.to_u64()] == '-' {
+        // "6P-13. Temporary Road" is the title of a figure
+        if first.form & TOKEN_LETTERS != 0 || s.t.byte_at(s.tokens[j].to.to_u64()) == '.' {
+            return .None
+        }
         j += 1
     }
     let found: Option<(u64, bool)> = .None
@@ -292,7 +300,7 @@ pub fn PiiSheet.addresses(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
 }
 
 /// What stands after a label for an address, a city, a county or a ZIP code: the last word of it.
-pub fn PiiSheet.address_after(s: PiiSheet, x: PiiLexicon, k: u64, phrase: str) -> Option<u64> {
+pub fn PiiSheet.address_after(s: PiiSheet, x: PiiLexicon, k: u64, phrase: str, weak: bool) -> Option<u64> {
     let part = phrase_is_one_of(phrase, PLACE_PHRASES)
     let codes = phrase.starts_with("zip") || phrase.starts_with("postal") || phrase == "county" || phrase == "precinct" || phrase == "state"
     if phrase == "state" && s.t.boxes.len() > 0 {
@@ -331,7 +339,7 @@ pub fn PiiSheet.address_after(s: PiiSheet, x: PiiLexicon, k: u64, phrase: str) -
             own
         } else {
             // "2018 Toyota" under a ZIP code, "14c" the number of a box
-            if part || w.form & TOKEN_LETTERS != 0 && s.t.norm[w.to.to_u64() - 1] >= 'a' {
+            if part || weak || w.form & TOKEN_LETTERS != 0 && s.t.norm[w.to.to_u64() - 1] >= 'a' {
                 return .None
             }
             // a street without the word for one: all of the cell, when it has a name
@@ -355,7 +363,8 @@ pub fn PiiSheet.address_after(s: PiiSheet, x: PiiLexicon, k: u64, phrase: str) -
         }
         return .Some(last)
     }
-    if s.city(x, k, false) is .Some(last) {
+    // a town under "Location" is where something was, and with its ZIP code an address
+    if s.city(x, k, weak) is .Some(last) {
         // "Birth Date, Policy ID" is no place in Idaho
         for j in k..last + 1 {
             if s.begins_label(j) {

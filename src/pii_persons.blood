@@ -109,6 +109,7 @@ priv fn PiiYears.usual(y: PiiYears) -> u64 {
 
 /// Makes minors of the names that stand beside the birth date of one: on its line, the nearest before it.
 pub fn PiiPage.tell_minors(p: PiiPage, x: PiiLexicon, years: PiiYears, mut hits: Vec<PiiHit>) {
+    p.tell_young(x, mut hits)
     let now = years.usual()
     if now == 0 || p.sheets[0].t.boxes.len() == 0 {
         return
@@ -148,6 +149,103 @@ pub fn PiiPage.tell_minors(p: PiiPage, x: PiiLexicon, years: PiiYears, mut hits:
             hits[j] = PiiHit { from: o.from, to: o.to, kind: PII_MINOR, sure: o.sure, how: o.how, phrase: o.phrase, cells: o.cells }
         }
     }
+}
+
+/// Makes minors of the names beside an age of less than eighteen, or beside a grade of a school: in the column of a table that
+/// says so, or right after the name in a sentence.
+priv fn PiiPage.tell_young(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) {
+    if p.sheets.len() < 2 {
+        return
+    }
+    let s: PiiSheet = p.sheets[1]
+    let heads: Vec<PiiCell> = []
+    for l in s.labels {
+        if l.kind == PII_AGE && heads.len() < 20 {
+            let c = s.t.cells[s.cell_at(l.from.to_u64())]
+            // "age 16" in a sentence is no head
+            if c.to - c.from <= 16 {
+                heads.push(c)
+            }
+        }
+    }
+    for w in s.tokens {
+        if (w.hash == word_hash("grade") || w.hash == word_hash("gr")) && heads.len() < 20 {
+            let c = s.t.cells[s.cell_at(w.from.to_u64())]
+            if c.to - c.from <= 12 {
+                heads.push(c)
+            }
+        }
+    }
+    for i in 0..hits.len() {
+        let h = hits[i]
+        if h.kind != PII_NAME || h.sure < SURE_MEDIUM {
+            continue
+        }
+        let t: PiiSheet = p.sheets[h.sheet()]
+        let young = t.says_young(h.to.to_u64())
+        if !young && heads.len() > 0 {
+            let b = p.box_of(h, h.from.to_u64())
+            young = s.is_young_row(heads, b)
+        }
+        if young {
+            hits[i] = PiiHit { from: h.from, to: h.to, kind: PII_MINOR, sure: h.sure, how: h.how, phrase: h.phrase, cells: h.cells }
+        }
+    }
+}
+
+/// Whether the cell under one of the heads on the line of a box is a number under eighteen.
+priv fn PiiSheet.is_young_row(s: PiiSheet, heads: Vec<PiiCell>, b: SmallBox) -> bool {
+    let high = b.bottom - b.top
+    let k = s.first_row(b.top - 0.5 * high)
+    while k < s.rows.len() {
+        let c = s.t.cells[s.rows[k].to_u64()]
+        k += 1
+        if c.v0 > b.top + 0.5 * high {
+            break
+        }
+        if c.v0 < b.top - 0.5 * high || c.to - c.from > 6 {
+            continue
+        }
+        for head in heads {
+            if head.v1 <= c.v0 + 0.3 * high && c.u0 < head.u1 && c.u1 > head.u0 {
+                let d = s.t.only_figures(c)
+                let own = s.t.norm[c.from.to_u64()]
+                if d.len() == 1 || d.len() == 2 && d[0] == 1 && d[1] < 8 || c.to - c.from <= 2 && own == 'K' {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+/// "Jayden Roe, 9,", "Jayden Roe (age 9)", "Jayden Roe, a 9-year-old": an age under eighteen right after a name.
+priv fn PiiSheet.says_young(s: PiiSheet, to: u64) -> bool {
+    let k = s.token_at(to)
+    for j in k..std.num.min(k + 4, s.tokens.len()) {
+        let w = s.tokens[j]
+        if w.from.to_u64() > to + 14 || w.form & TOKEN_CAPITAL != 0 {
+            return false
+        }
+        if w.form & TOKEN_DIGITS == 0 {
+            if is_one_of(w.hash, ["age", "aged", "a", "is", "ages"]) {
+                continue
+            }
+            return false
+        }
+        let d = s.t.figures(w.from.to_u64(), w.to.to_u64())
+        let small = w.form & TOKEN_LETTERS == 0 && (d.len() == 1 && d[0] > 0 || d.len() == 2 && d[0] == 1 && d[1] < 8)
+        if !small {
+            return false
+        }
+        // a number by itself says nothing: a word for age before it, years after it, or commas and brackets around it
+        let before = s.t.norm[w.from.to_u64() - 1]
+        let after = s.t.byte_at(w.to.to_u64())
+        let named = j > k && (s.tokens[j - 1].hash == word_hash("age") || s.tokens[j - 1].hash == word_hash("aged"))
+        let years = j + 1 < s.tokens.len() && s.tokens[j + 1].from - w.to <= 2 && is_one_of(s.tokens[j + 1].hash, ["year", "years", "yr", "yrs", "yo"])
+        return named || years || j == k && before == '(' && after == ')'
+    }
+    false
 }
 
 priv fn PiiPage.box_of(p: PiiPage, h: PiiHit, k: u64) -> SmallBox {

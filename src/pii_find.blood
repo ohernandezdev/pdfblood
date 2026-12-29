@@ -98,7 +98,11 @@ pub fn PiiSheet.new(x: PiiLexicon, move t: PiiText, steps: u64) -> PiiSheet {
         vins = vins || l.kind == PII_VIN
     }
     let travels = says_one_of(tokens, ["passport", "nationality", "citizenship", "visa", "embarkation"])
-    let drives = says_one_of(tokens, ["driver", "drivers", "crash", "collision", "traffic", "citation", "motorist"]) && !says_one_of(tokens, ["physician", "contractor", "nurse", "attorney", "broker"])
+    let born = false
+    for l in labels {
+        born = born || l.kind == PII_BIRTH
+    }
+    let drives = (born || says_one_of(tokens, ["driver", "drivers", "crash", "collision", "traffic", "citation", "motorist"])) && !says_one_of(tokens, ["physician", "contractor", "nurse", "nursing", "attorney", "broker", "provider", "providers", "practitioner", "npi", "dea", "rn", "pharmacist", "pharmacy", "bar", "marriage", "credential", "credentials"])
     let schools = says_one_of(tokens, ["guardian", "guardians", "kindergarten", "elementary", "daycare", "childcare", "camp", "pediatric", "pediatrics", "preschool", "grade"])
     for w in tokens {
         vins = vins || w.to - w.from == 17 && w.form & (TOKEN_DIGITS | TOKEN_LETTERS) == TOKEN_DIGITS | TOKEN_LETTERS && vin_check(t.packed(w.from.to_u64(), w.to.to_u64()).view_of()).1
@@ -582,7 +586,7 @@ pub fn PiiSheet.read(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, a
         if l.strength == LABEL_WEAK && !s.vehicles {
             return .None
         }
-        let end = t.plate(at)
+        let end = s.with_state(x, t.plate(at))
         return if end > 0 && t.byte_at(end) != ':' && (clear || l.strength == LABEL_STRONG) && (clear || end - at >= 5) { hit(at, end, kind, if clear { SURE_HIGH } else { SURE_MEDIUM }, 0) } else { .None }
     }
     if kind == PII_IBAN {
@@ -627,7 +631,7 @@ pub fn PiiSheet.read(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, a
         if !clear && !boxed || k >= s.tokens.len() || s.tokens[k].from.to_u64() > at + 2 {
             return .None
         }
-        if s.address_after(x, k, phrase) is .Some(last) {
+        if s.address_after(x, k, phrase, l.strength == LABEL_WEAK && !phrase_is_one_of(phrase, PLACE_PHRASES)) is .Some(last) {
             return hit(at, s.tokens[last].to.to_u64(), kind, if l.strength == LABEL_STRONG { SURE_HIGH } else { SURE_MEDIUM }, 0)
         }
         return .None
@@ -636,7 +640,7 @@ pub fn PiiSheet.read(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, a
         return s.read_name(x, l, way, at)
     }
     // numbers of which each office has its own form
-    let form = if kind == PII_ACCOUNT { IdForm { least: 5, most: 34, digits: 4 } } else if kind == PII_MEDICAID { IdForm { least: 6, most: 20, digits: 5 } } else if kind == PII_HEALTH_PLAN { IdForm { least: 5, most: 25, digits: 3 } } else if kind == PII_MRN { IdForm { least: 4, most: 20, digits: 3 } } else if kind == PII_LICENSE { IdForm { least: 4, most: 20, digits: 3 } } else if kind == PII_DRIVER { IdForm { least: 5, most: 20, digits: 3 } } else if kind == PII_PASSPORT { IdForm { least: 6, most: 9, digits: 6 } } else if kind == PII_VISA { IdForm { least: 8, most: 12, digits: 6 } } else if kind == PII_DEVICE { IdForm { least: 5, most: 60, digits: 3 } } else { return .None }
+    let form = if kind == PII_ACCOUNT { IdForm { least: 5, most: 34, digits: 4 } } else if kind == PII_MEDICAID { IdForm { least: 6, most: 20, digits: 5 } } else if kind == PII_HEALTH_PLAN { IdForm { least: 5, most: 25, digits: 3 } } else if kind == PII_MRN { IdForm { least: 4, most: 20, digits: 3 } } else if kind == PII_LICENSE { IdForm { least: 4, most: 20, digits: 3 } } else if kind == PII_DRIVER { IdForm { least: 5, most: 20, digits: 3 } } else if kind == PII_PASSPORT { IdForm { least: 6, most: 9, digits: 6 } } else if kind == PII_VISA { IdForm { least: 8, most: 14, digits: 6 } } else if kind == PII_DEVICE { IdForm { least: 5, most: 60, digits: 3 } } else { return .None }
     let end = t.id_end(at, form)
     // "License No. | NPI 1234567893" is a row of heads and values
     if s.begins_label(s.token_at(at)) {
@@ -664,7 +668,20 @@ pub fn PiiSheet.read(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, a
     if !dashed && x.date(t, at, false) is .Some(d) && d.to >= end || t.byte_at(end) == ',' && is_digit(t.byte_at(end + 1)) || t.byte_at(end) == '.' && is_digit(t.byte_at(end + 1)) {
         return .None
     }
-    hit(at, end, kind, if clear && l.strength == LABEL_STRONG { SURE_HIGH } else { SURE_MEDIUM }, 0)
+    hit(at, if kind == PII_DRIVER { s.with_state(x, end) } else { end }, kind, if clear && l.strength == LABEL_STRONG { SURE_HIGH } else { SURE_MEDIUM }, 0)
+}
+
+/// Past the code of a state right after a number that ends its line or cell: "8HJK021 CA".
+priv fn PiiSheet.with_state(s: PiiSheet, x: PiiLexicon, end: u64) -> u64 {
+    if end == 0 || s.t.byte_at(end) != ' ' {
+        return end
+    }
+    let k = s.token_at(end)
+    if k >= s.tokens.len() || s.tokens[k].from.to_u64() != end + 1 || s.tokens[k].to - s.tokens[k].from != 2 || s.tokens[k].form & TOKEN_ALL_CAPITALS == 0 || !(x.states.lookup(s.tokens[k].hash) is .Some(_)) {
+        return end
+    }
+    let after = s.t.byte_at(s.tokens[k].to.to_u64())
+    if after == 0 || after == '\n' || after == '\t' || after == CELL_END { s.tokens[k].to.to_u64() } else { end }
 }
 
 /// Whether a label is all of its cell.
@@ -724,7 +741,7 @@ priv fn PiiSheet.read_name(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLa
     // the column of the doctors has their surnames alone, if they are no words
     let doctor = (way.cell || way.line) && phrase_is_one_of(phrase, DOCTOR_PHRASES) && !x.is_word(s.tokens[first].hash) && (s.tokens[first].form & TOKEN_ALL_CAPITALS == 0 || x.surnames.contains(s.tokens[first].hash))
     let closing = way.line && phrase_is_one_of(phrase, CLOSING_PHRASES) && x.first_name(s.tokens[first].hash) == 2
-    let single = titled || named && phrase_is_one_of(phrase, PART_PHRASES) || doctor || closing
+    let single = titled || named && phrase_is_one_of(phrase, PART_PHRASES) || doctor || closing || l.kind == PII_MINOR && (way.colon || way.cell || way.line) && !x.is_word(s.tokens[first].hash)
     let .Some(last) = s.name(x, first, NameForm { strict: !trusted, single, comma: !titled }) else { return .None }
     let from = s.tokens[first].from.to_u64()
     let to = s.tokens[last].to.to_u64()
