@@ -682,8 +682,8 @@ widths, by the room there is and not by the text, or that of their label, and wh
 Fonts keep only the letters that are still in use, under new numbers. Their names are written anew from a list of known typefaces, and one that is not in it becomes `Font`: a name can stand there too.
 What a font says of the height of its letters is that of the whole font.
 
-`tools/redact_attacks.py` tries what is known to bring a text back: to take a mark away, to read under it, in older versions of the file, in thumbnails, in rows of a picture that are not shown, behind the end of its data, and to measure the gap. Of up to 300 invented names, numbers and
-dates on the same page, all give the same bytes, in twelve ways to set a line: nothing is told, 0 bits. Of 18 pairs of files from common
+`tools/redact_attacks.py` tries what is known to bring a text back: to take a mark away, to read under it, in older versions of the file, in thumbnails, in rows of a picture that are not shown, behind the end of its data, and to measure the gap. Of up to 200 invented names, numbers and
+dates on the same page, all give the same bytes in 42 of 47 ways to set a line: nothing is told, 0 bits. The other five are those of the table below, and are said. Of 18 pairs of files from common
 programs that differ in the name alone, 14 came out the same to the byte; in the others the order of drawing commands or a hundredth of a point differs. Some things still tell something:
 
 | what stays | what it tells |
@@ -708,11 +708,11 @@ programs that differ in the name alone, 14 came out the same to the byte; in the
 **Exit status**: 0 when the file was written; 6 when it was written but something has to be looked at, such as letters without a name or content that could not be read; 4 when it was not written. Standard error and `notes` in `--json` say why. `--json` gives
 `output`, `bytes`, `pages`, `marks`, `marked_pages`, `types` (how many finds of each kind) and `notes`. Neither has a value in it.
 
-**How it was tested.** In 2,168 redacted files nothing of what was removed could be read again, with nine readers (pdfblood, MuPDF, pypdf, pdfminer, pdfplumber, PDFium, Poppler, Ghostscript, and all objects, names and streams
-unpacked with qpdf's library): 1,500 made documents from three programs with 55,868 invented values, and 668 runs over public test files, many of them odd or damaged, from which words and numbers were removed at random.
-What the readers did report was looked at one by one: words that came to stand beside each other by chance, and names of the PDF format. Of 354 public files that were written anew with nothing to remove, 335 look the same to the
-pixel in PDFium, 339 in MuPDF, and 345 give the same text; most of the others are damaged, held attachments or signatures, or use a font that is not in the file, for which a viewer takes another one now that its name is gone.
-Of 1,500 files with a name put into an object at random, none kept it. A document of 352 pages takes half a second, one of 309 pages full of Japanese 0.8 seconds. `tools/redact_test.py` holds the cases that were found on the way.
+**How it was tested.** In 2,211 redacted files nothing of what was removed could be read again, with nine readers (pdfblood, MuPDF, pypdf, pdfminer, pdfplumber, PDFium, Poppler, Ghostscript, and all objects, names and streams
+unpacked with qpdf's library): 1,500 made documents from three programs with 56,317 invented values, and 711 runs over public test files, many of them odd or damaged, from which words and numbers were removed at random.
+What the readers did report was looked at one by one: words that came to stand beside each other by chance, and names of the PDF format. Of 359 public files that were written anew with nothing to remove, 341 look the same to the
+pixel in PDFium, 341 in MuPDF, and 352 give the same text; most of the others are damaged, held attachments or signatures, or use a font that is not in the file, for which a viewer takes another one now that its name is gone.
+Of 1,500 files with a name put into an object at random, none kept it. A document of 352 pages takes 0.8 seconds, one of 309 pages full of Japanese 1.1. `tools/redact_test.py` holds the cases that were found on the way.
 
 ## merge, split, rotate, pages
 
