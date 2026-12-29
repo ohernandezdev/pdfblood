@@ -1041,12 +1041,17 @@ def test_rows_of_names():
     text = "".join(f"BT /H 12 Tf {x} {700 - 22 * i} Td ({t}) Tj ET " for i, row in enumerate((("Al", "94"), ("Bo", "106"), ("Cy", "96"), ("5458-0941-0696-4025", "33"))) for x, t in zip((42, 276), row))
     page_doc(text).write("ages.pdf")
     redact("ages", "ages.pdf", "ages.out.pdf", "--text", "5458-0941-0696-4025")
-    left = run("text", "ages.out.pdf").stdout.decode()
+    ages = run("text", "ages.out.pdf").stdout.decode()
+    # when the row between them goes, the end of one row and the beginning of another are no name with the surname first
+    first, last = A[0].split()
+    page_doc("".join(f"BT /H 12 Tf {x} {700 - 18 * i} Td ({t}) Tj ET " for i, row in enumerate((("Closed", last), (first, last), (first, "Unknown"), ("Closed", last))) for x, t in zip((72, 104), row))).write("ends.pdf")
+    redact("ends of rows", "ends.pdf", "ends.out.pdf", "--text", A[0])
+    check("ends of rows", "Unknown" in run("text", "ends.out.pdf").stdout.decode() and A[0] not in run("text", "ends.out.pdf").stdout.decode())
     # a line that ends with a piece, and the next one goes on like the text by chance
     page_doc(f"BT /H 12 Tf 72 700 Td (536-22-81) Tj ET BT /H 12 Tf 72 680 Td (47 beds) Tj ET BT /H 12 Tf 72 500 Td (536-22-8147) Tj ET").write("goes.pdf")
     redact("goes on by chance", "goes.pdf", "goes.out.pdf", "--text", "536-22-8147")
     check("goes on by chance", "536" not in run("text", "goes.out.pdf").stdout.decode(), run("text", "goes.out.pdf").stdout)
-    check("ages", all(a in left for a in ("94", "106", "96", "33")) and "5458" not in left, left)
+    check("ages", all(a in ages for a in ("94", "106", "96", "33")) and "5458" not in ages, ages)
     for given in (A[0], ", ".join(reversed(A[0].split()))):
         redact("rows of names", "rows.pdf", "rows.out.pdf", "--text", given)
         left = run("text", "rows.out.pdf").stdout.decode()
@@ -1116,6 +1121,22 @@ def test_common_words():
     redact("common words", "common.pdf", "common.out.pdf", "--text", "The Boots")
     left = run("text", "common.out.pdf").stdout.decode()
     check("common words", left.count("the\n") == 2 and left.count("Boots") == 2, left)
+    # letters that are written one by one, and strings that end within a word
+    text = f"BT /H 11 Tf 72 700 Td (If you are married f) Tj ET "
+    x = 72 + helvetica("If you are married f", 11)
+    for part in ("iling s", "eparately and lived apart"):
+        text += f"BT /H 11 Tf {x:.2f} 700 Td ({part}) Tj ET "
+        x += helvetica(part, 11)
+    page_doc(text + "BT /H 11 Tf 72 600 Td (Filing Status) Tj ET").write("common.pdf")
+    redact("strings within words", "common.pdf", "common.out.pdf", "--text", "Filing Status")
+    left = run("text", "common.out.pdf").stdout.decode()
+    check("strings within words", "filing separately" in left and "Status" not in left, left)
+    # the same on a page that is turned, where the text runs up
+    turned = f"q 0 1 -1 0 700 0 cm BT /H 11 Tf 72 300 Td (A list of handgun permits since the per) Tj (mit check is done) Tj ET BT /H 11 Tf 72 200 Td (Permit Handgun) Tj ET Q"
+    page_doc(turned, more="/Rotate 90").write("common.pdf")
+    redact("turned page", "common.pdf", "common.out.pdf", "--text", "handgun permit")
+    left = run("text", "common.out.pdf").stdout.decode()
+    check("turned page", "handgun permits since" in left and "Permit Handgun" not in left, left)
     lines = ["Section 1103 says so.  The rest of it is on the next page.", "may, subject to the bankruptcy court's word, employ others.", "Section 330 says so.  Others do not.", "It is asked for in Bankruptcy Code 1103."]
     page_doc("".join(f"BT /H 11 Tf 72 {700 - 14 * i} Td ({t}) Tj ET " for i, t in enumerate(lines))).write("common.pdf")
     redact("a common beginning", "common.pdf", "common.out.pdf", "--text", "Bankruptcy Code")

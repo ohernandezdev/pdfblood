@@ -94,7 +94,7 @@ priv fn is_sentence_end(text: [u8]) -> bool {
 }
 
 /// Whether a field of a report begins with a character: so it does in other lines.
-priv fn FieldEdges.begins(f: FieldEdges, page: PageContent, within: Vec<u64>, i: u64) -> bool {
+priv fn FieldEdges.begins(f: FieldEdges, page: PageContent, within: Vec<u64>, i: u64, apart: bool) -> bool {
     if within[i] != NO_COLUMN && within[i] & 0xffffffff > 0 && f.counts.get_view(within[i]) is .Some(list) {
         for x in list {
             if std.f64.abs(x - page.chars[i].x0) < 3.0 * em_of(page.chars[i]) {
@@ -102,7 +102,11 @@ priv fn FieldEdges.begins(f: FieldEdges, page: PageContent, within: Vec<u64>, i:
             }
         }
     }
-    let alone = i > 1 && show_of(page, i - 2) != show_of(page, i - 1)
+    // where a string begins says little when the one before it has a few letters only, or when it goes on where that ends in a file that redact wrote
+    let first = i > 0 && show_of(page, i - 1) != show_of(page, i)
+    let c = page.chars[i]
+    let near = i > 0 && gap_along(page.chars[i - 1], c) is .Some(gap) && std.f64.abs(gap) < 0.8 * em_of(c)
+    let alone = first && near && (apart || i < 4 || show_of(page, i - 4) != show_of(page, i - 1))
     if within[i] == NO_COLUMN && i > 0 && show_of(page, i - 1) == show_of(page, i) || alone {
         // a word of a sentence that stands there by chance, or one of which each letter is a string by itself
         return false
@@ -240,7 +244,7 @@ priv fn has_border(borders: Vec<bool>, from: u64, to: u64) -> bool {
     false
 }
 
-priv fn has_comma(page: PageContent, order: Vec<u32>, from: u64, to: u64) -> bool {
+pub fn has_comma(page: PageContent, order: Vec<u32>, from: u64, to: u64) -> bool {
     for k in from..to {
         if order[k] < MARK_PIECE && (same_bytes(char_text(page, order[k].to_u64()), ",") || same_bytes(char_text(page, order[k].to_u64()), "<")) {
             return true
@@ -259,7 +263,7 @@ priv fn is_cut_before(w: Wanted, page: PageContent, order: Vec<u32>, k: u64, fie
     if is_mask(char_text(page, before)) {
         return true
     }
-    if fields.begins(page, within, own) {
+    if fields.begins(page, within, own, w.apart) {
         return true
     }
     if show_of(page, own) == show_of(page, before) {
@@ -267,8 +271,8 @@ priv fn is_cut_before(w: Wanted, page: PageContent, order: Vec<u32>, k: u64, fie
     }
     let c = page.chars[own]
     let d = page.chars[before]
-    let gap = (c.x0 - d.x1) / em_of(c)
-    std.f64.abs(c.bottom - d.bottom) > 0.5 * em_of(c) || gap > (if w.apart { 0.8 } else { 0.1 }) || gap < -0.5
+    let gap = (gap_along(d, c) ?? return true) / em_of(c)
+    gap > (if w.apart { 0.8 } else { 0.17 }) || gap < -0.5
 }
 
 /// The same behind one; `next` is the place of the next letter.
@@ -279,8 +283,24 @@ priv fn is_cut_behind(w: Wanted, page: PageContent, order: Vec<u32>, k: u64, nex
             return true
         }
     }
-    if next < order.len() && order[next] < MARK_PIECE && next == k + 1 && fields.begins(page, within, order[next].to_u64()) {
+    if next < order.len() && order[next] < MARK_PIECE && next == k + 1 && fields.begins(page, within, order[next].to_u64(), w.apart) {
         return true
     }
-    ends_string(page, order, k) && !(w.apart && has_letter_behind(page, order, k))
+    // a word can be written in several strings: what goes on right behind it is no other field, but where a column begins
+    ends_string(page, order, k) && !(if w.apart { has_letter_behind(page, order, k) } else { goes_on_behind(page, order, k) })
+}
+
+/// Whether the next letter stands right behind this one, as in a word.
+priv fn goes_on_behind(page: PageContent, order: Vec<u32>, k: u64) -> bool {
+    if k + 1 >= order.len() || order[k + 1] >= MARK_PIECE || is_blank(char_text(page, order[k + 1].to_u64())) {
+        return false
+    }
+    // `FEATHE` and `male`: capitals do not go on in small letters
+    let capitals = k > 0 && order[k - 1] < MARK_PIECE && is_capital_letter(char_text(page, order[k - 1].to_u64())) && is_capital_letter(char_text(page, order[k].to_u64()))
+    if capitals && begins_small(char_text(page, order[k + 1].to_u64())) {
+        return false
+    }
+    let c = page.chars[order[k].to_u64()]
+    let d = page.chars[order[k + 1].to_u64()]
+    gap_along(c, d) is .Some(gap) && std.f64.abs(gap) < 0.17 * em_of(c)
 }
