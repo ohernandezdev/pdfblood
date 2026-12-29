@@ -293,6 +293,8 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
     try {
       return await calling(options, [source], async (call) => {
         call.secret = secret
+        // the command would make a file of its own name in there
+        if (full !== null && (await fs.promises.stat(full).catch(() => null))?.isDirectory()) throw new UsageError(`output takes the name of a file; ${file} is a directory`, 'usage')
         const all = [command, await call.source(), ...names, ...args]
         if (full === null && !reports) {
           const { out, messages } = await call.run([...all, '-o', '-'])

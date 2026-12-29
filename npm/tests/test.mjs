@@ -783,6 +783,13 @@ test('compress', async () => {
   const output = path.join(folder, 'got1.pdf')
   await assert.rejects(pdfblood.compress(ten, { output }), OutputExistsError)
   assert.equal((await pdfblood.compress(ten, { output: pathToFileURL(output), overwrite: true })).path, output)
+  // the command would put a file into it
+  const inside = path.join(folder, 'folder')
+  fs.mkdirSync(inside)
+  for (const call of [pdfblood.compress, pdfblood.decrypt, pdfblood.encrypt, (source, to) => pdfblood.rotate(source, 90, to)]) {
+    await assert.rejects(call(ten, { password: SECRET, output: inside, overwrite: true }), (error) => error instanceof UsageError && error.message.includes('is a directory'))
+  }
+  assert.deepEqual(fs.readdirSync(inside), [])
   await assert.rejects(pdfblood.compress(ten, { maxSize: 300 }), (error) => error.code === 'limit_exceeded' && /it still has \d+/.test(error.message))
   for (const wrong of [{ for: 'web' }, { maxSize: 'big' }, { maxSize: 0 }, { maxSize: -1 }, { maxSize: 10, for: 'archive' }, { dryRun: true, output: 'x.pdf' }]) {
     await assert.rejects(pdfblood.compress(ten, wrong), (error) => error instanceof UsageError && !error.message.includes('--'), JSON.stringify(wrong))

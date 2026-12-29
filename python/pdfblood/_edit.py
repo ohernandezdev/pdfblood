@@ -288,6 +288,9 @@ def _anew(command: str, source: Source, output: Optional[StrPath], overwrite: bo
     try:
         if secret.problem is not None:
             raise secret.problem
+        if path is not None and os.path.isdir(path):
+            # the command would make a file of its own name in there
+            raise UsageError(f"the output takes the name of a file; {output!s} is a directory", "usage")
         with _Run(None) as run:
             run.secret = secret
             data: Optional[bytes] = None

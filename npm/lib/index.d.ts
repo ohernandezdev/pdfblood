@@ -12,7 +12,8 @@ export type Bytes = ReturnType<typeof Buffer.alloc>
 // ---- Options ----
 
 export interface RunOptions {
-  /** For encrypted files. It is never among the arguments of a process, and `PDFBLOOD_PASSWORD` is not looked at. */
+  /** For encrypted files. It is never among the arguments of a process, and `PDFBLOOD_PASSWORD` is not looked at. `compress`, `encrypt` and
+   * `decrypt` send it through a pipe; for the others it is in the environment of the program. */
   password?: string | undefined
   /** Stops the program, and what waits for it is rejected with the reason of the signal. */
   signal?: AbortSignal | undefined

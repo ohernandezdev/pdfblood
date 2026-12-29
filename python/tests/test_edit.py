@@ -278,6 +278,13 @@ class Test(unittest.TestCase):
         with self.assertRaises(pdfblood.OutputExistsError):
             pdfblood.compress(ten, to)
         pdfblood.compress(ten, str(to), overwrite=True)
+        # the command would put a file into it
+        inside = self.folder / "folder"
+        inside.mkdir()
+        for call in (pdfblood.compress, pdfblood.decrypt, pdfblood.encrypt):
+            with self.assertRaisesRegex(pdfblood.UsageError, "is a directory"):
+                call(ten, inside, password=SECRET, overwrite=True)
+        self.assertEqual(os.listdir(inside), [])
         with self.assertRaisesRegex(pdfblood.PdfbloodError, r"it still has \d+") as caught:
             pdfblood.compress(ten, max_size=300)
         self.assertEqual(caught.exception.code, "limit_exceeded")
