@@ -4037,7 +4037,7 @@ priv fn is_ruled_table(l: Looks, open: bool, shaded: bool) -> bool {
             return false
         }
         // the numbers of rows are a column where the rows are drawn or the columns have names
-        if l.cols - l.numbering < 2 && (shaded || !l.headed && l.bands * 2 <= l.rows) || l.tangled * 4 > l.lines || l.prose * 2 > l.segs && l.bands < 4 && !(l.headed && !shaded && l.cols >= 3 && l.longest <= 600) && !(l.cols >= 3 && l.bands >= 3 && l.rows == l.bands && l.filled * 10 >= l.cells * 9) {
+        if l.cols - l.numbering < 2 && (shaded || !l.headed && l.bands * 2 <= l.rows) || l.tangled * 4 > l.lines && !(l.headed && l.cols >= 3 && l.tangled * 2 <= l.lines && l.filled * 10 >= l.cells * 7) || l.prose * 2 > l.segs && l.bands < 4 && !(l.headed && !shaded && l.cols >= 3 && l.longest <= 600) && !(l.cols >= 3 && l.bands >= 3 && l.rows == l.bands && l.filled * 10 >= l.cells * 9) {
             return false
         }
         // a frame around several things, to be looked at one by one
@@ -4187,6 +4187,62 @@ priv fn plotted(page: PageContent, box: Box4) -> bool {
         }
     }
     false
+}
+
+/// Cuts the first cell from side to side where a coloured bar behind its first lines ends: headings with no rule under them.
+priv fn cut_at_shading(page: PageContent, area: Region, mut members: Vec<Member>) {
+    if members.len() < 3 {
+        return
+    }
+    let box = box_of(members.view_of())
+    let k: u64 = 0
+    for i in 1..members.len() {
+        if members[i].top < members[k].top {
+            k = i
+        }
+    }
+    let m = members[k]
+    if m.x1 - m.x0 < 0.95 * (box.x1 - box.x0) {
+        return
+    }
+    let lines = cell_lines(area, m)
+    if lines.len() < 2 {
+        return
+    }
+    for i in 1..lines.len() {
+        let above = area.segs[lines[i - 1].0]
+        let below = area.segs[lines[i].0]
+        if lines[i - 1].2 < 2 {
+            continue
+        }
+        // one bar, or one for each cell
+        let width: f64 = 0.0
+        let end = above.bottom
+        // the next line may stand on a bar of its own: headings painted line by line
+        let next: f64 = 0.0
+        for s in page.shapes {
+            // a rule as thick as a line of text is a bar too
+            let thick = if s.kind == SHAPE_LINE && s.paint & PAINT_STROKE != 0 && s.width > 5.0f32 { s.width.to_f64() * 0.5 } else { 0.0 }
+            if thick == 0.0 && (s.paint & PAINT_FILL == 0 || s.paint & (PAINT_FILL_WHITE | PAINT_FILL_CLEAR) != 0 || s.bottom - s.top < 5.0) || s.x1 - s.x0 < 5.0 {
+                continue
+            }
+            let (y0, y1) = (s.top - thick, s.bottom + thick)
+            if s.x0 < m.x0 - 5.0 || s.x1 > m.x1 + 5.0 {
+                continue
+            }
+            if y0 < above.top + 2.0 && y1 > above.bottom - 2.0 && y1 < below.top + 2.0 {
+                width += s.x1 - s.x0
+                end = std.f64.max(end, y1)
+            } else if y0 < below.top + 2.0 && y1 > below.bottom - 2.0 {
+                next += s.x1 - s.x0
+            }
+        }
+        if width > 0.9 * (m.x1 - m.x0) && next < 0.5 * (m.x1 - m.x0) {
+            members[k].bottom = end
+            members.push(Member { group: m.group, x0: m.x0, top: end, x1: m.x1, bottom: m.bottom })
+            return
+        }
+    }
 }
 
 /// The top of the headings of a region that begins with a row: three texts or more without figures,
@@ -4866,6 +4922,9 @@ priv fn belong(ink: Ink, area: Region, prose: Vec<bool>, above: Edge, below: Edg
     let wide: u64 = 0
     let lines: u64 = 0
     let parted: u64 = 0
+    // the texts between them, and those of paragraphs
+    let texts: u64 = 0
+    let running: u64 = 0
     // the line before was a long one that may end on this
     let begun = false
     for l in area.lines {
@@ -4903,6 +4962,8 @@ priv fn belong(ink: Ink, area: Region, prose: Vec<bool>, above: Edge, below: Edg
                 continue
             }
             parts += 1
+            texts += 1
+            running += if prose[k] { 1u64 } else { 0u64 }
             lines += if parts == 1 { 1u64 } else { 0u64 }
             let width = std.f64.min(s.x1, above.end) - std.f64.max(s.x0, above.start)
             if width > 0.6 * (above.end - above.start) {
@@ -4932,6 +4993,10 @@ priv fn belong(ink: Ink, area: Region, prose: Vec<bool>, above: Edge, below: Edg
         if parts > 1 {
             parted += 1
         }
+    }
+    // columns of a page between two boxes
+    if boxed && running >= 6 && running * 10 >= texts * 6 {
+        return false
     }
     wide < 3 && (lines <= 1 && !boxed || parted > 0 && parted * 4 >= lines)
 }
@@ -6354,7 +6419,17 @@ priv fn Centres.prepare(mut m: Centres, page: PageContent, leaders: Vec<bool>) {
 }
 
 priv fn accept(page: PageContent, leaders: Vec<bool>, mut centres: Centres, from: Vec<Candidate>, wider: Vec<Candidate>, drawn: bool, settings: TableSettings, rules: Rules, mut found: Tables, mut work: u64) fails { PdfError } {
-    for c in from {
+    for one in from {
+        let c = one.clone()
+        // the first rule may lie under a part of the headings, which the shading holds whole
+        for w in wider {
+            let o = box_of(w.cells.view_of())
+            let b = box_of(one.cells.view_of())
+            if one.open && w.open && w.sure && one.cols >= 3 && w.cols == one.cols && w.rows > one.rows && w.rows <= one.rows + 2 && covers(o, b) && std.f64.abs(o.y1 - b.y1) < 3.0 {
+                c = w.clone()
+                break
+            }
+        }
         // headings boxed on their own belong to the table that a wider look shows
         let heading = false
         for w in wider {
@@ -6523,6 +6598,7 @@ priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, edg
     for part in split_at_titles(ink, whole, edges.vertical, members, grouped.1) {
         let trimmed = drop_captions(ink, whole, edges.vertical, part.view_of())
         extend_rows(ink, whole, prose, boxes, mut trimmed)
+        cut_at_shading(page, whole, mut trimmed)
         let looks = no_looks()
         fill_corners(whole, edges.vertical, mut trimmed)
         let open = is_open_grid(trimmed.view_of())
