@@ -619,9 +619,9 @@ letters that only their colour shows, a single number in a photograph, but also 
 soft photograph goes down to 150 pixels an inch, while many scans of print keep all their pixels and get smaller by the quality alone, if at all. A page that was scanned in strips or halves counts as one.
 
 **This also holds for `--max-size`: no size that is asked for makes print smaller than that, and the quality of JPEG stays at 64 or more.** With less, a figure can
-turn into another one without anybody noticing. Measured with 98,575 figures of known value on 69 made-up scans, with 15 fonts, blur and noise: at
-the smallest size that is allowed a program for reading scans took 9 of them for others, all on three pages with narrow or tiny print that had kept all their pixels. In 20 real scans it reads 99 of a hundred words again that it
-read with certainty before `--for screen`, and 96 when the same scan is only drawn anew; on 60 pages with words in soft masks it reads 99 of a hundred figures again at the smallest size.
+turn into another one without anybody noticing. Measured with 98,575 figures of known value on 69 made-up scans, with 15 fonts, blur and noise: a
+program for reading scans takes 11 of them for others at the smallest size that is allowed, and 10 in the scans as they were; the figures that it reads differently look the same to the eye. In 20 real scans it reads 99 of a
+hundred words again that it read with certainty before `--for screen`, and 96 when the same scan is only drawn anew; on 60 pages with words in soft masks it reads 99 of a hundred words with figures again at the smallest size.
 
 What is not seen: ink that is less than about 20 of 255 levels darker or lighter than the paper, and as weak a colour on a ground of the same brightness. That can hardly be read, but where it
 matters, as with a worn stamp or pencil, compare before you throw the scan away.

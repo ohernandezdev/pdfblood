@@ -364,6 +364,15 @@ def group_letters():
     check("strips are one page", min(wide) > 800, wide)
 
 
+# A 3, a 5 and an 8 in boxes that touch, 30 by 42 pixels each, side by side.
+BOXES = (
+    "c-rk(!HvWq3~VhWP=ZUK1WKR;N^l93KnaxK4)$yaN%m}VTIG10bUaoojXZH?218!2|8*`}w#u>v;O7gTpqrb+;2xoX)AvDmhL*VpkI`9dehb|nW}{~_HuFs_)!Ou_RxQ;-ze?6~dvUE+ZNV5gM<HgT"
+    "ma;@lmPdn`i>1~FEDEKHz1BI8gZiwkC<&V}Q;FbOEyO~aIVQ{*BWylv=Hy(;6E#TCkaAAmL8@9w7D>V)9MxckJadpr*nl<U?!blp$?xvB9~5SqF<ZG}X6O4KZ!-7faL<628g08>%)hD;ogY0Xi<!qB"
+    ">+B5|gn5JAd^<S-MP~@wBYAXa_8#C{Hir2YD#2oi;gIW`nNcF$Rg&bSz_5O!li5n_p$3?>)RI$kFkRri&{GHAQe!x1yRiSVD)Bqove6vO{%A|jtCpO5R59nh83_sGdF>v~514riVB1_h_G+roQEM>M"
+    "of>0v**$lQ`tDY>1GODwHMXJirn+KAiB-#n_IIFm>ZDcY`$W?2v%G!&@@cFyc|pyc!f?;CIYqglHoTK{Y8<G&yZN1_lVA2iDYKdL1A2d283*hK=<Nx+@>Z|{U3EuVcCTA@7hQLMUU%nT_nq<=zuLY4"
+    "I;zQ$"
+)
+
 # Two columns of numbers with figures eight pixels high, 110 by 250 pixels, as a screen shows them. The numbers below each other were once taken for
 # lines of large letters.
 NUMBERS = (
@@ -443,6 +452,23 @@ def group_unseen():
     least = int((re.search(rb"it still has (\d+)", r.stderr) or [0, 0])[1])
     r = run("compress", "numbers.pdf", "--dry-run", "--json", "--max-size", str(least + 300))
     check("a table of small numbers", least > 0 and r.returncode == 0 and "pictures_with_less_detail" not in json.loads(r.stdout), r)
+    # a form with a box for each figure: the figures are no holes in the light rooms of the boxes
+    side, tall = 280, 600
+    form, boxes, rng = bytearray(b"\xff" * (side * tall)), zlib.decompress(base64.b85decode(BOXES)), random.Random(0)
+    for row in range(8):
+        for column in range(8):
+            which = rng.randrange(3)
+            for y in range(42):
+                at = (20 + 70 * row + y) * side + 20 + 30 * column
+                form[at:at + 30] = boxes[y * 90 + 30 * which:y * 90 + 30 * which + 30]
+    m = maker(1)
+    m.add("c0", "<<>>", b"q 67.2 0 0 144 10 10 cm /I Do Q")
+    m.add("p0", "<</Type/Page/Parent{pages}/MediaBox[0 0 200 200]/Contents{c0}/Resources<</XObject<</I{i}>>>>>>")
+    m.add("i", "<</Type/XObject/Subtype/Image/Width 280/Height 600/BitsPerComponent 8/ColorSpace/DeviceGray/Filter/FlateDecode>>", zlib.compress(bytes(max(a - (b & 7), 0) for a, b in zip(form, noise(len(form), 9))), 1))
+    m.write(WORK / "form.pdf")
+    r = run("compress", "form.pdf", "--dry-run", "--json", "--for", "screen")
+    dense = json.loads(r.stdout).get("pictures_with_less_detail", {"pixels_per_inch": [300]})["pixels_per_inch"]
+    check("figures in boxes", dense == [300, 300] or dense == [300], r)
     # nothing else on the page: figures of ten pixels fill one of the squares that are looked at
     for word, count in (("one figure", 10), ("two figures", 22)):
         lone = bytearray(shades)
