@@ -75,6 +75,7 @@ python3 tools/pii_test.py                            # files built for each case
 python3 tools/pii_make.py --documents 200 --show 20  # made documents: how much is found, type by type, and what is missed; --seed N for others
 python3 tools/pii_fuzz.py --cases 3000               # labels, numbers and signs put together by chance
 blood build pdfblood.piidump.main -o build/pii_dump && build/pii_dump FILE 1   # how page 1 is parted into cells: look here first when a value under a head is missed
+blood build pdfblood.piitrace.main -o build/pii_trace && build/pii_trace FILE [hipaa]   # which step of the search added, dropped or lowered each find, which columns were refused and why, and what no rule knows. It prints the values
 ```
 
 A page is searched twice: by its lines, and by its cells (`src/pii_text.blood`). Most of what is missed in tables is missed because two cells were taken for one, or one for two. A new rule has to hold for papers in

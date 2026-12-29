@@ -19,6 +19,10 @@ pub struct LookPlace {
     dates: u32 = 0
     guesses: u32 = 0
     boxes: Vec<Box4> = []
+    /// The page is about people, and all that no rule took is counted.
+    open: bool = false
+    /// The guesses of the page are taken with the rest.
+    taken: bool = false
     /// Columns of numbers of persons, nobody can tell which.
     columns: Vec<IdColumn> = []
 }
@@ -213,8 +217,8 @@ pub fn is_about_people(hits: Vec<PiiHit>) -> bool {
     n >= FEW_FINDS
 }
 
-/// Says what on a page about persons no rule took.
-pub fn PiiPage.look(p: PiiPage, x: PiiLexicon, years: PiiYears, hits: Vec<PiiHit>, ids: Vec<IdColumn>, page: u64, least: u8, sure: bool, mut known: Vec<KnownColumn>, mut seen: Map<u64, bool>, mut out: Vec<LookPlace>) {
+/// Says what on a page about persons no rule took. With `carried` the page is about people, and all of it comes back as guesses.
+pub fn PiiPage.look(p: PiiPage, x: PiiLexicon, years: PiiYears, hits: Vec<PiiHit>, ids: Vec<IdColumn>, page: u64, least: u8, sure: bool, carried: Option<Carried>, mut known: Vec<KnownColumn>, mut seen: Map<u64, bool>, mut out: Vec<LookPlace>) -> Vec<PiiHit> {
     let look = LookPlace { page }
     for h in hits {
         look.guesses += if h.sure < least { 1 } else { 0 }
@@ -224,6 +228,24 @@ pub fn PiiPage.look(p: PiiPage, x: PiiLexicon, years: PiiYears, hits: Vec<PiiHit
         p.sheets[1].mark_others(mut taken, mut known)
     }
     let s: PiiSheet = p.sheets[0]
+    if carried is .Some(c) {
+        let open = p.open_values(x, c, mut taken)
+        for h in open {
+            look.dates += if h.kind == PII_DATE { 1 } else { 0 }
+            look.names += if h.kind == PII_NAME { 1 } else { 0 }
+            look.numbers += if h.kind != PII_DATE && h.kind != PII_NAME { 1 } else { 0 }
+            if look.boxes.len() < MOST_BOXES {
+                s.t.areas(h.from.to_u64(), h.to.to_u64(), mut look.boxes)
+            }
+        }
+        look.columns = ids.clone()
+        look.open = true
+        look.taken = least == SURE_LOW
+        if look.numbers + look.names + look.dates + look.guesses > 0 || look.columns.len() > 0 {
+            add_to(mut out, look)
+        }
+        return open
+    }
     let now = years.now()
     let k: u64 = 0
     while k < s.own {
@@ -284,12 +306,16 @@ pub fn PiiPage.look(p: PiiPage, x: PiiLexicon, years: PiiYears, hits: Vec<PiiHit
     if (sure || list) && look.numbers + look.names + look.dates + look.guesses > 0 || look.columns.len() > 0 {
         add_to(mut out, look)
     }
+    []
 }
 
 /// "14 numbers, 2 names, 1 old date"
-priv fn amounts(numbers: u64, names: u64, dates: u64) -> str {
+priv fn amounts(numbers: u64, names: u64, dates: u64, open: bool) -> str {
+    let day: str = if open { "date" } else { "old date" }
+    let days: str = if open { "dates" } else { "old dates" }
     let said = std.bytes.Bytes.new()
-    for part in [(numbers, "number", "numbers"), (names, "name", "names"), (dates, "old date", "old dates")] {
+    let parts: [(u64, str, str); 3] = [(numbers, "number", "numbers"), (names, "name", "names"), (dates, day, days)]
+    for part in parts {
         if part.0 > 0 {
             say(mut said, if said.len() > 0 { ", " } else { "" })
             say_number(mut said, part.0)
@@ -337,7 +363,7 @@ priv fn column_words(columns: Vec<IdColumn>) -> str {
 /// What is to be looked at, in words.
 pub fn look_words(l: LookPlace) -> str {
     let said = std.bytes.Bytes.new()
-    let known = amounts(l.numbers.to_u64(), l.names.to_u64(), l.dates.to_u64())
+    let known = amounts(l.numbers.to_u64(), l.names.to_u64(), l.dates.to_u64(), l.open)
     if known.len() > 0 {
         say(mut said, known)
         say(mut said, " that no rule knows")
@@ -378,20 +404,24 @@ priv fn pages_named(pages: Vec<u64>) -> str {
 /// For one who takes the finds out of a file: what stays in it and has to be looked at by a person.
 pub fn look_notes(found: Findings) -> Vec<str> {
     let out: Vec<str> = []
-    let pages: Vec<u64> = []
-    let sum: [u64; 3] = [0, 0, 0]
-    for l in found.look {
-        if l.numbers + l.names + l.dates > 0 {
-            pages.push(l.page)
-            sum[0] += l.numbers.to_u64()
-            sum[1] += l.names.to_u64()
-            sum[2] += l.dates.to_u64()
+    for taken in [false, true] {
+        let pages: Vec<u64> = []
+        let sum: [u64; 3] = [0, 0, 0]
+        let every = false
+        for l in found.look {
+            if l.numbers + l.names + l.dates > 0 && l.taken == taken {
+                pages.push(l.page)
+                every = every || l.open
+                sum[0] += l.numbers.to_u64()
+                sum[1] += l.names.to_u64()
+                sum[2] += l.dates.to_u64()
+            }
         }
-    }
-    if pages.len() > 0 {
-        let list = pages_named(pages)
-        let known = amounts(sum[0], sum[1], sum[2])
-        out.push("a person has to look at $list: $known that no rule knows stay as they are")
+        if pages.len() > 0 {
+            let list = pages_named(pages)
+            let known = amounts(sum[0], sum[1], sum[2], every)
+            out.push("a person has to look at $list: $known that no rule knows ${if taken { "are taken as guesses" } else { "stay as they are" }}")
+        }
     }
     let under: Vec<u64> = []
     let columns: Vec<IdColumn> = []
