@@ -67,6 +67,7 @@ python3 tools/pii_fuzz.py --cases 3000               # labels, numbers and signs
 
 ```sh
 python3 tools/redact_test.py                         # a name in every place that is known, and twins: another name has to give the same bytes
+python3 tools/redact_attacks.py                      # the known ways to get a text back from under a mark, and how much a mark tells of who was under it, in bits
 python3 tools/redact_fuzz.py --cases 1500            # damaged files; --qpdf PATH checks the results with qpdf too
 ```
 
