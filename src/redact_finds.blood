@@ -1,0 +1,192 @@
+// From finds of personal data to what `redact` takes away: boxes on pages, parts of strings of the file, and the numbers and
+// names themselves, which go wherever else they stand.
+namespace pdfblood
+
+/// Parts of one string of the file that have to go.
+pub struct StringSpot {
+    /// The whole string, by which it is known when it is written, and characters of it, from and to.
+    text: str
+    spans: Vec<(u64, u64)>
+    /// What stands in their place.
+    label: str
+}
+
+/// The text that a find of a string names: the keys and places from its object down to it.
+@inline(never)
+priv fn text_by_path(mut doc: Document, object: u32, path: str) -> Option<str> {
+    if object.to_u64() >= doc.xref.len() {
+        return .None
+    }
+    let h = doc.load(object.to_u64())
+    for part in path.split("/") {
+        if part.len() == 0 {
+            continue
+        }
+        h = doc.resolve(h)
+        if doc.objs.kind(h) == .Array {
+            let at: Option<u64> = try std.num.parse_u64(part)
+            let .Some(i) = at else { return .None }
+            h = doc.objs.item(h, i)
+            continue
+        }
+        let found: u32 = 0
+        for i in 0..doc.objs.dict_len(h) {
+            if printable(doc.objs.dict_key(h, i), false) == part {
+                found = doc.objs.dict_value(h, i)
+            }
+        }
+        h = found
+    }
+    h = doc.resolve(h)
+    if doc.objs.kind(h) == .Text { .Some(whole_text(doc.objs.bytes(h))) } else if doc.objs.kind(h) == .Stream { .Some(written_value(mut doc, h)) } else { .None }
+}
+
+/// Numbers and addresses that mean one person wherever they stand, names, and birth dates; another date or an age means nothing
+/// by itself. Without `all`, for finds that the user chose, only numbers and names go where no find says it.
+@inline(never)
+priv fn goes_everywhere(kind: u8, value: str, all: bool) -> bool {
+    let known: u64 = 0
+    let blanks = false
+    for b in std.bytes.of_str(value) {
+        known += if is_letter_or_digit(b) || b >= 0xc0 { 1 } else { 0 }
+        blanks = blanks || b == ' '
+    }
+    if kind == PII_NAME || kind == PII_MINOR {
+        return blanks && known >= 6
+    }
+    known >= 6 && (kind <= PII_DEVICE || kind == PII_PHONE || kind == PII_FAX || kind == PII_EMAIL || kind == PII_MAC || all && (kind == PII_BIRTH || kind == PII_ADDRESS || kind == PII_URL || kind == PII_IP))
+}
+
+@inline(never)
+priv fn text_in_boxes(page: PageContent, boxes: Vec<Box4>) -> str {
+    let out: Vec<u8> = []
+    for b in boxes {
+        for i in 0..page.chars.len() {
+            let c = page.chars[i]
+            let x = (c.x0 + c.x1) * 0.5
+            let y = (c.top + c.bottom) * 0.5
+            if x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1 {
+                out.push_bytes(char_text(page, i))
+            }
+        }
+        out.push(' ')
+    }
+    std.text.from_utf8_lossy(out.view_of()).trim().clone()
+}
+
+/// A number for the letters and figures of a text, whatever stands between them.
+priv fn letters_key(text: str) -> u64 {
+    let l = Letters {}
+    l.add(std.bytes.of_str(text).view_of(), 0)
+    let key: u64 = 17
+    for c in l.codes {
+        key = (key ^ c.to_u64()).wrapping_mul(0x100000001b3)
+    }
+    key
+}
+
+/// Adds the finds to what is removed. `word` stands in every mark, when the user gave one. `removed` gets the values that the
+/// proof looks for.
+/// `doubtful` are places that stay: a value that stands in one of them goes only where a find says. `all` is false for finds
+/// that the user chose.
+pub fn take_finds(mut doc: Document, tree: PageTree, list: Vec<Finding>, doubtful: Vec<Finding>, all: bool, word: str, mut wanted: Wanted, mut removed: Vec<str>, mut what: Removal) fails { PdfError } {
+    let store = FontStore.new()
+    let read: Option<(u64, PageContent)> = .None
+    let stays: Map<u64, bool> = []
+    for d in doubtful {
+        stays.insert(letters_key(d.value), true)
+    }
+    for f in list {
+        let label: str = if word.len() > 0 { "[$word]" } else if f.kind == PII_TEXT { "[REDACTED]" } else { "[${kind_mark(f.kind)}]" }
+        // of a child the initials stay, where the rule wants that
+        let initials = f.kind == PII_MINOR && f.rest.len() > 0
+        if initials {
+            label = f.rest.clone()
+        }
+        let value = f.value.clone()
+        if f.place == IN_PAGE {
+            if f.page >= tree.pages.len() {
+                fail PdfError.new(.Usage, "the list of finds names page ${f.page + 1}; the document has ${tree.pages.len()}")
+            }
+            for b in f.cut {
+                what.spots.push(PageSpot { page: f.page, box: b, label: label.clone(), always: initials })
+            }
+            if value.len() == 0 {
+                // a list does not say its values: they are read again
+                if !(read is .Some(r) && r.0 == f.page) {
+                    read = .Some((f.page, read_page(mut doc, mut store, tree.pages[f.page])))
+                }
+                if read is .Some(r) {
+                    value = text_in_boxes(r.1, f.boxes)
+                }
+            }
+        } else if f.place != IN_METADATA && f.place != IN_ATTACHMENT && f.place != IN_SCRIPT {
+            let text: Option<str> = .None
+            if f.path.starts_with("/Contents/") && f.page < tree.pages.len() {
+                // what the content of a page says its letters read
+                let page = read_page(mut doc, mut store, tree.pages[f.page])
+                let spoken: Vec<FileText> = []
+                spoken_texts(page, tree.pages[f.page], f.page, mut spoken)
+                for t in spoken {
+                    if t.path == f.path {
+                        text = .Some(t.text.clone())
+                    }
+                }
+            } else {
+                text = text_by_path(mut doc, f.object, f.path)
+            }
+            if text is .Some(t) {
+                what.strings.push(StringSpot { text: t.clone(), spans: f.spans.clone(), label: label.clone() })
+                if value.len() == 0 {
+                    let k: u64 = 0
+                    for c in t.chars() {
+                        for s in f.spans {
+                            if k >= s.0 && k < s.1 {
+                                value.push_char(c)
+                            }
+                        }
+                        k += 1
+                    }
+                }
+            }
+        }
+        if value.len() > 0 && goes_everywhere(f.kind, value, all) && !stays.contains(letters_key(value)) {
+            let keep: u64 = 0
+            if f.rest.len() > 0 && !initials && value.ends_with(f.rest) {
+                for b in std.bytes.of_str(f.rest) {
+                    keep += if is_letter_or_digit(b) { 1 } else { 0 }
+                }
+            }
+            let before = wanted.texts.len()
+            let _ = wanted.add(std.bytes.of_str(value).view_of(), label, keep)
+            if wanted.texts.len() > before {
+                removed.push(value)
+            }
+        }
+    }
+}
+
+/// `text` without the characters of `spans`, and `label` in the place of each.
+@inline(never)
+pub fn without_spans(text: str, spans: Vec<(u64, u64)>, label: str) -> str {
+    let out: str = ""
+    let k: u64 = 0
+    let open = false
+    for c in text.chars() {
+        let gone = for s in spans {
+            if k >= s.0 && k < s.1 {
+                break true
+            }
+        } else {
+            false
+        }
+        if !gone {
+            out.push_char(c)
+        } else if !open {
+            out.push(label)
+        }
+        open = gone
+        k += 1
+    }
+    out
+}

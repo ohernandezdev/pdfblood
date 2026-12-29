@@ -1,0 +1,252 @@
+// What of a redacted file belongs to no page: bookmarks, page labels, layers, the profile for printing.
+namespace pdfblood
+
+/// The entries of the new catalog.
+pub fn Redactor.catalog_entries(mut r: Redactor, mut doc: Document, form: FormUse, pages: u64, mut out: Vec<u8>) {
+    let catalog = doc.catalog()
+    let use = FormUse { numbers: form.numbers.clone(), roots: form.roots.clone(), fonts: form.fonts.clone(), written: form.written.clone() }
+    r.form_entry(mut doc, mut use, mut out)
+    r.bookmarks(mut doc, mut out)
+    r.page_labels(mut doc, pages, mut out)
+    r.layer_settings(mut doc, mut out)
+    r.print_profiles(mut doc, mut out)
+    let language = doc.objs.bytes(doc.get(catalog, "Lang")).to_vec()
+    let plain = language.len() >= 2 && language.len() <= 12 && (for b in language {
+        if !is_letter_or_digit(b) && b != '-' {
+            break false
+        }
+    } else {
+        true
+    })
+    if plain && !r.wanted.is_in(language.view_of()) {
+        put(mut out, "/Lang")
+        put_string(mut out, language.view_of())
+    }
+    for one in [("PageMode", "UseNone UseOutlines UseThumbs FullScreen UseOC"), ("PageLayout", "SinglePage OneColumn TwoColumnLeft TwoColumnRight TwoPageLeft TwoPageRight")] {
+        let v = doc.get(catalog, one.0)
+        if is_listed(doc.objs.bytes(v), one.1) {
+            put_key(mut out, one.0)
+            put_name(mut out, doc.objs.bytes(v))
+        }
+    }
+    r.look_at_rest(mut doc, catalog)
+}
+
+/// Notes what stays behind.
+priv fn Redactor.look_at_rest(mut r: Redactor, mut doc: Document, catalog: u32) {
+    let info = doc.information()
+    r.left.metadata = doc.objs.dict_len(info) > 0 || doc.objs.lookup(catalog, "Metadata") != 0
+    r.left.tags = doc.objs.dict_of(doc.get(catalog, "StructTreeRoot")) != 0
+    r.left.threads = doc.objs.array_len(doc.get(catalog, "Threads")) > 0
+    let names = doc.get(catalog, "Names")
+    let files = doc.objs.lookup(names, "EmbeddedFiles")
+    r.left.attachments += std.num.max(doc.tree_pairs(files, "Names").len(), doc.objs.array_len(doc.get(catalog, "AF")))
+    let action = doc.get(catalog, "OpenAction")
+    if doc.objs.lookup(names, "JavaScript") != 0 || doc.objs.lookup(catalog, "AA") != 0 || doc.objs.is_name(doc.get(action, "S"), "JavaScript") {
+        r.left.scripts = true
+    }
+}
+
+const MOST_KEPT_BOOKMARKS: u64 = 200_000
+
+/// Bookmarks with cleaned titles, each leading where it did.
+priv fn Redactor.bookmarks(mut r: Redactor, mut doc: Document, mut out: Vec<u8>) {
+    let root = doc.get(doc.catalog(), "Outlines")
+    let first = doc.objs.lookup(root, "First")
+    if first == 0 {
+        return
+    }
+    let top = r.w.reserve()
+    let seen: Map<u32, bool> = []
+    let left = MOST_KEPT_BOOKMARKS
+    let ends = r.bookmark_row(mut doc, first, top, 0, mut seen, mut left)
+    if ends.0 == 0 {
+        return
+    }
+    let body: Vec<u8> = []
+    put(mut body, "<</Type/Outlines/First")
+    put_ref(mut body, ends.0)
+    put(mut body, "/Last")
+    put_ref(mut body, ends.1)
+    if doc.get_int(root, "Count") is .Some(n) {
+        put(mut body, "/Count")
+        put_int(mut body, n)
+    }
+    put(mut body, ">>")
+    if !r.dry {
+        r.w.add(top, body.view_of())
+    }
+    put(mut out, "/Outlines")
+    put_ref(mut out, top)
+}
+
+/// The bookmarks beside each other from `first` on: the numbers of the first and the last.
+@inline(never)
+priv fn Redactor.bookmark_row(mut r: Redactor, mut doc: Document, first: u32, parent: u32, depth: u64, mut seen: Map<u32, bool>, mut left: u64) -> (u32, u32) {
+    let list: Vec<(u32, u32)> = []
+    let at = first
+    while at != 0 && left > 0 && !doc.leads_nowhere(at) {
+        let mark = doc.resolve(at)
+        if doc.objs.dict_of(mark) == 0 || seen.contains(mark) {
+            break
+        }
+        seen.insert(mark, true)
+        left -= 1
+        list.push((mark, r.w.reserve()))
+        at = doc.objs.lookup(mark, "Next")
+    }
+    for i in 0..list.len() {
+        let (mark, number) = list[i]
+        let body: Vec<u8> = []
+        put(mut body, "<</Title")
+        put_text(mut body, r.clean_text(whole_text(doc.objs.bytes(doc.get(mark, "Title")))))
+        put(mut body, "/Parent")
+        put_ref(mut body, parent)
+        if i > 0 {
+            put(mut body, "/Prev")
+            put_ref(mut body, list[i - 1].1)
+        }
+        if i + 1 < list.len() {
+            put(mut body, "/Next")
+            put_ref(mut body, list[i + 1].1)
+        }
+        let _ = r.target(mut doc, mark, mut body)
+        r.numbers_entry(mut doc, mark, "C", 3, mut body)
+        if doc.get_int(mark, "F") is .Some(v) {
+            put(mut body, "/F")
+            put_int(mut body, v & 3)
+        }
+        let below = doc.objs.lookup(mark, "First")
+        if below != 0 && depth < 60 {
+            let ends = r.bookmark_row(mut doc, below, number, depth + 1, mut seen, mut left)
+            if ends.0 != 0 {
+                put(mut body, "/First")
+                put_ref(mut body, ends.0)
+                put(mut body, "/Last")
+                put_ref(mut body, ends.1)
+                if doc.get_int(mark, "Count") is .Some(n) {
+                    put(mut body, "/Count")
+                    put_int(mut body, n)
+                }
+            }
+        }
+        put(mut body, ">>")
+        if !r.dry {
+            r.w.add(number, body.view_of())
+        }
+    }
+    if list.len() == 0 { (0, 0) } else { (list[0].1, list[list.len() - 1].1) }
+}
+
+priv fn Redactor.page_labels(mut r: Redactor, mut doc: Document, pages: u64, mut out: Vec<u8>) {
+    let root = doc.objs.lookup(doc.catalog(), "PageLabels")
+    if root == 0 {
+        return
+    }
+    let body: Vec<u8> = []
+    for pair in doc.tree_pairs(root, "Nums") {
+        let label = doc.resolve(pair.1)
+        let .Some(from) = doc.objs.int(pair.0) else { continue }
+        if from < 0 || from.to_u64() >= pages || doc.objs.dict_of(label) == 0 {
+            continue
+        }
+        put_int(mut body, from)
+        put(mut body, "<<")
+        let style = doc.get(label, "S")
+        if is_listed(doc.objs.bytes(style), "D R r A a") {
+            put(mut body, "/S")
+            put_name(mut body, doc.objs.bytes(style))
+        }
+        if doc.get_int(label, "St") is .Some(v) {
+            put(mut body, "/St")
+            put_int(mut body, v)
+        }
+        r.text_entry(mut doc, label, "P", mut body)
+        put(mut body, ">>")
+    }
+    if body.len() > 0 {
+        put(mut out, "/PageLabels<</Nums[")
+        out.push_bytes(body.view_of())
+        put(mut out, "]>>")
+    }
+}
+
+/// The layers in use, and which of them are shown.
+priv fn Redactor.layer_settings(mut r: Redactor, mut doc: Document, mut out: Vec<u8>) {
+    if r.layers.len() == 0 {
+        return
+    }
+    let all: Vec<u8> = []
+    let off: Vec<u8> = []
+    // which are shown when the file is opened, by all the rules for that
+    let rules = doc.rules
+    doc.rules = Rules.better()
+    for l in r.layers {
+        put_ref(mut all, l.1)
+        if !doc.shows(l.0) {
+            put_ref(mut off, l.1)
+        }
+    }
+    doc.rules = rules
+    put(mut out, "/OCProperties<</OCGs[")
+    out.push_bytes(all.view_of())
+    put(mut out, "]/D<</BaseState/ON/OFF[")
+    out.push_bytes(off.view_of())
+    put(mut out, "]/Order[")
+    out.push_bytes(all.view_of())
+    put(mut out, "]")
+    let rules_of_use = doc.get(doc.get(doc.get(doc.catalog(), "OCProperties"), "D"), "AS")
+    let uses: Vec<u8> = []
+    for i in 0..std.num.min(doc.objs.array_len(rules_of_use), 100) {
+        let one = doc.item(rules_of_use, i)
+        let event = doc.get(one, "Event")
+        let groups = doc.get(one, "OCGs")
+        let count = doc.objs.array_len(groups)
+        if !is_listed(doc.objs.bytes(event), "View Print Export") || count > MAX_LAYERS || !doc.spend(count) {
+            continue
+        }
+        put(mut uses, "<</Event")
+        put_name(mut uses, doc.objs.bytes(event))
+        put(mut uses, "/Category[")
+        put_name(mut uses, doc.objs.bytes(event))
+        put(mut uses, "]/OCGs[")
+        for k in 0..count {
+            if r.layer_at.lookup(doc.item(groups, k)) is .Some(number) {
+                put_ref(mut uses, number)
+            }
+        }
+        put(mut uses, "]>>")
+    }
+    if uses.len() > 0 {
+        put(mut out, "/AS[")
+        out.push_bytes(uses.view_of())
+        put(mut out, "]")
+    }
+    put(mut out, ">>>>")
+}
+
+/// The profiles that say what the colours of the file are in print.
+priv fn Redactor.print_profiles(mut r: Redactor, mut doc: Document, mut out: Vec<u8>) {
+    let list = doc.get(doc.catalog(), "OutputIntents")
+    let body: Vec<u8> = []
+    for i in 0..std.num.min(doc.objs.array_len(list), 16) {
+        let one = doc.item(list, i)
+        let profile = doc.objs.lookup(one, "DestOutputProfile")
+        let kind = doc.get(one, "S")
+        let value: Vec<u8> = []
+        let data = doc.resolve(profile)
+        if doc.objs.kind(data) != .Stream || r.names_somebody(mut doc, data) || !is_listed(doc.objs.bytes(kind), "GTS_PDFX GTS_PDFA1 ISO_PDFE1") || !r.copy_plain(mut doc, profile, false, 0, mut value) {
+            continue
+        }
+        put(mut body, "<</Type/OutputIntent/S")
+        put_name(mut body, doc.objs.bytes(kind))
+        put(mut body, "/OutputConditionIdentifier(Custom)/DestOutputProfile")
+        put_value(mut body, value.view_of())
+        put(mut body, ">>")
+    }
+    if body.len() > 0 {
+        put(mut out, "/OutputIntents[")
+        out.push_bytes(body.view_of())
+        put(mut out, "]")
+    }
+}

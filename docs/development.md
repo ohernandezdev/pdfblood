@@ -67,6 +67,17 @@ blood build pdfblood.piidump.main -o build/pii_dump && build/pii_dump FILE 1   #
 A page is searched twice: by its lines, and by its cells (`src/pii_text.blood`). Most of what is missed in tables is missed because two cells were taken for one, or one for two. A new rule has to hold for papers in
 general: count also what it adds in public documents, where next to nothing should be found.
 
+`src/redact.blood` does the same for `redact`. Whatever it writes anew it writes key by key: what is not known does not come along.
+
+```sh
+python3 tools/redact_test.py                         # a name in every place that is known, and twins: another name has to give the same bytes
+python3 tools/redact_attacks.py                      # the known ways to get a text back from under a mark, and how much a mark tells of who was under it, in bits
+python3 tools/redact_fuzz.py --cases 1500            # damaged files; --qpdf PATH checks the results with qpdf too
+blood build pdfblood.redactprobe.main -o build/redact_proof
+python3 tools/redact_proof_test.py build/redact_proof --cases 4000                        # a text put into any object at random: the proof has to see it
+python3 tools/redact_proof_test.py build/redact_proof --cases 1500 --redact ./pdfblood    # the same before redact: it has to be gone
+```
+
 ## HTML and CSS
 
 ```sh

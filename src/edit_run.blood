@@ -113,7 +113,7 @@ priv fn prepare(move o: EditOptions, program: str, machine: u64, taken: Option<T
         same.push(first)
     }
     // the values and the font for a form are read as well
-    for path in [o.form.fill.clone(), o.form.font.clone()] {
+    for path in [o.form.fill.clone(), o.form.font.clone(), o.redact.from.clone(), o.redact.query.text_file.clone()] {
         if path.len() > 0 {
             let own: Option<std.sys.Stat> = if path.is_dash() { standard_file(0) } else if (try std.sys.Fs.stat_follow_os(reachable(path))) is .Ok(s) { .Some(s) } else { .None }
             if own is .Some(s) {
@@ -128,7 +128,7 @@ priv fn prepare(move o: EditOptions, program: str, machine: u64, taken: Option<T
         settled = t.output.clone()
     }
     // a form that is only read has no output
-    let place = if settled is .Some(d) { d.clone() } else if o.command == EDIT_FORM && o.output.len() == 0 { Destination { target: o.output.clone(), temporary: o.output.clone(), replace: false, mode: 0, direct: true } } else if o.command == EDIT_SPLIT { split_place(o.output)? } else { find_destination(o.output, o.replace, stats)? }
+    let place = if settled is .Some(d) { d.clone() } else if (o.command == EDIT_FORM || o.command == EDIT_REDACT) && o.output.len() == 0 { Destination { target: o.output.clone(), temporary: o.output.clone(), replace: false, mode: 0, direct: true } } else if o.command == EDIT_SPLIT { split_place(o.output)? } else { find_destination(o.output, o.replace, stats)? }
     let room = ceiling(o.max_memory, machine, size)
     Plan { o, program: program.clone(), inputs, pages, same, stats, place, room, origins, first }
 }
@@ -248,7 +248,7 @@ pub fn Plan.carry_out(p: Plan, password: Option<Vec<u8>>) -> u8 needs { std.sys.
     limit_addresses(room)
     let requests = if p.first is .Some(_) { heed_requests() } else { Option<std.sys.SignalWatcher>.None }
     // what is made goes to standard output, and not to a file that is wanted whoever listens
-    let speaks = p.place.stdout || (p.o.command == EDIT_FORM && p.o.output.len() == 0)
+    let speaks = p.place.stdout || ((p.o.command == EDIT_FORM || p.o.command == EDIT_REDACT) && p.o.output.len() == 0)
     let done: std.sync.Channel<u64> = std.sync.Channel.new(0)
     let status: u8 = 0
     scope {
@@ -278,7 +278,7 @@ pub fn Plan.carry_out(p: Plan, password: Option<Vec<u8>>) -> u8 needs { std.sys.
             }
             heed_no_more(move asked)
         }
-        status = if p.o.command == EDIT_FORM { p.run_form(p.o, password) } else { p.work(p.o, password, p.program) }
+        status = if p.o.command == EDIT_FORM { p.run_form(p.o, password) } else if p.o.command == EDIT_REDACT { p.run_redact(p.o, password) } else { p.work(p.o, password, p.program) }
         done.close()
         std.tasks.Task.join_ok(move watch)
     }

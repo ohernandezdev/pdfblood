@@ -184,6 +184,10 @@ def tables() -> None:
     check("close columns", brief(finds(path)), [v for n, d in (("B. Ashdown", "14MAR1961"), ("T. Kilbride", "02NOV1975"), ("R. Novotny", "30JUL1948"), ("E. Yarborough", "09JAN1990")) for v in (f"name:{n}", f"birth_date:{d}")])
     check("surnames that are heads", page([(40, 700, "Address: 77 Hill Race Way"), (40, 680, "Address: 4 Judge Page Lane, Akron, OH 44302"), (40, 660, "Patient name: Marisol Race"), (40, 640, "Patient name: Theodore Guest  Sex: M")]), ["address:77 Hill Race Way", "address:4 Judge Page Lane, Akron, OH 44302", "name:Marisol Race", "name:Theodore Guest"])
     check("words before a head", page([(40, 700, "Debit account no."), (200, 700, "295507714112"), (40, 680, "R03 No Account"), (200, 680, "017918010092430"), (40, 660, "Spouse phone"), (200, 660, "217 555 0134")]), ["account:295507714112", "phone:217 555 0134"])
+    # a number ends with its line, whatever short thing stands under it, so that its other places are the same number
+    for label, kind, value in (("MRN", "mrn", "MR5113020"), ("Account no.", "account", "295507714112"), ("License No.", "license", "MD0045512"), ("Member ID", "health_plan", "XYZ123456789")):
+        for under in ("A", "Ward", "Room 4", "Female", "4"):
+            check(f"{label} over {under}", page([(72, 700, f"{label}: {value}"), (72, 686, under), (72, 640, f"The file {value} was closed.")]), [f"{kind}:{value}"] * 2)
     # who is a minor
     check("pupils", page([(40, 700, "Name"), (200, 700, "Age"), (300, 700, "Guardian"), (40, 686, "Roe, Tobias"), (200, 686, "9"), (300, 686, "Jane Roe")]), ["minor:Roe, Tobias", "name:Jane Roe"])
     check("a birth date of a child", page([(40, 720, "Visit of 05/02/2026"), (40, 700, "Name"), (200, 700, "DOB"), (40, 686, "Roe, Tobias"), (200, 686, "03/14/2017")]), ["date:05/02/2026", "minor:Roe, Tobias", "birth_date:03/14/2017"])

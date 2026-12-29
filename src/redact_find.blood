@@ -1,0 +1,990 @@
+// Finding the texts that `redact` was told to remove, wherever and however they are written. Letters are compared without
+// case, accents and signs: `Rich-` at the end of a line and `ARDSON` on the next are `Richardson`, and `123 45 6789` is
+// `123-45-6789`. The same comparison removes a text and proves at the end that it is gone.
+namespace pdfblood
+
+/// The letters and figures of some text, folded, with whose they are.
+pub struct Letters {
+    codes: Vec<u32> = []
+    owners: Vec<u32> = []
+    /// Whether a word may begin here: after a blank, a sign or a gap, or where small letters turn to capitals or figures.
+    starts: Vec<bool> = []
+    /// What the last one was, as it was written, and whether something stood between it and the next.
+    last: u8 = LETTER_NONE
+    apart: bool = true
+}
+
+const LETTER_NONE: u8 = 0
+const LETTER_SMALL: u8 = 1
+const LETTER_LARGE: u8 = 2
+const LETTER_FIGURE: u8 = 3
+
+/// Signs and blanks: they never decide whether two texts are the same.
+@inline(never)
+priv fn is_no_letter(c: u32) -> bool {
+    if c < 0x80 {
+        return !(c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z')
+    }
+    if c < 0xc0 {
+        return c != 0xaa && c != 0xb5 && c != 0xba
+    }
+    c == 0xd7 || c == 0xf7 || c >= 0x2b0 && c <= 0x36f || c >= 0x2000 && c <= 0x206f || c >= 0x20a0 && c <= 0x20ff || c >= 0x2190 && c <= 0x2bff || c >= 0x2e00 && c <= 0x2e7f || c >= 0x3000 && c <= 0x3004 || c >= 0x3008 && c <= 0x3030 || c == 0x30fb || c >= 0xe000 && c <= 0xf8ff || c >= 0xfe00 && c <= 0xfe6f || c == 0xfeff || c >= 0xfff0 && c <= 0xffff || c >= 0xe0000
+}
+
+/// Letters that are one with a stroke or two in one, which have no parts by Unicode.
+priv fn plain_of(c: u32) -> str {
+    match c {
+        0xdf => "ss"
+        0xe6 => "ae"
+        0x153 => "oe"
+        0xf8 => "o"
+        0x142 => "l"
+        0x111 | 0xf0 => "d"
+        0xfe => "th"
+        0x131 => "i"
+        _ => ""
+    }
+}
+
+/// Adds the letters of `text`, which belong to `owner`.
+@inline(never)
+pub fn Letters.add(mut l: Letters, text: [u8], owner: u32) {
+    let i: u64 = 0
+    let plain = true
+    while i < text.len() {
+        let b = text[i]
+        if b >= 0x80 {
+            plain = false
+            break
+        }
+        l.one(b.to_u32(), owner)
+        i += 1
+    }
+    if plain {
+        return
+    }
+    let table = layout()
+    let parts: Vec<u32> = []
+    for letter in std.text.from_utf8_lossy(text[i..]).chars() {
+        let c: u32 = letter
+        parts.clear()
+        if c < 0x80 {
+            parts.push(c)
+        } else {
+            decompose(table, c, 0, mut parts)
+        }
+        for p in parts {
+            // an accent belongs to its letter and parts nothing
+            if p >= 0x300 && p <= 0x36f || p >= 0x200b && p <= 0x200f || p == 0x2060 || p == 0xfeff || combining_class(table, p) != 0 {
+                continue
+            }
+            l.one(p, owner)
+        }
+    }
+}
+
+@inline(never)
+priv fn Letters.one(mut l: Letters, c: u32, owner: u32) {
+    if is_no_letter(c) {
+        l.apart = true
+        return
+    }
+    let low = if c < 0x80 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } } else { pdfblood.fonts.lower_case(c) }
+    let kind = if c >= '0' && c <= '9' { LETTER_FIGURE } else if low != c { LETTER_LARGE } else { LETTER_SMALL }
+    let begins = l.apart || l.last == LETTER_NONE || (kind == LETTER_FIGURE) != (l.last == LETTER_FIGURE) || (kind == LETTER_LARGE && l.last == LETTER_SMALL)
+    l.last = kind
+    l.apart = false
+    let known = plain_of(low)
+    if known.len() == 0 {
+        l.push(low, owner, begins)
+        return
+    }
+    for k in 0..known.len() {
+        l.push(known.byte(k).to_u32(), owner, begins && k == 0)
+    }
+}
+
+priv fn Letters.push(mut l: Letters, c: u32, owner: u32, begins: bool) {
+    l.codes.push(c)
+    l.owners.push(owner)
+    l.starts.push(begins)
+}
+
+@inline(never)
+pub fn Letters.clear(mut l: Letters) {
+    l.codes.clear()
+    l.owners.clear()
+    l.starts.clear()
+    l.last = LETTER_NONE
+    l.apart = true
+}
+
+/// One text that has to go.
+pub struct WantedText {
+    letters: Vec<u32>
+    /// A number is found inside longer ones too; a word has to stand by itself.
+    anywhere: bool
+    /// What stands in its place, and how many letters at its end stay.
+    label: str
+    keep: u64
+    /// The signs with which it was given before its first letter and behind its last.
+    head: str = ""
+    tail: str = ""
+}
+
+pub struct Wanted {
+    texts: Vec<WantedText> = []
+    /// By the first letters, three where there are so many.
+    starts: Map<u64, Vec<u32>> = []
+    /// Lengths of beginnings that occur: 1, 2, 3.
+    lengths: [bool; 4] = [false, false, false, false]
+}
+
+/// So many figures in a row are the same number wherever they stand.
+const LONG_NUMBER: u64 = 6
+
+@inline(never)
+priv fn beginning(codes: [u32], from: u64, n: u64) -> u64 {
+    let key: u64 = n
+    for k in 0..n {
+        key = (key << 20) ^ codes[from + k].to_u64()
+    }
+    key
+}
+
+/// Adds a text. False when it has no letters or figures, so that nothing could be compared.
+@inline(never)
+pub fn Wanted.add(mut w: Wanted, text: [u8], label: str, keep: u64) -> bool {
+    let l = Letters {}
+    l.add(text, 0)
+    let n = l.codes.len()
+    if n == 0 {
+        return false
+    }
+    let figures: u64 = 0
+    for c in l.codes {
+        figures += if c >= '0' && c <= '9' { 1 } else { 0 }
+    }
+    let (head, tail) = outer_signs(text)
+    for i in 0..w.texts.len() {
+        if w.texts[i].letters == l.codes && w.texts[i].keep >= keep {
+            w.texts[i].head.push(head)
+            w.texts[i].tail.push(tail)
+            return true
+        }
+    }
+    let first = std.num.min(n, 3)
+    let key = beginning(l.codes.view_of(), 0, first)
+    let index = w.texts.len().to_u32()
+    let list = w.starts.remove(key) ?? []
+    list.push(index)
+    w.starts.insert(key, list)
+    w.lengths[first] = true
+    w.texts.push(WantedText { letters: std.mem.take(mut l.codes), anywhere: figures == n && n >= LONG_NUMBER, label: label.clone(), keep: if keep < n { keep } else { 0 }, head, tail })
+    true
+}
+
+/// The signs around a text, without blanks.
+priv fn outer_signs(text: [u8]) -> (str, str) {
+    let head: str = ""
+    let tail: str = ""
+    let begun = false
+    for c in std.text.from_utf8_lossy(text).chars() {
+        let v: u32 = c
+        if !is_no_letter(v) {
+            begun = true
+            tail = ""
+        } else if v > 32 && v != 0xa0 && v != 0xfffd {
+            if begun {
+                tail.push_char(c)
+            } else {
+                head.push_char(c)
+            }
+        }
+    }
+    (head, tail)
+}
+
+const OPENING: str = "([{"
+const CLOSING: str = ")]}"
+
+/// Whether a sign that touches a text goes with it. It does when the text was given with it, and when it tells the form of
+/// what stood there: the bracket whose other half goes, and what stands before a number.
+priv fn WantedText.takes(t: WantedText, sign: str, before: bool, brackets: i64, figure: bool) -> bool {
+    if sign.char_count() != 1 {
+        return false
+    }
+    if before {
+        t.head.contains(sign) || OPENING.contains(sign) && brackets < 0 || figure && ("+$#€£¥".contains(sign))
+    } else {
+        t.tail.contains(sign) || CLOSING.contains(sign) && brackets > 0
+    }
+}
+
+/// Opening brackets in a text less the closing ones.
+priv fn open_brackets(text: [u8]) -> i64 {
+    let n: i64 = 0
+    for b in text {
+        n += if b == '(' || b == '[' || b == '{' { 1 } else if b == ')' || b == ']' || b == '}' { -1 } else { 0 }
+    }
+    n
+}
+
+/// Calls `each` with every place in `l` where a wanted text stands: from, to, and which.
+@inline(never)
+pub fn Wanted.each(w: Wanted, l: Letters, each: (u64, u64, u64) -> ()) {
+    let n = l.codes.len()
+    if w.texts.len() == 0 {
+        return
+    }
+    for i in 0..n {
+        for first in 1u64..4 {
+            if !w.lengths[first] || i + first > n {
+                continue
+            }
+            let found = w.starts.get_view(beginning(l.codes.view_of(), i, first))
+            let .Some(list) = found else { continue }
+            for index in list {
+                let t = w.texts[index.to_u64()]
+                let to = i + t.letters.len()
+                if to > n || !(t.anywhere || l.starts[i] && (to == n || l.starts[to])) {
+                    continue
+                }
+                let same = for k in first..t.letters.len() {
+                    if l.codes[i + k] != t.letters[k] {
+                        break false
+                    }
+                } else {
+                    true
+                }
+                if same {
+                    each(i, to, index.to_u64())
+                }
+            }
+        }
+    }
+}
+
+/// Whether a wanted text stands in `text`.
+@inline(never)
+pub fn Wanted.is_in(w: Wanted, text: [u8]) -> bool {
+    let l = Letters {}
+    l.add(text, 0)
+    let found = false
+    w.each(l) { _a, _b, _which => found = true }
+    found
+}
+
+/// `text` with a mark for every wanted text in it; none when there is nothing to change.
+@inline(never)
+pub fn Wanted.cleaned(w: Wanted, text: str) -> Option<str> {
+    let l = Letters {}
+    let at: Vec<u64> = []
+    let i: u64 = 0
+    for c in text.chars() {
+        let one: str = ""
+        one.push_char(c)
+        l.add(std.bytes.of_str(one).view_of(), at.len().to_u32())
+        at.push(i)
+        i += one.len()
+    }
+    at.push(i)
+    // for each character: 0 stays, else the text it belongs to, from 1
+    let gone: Vec<u32> = Vec.filled(at.len(), 0u32)
+    let any = false
+    w.each(l) { from, to, which =>
+        let end = to - w.texts[which].keep
+        if end > from {
+            any = true
+            let a = l.owners[from].to_u64()
+            let b = l.owners[end - 1].to_u64() + 1
+            let brackets = open_brackets(std.bytes.of_str(text[at[a]..at[b]]).view_of())
+            let figure = l.codes[from] >= '0' && l.codes[from] <= '9'
+            while a > 0 && w.texts[which].takes(text[at[a - 1]..at[a]], true, brackets, figure) {
+                a -= 1
+                brackets += open_brackets(std.bytes.of_str(text[at[a]..at[a + 1]]).view_of())
+            }
+            while end == to && b + 1 < at.len() && w.texts[which].takes(text[at[b]..at[b + 1]], false, brackets, false) {
+                b += 1
+                brackets += open_brackets(std.bytes.of_str(text[at[b - 1]..at[b]]).view_of())
+            }
+            for k in a..b {
+                gone[k] = which.to_u32() + 1
+            }
+        }
+    }
+    if !any {
+        return .None
+    }
+    let out: str = ""
+    for k in 0..at.len() - 1 {
+        if gone[k] == 0 {
+            out.push(text[at[k]..at[k + 1]])
+        } else if k == 0 || gone[k - 1] == 0 {
+            out.push(w.texts[gone[k].to_u64() - 1].label)
+        }
+    }
+    .Some(out)
+}
+
+// ---- A page ----
+
+/// The order in which the characters of a page are read when they are searched: as they are drawn, line by line across the
+/// page, and down each column. A text that one of them tears apart is whole in another.
+pub struct PageOrders {
+    /// Characters, with `NEXT_PIECE` where the reading starts anew.
+    lists: Vec<Vec<u32>> = []
+}
+
+const NEXT_PIECE: u32 = 0xffffffff
+/// The same where a mark stands: no text goes on behind it.
+const MARK_PIECE: u32 = 0xfffffffe
+
+/// Puts `MARK_PIECE` between characters that have one of the boxes between them. When a number goes from a row of numbers,
+/// those beside it can read like it.
+@inline(never)
+pub fn PageOrders.part_at(mut o: PageOrders, page: PageContent, marks: Vec<Box4>) {
+    if marks.len() == 0 {
+        return
+    }
+    for which in 0..o.lists.len() {
+        let list: Vec<u32> = []
+        let before = NEXT_PIECE
+        for i in o.lists[which] {
+            if i < MARK_PIECE && before < MARK_PIECE && is_between(page.chars[before.to_u64()], page.chars[i.to_u64()], marks) {
+                list.push(MARK_PIECE)
+            }
+            list.push(i)
+            before = i
+        }
+        o.lists[which] = list
+    }
+}
+
+/// Whether a wanted text is still there with marks between its letters. Whole words that come to stand on both sides of a
+/// mark say nothing, but letters one by one are what is left of a text that was not removed whole.
+@inline(never)
+pub fn Wanted.is_among_marks(w: Wanted, page: PageContent, orders: PageOrders) -> bool {
+    let found = false
+    for order in orders.lists {
+        // bold letters can be the same one drawn some times
+        let copies: Vec<(u32, u32)> = []
+        let list: Vec<u32> = []
+        // how many marks stand before each
+        let marks: Vec<u32> = []
+        let n: u32 = 0
+        for i in without_copies(page, order, mut copies) {
+            if i == MARK_PIECE {
+                n += 1
+            } else {
+                list.push(i)
+                marks.push(n)
+            }
+        }
+        if n == 0 {
+            continue
+        }
+        let l = Letters {}
+        order_letters(page, list, mut l)
+        w.each(l) { from, to, _text =>
+            let between = (marks[l.owners[to - 1].to_u64()] - marks[l.owners[from].to_u64()]).to_u64()
+            found = found || between >= 3 || between + 1 >= to - from
+        }
+    }
+    found
+}
+
+/// Whether the way from one character to the next, along a line or straight down, leads through a box, or from the end of a
+/// line to the start of another where a box stands behind the one or before the other.
+@inline(never)
+priv fn is_between(a: Char, b: Char, marks: Vec<Box4>) -> bool {
+    let ax = (a.x0 + a.x1) * 0.5
+    let ay = (a.top + a.bottom) * 0.5
+    let bx = (b.x0 + b.x1) * 0.5
+    let by = (b.top + b.bottom) * 0.5
+    let near = 2.0 * std.f64.max(a.size, b.size)
+    if std.f64.abs(ax - bx) > near && std.f64.abs(ay - by) > 0.5 * near {
+        if a.direction != 0 || b.direction != 0 {
+            return false
+        }
+        for m in marks {
+            if ay >= m.y0 && ay <= m.y1 && m.x0 >= ax && m.x0 - a.x1 < 0.5 * near || by >= m.y0 && by <= m.y1 && m.x1 <= bx && b.x0 - m.x1 < 0.5 * near {
+                return true
+            }
+        }
+        return false
+    }
+    for m in marks {
+        for k in 1u64..16 {
+            let t = k.to_f64() / 16.0
+            let x = ax + t * (bx - ax)
+            let y = ay + t * (by - ay)
+            if x >= m.x0 && x <= m.x1 && y >= m.y0 && y <= m.y1 {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// The size of a character: `Char.size` is how high its box is, which is how wide it is when it stands on its side.
+@inline(never)
+pub fn em_of(c: Char) -> f64 {
+    if c.direction == 1 || c.direction == 3 { c.x1 - c.x0 } else { c.size }
+}
+
+/// The place of a character along its line and across the lines, whichever way it runs: both grow in the order of reading.
+@inline
+pub fn line_place(c: Char) -> (f64, f64, f64) {
+    if c.direction == 1 {
+        (0.0 - c.bottom, 0.0 - c.top, c.base)
+    } else if c.direction == 2 {
+        (0.0 - c.x1, 0.0 - c.x0, 0.0 - c.base)
+    } else if c.direction == 3 {
+        (c.top, c.bottom, 0.0 - c.base)
+    } else if c.direction == 5 {
+        (c.top, c.bottom, 0.0 - (c.x0 + c.x1) * 0.5)
+    } else {
+        (c.x0, c.x1, c.base)
+    }
+}
+
+/// Characters of one line whose bases differ by less than this part of their size: raised figures count to their line.
+const SAME_LINE: f64 = 0.45
+/// A gap from this part of the size on begins another column.
+const COLUMN_GAP: f64 = 1.5
+/// The same for the cells of a table: wider than any blank that is not stretched.
+const NARROW_GAP: f64 = 0.6
+
+/// A run of characters in a line without a large gap.
+@derive(Copy)
+pub struct LineRun {
+    direction: u8
+    /// In `LineRuns.members`.
+    from: u32
+    to: u32
+    start: f64
+    end: f64
+    base: f64
+    size: f64
+    line: u32
+}
+
+pub struct LineRuns {
+    members: Vec<u32> = []
+    runs: Vec<LineRun> = []
+}
+
+/// Puts the characters of a page into lines, and those into runs.
+@inline(never)
+pub fn line_runs(chars: [Char]) -> LineRuns {
+    let all: Vec<u32> = []
+    for i in 0..chars.len() {
+        all.push(i.to_u32())
+    }
+    line_runs_of(chars, all)
+}
+
+/// The same for some of them.
+pub fn line_runs_of(chars: [Char], some: Vec<u32>) -> LineRuns {
+    runs_with_gap(chars, some, COLUMN_GAP)
+}
+
+/// `gap` is the part of the size from which on another run begins.
+@inline(never)
+priv fn runs_with_gap(chars: [Char], some: Vec<u32>, gap: f64) -> LineRuns {
+    let out = LineRuns {}
+    let list: Vec<u32> = []
+    for i in some {
+        if chars[i.to_u64()].direction != 4 {
+            list.push(i)
+        }
+    }
+    // by direction and then across the lines
+    let order = sorted_order(list.len()) { a, b =>
+        let p = chars[list[a].to_u64()]
+        let q = chars[list[b].to_u64()]
+        if p.direction != q.direction { p.direction > q.direction } else { line_place(p).2 > line_place(q).2 }
+    }
+    let line: u32 = 0
+    let from: u64 = 0
+    let n = order.len()
+    while from < n {
+        let first = chars[list[order[from]].to_u64()]
+        let base = line_place(first).2
+        let to = from + 1
+        while to < n {
+            let c = chars[list[order[to]].to_u64()]
+            // measured from the last one, so that a line can hold raised and lowered letters
+            if c.direction != first.direction || line_place(c).2 - base > SAME_LINE * std.f64.max(std.f64.min(em_of(c), em_of(first)), 1.0) {
+                break
+            }
+            to += 1
+        }
+        let part: Vec<u32> = []
+        for k in from..to {
+            part.push(list[order[k]])
+        }
+        let along = sorted_order(part.len()) { a, b => line_place(chars[part[a].to_u64()]).0 > line_place(chars[part[b].to_u64()]).0 }
+        let end = -1000000000.0f64
+        let begun = false
+        for k in along {
+            let i = part[k]
+            let c = chars[i.to_u64()]
+            let (x0, x1, across) = line_place(c)
+            let last = out.runs.len()
+            if !begun || x0 - end > gap * em_of(c) {
+                let at = out.members.len().to_u32()
+                out.runs.push(LineRun { direction: c.direction, from: at, to: at, start: x0, end: x1, base: across, size: em_of(c), line })
+                begun = true
+                last += 1
+                end = x1
+            }
+            out.members.push(i)
+            let r = out.runs[last - 1]
+            r.to = out.members.len().to_u32()
+            r.end = std.f64.max(r.end, x1)
+            // the line is that of its larger letters
+            if em_of(c) > r.size * 1.05 {
+                r.size = em_of(c)
+                r.base = across
+            }
+            out.runs[last - 1] = r
+            end = std.f64.max(end, x1)
+        }
+        line += 1
+        from = to
+    }
+    out
+}
+
+/// The orders in which a page is searched.
+@inline(never)
+pub fn page_orders(chars: [Char], lines: LineRuns) -> PageOrders {
+    let drawn: Vec<u32> = []
+    for i in 0..chars.len() {
+        drawn.push(i.to_u32())
+    }
+    let across: Vec<u32> = []
+    for r in lines.runs {
+        for k in r.from.to_u64()..r.to.to_u64() {
+            across.push(lines.members[k])
+        }
+    }
+    // narrow columns stand closer to each other than the words of some lines, so the way down is gone twice
+    let cells = runs_with_gap(chars, across, NARROW_GAP)
+    let out = PageOrders { lists: [drawn, across, down_columns(lines)] }
+    if cells.runs.len() > lines.runs.len() {
+        out.lists.push(down_columns(cells))
+    }
+    let slanted = slanted_order(chars)
+    if slanted.len() > 0 {
+        out.lists.push(slanted)
+    }
+    out
+}
+
+/// Down the columns: each run goes on with the nearest one below that begins near where it does.
+@inline(never)
+priv fn down_columns(lines: LineRuns) -> Vec<u32> {
+    let down: Vec<u32> = []
+    let n = lines.runs.len()
+    let taken: Vec<bool> = Vec.filled(n, false)
+    for first in 0..n {
+        if taken[first] {
+            continue
+        }
+        if down.len() > 0 {
+            down.push(NEXT_PIECE)
+        }
+        let i = first
+        loop (steps: u64 = 0) {
+            taken[i] = true
+            let r = lines.runs[i]
+            for k in r.from.to_u64()..r.to.to_u64() {
+                down.push(lines.members[k])
+            }
+            // runs stand in the order of their lines, so the first that fits is the nearest
+            let next = for j in i + 1..std.num.min(n, i + 400) {
+                let q = lines.runs[j]
+                if q.direction != r.direction || q.base - r.base > 3.0 * std.f64.max(r.size, q.size) {
+                    break n
+                }
+                let below = q.line != r.line
+                if !taken[j] && below && q.start < r.end && q.end > r.start && std.f64.abs(q.start - r.start) < 4.0 * r.size {
+                    break j
+                }
+            } else {
+                n
+            }
+            if next == n || steps > n {
+                break
+            }
+            i = next
+            continue(steps + 1)
+        }
+    }
+    down
+}
+
+/// The slanted letters of a page along their lines, whichever way those lean. Which way that is, each letter tells by
+/// where the one drawn before or behind it stands.
+@inline(never)
+priv fn slanted_order(chars: [Char]) -> Vec<u32> {
+    let list: Vec<u32> = []
+    for i in 0..chars.len() {
+        if chars[i].direction == 4 {
+            list.push(i.to_u32())
+        }
+    }
+    let out: Vec<u32> = []
+    let n = list.len()
+    if n < 2 {
+        return out
+    }
+    // the step to the next letter, in degrees, where the two are close enough to be of one word
+    let steps: Vec<f64> = []
+    for k in 0..n {
+        let step = 1000.0
+        if k + 1 < n {
+            let (dx, dy) = step_between(chars[list[k].to_u64()], chars[list[k + 1].to_u64()])
+            if dx * dx + dy * dy > 0.0001 && dx * dx + dy * dy < 1.0 {
+                step = std.f64.atan2(dy, dx) * 57.29577951308232
+            }
+        }
+        steps.push(step)
+    }
+    // direction, across, along
+    let places: Vec<(f64, f64, f64)> = []
+    let lean = 0.0
+    for k in 0..n {
+        let own = if steps[k] < 999.0 { steps[k] } else if k > 0 && steps[k - 1] < 999.0 { steps[k - 1] } else { lean }
+        // small letters differ a little; lines that lean by five degrees more are others
+        if std.f64.abs(own - lean) > 5.0 || k == 0 {
+            lean = own
+        }
+        let c = chars[list[k].to_u64()]
+        let x = (c.x0 + c.x1) * 0.5
+        let y = (c.top + c.bottom) * 0.5
+        let a = lean / 57.29577951308232
+        let across = 0.0 - x * std.f64.sin(a) + y * std.f64.cos(a)
+        places.push((std.f64.round(lean / 10.0), across, x * std.f64.cos(a) + y * std.f64.sin(a)))
+    }
+    let order = sorted_order(n) { a, b => if places[a].0 != places[b].0 { places[a].0 > places[b].0 } else { places[a].1 > places[b].1 } }
+    let from: u64 = 0
+    while from < n {
+        let first = order[from]
+        let to = from + 1
+        while to < n && places[order[to]].0 == places[first].0 && places[order[to]].1 - places[order[to - 1]].1 < 0.25 * chars[list[first].to_u64()].size {
+            to += 1
+        }
+        let along = sorted_order(to - from) { a, b => places[order[from + a]].2 > places[order[from + b]].2 }
+        if out.len() > 0 {
+            out.push(NEXT_PIECE)
+        }
+        for k in along {
+            out.push(list[order[from + k]])
+        }
+        from = to
+    }
+    out
+}
+
+/// From the middle of one letter to that of another, in sizes.
+@inline(never)
+priv fn step_between(a: Char, b: Char) -> (f64, f64) {
+    let size = std.f64.max(b.size, 1.0)
+    ((b.x0 + b.x1 - a.x0 - a.x1) * 0.5 / size, (b.top + b.bottom - a.top - a.bottom) * 0.5 / size)
+}
+
+/// A letter that begins so far inside the one before it, in sizes, is of another text: that of the next column, where this
+/// one is too long for its own. No pair of letters is kerned as much.
+const OVERLAP: f64 = 0.15
+/// The narrowest gap between words, where it is wider by as much than that between the letters before it.
+const NARROW_BLANK: f64 = 0.09
+
+/// The letters of a page in one of its orders. A gap of a sixth of the size parts words, as nobody spaces letters so far
+/// but in titles and boxes, whose letters are found all the same. The owners are places in `order`.
+@inline(never)
+pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: Letters) {
+    l.clear()
+    let have = false
+    // the gap between the two characters before
+    let usual = 0.0
+    let last: Char = if page.chars.len() > 0 { page.chars[0] } else { return }
+    for k in 0..order.len() {
+        let i = order[k]
+        if i >= MARK_PIECE {
+            if i == MARK_PIECE {
+                // a letter that is in no text
+                l.push(0, k.to_u32(), true)
+            }
+            l.apart = true
+            have = false
+            continue
+        }
+        let c = page.chars[i.to_u64()]
+        if have {
+            let a = line_place(last)
+            let b = line_place(c)
+            if c.direction == 4 && last.direction == 4 {
+                // their boxes overlap, and are as high as they are long and wide together
+                let (dx, dy) = step_between(last, c)
+                l.apart = l.apart || dx * dx + dy * dy > 0.5625
+            } else if c.direction != last.direction || std.f64.abs(b.2 - a.2) > SAME_LINE * em_of(c) || b.0 - a.1 > em_of(c) / 6.0 || a.1 - b.0 > OVERLAP * em_of(c) {
+                l.apart = true
+            } else {
+                // a narrow blank counts where the letters before it stand close
+                let gap = (b.0 - a.1) / std.f64.max(em_of(c), 0.1)
+                l.apart = l.apart || gap > NARROW_BLANK && gap > usual + NARROW_BLANK
+                usual = std.f64.max(gap, 0.0)
+            }
+        }
+        let text: [u8] = page.text.view_of()[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()]
+        if text.len() > 6 && text[0] == '(' && text[1] == 'c' && text[4] == ':' {
+            // `(cid:3)`: its font does not say what it is, and between two words it is a blank
+            l.apart = true
+        } else {
+            l.add(text, k.to_u32())
+        }
+        last = c
+        have = true
+    }
+}
+
+/// An order without the letters that are drawn a second time in nearly the same place. `copies` gets those that stand
+/// closer than two letters that follow each other can: the first and the other.
+@inline(never)
+priv fn without_copies(page: PageContent, order: Vec<u32>, mut copies: Vec<(u32, u32)>) -> Vec<u32> {
+    let single: Vec<u32> = []
+    for i in order {
+        let m = single.len()
+        let again = false
+        if i < MARK_PIECE {
+            for k in (if m > 3 { m - 3 } else { 0 })..m {
+                let one = single[k]
+                if one >= MARK_PIECE || again || !is_drawn_again(page, one.to_u64(), i.to_u64()) {
+                    continue
+                }
+                again = true
+                let (a, b, _) = line_place(page.chars[one.to_u64()])
+                if std.f64.abs(line_place(page.chars[i.to_u64()]).0 - a) < 0.5 * (b - a) {
+                    copies.push((one, i))
+                }
+            }
+        }
+        if !again {
+            single.push(i)
+        }
+    }
+    single
+}
+
+/// For each character of the page the wanted text it belongs to, from 1, or 0. Letters drawn twice in one place, as some
+/// programs do for bold faces and shadows, are read once.
+@inline(never)
+pub fn Wanted.on_page(w: Wanted, page: PageContent, orders: PageOrders) -> Vec<u32> {
+    let out: Vec<u32> = Vec.filled(page.chars.len(), 0u32)
+    if w.texts.len() == 0 || page.chars.len() == 0 {
+        return out
+    }
+    let l = Letters {}
+    let single: Vec<u32> = []
+    let copies: Vec<(u32, u32)> = []
+    // for each character whether there are any of it
+    let copied: Vec<bool> = []
+    for which in 0u64..orders.lists.len() + 1 {
+        if which < orders.lists.len() {
+            order_letters(page, orders.lists[which], mut l)
+        } else {
+            // across the page once more, without what is drawn a second time
+            single = without_copies(page, orders.lists[1], mut copies)
+            if copies.len() > 0 {
+                copied = Vec.filled(page.chars.len(), false)
+                for pair in copies {
+                    let (one, _) = pair
+                    copied[one.to_u64()] = true
+                }
+            }
+            if single.len() == orders.lists[1].len() {
+                break
+            }
+            order_letters(page, single, mut l)
+        }
+        w.each(l) { from, to, text =>
+            // the signs between its letters go as well
+            let order = if which < orders.lists.len() { orders.lists[which] } else { single }
+            let (a, b) = w.texts[text].with_signs(page, order, l.owners[from].to_u64(), l.owners[to - w.texts[text].keep - 1].to_u64() + 1, l.codes[from] >= '0' && l.codes[from] <= '9')
+            // the copies of its letters go too, when it is the text that was drawn again and not a letter of another
+            // line that happens to lie there
+            let letters: u64 = 0
+            let doubled: u64 = 0
+            for k in a..b {
+                if order[k] < MARK_PIECE {
+                    out[order[k].to_u64()] = text.to_u32() + 1
+                    if copied.len() > 0 && !is_blank(char_text(page, order[k].to_u64())) {
+                        letters += 1
+                        doubled += if copied[order[k].to_u64()] { 1 } else { 0 }
+                    }
+                }
+            }
+            if doubled > 0 && doubled * 4 >= letters * 3 {
+                for pair in copies {
+                    let (one, other) = pair
+                    if out[one.to_u64()] == text.to_u32() + 1 {
+                        out[other.to_u64()] = text.to_u32() + 1
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A range of characters with the signs that touch it and go with it.
+@inline(never)
+priv fn WantedText.with_signs(t: WantedText, page: PageContent, order: Vec<u32>, from: u64, to: u64, figure: bool) -> (u64, u64) {
+    let a = from
+    let b = to
+    let brackets: i64 = 0
+    for k in a..b {
+        brackets += if order[k] < MARK_PIECE { open_brackets(char_text(page, order[k].to_u64())) } else { 0 }
+    }
+    while a > 0 && order[a - 1] < MARK_PIECE && order[a] < MARK_PIECE && follows_on(page.chars[order[a - 1].to_u64()], page.chars[order[a].to_u64()]) {
+        let sign = std.text.from_utf8_lossy(char_text(page, order[a - 1].to_u64()))
+        if !t.takes(sign, true, brackets, figure) {
+            break
+        }
+        a -= 1
+        brackets += open_brackets(std.bytes.of_str(sign).view_of())
+    }
+    while t.keep == 0 && b < order.len() && order[b] < MARK_PIECE && order[b - 1] < MARK_PIECE && follows_on(page.chars[order[b - 1].to_u64()], page.chars[order[b].to_u64()]) {
+        let sign = std.text.from_utf8_lossy(char_text(page, order[b].to_u64()))
+        if !t.takes(sign, false, brackets, false) {
+            break
+        }
+        b += 1
+        brackets += open_brackets(std.bytes.of_str(sign).view_of())
+    }
+    (a, b)
+}
+
+/// Whether a character is no letter and no blank.
+priv fn is_only_sign(text: [u8]) -> bool {
+    for c in std.text.from_utf8_lossy(text).chars() {
+        let v: u32 = c
+        if !is_no_letter(v) || v <= 32 {
+            return false
+        }
+    }
+    text.len() > 0
+}
+
+/// Whether one character follows another without a gap: `(` and what stands in it.
+priv fn follows_on(a: Char, b: Char) -> bool {
+    if a.direction != b.direction {
+        return false
+    }
+    if a.direction == 4 {
+        let (dx, dy) = step_between(a, b)
+        return dx * dx + dy * dy < 0.8
+    }
+    let p = line_place(a)
+    let q = line_place(b)
+    std.f64.abs(p.2 - q.2) < SAME_LINE * em_of(b) && std.f64.abs(q.0 - p.1) < 0.3 * em_of(b)
+}
+
+/// The letters at an end of a page, for texts that go on over it. Page numbers, headers and footers stand between them,
+/// so there are three of each: with all lines, without the outermost one and without two.
+pub struct PageEnds {
+    heads: Vec<Letters> = []
+    tails: Vec<Letters> = []
+    /// The boxes of the characters that the owners count.
+    boxes: Vec<Box4> = []
+}
+
+/// Letters of an end that are looked at: more than a name or an address has.
+const END_LETTERS: u64 = 240
+
+@inline(never)
+pub fn page_ends(page: PageContent, lines: LineRuns) -> PageEnds {
+    let ends = PageEnds {}
+    for c in page.chars {
+        // the middle of it, so that it means no other
+        let x = (c.x0 + c.x1) * 0.5
+        let y = (c.top + c.bottom) * 0.5
+        let w = 0.2 * (c.x1 - c.x0)
+        let h = 0.2 * (c.bottom - c.top)
+        ends.boxes.push(Box4 { x0: x - w, y0: y - h, x1: x + w, y1: y + h })
+    }
+    let count: u32 = 0
+    for r in lines.runs {
+        count = std.num.max(count, r.line + 1)
+    }
+    for skip in 0u32..3 {
+        let head = Letters {}
+        let from: Vec<u32> = []
+        let to: Vec<u32> = []
+        for r in lines.runs {
+            for k in r.from.to_u64()..r.to.to_u64() {
+                if r.line >= skip && from.len() < END_LETTERS {
+                    from.push(lines.members[k])
+                }
+                if r.line + skip < count {
+                    to.push(lines.members[k])
+                }
+            }
+        }
+        let tail = Letters {}
+        if to.len() > END_LETTERS {
+            to = to.view_of()[to.len() - END_LETTERS..].to_vec()
+        }
+        order_letters(page, from, mut head)
+        order_letters(page, to, mut tail)
+        head.name_owners(from)
+        tail.name_owners(to)
+        ends.heads.push(head)
+        ends.tails.push(tail)
+    }
+    ends
+}
+
+/// Owners as characters of the page, not as places in an order.
+@inline(never)
+priv fn Letters.name_owners(mut l: Letters, order: Vec<u32>) {
+    for k in 0..l.owners.len() {
+        l.owners[k] = order[l.owners[k].to_u64()]
+    }
+}
+
+/// Calls `each` with every wanted text that begins on one page and ends on the next: which, and its characters on both.
+@inline(never)
+pub fn Wanted.over_pages(w: Wanted, a: PageEnds, b: PageEnds, each: (u64, [u32], [u32]) -> ()) {
+    if w.texts.len() == 0 {
+        return
+    }
+    for tail in a.tails {
+        for head in b.heads {
+            let l = Letters { codes: tail.codes.clone(), owners: tail.owners.clone(), starts: tail.starts.clone() }
+            let n = l.codes.len()
+            for k in 0..head.codes.len() {
+                l.push(head.codes[k], head.owners[k], head.starts[k] || k == 0)
+            }
+            w.each(l) { from, to, which =>
+                let end = to - w.texts[which].keep
+                if from < n && to > n {
+                    each(which, l.owners.view_of()[from..std.num.min(n, end)], l.owners.view_of()[n..std.num.max(n, end)])
+                }
+            }
+        }
+    }
+}
+
+/// Whether two characters are the same letter in nearly the same place.
+@inline(never)
+priv fn is_drawn_again(page: PageContent, i: u64, k: u64) -> bool {
+    let a = page.chars[i]
+    let b = page.chars[k]
+    let slack = 0.25 * em_of(a)
+    std.f64.abs(a.x0 - b.x0) < slack && std.f64.abs(a.top - b.top) < slack && a.direction == b.direction && std.bytes.eq(char_text(page, i), char_text(page, k))
+}

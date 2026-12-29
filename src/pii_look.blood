@@ -281,18 +281,28 @@ pub fn PiiPage.look(p: PiiPage, x: PiiLexicon, years: PiiYears, hits: Vec<PiiHit
     }
 }
 
-/// What is to be looked at, in words.
-pub fn look_words(l: LookPlace) -> str {
+/// "14 numbers, 2 names, 1 old date"
+priv fn amounts(numbers: u64, names: u64, dates: u64) -> str {
     let said = std.bytes.Bytes.new()
-    for part in [(l.numbers, "number", "numbers"), (l.names, "name", "names"), (l.dates, "old date", "old dates")] {
+    for part in [(numbers, "number", "numbers"), (names, "name", "names"), (dates, "old date", "old dates")] {
         if part.0 > 0 {
             say(mut said, if said.len() > 0 { ", " } else { "" })
-            say_number(mut said, part.0.to_u64())
+            say_number(mut said, part.0)
             say(mut said, " ")
             say(mut said, if part.0 == 1 { part.1 } else { part.2 })
         }
     }
-    say(mut said, if said.len() > 0 { " that no rule knows" } else { "" })
+    std.text.from_utf8_lossy(said.view_of())
+}
+
+/// What is to be looked at, in words.
+pub fn look_words(l: LookPlace) -> str {
+    let said = std.bytes.Bytes.new()
+    let known = amounts(l.numbers.to_u64(), l.names.to_u64(), l.dates.to_u64())
+    if known.len() > 0 {
+        say(mut said, known)
+        say(mut said, " that no rule knows")
+    }
     if l.guesses > 0 {
         say(mut said, if said.len() > 0 { ", " } else { "" })
         say_number(mut said, l.guesses.to_u64())
@@ -300,6 +310,63 @@ pub fn look_words(l: LookPlace) -> str {
     }
     say(mut said, "; a person has to look")
     std.text.from_utf8_lossy(said.view_of())
+}
+
+/// Pages that a note names; of more it says how many.
+const NAMED_PAGES: u64 = 12
+
+/// "page 3", "pages 1, 4, 9 and 20 more"
+priv fn pages_named(pages: Vec<u64>) -> str {
+    let said = std.bytes.Bytes.new()
+    say(mut said, if pages.len() == 1 { "page " } else { "pages " })
+    let named = if pages.len() > NAMED_PAGES + 1 { NAMED_PAGES } else { pages.len() }
+    for i in 0..named {
+        say(mut said, if i == 0 { "" } else if i + 1 == pages.len() { " and " } else { ", " })
+        say_number(mut said, pages[i] + 1)
+    }
+    if named < pages.len() {
+        say(mut said, " and ")
+        say_number(mut said, pages.len() - named)
+        say(mut said, " more")
+    }
+    std.text.from_utf8_lossy(said.view_of())
+}
+
+/// For one who takes the finds out of a file: what stays in it and has to be looked at by a person.
+pub fn look_notes(found: Findings) -> Vec<str> {
+    let out: Vec<str> = []
+    let pages: Vec<u64> = []
+    let sum: [u64; 3] = [0, 0, 0]
+    for l in found.look {
+        if l.numbers + l.names + l.dates > 0 {
+            pages.push(l.page)
+            sum[0] += l.numbers.to_u64()
+            sum[1] += l.names.to_u64()
+            sum[2] += l.dates.to_u64()
+        }
+    }
+    if pages.len() > 0 {
+        let list = pages_named(pages)
+        let known = amounts(sum[0], sum[1], sum[2])
+        out.push("a person has to look at $list: $known that no rule knows stay as they are")
+    }
+    let dark: Vec<u64> = []
+    let loose = false
+    for u in found.unread {
+        if u.page == NO_PAGE {
+            loose = true
+        } else if dark.len() == 0 || dark[dark.len() - 1] != u.page {
+            dark.push(u.page)
+        }
+    }
+    if dark.len() > 0 {
+        let list = pages_named(dark)
+        out.push("a person has to look at $list: a scan, a picture or a text there cannot be read, and was not searched")
+    }
+    if loose {
+        out.push("an attached file or another part outside the pages cannot be read, and was not searched")
+    }
+    out
 }
 
 pub fn push_look(mut out: std.bytes.Bytes, l: LookPlace) {

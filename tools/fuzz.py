@@ -78,6 +78,7 @@ COMMANDS = [
     ["read"],
     ["read", "--find", "word|line 3"],
     ["pii", "--profile", "hipaa", "--sure", "low", "--text", "word line"],
+    ["redact", "--text", "word line", "--area", "1:0,0,300,300", "--dry-run"],
 ]
 PICTURE_COMMANDS = [["inspect", "--look"], ["inspect", "--look"], ["inspect", "--look"], ["read"], ["inspect"]]
 DRAWN_COMMANDS = [

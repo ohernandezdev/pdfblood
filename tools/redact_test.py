@@ -1,0 +1,909 @@
+#!/usr/bin/env python3
+"""End-to-end tests of redact on PDFs built here, with invented names and numbers.
+
+A document hides a name and a number in every place that is known. After redact they are looked for in all objects, streams and
+bytes, read with the strict reader of pdf_reader.py. Its twin has another name and number, longer and with other letters,
+and has to give the same file to the last byte: then nothing in it tells anything of what was removed. Run from the root of
+the repository after building ./pdfblood; words choose groups, such as `twins places`."""
+
+import base64
+import json
+import os
+import pathlib
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import traceback
+import zlib
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from pdf_reader import Pdf, Ref  # noqa: E402
+from processes import BIN, ROOT  # noqa: E402
+
+WORK = ROOT / "build" / "redact"
+failures = []
+A = ("Jane Roe", "123-45-6789")
+B = ("Maximilian Featherstonehaugh", "987-65-4321")
+LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 -.,:"
+
+
+def check(name, good, why=""):
+    if not good:
+        failures.append(name)
+        print(f"FAIL {name}: {why}")
+
+
+def run(*args, stdin=None):
+    return subprocess.run([BIN, *map(str, args)], capture_output=True, cwd=WORK, input=stdin, timeout=60, env={k: v for k, v in os.environ.items() if not k.startswith("PDFBLOOD")})
+
+
+class Maker:
+    """Builds a PDF object by object; `{name}` in a body stands for a reference to the object of that name."""
+
+    def __init__(self):
+        self.names, self.bodies = {}, {}
+
+    def ref(self, name):
+        return self.names.setdefault(name, len(self.names) + 1)
+
+    def add(self, name, body, data=None):
+        self.ref(name)
+        self.bodies[name] = (body, data)
+        return self
+
+    def write(self, file, trailer="", before=b"", after=b""):
+        fill = lambda text: re.sub(r"\{(\w+)\}", lambda m: f" {self.ref(m[1])} 0 R ", text).encode("latin1")
+        done, out, where = {}, bytearray(b"%PDF-1.7\n" + before), {}
+        while len(done) < len(self.bodies):
+            for name in list(self.bodies):
+                if name not in done:
+                    done[name] = fill(self.bodies[name][0])
+        for name, body in done.items():
+            data = self.bodies[name][1]
+            where[self.names[name]] = len(out)
+            out += b"%d 0 obj\n" % self.names[name]
+            out += body if data is None else body[:-2] + b"/Length %d>>\nstream\n%s\nendstream" % (len(data), data)
+            out += b"\nendobj\n"
+        start, size = len(out), len(self.names) + 1
+        out += b"xref\n0 %d\n0000000000 65535 f \n" % size
+        for n in range(1, size):
+            out += b"%010d 00000 n \n" % where[n] if n in where else b"0000000000 00000 f \n"
+        out += b"trailer\n" + fill(f"<</Size {size}/Root {{root}}{trailer}>>") + b"\nstartxref\n%d\n%%%%EOF\n" % start + after
+        (WORK / file).write_bytes(out)
+        return file
+
+
+def wide(text):
+    return "<" + (b"\xfe\xff" + text.encode("utf-16-be")).hex() + ">"
+
+
+def widths(first, text):
+    return " ".join(str(300 + 37 * (ord(c) % 11)) for c in text)
+
+
+def truetype(glyphs, codes=None):
+    """A TrueType file with a drawing of its own for each letter of `glyphs`, numbered from 1; `codes` is its map for (1,0)."""
+    def drawing(c):
+        n, points = ord(c), []
+        for k in range(3 + n % 5):
+            points.append(((n * 7 + 131 * k) % 600, (n * 13 + 97 * k * k) % 700))
+        xs, ys = zip(*points)
+        d = struct.pack(">hhhhh", 1, min(xs), min(ys), max(xs), max(ys)) + struct.pack(">HH", len(points) - 1, 0) + b"\1" * len(points)
+        for v in (xs, ys):
+            last = 0
+            for p in v:
+                d += struct.pack(">h", p - last)
+                last = p
+        return d + b"\0" * (-len(d) % 4)
+    outlines = [b""] + [drawing(c) if c != " " else b"" for c in glyphs]
+    places = [0]
+    for o in outlines:
+        places.append(places[-1] + len(o))
+    n = len(outlines)
+    points = max([3 + ord(c) % 5 for c in glyphs if c != " "] or [0])
+    tables = {
+        b"glyf": b"".join(outlines), b"loca": struct.pack(f">{n + 1}I", *places), b"hmtx": b"".join(struct.pack(">Hh", 500 if i == 0 else 300 + 37 * (ord(glyphs[i - 1]) % 11), 0) for i in range(n)),
+        b"head": struct.pack(">IIIIHHQQhhhhHHhhh", 0x10000, 0, 0, 0x5F0F3CF5, 3, 1000, 0, 0, 0, 0, 700, 700, 0, 8, 2, 1, 0), b"hhea": struct.pack(">IhhhHhhhhhhhhhhhH", 0x10000, 800, -200, 0, 1000, 0, 0, 700, 1, 0, 0, 0, 0, 0, 0, 0, n),
+        b"maxp": struct.pack(">IHHHHHHHHHHHHHH", 0x10000, n, points, 1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0)}
+    if codes:
+        table = [0] * 256
+        for code, glyph in codes.items():
+            table[code] = glyph
+        tables[b"cmap"] = struct.pack(">HHHHI", 0, 1, 1, 0, 12) + struct.pack(">HHHHH", 6, 522, 0, 0, 256) + struct.pack(">256H", *table)
+    out, at = struct.pack(">IHHHH", 0x10000, len(tables), 0, 0, 0), 12 + 16 * len(tables)
+    for name, d in sorted(tables.items()):
+        out += name + struct.pack(">III", 0, at, len(d))
+        at += len(d) + -len(d) % 4
+    return out + b"".join(d + b"\0" * (-len(d) % 4) for _, d in sorted(tables.items()))
+
+
+def to_unicode(pairs, digits):
+    lines = "\n".join(f"<{code:0{digits}x}> <{ord(c):04x}>" for code, c in pairs)
+    return f"/CIDInit/ProcSet findresource begin 12 dict begin begincmap /CMapName/X def /CMapType 2 def 1 begincodespacerange <{'0' * digits}> <{'f' * digits}> endcodespacerange\n{len(pairs)} beginbfchar\n{lines}\nendbfchar\nendcmap end end".encode()
+
+
+class Subset:
+    """A font as programs embed it: letters are numbered in the order in which the text uses them."""
+
+    def __init__(self, m, name, composite):
+        self.m, self.name, self.composite, self.letters = m, name, composite, []
+
+    def show(self, text):
+        for c in text:
+            if c not in self.letters:
+                self.letters.append(c)
+        return "<" + "".join(f"{self.letters.index(c) + 1:0{4 if self.composite else 2}x}" for c in text) + ">"
+
+    def width(self, text, size):
+        return sum(300 + 37 * (ord(c) % 11) for c in text) * size / 1000
+
+    def finish(self):
+        m, n, text = self.m, self.name, "".join(self.letters)
+        pairs = [(i + 1, c) for i, c in enumerate(text)]
+        m.add(f"{n}file", f"<</Length1 1>>", truetype(text, None if self.composite else {i: i for i, _ in pairs}))
+        m.add(f"{n}desc", f"<</Type/FontDescriptor/FontName/{'ABCDEF'[len(text) % 6] * 6}+Test/Flags 4/FontBBox[0 -200 700 {700 + len(text)}]/Ascent 800/Descent -200/CapHeight 700/StemV 80/ItalicAngle 0/MaxWidth {len(text)}/FontFile2 {{{n}file}}>>")
+        m.add(f"{n}map", "<<>>", to_unicode(pairs, 4 if self.composite else 2))
+        if self.composite:
+            m.add(n, f"<</Type/Font/Subtype/Type0/BaseFont/ABCDEF+Test/Encoding/Identity-H/ToUnicode {{{n}map}}/DescendantFonts[<</Type/Font/Subtype/CIDFontType2/BaseFont/ABCDEF+Test/CIDToGIDMap/Identity/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor {{{n}desc}}/W[1[{widths(1, text)}]]>>]>>")
+        else:
+            m.add(n, f"<</Type/Font/Subtype/TrueType/BaseFont/ABCDEF+Test/FirstChar 1/LastChar {len(text)}/Widths[{widths(1, text)}]/ToUnicode {{{n}map}}/FontDescriptor {{{n}desc}}>>")
+
+
+HELVETICA = dict(zip(" ,-.:0123456789", [278, 278, 333, 278, 278] + [556] * 10))
+for letters, w in {"abdeghnopqu": 556, "cksvxyz": 500, "fijlt": 222, "r": 333, "m": 833, "w": 722, "ABEKPSVXY": 667, "CDHNRU": 722, "FTZ": 611, "GOQ": 778, "I": 278, "J": 500, "L": 556, "M": 833, "W": 944}.items():
+    HELVETICA.update(dict.fromkeys(letters, w))
+HELVETICA["f"] = HELVETICA["t"] = 278
+
+
+def helvetica(text, size):
+    return sum(HELVETICA[c] for c in text) * size / 1000
+
+
+def page_doc(content, fonts="", more="", catalog="", resources=""):
+    m = Maker()
+    m.add("root", f"<</Type/Catalog/Pages {{tree}}{catalog}>>")
+    m.add("tree", "<</Type/Pages/Count 1/Kids[{page}]>>")
+    m.add("page", f"<</Type/Page/Parent {{tree}}/MediaBox[0 0 612 792]/Contents {{content}}/Resources<</Font<</H {{helv}}{fonts}>>{resources}>>{more}>>")
+    m.add("helv", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>")
+    m.add("content", "<<>>", content.encode("latin1"))
+    return m
+
+
+# ---- Documents, each from a name and a number ----
+
+def plain_lines(name, number):
+    """Lines as programs set them: what follows a name begins where that ends, on the left, in the middle and on the right."""
+    size, out = 12, []
+    def text(x, y, t):
+        out.append(f"BT /H {size} Tf 1 0 0 1 {x:.3f} {y} Tm ({t}) Tj ET")
+    text(72, 700, f"Dear {name}, thank you for your letter.")
+    text(72, 680, "A line with nothing to hide begins at the margin.")
+    text(306 - helvetica(f"In re {name}", size) / 2, 650, f"In re {name}")
+    text(540 - helvetica(name, size), 620, name)
+    text(540 - helvetica("a right edge", size), 600, "a right edge")
+    # each word placed by itself
+    x = 72
+    for word in ["Ms.", *name.split(), "was", "here."]:
+        text(x, 570, word)
+        x += helvetica(word + " ", size)
+    # justified: the blanks take up what is left of the line
+    words = f"The account {number} of {name} was closed by the bank".split()
+    gap = (468 - sum(helvetica(w, size) for w in words)) / (len(words) - 1) - helvetica(" ", size)
+    out.append(f"BT /H {size} Tf {gap:.4f} Tw 72 540 Td ({' '.join(words)}) Tj ET 0 Tw")
+    text(72, 525, "This line is as wide as the one above it, or nearly so it seems")
+    # moved by numbers, as Word does it, with an error that is handed on from letter to letter
+    pieces, error = [], 0
+    for c in f"Paid by {name} in cash":
+        error = (error * 7 + HELVETICA[c]) % 13
+        pieces.append(f"({c}) {error - 6}")
+    out.append(f"BT /H {size} Tf 72 500 Td [{' '.join(pieces)}] TJ 0 -20 Td (below it) Tj ET")
+    # an underline and a shade as wide as the name, and a rule under what follows
+    a, b = helvetica("Signed ", size), helvetica(name, size)
+    text(72, 450, f"Signed {name} today")
+    out.append(f"{72 + a:.3f} 448 {b:.3f} 0.6 re f 1 1 0 rg {72 + a:.3f} 446 {b:.3f} 14 re f 0 g")
+    out.append(f"{72 + a + b + helvetica(' ', size):.3f} 448 m {72 + a + b + helvetica(' today', size):.3f} 448 l S")
+    return page_doc("\n".join(out))
+
+
+def subset_fonts(name, number, composite):
+    m = page_doc("", fonts="/S {sub}")
+    f, out, x = Subset(m, "sub", composite), [], 72
+    out.append(f"BT /S 12 Tf 72 700 Td {f.show('Name: ')} Tj {f.show(name)} Tj {f.show(', born here.')} Tj ET")
+    out.append(f"BT /S 12 Tf 72 680 Td {f.show(f'No. {number} is on file. Quick zebras vex.')} Tj ET")
+    m.add("content", "<<>>", "\n".join(out).encode())
+    f.finish()
+    return m
+
+
+def drawn_font(name, number):
+    """A font whose letters are drawings, numbered as they come."""
+    text, codes = f"To {name} we owe thanks. {number} end", []
+    for c in text:
+        if c not in codes:
+            codes.append(c)
+    shown = "".join(f"{codes.index(c) + 1:02x}" for c in text)
+    m = page_doc(f"BT /D 1 Tf 12 0 0 12 72 700 Tm <{shown}> Tj ET", fonts="/D {drawn}")
+    for i, c in enumerate(codes):
+        w = 300 + 37 * (ord(c) % 11)
+        m.add(f"g{i}", "<<>>", f"{w} 0 0 0 {w} 700 d1 {ord(c) % 90} 0 {w // 2} {ord(c) * 5} re f".encode())
+    names = " ".join(f"/a{i}" for i in range(len(codes)))
+    m.add("drawnmap", "<<>>", to_unicode([(i + 1, c) for i, c in enumerate(codes)], 2))
+    m.add("drawn", f"<</Type/Font/Subtype/Type3/FontBBox[0 0 700 {700 + len(codes)}]/FontMatrix[0.001 0 0 0.001 0 0]/FirstChar 1/LastChar {len(codes)}/Widths[{' '.join(str(300 + 37 * (ord(c) % 11)) for c in codes)}]"
+          f"/Encoding<</Type/Encoding/Differences[1 {names}]>>/CharProcs<<{' '.join(f'/a{i} {{g{i}}}' for i in range(len(codes)))}>>/Resources<<>>/ToUnicode {{drawnmap}}>>")
+    return m
+
+
+def everywhere(name, number):
+    """The name and the number in every place of a file that is known."""
+    first, last = name.split()
+    under = name.replace(" ", "_")
+    picture = bytes(range(256)) * 2
+    icc = bytearray(400)
+    icc[36:40] = b"acsp"
+    icc[128:132] = struct.pack(">I", 1)
+    icc[132:144] = b"desc" + struct.pack(">II", 144, 200)
+    said = f"Made for {name}".encode()
+    icc[144:156 + len(said)] = b"desc\0\0\0\0" + struct.pack(">I", 100) + said
+    m = page_doc(
+        f"% {name}\n/Span <</ActualText ({name})>> BDC BT /H 12 Tf 72 730 Td (Visible as this) Tj ET EMC\n"
+        f"/P <</MCID 0/Who ({name})>> BDC BT /H 12 Tf 72 700 Td (Seen {name} there) Tj ET EMC /Tag <</Alt ({number})>> DP\n"
+        f"BT /H 12 Tf 3 Tr 72 680 Td (Unseen {name} there) Tj ET\n"
+        f"/OC /L BDC BT /H 12 Tf 0 Tr 72 660 Td (Layer {number} there) Tj ET EMC\n"
+        f"q 0 0 1 1 re W n BT /H 12 Tf 72 640 Td (Clipped {name} there) Tj ET Q\n"
+        f"BT /H 12 Tf 900 640 Td (Outside {name}) Tj ET\n"
+        f"/Fm Do q 1 0 0 1 0 -20 cm /Fm Do Q\n/Pattern cs /Pt scn 0 0 60 60 re f\n/Gs gs 0 0 5 5 re f\n"
+        f"q 90 0 0 40 300 700 cm /Im Do Q /Cs cs 0.5 scn 100 100 9 9 re f\n"
+        f"BT /H 12 Tf 0 1 -1 0 500 100 Tm (Upright {name} there) Tj ET\n"
+        f"BT /H 12 Tf 72 420 Td ({first}) Tj 0 -14 Td ({last} on two lines) Tj ET\n"
+        f"BT /H 12 Tf 72 380 Td ({number[:6]}) Tj 0 -14 Td ({number[6:]} too) Tj ET\n"
+        f"BT /H 12 Tf 72 340 Td ({' '.join(number)} apart) Tj ET\n"
+        f"BT /H 12 Tf 72 320 Td ({name.upper()} IN CAPITALS) Tj ET\n"
+        f"BT /H 12 Tf 72 300 Td (Twice {name} there) Tj ET BT /H 12 Tf 72.3 300 Td (Twice {name} there) Tj ET\n"
+        f"BT /{under} 12 Tf 72 280 Td (In a hand) Tj ET\n",
+        fonts="/" + under + " {hand}",
+        more=f"/Annots[{{note}}{{pop}}{{link}}{{jump}}{{field1}}{{field2}}{{file}}{{mark}}{{sign}}]/PieceInfo<</App<</Private({name})>>>>/Metadata {{xmp}}/Thumb {{thumb}}/AA<</O<</S/JavaScript/JS(alert\\('{name}'\\))>>>>/Tabs/S/StructParents 0/{under} 1",
+        catalog=f"/Outlines {{marks}}/Names<</Dests<</Names[({name}) [{{page}}/Fit]]>>/EmbeddedFiles<</Names[({name}.txt) {{spec}}]>>/JavaScript<</Names[(x) <</S/JavaScript/JS(var who='{name}')>>]>>>>/AcroForm {{form}}/Metadata {{xmp}}"
+                f"/StructTreeRoot {{tags}}/MarkInfo<</Marked true>>/PageLabels<</Nums[0 <</P({name} )/S/D>>]>>/OCProperties<</OCGs[{{layer}}]/D<</OFF[{{layer}}]/Order[({name}) {{layer}}]>>>>"
+                f"/OutputIntents[<</Type/OutputIntent/S/GTS_PDFA1/OutputConditionIdentifier({name})/Info({name})/DestOutputProfile {{icc}}>>]/Lang(en-US)/URI<</Base(http://x.org/{under})>>",
+        resources="/XObject<</Fm {fm}/Im {im}>>/Pattern<</Pt {pt}>>/ExtGState<</Gs {gs}>>/Properties<</L {layer}>>/ColorSpace<</Cs [/Separation/Ink#20" + under + "/DeviceGray {fn}]>>")
+    m.add("hand", f"<</Type/Font/Subtype/TrueType/BaseFont/{name.replace(' ', '')}-Bold/Encoding/WinAnsiEncoding/FontDescriptor {{handdesc}}/FirstChar 32/LastChar 122/Widths[{'500 ' * 91}]>>")
+    m.add("handdesc", f"<</Type/FontDescriptor/FontName/{name.replace(' ', '')}-Bold/FontFamily({name})/Flags 32/FontBBox[0 -200 900 800]/Ascent 800/Descent -200/CapHeight 700/StemV 80/ItalicAngle 0>>")
+    m.add("fn", "<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>")
+    m.add("layer", f"<</Type/OCG/Name({name} layer)/Usage<</CreatorInfo<</Creator({name})>>>>>>")
+    m.add("fm", f"<</Type/XObject/Subtype/Form/BBox[0 0 612 792]/Resources<</Font<</H {{helv}}>>>>/LastModified(D:20200101)/PieceInfo<</X<</Private({number})>>>>>>", f"BT /H 12 Tf 72 600 Td (Form {name} there) Tj ET".encode())
+    m.add("pt", "<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 60 60]/XStep 60/YStep 60/Resources<</Font<</H {helv}>>>>>>", f"BT /H 6 Tf 0 20 Td ({name}) Tj ET 1 1 3 3 re f".encode())
+    m.add("gs", "<</Type/ExtGState/SMask<</S/Luminosity/G {mask}>>>>")
+    m.add("mask", "<</Type/XObject/Subtype/Form/BBox[0 0 612 792]/Group<</S/Transparency/CS/DeviceGray>>/Resources<</Font<</H {helv}>>>>>>", f"BT /H 12 Tf 10 10 Td ({name}) Tj ET 1 g 0 0 9 9 re f".encode())
+    m.add("im", f"<</Type/XObject/Subtype/Image/Width 32/Height 16/BitsPerComponent 8/ColorSpace[/ICCBased {{icc}}]/Metadata {{xmp}}/Name/{under}/Alternates[<</Image {{thumb}}>>]>>", picture)
+    m.add("icc", "<</N 1/Alternate/DeviceGray>>", bytes(icc))
+    m.add("thumb", "<</Width 32/Height 16/BitsPerComponent 8/ColorSpace/DeviceGray>>", (name.encode() * 64)[:512])
+    m.add("xmp", "<</Type/Metadata/Subtype/XML>>", f"<x:xmpmeta><dc:creator>{name}</dc:creator><id>{number}</id></x:xmpmeta>".encode())
+    m.add("note", f"<</Type/Annot/Subtype/Text/Rect[500 500 520 520]/Contents{wide('Ask ' + name)}/T({name})/Subj(About {name})/RC(<p>{name}</p>)/NM({under})/M(D:20210101)/Popup {{pop}}>>")
+    m.add("pop", f"<</Type/Annot/Subtype/Popup/Rect[0 0 9 9]/Parent {{note}}/Contents({name})>>")
+    m.add("link", f"<</Type/Annot/Subtype/Link/Rect[300 300 320 320]/A<</S/URI/URI(https://x.org/?q={name.replace(' ', '%20')})>>>>")
+    m.add("jump", f"<</Type/Annot/Subtype/Link/Rect[330 300 350 320]/Dest({name})>>")
+    m.add("mark", f"<</Type/Annot/Subtype/FreeText/Rect[300 200 500 220]/DA(/H 12 Tf)/Contents(Free {name})/AP<</N {{free}}>>>>")
+    m.add("free", "<</Type/XObject/Subtype/Form/BBox[0 0 200 20]/Resources<</Font<</H {helv}>>>>>>", f"BT /H 12 Tf 2 5 Td (Free {name}) Tj ET".encode())
+    m.add("file", "<</Type/Annot/Subtype/FileAttachment/Rect[1 1 9 9]/FS {spec}>>")
+    m.add("spec", f"<</Type/Filespec/F({name}.txt)/UF{wide(name)}/Desc({number})/EF<</F {{attached}}>>>>")
+    m.add("attached", "<</Type/EmbeddedFile>>", f"{name} {number}".encode())
+    m.add("sign", f"<</Type/Annot/Subtype/Widget/FT/Sig/T(signature)/Rect[400 50 500 70]/V<</Type/Sig/Name({name})/Contents<{name.encode().hex()}>/ByteRange[0 1 2 3]>>>>")
+    m.add("form", f"<</Fields[{{field1}}{{parent}}{{hidden}}{{sign}}]/DA(/H 0 Tf)/DR<</Font<</H {{helv}}>>>>/XFA({name})/CO[{{field1}}]>>")
+    m.add("field1", f"<</Type/Annot/Subtype/Widget/FT/Tx/T(who)/TU(Of {name})/V({name})/DV({name})/MaxLen 60/Rect[72 200 272 220]/AP<</N {{look}}>>/MK<</CA({name})>>/AA<</K<</S/JavaScript/JS(//{name})>>>>>>")
+    m.add("look", "<</Type/XObject/Subtype/Form/BBox[0 0 200 20]/Resources<</Font<</H {helv}>>>>>>", f"/Tx BMC BT /H 12 Tf 2 5 Td ({name}) Tj ET EMC".encode())
+    m.add("parent", "<</T(group)/FT/Tx/Kids[{field2}]>>")
+    m.add("field2", f"<</Type/Annot/Subtype/Widget/Parent {{parent}}/T(ssn)/V({number.replace('-', '')})/Rect[72 160 272 180]/Ff 16777216/MaxLen 9/AP<</N {{comb}}>>>>")
+    comb = " ".join(f"1 0 0 1 {4 + 22 * i} 5 Tm ({c}) Tj" for i, c in enumerate(number.replace("-", "")))
+    m.add("comb", "<</Type/XObject/Subtype/Form/BBox[0 0 200 20]/Resources<</Font<</H {helv}>>>>>>", f"BT /H 12 Tf {comb} ET".encode())
+    m.add("hidden", f"<</T(kept)/FT/Ch/Ff 131072/Opt[({name}) [(x) ({number})] (other)]/V({name})>>")
+    m.add("marks", "<</Type/Outlines/First {mark1}/Last {mark2}/Count 2>>")
+    m.add("mark1", f"<</Title(Talk with {name})/Parent {{marks}}/Next {{mark2}}/Dest({name})>>")
+    m.add("mark2", f"<</Title{wide(number)}/Parent {{marks}}/Prev {{mark1}}/A<</S/URI/URI(http://x.org/{under})>>>>")
+    m.add("tags", f"<</Type/StructTreeRoot/K<</S/P/Alt({name})/E({number})/ActualText({name})/T({name})/ID({under})/Pg {{page}}/K 0>>/RoleMap<</{under}/P>>>>")
+    m.add("unused", f"<</Lost({name})/Digits <{number.encode().hex()}>>>")
+    return m
+
+
+DOCUMENTS = {
+    "lines": plain_lines, "simple": lambda *a: subset_fonts(*a, False), "composite": lambda *a: subset_fonts(*a, True), "drawn": drawn_font, "everywhere": everywhere,
+}
+
+
+def objects(pdf):
+    return [(num, pdf[Ref(num)]) for num in sorted(pdf.where)]
+
+
+def forms_of(text):
+    """A text in the ways in which a file can hold it."""
+    plain = re.sub(r"[^0-9A-Za-z]", "", text)
+    for t in {text, plain, text.replace(" ", "_"), text.replace(" ", "%20")}:
+        for raw in (t.encode(), t.encode("utf-16-be"), t.encode("utf-16-le")):
+            for way in (raw, raw[::-1]):
+                yield way.lower()
+                yield way.hex().encode()
+    yield base64.b64encode(text.encode()).rstrip(b"=")[:-1].lower()
+
+
+def bytes_of(file):
+    """All bytes of a file, packed and unpacked, with every string and name of its objects."""
+    data = (WORK / file).read_bytes()
+    parts = [data]
+    pdf = Pdf(data)
+    for ref, value in objects(pdf):
+        parts.append(repr(value).encode("latin1", "replace"))
+        if hasattr(value, "data"):
+            d = value.data()
+            parts += [d, d.replace(b"\0", b"")]
+            parts.append(b" ".join(bytes.fromhex(h.decode()) for h in re.findall(rb"<((?:[0-9a-fA-F]{2})+)>", d)))
+    return b"\n".join(parts).lower()
+
+
+def hunt(name, file, texts):
+    data = bytes_of(file)
+    for text in texts:
+        for form in forms_of(text):
+            check(f"{name}: nothing of it left", form not in data, f"{text!r} as {form[:60]!r}")
+    shown = re.sub(r"[^0-9a-z]", "", run("text", file).stdout.decode().lower())
+    for text in texts:
+        check(f"{name}: not to be read", re.sub(r"[^0-9a-z]", "", text.lower()) not in shown, text)
+
+
+def redact(name, source, out, *args, status=0):
+    r = run("redact", source, "-o", out, "--force", *args)
+    check(f"{name}: status", r.returncode == status, (r.returncode, r.stderr[-300:]))
+    return r
+
+
+def test_places():
+    for name, build in DOCUMENTS.items():
+        build(*A).write(f"{name}.pdf")
+        (WORK / "wanted.txt").write_text("\n".join(A))
+        r = redact(name, f"{name}.pdf", f"{name}.out.pdf", "--text-file", "wanted.txt")
+        hunt(name, f"{name}.out.pdf", A)
+        for word in (*A, *A[0].split(), A[1].replace("-", "")):
+            check(f"{name}: no value in a message", word.lower().encode() not in (r.stdout + r.stderr).lower(), word)
+
+
+def test_twins():
+    """Another name, longer and with other letters, and the same file."""
+    for name, build in DOCUMENTS.items():
+        for look in ([], ["--mark", "label"]):
+            made = []
+            for i, values in enumerate((A, B)):
+                build(*values).write(f"twin{i}.pdf")
+                redact(f"twins of {name}", f"twin{i}.pdf", f"twin{i}.out.pdf", "--text", values[0], "--text", values[1], *look)
+                made.append((WORK / f"twin{i}.out.pdf").read_bytes())
+            if made[0] != made[1]:
+                a, b = (Pdf(d) for d in made)
+                a, b = ({ref: (repr(v), v.data() if hasattr(v, "data") else b"") for ref, v in objects(p)} for p in (a, b))
+                differs = []
+                for k in sorted(set(a) | set(b)):
+                    one, other = ([p.get(k, ("", b""))[0], *p.get(k, ("", b""))[1].decode("latin1").split("\n")] for p in (a, b))
+                    differs += [(k, x, y) for x, y in zip(one, other) if x != y]
+                check(f"twins of {name} {look}", False, str(differs[:6])[:700])
+
+
+def test_older():
+    """What an update left behind, and what stands between the objects."""
+    m = page_doc(f"BT /H 12 Tf 72 700 Td (Now clean) Tj ET")
+    m.write("older.pdf", before=f"% {A[0]}\n".encode(), after=f"\n% {A[0]}\n".encode())
+    data = (WORK / "older.pdf").read_bytes()
+    start = int(re.findall(rb"startxref\n(\d+)", data)[-1])
+    old = page_doc(f"BT /H 12 Tf 72 700 Td (Then {A[0]}) Tj ET")
+    old.write("old.pdf")
+    base = (WORK / "old.pdf").read_bytes()
+    num = old.names["content"]
+    new = b"%d 0 obj\n<</Length 42>>\nstream\nBT /H 12 Tf 72 700 Td (Now quite clean) Tj ET\nendstream\nendobj\n" % num
+    at = len(base)
+    first = int(re.findall(rb"startxref\n(\d+)", base)[-1])
+    base += new
+    base += b"xref\n%d 1\n%010d 00000 n \ntrailer\n<</Size %d/Root 1 0 R/Prev %d>>\nstartxref\n%d\n%%%%EOF\n" % (num, at, len(old.names) + 1, first, at + len(new))
+    (WORK / "updated.pdf").write_bytes(base)
+    check("older: start", start > 0)
+    for file in ("older.pdf", "updated.pdf"):
+        redact(file, file, "x.out.pdf", "--text", A[0])
+        hunt(file, "x.out.pdf", A[:1])
+
+
+def test_area():
+    """A box takes all that is in it: letters, drawings and pixels, and nothing beside it."""
+    rows = b"".join(bytes(((x * 7 + y * 13) % 200 + 20) for x in range(100)) for y in range(50))
+    m = page_doc("BT /H 12 Tf 72 700 Td (Keep this) Tj 100 0 Td (Secret) Tj 100 0 Td (and this) Tj ET\n"
+                 "175 690 m 180 705 190 680 200 700 c S 10 10 m 20 20 30 5 40 10 c S q 200 0 0 100 100 400 cm /Im Do Q\n70 695 400 0.5 re f",
+                 resources="/XObject<</Im {im}>>")
+    m.add("im", "<</Type/XObject/Subtype/Image/Width 100/Height 50/BitsPerComponent 8/ColorSpace/DeviceGray>>", rows)
+    m.write("area.pdf")
+    # the picture lies from 292 to 392 down the page
+    redact("area", "area.pdf", "area.out.pdf", "--area", "1:165,75,240,105", "--area", "1:140,312,200,352")
+    text = run("text", "area.out.pdf").stdout.decode()
+    check("area: text", "Keep this" in text and "and this" in text and "Secret" not in text, text)
+    pdf = Pdf((WORK / "area.out.pdf").read_bytes())
+    streams = [v for _, v in objects(pdf) if hasattr(v, "data")]
+    content = next(v.data() for v in streams if b"Keep this" in v.data())
+    check("area: the curve in it is gone, the other stays", b"180 705" not in content and b"20 20 30 5" in content, content)
+    check("area: a rule that reaches past it stays", b"70 695 400 0.5 re" in content, content)
+    image = next(v for v in streams if v.get("Subtype") == "Image")
+    raw = image.data()
+    pixels = [raw[y * 101 + 1:y * 101 + 101] for y in range(50)] if len(raw) == 50 * 101 else [raw[y * 100:y * 100 + 100] for y in range(50)]
+    if len(raw) == 50 * 101:
+        # rows are differences to those above and before
+        above, plain = bytes(100), []
+        for y in range(50):
+            kind, row, out = raw[y * 101], pixels[y], bytearray()
+            for x in range(100):
+                left, up, corner = out[x - 1] if x else 0, above[x], above[x - 1] if x else 0
+                p = left + up - corner
+                paeth = min((abs(p - left), 0, left), (abs(p - up), 1, up), (abs(p - corner), 2, corner))[2]
+                out.append((row[x] + {0: 0, 1: left, 2: up, 4: paeth}[kind]) & 255)
+            above = bytes(out)
+            plain.append(above)
+        pixels = plain
+    hole = {pixels[y][x] for y in range(10, 30) for x in range(20, 50)}
+    check("area: the pixels are gone", len(hole) == 1, hole)
+    same = all(pixels[y][x] == rows[y * 100 + x] for y in range(50) for x in range(100) if not (7 <= y <= 32 and 17 <= x <= 53))
+    check("area: the others stay", same)
+    r = run("redact", "area.pdf", "--area", "1:100,100,50,120", "-o", "y.pdf")
+    check("area: corners the wrong way round", r.returncode == 2 and b"--area takes" in r.stderr, r.stderr)
+    r = run("redact", "area.pdf", "--area", "9:1,1,50,120", "-o", "y.pdf")
+    check("area: no such page", r.returncode == 2, r.stderr)
+
+
+def box_field(m, name, x, y, w, text, size=12, more="", kind="Widget/FT/Tx", drawn=True, key="V"):
+    """A field or note with a drawing of its own; `y` is its lower edge."""
+    m.add(name, f"<</Type/Annot/Subtype/{kind}/{key}({text})/DA(/H {size} Tf)/Rect[{x} {y} {x + w} {y + 20}]{more}{f'/AP<</N {{look_{name}}}>>' if drawn else ''}>>")
+    if drawn:
+        m.add(f"look_{name}", f"<</Type/XObject/Subtype/Form/BBox[0 0 {w} 20]/Resources<</Font<</H {{helv}}>>>>>>", f"BT /H {size} Tf 2 5 Td ({text}) Tj ET".encode())
+
+
+def test_spread():
+    """A number of which each field or note holds a part: no part of it stays, neither drawn nor in a value."""
+    parts = A[1].split("-")
+    for kind, key in (("Widget/FT/Tx", "V"), ("FreeText", "Contents")):
+        for drawn in (True, False):
+            m = page_doc("BT /H 12 Tf 72 745 Td (Social Security Number) Tj ET", more="/Annots[{a}{b}{c}{d}]", catalog="/AcroForm<</Fields[{a}{b}{c}{d}]/DA(/H 0 Tf)/DR<</Font<</H {helv}>>>>>>" if key == "V" else "")
+            x = 72
+            for name, part in zip("abc", parts):
+                box_field(m, name, x, 720, 12 + 8 * len(part), part, kind=kind, key=key, drawn=drawn, more=f"/T(part {name})" + (f"/DV({part})" if key == "V" else ""))
+                x += 18 + 8 * len(part)
+            box_field(m, "d", 72, 640, 200, "Stays here", kind=kind, key=key, drawn=drawn, more="/T(other)")
+            m.write("spread.pdf")
+            for how in (["--types", "ssn"], ["--text", A[1]]):
+                name = f"spread {kind} {'drawn' if drawn else 'not drawn'} {how[0]}"
+                r = redact(name, "spread.pdf", "spread.out.pdf", *how)
+                data = bytes_of("spread.out.pdf") if (WORK / "spread.out.pdf").exists() else b""
+                for part in parts:
+                    check(name, data and f"({part})".encode() not in data, part)
+                check(f"{name}: the other stays", b"(stays here)" in data)
+                check(f"{name}: it was found", b"nowhere" not in r.stderr, r.stderr)
+                (WORK / "spread.out.pdf").unlink(missing_ok=True)
+    # a choice: the one that is missing among the others would tell which it was
+    m = page_doc("", more="/Annots[{a}{b}]", catalog="/AcroForm<</Fields[{a}{b}]/DA(/H 0 Tf)/DR<</Font<</H {helv}>>>>>>")
+    box_field(m, "a", 72, 720, 60, "Jane", kind="Widget/FT/Ch/Ff 131072/TI 1", more="/T(first)/Opt[(Anna)(Jane)(Zoe)]")
+    box_field(m, "b", 134, 720, 60, "Roe", kind="Widget/FT/Ch/Ff 131072", more="/T(last)/Opt[(Doe)(Roe)]")
+    m.write("choice.pdf")
+    redact("choice", "choice.pdf", "choice.out.pdf", "--text", A[0])
+    data = bytes_of("choice.out.pdf")
+    check("choice", not any(w in data for w in (b"jane", b"anna", b"zoe", b"(roe)", b"/ti")), data[:900])
+
+
+def test_slanted():
+    """Letters on a slanted line are read along it, in whatever order they were drawn."""
+    parts = [("Roe", 60), ("Dear", 0), ("Jane", 33)]
+    m = page_doc("\n".join(f"BT /H 12 Tf .866 .5 -.5 .866 {100 + .866 * d:.3f} {300 + .5 * d:.3f} Tm ({t}) Tj ET" for t, d in parts))
+    m.write("slanted.pdf")
+    r = redact("slanted", "slanted.pdf", "slanted.out.pdf", "--text", A[0])
+    data = bytes_of("slanted.out.pdf")
+    check("slanted", b"jane" not in data and b"roe" not in data and b"dear" in data, data[:600])
+    check("slanted: it says what the marks tell", b"slanted text" in r.stderr, r.stderr)
+
+
+def test_page_end():
+    """A name that begins on one page and ends on the next, with a number and a title between its parts."""
+    made = []
+    for i, (name, _) in enumerate((A, B)):
+        first, last = name.split()
+        m = Maker()
+        m.add("root", "<</Type/Catalog/Pages {tree}>>").add("tree", "<</Type/Pages/Count 3/Kids[{p1}{p2}{p3}]>>")
+        m.add("helv", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>")
+        for k, (top, end) in enumerate((("It begins", f"we saw {first}"), (f"{last} left, and so on", "Page two"), ("it was so", "the end")), 1):
+            m.add(f"p{k}", f"<</Type/Page/Parent {{tree}}/MediaBox[0 0 612 792]/Contents {{c{k}}}/Resources<</Font<</H {{helv}}>>>>>>")
+            m.add(f"c{k}", "<<>>", f"BT /H 12 Tf 72 750 Td (A title) Tj 0 -30 Td ({top}) Tj 0 -600 Td ({end}) Tj 200 -60 Td ({k}) Tj ET".encode())
+        m.write("ends.pdf")
+        r = redact("page end", "ends.pdf", f"ends{i}.out.pdf", "--text", name)
+        data = bytes_of(f"ends{i}.out.pdf")
+        check("page end", first.lower().encode() not in data and last.lower().encode() not in data and b"we saw" in data and b"left, and" in data, data[:900])
+        check("page end: it was found", b"nowhere" not in r.stderr, r.stderr)
+        made.append((WORK / f"ends{i}.out.pdf").read_bytes())
+    check("page end: twins", made[0] == made[1])
+
+
+def test_cells():
+    """A name on two lines of a narrow cell, with other cells close beside it."""
+    m = page_doc("BT /H 9 Tf 72 700 Td (Mr. Jane) Tj 44 0 Td (Unit) Tj 24 0 Td (Rate) Tj -68 -11 Td (Roe) Tj 44 0 Td (per) Tj 24 0 Td (day) Tj ET")
+    m.write("cells.pdf")
+    redact("cells", "cells.pdf", "cells.out.pdf", "--text", A[0])
+    data = bytes_of("cells.out.pdf")
+    check("cells", b"jane" not in data and b"roe" not in data and b"rate" in data and b"day" in data, data[:700])
+
+
+def test_overlap():
+    """A text that begins inside the end of the one before it, as in a column that is too narrow, is a word by itself."""
+    page_doc("BT /H 9 Tf 72 700 Td (BLANCO) Tj 32 0 Td (JANE) Tj 60 0 Td (30) Tj ET").write("over.pdf")
+    redact("overlap", "over.pdf", "over.out.pdf", "--text", "Jane")
+    data = bytes_of("over.out.pdf")
+    check("overlap", b"jane" not in data and b"blanco" in data, data[:600])
+
+
+def test_nameless_blank():
+    """A blank that its font does not name parts words like any other, and it is said that a letter has no name."""
+    m = page_doc("", fonts="/S {sub}")
+    f = Subset(m, "sub", True)
+    shown = f.show("Dear Jane Roe there")
+    m.add("content", "<<>>", f"BT /S 12 Tf 72 700 Td {shown} Tj ET".encode())
+    f.finish()
+    blank = f.letters.index(" ") + 1
+    m.add("submap", "<<>>", to_unicode([(i + 1, c) for i, c in enumerate(f.letters) if i + 1 != blank], 4))
+    m.write("nameless.pdf")
+    r = redact("nameless", "nameless.pdf", "nameless.out.pdf", "--text", A[0], status=6)
+    text = run("text", "nameless.out.pdf").stdout.decode()
+    check("nameless", "Jane" not in text and "Roe" not in text and "Dear" in text and "there" in text, text)
+    check("nameless: it is said", b"cannot be told" in r.stderr, r.stderr)
+
+
+def test_table():
+    """A table with narrow gaps: a mark for each cell, and what stays stands where it stood, under its own head."""
+    heads, places = ("Driver", "Born", "License", "State"), (40, 122, 178, 232)
+    rows = (("Ann Bellweather", "05/11/1975", "M98495148", "MO"), ("Carl Ostrowick", "04/18/2001", "N82962714", "AL"))
+    for n in (2, 1):
+        used = rows[:n]
+        content = "".join(f"BT /H 10 Tf {x} {700 - 20 * i} Td ({t}) Tj ET\n" for i, row in enumerate((heads, *used)) for x, t in zip(places, row))
+        page_doc(content).write("table.pdf")
+        for gone in ((0, 1, 2), (1, 2), (0,), (1,)):
+            values = [row[i] for row in used for i in gone]
+            (WORK / "values.txt").write_text("\n".join(values))
+            redact("table", "table.pdf", "table.out.pdf", "--text-file", "values.txt")
+            words = {w["text"]: w["x0"] for w in json.loads(run("words", "table.out.pdf", "--json").stdout)["pages"][0]["words"]}
+            for row in (heads, *used):
+                for i, t in enumerate(row):
+                    if t not in values and " " not in t:
+                        check(f"table {n} {gone}: {t} stays under its head", abs(words.get(t, 0) - places[i]) < 0.3, words)
+            marks = {tuple(map(float, m)) for m in re.findall(rb"q 0 g ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) re", bytes_of("table.out.pdf"))}
+            check(f"table {n} {gone}: a mark for each", len(marks) == len(values) and all(any(abs(m[0] - places[i]) < 0.3 for m in marks) for i in gone), marks)
+    # amounts at the right edge of their column: their marks end there and do not say how long they were
+    made = []
+    for amounts in (("7.50", "12,450.00"), ("981,250.75", "3.10")):
+        content = "BT /H 10 Tf 40 700 Td (Paid to) Tj ET\nBT /H 10 Tf %.3f 700 Td (Amount) Tj ET\n" % (300 - helvetica("Amount", 10))
+        for i, a in enumerate(amounts):
+            content += f"BT /H 10 Tf 40 {680 - 20 * i} Td (Grocer number {i} of the town of here) Tj ET\nBT /H 10 Tf {300 - helvetica(a, 10):.3f} {680 - 20 * i} Td ({a}) Tj ET\n"
+        page_doc(content).write("right.pdf")
+        redact("table, right", "right.pdf", "right.out.pdf", "--text", amounts[0], "--text", amounts[1])
+        made.append((WORK / "right.out.pdf").read_bytes())
+    check("table: twins at the right edge", made[0] == made[1])
+
+
+def test_signs():
+    """Signs that touch a value go with it: they would tell its form. Those around a word that has none of them stay."""
+    for value, shown, left in (("(212) 555-0147", "(212) 555-0147", ""), ("212-555-0147", "(212) 555-0147", ""), ("+1 212 555 0147", "+1 212 555 0147", ""), ("$1,250.00", "$1,250.00", ""),
+                               ("Roe, Jane Q.", "Roe, Jane Q.", ""), ("Jane Roe (deceased)", "Jane Roe (deceased)", ""), ("Jane Roe", "(Jane Roe)", "()"), ("Jane Roe", "Jane Roe.", "."), ("#A-4471", "#A-4471", "")):
+        m = page_doc(f"BT /H 12 Tf 72 700 Td (Call: ) Tj ({shown.replace('(', chr(92) + '(').replace(')', chr(92) + ')')}) Tj ( today) Tj ET", catalog="/Outlines {marks}")
+        m.add("marks", "<</Type/Outlines/First {mark}/Last {mark}/Count 1>>").add("mark", f"<</Title({'Call ' + shown.replace('(', chr(92) + '(').replace(')', chr(92) + ')')} now)/Parent {{marks}}/Dest[{{page}}/Fit]>>")
+        m.write("signs.pdf")
+        redact(f"signs {value}", "signs.pdf", "signs.out.pdf", "--text", value)
+        text = "".join(run("text", "signs.out.pdf").stdout.decode().split())
+        check(f"signs {value} in {shown}", text == f"Call:{left}today", text)
+        check(f"signs {value} in a bookmark", f"(call {left[:1]}[redacted]{left[1:] if len(left) > 1 else left if left == '.' else ''} now)".replace(".[", "[").encode() in bytes_of("signs.out.pdf").replace(b"\\", b""), bytes_of("signs.out.pdf")[:1200])
+    page_doc("BT /H 12 Tf 72 700 Td (Soc. Sec. #) Tj 0 -20 Td (123-45-6789) Tj ET").write("label.pdf")
+    redact("signs: a label", "label.pdf", "label.out.pdf", "--text", A[1])
+    check("signs: that of a label stays", "Soc. Sec. #" in run("text", "label.out.pdf").stdout.decode())
+
+
+def test_dates():
+    """What was judged personal once goes from everywhere, in any spelling; where it may be something else that is said, and an option takes it."""
+    lines = ["Date of birth: 04/07/1981", "The card says 04/07/1981.", "It was on April 7, 1981 then", "Statement date: 04/07/1981", "Account number: 63462151699", "Paid from 63462151699 in March"]
+    page_doc("\n".join(f"BT /H 12 Tf 72 {740 - 20 * i} Td ({x}) Tj ET" for i, x in enumerate(lines))).write("dates.pdf")
+    r = redact("dates", "dates.pdf", "dates.out.pdf", "--types", "birth_date,account")
+    text = run("text", "dates.out.pdf").stdout.decode()
+    check("dates", text.count("1981") == 1 and "Statement date: 04/07/1981" in text and "63462151699" not in text, text)
+    check("dates: what is left is said", b"1 birth_date, on page 1; --everywhere" in r.stderr, r.stderr)
+    r = redact("dates everywhere", "dates.pdf", "dates.out.pdf", "--types", "birth_date", "--everywhere")
+    check("dates everywhere", "1981" not in run("text", "dates.out.pdf").stdout.decode() and b"--everywhere" not in r.stderr, r.stderr)
+    page_doc("BT /H 12 Tf 72 700 Td (Patient: Jane Roethlow) Tj 0 -20 Td (Roethlow came late) Tj ET").write("alone.pdf")
+    redact("a surname alone", "alone.pdf", "alone.out.pdf", "--text", "Jane Roethlow", "--everywhere")
+    check("a surname alone", "Roethlow" not in run("text", "alone.out.pdf").stdout.decode())
+    r = run("redact", "alone.pdf", "--area", "1:1,1,9,9", "--everywhere", "-o", "x.pdf")
+    check("everywhere without a value", r.returncode == 2, r.stderr)
+
+
+def test_long():
+    """A text of any length comes along whole, and what stands far in it goes."""
+    long = "Lorem ipsum dolor sit. " * 700
+    m = page_doc("", more="/Annots[{a}]", catalog="/AcroForm<</Fields[{a}]/DA(/H 0 Tf)/DR<</Font<</H {helv}>>>>>>")
+    m.add("a", f"<</Type/Annot/Subtype/Widget/FT/Tx/T(a)/F 2/V({long}{A[0]} at the end)/Rect[72 200 272 220]>>")
+    m.write("long.pdf")
+    redact("long", "long.pdf", "long.out.pdf", "--text", A[0])
+    data = bytes_of("long.out.pdf")
+    check("long", data.count(b"lorem ipsum") >= 700 and b"at the end" in data and b"jane" not in data, len(data))
+
+
+def test_monospace():
+    """In a face of one width a blank is as wide as a letter, and parts no columns; and a mark never lies over what stays."""
+    lines = ["Age: 99", "Account # 63462151699", "MAC Address: 9D:FE:B6:81:5F:E5", "The end is here"]
+    m = page_doc("\n".join(f"BT /C 12 Tf 45 {700 - 20 * i} Td ({t}) Tj ET" for i, t in enumerate(lines)), fonts="/C {cour}")
+    m.add("cour", "<</Type/Font/Subtype/Type1/BaseFont/Courier/Encoding/WinAnsiEncoding>>")
+    m.write("mono.pdf")
+    redact("monospace", "mono.pdf", "mono.out.pdf", "--text", "99", "--text", "63462151699", "--text", "9D:FE:B6:81:5F:E5")
+    marks = sorted({tuple(map(float, m)) for m in re.findall(rb"q 0 g ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) re", bytes_of("mono.out.pdf"))}, key=lambda m: -m[1])
+    ends = [45 + 7.2 * len(t) for t in ("Age: ", "Account # ", "MAC Address: ")]
+    check("monospace", len(marks) == 3 and all(abs(m[0] - e) < 0.5 for m, e in zip(marks, ends)), (marks, ends))
+    page_doc("BT /H 36 Tf 50 700 Td [(ce)-139(va)-139(vous)-139(permettre)-139(de)] TJ ET").write("narrow.pdf")
+    redact("narrow blanks", "narrow.pdf", "narrow.out.pdf", "--text", "permettre")
+    check("narrow blanks", b"permettre" not in bytes_of("narrow.out.pdf"), "")
+
+
+def test_mirrored():
+    """Letters in a mirror, as on the back of a sheet: the mark lies where they stood."""
+    for a, d in ((-12, 12), (12, -12), (-12, -12)):
+        page_doc(f"BT /H 1 Tf {a} 0 0 {d} 300 500 Tm (We saw Jane Roe there) Tj ET").write("mirror.pdf")
+        redact("mirrored", "mirror.pdf", "mirror.out.pdf", "--text", A[0])
+        mark = re.search(rb"q 0 g ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) re", bytes_of("mirror.out.pdf"))
+        low, high = (float(mark[2]), float(mark[2]) + float(mark[4])) if mark else (0, 0)
+        check(f"mirrored {a} {d}", (high > 508 and low > 497) if d > 0 else (low < 492 and 499 < high < 503), (low, high))
+
+
+def test_names():
+    """A name in the other order goes too, and counts as found; of a surname alone the user is told."""
+    page_doc("BT /H 12 Tf 72 700 Td (Roe, Jane) Tj 0 -40 Td (Mr. Roe and Janes Roe) Tj ET").write("names.pdf")
+    r = redact("names", "names.pdf", "names.out.pdf", "--text", A[0])
+    text = run("text", "names.out.pdf").stdout.decode()
+    check("names", "Jane\n" not in text and "Roe," not in text and "Mr. Roe and Janes Roe" in text, text)
+    check("names: what is said", b"nowhere" not in r.stderr and b"2 single words" in r.stderr, r.stderr)
+
+
+def test_area_fields():
+    """A box over fields, notes and ticks takes what they hold, drawn or not."""
+    m = page_doc("BT /H 12 Tf 72 745 Td (A form) Tj ET", more="/Annots[{a}{b}{c}{d}{e}]", catalog="/AcroForm<</Fields[{a}{b}{c}{e}]/DA(/H 0 Tf)/DR<</Font<</H {helv}>>>>>>")
+    box_field(m, "a", 72, 700, 200, "Quentin Zappa", more="/T(a)/DV(Quentin Zappa)")
+    box_field(m, "b", 72, 670, 200, "Yolanda Quist", more="/T(b)", drawn=False)
+    m.add("c", "<</Type/Annot/Subtype/Widget/FT/Btn/T(c)/V/Yes/AS/Yes/Rect[72 640 92 660]/AP<</N<</Yes {tick}/Off {none}>>>>>>")
+    m.add("tick", "<</Type/XObject/Subtype/Form/BBox[0 0 20 20]>>", b"2 2 16 16 re f")
+    m.add("none", "<</Type/XObject/Subtype/Form/BBox[0 0 20 20]>>", b"2 2 16 16 re S")
+    box_field(m, "d", 72, 610, 200, "Xenia Note", kind="FreeText", key="Contents")
+    box_field(m, "e", 72, 500, 200, "Stays here", more="/T(e)")
+    m.write("af.pdf")
+    redact("area over fields", "af.pdf", "af.out.pdf", "--area", "1:60,60,300,190")
+    data = bytes_of("af.out.pdf")
+    for word in ("quentin", "zappa", "yolanda", "quist", "xenia", "/v/yes", "/as/yes"):
+        check("area over fields", word.encode() not in data, word)
+    check("area over fields: the other stays", b"(stays here)" in data)
+
+
+def test_raised():
+    """Raised and lowered letters go along with their line: beside a mark they would tell where the text ended."""
+    made = []
+    for i, (name, number) in enumerate((A, B)):
+        out, x = [], 72
+        def text(t, size=12, up=0):
+            nonlocal x
+            out.append(f"BT /H {size} Tf {x:.3f} {700 + up} Td ({t}) Tj ET")
+            x += helvetica(t, size)
+        for t, size, up in (("Paid to ", 12, 0), (name, 12, 0), ("12", 7, 5), (" by the bank", 12, 0), ("3", 7, 5), (" of H", 12, 0), ("2", 7, -2), ("O in full", 12, 0)):
+            text(t, size, up)
+        m = page_doc("\n".join(out))
+        m.write("raised.pdf")
+        redact("raised", "raised.pdf", f"raised{i}.out.pdf", "--text", name)
+        made.append((WORK / f"raised{i}.out.pdf").read_bytes())
+        chars = json.loads(run("chars", f"raised{i}.out.pdf", "--json").stdout)["pages"][0]["chars"]
+        chars = sorted((c for c in chars if c["text"].strip()), key=lambda c: c["x0"])
+        over = [(a["text"], b["text"]) for a, b in zip(chars, chars[1:]) if b["x0"] < a["x1"] - 0.5]
+        check("raised: nothing lies over anything", not over, over)
+        mark = re.search(rb"q 0 g ([\d.]+) [\d.]+ ([\d.]+) [\d.]+ re", bytes_of(f"raised{i}.out.pdf"))
+        check("raised: a mark", mark)
+        if mark:
+            a, w = float(mark[1]), float(mark[2])
+            under = [c["text"] for c in chars if a + 0.5 < (c["x0"] + c["x1"]) / 2 < a + w - 0.5]
+            check("raised: nothing lies under the mark", not under, under)
+    check("raised: twins", made[0] == made[1])
+
+
+def test_rules():
+    """A raised number that stands before a removed text, rules between cells that hardly leave a gap, and a rule below the row that is drawn in pieces: all stay in their places, and columns do too."""
+    name = A[0]
+    pieces = "".join(f"{a} 694 {b - a} .7 re f\n" for a, b in zip((40, 80, 130, 200, 300), (80, 130, 200, 300, 400)))
+    upright = "".join(f"{x} 694 .7 20 re f\n" for x in (40, 199.6, 300, 400))
+    content = f"BT /H 7 Tf 60 705 Td (53) Tj ET\nBT /H 10 Tf {60 + helvetica('53', 7):.3f} 700 Td ({name}) Tj ET\nBT /H 10 Tf 201 700 Td (Paid in May) Tj ET\nBT /H 10 Tf 302 700 Td (all) Tj ET\n"
+    page_doc(pieces + upright + content).write("rules.pdf")
+    redact("rules", "rules.pdf", "rules.out.pdf", "--text", name)
+    out = json.loads(run("chars", "rules.out.pdf", "--json").stdout)["pages"][0]["chars"]
+    at = {c["text"]: c["x0"] for c in reversed(out)}
+    check("rules: the next cells stay", abs(at["P"] - 201) < 0.3 and abs(at["a"] - 201 - helvetica("P", 10)) < 0.3, at)
+    mark = re.search(rb"q 0 g ([\d.]+) [\d.]+ ([\d.]+) [\d.]+ re", bytes_of("rules.out.pdf"))
+    check("rules: the mark is not over the number", mark and float(mark[1]) >= at["3"] + helvetica("3", 7) - 0.3, (mark and mark[0], at))
+    rules = {tuple(round(float(v), 1) for v in m) for m in re.findall(rb"([\d.]+) 694 ([\d.]+) 0?\.7 re", bytes_of("rules.out.pdf"))}
+    check("rules: the pieces of the rule stay", {(40.0, 40.0), (80.0, 50.0), (130.0, 70.0), (200.0, 100.0), (300.0, 100.0)} <= rules, rules)
+
+
+def test_copies():
+    """Letters drawn two or four times to look bold go with all their copies, and the proof reads them between marks too."""
+    name = A[0]
+    for times in (2, 4):
+        for order in ("letter by letter", "word by word"):
+            places, x = [], 72
+            for c in name + " x":
+                places.append((x, c))
+                x += helvetica(c, 12) + 0.8
+            shifts = [(0.3 * k, 0.2 * (k % 2)) for k in range(times)]
+            pairs = [(p, d) for p in places for d in shifts] if order == "letter by letter" else [(p, d) for d in shifts for p in places]
+            page_doc("".join(f"BT /H 12 Tf {a + dx:.2f} {600 + dy:.2f} Td ({c}) Tj ET\n" for (a, c), (dx, dy) in pairs)).write("copies.pdf")
+            redact(f"copies, {times}, {order}", "copies.pdf", "copies.out.pdf", "--text", name)
+            left = [c["text"] for c in json.loads(run("chars", "copies.out.pdf", "--json").stdout)["pages"][0]["chars"] if c["text"].strip()]
+            check(f"copies, {times}, {order}: only the rest stays", left == ["x"] * times, left)
+
+
+def test_crowded_field():
+    """A long value whose lines are drawn over each other: letters of other lines that lie over those of the name are no copies of it, and the rest of the value stays as it was."""
+    name, line = A[0], "the last letter that reached the town of Dayton was not read"
+    value = f"{name} wrote {line}. " * 12
+    m = page_doc("", more="/Annots[{field}]", catalog="/AcroForm<</Fields[{field}]/DR<</Font<</H {helv}>>>>/DA(/H 9 Tf 0 g)>>")
+    m.add("field", f"<</Type/Annot/Subtype/Widget/FT/Tx/T(notes)/Ff 4096/Rect[72 600 540 640]/P {{page}}/V({value})/DA(/H 9 Tf 0 g)/AP<</N {{look}}>>>>")
+    look = "/Tx BMC q BT /H 9 Tf 2 30 Td " + " ".join(f"({name} wrote {line}. ) Tj {0.4 * (i % 3):.1f} -0.8 Td" for i in range(12)) + " ET Q EMC"
+    m.add("look", "<</Type/XObject/Subtype/Form/BBox[0 0 468 40]/Resources<</Font<</H {helv}>>>>>>", look.encode())
+    m.write("crowded.pdf")
+    redact("crowded field", "crowded.pdf", "crowded.out.pdf", "--text", name)
+    out = json.loads(run("form", "crowded.out.pdf", "--json").stdout)
+    said = json.dumps(out)
+    check("crowded field: the rest of the value stays", said.count(line) >= 12, said[:400])
+
+
+def test_clipped():
+    """Another edition of a page that a form's box or a clipping path leaves out: the name goes from it, and no mark lies over what is seen."""
+    seen = "The clerk of the town read all of it"
+    for how in ("box", "path"):
+        for args in ((), ("--keep-places",)):
+            m = page_doc(f"BT /H 12 Tf 72 700 Td ({seen}) Tj ET\nq {'72 100 200 50 re W n ' if how == 'path' else ''}/Old Do Q\n", resources="/XObject<</Old {old}>>")
+            m.add("old", f"<</Type/XObject/Subtype/Form/BBox[{'72 100 272 150' if how == 'box' else '0 0 612 792'}]/Resources<</Font<</H {{helv}}>>>>>>", f"BT /H 12 Tf 90 700 Td (of {A[0]} and more) Tj ET BT /H 12 Tf 80 120 Td (Figure of {A[0]}) Tj ET".encode())
+            m.write("clipped.pdf")
+            redact(f"clipped by a {how} {args}", "clipped.pdf", "clipped.out.pdf", "--text", A[0], *args)
+            marks = {float(y) for y in re.findall(rb"q 0 g [\d.]+ ([\d.]+) [\d.]+ [\d.]+ re", bytes_of("clipped.out.pdf"))}
+            check(f"clipped by a {how} {args}: a mark only where it was seen", len(marks) == 1 and max(marks) < 200, marks)
+            check(f"clipped by a {how} {args}: the rest stays", seen.lower().encode() in bytes_of("clipped.out.pdf").lower())
+
+
+def test_overprint():
+    """A text that is too long for its cell and goes on under the next one: each is a line of its own."""
+    page_doc(f"BT /H 10 Tf 40 700 Td (Ackermann XXXXXXXXXXXXXXXXXXXXXXXXXXXX) Tj ET\nBT /H 10 Tf 150 700 Td (No. ) Tj ET\nBT /H 10 Tf 170 700 Td ({A[1]}) Tj ET\nBT /H 10 Tf 330 700 Td (55.55) Tj ET\n").write("over.pdf")
+    redact("overprint", "over.pdf", "over.out.pdf", "--text", A[1])
+    marks = set(re.findall(rb"q 0 g ([\d.]+) [\d.]+ ([\d.]+) [\d.]+ re", bytes_of("over.out.pdf")))
+    check("overprint: one mark", len(marks) == 1 and abs(float(next(iter(marks))[0]) - 170) < 3, marks)
+    chars = json.loads(run("chars", "over.out.pdf", "--json").stdout)["pages"][0]["chars"]
+    check("overprint: the last cell stays", any(c["text"] == "5" and abs(c["x0"] - 330) < 0.3 for c in chars), chars)
+
+
+def test_kerned():
+    """A word that is a part of a longer one which stays, drawn in pieces, is no reason to refuse."""
+    page_doc("BT /H 12 Tf 72 700 Td (Mr Rose met ) Tj [(Mr Rose)10(nberg)-250(and)] TJ ET").write("kerned.pdf")
+    redact("kerned", "kerned.pdf", "kerned.out.pdf", "--text", "Rose")
+    check("kerned: the longer name stays", b"Rosenberg" in run("text", "kerned.out.pdf").stdout, run("text", "kerned.out.pdf").stdout)
+    # the same where strings have bytes in them that no text has
+    page_doc("BT /H 12 Tf 72 700 Td (Mr Rose met " + "\\001\\002\\003\\004" * 40 + ") Tj [(Mr Rosenberg)-250(and)] TJ ET").write("kerned.pdf")
+    redact("kerned, odd bytes", "kerned.pdf", "kerned.out.pdf", "--text", "Rose", status=6)
+    check("kerned, odd bytes: the longer name stays", b"Rosenberg" in run("text", "kerned.out.pdf").stdout, run("text", "kerned.out.pdf").stdout)
+
+
+def test_lying():
+    """A font that says other letters than it shows: the name cannot be found by what the font says, and the proof does not let the file pass."""
+    rest = "".join(f"BT /H 12 Tf 72 {680 - i * 12} Td (This is a line of the rest of the letter) Tj ET\n" for i in range(40))
+    for how, encoding, said in (("other letters", "/WinAnsiEncoding", lambda c: chr(33 + c * 7 % 90)), ("blanks", "/WinAnsiEncoding", lambda c: " "), ("other glyphs", "<</Type/Encoding/Differences[74/X 97/x 110/y 101/z]>>", None)):
+        m = page_doc(f"BT /L 12 Tf 72 700 Td (Seen {A[0]} there) Tj ET\n{rest}", fonts="/L {lying}")
+        m.add("lying", f"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding{encoding}{'/ToUnicode {said}' if said else ''}>>")
+        if said:
+            m.add("said", "<<>>", to_unicode([(c, said(c)) for c in range(32, 127)], 2))
+        m.write("lying.pdf")
+        (WORK / "lying.out.pdf").unlink(missing_ok=True)
+        redact(f"a font that says {how}", "lying.pdf", "lying.out.pdf", "--text", A[0], status=4)
+        check(f"a font that says {how}: no file", not (WORK / "lying.out.pdf").exists())
+
+
+def test_kept():
+    """What has nothing to do with the texts stays: symbols by their names, and layers that begin in one level and end in another."""
+    m = page_doc("q /OC /A BDC q 0 0 9 9 re f Q EMC /OC /B BDC Q q 20 0 9 9 re f EMC Q /Pattern cs /P1 scn 0 0 200 200 re f",
+                 catalog="/OCProperties<</OCGs[{a}{b}]/D<</OFF[{b}]>>>>", resources="/Properties<</A {a}/B {b}>>/Pattern<</P1 {pat}>>")
+    m.add("a", "<</Type/OCG/Name(One)/Usage<</Print<</PrintState/OFF>>>>>>").add("b", "<</Type/OCG/Name(Two)>>")
+    m.add("pat", "<</Type/Pattern/PatternType 1/PaintType 1/TilingType 2/BBox[0 0 100 100]/XStep 100/YStep 100/Resources<</Font<</Z <</Type/Font/Subtype/Type1/BaseFont/ZapfDingbats/Encoding<</Differences[1/a109/a110]>>>>>>>>>>",
+          b"BT /Z 64 Tf 7 2 Td (\\001\\002) Tj ET")
+    m.write("kept.pdf")
+    redact("kept", "kept.pdf", "kept.out.pdf", "--text", A[0])
+    data = bytes_of("kept.out.pdf")
+    check("kept: names of symbols", b"a109" in data and b"a110" in data)
+    check("kept: a layer that is not printed", b"printstate" in data, data[:900])
+    check("kept: both layers", data.count(b" bdc") >= 2 and data.count(b" bdc") == data.count(b"emc"), re.findall(rb"/oc.{0,20}|emc", data))
+
+
+def test_text_goes_on():
+    """A line drawn inside a text object, which programs do though they may not, does not move the letters behind it."""
+    page_doc("BT 1 0 0 1 72 700 Tm /H 20 Tf (Abc ) Tj 72 695 m 300 695 l S (goes on) Tj 0 0 1 rg ( and on) Tj ET").write("on.pdf")
+    redact("goes on", "on.pdf", "on.out.pdf", "--text", A[0])
+    a, b = (json.loads(run("words", f, "--json").stdout)["pages"][0]["words"] for f in ("on.pdf", "on.out.pdf"))
+    check("goes on", len(a) == len(b) and all(abs(x["x0"] - y["x0"]) < 0.01 and abs(x["top"] - y["top"]) < 0.01 for x, y in zip(a, b)), (a, b))
+
+
+def test_options():
+    plain_lines(*A).write("o.pdf")
+    redact("keep-last", "o.pdf", "o1.pdf", "--text", A[1], "--keep-last", "4")
+    text = run("text", "o1.pdf").stdout.decode()
+    check("keep-last", "6789" in text and "45-6789" not in text and "123" not in text, text)
+    redact("label", "o.pdf", "o2.pdf", "--text", A[0], "--mark", "label", "--text", A[1])
+    text = run("text", "o2.pdf").stdout.decode()
+    check("label", text.count("[REDACTED]") >= 7, text)
+    redact("word", "o.pdf", "o3.pdf", "--text", A[0], "--mark", "NAME")
+    check("word", "Dear [NAME] , thank" in run("text", "o3.pdf").stdout.decode().replace("[NAME],", "[NAME] ,"), run("text", "o3.pdf").stdout)
+    r = redact("places", "o.pdf", "o4.pdf", "--text", A[0], "--keep-places")
+    check("places: it says what the gap tells", b"gaps tell how wide" in r.stderr, r.stderr)
+    before, after = (json.loads(run("words", f, "--json").stdout) for f in ("o.pdf", "o4.pdf"))
+    words = lambda d: [(w["text"], w["x0"], w["top"]) for p in d["pages"] for w in p["words"]]
+    near = lambda w, others: any(w[0] == o[0] and abs(w[1] - o[1]) < 0.03 and abs(w[2] - o[2]) < 0.03 for o in others)
+    moved = [w for w in words(after) if w[0] != "," and not near(w, words(before))]
+    check("places: all else stays where it was", not moved, moved)
+    r = run("redact", "o.pdf", "--text", A[0], "--dry-run")
+    check("dry run", r.returncode == 0 and b"nothing was written" in r.stdout and b"page 1: " in r.stdout, r.stdout)
+    r = run("redact", "o.pdf", "--text", A[0], "-o", "o5.pdf", "--json", "--force")
+    d = json.loads(r.stdout)
+    check("json", d["pages"] == 1 and d["marks"] == d["marked_pages"][0]["marks"] and d["output"] == "o5.pdf" and A[0].encode() not in r.stdout, r.stdout)
+    r = redact("not there", "o.pdf", "o6.pdf", "--text", "Nobody Atall", "--text", A[0])
+    check("not there", b"1 text of 2 to remove was found nowhere: number 1" in r.stderr and b"Nobody" not in r.stderr, r.stderr)
+    r = redact("standard input", "o.pdf", "o7.pdf", "--text-file", "-") if False else run("redact", "o.pdf", "--text-file", "-", "-o", "o7.pdf", "--force", stdin="\n".join(A).encode())
+    check("standard input", r.returncode == 0 and (WORK / "o7.pdf").exists(), r.stderr)
+    for args, words in ([["o.pdf", "-o", "z.pdf"], b"nothing to remove"], [["o.pdf", "--text", "x"], b"-o FILE"], [["o.pdf", "--text", "--", "-o", "z.pdf"], b"needs"],
+                        [["o.pdf", "--text", "...", "-o", "z.pdf"], b"no letters"], [["o.pdf", f"--txet={A[0]}", "-o", "z.pdf"], b"unknown option --txet"]):
+        r = run("redact", *args)
+        check(f"usage {args[1:3]}", r.returncode == 2 and not (WORK / "z.pdf").exists() and A[0].encode() not in r.stderr, r.stderr)
+    before = (WORK / "o.pdf").read_bytes()
+    r = run("redact", "o.pdf", "--text", A[0], "-o", "o.pdf", "--force")
+    check("the original is never changed", r.returncode == 2 and (WORK / "o.pdf").read_bytes() == before, r.stderr)
+    check("the same file twice", (WORK / "o5.pdf").read_bytes() == (redact("again", "o.pdf", "o8.pdf", "--text", A[0]) and (WORK / "o8.pdf").read_bytes()))
+
+
+def test_finds():
+    """Personal data by its kind, and from a list that `pii` made."""
+    m = page_doc(f"BT /H 12 Tf 72 700 Td (Patient: {A[0]}   SSN: {A[1]}) Tj 0 -20 Td (Card 4111 1111 1111 1111, call \\(555\\) 867-5309.) Tj ET")
+    m.write("f.pdf")
+    redact("types", "f.pdf", "f1.pdf", "--types", "ssn,card", "--mark", "label")
+    text = run("text", "f1.pdf").stdout.decode()
+    check("types", "[SSN]" in text and "[CARD]" in text and "867-5309" in text and "6789" not in text and "1111" not in text, text)
+    finds = run("pii", "f.pdf", "--json").stdout
+    check("the list hides values", A[1].encode() not in finds)
+    (WORK / "finds.json").write_bytes(finds)
+    redact("from", "f.pdf", "f2.pdf", "--from", "finds.json")
+    hunt("from", "f2.pdf", A)
+    # one is left out by hand
+    d = json.loads(finds)
+    d["findings"] = [f for f in d["findings"] if f["type"] != "ssn"]
+    (WORK / "finds.json").write_text(json.dumps(d))
+    redact("from less", "f.pdf", "f3.pdf", "--from", "finds.json")
+    text = run("text", "f3.pdf").stdout.decode()
+    check("from less", A[1] in text and "1111" not in text, text)
+    r = run("redact", "o.pdf", "--from", "finds.json", "-o", "f4.pdf")
+    check("a list of another file", r.returncode == 2 and b"another file" in r.stderr, r.stderr)
+    redact("court", "f.pdf", "f5.pdf", "--profile", "court")
+    text = run("text", "f5.pdf").stdout.decode()
+    check("court keeps four figures", "6789" in text and "45-6789" not in text, text)
+
+
+def main():
+    shutil.rmtree(WORK, ignore_errors=True)
+    WORK.mkdir(parents=True)
+    plain_lines(*A).write("o.pdf")
+    wanted = sys.argv[1:]
+    for name, test in list(globals().items()):
+        if name.startswith("test_") and (not wanted or name[5:] in wanted):
+            try:
+                test()
+            except Exception:
+                check(name, False, traceback.format_exc())
+    print("redact:", f"{len(failures)} failures" if failures else "all good")
+    return bool(failures)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
