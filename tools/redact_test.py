@@ -1434,7 +1434,7 @@ def test_cover_notes():
 def test_unseen_pixels():
     """A frame that is no rectangle, a part that a mask erases, and one that a range of colours leaves out."""
     scan_page("q 60 400 m 300 400 l 60 720 l h W n " + SCAN + "Q").write("slant.pdf")
-    redact("unseen: slant", "slant.pdf", "slant.out.pdf", "--text", A[0])
+    redact("unseen: slant", "slant.pdf", "slant.out.pdf", "--text", A[0], status=6)
     after = scan_of("slant.out.pdf")
     same = lambda x, y: after[y * 612 + x] == NOISE[y * 612 + x]
     check("unseen: slant, what is seen", all(same(x, y) for y in range(100, 390, 7) for x in range(62, 60 + int((y - 72) * .75) - 2, 3)))
@@ -1445,12 +1445,12 @@ def test_unseen_pixels():
         m.add("im", f"<</Type/XObject/Subtype/Image/Width 612/Height 792/BitsPerComponent 8/ColorSpace/DeviceGray{more}>>", NOISE)
         bits = bytes(sum((soft[y * 612 + x + k] == 0) << (7 - k) for k in range(8) if x + k < 612) for y in range(792) for x in range(0, 612, 8))
         m.add("alpha", *(("<</Type/XObject/Subtype/Image/Width 612/Height 792/BitsPerComponent 8/ColorSpace/DeviceGray>>", soft) if "SMask" in more else ("<</Type/XObject/Subtype/Image/Width 612/Height 792/BitsPerComponent 1/ImageMask true>>", bits))).write("erased.pdf")
-        redact(f"unseen: {name}", "erased.pdf", "erased.out.pdf", "--text", A[0])
+        redact(f"unseen: {name}", "erased.pdf", "erased.out.pdf", "--text", A[0], status=6)
         after = max((samples_of(v) for _, v in objects(Pdf((WORK / "erased.out.pdf").read_bytes())) if hasattr(v, "data") and v.get("Width") == 612 and v.get("BitsPerComponent") == 8), key=lambda d: sum(a == b for a, b in zip(d, NOISE)))
         check(f"unseen: {name}", sum(after[y * 612 + x] == NOISE[y * 612 + x] for y in range(84, 140) for x in range(62, 458)) < 400 and all(after[y * 612 + x] == NOISE[y * 612 + x] for y in range(200, 700, 9) for x in range(612)))
     two = bytes(255 if 60 <= x < 460 and 82 <= y < 142 and (x // 7 + y // 9) % 2 else 252 if 60 <= x < 460 and 82 <= y < 142 else min(v, 200) for y in range(792) for x, v in enumerate(NOISE[y * 612:y * 612 + 612]))
     page_doc(SCAN, resources="/XObject<</Im {im}>>").add("im", "<</Type/XObject/Subtype/Image/Width 612/Height 792/BitsPerComponent 8/ColorSpace/DeviceGray/Mask[250 255]>>", two).write("keyed.pdf")
-    redact("unseen: a range", "keyed.pdf", "keyed.out.pdf", "--text", A[0])
+    redact("unseen: a range", "keyed.pdf", "keyed.out.pdf", "--text", A[0], status=6)
     after = scan_of("keyed.out.pdf")
     check("unseen: a range", len({after[y * 612 + x] for y in range(84, 140) for x in range(62, 458)}) == 1)
     # a figure with a foot on a large picture: what is seen beside its stem stays
@@ -1573,7 +1573,7 @@ def test_ink_of_a_scan():
             text = "".join(f"BT 3 Tr /H 9 Tf 72 {792 - (top + 10) + off} Td ({t}) Tj ET\n" for top, t in ((74, "The first line of it"), (91, A[1] + " " + A[1]), (108, "and the last line of it")))
             m = page_doc(text + "q 612 0 0 792 0 0 cm /Im Do Q", resources="/XObject<</Im {im}>>", more=turn)
             m.add("im", f"<</Type/XObject/Subtype/Image/Width {wide}/Height {high}/BitsPerComponent 8/ColorSpace/DeviceGray>>", before).write("inkscan.pdf")
-            redact("ink of a scan", "inkscan.pdf", "inkscan.out.pdf", "--text", A[1])
+            redact("ink of a scan", "inkscan.pdf", "inkscan.out.pdf", "--text", A[1], status=6)
             after = next(samples_of(v) for _, v in objects(Pdf((WORK / "inkscan.out.pdf").read_bytes())) if hasattr(v, "data") and v.get("Subtype") == "Image")
             end = 72 + helvetica(A[1] + " " + A[1], 9)
             left = [(x, y) for x, y in ink[1] if x < end - 1 and after[y * wide + x] == before[y * wide + x] != 0]
@@ -1634,6 +1634,39 @@ def test_nameless():
         text = run("text", "nameless.out.pdf").stdout.decode()
         check("nameless", "Jane" not in text and "Roe" not in text and "ear" in text and "there" in text, text)
         check("nameless: it is said", (b"cannot be told" in r.stderr) == (status == 6), r.stderr)
+
+
+def test_ways_of_asking():
+    """What cannot be read is told in the same words and with the same status, whatever was asked for: texts, a list, kinds, a profile, finds, or some of them."""
+    printed = drawn_font("Maximilian Featherstonehaugh", "987-65-4321")
+    names, body = printed.bodies["drawn"][0], printed.bodies["drawn"]
+    printed.bodies["drawn"] = (names.replace("/ToUnicode {drawnmap}", ""), body[1])
+    printed.write("way-printed.pdf")
+    page_doc(f"BT /H 12 Tf 72 500 Td (Seen by nobody else at all, as far as this letter says) Tj ET", fonts="").write("way-plain.pdf")
+    scan_page(SCAN).write("way-scan.pdf")
+    scan_page(SCAN + "3 Tr BT /H 12 Tf 72 700 Td (Page one of the file) Tj ET").write("way-thin.pdf")
+    scan_page(SCAN + "3 Tr " + "".join(f"BT /H 12 Tf 72 {760 - 40 * k} Td (Line {k} of the text under this scan) Tj ET " for k in range(19))).write("way-whole.pdf")
+    scan_page("q 60 0 0 60 500 720 cm /Im Do Q BT /H 12 Tf 72 700 Td (A letter with the sign of its sender) Tj ET").write("way-sign.pdf")
+    scan_page("q 40 0 0 40 500 720 cm /Im Do Q").write("way-little.pdf")
+    # a hyphen at the end of a line that its font calls so
+    m = page_doc("", fonts="/S {sub}")
+    f = Subset(m, "sub", True)
+    shown = f.show("The extra-ordinary paper")
+    m.add("content", "<<>>", f"BT /S 12 Tf 72 700 Td {shown} Tj ET".encode())
+    f.finish()
+    m.add("submap", "<<>>", to_unicode([(i + 1, "\u00ad" if c == "-" else c) for i, c in enumerate(f.letters)], 4))
+    m.write("way-hyphen.pdf")
+    (WORK / "way.txt").write_text("Vexmoor, Quillon A\n")
+    ways = {"a text": ("--text", "Quillon Vexmoor"), "a list": ("--text-file", "way.txt"), "kinds": ("--types", "ssn,name"), "a profile": ("--profile", "hipaa"), "all": ("--profile", "all"), "both": ("--profile", "hipaa", "--text", "Quillon Vexmoor"), "finds": ("--from", "way.json")}
+    papers = {"printed": (6, (b"cannot be told", b"most letters on page 1")), "scan": (6, (b"page 1 is a picture without text",)), "thin": (6, (b"on page 1 the text says only a small part",)), "whole": (0, (b"text in pictures cannot be read",)), "sign": (0, (b"text in pictures cannot be read",)), "little": (0, ()), "hyphen": (0, ()), "plain": (0, ())}
+    for name, (status, words) in papers.items():
+        (WORK / "way.json").write_bytes(run("pii", f"way-{name}.pdf", "--json").stdout)
+        for way, args in ways.items():
+            r = redact(f"ways: {name}, {way}", f"way-{name}.pdf", "way.out.pdf", *args, status=status)
+            check(f"ways: {name}, {way}, said", all(w in r.stderr for w in words) and (status or b"error[" not in r.stderr), r.stderr)
+    # by its place a scan can be redacted, and nothing was searched then
+    for args in (("--area", "1:0,0,612,200"), ("--under-boxes",), ("--area", "1:0,0,612,200", "--text", "Nobody")):
+        redact(f"ways: a scan, {args[0]}", "way-scan.pdf", "way.out.pdf", *args)
 
 
 def test_table():

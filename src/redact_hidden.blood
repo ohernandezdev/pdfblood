@@ -145,6 +145,54 @@ pub fn Redactor.note_hidden(mut r: Redactor, mut doc: Document, s: Scene, on_pag
     }
 }
 
+/// Rows of a page in which letters and pictures are looked for, and as many columns.
+const PAGE_ROWS: u32 = 20
+/// A page without text says something when pictures cover this share of it; one with some text when they cover nearly all, and the text only this share of
+/// their rows.
+const BARE_SHARE: f64 = 0.1
+const SCAN_SHARE: f64 = 0.8
+const THIN_ROWS: f64 = 0.25
+
+/// The row of a page in which a height is.
+pub fn page_row(g: PageGeometry, y: f64) -> u32 {
+    std.f64.clamp(std.f64.floor((y - g.box.y0) / std.f64.max(g.box.y1 - g.box.y0, 1.0) * PAGE_ROWS.to_f64()), 0.0, PAGE_ROWS.to_f64() - 1.0).to_u64().to_u32()
+}
+
+/// Notes a page that is a picture: one without text, or a scan of which the text says only a small part.
+@inline(never)
+pub fn Redactor.note_scan(mut r: Redactor, g: PageGeometry) {
+    if r.so_far.pictures.len() == 0 {
+        return
+    }
+    let covered: u64 = 0
+    let shown: u64 = 0
+    let told: u64 = 0
+    let side = PAGE_ROWS.to_f64()
+    for y in 0..PAGE_ROWS {
+        let before = covered
+        for x in 0..PAGE_ROWS {
+            let p = Point { x: g.box.x0 + (g.box.x1 - g.box.x0) * (x.to_f64() + 0.5) / side, y: g.box.y0 + (g.box.y1 - g.box.y0) * (y.to_f64() + 0.5) / side }
+            for b in r.so_far.pictures {
+                if p.x >= b.x0 && p.x <= b.x1 && p.y >= b.y0 && p.y <= b.y1 {
+                    covered += 1
+                    break
+                }
+            }
+        }
+        if covered > before {
+            shown += 1
+            told += if r.so_far.rows & 1u32 << y != 0 { 1 } else { 0 }
+        }
+    }
+    let _ = r.covering.take(400 * r.so_far.pictures.len())
+    let share = covered.to_f64() / (side * side)
+    if r.so_far.rows == 0 && share >= BARE_SHARE {
+        note_page(mut r.bare_on, r.page)
+    } else if r.so_far.rows != 0 && share >= SCAN_SHARE && told.to_f64() < THIN_ROWS * shown.to_f64() {
+        note_page(mut r.thin_on, r.page)
+    }
+}
+
 const MANY_COVERS: u64 = 400
 const GRID: u64 = 1024
 
