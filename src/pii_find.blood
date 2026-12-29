@@ -636,6 +636,25 @@ priv fn PiiSheet.past_giver(s: PiiSheet, at: u64, most: u64) -> u64 {
     0
 }
 
+/// The end of a month and a year at a place, 0 for none.
+priv fn PiiText.month_year(t: PiiText, at: u64) -> u64 {
+    let g = t.digits(at, SEP_SLASH)
+    if g.n < 2 || g.len(0) > 2 || g.len(1) != 4 || g.n > 2 && g.sep[2] == SEP_SLASH || t.byte_at(g.from[1].to_u64() - 1) != '/' {
+        return 0
+    }
+    let month = value_of_digits(t.figures(at, g.to[0].to_u64()))
+    let year = value_of_digits(t.figures(g.from[1].to_u64(), g.to[1].to_u64()))
+    if month >= 1 && month <= 12 && year >= 1900 && year < 2100 && t.clear_after(g.to[1].to_u64()) { g.to[1].to_u64() } else { 0 }
+}
+
+priv fn value_of_digits(digits: Vec<u8>) -> u64 {
+    let n: u64 = 0
+    for d in digits {
+        n = 10 * n + d.to_u64()
+    }
+    n
+}
+
 /// Reads at a place what a label says is there, or right after the state, the country or the insurer that gave the number.
 pub fn PiiSheet.read(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, at: u64) -> Option<PiiHit> {
     if l.kind == PII_HEALTH_PLAN && phrase_is_one_of(x.said(l.phrase), INSURER_PHRASES) {
@@ -787,7 +806,11 @@ priv fn PiiSheet.read_at(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabe
         return if end > 0 { hit(at, end, kind, if is_iban(t.packed(at, end).view_of()) { SURE_HIGH } else { SURE_MEDIUM }, if is_iban(t.packed(at, end).view_of()) { HOW_CHECK } else { HOW_WRONG }) } else { .None }
     }
     if kind == PII_BIRTH || kind == PII_DATE {
-        let .Some(d) = x.date(t, at, true) else { return .None }
+        let .Some(d) = x.date(t, at, true) else {
+            // "DOB: 03/1945"
+            let end = t.month_year(at)
+            return if end > 0 && clear && (l.strength == LABEL_STRONG || s.personal) { hit(at, end, kind, SURE_MEDIUM, 0) } else { .None }
+        }
         // a date by itself is somebody's where the page is about people
         if l.strength == LABEL_WEAK && !s.personal {
             return .None
