@@ -1049,6 +1049,15 @@ def test_rows_of_names():
         check(f"rows of names: {given}", f"{A[0].split()[0]} Theodore" in left and A[0] not in left, left)
 
 
+def test_listed_twice():
+    """A note that a page lists twice is written once, and entries without a value are not written."""
+    m = page_doc(f"BT /H 12 Tf 72 700 Td ({A[0]}) Tj ET q 72 500 99 99 re W n /S sh Q", more="/Annots[{n}{n}]", resources="/Shading<</S<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 612 0]/AntiAlias null/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[.3]/N 1/Range null>>>>>>")
+    m.add("n", "<</Type/Annot/Subtype/Text/Rect[500 500 520 520]/Contents(look)>>").write("twice.pdf")
+    redact("listed twice", "twice.pdf", "twice.out.pdf", "--text", A[0])
+    pdf = Pdf((WORK / "twice.out.pdf").read_bytes())
+    check("listed twice", len(pdf.get(pdf.pages[0], "Annots")) == 1 and b"null" not in bytes_of("twice.out.pdf"), pdf.pages[0])
+
+
 def test_headings():
     """The first line of a list that has others behind it can be a heading, and that is said; one that stands alone, or is given by itself, is a text."""
     page_doc(f"BT /H 12 Tf 72 700 Td (Client {A[0]} came) Tj ET").write("head.pdf")
