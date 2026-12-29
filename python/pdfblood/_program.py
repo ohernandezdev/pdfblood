@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import subprocess
 import sys
 import threading
 from typing import IO, Dict, Iterator, List, Optional, Sequence, Tuple
+
+from ._messages import PdfbloodError, UsageError
 
 NAME = "pdfblood.exe" if os.name == "nt" else "pdfblood"
 # without it, a program without a console would show one for a moment
@@ -70,14 +73,22 @@ class Running:
     """The program at work on one file. Its output is read as it comes; what it says on standard error is kept."""
 
     def __init__(self, arguments: Sequence[str], data: Optional[bytes], password: Optional[str]) -> None:
-        self.process = subprocess.Popen(
-            [find_program(), *arguments],
-            stdin=subprocess.DEVNULL if data is None else subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=environment(password),
-            creationflags=FLAGS,
-        )
+        try:
+            self.process = subprocess.Popen(
+                [find_program(), *arguments],
+                stdin=subprocess.DEVNULL if data is None else subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=environment(password),
+                creationflags=FLAGS,
+            )
+        except OSError as cause:
+            # Windows has a number of its own for it
+            if cause.errno != errno.E2BIG and getattr(cause, "winerror", None) != 206:
+                raise
+            raise UsageError("the options, the password and the names of files are longer together than this computer allows for a program", "usage") from cause
+        # it did not take all of its input
+        self.cut = False
         assert self.process.stdout is not None and self.process.stderr is not None
         self.output: IO[bytes] = self.process.stdout
         self._errors: List[bytes] = []
@@ -92,6 +103,7 @@ class Running:
                 self.process.stdin.close()
             except OSError:
                 # it ended early, and says why; closing again would raise again
+                self.cut = True
                 try:
                     self.process.stdin.close()
                 except OSError:
@@ -102,7 +114,10 @@ class Running:
         rest = self.output.read()
         self.output.close()
         self._reader.join()
-        return rest, b"".join(self._errors), self.process.wait()
+        status = self.process.wait()
+        if self.cut and status in (0, 6):
+            raise PdfbloodError("pdfblood did not take all of the bytes", "io_error")
+        return rest, b"".join(self._errors), status
 
     def stop(self) -> None:
         """Ends it, whatever it is doing. Safe to call twice, and after `finish`."""

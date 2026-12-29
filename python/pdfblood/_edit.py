@@ -14,7 +14,7 @@ import tempfile
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union, cast, overload
 
 from ._document import MOST_RANGES, Source, read_source, spec_of
-from ._messages import Message, UsageError, error_of_all, parse, warn
+from ._messages import Message, UsageError, error_of_all, json_of, parse, warn
 from ._program import Running
 from ._types import Form, ImageData, ImageFile, PartData, PartFile
 
@@ -65,7 +65,7 @@ class _Run:
         return path
 
     def source(self, source: Source, number: int = 1) -> str:
-        path, data = read_source(source)
+        path, data, _ = read_source(source)
         if path is not None:
             return path
         assert data is not None
@@ -75,19 +75,20 @@ class _Run:
             return "-"
         return self.hold(data, f"bytes-{number}.pdf")
 
-    def __call__(self, *arguments: str) -> Tuple[bytes, List[Message]]:
+    def __call__(self, *arguments: str, lost: str = "error") -> Tuple[bytes, List[Message]]:
+        """`lost` is the kind of message with which the program says that something is missing."""
         running = Running(arguments, self.input, self.password)
         try:
             out, errors, status = running.finish()
         except BaseException:
             _end(running)
             raise
-        messages = parse(errors)
+        messages = parse(errors, status, lost)
         if self.folder is not None:
             inside = self.folder + os.sep
             messages = [m._replace(text=m.text.replace(inside, "")) for m in messages]
         # 6: something is missing, and the messages say what
-        if status not in (0, 6) or (status == 6 and not out):
+        if status not in (0, 6) or not out:
             raise error_of_all(_with_reasons(messages) if self.reasons else messages, status)
         return out, messages
 
@@ -118,11 +119,11 @@ def _tell(messages: Iterable[Message], lost: str = "error") -> None:
 def _write(run: _Run, arguments: Sequence[str], output: Optional[StrPath], overwrite: bool, lost: str = "error") -> Union[bytes, pathlib.Path]:
     """Runs a command that makes one PDF. `lost` is the kind of message with which it says that something is missing."""
     if output is None:
-        out, messages = run(*arguments, "-o", "-")
+        out, messages = run(*arguments, "-o", "-", lost=lost)
         _tell(messages, lost)
         return out
     path = os.path.abspath(output)
-    _, messages = run(*arguments, "-o", path, "--json", *(["--force"] if overwrite else []))
+    _, messages = run(*arguments, "-o", path, "--json", *(["--force"] if overwrite else []), lost=lost)
     _tell(messages, lost)
     return pathlib.Path(output)
 
@@ -229,7 +230,7 @@ def split(
     with _Run(password) as run:
         into = run.place("parts") if directory is None else _folder(directory)
         out, messages = run("split", run.source(source), *arguments, "-o", into, "--json", *(["--force"] if overwrite else []))
-        parts = cast(List[Dict[str, Any]], json.loads(out)["files"])
+        parts = cast(List[Dict[str, Any]], json_of(out)["files"])
         _results(parts, "output", into, directory)
     _tell(messages)
     return cast(Union[List[PartData], List[PartFile]], parts)
@@ -262,7 +263,7 @@ def extract_images(
     with _Run(password) as run:
         into = run.place("images") if directory is None else _folder(directory)
         out, messages = run("images", run.source(source), *arguments, "-o", into, "--json", *(["--force"] if overwrite else []))
-        images = cast(List[Dict[str, Any]], json.loads(out)["images"])
+        images = cast(List[Dict[str, Any]], json_of(out)["images"])
         _results(images, "path", into, directory)
     _tell(messages)
     return cast(Union[List[ImageData], List[ImageFile]], images)
@@ -286,7 +287,7 @@ def read_form(source: Source, *, password: Optional[str] = None) -> Form:
     with _Run(password) as run:
         out, messages = run("form", run.source(source), "--json")
     _tell(messages)
-    return cast(Form, json.loads(out))
+    return cast(Form, json_of(out))
 
 
 @overload
