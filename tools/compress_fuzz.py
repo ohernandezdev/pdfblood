@@ -60,16 +60,22 @@ def one(job):
                 if again.returncode not in (0, 6) or json.loads(again.stdout)["pages"] != told["pages"]:
                     trouble = f"what was locked does not open: {again.returncode} {again.stderr[-200:]}"
                 out = os.path.join(folder, "open.pdf")
-            info = run("info", out)
+            kept = word if told.get("encrypted") and not locks else None
+            if kept and json.loads(run("info", out).stdout)["page_count"] is not None:
+                trouble = "the output is said to need the password and opens without it"
+            info = run("info", out, word=kept)
             if info.returncode not in (0, 6) or json.loads(info.stdout)["page_count"] != told["pages"]:
                 trouble = trouble or f"the output has other pages: {told['pages']}, {info.stdout[:80]} {info.stderr[-200:]}"
             if qpdf and not trouble:
-                c = subprocess.run([qpdf, "--check", out], capture_output=True, timeout=60)
+                c = subprocess.run([qpdf, "--check", *([f"--password={kept}"] if kept else []), out], capture_output=True, timeout=60)
                 if c.returncode == 2:
                     b = subprocess.run([qpdf, "--check", *([f"--password={word}"] if word else []), path], capture_output=True, timeout=60)
                     # content that is damaged stays so, and compress says it
                     told_so = b"damaged" in runs[0].stderr or locks and b"content stream" in c.stderr
-                    if b.returncode != 2 and status == 0 and not told_so:
+                    # and qpdf may call an error in the output what it warns of in the input
+                    errors = [line.rsplit(b": ", 1)[-1] for line in c.stderr.splitlines() if line.startswith(b"ERROR")]
+                    known = errors and all(e in b.stderr for e in errors)
+                    if b.returncode != 2 and status == 0 and not told_so and not known:
                         trouble = "qpdf: " + c.stderr.decode(errors="replace")[-300:]
         elif os.path.exists(out):
             trouble = "a file is left after an error"
