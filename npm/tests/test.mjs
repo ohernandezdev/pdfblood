@@ -836,6 +836,13 @@ test('encrypt and decrypt', async () => {
   for (const password of [' blanks ', '-', '--force', '"quoted" \\ $HOME %PATH% `x`', '文書 пароль', '\u{1f511}'.repeat(8), 'x'.repeat(127), '#1']) {
     assert.deepEqual(await texts(await pdfblood.decrypt(await pdfblood.encrypt(two, { password }), { password })), want, password)
   }
+  // what the program would take for a password that was forgotten
+  const plainBytes = fs.readFileSync(two)
+  for (const [data, password] of [[plainBytes, '%PDF-1.7'], [Buffer.concat([Buffer.from('junk\nand more\n'), plainBytes]), SECRET], [Buffer.concat([Buffer.from('\n'), plainBytes]), ' %PDF- x']]) {
+    const odd = await pdfblood.encrypt(data, { password, ownerPassword: OWNER })
+    assert.deepEqual(await texts(await pdfblood.decrypt(odd, { password })), want)
+    assert.deepEqual(await texts((await pdfblood.compress(Buffer.concat([Buffer.from('junk\n'), odd]), { password, decrypt: true, ...quiet })).data), want)
+  }
   // what readers are asked
   for (const [allow, option] of [['none', 'none'], ['all', 'all'], [['print', 'copy'], 'print,copy'], [new Set(['forms']), 'forms'], [[], 'none']]) {
     const like = command(['encrypt', two, '--allow', option, '-o', '-'], { PDFBLOOD_PASSWORD: SECRET })

@@ -466,13 +466,34 @@ def group_stream():
     check("in pieces", p.returncode == 0 and opened(WORK / "slow.pdf", WORD))
     for name, args, data, why in (
         ("no password", ["-", "--password-file", "-"], b"\n" + plain, b"no password in line 1"), ("no second one", ["a.pdf", "--password-file", "-", "--owner-password-file", "-"], WORD.encode() + b"\n\n", b"no password in line 2"),
-        ("nothing at all", ["-", "--password-file", "-"], b"", b"no password in line 1"), ("no file", ["-", "--password-file", "-"], WORD.encode() + b"\n", b"too short"),
+        ("nothing at all", ["-", "--password-file", "-"], b"", b"no password in line 1"), ("no file", ["-", "--password-file", "-"], WORD.encode() + b"\n", b"does not begin as a PDF"),
         ("no line", ["-", "--password-file", "-"], b"x" * 1_000_000, b"no line with a password"), ("two files", ["-", "-", "--password-file", "-"], b"", b"one file only"),
         ("UTF-16", ["-", "--password-file", "-"], (WORD + "\n").encode("utf-16") + plain, b"not UTF-8"), ("UTF-16 without a mark", ["-", "--password-file", "-"], (WORD + "\n").encode("utf-16-le") + plain, b"not UTF-8"),
         ("two in UTF-16", ["a.pdf", "--password-file", "-", "--owner-password-file", "-"], f"{WORD}\n{owner}\n".encode("utf-16"), b"not UTF-8"),
     ):
         r = run("encrypt", *args, "-o", "no.pdf", stdin=data)
         check(f"{name}", r.returncode in (2, 4, 5) and why in r.stderr and not (WORK / "no.pdf").exists(), r)
+    # whoever forgets a password must not get a file that is locked with a line of the PDF
+    (WORK / "locked.pdf").write_bytes(run("encrypt", "a.pdf", "-o", "-", PDFBLOOD_PASSWORD=STRONG).stdout)
+    both = ["--password-file", "-", "--owner-password-file", "-"]
+    word, missing, odd = WORD.encode() + b"\n", b"it is missing", b"does not begin as a PDF"
+    for name, command, args, data, why in (
+        ("the only one", "encrypt", ["--password-file", "-"], plain, missing), ("to compress", "compress", ["--password-file", "-"], plain, missing), ("to decrypt", "decrypt", ["--password-file", "-"], (WORK / "locked.pdf").read_bytes(), missing),
+        ("both", "encrypt", both, plain, missing), ("that of the owner", "encrypt", both, word + plain, missing), ("beside one in a file", "encrypt", ["--password-file", "w.txt", "--owner-password-file", "-"], plain, missing),
+        ("behind a mark", "encrypt", ["--password-file", "-"], b"\xef\xbb\xbf" + plain, missing), ("behind blanks", "encrypt", ["--password-file", "-"], b" \t" + plain, missing), ("a line that ends the old way", "encrypt", ["--password-file", "-"], plain.replace(b"\n", b"\r", 1), missing),
+        ("before junk", "encrypt", ["--password-file", "-"], b"HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\n\r\n" + plain, odd), ("one of two before junk", "encrypt", both, b"junk\nmore\nand more\n" + plain, odd),
+        ("a PDF without a header", "encrypt", ["--password-file", "-"], word + plain[9:], odd),
+    ):
+        r = run(command, "-", "-o", "no.pdf", *args, stdin=data)
+        check(f"a password that is forgotten: {name}", r.returncode == 5 and why in r.stderr and not r.stdout and not (WORK / "no.pdf").exists(), r)
+    # blanks before the PDF do no harm, and what cannot go this way goes through files
+    r = run("encrypt", "-", "-o", "blank.pdf", "--password-file", "-", stdin=word + b"\n" + plain)
+    check("a blank line behind the password", r.returncode == 0 and opened(WORK / "blank.pdf", WORD), r)
+    (WORK / "odd.txt").write_bytes(b"%PDF- is my password\n")
+    (WORK / "junk.pdf").write_bytes(b"junk\n" + plain)
+    for args, data in ((["-", "--password-file", "odd.txt"], plain), (["junk.pdf", "--password-file", "-"], b"%PDF- is my password")):
+        r = run("encrypt", *args, "-o", "odd.pdf", "--force", stdin=data)
+        check("an odd password and an odd file", r.returncode == 0 and opened(WORK / "odd.pdf", "%PDF- is my password"), r)
 
 
 def group_ended():

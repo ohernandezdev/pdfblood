@@ -110,9 +110,21 @@ priv fn password_in(path: std.path.OsPath, command: u8) -> Vec<u8> needs { std.s
     line
 }
 
+/// Whether bytes begin as a PDF does, perhaps behind a byte order mark and blanks.
+priv fn begins_as_pdf(bytes: [u8]) -> bool {
+    let from: u64 = if bytes.len() >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf { 3 } else { 0 }
+    while from < bytes.len() && bytes[from] <= 32 {
+        from += 1
+    }
+    bytes.len() >= from + 5 && same_bytes(bytes[from..from + 5], "%PDF-")
+}
+
 /// Reads what standard input holds when several things come from there: a line for each password that `main` and `owner` ask for, the
 /// first one first, and behind them, with `file`, the PDF. So a program that has the file in memory needs no other way in for them. The
 /// lines are UTF-8: in UTF-16 the end of a line has two bytes, and what follows would begin with the second.
+///
+/// Whoever forgets the password must not get a file that is locked with its own first line. So before a file no line begins as a PDF does,
+/// and the file has to: one with something else before its header is taken for one whose first line was no password.
 @inline(never)
 priv fn Secrets.from_one_stream(mut s: Secrets, main: bool, owner: bool, file: bool, command: u8) needs { std.sys.Fs, std.sys.Stdio, Processes } fails { PdfError } {
     keep_out_of_dumps()
@@ -150,6 +162,9 @@ priv fn Secrets.from_one_stream(mut s: Secrets, main: bool, owner: bool, file: b
         if problem is .None && (marked || std.bytes.find_byte(written, 0, written.len(), 0) < written.len()) {
             problem = .Some(PdfError.new(.Usage, "the password in line ${k + 1} of standard input is not UTF-8 but probably UTF-16, as some programs on Windows write it: where more follows on standard input it has to be UTF-8"))
         }
+        if problem is .None && file && begins_as_pdf(written) {
+            problem = .Some(password_error("the PDF begins in line ${k + 1} of standard input, where a password belongs: it is missing. A password that begins with %PDF- needs a file of its own", command))
+        }
         let line = first_line(written)
         if line.len() == 0 && problem is .None {
             problem = .Some(password_error("there is no password in line ${k + 1} of standard input", command))
@@ -175,6 +190,10 @@ priv fn Secrets.from_one_stream(mut s: Secrets, main: bool, owner: bool, file: b
         if read_input(input, false, mut rest) is .Some(e) {
             s.forget()
             fail e
+        }
+        if !begins_as_pdf(rest.view_of()) {
+            s.forget()
+            fail password_error("what follows the ${if lines == 1 { "password" } else { "passwords" }} on standard input does not begin as a PDF does. Is a password missing? A PDF that begins otherwise needs a file of its own, and so does the password then", command)
         }
         s.file = .Some(std.bytes.Bytes.into_vec(move rest))
     }

@@ -336,7 +336,8 @@ character. What is good to know, such as that a password is easy to guess, goes 
 
 **Where the password goes.** These functions, and `compress`, hand it to the program through its standard input: it is not among the arguments or in the environment of the process, where others could see it,
 and in no message or error. The memory in which it was sent is overwritten when the call ends; the string is yours, and JavaScript cannot overwrite it. When you give the PDF as
-bytes, both go the same way, and with `encrypt` and `decrypt` nothing of either is written to a disk but the `output`. The functions that read, `merge` and the others above take
+bytes, both go the same way, and with `encrypt` and `decrypt` nothing of either is written to a disk but the `output`. Only a PDF that has something before its `%PDF-`, or that comes with a
+password that holds these letters, goes through a private folder for temporary files. The functions that read, `merge` and the others above take
 `password` too, and hand it over in the environment of the program, which other programs of the same user can read as long as it runs.
 
 **No new file after an error.** When one of these three functions rejects, whatever the reason, there is nothing at `output` that was not there before: also when a `signal` comes at the last

@@ -335,6 +335,14 @@ class Test(unittest.TestCase):
             warnings.simplefilter("ignore")
             for password in (" blanks ", "-", "--force", "\"quoted\" \\ $HOME %PATH% `x`", "文書 пароль", "\U0001f511" * 8, "x" * 127, "#1"):
                 self.assertEqual(texts(pdfblood.decrypt(pdfblood.encrypt(two, password=password), password=password)), want, password)
+        # what the program would take for a password that was forgotten
+        plain = two.read_bytes()
+        for data, password in ((plain, "%PDF-1.7"), (b"junk\nand more\n" + plain, SECRET), (b"\n" + plain, " %PDF- x")):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                odd = pdfblood.encrypt(data, password=password, owner_password=OWNER)
+                self.assertEqual(texts(pdfblood.decrypt(odd, password=password)), want)
+                self.assertEqual(texts(pdfblood.compress(b"junk\n" + odd, password=password, decrypt=True)["data"]), want)
         for allow, option in (("none", "none"), ("all", "all"), (["print", "copy"], "print,copy"), ({"forms"}, "forms"), ([], "none")):
             like = self.command("encrypt", str(two), "--allow", option, "-o", "-", PDFBLOOD_PASSWORD=SECRET)
             self.assertEqual(permissions(pdfblood.encrypt(two, password=SECRET, allow=allow)), permissions(like), option)

@@ -106,6 +106,11 @@ class Secret:
     def __repr__(self) -> str:
         return "<passwords>"
 
+    def keeps_apart(self, data: bytes) -> bool:
+        """Whether a file cannot follow in the same pipe: the program takes a line that begins as a PDF does, or a PDF that does not, for a
+        password that was forgotten."""
+        return bool(self.options) and (not data.startswith(b"%PDF-") or b"%PDF-" in self.lines)
+
     def send(self, pipe: int) -> None:
         with memoryview(self.lines) as left:
             sent = 0

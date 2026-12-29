@@ -85,10 +85,11 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
       return await this.place(folder)
     }
 
-    /** A source as an argument. @param {number} [number] */
-    async source (number = 0) {
+    /** A source as an argument. `apart`: bytes go through a file. @param {number} [number] @param {(data: Uint8Array) => boolean} [apart] */
+    async source (number = 0, apart = () => false) {
       const { path: file, data } = /** @type {import('./core').Read} */ (this.sources[number])
       if (data === null) return file
+      if (apart(data)) return await this.hold(data, `bytes-${number + 1}.pdf`)
       // standard input can be named once; what comes after goes through a file
       if (this.input === null) {
         this.input = data
@@ -320,7 +321,8 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
         call.secret = secret
         // the command would make a file of its own name in there
         if (full !== null && (await fs.promises.stat(full).catch(() => null))?.isDirectory()) throw new UsageError(`output takes the name of a file; ${file} is a directory`, 'usage')
-        const all = [command, await call.source(), ...names, ...args]
+        // The program takes a line that begins as a PDF does, or a PDF that does not, for a password that was forgotten
+        const all = [command, await call.source(0, (data) => names.length > 0 && (textOf(data.subarray(0, 5)) !== '%PDF-' || passwords.some(([words]) => typeof words === 'string' && words.includes('%PDF-')))), ...names, ...args]
         if (full === null && !reports) {
           const { out, messages } = await call.run([...all, '-o', '-'])
           return { value: { data: out, report }, messages }
