@@ -126,7 +126,7 @@ def truetype(glyphs, codes=None):
 
 
 def to_unicode(pairs, digits):
-    lines = "\n".join(f"<{code:0{digits}x}> <{ord(c):04x}>" for code, c in pairs)
+    lines = "\n".join(f"<{code:0{digits}x}> <{c.encode('utf-16-be').hex()}>" for code, c in pairs)
     return f"/CIDInit/ProcSet findresource begin 12 dict begin begincmap /CMapName/X def /CMapType 2 def 1 begincodespacerange <{'0' * digits}> <{'f' * digits}> endcodespacerange\n{len(pairs)} beginbfchar\n{lines}\nendbfchar\nendcmap end end".encode()
 
 
