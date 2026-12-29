@@ -578,6 +578,13 @@ def group_ended():
     from concurrent.futures import ThreadPoolExecutor
     (WORK / "a.pdf").write_bytes(sample())
     run("encrypt", "a.pdf", "-o", "locked.pdf", PDFBLOOD_PASSWORD=STRONG)
+    # as long as one takes here, with four at a time
+    began = time.time()
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(lambda n: run("decrypt", "locked.pdf", "-o", f"time{n}.pdf", PDFBLOOD_PASSWORD=STRONG), range(40)))
+    whole_run = (time.time() - began) / 10
+    for n in range(40):
+        (WORK / f"time{n}.pdf").unlink()
 
     def one(n):
         command, out, old = ("encrypt", "decrypt", "compress")[n % 3], WORK / f"o{n}.pdf", n % 2 == 0
@@ -586,7 +593,7 @@ def group_ended():
         p = subprocess.Popen([BIN, command, "a.pdf" if command == "encrypt" else "locked.pdf", "-o", out, "--json", "--password-file", "-", *(["--force"] if old else [])], cwd=WORK, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         p.stdin.write(STRONG.encode())
         p.stdin.close()
-        time.sleep(random.random() * 0.012)
+        time.sleep(random.random() * 1.5 * whole_run)
         p.send_signal(signal.SIGKILL if n % 5 == 0 else signal.SIGTERM)
         told = p.stdout.read()
         p.wait()
@@ -601,7 +608,7 @@ def group_ended():
         results = list(pool.map(one, range(600)))
     wrong = [r[2] for r in results if not r[1]]
     check("the new file is there when it was told", not wrong, wrong[:3])
-    check("some were ended and some were not", 0 < sum(r[0] for r in results) < 600, sum(r[0] for r in results))
+    check("some were ended and some were not", 0 < sum(r[0] for r in results) < 600, (sum(r[0] for r in results), whole_run))
     left = sorted(set(os.listdir(WORK)) - {"a.pdf", "locked.pdf"})
     check("nothing is left", not left, left[:3])
 
