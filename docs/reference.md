@@ -611,7 +611,7 @@ follows from the largest place where a page draws it, and one with less than hal
 
 A picture with writing in it, such as a scanned page, is measured by its letters instead: the small ones among them keep 14 pixels for the height of an x, however many an
 inch that makes, and the quality is 8 higher. So a page of ordinary print comes to about 170 to 200 pixels an inch, one with small print stays at 300, and a photograph goes down to 150.
-Programs that read scans find the same words and figures afterwards as before, but for one or two in a hundred, which is what they differ by when the same scan is drawn twice. A size
+Of the words that a program reads with certainty in a scan it finds 98 in a hundred again, and 96 when the same scan is only drawn a little larger. A size
 from `--max-size` that is too small for that goes before the letters.
 
 Pictures of text and drawings stay without loss when that is about as short. These always stay as they
