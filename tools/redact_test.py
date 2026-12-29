@@ -1645,6 +1645,17 @@ def test_aslant():
         check(f"aslant: {name}, distances", len(at) >= 8 and 24 < at[-1] - at[-6] < 27, at)
 
 
+def test_page_shown_twice():
+    """An area on one of two pages that are one object: the other keeps what is there, which is said."""
+    m = page_doc(lines_of([(72, 700, "Quillon Vexmoor")]))
+    m.bodies["tree"] = ("<</Type/Pages/Count 2/Kids[{page} {page}]>>", None)
+    m.write("twice.pdf")
+    r = redact("a page shown twice", "twice.pdf", "twice.out.pdf", "--area", "1:60,70,300,110")
+    check("a page shown twice, said", b"page 2 shows the same as a page with an area" in r.stderr and run("text", "twice.out.pdf").stdout.count(b"Vexmoor") == 1, r.stderr)
+    r = redact("a page shown twice, both", "twice.pdf", "twice.out.pdf", "--area", "1-2:60,70,300,110")
+    check("a page shown twice, both, said", b"shows the same" not in r.stderr and b"Vexmoor" not in run("text", "twice.out.pdf").stdout, r.stderr)
+
+
 def test_order_of_messages():
     """What asks for a deed stands first; the width of a number says nothing, and that of a name is told with the place and what to do."""
     page_doc(lines_of([(72, 700, "Name"), (72, 685, "Quillon Vexmoor"), (170, 685, "Ward 7"), (72, 640, "SSN"), (72, 625, "536-22-8147"), (140, 625, "Ward 9"), (72, 500, "Dr. Vexmoor saw Quillon.")])).write("order.pdf")
