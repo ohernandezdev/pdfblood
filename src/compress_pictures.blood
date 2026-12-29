@@ -30,7 +30,8 @@ pub struct SeenPicture {
     mask: bool
 }
 
-/// The pictures that pages draw, with how large each is seen, in the order of the items.
+/// The pictures that pages draw, with how large each is seen; of those that are the same the first, with the largest place of all. What
+/// is the same has to be known.
 pub fn seen_pictures(mut s: Source, g: Graph) -> Vec<SeenPicture> {
     let gallery = Gallery {}
     let sure = true
@@ -66,7 +67,7 @@ pub fn seen_pictures(mut s: Source, g: Graph) -> Vec<SeenPicture> {
             if info.num.to_u64() >= g.item_of.len() || g.item_of[info.num.to_u64()] == 0 {
                 continue
             }
-            let item = g.item_of[info.num.to_u64()] - 1
+            let item = g.same_as[g.item_of[info.num.to_u64()].to_u64() - 1]
             if bound {
                 barred.insert(item, true)
             }
@@ -98,7 +99,7 @@ priv struct Lesser {
 }
 
 /// A picture with less detail.
-priv struct Lessened {
+pub struct Lessened {
     data: Vec<u8>
     entries: Vec<u8>
 }
@@ -171,8 +172,16 @@ priv fn is_coarse(r: Recipe, quality: u64) -> bool {
 /// Pictures that are unpacked at the same time, in samples.
 const UNPACKED_TOGETHER: u64 = 100_000_000
 
-/// Gives the pictures less detail.
-pub fn Graph.shrink_all(mut g: Graph, mut doc: Document, seen: Vec<SeenPicture>, level: Detail) needs { std.tasks.Tasks } {
+/// Pictures with less detail, and what the document takes less with them.
+pub struct Shrunk {
+    list: Vec<(u32, Lessened)> = []
+    detail: Detail
+    saved: u64 = 0
+}
+
+/// Makes the pictures with less detail. Nothing changes in the document before `apply`.
+pub fn Graph.shrink_all(g: Graph, mut doc: Document, seen: Vec<SeenPicture>, level: Detail) -> Shrunk needs { std.tasks.Tasks } {
+    let out = Shrunk { detail: level }
     let next: u64 = 0
     while next < seen.len() {
         let list: Vec<Lesser> = []
@@ -204,10 +213,77 @@ pub fn Graph.shrink_all(mut g: Graph, mut doc: Document, seen: Vec<SeenPicture>,
         let made = std.tasks.par_map_dynamic(list, 1) { p => p.make() }
         for k in 0..list.len() {
             if made[k] is .Some(m) {
-                let i = list[k].item.to_u64()
-                g.items[i].digest = std.hash.xxh64(m.data, 2)
-                g.repack(i, m.data.clone(), m.entries)
+                out.saved += list[k].now - std.num.min(list[k].now, m.data.len())
+                out.list.push((list[k].item, Lessened { data: m.data.clone(), entries: m.entries.clone() }))
             }
         }
     }
+    out
+}
+
+pub fn Graph.apply(mut g: Graph, s: Shrunk) {
+    let place: Map<u32, u64> = []
+    for k in 0..s.list.len() {
+        place.insert(s.list[k].0, k)
+    }
+    for i in 0..g.items.len() {
+        if place.lookup(g.same_as[i]) is .Some(k) {
+            g.items[i].digest = std.hash.xxh64(s.list[k].1.data, 2)
+            g.repack(i, s.list[k].1.data.clone(), s.list[k].1.entries)
+        }
+    }
+}
+
+/// What is tried for a size that has to be kept, from the most detail to the least. Below the last nobody would call it a picture.
+const STEPS_DOWN: [(f64, u64); 16] = [
+    (450.0, 95), (300.0, 93),
+    (300.0, 88), (300.0, 80), (220.0, 80), (200.0, 74), (170.0, 70), (150.0, 64), (150.0, 56), (130.0, 52), (110.0, 48), (96.0, 44), (84.0, 38), (72.0, 32), (60.0, 26), (50.0, 20),
+]
+
+/// Finds the most detail with which the document takes no more than `most` bytes, when it takes `now` as it is. The last one that
+/// was tried when none does; `fits` tells which. `best` is the most detail that is wanted at all.
+pub fn Graph.fit(g: Graph, mut doc: Document, seen: Vec<SeenPicture>, best: Option<Detail>, now: u64, most: u64, mut fits: bool) -> Shrunk needs { std.tasks.Tasks } {
+    let steps: Vec<Detail> = []
+    if best is .Some(b) {
+        steps.push(b)
+    }
+    for one in STEPS_DOWN {
+        if !(best is .Some(b) && (one.0 > b.density || one.1 > b.quality)) {
+            steps.push(Detail { density: one.0, quality: one.1 })
+        }
+    }
+    // less detail takes less room, so the search goes by halves: `low` is too large, `high` fits or was not tried
+    let low: u64 = 0
+    let high = steps.len()
+    let found: Option<Shrunk> = .None
+    let too_large: Option<Detail> = .None
+    while low < high {
+        // the end first: most of the time is lost when nothing fits
+        let middle = (low + high) / 2
+        let made = g.shrink_all(mut doc, seen, steps[middle])
+        if now - made.saved <= most {
+            found = .Some(made)
+            high = middle
+        } else {
+            too_large = .Some(steps[middle])
+            low = middle + 1
+        }
+    }
+    // twice more between the two neighbours
+    for _ in 0u64..2 {
+        if found is .Some(f) && too_large is .Some(t) {
+            let between = Detail { density: (f.detail.density + t.density) / 2.0, quality: (f.detail.quality + t.quality + 1) / 2 }
+            let made = g.shrink_all(mut doc, seen, between)
+            if now - made.saved <= most {
+                found = .Some(made)
+            } else {
+                too_large = .Some(between)
+            }
+        }
+    }
+    fits = found is .Some(_)
+    if found is .None {
+        found = .Some(g.shrink_all(mut doc, seen, steps[steps.len() - 1]))
+    }
+    found ?? Shrunk { detail: LEVEL_SCREEN }
 }

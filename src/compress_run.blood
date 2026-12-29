@@ -132,67 +132,50 @@ pub fn Plan.write_smaller(p: Plan, o: EditOptions, mut s: Source, place: Destina
         return Renewed {}
     }
     g.pack_all(mut s.doc, archival, o.anew.purpose == FOR_ARCHIVE)
-    if o.anew.purpose == FOR_SCREEN || o.anew.purpose == FOR_PRINT {
-        let seen = seen_pictures(mut s, g)
-        g.shrink_all(mut s.doc, seen, if o.anew.purpose == FOR_SCREEN { LEVEL_SCREEN } else { LEVEL_PRINT })
-    }
-    let a: Vec<u8> = []
-    let b: Vec<u8> = []
-    g.merge()
-    for i in 0..g.items.len() {
-        if g.items[i].is_stream && g.same_as[i] != i.to_u32() {
-            g.data_of(mut s.doc, g.same_as[i], mut a)
-            g.data_of(mut s.doc, i.to_u32(), mut b)
-            if !std.bytes.eq(a, b) {
-                g.part()
-                break
+    let wanted: Option<Detail> = if o.anew.purpose == FOR_SCREEN { .Some(LEVEL_SCREEN) } else if o.anew.purpose == FOR_PRINT { .Some(LEVEL_PRINT) } else { .None }
+    let options = PdfWriterOptions { packed: s.archive_part != 1, major: version.0, minor: version.1 }
+    let shrunk: Option<Shrunk> = .None
+    if o.anew.most > 0 {
+        // what it takes without any loss
+        let now = g.measure(mut s, options)
+        if now > o.anew.most {
+            let seen = seen_pictures(mut s, g)
+            let fits = false
+            // the few bytes that a change of sizes brings elsewhere
+            let found = g.fit(mut s.doc, seen, wanted, now, o.anew.most - std.num.min(o.anew.most, 256), mut fits)
+            if !fits {
+                fail PdfError.new(.LimitExceeded, "the file cannot be brought to ${o.anew.most} bytes: with pictures of ${std.f64.to_u64(found.detail.density)} pixels an inch it still has ${now - found.saved}; nothing was written")
             }
+            g.apply(found)
+            shrunk = .Some(found)
         }
     }
-    let w = PdfWriter.new(PdfWriterOptions { packed: s.archive_part != 1, major: version.0, minor: version.1 })
-    let needed = g.needed()
-    let numbers: Vec<u32> = Vec.filled(g.items.len(), 0u32)
-    for i in 0..g.items.len() {
-        if needed[i] {
-            numbers[i] = w.reserve()
-        }
+    if shrunk is .None && wanted is .Some(w) {
+        g.settle(mut s.doc)
+        let seen = seen_pictures(mut s, g)
+        let made = g.shrink_all(mut s.doc, seen, w)
+        g.apply(made)
+        shrunk = .Some(made)
     }
     // what nobody wants to keep goes nowhere
     let where_to = place.clone()
     where_to.stdout = where_to.stdout || o.anew.dry_run
     let file = p.begin_file(where_to)?
-    let body: Vec<u8> = []
-    for i in 0..g.items.len() {
-        if !needed[i] {
-            continue
-        }
-        body.clear()
-        g.write_value(i, numbers, mut body)
-        if !g.items[i].is_stream {
-            w.add(numbers[i], body)
-            continue
-        }
-        if g.items[i].packed is .Some(data) {
-            w.add_encoded(numbers[i], body, data)
-        } else {
-            g.data_of(mut s.doc, i.to_u32(), mut a)
-            w.add_encoded(numbers[i], body, a)
-        }
-        if !file.take(mut w, s.doc.data.view_of()) {
-            break
-        }
-    }
+    let w = PdfWriter.new(options)
+    let needed = g.write_all(mut s, mut w) { w => file.take(mut w, []) }
     if s.wants() is .Some(_) {
         file.abandon()
         return Renewed {}
     }
-    let first = g.same_as[g.root.to_u64()].to_u64()
-    w.finish(numbers[first], if g.info == 0 { 0 } else { numbers[g.same_as[g.info.to_u64() - 1].to_u64()] }, s.doc.id0.view_of())
     let before = s.doc.data.len()
     let bytes = w.position()
     if g.lost > 0 {
         r.status = 6
         message_line(mut r.err, job, "error", "damaged_file", if g.lost == 1 { "1 object of the file could not be read and is missing" } else { "${g.lost} objects of the file could not be read and are missing" })
+    }
+    if o.anew.most > 0 && bytes > o.anew.most {
+        file.abandon()
+        fail PdfError.new(.LimitExceeded, "the file cannot be brought to ${o.anew.most} bytes; nothing was written")
     }
     // what was damaged or encrypted is better off anew, whatever its size
     let stays = bytes >= before && g.lost == 0 && !s.doc.scanned && !s.doc.is_encrypted()
@@ -205,7 +188,7 @@ pub fn Plan.write_smaller(p: Plan, o: EditOptions, mut s: Source, place: Destina
         let again = p.begin_file(place)?
         let _ = again.commit(mut copy, [])?
     } else {
-        let _ = file.commit(mut w, s.doc.data.view_of())?
+        let _ = file.commit(mut w, [])?
     }
     let made = Renewed { bytes: if stays { before } else { bytes } }
     if stays {
@@ -218,7 +201,75 @@ pub fn Plan.write_smaller(p: Plan, o: EditOptions, mut s: Source, place: Destina
         g.left_out(mut r, job, needed)
     }
     g.tell_bytes(needed, before, made.bytes, stays, mut made)
+    if shrunk is .Some(d) && !stays && d.list.len() > 0 {
+        let n = d.list.len()
+        let density = std.f64.to_u64(std.f64.round(d.detail.density))
+        made.fields.push_str(",\"pictures_with_less_detail\":{\"count\":$n,\"pixels_per_inch\":$density,\"quality\":${d.detail.quality}}")
+        made.lines.push_str("  ${if n == 1 { "1 picture has" } else { "$n pictures have" }} less detail: up to $density pixels an inch, JPEG quality ${d.detail.quality}\n")
+    }
     made
+}
+
+/// Finds what is the same, and looks at the data of streams byte by byte before it is believed.
+priv fn Graph.settle(mut g: Graph, mut doc: Document) {
+    let a: Vec<u8> = []
+    let b: Vec<u8> = []
+    g.merge()
+    for i in 0..g.items.len() {
+        if g.items[i].is_stream && g.same_as[i] != i.to_u32() {
+            g.data_of(mut doc, g.same_as[i], mut a)
+            g.data_of(mut doc, i.to_u32(), mut b)
+            if !std.bytes.eq(a, b) {
+                g.part()
+                break
+            }
+        }
+    }
+}
+
+/// Finds what is the same, and writes all that is needed. `take` gets the writer now and then, and says whether to go on. The items
+/// that were written.
+priv fn Graph.write_all(mut g: Graph, mut s: Source, mut w: PdfWriter, take: (mut PdfWriter) -> bool) -> Vec<bool> {
+    g.settle(mut s.doc)
+    let a: Vec<u8> = []
+    let needed = g.needed()
+    let numbers: Vec<u32> = Vec.filled(g.items.len(), 0u32)
+    for i in 0..g.items.len() {
+        if needed[i] {
+            numbers[i] = w.reserve()
+        }
+    }
+    let body: Vec<u8> = []
+    for i in 0..g.items.len() {
+        if !needed[i] {
+            continue
+        }
+        body.clear()
+        g.write_value(i, numbers, mut body)
+        if !g.items[i].is_stream {
+            w.add(numbers[i], body)
+        } else if g.items[i].packed is .Some(data) {
+            w.add_encoded(numbers[i], body, data)
+        } else {
+            g.data_of(mut s.doc, i.to_u32(), mut a)
+            w.add_encoded(numbers[i], body, a)
+        }
+        if !take(mut w) {
+            break
+        }
+    }
+    let root = numbers[g.same_as[g.root.to_u64()].to_u64()]
+    w.finish(root, if g.info == 0 { 0 } else { numbers[g.same_as[g.info.to_u64() - 1].to_u64()] }, s.doc.id0.view_of())
+    needed
+}
+
+/// How long the new file is as things are.
+priv fn Graph.measure(mut g: Graph, mut s: Source, options: PdfWriterOptions) -> u64 {
+    let w = PdfWriter.new(options)
+    let _ = g.write_all(mut s, mut w) { w =>
+        w.hand_on() { _bytes, _from, _len, _digest => true }
+    }
+    w.position()
 }
 
 /// Says what is not in the new file any more.
