@@ -268,10 +268,10 @@ def main():
         text = run(args.binary, "text", folder / "o.pdf").stdout.decode().strip()
         check("quotes", done.returncode == 0 and not done.stderr and text == "A „b ‚c‘“ «d» “e”", (done.returncode, text, done.stderr.decode()))
         # a folder whose name is no UTF-8, where the system lets one be: its files are not looked for where the program runs
-        odd = folder / os.fsdecode(b"f\xffx")
         try:
+            odd = folder / os.fsdecode(b"f\xffx")
             odd.mkdir()
-        except OSError:
+        except (OSError, UnicodeError):
             odd = None
         if odd:
             for place in (odd, folder / "here"):
