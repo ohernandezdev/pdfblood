@@ -515,7 +515,20 @@ def bills() -> None:
     rows(part, (76, 220, 370), 684, 0, [("Question", "Included", "Left out")])
     rows(part, (220, 290, 370), 628, 0, [("People", "Place", "Study")])
     rows(part, (76, 220, 290, 370), 604, 24, [("Is it safe", "adults", "clinic", "trial"), ("Is it used", "all", "home", "survey"), ("Does it last", "all", "clinic", "cohort")])
-    write("A27-bills", *pages, part)
+    # no rules between the rows, the bar painted cell by cell: it parts the name from the table by itself
+    bare = Page()
+    bare.rule(72, 684, 440, 684)
+    bare.text(72, 658, "For: Nora Lind, 29 December 2026")
+    # plain names, and such a bar behind the first row: they are the head all the same
+    second = Page()
+    for y in (676, 594, 570, 546):
+        second.rule(72, y, 440, y)
+    for p, top in ((bare, 628), (second, 658)):
+        for x, w in ((72, 140), (212, 70), (282, 80), (362, 78)):
+            p.shade(x, 618, w, 24)
+        rows(p, (76, 220, 290, 370), top, 0, [("Item", "Number", "Price", "Amount")])
+        rows(p, (76, 220, 290, 370), 604 if p is bare else 626, 24, [("Oak shelf", "2", "129.50", "259.00"), ("Brackets", "4", "12.00", "48.00"), ("Total", "", "", "307.00")])
+    write("A27-bills", *pages, part, bare, second)
 
 
 for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills):
