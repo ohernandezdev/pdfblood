@@ -550,8 +550,8 @@ def test_settings_left():
     for name, page in (
         ("words", lambda v, w: f"BT {(460 - w) / 9:.4f} Tw /H 12 Tf 72 700 Td (The patient {v} was admitted on Monday night) Tj ET BT /H 12 Tf 72 686 Td (in the morning of that day) Tj ET"),
         ("letters", lambda v, w: f"BT {(460 - w) / 60:.4f} Tc /H 12 Tf 72 700 Td (The patient {v} was admitted on Monday night) Tj ET BT /H 12 Tf 72 686 Td (in the morning) Tj ET"),
-        ("box", lambda v, w: f"72 690 200 24 re S BT /H 12 Tf {172 - w / 2:.3f} 700 Td ({v}) Tj ET"),
-        ("box, right", lambda v, w: f"72 690 200 24 re S BT /H 12 Tf {268 - w:.3f} 700 Td ({v}) Tj ET"),
+        ("box", lambda v, w: f"72 690 240 24 re S BT /H 12 Tf {192 - w / 2:.3f} 700 Td ({v}) Tj ET"),
+        ("box, right", lambda v, w: f"72 690 240 24 re S BT /H 12 Tf {308 - w:.3f} 700 Td ({v}) Tj ET"),
     ):
         made = []
         for v in (A[0], B[0]):
@@ -560,6 +560,10 @@ def test_settings_left():
             check(f"settings left: {name}, no warning", b"enough to guess" not in r.stderr, r.stderr)
             made.append((WORK / "left.out.pdf").read_bytes())
         check(f"settings left: {name}, twins", made[0] == made[1])
+    # a box that the text nearly fills can be drawn around it, or be there for any text
+    page_doc(f"100 690 200 24 re S BT /H 12 Tf {200 - helvetica(B[0], 12) / 2:.3f} 700 Td ({B[0]}) Tj ET").write("full.pdf")
+    r = redact("settings left", "full.pdf", "full.out.pdf", "--text", B[0])
+    check("settings left: a box that is nearly full", b"enough to guess" in r.stderr, r.stderr)
     # a spacing that somebody chose stays
     page_doc("BT 1.5 Tw /H 12 Tf 72 700 Td (Dear Jane Roe there) Tj 0 -14 Td (in the morning) Tj ET").write("chosen.pdf")
     redact("settings left", "chosen.pdf", "chosen.out.pdf", "--text", A[0])
