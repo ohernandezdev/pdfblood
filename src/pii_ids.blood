@@ -79,7 +79,7 @@ priv fn PiiSheet.code_in(s: PiiSheet, x: PiiLexicon, cell: u32, line: (u64, u64)
         let b = s.t.norm[i]
         // "5456 3831 35/02" is the second person of a contract
         let person = b == '/' && i > from + 6 && i + 2 <= to && i + 3 >= to && is_digit(s.t.norm[i - 1]) && is_digit(s.t.norm[to - 1])
-        let plain = is_letter_or_digit(b) || person || b == ' ' || b == '-' || b == '#' || (i < from || i >= to) && (b == '(' || b == ')' || b == '/' || b == ',' || b == '*')
+        let plain = is_letter_or_digit(b) || person || b == ' ' || b == '\n' || b == '-' || b == '#' || (i < from || i >= to) && (b == '(' || b == ')' || b == '/' || b == ',' || b == '*')
         if !plain {
             return .None
         }
@@ -99,6 +99,8 @@ priv fn PiiSheet.code_in(s: PiiSheet, x: PiiLexicon, cell: u32, line: (u64, u64)
             code.number = if code.digits < 19 { code.number * 10 + (b - '0').to_u64() } else { 0 }
         } else if is_letter_or_digit(b) {
             code.letters += 1
+        } else if b == '\n' {
+            continue
         } else {
             if groups == 0 && b == '-' && code.letters == 0 {
                 code.lead = code.number
@@ -150,11 +152,18 @@ priv fn PiiSheet.lone_values(s: PiiSheet, x: PiiLexicon, free: Vec<bool>, names:
         let whole = true
         while from < c.to.to_u64() {
             let to = std.num.min(std.bytes.find_byte(s.t.norm.view_of(), from, c.to.to_u64(), '\n'), c.to.to_u64())
+            // a number that its narrow cell breaks: both lines without a blank, and figures in the second
+            if !names && to < c.to.to_u64() {
+                let stop = std.num.min(std.bytes.find_byte(s.t.norm.view_of(), to + 1, c.to.to_u64(), '\n'), c.to.to_u64())
+                if s.is_one_piece(from, to) && s.is_one_piece(to + 1, stop) && s.t.figures(from, to).len() + s.t.figures(to + 1, stop).len() >= 5 && to - from + stop - to <= MOST_CODE {
+                    to = stop
+                }
+            }
             if (if names { s.first_name_in(x, i, (from, to)) } else { s.code_in(x, i, (from, to)) }) is .Some(code) {
                 let own = true
                 for k in code.from.to_u64()..code.to.to_u64() {
                     let home = s.t.home[k].to_u64()
-                    own = own && home < free.len() && free[home]
+                    own = own && (s.t.norm[k] == '\n' || home < free.len() && free[home])
                 }
                 if own && whole {
                     all.push(code)
@@ -168,6 +177,16 @@ priv fn PiiSheet.lone_values(s: PiiSheet, x: PiiLexicon, free: Vec<bool>, names:
         }
     }
     all
+}
+
+/// Whether a part of a cell is letters, figures and dashes without a blank, figures among them.
+priv fn PiiSheet.is_one_piece(s: PiiSheet, from: u64, to: u64) -> bool {
+    for i in from..to {
+        if !is_letter_or_digit(s.t.norm[i]) && s.t.norm[i] != '-' {
+            return false
+        }
+    }
+    to > from && s.t.figures(from, to).len() > 0
 }
 
 /// One or two words with capitals that are all of a line: `digits` says whether the first is a first name of the census.

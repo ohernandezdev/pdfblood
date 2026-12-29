@@ -254,6 +254,21 @@ def columns() -> None:
     bare = [("Imogen", "Thornhill", "ithornhill@mail.example", "+12082414282", "UH796896U"), ("Khalil", "Bishop", "kbishop@mail.example", "+12088282943", "BY503923N"), ("Greta", "Underhill", "gunderhill@mail.example", "+17025550188", "X0581055"), ("Theodore", "Halloran", "thalloran@mail.example", "+17023782105", "K3871877")]
     found = brief(finds(save("bare.pdf", pages(lines(*[(x, 700 - 14 * i, v) for i, row in enumerate(bare) for x, v in zip((40, 120, 200, 340, 450), row)])))))
     check("a table without heads", sorted(found), sorted(f"{k}:{v}" for row in bare for k, v in zip(("name", "name", "email", "phone", "id"), row)))
+    # narrow cells break their values, and the rows stand as close as the lines
+    broken = [r for i, (n, d, c) in enumerate(zip(("Vandermeer,|Marisol", "Okonkwo,|Theodore", "Brinkley,|Ayodele", "Haverford,|Greta", "Saltzman,|Bram"), ("03/14/|1962", "11/02/|1975", "07/30/|1988", "01/19/|1951", "08/23/|1969"), ("XQW8821|90456", "XQW3107|74285", "XQW6450|12983", "XQW9074|31162", "XQW1188|30274"))) for x, v in ((40, n), (130, d), (220, c)) for r in ((x, 680 - 20 * i, v.split("|")[0]), (x, 670 - 20 * i, v.split("|")[1]))]
+    got = brief(finds(save("broken.pdf", pages(lines((40, 700, "Zzyx"), (130, 700, "Qorl"), (220, 700, "Blat"), *broken, size=8)))))
+    check("values broken in narrow cells", sorted(v.replace(" ", "") for v in got), sorted(["name:Vandermeer,Marisol", "name:Okonkwo,Theodore", "name:Brinkley,Ayodele", "name:Haverford,Greta", "name:Saltzman,Bram", "birth_date:03/14/1962", "birth_date:11/02/1975", "birth_date:07/30/1988", "birth_date:01/19/1951", "birth_date:08/23/1969", "id:XQW882190456", "id:XQW310774285", "id:XQW645012983", "id:XQW907431162", "id:XQW118830274"]))
+    # exports as text: signs between the fields, the segments of insurers and of hospitals, JSON
+    people2 = [("VANDERMEER", "MARISOL", "19620314", "XQW882190456"), ("OKONKWO", "THEODORE", "19751102", "XQW310774285"), ("BRINKLEY", "AYODELE", "19880730", "XQW645012983")]
+    want = sorted(f"{k}:{v}" for row in people2 for k, v in zip(("name", "name", "birth_date", "health_plan"), row))
+    down = lambda rows: brief(finds(save("signs.pdf", pages(lines(*[(40, 740 - 11 * i, v) for i, v in enumerate(rows)])))))
+    for sign in ",|;":
+        # "VANDERMEER,MARISOL" is one name as well as two
+        got = ",".join(down([sign.join(row) for row in [("LNAME", "FNAME", "DOB", "MBRID"), *people2]])).replace("name:", "").split(",")
+        check(f"fields with {sign} between them", sorted(got), sorted(v.replace("name:", "") for v in want))
+    check("segments of X12", sorted(down([t for l, f, d, k in people2 for t in (f"NM1*IL*1*{l}*{f}****MI*{k}~", f"DMG*D8*{d}*F~")])), want)
+    check("segments of HL7", sorted(down([t for l, f, d, k in people2 for t in (f"PID|1||||{l}^{f}^Q||{d}|F", "IN1|1|PPO" + "|" * 34 + k)])), want)
+    check("JSON", sorted(down([t for l, f, d, k in people2 for t in ("{", f'  "lastName": "{l}",', f'  "firstName": "{f}",', f'  "birthDate": "{d}",', f'  "memberId": "{k}"', "},")])), want)
     found = brief(finds(save("docs.pdf", pages(lines((40, 720, "1.VANDERMEER/BRAM MR"), (40, 710, "2.VANDERMEER/GRETA MISS(CHD/16MAR19)"), (40, 700, "23 SSR DOCS DL HK1/P/PHL/P7944144R/PHL/13APR87/M/11APR30/VANDERMEER/BRAM/P1"), (40, 684, "24 SSR DOCO DL HK1//V/49574265/MANILA/10MAY22/USA/P1"))))))
     check("travel papers as airlines print them", found, ["name:VANDERMEER/BRAM", "minor:VANDERMEER/GRETA", "birth_date:16MAR19", "passport:P7944144R", "birth_date:13APR87", "name:VANDERMEER/BRAM", "visa:49574265"])
     found = finds(save("second.pdf", pages(lines((40, 700, "Patient"), (220, 700, "Subscriber ID / Grp"), (40, 684, "Vandermeer, Marisol"), (220, 684, "8274-27640-7 / 0069331")))))["findings"]

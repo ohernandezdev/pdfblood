@@ -24,6 +24,26 @@ pub fn is_about_person(x: PiiLexicon, hits: Vec<PiiHit>) -> bool {
     false
 }
 
+/// Days that a narrow cell breaks: "03/14/" over "1962". They stand in the text by cells alone.
+priv fn PiiPage.broken_days(p: PiiPage, x: PiiLexicon) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    if p.sheets.len() < 2 {
+        return out
+    }
+    let s: PiiSheet = p.sheets[1]
+    for r in s.rows {
+        let c = s.cell(r.to_u64())
+        let from = c.from.to_u64()
+        if c.to - c.from < 6 || c.to - c.from > 14 || c.made || std.bytes.find_byte(s.t.norm.view_of(), from, c.to.to_u64(), '\n') >= c.to.to_u64() {
+            continue
+        }
+        if (is_digit(s.t.norm[from]) || x.has(T_MONTH, s.tok(s.token_at(from)).hash)) && x.date(s.t, from, true) is .Some(d) && d.to == c.to.to_u64() {
+            add_to(mut out, (c.from, c.to))
+        }
+    }
+    out
+}
+
 /// Adds every full date of a page about a person.
 pub fn PiiPage.dates_of_person(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) {
     let s: PiiSheet = p.sheets[0]
@@ -42,6 +62,10 @@ pub fn PiiPage.dates_of_person(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>)
         while k < s.tokens.len() && s.tok(k).from.to_u64() < d.to {
             k += 1
         }
+    }
+    for d in p.broken_days(x) {
+        add_hit(mut hits, PiiHit { from: d.0, to: d.1, kind: PII_DATE, sure: SURE_MEDIUM, how: HOW_PERSON, phrase: NO_PHRASE, cells: true })
+        found = true
     }
     if found {
         p.settle(mut hits)
@@ -87,7 +111,7 @@ pub fn PiiPage.births_in_columns(p: PiiPage, x: PiiLexicon, years: PiiYears, mut
     if named.len() < FEW_DATES {
         return
     }
-    let dates: Vec<(u32, u32, u64)> = []
+    let dates: Vec<(u32, u32, u64, bool)> = []
     let keys: Vec<u64> = []
     let packed: Vec<(u32, u32)> = []
     let sides: Vec<u64> = []
@@ -107,7 +131,7 @@ pub fn PiiPage.births_in_columns(p: PiiPage, x: PiiLexicon, years: PiiYears, mut
         let .Some(d) = x.date(s.t, from, false) else { continue }
         let year = s.year_of(x, from, d.to)
         if year > 0 {
-            add_to(mut dates, (w.from, d.to.to_u32(), year))
+            add_to(mut dates, (w.from, d.to.to_u32(), year, false))
             add_to(mut keys, float_key(s.t.boxes[from].x0))
         }
         while k < s.tokens.len() && s.tok(k).from.to_u64() < d.to {
@@ -134,11 +158,20 @@ pub fn PiiPage.births_in_columns(p: PiiPage, x: PiiLexicon, years: PiiYears, mut
             }
             if own.len() >= FEW_DATES && own.len() * 10 >= (at - first) * 9 {
                 for d in own {
-                    add_to(mut dates, d)
+                    add_to(mut dates, (d.0, d.1, d.2, false))
                     add_to(mut keys, float_key(s.t.boxes[d.0.to_u64()].x0))
                 }
                 break
             }
+        }
+    }
+    for d in p.broken_days(x) {
+        let c: PiiSheet = p.sheets[1]
+        let home = c.t.home[d.0.to_u64()].to_u64()
+        let year = c.year_of(x, d.0.to_u64(), d.1.to_u64())
+        if year > 0 && home < taken.len() && !taken[home] {
+            add_to(mut dates, (d.0, d.1, year, true))
+            add_to(mut keys, float_key(c.t.boxes[d.0.to_u64()].x0))
         }
     }
     let now = years.now()
@@ -147,7 +180,7 @@ pub fn PiiPage.births_in_columns(p: PiiPage, x: PiiLexicon, years: PiiYears, mut
     let added = false
     while i < order.len() {
         // those that begin at the same side
-        let side = s.t.boxes[dates[order[i].to_u64()].0.to_u64()].x0
+        let side = p.day_box(dates[order[i].to_u64()]).x0
         let first = i
         let low: u64 = 9999
         let high: u64 = 0
@@ -156,13 +189,13 @@ pub fn PiiPage.births_in_columns(p: PiiPage, x: PiiLexicon, years: PiiYears, mut
         let seen: Map<u64, bool> = Map.new()
         while i < order.len() {
             let d = dates[order[i].to_u64()]
-            let b = s.t.boxes[d.0.to_u64()]
+            let b = p.day_box(d)
             if b.x0 - side > 3.0 {
                 break
             }
             low = std.num.min(low, d.2)
             high = std.num.max(high, d.2)
-            let day = if d.1 - d.0 == 8 && is_digit(s.t.norm[d.0.to_u64() + 2]) && is_digit(s.t.norm[d.0.to_u64() + 4]) && is_digit(s.t.norm[d.0.to_u64() + 5]) { s.token_of(d.0).hash } else { x.day_of(s.t, d.0.to_u64(), d.1.to_u64()) }
+            let day = if d.3 { p.sheets[1].token_of(d.0).hash ^ d.2 } else if d.1 - d.0 == 8 && is_digit(s.t.norm[d.0.to_u64() + 2]) && is_digit(s.t.norm[d.0.to_u64() + 4]) && is_digit(s.t.norm[d.0.to_u64() + 5]) { s.token_of(d.0).hash } else { x.day_of(s.t, d.0.to_u64(), d.1.to_u64()) }
             alike += if seen.contains(day) { 1 } else { 0 }
             seen.insert(day, true)
             for o in named {
@@ -177,10 +210,10 @@ pub fn PiiPage.births_in_columns(p: PiiPage, x: PiiLexicon, years: PiiYears, mut
         // or on a page about children the days of the last eighteen years
         let grown = high < now && low + OLD_LIST <= now && high - low >= LIST_YEARS
         let young = (s.schools || s.children) && high < now && low + 19 > now && high - low >= 2
-        if n >= FEW_DATES && (grown || young) && !s.is_event_over(dates[order[first].to_u64()].0, dates[order[i - 1].to_u64()].0) && now - low < 110 && alike * 5 <= n && beside * 10 >= n * 7 {
+        if n >= FEW_DATES && (grown || young) && !s.is_event_over(p.day_box(dates[order[first].to_u64()]), p.day_box(dates[order[i - 1].to_u64()])) && now - low < 110 && alike * 5 <= n && beside * 10 >= n * 7 {
             for j in first..i {
                 let d = dates[order[j].to_u64()]
-                add_hit(mut hits, PiiHit { from: d.0, to: d.1, kind: PII_BIRTH, sure: SURE_MEDIUM, how: HOW_COLUMN, phrase: NO_PHRASE })
+                add_hit(mut hits, PiiHit { from: d.0, to: d.1, kind: PII_BIRTH, sure: SURE_MEDIUM, how: HOW_COLUMN, phrase: NO_PHRASE, cells: d.3 })
             }
             added = true
         }
@@ -188,6 +221,10 @@ pub fn PiiPage.births_in_columns(p: PiiPage, x: PiiLexicon, years: PiiYears, mut
     if added {
         p.settle(mut hits)
     }
+}
+
+priv fn PiiPage.day_box(p: PiiPage, d: (u32, u32, u64, bool)) -> SmallBox {
+    p.sheets[if d.3 { 1 } else { 0 }].t.boxes[d.0.to_u64()]
 }
 
 /// The year of eight figures read as month, day and year, as year, month and day, or as day, month and year; 0 when they are no day.
@@ -210,9 +247,7 @@ pub fn PiiText.packed_year(t: PiiText, from: u64, to: u64, way: u64) -> u64 {
 }
 
 /// Whether a word over the highest of the dates of a column says that they are of other events. They are given by any two of them.
-priv fn PiiSheet.is_event_over(s: PiiSheet, one: u32, two: u32) -> bool {
-    let a = s.t.boxes[one.to_u64()]
-    let b = s.t.boxes[two.to_u64()]
+priv fn PiiSheet.is_event_over(s: PiiSheet, a: SmallBox, b: SmallBox) -> bool {
     let x0 = std.f32.min(a.x0, b.x0)
     let high = a.bottom - a.top
     let top = std.f32.min(a.top, b.top)

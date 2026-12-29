@@ -17,7 +17,7 @@ const PART_WIDTH: f32 = 260.0
 /// What a segment of X12 has in an element, by its first element where that says which: segment, first element or `*`, element, words.
 const X12_PARTS: str = "DMG D8 2 Date of birth|REF 0F 2 Subscriber ID|REF 1L 2 Group number|REF 1W 2 Member ID|REF IG 2 Policy number|REF 6P 2 Group number|REF SY 2 SSN|REF F6 2 Medicare number|REF NQ 2 Medicaid number|REF EA 2 Medical record number|REF EJ 2 Patient account number|REF 23 2 Member ID|REF HPI 2 NPI|REF 0B 2 License number|REF EI 2 EIN|REF TJ 2 EIN|CLM * 1 Patient account number|SBR * 3 Group number|CLP * 7 Patient account number"
 /// What a segment of HL7 has in a field: `name` is surname and first name, `doctor` a number before them, `day` a day with or without its time.
-const HL7_PARTS: str = "PID 2 MRN|PID 3 MRN|PID 4 MRN|PID 5 name|PID 7 day|PID 9 name|PID 13 Phone|PID 14 Phone|PID 18 Patient account number|PID 19 SSN|PID 20 Driver license number|NK1 2 name|NK1 5 Phone|NK1 6 Phone|NK1 16 day|GT1 3 name|GT1 6 Phone|GT1 7 Phone|GT1 8 day|GT1 12 SSN|IN1 8 Group number|IN1 16 name|IN1 18 day|IN1 36 Policy number|IN1 49 Member ID|IN2 2 SSN|IN2 6 Medicare number|IN2 8 Medicaid number|PV1 7 doctor|PV1 8 doctor|PV1 9 doctor|PV1 17 doctor|PV1 19 Patient account number|PD1 4 doctor|OBR 16 doctor|ORC 12 doctor"
+const HL7_PARTS: str = "PID 2 MRN|PID 3 MRN|PID 4 MRN|PID 5 name|PID 7 day|PID 9 name|PID 13 Phone|PID 14 Phone|PID 18 Patient account number|PID 19 SSN|PID 20 Driver license number|NK1 2 name|NK1 5 Phone|NK1 6 Phone|NK1 16 day|GT1 3 name|GT1 6 Phone|GT1 7 Phone|GT1 8 day|GT1 12 SSN|IN1 8 Group number|IN1 16 name|IN1 18 day|IN1 36 Subscriber ID|IN1 49 Member ID|IN2 2 SSN|IN2 6 Medicare number|IN2 8 Medicaid number|PV1 7 doctor|PV1 8 doctor|PV1 9 doctor|PV1 17 doctor|PV1 19 Patient account number|PD1 4 doctor|OBR 16 doctor|ORC 12 doctor"
 
 /// Such a page, and of each of its letters the place on the page as it is.
 priv struct SignedPage {
@@ -58,6 +58,10 @@ priv fn SignedPage.put(mut p: SignedPage, t: PiiText, words: str, from: u64, to:
         at += SIGN_WIDTH
     }
     for i in from..to {
+        // a value goes on in the next line
+        if t.norm[i] == '\n' {
+            continue
+        }
         p.letter(if t.norm[i] == '\t' { ' ' } else { t.norm[i] }, t.marks[i], t.spot[i], i.to_u32(), at)
         at += SIGN_WIDTH
     }
@@ -110,7 +114,8 @@ priv fn PiiText.signed_fields(t: PiiText, from: u64, to: u64, sign: u8) -> Vec<(
     out
 }
 
-/// The sign that parts the fields of a line; 0 for none. After a comma of an export there is no blank.
+/// The sign that parts the fields of a line; 0 for none. A comma with blanks after it does so where figures stand in the line,
+/// as in a list of people with their days and numbers.
 priv fn PiiText.sign_of(t: PiiText, from: u64, to: u64) -> u8 {
     let signs: [u8; 6] = ['|', ';', '^', '~', '*', ',']
     for sign in signs {
@@ -122,7 +127,7 @@ priv fn PiiText.sign_of(t: PiiText, from: u64, to: u64) -> u8 {
                 loose += if i + 1 < to && t.norm[i + 1] == ' ' { 1 } else { 0 }
             }
         }
-        if n >= LINE_SIGNS && (sign != ',' || loose * 5 <= n) {
+        if n >= LINE_SIGNS && (sign != ',' || loose * 5 <= n || t.figures(from, to).len() >= 12) {
             return sign
         }
     }
@@ -135,7 +140,7 @@ priv fn PiiText.segment_at(t: PiiText, at: u64, sign: u8) -> str {
     while n < 4 && at + n < t.norm.len() && (t.norm[at + n] >= 'A' && t.norm[at + n] <= 'Z' || n > 0 && is_digit(t.norm[at + n])) {
         n += 1
     }
-    if n < 2 || n > 3 || t.byte_at(at + n) != sign {
+    if n < 2 || n > 3 || t.byte_at(at + n) != sign && !(t.byte_at(at + n) == ' ' && t.byte_at(at + n + 1) == sign) {
         return ""
     }
     std.text.from_utf8_lossy(t.norm.view_of()[at..at + n])
@@ -268,7 +273,9 @@ priv fn signed_page(t: PiiText) -> SignedPage {
     let kinds: [u8; 2] = ['*', '|']
     for sign in kinds {
         let starts: Vec<u64> = []
-        let known: u64 = 0
+        let ends: u64 = 0
+        let bills: u64 = 0
+        let wards: u64 = 0
         let i: u64 = 0
         let begin = true
         while i < n {
@@ -277,24 +284,29 @@ priv fn signed_page(t: PiiText) -> SignedPage {
                 let name = t.segment_at(i, sign)
                 if name.len() > 0 {
                     starts.push(i)
-                    known += if name == "NM1" || name == "DMG" || name == "REF" || name == "PID" || name == "MSH" || name == "IN1" || name == "CLM" || name == "INS" { 1 } else { 0 }
+                    bills += if is_one_of(word_hash(std.text.lower(name)), "nm1 dmg ref dtp ins isa clm per sbr clp") { 1 } else { 0 }
+                    wards += if is_one_of(word_hash(std.text.lower(name)), "msh pid in1 in2 pv1 nk1 gt1") { 1 } else { 0 }
                 }
                 begin = false
             }
-            begin = begin || b == '\n' || b == '~' && sign == '*'
+            ends += if b == '~' { 1 } else { 0 }
+            // the number of the line or its loop can stand before it
+            begin = begin || b == '\n' || b == '~' || b == ' ' || b == '\t'
             i += 1
         }
-        if starts.len() < SIGNED_LINES || known < 2 {
+        if starts.len() < SIGNED_LINES || std.num.max(bills, wards) < 2 {
             continue
         }
+        // where a sign ends each segment, a line that ends does not
+        let closed = bills > wards && ends * 2 >= bills
         for at in starts {
             let end = at
-            while end < n && t.norm[end] != '\n' && !(sign == '*' && t.norm[end] == '~') {
+            while end < n && !(if closed { t.norm[end] == '~' } else { t.norm[end] == '\n' }) {
                 end += 1
             }
             let name = t.segment_at(at, sign)
             let f = t.signed_fields(at, end, sign)
-            if sign == '*' {
+            if bills > wards {
                 p.x12(t, name, f)
             } else {
                 p.hl7(t, name, f)
