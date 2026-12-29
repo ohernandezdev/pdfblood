@@ -50,7 +50,7 @@ priv fn Graph.parcel(mut g: Graph, mut doc: Document, i: u64, archival: bool, th
     }
     let p = Parcel { item: i.to_u32(), raw, steps, codec: codec_of(mut doc, h, steps), thorough }
     p.entries_len = g.items[i].to - g.items[i].filters_from
-    p.open = archival && doc.objs.is_name(doc.get(h, "Type"), "Metadata")
+    p.open = archival && num == g.open
     if p.codec == STAYS_JPEG || (p.codec != STAYS_NONE && p.steps.len() > 1) {
         // its parameters can hold references, which only the text of the item has: a codec with some stays as it is
         let parms = doc.get(h, "DecodeParms")
@@ -140,13 +140,15 @@ pub fn Plan.write_smaller(p: Plan, o: EditOptions, mut s: Source, place: Destina
     let archival = s.archive_part > 0
     let version = s.version(if s.archive_part == 1 { 4 } else { 5 })
     let g = read_graph(mut s.doc, s.nameless())
+    let metadata = s.doc.objs.node(s.doc.objs.lookup(s.doc.catalog(), "Metadata"))
+    g.open = if metadata.kind == .Ref { metadata.a } else { 0 }
     if s.wants() is .Some(_) {
         return Renewed {}
     }
     g.pack_all(mut s.doc, archival, o.anew.purpose == FOR_ARCHIVE)
     g.pack_bits(mut s.doc)
     let wanted: Option<Detail> = if o.anew.purpose == FOR_SCREEN { .Some(LEVEL_SCREEN) } else if o.anew.purpose == FOR_PRINT { .Some(LEVEL_PRINT) } else { .None }
-    let options = PdfWriterOptions { packed: s.archive_part != 1, major: version.0, minor: version.1 }
+    let options = PdfWriterOptions { packed: s.archive_part != 1, major: version.0, minor: version.1, pack_objects: 1000, pack_bytes: 1_048_576 }
     let shrunk: Option<Shrunk> = .None
     if o.anew.most > 0 {
         // what it takes without any loss
@@ -190,8 +192,8 @@ pub fn Plan.write_smaller(p: Plan, o: EditOptions, mut s: Source, place: Destina
         file.abandon()
         fail PdfError.new(.LimitExceeded, "the file cannot be brought to ${o.anew.most} bytes; nothing was written")
     }
-    // what was damaged or encrypted is better off anew, whatever its size
-    let stays = bytes >= before && g.lost == 0 && !s.doc.scanned && !s.doc.is_encrypted()
+    // what was encrypted is written anew, whatever its size
+    let stays = bytes >= before && g.lost == 0 && !s.doc.is_encrypted()
     if o.anew.dry_run {
         file.abandon()
     } else if stays {
@@ -247,13 +249,15 @@ priv fn Graph.write_all(mut g: Graph, mut s: Source, mut w: PdfWriter, take: (mu
     let a: Vec<u8> = []
     let needed = g.needed()
     let numbers: Vec<u32> = Vec.filled(g.items.len(), 0u32)
-    for i in 0..g.items.len() {
+    // programs write what belongs together, and looks alike, one behind the other
+    let order = sorted_order(g.items.len()) { a, b => g.items[a].num > g.items[b].num }
+    for i in order {
         if needed[i] {
             numbers[i] = w.reserve()
         }
     }
     let body: Vec<u8> = []
-    for i in 0..g.items.len() {
+    for i in order {
         if !needed[i] {
             continue
         }
