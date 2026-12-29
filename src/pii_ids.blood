@@ -6,9 +6,9 @@ namespace pdfblood
 /// Codes that a column has at least.
 const FEW_CODES: u64 = 3
 /// A page with more letters is no list of people.
-const MOST_LISTED: u64 = 400_000
+pub const MOST_LISTED: u64 = 400_000
 /// Such lines that are compared on one page: more than any table has.
-const MOST_LONE: u64 = 20_000
+pub const MOST_LONE: u64 = 20_000
 /// Letters and figures of a code.
 const LEAST_CODE: u64 = 5
 const MOST_CODE: u64 = 20
@@ -33,7 +33,7 @@ pub struct IdColumn {
 
 /// A code in a cell: where it is, its letters and digits, and its form.
 @derive(Copy)
-priv struct CellCode {
+pub struct CellCode {
     from: u32
     to: u32
     letters: u32
@@ -49,7 +49,7 @@ priv struct CellCode {
 }
 
 /// The code that a line of a cell holds and nothing else, but for the short form of a state or a country beside it.
-priv fn PiiSheet.code_in(s: PiiSheet, x: PiiLexicon, cell: u32, line: (u64, u64)) -> Option<CellCode> {
+pub fn PiiSheet.code_in(s: PiiSheet, x: PiiLexicon, cell: u32, line: (u64, u64)) -> Option<CellCode> {
     if line.1 - line.0 > 40 || line.1 - line.0 < 5 {
         return .None
     }
@@ -230,7 +230,7 @@ priv fn PiiSheet.first_name_in(s: PiiSheet, x: PiiLexicon, cell: u32, line: (u64
 }
 
 /// Whether a label begins at a place.
-priv fn PiiSheet.label_at(s: PiiSheet, at: u32) -> bool {
+pub fn PiiSheet.label_at(s: PiiSheet, at: u32) -> bool {
     let i = s.label_from(at.to_u64())
     i < s.labels.len() && s.labels[i].from == at && s.labels[i].strength == LABEL_STRONG
 }
@@ -310,7 +310,7 @@ priv fn PiiSheet.is_row_of_heads(s: PiiSheet, o: PiiCell) -> bool {
 
 /// The head of a column, from its lowest line up: the highest cells over it, past the values that are no codes, that have words
 /// and no figures and no find.
-priv fn PiiSheet.head_of_codes(s: PiiSheet, first: PiiCell, free: Vec<bool>) -> Vec<PiiCell> {
+pub fn PiiSheet.head_of_codes(s: PiiSheet, first: PiiCell, free: Vec<bool>) -> Vec<PiiCell> {
     let cell = first
     let head: Vec<PiiCell> = []
     for _ in 0..MOST_ABOVE {
@@ -372,6 +372,57 @@ priv fn PiiSheet.asks_for_codes(s: PiiSheet, x: PiiLexicon, head: Vec<PiiCell>) 
         }
     }
     if thing { 0 } else { sort }
+}
+
+/// Words of heads that say which number it is.
+const VISA_WORDS: str = "visa sevis i94 foil"
+const PASSPORT_WORDS: str = "passport passports passeport pasaporte ppt"
+const DRIVER_WORDS: str = "cdl dl oln licence license licencia"
+const PLAN_WORDS: str = "member subscriber insured enrollee policyholder mbr"
+/// Words for people as the staff or the customers of somebody.
+const STAFF_WORDS: str = "emp empl empno employee employees ee staff worker workers associate badge personnel payroll clerk agent user username customer customers cust client clients acct account accounts vendor supplier contractor"
+/// Words of a page that say that its people are more than that.
+const PERSON_WORDS: str = "patient patients applicant applicants insured beneficiary child children student students traveler travelers traveller passenger passengers resident residents inmate defendant driver drivers claimant decedent guest guests visitor visitors immigration noncitizen noncitizens"
+
+/// What the words of a head say that its numbers are; `PII_ID` where they say nothing or two things.
+priv fn PiiSheet.kind_of_head(s: PiiSheet, x: PiiLexicon, head: Vec<PiiCell>) -> u8 {
+    let out = PII_ID
+    let several = false
+    for o in head {
+        let k = s.token_at(o.from.to_u64())
+        while k < s.tokens.len() && s.tok(k).from < o.to {
+            let words = x.words_in(s.t, s.tok(k))
+            words.push(s.tok(k).hash)
+            for h in words {
+                for one in [(VISA_WORDS, PII_VISA), (PASSPORT_WORDS, PII_PASSPORT), (DRIVER_WORDS, PII_DRIVER), (PLAN_WORDS, PII_HEALTH_PLAN)] {
+                    if is_one_of(h, one.0) {
+                        several = several || out != PII_ID && out != one.1
+                        out = one.1
+                    }
+                }
+            }
+            k += 1
+        }
+    }
+    if several { PII_ID } else { out }
+}
+
+/// Whether a head speaks of staff or customers.
+priv fn PiiSheet.is_of_staff(s: PiiSheet, x: PiiLexicon, head: Vec<PiiCell>) -> bool {
+    for o in head {
+        let k = s.token_at(o.from.to_u64())
+        while k < s.tokens.len() && s.tok(k).from < o.to {
+            let words = x.words_in(s.t, s.tok(k))
+            words.push(s.tok(k).hash)
+            for h in words {
+                if is_one_of(h, STAFF_WORDS) {
+                    return true
+                }
+            }
+            k += 1
+        }
+    }
+    false
 }
 
 /// The words of a head from the top.
@@ -503,6 +554,9 @@ pub fn PiiPage.id_columns(p: PiiPage, x: PiiLexicon, years: PiiYears, mut hits: 
     let births = levels_of(born)
     p.lone_first_names(x, levels, births, levels_of(halves), mut free, mut found)
     p.lone_surnames(x, hits, mut free, mut found)
+    let s1: PiiSheet = p.sheets[1]
+    let persons = s1.personal || is_about_person(x, hits) || says_one_of(s1.tokens, PERSON_WORDS)
+    let said_staff = says_one_of(s1.tokens, "employee employees customer customers staff")
     let columns = p.sheets[1].columns_of(p.sheets[1].lone_values(x, free, false))
     for all in columns {
         let head = p.sheets[1].head_of_codes(p.sheets[1].cell(all[0].cell.to_u64()), free)
@@ -553,11 +607,17 @@ pub fn PiiPage.id_columns(p: PiiPage, x: PiiLexicon, years: PiiYears, mut hits: 
             continue
         }
         // figures alone under a head that says nothing can be numbers of anything
-        let sure = if asks == 2 || mixed * 2 > n || dated * 10 >= n * 7 { SURE_MEDIUM } else { SURE_LOW }
+        let kind = s1.kind_of_head(x, head)
+        // the number of an employee or a customer tells less, where nothing says more of the person
+        let staff = kind == PII_ID && !persons && dated * 10 < n * 7 && (s1.is_of_staff(x, head) || said_staff)
+        let sure = if !staff && (asks == 2 || mixed * 2 > n || dated * 10 >= n * 7) { SURE_MEDIUM } else { SURE_LOW }
         for c in column {
-            add_hit(mut found, PiiHit { from: c.from, to: c.to, kind: PII_ID, sure, how: HOW_COLUMN, phrase: NO_PHRASE, cells: true })
+            add_hit(mut found, PiiHit { from: c.from, to: c.to, kind, sure, how: HOW_COLUMN, phrase: NO_PHRASE, cells: true })
         }
-        out.push(IdColumn { head: p.sheets[1].head_words(head), values: n })
+        // a head that says what they are leaves nothing to ask
+        if kind == PII_ID {
+            out.push(IdColumn { head: s1.head_words(head), values: n })
+        }
     }
     p.add_found(x, years, found, mut hits)
     out
@@ -606,6 +666,9 @@ priv fn PiiPage.lone_first_names(p: PiiPage, x: PiiLexicon, levels: Vec<f32>, bi
         // beside a column of surnames, or under a head that asks for names, few of them have to be known ones
         let named = half * 10 >= n * 7
         for c in head {
+            for l in s.labels {
+                young = young || l.kind == PII_MINOR && l.from >= c.from && l.to <= c.to
+            }
             for k in s.token_at(c.from.to_u64())..s.token_at(c.to.to_u64()) {
                 young = young || is_one_of(s.tok(k).hash, CHILD_WORDS)
                 named = named || is_one_of(s.tok(k).hash, "name names first given nombre nombres")
@@ -682,7 +745,8 @@ priv fn PiiPage.lone_surnames(p: PiiPage, x: PiiLexicon, hits: Vec<PiiHit>, mut 
         }
     }
     for h in hits {
-        if h.how & HOW_COLUMN != 0 && h.phrase == NO_PHRASE && (h.kind == PII_NAME || h.kind == PII_MINOR) && p.is_one_word(h) {
+        let first = h.phrase == NO_PHRASE && h.how & HOW_COLUMN != 0 && (h.kind == PII_NAME || h.kind == PII_MINOR) && p.is_one_word(h) || h.phrase != NO_PHRASE && half_of(x.said(h.phrase)) == 1
+        if first {
             add_to(mut firsts, p.box_of(h, h.from.to_u64()))
         }
     }
@@ -730,7 +794,7 @@ priv fn PiiPage.lone_surnames(p: PiiPage, x: PiiLexicon, hits: Vec<PiiHit>, mut 
 }
 
 /// The upper edges of boxes, the least first.
-priv fn levels_of(boxes: Vec<SmallBox>) -> Vec<f32> {
+pub fn levels_of(boxes: Vec<SmallBox>) -> Vec<f32> {
     let tops: Vec<u64> = []
     for b in boxes {
         add_to(mut tops, float_key(b.top))
@@ -743,7 +807,7 @@ priv fn levels_of(boxes: Vec<SmallBox>) -> Vec<f32> {
 }
 
 /// Whether one of the heights, the least first, is as near as this to another.
-priv fn has_level(levels: Vec<f32>, top: f32, near: f32) -> bool {
+pub fn has_level(levels: Vec<f32>, top: f32, near: f32) -> bool {
     let low: u64 = 0
     let high = levels.len()
     while low < high {

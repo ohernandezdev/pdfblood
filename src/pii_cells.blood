@@ -240,6 +240,18 @@ priv fn PiiSheet.read_cells(s: PiiSheet, x: PiiLexicon, l: PiiLabel, c: u64, at:
     s.read_cell(x, l, c, at, how, false, mut hits) || any
 }
 
+/// Whether a word of a cell is a first name or a surname that lists know.
+priv fn PiiSheet.names_somebody(s: PiiSheet, c: PiiCell) -> bool {
+    let k = s.token_at(c.from.to_u64())
+    while k < s.tokens.len() && s.tok(k).from < c.to {
+        if is_given(s.tok(k).hash) || is_surname(s.tok(k).hash) {
+            return true
+        }
+        k += 1
+    }
+    false
+}
+
 /// Follows every label of a page by its cells. `open` are the columns of the page before; it gets those of this one.
 pub fn PiiSheet.follow_cells(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>, mut open: Vec<OpenColumn>) {
     let columns: Vec<OpenColumn> = []
@@ -300,7 +312,9 @@ pub fn PiiSheet.follow_cells(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHi
             let right = s.cell(r)
             // "MI" beside "First name" is the next head
             let short = (l.kind == PII_NAME || l.kind == PII_MINOR) && (right.to - right.from <= 2 || phrase_is_one_of(phrase, "last|first|middle|family|given"))
-            if !short && !s.begins_label(s.token_at(right.from.to_u64())) && right.u0 - cell.u1 < 330.0 {
+            // "Surname" beside "First Initial" over "PETTIGREW": the head of a column, and the next one
+            let over = (l.kind == PII_NAME || l.kind == PII_MINOR) && !s.names_somebody(right) && s.cell_under(cell.way, cell.v1 - 0.3 * cell.height, cell.u0, cell.u1, 4.0 * cell.height) is .Some(u) && s.can_be_name(x, s.cell(u).from.to_u64(), s.cell(u).to.to_u64()) && !s.begins_label(s.token_at(s.cell(u).from.to_u64()))
+            if !short && !over && !s.begins_label(s.token_at(right.from.to_u64())) && right.u0 - cell.u1 < 330.0 {
                 found = s.read_cells(x, l, r, right.from.to_u64(), HOW_AFTER, mut hits)
                 // "First name" before the first names of several children
                 if found && (l.kind == PII_NAME || l.kind == PII_MINOR) && is_part_phrase(x.said(l.phrase)) {
@@ -407,10 +421,10 @@ priv fn PiiSheet.is_name_part(s: PiiSheet, x: PiiLexicon, from: u32, to: u32) ->
 
 /// Which half of a name a head asks for: 1 the first name, or somebody of the family by the first name, 2 the surname, 0 neither.
 pub fn half_of(phrase: str) -> u8 {
-    if phrase_is_one_of(phrase, "last|family|surname|surnames|last name|last names|family name|family names|apellido|apellidos|lname|lastname|legal last name") || phrase.ends_with(" last name") || phrase.ends_with(" surname") {
+    if phrase_is_one_of(phrase, "last|family|surname|surnames|last name|last names|family name|family names|apellido|apellidos|lname|lastname|nm103|nom de famille|legal last name") || phrase.ends_with(" last name") || phrase.ends_with(" surname") {
         return 2
     }
-    if phrase_is_one_of(phrase, "first|given|first name|given name|given names|first and middle name|forename|forenames|nombre|nombres|fname|firstname|legal first name|spouse|spouse name|head of household") || phrase.ends_with(" first name") || phrase.ends_with(" given name") { 1 } else { 0 }
+    if phrase_is_one_of(phrase, "first|given|first name|given name|given names|first and middle name|forename|forenames|nombre|nombres|fname|firstname|nm104|prenom|prenoms|legal first name|spouse|spouse name|head of household") || phrase.ends_with(" first name") || phrase.ends_with(" given name") { 1 } else { 0 }
 }
 
 /// Where a page has a column for the surnames and one for the first names, a row has both, whatever words they are: "BROWN" and
@@ -648,7 +662,7 @@ priv fn PiiSheet.other_halves(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiH
 }
 
 /// After the last letter between two places.
-priv fn PiiSheet.end_of(s: PiiSheet, from: u32, end: u32) -> u32 {
+pub fn PiiSheet.end_of(s: PiiSheet, from: u32, end: u32) -> u32 {
     let to = end.to_u64()
     while to > from.to_u64() && !is_letter_or_digit(s.t.norm[to - 1]) && s.t.norm[to - 1] != OTHER_LETTER {
         to -= 1
