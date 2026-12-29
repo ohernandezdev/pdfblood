@@ -1,6 +1,6 @@
 // An open PDF and its pages.
 'use strict'
-const { PdfbloodError, PasswordError, UsageError, isAboutPages, errorOf, fromJson } = require('./messages.js')
+const { PdfbloodError, PasswordError, UsageError, isAboutPages, errorOf, errorOfAll, messagesOf, jsonOf, camelled, fromJson, viewOf } = require('./messages.js')
 
 /** @typedef {import('./index').Message} Message */
 /** @typedef {import('./index').Box} Box */
@@ -21,10 +21,10 @@ const MOST_RANGES = 1500
 const asyncDispose = Symbol.asyncDispose ?? Symbol.for('nodejs.asyncDispose')
 
 /** What the program gave for one page. `afterPrevious`: the page before was read in the same run, so that a table that goes on
- * from there was noticed.
- * @typedef {{ number: number, line: string, value: Line | null, afterPrevious: boolean, problems: Message[] }} Entry */
+ * from there was noticed; `trouble`: what was missing from that page.
+ * @typedef {{ number: number, line: string, value: Line | null, afterPrevious: boolean, problems: Message[], trouble: Message[] }} Entry */
 
-/** The program going through pages in order. @typedef {{ run: Run, pending: number[], at: number, before: number }} Stream */
+/** The program going through pages in order. @typedef {{ run: Run, pending: number[], at: number, before: number, trouble: Message[] }} Stream */
 
 /** The last page asked for with one command and its options, and the program that reads on from there.
  * @typedef {{ last: number, entry: Entry | null, stream: Stream | null, asked: number, turn: Promise<unknown> }} Slot */
@@ -74,11 +74,11 @@ function markdownOf ({ links, ...settings } = {}) {
 
 /** @param {ReturnType<typeof import('./run.js')>} runs */
 module.exports = (runs) => {
-  const { Run, onAbort, turn, readSource, memory, tell, messagesOf, errorOfAll, textOf, ahead } = runs
+  const { Run, onAbort, take, readSource, sameFile, memory, tell, textOf, atOnce } = runs
 
   /** Runs the program on one file, and keeps what is needed to do that seldom. */
   class File {
-    /** @param {{ path: string | null, data: Uint8Array | null }} source @param {import('./index').OpenOptions} options */
+    /** @param {import('./core').Read} source @param {import('./index').OpenOptions} options */
     constructor (source, options) {
       this.source = source
       this.options = options
@@ -96,6 +96,8 @@ module.exports = (runs) => {
       this.slots = new Map()
       /** @type {Set<Run>} */
       this.live = new Set()
+      /** @type {import('./core').Owner} */
+      this.owner = { waiting: new Set() }
       const { live } = this
       // these must not know this object: it could never be forgotten
       const stop = () => { for (const run of live) run.stop() }
@@ -108,27 +110,26 @@ module.exports = (runs) => {
       if (this.closed) throw new PdfbloodError('the PDF is closed', 'closed')
     }
 
-    /** What to throw when something went wrong: that the caller gave up explains the rest. @param {unknown} error */
-    why (error) {
+    /** What to throw when something went wrong: that the caller gave up explains the rest, or that there is another file now. @param {unknown} error */
+    async why (error) {
       if (this.options.signal?.aborted) return this.options.signal.reason
-      return this.closed ? new PdfbloodError('the PDF was closed', 'closed') : error
+      if (this.closed) return new PdfbloodError('the PDF was closed', 'closed')
+      return await sameFile(this.source).then(() => error, (changed) => changed)
     }
 
     /** @param {string[]} command */
-    start (command) {
+    async start (command) {
       this.check()
-      const run = new Run([...command, ...this.args, '--', this.source.path ?? '-'], { input: this.source.data, password: this.options.password })
-      this.live.add(run)
-      return run
-    }
-
-    /** @param {Run} run */
-    async end (run) {
+      const release = await take(this.options.signal, this.owner)
       try {
-        return await run.finish()
-      } finally {
-        this.live.delete(run)
+        this.check()
+      } catch (error) {
+        release()
+        throw error
       }
+      return new Run([...command, ...this.args, '--', this.source.path ?? '-'], {
+        input: this.source.data, password: this.options.password, most: this.options.maxMemory, release, owner: this.owner, among: this.live
+      })
     }
 
     /** Passes on what is new; but with `strict` nobody gets what is not whole, however often it is asked for.
@@ -146,18 +147,20 @@ module.exports = (runs) => {
 
     /** The output for the pages of this file in one piece. @param {string[]} command */
     async whole (command) {
-      const { out, said } = await turn(this.options.signal, async () => {
-        try {
-          const done = await this.end(this.start(command))
-          // 6: something is missing, and the messages say what
-          if ((done.status !== 0 && done.status !== 6) || (done.out.length === 0 && done.said.some((m) => m.kind === 'error'))) throw errorOfAll(done.said, done.status, done.signal)
-          return done
-        } catch (error) {
-          throw this.why(error)
-        }
-      })
-      this.tell(messagesOf(said))
-      return textOf(out)
+      try {
+        const run = await this.start(command)
+        const { out, said, status, signal } = await run.finish()
+        // 6: something is missing, and the messages say what. Every command writes something, if only a line end
+        if ((status !== 0 && status !== 6) || out.length === 0) throw errorOfAll(said, status, signal)
+        await sameFile(this.source)
+        const text = textOf(out)
+        // who has given up meanwhile gets the same answer as a moment earlier
+        this.check()
+        this.tell(messagesOf(said, status))
+        return text
+      } catch (error) {
+        throw await this.why(error)
+      }
     }
 
     /** What the program gave for one page. With `afterPrevious`, by one that knows how the page before ended.
@@ -170,24 +173,25 @@ module.exports = (runs) => {
       this.slots.set(key, slot)
       slot.asked++
       // one after another, in the order they were asked for
-      const mine = slot.turn.then(() => turn(this.options.signal, async () => {
+      const mine = slot.turn.then(async () => {
         const { entry } = slot
         if (entry !== null && entry.number === number && (entry.afterPrevious || !afterPrevious)) return entry
         try {
           slot.entry = await this.read(slot, command, number, afterPrevious)
           slot.last = number
+          this.check()
           return slot.entry
         } catch (error) {
           await this.drop(slot)
-          throw this.why(error)
+          throw await this.why(error)
         }
-      })).finally(() => {
+      }).finally(() => {
         slot.asked--
         this.trim()
       })
       slot.turn = mine.catch(() => {})
       const entry = await mine
-      this.tell(entry.problems)
+      this.tell(afterPrevious ? [...entry.trouble, ...entry.problems] : entry.problems)
       // a new one each time: callers may change what they get
       const value = entry.value ?? JSON.parse(entry.line)
       entry.value = null
@@ -196,20 +200,41 @@ module.exports = (runs) => {
 
     /** @param {Slot} slot @param {string[]} command @param {number} number @param {boolean} afterPrevious @returns {Promise<Entry>} */
     async read (slot, command, number, afterPrevious) {
-      this.check()
-      const { stream } = slot
-      if (stream !== null && stream.pending[stream.at] === number && (!afterPrevious || stream.before === number - 1)) return await this.next(slot, stream)
-      await this.drop(slot)
-      // One page is read by itself. Whoever asks for the next one too gets a program that reads on; so does everyone
-      // for Markdown, which looks over the whole file for its headings before the first page.
-      const on = command[0] === 'markdown' || this.going > 0 || slot.asked > 1 || (slot.last > 0 && this.follows(slot.last, number))
-      // a table that goes on from the page before is only noticed by who has read that one
-      const back = number > 1 && (afterPrevious || (command[0] === 'tables' && on && this.follows(number - 1, number)))
+      // again when the program has given way to others: each time it gives at least the page that it was asked for
+      for (;;) {
+        this.check()
+        let { stream } = slot
+        let back = false
+        if (stream === null || stream.pending[stream.at] !== number || (afterPrevious && stream.before !== number - 1)) {
+          await this.drop(slot)
+          // One page is read by itself. Whoever asks for the next one too gets a program that reads on; so does everyone
+          // for Markdown, which looks over the whole file for its headings before the first page.
+          const on = command[0] === 'markdown' || this.going > 0 || slot.asked > 1 || (slot.last > 0 && this.follows(slot.last, number))
+          // a table that goes on from the page before is only noticed by who has read that one
+          back = number > 1 && (afterPrevious || (command[0] === 'tables' && on && this.follows(number - 1, number)))
+          stream = slot.stream = await this.stream(command, number, on, back)
+        }
+        const { run } = stream
+        run.ask(true)
+        try {
+          // what is wrong with that page was said when it was asked for, or will be
+          if (back) await this.next(slot, stream)
+          const entry = await this.next(slot, stream)
+          if (entry !== null) return entry
+        } finally {
+          run.ask(false)
+        }
+      }
+    }
+
+    /** Starts the program on a page and, with `on`, those after it; with `back` also on the one before.
+     * @param {string[]} command @param {number} number @param {boolean} on @param {boolean} back @returns {Promise<Stream>} */
+    async stream (command, number, on, back) {
       /** @type {number[]} */
       const wanted = back ? [number - 1] : []
       if (on) {
         // Markdown looks over the whole file each time, so it is not asked for in parts
-        const most = command[0] === 'markdown' ? Infinity : wanted.length + ahead
+        const most = command[0] === 'markdown' ? Infinity : wanted.length + atOnce
         for (const n of this.from(number)) {
           if (wanted.length === most) break
           wanted.push(n)
@@ -218,37 +243,44 @@ module.exports = (runs) => {
       const { spec, count } = specOf(wanted)
       wanted.length = count
       const [name, ...options] = /** @type {[string, ...string[]]} */ (command)
-      const fresh = { run: this.start([name, '--jsonl', ...options, '--pages', spec]), pending: wanted, at: 0, before: 0 }
-      slot.stream = fresh
-      // what is wrong with that page was said when it was asked for, or will be
-      if (back) await this.next(slot, fresh)
-      return await this.next(slot, fresh)
+      return { run: await this.start([name, '--jsonl', ...options, '--pages', spec]), pending: wanted, at: 0, before: 0, trouble: [] }
     }
 
-    /** @param {Slot} slot @param {Stream} stream @returns {Promise<Entry>} */
+    /** The next page of a program; null when it had to give way before that. @param {Slot} slot @param {Stream} stream @returns {Promise<Entry | null>} */
     async next (slot, stream) {
-      const number = /** @type {number} */ (stream.pending[stream.at++])
-      stream.run.hold(true)
-      const line = await stream.run.line()
+      const { run } = stream
+      const number = /** @type {number} */ (stream.pending[stream.at])
+      const last = stream.at === stream.pending.length - 1
+      const line = await run.line()
+      // with the last page comes what there is to say about the file, and that was not said
+      if (run.gaveWay && (line === null || last)) {
+        slot.stream = null
+        return null
+      }
       /** @type {Line | null} */
-      const value = line === null ? null : JSON.parse(line)
+      const value = line === null ? null : jsonOf(line)
       if (line === null || value === null || value.page !== number) {
         slot.stream = null
-        const { said, status, signal } = await this.end(stream.run)
+        const { said, status, signal } = await run.finish()
         throw value?.error ? errorOf(value.error.code, value.error.message) : errorOfAll(said, status, signal)
       }
+      if (stream.at === 0) await sameFile(this.source)
       /** @type {Message[]} */
       const problems = []
+      const problem = value.error && { partial: true, code: value.error.code, text: `page ${number}: ${value.error.message}` }
       // without a result there is an error to say it
-      if (value.error && value.result !== null) problems.push({ partial: true, code: value.error.code, text: `page ${number}: ${value.error.message}` })
-      const entry = { number, line, value, afterPrevious: number === 1 || stream.before === number - 1, problems }
+      if (problem && value.result !== null) problems.push(problem)
+      const entry = { number, line, value, afterPrevious: number === 1 || stream.before === number - 1, problems, trouble: stream.trouble }
       stream.before = number
-      if (stream.at === stream.pending.length) {
+      stream.trouble = problem ? [problem] : []
+      stream.at++
+      if (last) {
         slot.stream = null
-        const { said } = await this.end(stream.run)
+        const { said, status, signal } = await run.finish()
+        if (status !== 0 && status !== 6 && value.result !== null) throw errorOfAll(said, status, signal)
         // the troubles of single pages came with their lines
-        problems.push(...messagesOf(said.filter((m) => m.kind !== 'error' || !isAboutPages(m))))
-      } else stream.run.hold(false)
+        problems.push(...messagesOf(said, status).filter((m) => !m.partial || !isAboutPages(m)))
+      }
       return entry
     }
 
@@ -292,7 +324,6 @@ module.exports = (runs) => {
       const { run } = slot.stream
       slot.stream = null
       await run.stop()
-      this.live.delete(run)
     }
 
     /** Lets go of what is not in use. */
@@ -319,10 +350,10 @@ module.exports = (runs) => {
       this.closed = true
       forgotten.unregister(this)
       this.forget()
+      for (const one of [...this.owner.waiting]) one.fail(new PdfbloodError('the PDF was closed', 'closed'))
       await Promise.all([...this.live].map((run) => run.stop()))
-      this.live.clear()
       this.slots.clear()
-      this.source = { path: null, data: null }
+      this.source = { path: null, data: new Uint8Array(0), mark: null }
     }
   }
 
@@ -360,6 +391,7 @@ module.exports = (runs) => {
     /** @param {Box} box */
     crop (box) {
       const [x0, top, x1, bottom] = box
+      if (![x0, top, x1, bottom].every(Number.isFinite) || x0 >= x1 || top >= bottom) throw new UsageError('a box is [x0, top, x1, bottom], from its left upper corner to its right lower one', 'bad_crop')
       return new Page(this.#file, this.pageNumber, [x0, top, x1, bottom])
     }
 
@@ -400,7 +432,10 @@ module.exports = (runs) => {
     }
 
     async continuesPage () {
-      return (await this.#file.page(['tables'], this.pageNumber, true)).continues_page ?? null
+      const line = await this.#file.page(['tables'], this.pageNumber, true)
+      // when its tables cannot be read, nobody knows
+      this.#result(line)
+      return line.continues_page ?? null
     }
 
     /** @param {import('./index').MarkdownOptions} [options] */
@@ -410,13 +445,13 @@ module.exports = (runs) => {
 
     /** @returns {Promise<import('./index').Link[]>} */
     async links () {
-      return fromJson(JSON.stringify(await this.#get('links')))
+      return camelled(await this.#get('links'))
     }
 
     /** @param {{ look?: boolean | undefined }} [options] */
     async inspect ({ look = false } = {}) {
       const line = await this.#file.page(look ? ['inspect', '--look'] : ['inspect'], this.pageNumber)
-      return fromJson(JSON.stringify({ page: this.pageNumber, ...this.#result(line), ...(line.error ? { error: line.error } : {}) }))
+      return camelled({ page: this.pageNumber, ...this.#result(line), ...(line.error ? { error: line.error } : {}) })
     }
   }
 
@@ -505,17 +540,22 @@ module.exports = (runs) => {
 
   /** @param {import('./index').Source} source @param {import('./index').OpenOptions} [options] */
   async function open (source, options = {}) {
+    options = { ...options }
     options.signal?.throwIfAborted()
+    // A copy, for these bytes are read again with every run of the program, and the caller may have other plans for the memory: as soon as
+    // the call returns, so nothing may wait before this
+    const view = viewOf(source)
+    if (view !== null) source = new Uint8Array(view)
     /** @type {number[] | null} */
     let wanted = null
     if (options.pages !== undefined) {
       wanted = [...new Set(options.pages)].sort((a, b) => a - b)
       if (wanted.length === 0 || !wanted.every((n) => Number.isInteger(n) && n > 0)) throw new UsageError('pages takes the numbers of one or more pages, from 1', 'bad_page_range')
     }
-    const file = new File(await readSource(source), { ...options })
+    const file = new File(await readSource(source, options), options)
     try {
       const first = wanted?.[0] ?? 1
-      const info = JSON.parse(await file.whole(['info', '--json', '--pages', String(first)]))
+      const info = jsonOf(await file.whole(['info', '--json', '--pages', String(first)]))
       if (info.page_count === null) {
         // `info` only says that it is encrypted; the others say why they cannot open it
         await file.page(['text'], first)
@@ -529,7 +569,7 @@ module.exports = (runs) => {
       // the first page is known now
       const { page, error = null, ...result } = info.pages[0]
       const line = JSON.stringify({ page, result: Object.keys(result).length > 0 ? result : null, error })
-      file.slots.set('info', { last: first, entry: { number: first, line, value: null, afterPrevious: false, problems: [] }, stream: null, asked: 0, turn: Promise.resolve() })
+      file.slots.set('info', { last: first, entry: { number: first, line, value: null, afterPrevious: false, problems: [], trouble: [] }, stream: null, asked: 0, turn: Promise.resolve() })
       return new PDF(file, info.encrypted)
     } catch (error) {
       await file.close()

@@ -52,7 +52,9 @@ def differences(path: pathlib.Path) -> "tuple[int, list[str]]":
                 expected = one[what] if what in one else f"error {one['error']['code']}"
                 if get(call) != expected:
                     wrong.append(f"page {n + 1}: {what} differs")
-            if get(lambda: page.continues_page) != pages["tables"][n].get("continues_page"):
+            one = pages["tables"][n]
+            # nobody knows when the tables cannot be read
+            if get(lambda: page.continues_page) != (one.get("continues_page") if "tables" in one else f"error {one['error']['code']}"):
                 wrong.append(f"page {n + 1}: continues_page differs")
         broken = {f"page {p['page']}: {p['error']['message']}" for list_ in pages.values() for p in list_ if "error" in p and len(p) > 2}
         said = {m.text for m in pdf.messages if m.kind == "error"}

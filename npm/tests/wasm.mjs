@@ -12,7 +12,7 @@ import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import zlib from 'node:zlib'
-import { links } from './files.mjs'
+import { links, tooManyRules } from './files.mjs'
 import { answers } from './wasm-calls.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -50,7 +50,7 @@ const files = {
 // a view of memory of its own each: some places look at the whole of it
 const own = Object.fromEntries(Object.entries(files).map(([name, data]) => [name, new Uint8Array(data)]))
 const want = await answers(await import('../lib/index.mjs'), own)
-const packed = JSON.stringify({ files: Object.fromEntries(Object.entries({ ...files, bomb: bomb() }).map(([name, data]) => [name, Buffer.from(data).toString('base64')])) })
+const packed = JSON.stringify({ files: Object.fromEntries(Object.entries({ ...files, bomb: bomb(), rules: tooManyRules(2) }).map(([name, data]) => [name, Buffer.from(data).toString('base64')])) })
 
 const RUN = `
 import { answers, faults } from './wasm-calls.mjs'
@@ -61,6 +61,11 @@ export async function run (lib, packed) {
   return { got, problems: await faults(lib, files), took: Math.round(performance.now() - start) }
 }
 `
+// `require` takes another file, from the package as it is
+const { createRequire } = await import('node:module')
+const required = createRequire(import.meta.url)(path.join(wasm, 'index.js'))
+if (Buffer.compare(await required.fromHtml('<h1>Invoice 17'), await (await import(path.join(wasm, 'node.mjs'))).fromHtml('<h1>Invoice 17')) !== 0) throw new Error('`require` gives something else')
+
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'pdfblood-wasm-'))
 fs.cpSync(wasm, path.join(work, 'wasm'), { recursive: true })
 fs.cpSync(path.join(here, 'wasm-calls.mjs'), path.join(work, 'wasm-calls.mjs'))

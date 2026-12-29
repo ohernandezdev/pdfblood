@@ -22,7 +22,14 @@ fi
 # this checkout, whichever used the folder last
 ln -sfn "$PWD/npm" "$tools/node_modules/pdfblood"
 work=$(mktemp -d "${TMPDIR:-/tmp}/pdfblood-node.XXXXXX")
-trap 'rm -rf "$work"' EXIT
+# each part in a group of its own, so that none goes on without this script
+set -m
+end() {
+  for job in $(jobs -p); do kill -- "-$job" 2> /dev/null || true; done
+  rm -rf "$work"
+}
+trap end EXIT
+trap 'exit 143' TERM INT
 
 running=()
 start() { # NAME COMMAND...
@@ -76,7 +83,8 @@ if [ $# -gt 0 ]; then
   version=$(python3 -I scripts/package_files.py versions)
   packages=("$PWD/build/release/npm/pdfblood-$version.tgz" "$PWD/build/release/npm/pdfblood-$(node -p 'process.platform + "-" + process.arch')-$version.tgz")
   start publint npx --yes publint@0.3.25 "${packages[0]}" --strict
-  start types-wrong npx --yes @arethetypeswrong/cli@0.18.6 "${packages[0]}"
+  # but for the module itself, a file which every bundler gives another type
+  start types-wrong npx --yes @arethetypeswrong/cli@0.18.6 "${packages[0]}" --exclude-entrypoints pdfblood.wasm
   for engine in "$@"; do start "installed-${engine%% *}" installed $engine; done
 fi
 

@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Tries the npm packages that scripts/package.sh made in the places that docs/node.md names, each as it says there. Linux on x86-64.
 #
-#   scripts/package_test_places.sh [bundles|next|workers|browser|deno|electron|alpine|lambda]...       all of them without a name, side by side
+#   scripts/package_test_places.sh [bundles|jest|next|workers|browser|deno|electron|alpine|lambda]...       all of them without a name, side by side
 #
-# CHROMIUM names a headless Chromium: without it, what was bundled for browsers is only built. # Needs Docker for the last two, and for Lambda on arm64 its emulation (qemu). Packages and images come from the network. The images
+# CHROMIUM names a headless Chromium: without it, what was bundled for browsers is only built.
+# Needs Docker for the last two, and for Lambda on arm64 its emulation (qemu). Packages and images come from the network. The images
 # stay; the containers and the folder it works in are removed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
-[ $# -gt 0 ] || set -- bundles next workers browser deno electron alpine lambda
+[ $# -gt 0 ] || set -- bundles jest next workers browser deno electron alpine lambda
 version=$(python3 -I scripts/package_files.py versions)
 # the packages are tested with their own program
 unset PDFBLOOD_BINARY
@@ -45,7 +46,7 @@ is() { # WHAT WANTED GOT
 use="const pdf = await open(await fromHtml('<h1>Invoice 17</h1>')); console.log(await pdf.page(1).extractText()); await pdf.close()"
 
 try_bundles() {
-  project "$work/bundles" esbuild@0.28.2
+  project "$work/bundles" esbuild@0.28.2 webpack@5.114.4 webpack-cli@8.0.0
   # esbuild's own program is a package beside it, as ours is
   echo "import { fromHtml, open } from 'pdfblood'; (async () => { $use })()" > server.mjs
   echo "const { fromHtml, open } = require('pdfblood'); (async () => { $use })()" > server.cjs
@@ -55,9 +56,28 @@ try_bundles() {
     cp node_modules/pdfblood-linux-x64/pdfblood "$work/dist-$format/"
     (cd "$work/dist-$format" && is "esbuild, $format, the program beside the bundle" "Invoice 17" "$(node server.* 2>&1)")
   done
+  local kind
+  for kind in mjs cjs; do
+    npx webpack --mode production --target node --entry ./server.$kind --output-path "$work/webpack-$kind" > webpack.log 2>&1 || { cat webpack.log; return 1; }
+    is "webpack for Node.js, $kind, without a warning" "compiled successfully" "$(cat webpack.log)"
+    cp node_modules/pdfblood-linux-x64/pdfblood "$work/webpack-$kind/"
+    (cd "$work/webpack-$kind" && is "webpack for Node.js, $kind" "Invoice 17" "$(node main.js 2>&1)")
+  done
+  echo "const { fromHtml, open } = require('pdfblood/wasm'); (async () => { $use })()" > wasm.cjs
+  is "WebAssembly with require" "Invoice 17" "$(node wasm.cjs 2>&1)"
   mkdir "$work/dist-alone"
   npx esbuild server.cjs --bundle --platform=node --log-level=error --outfile="$work/dist-alone/server.cjs"
   (cd "$work/dist-alone" && is "esbuild, without the program" "in a bundle: leave pdfblood out of it" "$(node server.cjs 2>&1)")
+}
+
+try_jest() {
+  project "$work/jest" jest@30 jest-environment-jsdom@30
+  echo "test('reads', async () => { const { fromHtml, open } = require('pdfblood'); const pdf = await open(await fromHtml('<h1>Invoice 17</h1>'))
+    expect(await pdf.page(1).extractText()).toBe('Invoice 17'); await pdf.close() })" > a.test.js
+  is "Jest" "1 passed" "$(npx jest --testEnvironment node 2>&1)"
+  # with the setting that the docs have for it
+  echo "module.exports = { testEnvironment: 'jsdom', $(grep -o "testEnvironmentOptions: { customExportConditions: \['node'\] }" "$root/docs/node.md") }" > jest.config.js
+  is "Jest with jsdom" "1 passed" "$(npx jest 2>&1)"
 }
 
 try_next() {

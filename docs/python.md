@@ -128,7 +128,8 @@ Table 88 108 116 119
 `page.extract_tables()` gives the tables of a page, each a list of rows, each a list of cells. A cell is a string, or `None` where
 there is none, such as under a heading that spans several columns. `page.extract_table()` gives the largest one, or `None`.
 
-`page.continues_page` says that the first table of a page goes on from the last one of the page before. Nothing is joined for you:
+`page.continues_page` says that the first table of a page goes on from the last one of the page before. It raises when the tables of
+the page cannot be read, and warns when those of the page before cannot. Nothing is joined for you:
 
 ```python
 import csv
@@ -412,6 +413,9 @@ with pdfblood.open("warn-report.pdf") as pdf:
 invalid_pdf - not a PDF: it has no objects
 56674 characters, 0 messages
 ```
+
+A call gives its whole result or an exception, never a part as if that were all. A path is read again when more is asked for; when there is another file by
+then, that is a `PdfbloodError` with the code `io_error`, and never a mixture of both.
 
 What is wrong with a page is said when the page is read. What is good to know about the pages read in one run comes with the last
 of them, so it can be missed by who stops halfway.

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 import warnings
-from typing import List, NamedTuple, Optional, Type
+from typing import Any, List, NamedTuple, Optional, Type, Union
 
 
 class PdfbloodError(Exception):
@@ -65,13 +66,32 @@ PASSWORD_WORDS = {
 }
 
 
-def parse(errors: bytes) -> List[Message]:
+# what the command says to do, in the words of this package
+OUR_WORDS = {"pdfblood form FILE lists them": "read_form lists them", "(--allow DIR lets a folder in)": "(`allow` lets a folder in)"}
+
+
+def parse(errors: bytes, status: int, lost: str = "error") -> List[Message]:
+    """What was said. `lost` is the kind of message that says that something is missing; when the status says so and no message does,
+    that is said."""
     found = []
     for line in errors.decode("utf-8", "replace").split("\n"):
         match = LINE.fullmatch(line.rstrip("\r"))
         if match:
-            found.append(Message(match[1], match[2] or "", match[3]))
+            text = match[3]
+            for words, better in OUR_WORDS.items():
+                text = text.replace(words, better)
+            found.append(Message(match[1], match[2] or "", text))
+    if status == 6 and not any(m.kind in ("error", lost) for m in found):
+        found.append(Message("error", "", "something is missing, and pdfblood did not say what"))
     return found
+
+
+def json_of(data: Union[bytes, str]) -> Any:
+    """What is not whole, or no JSON at all, is a fault of the program and never a result."""
+    try:
+        return json.loads(data)
+    except ValueError as cause:
+        raise PdfbloodError("what pdfblood gave is not whole") from cause
 
 
 def is_about_pages(message: Message) -> bool:
