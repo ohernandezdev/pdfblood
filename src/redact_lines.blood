@@ -341,7 +341,7 @@ const LINE_MIDDLE: u8 = 2
 /// How a text stands in the narrowest box around it, a drawn one, the space between two rules, or that of a field: at its left side, at its right side or in
 /// the middle, and the place of that. None where there is no box, or where it does not say.
 @inline(never)
-priv fn LineEdges.hold_in_box(e: LineEdges, page: PageContent, around: Option<Box4>, c: Char, from: f64, to: f64, size: f64) -> Option<(u8, f64)> {
+priv fn LineEdges.hold_in_box(e: LineEdges, page: PageContent, around: Option<Box4>, c: Char, from: f64, to: f64, size: f64, mut unsure: bool) -> Option<(u8, f64)> {
     let y = (c.top + c.bottom) * 0.5
     let some = 0.3 * size
     let pad = 1.5 * size
@@ -380,6 +380,9 @@ priv fn LineEdges.hold_in_box(e: LineEdges, page: PageContent, around: Option<Bo
             left = .Some(b.x0)
             right = .Some(b.x1)
         }
+        // with margins as wide as this it can as well be one that is always there, which the text nearly fills
+        let least = std.f64.min(from - b.x0, b.x1 - to)
+        unsure = unsure || least > 0.9 * size && from - b.x0 < pad && b.x1 - to < pad
     }
     let .Some(x0) = left else { return .None }
     let .Some(x1) = right else { return .None }
@@ -705,7 +708,7 @@ priv fn cells_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, r: LineR
             next = r.to.to_u64()
         }
         // a wide gap by itself is none between columns: some blanks, or a part that stands so far behind this one
-        if is_anchored(page, trace, lines, e, g.1, next, r) && (g.0 >= WIDER * usual || is_column(e, at, r, false)) {
+        if is_anchored(page, trace, lines, e, g.1, next, r) && (g.0 >= WIDER * usual || is_column(e, at, r, false) || g.2 && is_shared(page, trace, lines, e, g.1, next, r)) {
             out.push(g.1)
         }
     }
@@ -874,7 +877,7 @@ priv fn with_joined(page: PageContent, trace: Vec<Trace>, move lines: LineRuns, 
 
 /// Whether a spacing is one that was reckoned to make a line fit: hardly any line has it, and it is no half or whole point.
 priv fn is_fitted(count: Map<i64, u64>, v: f64) -> bool {
-    std.f64.abs(v * 2.0 - std.f64.round(v * 2.0)) > 0.002 && (count.lookup(spacing_key(v)) ?? 0) <= 3
+    std.f64.abs(v * 2.0 - std.f64.round(v * 2.0)) > 0.0002 && (count.lookup(spacing_key(v)) ?? 0) <= 3
 }
 
 /// Finds lines whose letters were stretched to fit, as no other line is: how much they were says how long all of it was.
@@ -1338,10 +1341,33 @@ priv fn ScenePlan.set_lines(mut plan: ScenePlan, page: PageContent, trace: Vec<T
                     floor = std.f64.max(floor, origin_of(page.chars[i], trace[i]) + advance_of(page.chars[i]))
                 }
             }
+            plan.running = plan.running || is_running(edges, r)
             plan.measured = plan.measured || tells_below(page, trace, lines.members.view_of()[cells[n]..end], gone, edges, r)
             plan.set_anew(page, trace, lines.members.view_of()[cells[n]..end], gone, labels, edges, r, leads && n == 0, floor, next, look)
         }
     }
+}
+
+/// Whether a line is full and the text goes on in the one below: as many words stand in it as there was room for.
+@inline(never)
+priv fn is_running(e: LineEdges, r: LineRun) -> bool {
+    // forty letters or so: the entries of a list are shorter
+    if r.end - r.start < 20.0 * r.size {
+        return false
+    }
+    let below = false
+    let most = r.end
+    for i in 0..e.starts.len() {
+        let s = e.starts[i]
+        let far = s.1 - r.base
+        // the first line of a paragraph can begin further in
+        if s.3 != r.direction || s.2 == r.line || std.f64.abs(far) > 12.0 * r.size || std.f64.abs(s.0 - r.start) > 4.0 * r.size {
+            continue
+        }
+        below = below || far > 0.5 * r.size && far < 2.5 * r.size
+        most = std.f64.max(most, e.ends[i].0)
+    }
+    below && r.end > most - 8.0 * r.size
 }
 
 /// Whether another line nearby begins just where a text that goes ends, and no third one does.
@@ -1475,7 +1501,7 @@ priv fn ScenePlan.set_anew(mut plan: ScenePlan, page: PageContent, trace: Vec<Tr
     // where the line stands among the others: what it is held by, and the place of that
     let held = LINE_START
     let hold = old_start
-    let in_box: Option<(u8, f64)> = if r.direction == 0 && !plan.slanted { edges.hold_in_box(page, look.around, page.chars[first], old_start + g.x_shift, old_end + g.x_shift, size) } else { .None }
+    let in_box: Option<(u8, f64)> = if r.direction == 0 && !plan.slanted { edges.hold_in_box(page, look.around, page.chars[first], old_start + g.x_shift, old_end + g.x_shift, size, mut plan.measured) } else { .None }
     if in_box is .Some(h) {
         in_box = .Some((h.0, h.1 - g.x_shift))
     }

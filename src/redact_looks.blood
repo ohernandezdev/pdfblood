@@ -36,8 +36,6 @@ priv struct LookFace {
     own: Vec<Vec<u8>> = []
     codes: Vec<(u32, u32)> = []
     encoded: bool = false
-    /// It has a map of characters.
-    mapped: bool = false
     /// Of others: the glyph of each number, two bytes each; else they are the same.
     table: Vec<u8> = []
     by_cid: Map<u32, u32> = []
@@ -60,8 +58,55 @@ pub struct GlyphLooks {
     seen: Vec<(u32, u64)> = []
     /// Bytes of font programs that are kept.
     kept: u64 = 0
-    /// The font of each in `list`.
-    dicts: Vec<u32> = []
+    /// The fonts, and whether they have a map of characters.
+    dicts: Vec<(u32, bool)> = []
+    /// Faces by what they are read from: some programs write the fonts anew for each page, with one program for all.
+    same: Map<u64, u32> = []
+}
+
+/// A number for all that a face is read from; none for a font that has no program, or draws its letters.
+@inline(never)
+priv fn look_key(mut doc: Document, f: Font) -> Option<u64> {
+    let (holder, descriptor) = font_parts(mut doc, f.dict)
+    let program: u32 = 0
+    for key in ["FontFile2", "FontFile3", "FontFile"] {
+        let h = doc.get(descriptor, key)
+        program = if program == 0 && doc.objs.kind(h) == .Stream { h } else { program }
+    }
+    if program == 0 || f.drawn {
+        return .None
+    }
+    let parts: Vec<u8> = []
+    put_ref(mut parts, program)
+    put_ref(mut parts, doc.resolve(descriptor))
+    if f.composite {
+        put_ref(mut parts, doc.resolve(holder))
+    }
+    parts.push_bytes(doc.objs.bytes(doc.get(f.dict, "Subtype")))
+    parts.push('/')
+    parts.push_bytes(doc.objs.bytes(doc.get(f.dict, "BaseFont")))
+    let encoding = doc.get(f.dict, "Encoding")
+    if doc.objs.kind(encoding) == .Dict {
+        parts.push('<')
+        parts.push_bytes(doc.objs.bytes(doc.get(encoding, "BaseEncoding")))
+        let list = doc.get(encoding, "Differences")
+        for i in 0..std.num.min(doc.objs.array_len(list), 1000) {
+            let one = doc.item(list, i)
+            parts.push('/')
+            if doc.objs.kind(one) == .Name {
+                parts.push_bytes(doc.objs.bytes(one))
+            } else {
+                parts.push(' ')
+                put_number(mut parts, doc.objs.number(one) ?? 0.0)
+            }
+        }
+    } else if doc.objs.kind(encoding) == .Name {
+        parts.push('=')
+        parts.push_bytes(doc.objs.bytes(encoding))
+    } else {
+        put_ref(mut parts, encoding)
+    }
+    .Some(std.hash.xxh64(parts.view_of(), 21))
 }
 
 const MOST_KEPT: u64 = 400_000_000
@@ -80,7 +125,6 @@ priv fn LookFace.read(mut doc: Document, f: Font) -> LookFace {
             out.data = doc.decode_stream(program, doc.limits.stream).data
         }
     }
-    out.mapped = doc.objs.kind(doc.get(f.dict, "ToUnicode")) == .Stream
     if !f.composite {
         let (names, _) = encoding_names(mut doc, f.dict)
         out.names = names
@@ -323,16 +367,24 @@ pub fn GlyphLooks.of(mut l: GlyphLooks, mut doc: Document, f: Font, cid: u32, te
             face = k
         } else {
             face = l.list.len().to_u32()
-            let new = LookFace.read(mut doc, f)
-            l.kept += new.data.len()
-            if l.kept > MOST_KEPT {
-                doc.limit_hits += 1
-                new.data.clear()
-                new.kind = FACE_NONE
+            let key = look_key(mut doc, f)
+            if key is .Some(k) && l.same.lookup(k) is .Some(known) {
+                face = known
+            } else {
+                let new = LookFace.read(mut doc, f)
+                l.kept += new.data.len()
+                if l.kept > MOST_KEPT {
+                    doc.limit_hits += 1
+                    new.data.clear()
+                    new.kind = FACE_NONE
+                }
+                l.list.push(move new)
+                if key is .Some(k) {
+                    l.same.insert(k, face)
+                }
             }
             l.faces.insert(f.dict, face)
-            l.list.push(move new)
-            l.dicts.push(f.dict)
+            l.dicts.push((f.dict, doc.objs.kind(doc.get(f.dict, "ToUnicode")) == .Stream))
         }
         let (program, named, draws) = l.list[face.to_u64()].look(cid)
         let sure = [program, named]
@@ -500,8 +552,13 @@ priv fn off_widths(letters: Vec<(u32, f64)>) -> Option<f64> {
 pub fn GlyphLooks.doubted(l: GlyphLooks) -> (u64, Vec<u64>) {
     let total: u64 = 0
     let pages: Vec<u64> = []
-    for f in 0..l.list.len() {
-        let dict = l.dicts[f]
+    let of_font: Map<u32, Vec<u32>> = []
+    for k in 0..l.looks.len() {
+        let list = of_font.remove(l.looks[k].font) ?? []
+        list.push(k.to_u32())
+        of_font.insert(l.looks[k].font, list)
+    }
+    for (dict, mapped) in l.dicts {
         let letters: Vec<(u32, f64)> = []
         let count: u64 = 0
         // letters that nothing vouches for but the font's own word, signs among them, and how many follow on by one
@@ -510,8 +567,10 @@ pub fn GlyphLooks.doubted(l: GlyphLooks) -> (u64, Vec<u64>) {
         let steps: u64 = 0
         let before: u32 = 0
         let of: u64 = 0
-        for k in l.looks {
-            if k.font != dict || k.count == 0 || k.char <= 32 {
+        let own = of_font.remove(dict) ?? []
+        for at in own {
+            let k = l.looks[at.to_u64()]
+            if k.count == 0 || k.char <= 32 {
                 continue
             }
             count += k.count
@@ -526,7 +585,6 @@ pub fn GlyphLooks.doubted(l: GlyphLooks) -> (u64, Vec<u64>) {
             }
             before = k.char
         }
-        let mapped = l.list[f].mapped
         let bad = if off_widths(letters) is .Some(off) {
             off > (if letters.len() < 8 { 0.25 } else if unsure > of / 2 && !mapped { 0.14 } else { 0.2 })
         } else {

@@ -783,7 +783,8 @@ priv fn runs_with_gap(chars: [Char], some: Vec<u32>, gap: f64) -> LineRuns {
 
 /// The orders in which a page is searched.
 @inline(never)
-pub fn page_orders(chars: [Char], lines: LineRuns) -> PageOrders {
+pub fn page_orders(page: PageContent, lines: LineRuns) -> PageOrders {
+    let chars = page.chars.view_of()
     let drawn: Vec<u32> = []
     for i in 0..chars.len() {
         drawn.push(i.to_u32())
@@ -800,9 +801,137 @@ pub fn page_orders(chars: [Char], lines: LineRuns) -> PageOrders {
     if cells.runs.len() > lines.runs.len() {
         out.lists.push(down_columns(cells))
     }
+    let rest = without_numbers(page, lines)
+    if rest.len() > 0 {
+        out.lists.push(rest)
+    }
+    let turns = for c in chars {
+        if is_turned(page, c) {
+            break true
+        }
+    } else {
+        false
+    }
+    for which in 1..(if turns { out.lists.len() } else { 0 }) {
+        out.lists.push(from_the_right(page, out.lists[which]))
+    }
     let slanted = slanted_order(chars)
     if slanted.len() > 0 {
         out.lists.push(slanted)
+    }
+    out
+}
+
+/// Whether a character is of a script that is written from right to left.
+priv fn is_turned(page: PageContent, c: Char) -> bool {
+    if c.len < 2 {
+        return false
+    }
+    let b = page.text[c.at.to_u64()]
+    let next = page.text[c.at.to_u64() + 1]
+    // U+0590 to U+08FF, and the forms of their letters at U+FB1D to U+FDFF and U+FE70 to U+FEFC
+    b >= 0xd6 && b <= 0xdf || b == 0xe0 && next < 0xa4 || c.len > 2 && b == 0xef && (next >= 0xac && next <= 0xb7 || next == 0xb9 && page.text[c.at.to_u64() + 2] >= 0xb0 || next == 0xba || next == 0xbb && page.text[c.at.to_u64() + 2] < 0xbd)
+}
+
+/// The same order with the parts of each line that are written from right to left read so. Figures and Latin words in them stay as they are.
+@inline(never)
+priv fn from_the_right(page: PageContent, order: Vec<u32>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let from: u64 = 0
+    while from < order.len() {
+        if order[from] >= MARK_PIECE {
+            out.push(order[from])
+            from += 1
+            continue
+        }
+        // a line, and where its letters of such a script begin and end
+        let first = page.chars[order[from].to_u64()]
+        let to = from
+        let a = order.len()
+        let b = from
+        while to < order.len() && order[to] < MARK_PIECE {
+            let c = page.chars[order[to].to_u64()]
+            if c.direction != first.direction || std.f64.abs(line_place(c).2 - line_place(first).2) > SAME_LINE * em_of(first) || to > from && line_place(c).0 < line_place(page.chars[order[to - 1].to_u64()]).0 - em_of(first) {
+                break
+            }
+            if is_turned(page, c) {
+                a = std.num.min(a, to)
+                b = to + 1
+            }
+            to += 1
+        }
+        to = std.num.max(to, from + 1)
+        for k in from..std.num.min(a, to) {
+            out.push(order[k])
+        }
+        let k = b
+        while a < b && k > a {
+            // the last word that is not turned, whole
+            let start = k - 1
+            if !is_turned(page, page.chars[order[start].to_u64()]) && !is_blank(char_text(page, order[start].to_u64())) {
+                while start > a && !is_turned(page, page.chars[order[start - 1].to_u64()]) && !is_blank(char_text(page, order[start - 1].to_u64())) {
+                    start -= 1
+                }
+            }
+            for i in start..k {
+                out.push(order[i])
+            }
+            k = start
+        }
+        for k in std.num.max(b, std.num.min(a, to))..to {
+            out.push(order[k])
+        }
+        from = to
+    }
+    out
+}
+
+/// The lines across the page without the numbers that count them, as papers for a court have them; empty when there are none.
+@inline(never)
+priv fn without_numbers(page: PageContent, lines: LineRuns) -> Vec<u32> {
+    // for each line that begins with a number: that, and its place in the members
+    let found: Vec<(u64, u64, u64)> = []
+    let line = 0xffffffffu32
+    for r in lines.runs {
+        if r.line == line || r.direction != 0 {
+            continue
+        }
+        line = r.line
+        let k = r.from.to_u64()
+        while k < r.to.to_u64() && is_blank(char_text(page, lines.members[k].to_u64())) {
+            k += 1
+        }
+        let from = k
+        let number: u64 = 0
+        while k < r.to.to_u64() && k < from + 3 && ends_in_figure(page, lines.members[k].to_u64()) {
+            number = number * 10 + (char_text(page, lines.members[k].to_u64())[0] - '0').to_u64()
+            k += 1
+        }
+        if k > from && k < r.to.to_u64() && (is_blank(char_text(page, lines.members[k].to_u64())) || line_place(page.chars[lines.members[k].to_u64()]).0 - line_place(page.chars[lines.members[k - 1].to_u64()]).1 > 0.2 * r.size) {
+            found.push((number, from, k))
+        }
+    }
+    // three that count up in a row
+    let drop: Map<u32, bool> = []
+    let n: u64 = 1
+    for i in 1..found.len() {
+        n = if found[i].0 == found[i - 1].0 + 1 { n + 1 } else { 1 }
+        if n >= 3 {
+            for j in (if n == 3 { i - 2 } else { i })..i + 1 {
+                for k in found[j].1..found[j].2 {
+                    drop.insert(lines.members[k], true)
+                }
+            }
+        }
+    }
+    if drop.len() == 0 {
+        return []
+    }
+    let out: Vec<u32> = []
+    for i in lines.members {
+        if !drop.contains(i) {
+            out.push(i)
+        }
     }
     out
 }
@@ -951,6 +1080,11 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: Letters) {
         if have {
             let a = line_place(last)
             let b = line_place(c)
+            if b.0 < a.0 && (is_turned(page, c) || is_turned(page, last)) && c.direction == last.direction {
+                // from right to left the next one ends where the last one begins
+                a.1 = b.1
+                b.0 = a.0
+            }
             if c.direction == 4 && last.direction == 4 {
                 // their boxes overlap, and are as high as they are long and wide together
                 let (dx, dy) = step_between(last, c)

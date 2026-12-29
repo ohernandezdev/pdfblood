@@ -643,8 +643,9 @@ pdfblood redact chart.pdf --from finds.json -o clean.pdf
 | `--text WORDS` | one text; can be given again. It stays in the history of the shell and other users of the computer can see it while the command runs: a file or `-` does neither |
 | `--profile NAME`, `--types LIST`, `--sure LEVEL` | personal data as [pii](#pii) finds it, from `medium` on; what is less sure is counted and stays |
 | `--from FINDS.json` | the finds of `pii --json`, or what you left of them. A list of another file is refused |
-| `--everywhere` | with the two before: also the places where a value that was found may mean something else, see below |
-| `--area PAGE:X0,TOP,X1,BOTTOM` | a box in points from the upper left corner, in the coordinates of `words`; `2-5:0,0,612,60` for several pages |
+| `--everywhere` | also the places where a value that was found may mean something else, and longer words that hold a given text, see below |
+| `--area PAGE:X0,TOP,X1,BOTTOM` | a box in points from the upper left corner of the page before cropping, in the coordinates of `words`; `2-5:0,0,612,60` for several pages |
+| `--under-boxes` | all that lies under filled boxes that somebody drew over text or pictures: for files that were blacked out by drawing |
 | `--mark black`, `label` or a word | black (default), the kind such as `[SSN]`, or your word in all of them |
 | `--keep-last N` | 1 to 4 figures or letters at the end of each text stay |
 | `--keep-places` | nothing else on the page moves; see below |
@@ -652,7 +653,8 @@ pdfblood redact chart.pdf --from finds.json -o clean.pdf
 
 **What counts as the same text.** Case, accents, blanks and signs do not matter: `123-45-6789` also is `123 45 6789`, and `José Núñez` is `JOSE NUNEZ`. A text is found over the end of a line, a column or
 a page, over fields and notes, letter by letter, on slanted lines, and hidden under other things. A name of two to four words is found with the last word first too (`Roe, Jane`). Words count only
-whole: `Roe` does not touch `Monroe`. A number of six figures or more goes also from inside a longer one. **Other forms of a name are not found by `--text`**: give `J. Roe`, `Jane M. Roe` and
+whole: `Roe` does not touch `Monroe`, nor `the Roes`; such longer words are counted and told with their pages, and `--everywhere` takes them. In scripts that put no blanks between words, such as Chinese, Japanese, Korean and Thai, a text goes wherever its letters stand.
+Letters that look like others, such as a Cyrillic `а`, count as those. In addresses of mail and pages a name is found as `jroe` and `janeroe` too. What marks in the file say of the letters (`ActualText`, also in pieces) is read as well as the letters. A number of six figures or more goes also from inside a longer one. **Other forms of a name are not found by `--text`**: give `J. Roe`, `Jane M. Roe` and
 `Roe` by themselves. When single words of a removed text still stand somewhere, that is said, with the pages.
 Signs around a text go with it when they belong to nothing else: the brackets of `(555) 010-0199`, a `#` before a number.
 
@@ -680,14 +682,17 @@ programs that differ in the name alone, 14 came out the same to the byte; in the
 
 | what stays | what it tells |
 |---|---|
-| marks in slanted text, on scans, and with `--keep-places` | they are as wide as the text was. That is enough to pick a name out of 300. pdfblood says so when it occurs |
-| where the lines of a paragraph break, and columns that a program made as wide as what stood in them | about how long the text was: neither is changed |
+| marks on scans, and with `--keep-places` | they are as wide as the text was. That is enough to pick a name out of 300. pdfblood says so when it occurs |
+| what stands beside, around or below a removed text and kept its place or its size because of it: a column as wide as what stood in it, a text far behind it that no other line explains, a line that begins where the text ended, a line of which nothing says how it is set | the same. Standard error names the pages |
+| where the lines of a paragraph break | a little of how long the text was, one to three bits of ten. Said in a note |
 | how many marks there are, and what the words around them say | nobody can hide that |
 
 **What it cannot do**
 
 - Text in pictures and scans is not read. A text that was recognised in a scan goes with the pixels under it, but only where the recognition was right. Pages with pictures are named: a person has to look.
 - Text drawn as shapes, without letters, is not known as text. `--area` removes it.
+- A font can draw other letters than all of its tables say, as some protections against copying do. No table of the file shows that, so such a text is not found.
+- Initials, nicknames and descriptions of a removed person stay: `JR` in a circle beside the name, "the plaintiff's sister".
 - Letters whose font does not say what they are cannot be compared. They are counted, their pages named, and the status is 6.
 - A text under an `--area` goes from that place only. Name it with `--text-file` too when it stands elsewhere.
 - The new file has no tags, so screen readers have less to go by.
