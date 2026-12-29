@@ -83,13 +83,16 @@ module.exports = (node) => {
 
   function leave () {
     for (const run of working) run.kill()
+    // the programs were told to end, and on a busy computer it takes them a moment: meanwhile they may still put a file there
+    const end = performance.now() + PATIENCE
     for (const folder of folders) {
-      // a program that was killed a moment ago may still put a file there
-      for (let i = 0; i < 40; i++) {
+      for (;;) {
         try {
           fs.rmSync(folder, { recursive: true, force: true })
-          break
-        } catch { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5) }
+        } catch { /* as below */ }
+        // From Node.js 24 on it stops without an error when a file gets another name meanwhile
+        if (!fs.existsSync(folder) || performance.now() > end) break
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5)
       }
     }
   }
@@ -306,8 +309,10 @@ module.exports = (node) => {
       for (const one of /** @type {{ ref?: () => void, unref?: () => void, destroyed?: boolean }[]} */ ([child, child.stdout, child.stderr, child.stdin])) {
         // a pipe that is closed would remember each of these until it is opened, which it never is
         if (!one || one.destroyed) continue
-        if (asked) one.ref?.()
-        else one.unref?.()
+        try {
+          if (asked) one.ref?.()
+          else one.unref?.()
+        } catch { /* Deno does not take this for a program that has just ended */ }
       }
       if (asked) ahead.delete(this)
       else {
