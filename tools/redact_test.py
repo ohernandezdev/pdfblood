@@ -1148,6 +1148,12 @@ def test_first_letters():
         pages(["Seen: Q. Vexmoor"], ["Mail quillon.vexmoor@example.org"], ["Nobody"])
         r = redact(f"first letters: {given}, no whole name", "first.pdf", "first.out.pdf", "--text", given, status=6)
         check(f"first letters: {given}, no whole name, text", "Q. Vexmoor" in run("text", "first.out.pdf").stdout.decode() and b"on page 1" in r.stderr, r.stderr)
+    # two short forms with a comma between are no surname with a first name behind it
+    for whole in (False, True):
+        pages(["Q Vexmoor, Quillon V. was here"], ["Quillon Vexmoor" if whole else "Nobody"])
+        redact(f"first letters: two short forms, {whole}", "first.pdf", "first.out.pdf", "--text", "Quillon Vexmoor", status=0 if whole else 6)
+        left = run("text", "first.out.pdf").stdout.decode()
+        check(f"first letters: two short forms, {whole}, text", ("Q Vexmoor, Quillon V. was" in left) != whole and ("Quillon" in left) != whole, left)
     # two people of the list with one letter and one surname; and what only looks like a short form
     pages(["Quillon Vexmoor and Q. Vexmoor"], ["Nobody"])
     (WORK / "first.txt").write_text("Vexmoor, Quillon\nVexmoor, Quentin\n")
@@ -1699,6 +1705,15 @@ def test_page_shown_twice():
     check("a page shown twice, said", b"page 2 shows the same as a page with an area" in r.stderr and run("text", "twice.out.pdf").stdout.count(b"Vexmoor") == 1, r.stderr)
     r = redact("a page shown twice, both", "twice.pdf", "twice.out.pdf", "--area", "1-2:60,70,300,110")
     check("a page shown twice, both, said", b"shows the same" not in r.stderr and b"Vexmoor" not in run("text", "twice.out.pdf").stdout, r.stderr)
+
+
+def test_heads_of_columns():
+    """Two heads that go as one text: the third, in the middle of its column, stays over it, though it shares no edge with what is below."""
+    rows = [[(60.4, "Jane"), (91.2, "Roe"), (127.3, "Value")]] + [[(58.2, a), (89.5, b), (122.8, c)] for a, b, c in (("Rory", "NO", "0.0"), ("Sal", "SPX", "787.55"), ("Chi", "CH", "82.0"))]
+    page_doc(lines_of([(x, 700 - 32 * k, t) for k, row in enumerate(rows) for x, t in row], 11)).write("heads.pdf")
+    redact("heads of columns", "heads.pdf", "heads.out.pdf", "--text", "Jane Roe")
+    at = [float(l.split("\t")[1]) for l in run("chars", "heads.out.pdf").stdout.decode().splitlines() if l.split("\t")[5] == "V"]
+    check("heads of columns, the third", len(at) == 1 and abs(at[0] - 127.3) < 1, at)
 
 
 def test_order_of_messages():

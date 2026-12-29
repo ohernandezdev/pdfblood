@@ -303,12 +303,23 @@ priv fn Person.are_two(p: Person, l: TextLetters, i: u64, to: u64) -> bool {
     l.word_in(to, e, "and or y e et und") || l.is_large_at(to) && !is_figure(l.codes[to]) && e - to > 1 && !p.has_middle(l, to, e) && !l.word_in(to, e, PERSON_ENDINGS) && !l.word_in(to, e, OTHER_LABELS)
 }
 
+/// Whether a surname at `i` has the first letter of the name before it, and the first name that ends at `to` that of the surname behind it: `Q Vexmoor,
+/// Quillon V.` are two short forms, and no surname with a first name behind it.
+priv fn Person.are_short_pair(p: Person, l: TextLetters, i: u64, to: u64) -> bool {
+    let apart = SIGN_COMMA | SIGN_COLON | SIGN_ELSE | SIGN_WIDE
+    if p.given.len() < 2 || i == 0 || to >= l.codes.len() || l.signs_at(i) & apart != 0 || l.signs_at(to) & (apart | SIGN_STOP) != 0 {
+        return false
+    }
+    let a = l.word_before(i)
+    i - a == 1 && l.codes[a] == p.given[0] && l.is_large_at(a) && l.word_end(to) == to + 1 && l.codes[to] == p.last[0] && l.is_large_at(to) && !p.has_middle(l, to, to + 1)
+}
+
 /// The same for all names that have these two words, of which the surname stands at `from`.
 @inline(never)
 pub fn Wanted.end_of_name(w: Wanted, l: TextLetters, from: u64, to: u64, people: Vec<u32>) -> Option<u64> {
     let best: Option<u64> = .None
     for k in people {
-        if w.people[k.to_u64()].are_two(l, from, to) {
+        if w.people[k.to_u64()].are_two(l, from, to) || w.people[k.to_u64()].are_short_pair(l, from, to) {
             continue
         }
         if w.people[k.to_u64()].end(l, to) is .Some(e) {
@@ -528,8 +539,13 @@ pub fn Wanted.each_person(w: Wanted, l: TextLetters, each: (u64, u64, u64) -> ()
             return
         }
         let p = w.people[who]
-        if p.present && p.short_form(l, i, b) is .Some(s) && s.2 {
-            each(s.0, s.1, p.text.to_u64())
+        if p.present && p.short_form(l, i, b) is .Some(s) {
+            if p.given_behind(l, b) is .Some(g) && g.0 == b && p.are_short_pair(l, i, g.1) {
+                each(s.0, s.1, p.text.to_u64())
+                each(g.0, g.1 + 1, p.text.to_u64())
+            } else if s.2 {
+                each(s.0, s.1, p.text.to_u64())
+            }
         }
         if p.given_before(l, i) is .Some(g) && g.1 < i {
             let what = p.between(l, g.1, i)
@@ -573,7 +589,7 @@ pub fn Wanted.each_doubt(w: Wanted, l: TextLetters, each: (u8, u64, u64, u64) ->
         if before is .Some(g) && g.1 < i && p.between(l, g.1, i) == BETWEEN_OTHER {
             each(DOUBT_MIDDLE, who, g.0, b)
         }
-        if behind is .Some(g) && (g.0 == b || l.are_endings(b, g.0)) && !p.are_two(l, i, g.1) && p.end(l, g.1) is .None {
+        if behind is .Some(g) && (g.0 == b || l.are_endings(b, g.0)) && !p.are_two(l, i, g.1) && !p.are_short_pair(l, i, g.1) && p.end(l, g.1) is .None {
             each(DOUBT_MIDDLE, who, i, g.1)
         }
         let n = l.codes.len()
