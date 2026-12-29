@@ -391,6 +391,7 @@ const render = {
   accuracy: tables,
   binary: fileDrop,
   edits: editRace,
+  make: createPress(invoice),
   commands: t => {
     if (chosen >= 0) return
     const fixed = still || paused
@@ -407,6 +408,7 @@ const route = [
   ['.wall canvas', 0, 0],
   ['.size i', .56, .76],
   ['.edit canvas', .5, .5],
+  ['#typesetter', .5, .72],
   ['#action', .5, .5],
   ['#directions', .5, .5],
   ['footer img', .35, .9]
@@ -492,7 +494,7 @@ function preferences() {
   if (!reduced.matches && !ink && !lost) ink = inkSurface(select('#liquid'))
   still = reduced.matches || !ink
   document.body.classList.toggle('live',!still && !paused)
-  motion.hidden = select('#restart').hidden = select('#editReplay').hidden = still
+  motion.hidden = select('#restart').hidden = select('#editReplay').hidden = select('#reprint').hidden = still
   select('#liquid').hidden = still || paused
   if (still || paused) {
     drawRace(51,true)
@@ -534,3 +536,8 @@ document.addEventListener('clear-document', () => {
   select('#print .letters').replaceChildren()
   select('#print canvas').width = 0
 })
+select('#reprint').onclick = () => {
+  clocks.set('make',0)
+  if (paused) motion.click()
+}
+select('#editInvoice').onclick = () => select('[aria-controls="writer"]').click()

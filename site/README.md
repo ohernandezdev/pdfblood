@@ -68,3 +68,15 @@ to keep both directions available offline. No external fonts or services.
 Change the invoice, try a document with a page break, visit both pages
 and download. Read that file in the other direction and compare the text.
 An empty input should clear the download. Reset should restore the invoice.
+
+## The press
+
+The left side slows down the layout for the eye. The source lines come
+from the same invoice as the editor, and the print is docs/invoice.png.
+Keep the row boundaries in press.js in sync when replacing that image.
+
+The replay uses the cold starts in docs/benchmark.md. The invoice clocks
+stop at 8, 69 and 280 ms. Ledger page counts interpolate linearly over
+118, 3500 and 18200 ms, with final times rounded as in the README.
+Peak memory is for the ledger alone. The comparison below the piles is
+a separate test of 44 HTML documents against Chromium.
