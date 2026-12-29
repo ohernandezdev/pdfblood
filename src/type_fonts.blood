@@ -21,8 +21,8 @@ pub struct Fonts {
     halved: Vec<u8> = []
     /// The character after `part`, 0 for none.
     after_part: u32 = 0
-    /// What fonts take off punctuation: font, character, advance and move.
-    halves: Vec<(u32, u32, i32, i32)> = []
+    /// Punctuation of East Asia as fonts have it.
+    signs: Vec<Sign> = []
     other: pdfblood.fonts.Shaper = pdfblood.fonts.Shaper.new()
     /// The plan by which text was shaped last.
     last_plan: u64 = 0
@@ -533,6 +533,16 @@ pub fn Fonts.find_fonts(mut f: Fonts, styles: Styles, spans: [TextSpan]) needs {
             continue
         }
         let info = pdfblood.char_info(c)
+        // a bracket or a full stop of East Asia is in the font of the letters around it, or in one for ideographs
+        let script = if info.script > 2 || !stands_alone(c) {
+            info.script
+        } else if is_east_asian(f.scripts[i]) {
+            f.scripts[i]
+        } else if c >= 0x3000 && c <= 0x303f || c >= 0xff00 && c <= 0xffef {
+            pdfblood.SCRIPT_HANI
+        } else {
+            info.script
+        }
         let next = if i + 1 < n { f.chars[i + 1] } else { 0 }
         let emoji = (info.flags & pdfblood.CHAR_EMOJI != 0 && next != 0xfe0e) || (next == 0xfe0f && info.flags & pdfblood.CHAR_PICTOGRAPHIC != 0)
         // a blank that the font lacks is made from its plain one, if it has that
@@ -542,11 +552,15 @@ pub fn Fonts.find_fonts(mut f: Fonts, styles: Styles, spans: [TextSpan]) needs {
         }
         // letters that join are left to the choice, which asks whether a font can do that
         if !emoji && pdfblood.fonts.manner_of(info.script) != .Arabic && has_or_makes(f.set, main.font, c) {
-            f.uses.push(if f.set.glyph(main.font, c) != 0 { f.set.font_for(choice, c, info.script, false) } else { main })
+            f.uses.push(if f.set.glyph(main.font, c) != 0 { f.set.font_for(choice, c, script, false) } else { main })
             continue
         }
-        f.uses.push(f.set.font_for(choice, c, info.script, emoji))
+        f.uses.push(f.set.font_for(choice, c, script, emoji))
     }
+}
+
+priv fn is_east_asian(script: u8) -> bool {
+    script == pdfblood.SCRIPT_HANI || script == pdfblood.SCRIPT_BOPO || script == pdfblood.SCRIPT_HIRA || script == pdfblood.SCRIPT_KANA || script == pdfblood.SCRIPT_HANG
 }
 
 /// Whether a font has a character, or the letter and the mark that make it.
@@ -581,7 +595,7 @@ priv fn Fonts.shape_piece(mut f: Fonts, styles: Styles, mut pages: Pages, i: u64
             f.part.push(f.chars[k])
             f.part_ats.push(f.ats[k])
         }
-        f.find_halves(i, j)
+        f.find_halves(i, j, style.lang)
         f.after_part = if j < f.chars.len() { f.chars[j] } else { 0 }
         f.shape_part_glyphs(styles, mut pages, use.font, f.scripts[i], level & 1 == 1, style, size)
     }
@@ -659,7 +673,7 @@ pub fn Fonts.shape_part_glyphs(mut f: Fonts, styles: Styles, mut pages: Pages, f
             }
         }
         if of < f.halved.len() && f.halved[of] != 0 && last {
-            let (less, moved) = f.half_of(font, c, script, languages)
+            let (less, moved) = f.half_of(font, c, script, style.lang)
             if f.halved[of] == 3 {
                 flags |= if less != 0 { GLYPH_MAY_HALF } else { 0 }
             } else if less != 0 && g.advance == f.set.open[k].layout.face.units.to_i32() {
