@@ -4,6 +4,80 @@ namespace pdfblood
 pub const MAX_INPUTS: u64 = 100_000
 pub const MAX_DIRECTORY_DEPTH: u64 = 64
 
+/// How much there has to come through standard input. A pipe ends in the same way whether all of it was sent or the program that sent it was
+/// ended in the middle, and a part must not be taken for the whole, least of all when what is made of it takes the place of a file.
+pub enum Due {
+    /// Nobody has said.
+    Open,
+    /// So many bytes, not counting lines with passwords before them.
+    Bytes { count: u64 },
+    /// Whatever comes before this word, which is not part of it: for who does not know the length beforehand.
+    Word { word: Vec<u8> },
+}
+
+/// Takes what is said about standard input from the front of the command line, and leaves the rest. It stands before the command, so that a
+/// program that does not know it refuses all of it.
+pub fn due_of(mut args: Vec<std.bytes.Bytes>) -> Due fails { PdfError } {
+    let due: Due = .Open
+    while args.len() > 0 {
+        let count = same_bytes(args[0].view_of(), "--stdin-bytes")
+        if !count && !same_bytes(args[0].view_of(), "--stdin-end") {
+            break
+        }
+        let value: Vec<u8> = if args.len() > 1 { args[1].view_of().to_vec() } else { [] }
+        if !(due is .Open) || value.len() == 0 {
+            fail usage_hint("--stdin-bytes takes a number and --stdin-end a word; one of them, before the command", Step.Next { args: "--help" })
+        }
+        if count {
+            let n: u64 = 0
+            for b in value {
+                if !is_digit(b) || n > 1_000_000_000_000 {
+                    fail usage_hint("--stdin-bytes takes the number of bytes that will come", Step.Next { args: "--help" })
+                }
+                n = n * 10 + (b - '0').to_u64()
+            }
+            due = .Bytes { count: n }
+        } else {
+            due = .Word { word: value }
+        }
+        let rest: Vec<std.bytes.Bytes> = []
+        for i in 2..args.len() {
+            rest.push(args[i].clone())
+        }
+        args = rest
+    }
+    due
+}
+
+/// Whether all has come that was due, and takes the closing word off; what to say if not.
+pub fn Due.check(due: Due, mut data: std.bytes.Bytes) -> Option<PdfError> {
+    match due {
+        .Open => .None
+        .Bytes { count } => if data.len() == count {
+            .None
+        } else if data.len() < count {
+            .Some(PdfError.new(.IoError, "standard input ended after ${data.len()} of $count bytes: whoever sent them was ended or has failed, and a part is not taken for the whole"))
+        } else {
+            .Some(PdfError.new(.IoError, "more than the $count bytes that were announced came through standard input"))
+        }
+        .Word { word } => {
+            // `echo` puts the end of a line behind it
+            let n = data.len()
+            if n > 0 && data.view_of()[n - 1] == '\n' && word[word.len() - 1] != '\n' {
+                n -= 1
+                if n > 0 && data.view_of()[n - 1] == '\r' {
+                    n -= 1
+                }
+            }
+            if n < word.len() || !std.bytes.eq(data.view_of()[n - word.len()..n], word) {
+                return .Some(PdfError.new(.IoError, "standard input ended without the word that was to come last: whoever sent it was ended or has failed, and a part is not taken for the whole"))
+            }
+            data.truncate(n - word.len())
+            .None
+        }
+    }
+}
+
 pub struct Input {
     path: std.path.OsPath
     stdin: bool
@@ -12,6 +86,8 @@ pub struct Input {
     listed: bool = false
     /// Why it cannot be read at all, found while listing; empty when it can be tried.
     problem: str = ""
+    /// For standard input.
+    due: Due = Due.Open
 }
 
 pub struct Inputs {

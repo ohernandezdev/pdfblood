@@ -504,6 +504,76 @@ class Test(unittest.TestCase):
         self.assertGreater(done, 10)
         self.assertEqual([name for name in os.listdir(self.folder) if name not in ("locked.pdf", "ten.pdf", "temporary")], [])
 
+    @unittest.skipIf(os.name == "nt", "there are no such signals")
+    def test_a_sender_that_is_ended_in_the_middle(self) -> None:
+        pages = 20000
+        # what comes behind the last page only takes time to send
+        (self.folder / "large.pdf").write_bytes(many_pages(pages) + b"%" + b"x" * 40_000_000)
+        script = self.folder / "send.py"
+        script.write_text(
+            "import sys, warnings, pdfblood\n"
+            "warnings.simplefilter('ignore')\n"
+            "call, output = sys.argv[1:]\n"
+            "pdf = open('large.pdf', 'rb').read()\n"
+            "print('go', flush=True)\n"
+            "{'rotate': lambda: pdfblood.rotate(pdf, 90, output, overwrite=True), 'encrypt': lambda: pdfblood.encrypt(pdf, output, password='geheim', overwrite=True), 'compress': lambda: pdfblood.compress(pdf, output, overwrite=True)}[call]()\n"
+        )
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join(os.path.abspath(p) for p in sys.path if p), "PDFBLOOD_BINARY": os.path.abspath(pdfblood.find_program())}
+        outputs = []
+        for n in range(24):
+            out = self.folder / f"sent{n}.pdf"
+            out.write_bytes(b"old")
+            with subprocess.Popen([sys.executable, str(script), ("rotate", "encrypt", "compress")[n % 3], str(out)], cwd=self.folder, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as sender:
+                assert sender.stdout is not None
+                sender.stdout.readline()
+                time.sleep(random.random() * 0.03)
+                sender.send_signal(signal.SIGKILL if n % 2 else signal.SIGTERM)
+            outputs.append(out)
+        # until the programs, which nobody waits for, have ended
+        end = time.monotonic() + 20
+        while time.monotonic() < end and any(name.startswith(".pdfblood") for name in os.listdir(self.folder)):
+            time.sleep(0.05)
+        time.sleep(1)
+        ended = 0
+        for out in outputs:
+            if out.read_bytes()[:3] == b"old":
+                ended += 1
+                continue
+            with pdfblood.open(out, password="geheim") as pdf:
+                self.assertEqual(len(pdf.pages), pages)
+        self.assertGreater(ended, 5)
+
+    @unittest.skipIf(os.name == "nt", "it is a script for a shell")
+    def test_a_program_of_another_version(self) -> None:
+        program = self.folder / "pdfblood"
+        program.write_text('#!/bin/sh\necho "pdfblood: error[usage]: unknown command $1" >&2\nexit 2\n')
+        program.chmod(0o755)
+        old = os.environ.get("PDFBLOOD_BINARY")
+        os.environ["PDFBLOOD_BINARY"] = str(program)
+        try:
+            for call in (lambda: pdfblood.rotate(b"%PDF-", 90), lambda: pdfblood.open(b"%PDF-"), lambda: pdfblood.encrypt(b"%PDF-", password=SECRET)):
+                with self.assertRaisesRegex(pdfblood.PdfbloodError, "older than this package"):
+                    call()
+        finally:
+            if old is None:
+                del os.environ["PDFBLOOD_BINARY"]
+            else:
+                os.environ["PDFBLOOD_BINARY"] = old
+
+    def test_nothing_lies_in_the_folder_for_temporary_files(self) -> None:
+        two = pathlib.Path(case("A8-two-pages.pdf")).read_bytes()
+        # there is none
+        old, tempfile.tempdir = tempfile.tempdir, str(self.folder / "no such folder")
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                for data, password in ((two, SECRET), (two, "%PDF-1.7"), (b"junk\nmore\n" + two, SECRET)):
+                    locked = pdfblood.encrypt(data, password=password)
+                    pdfblood.decrypt(locked, password=password)
+                    pdfblood.compress(locked, password=password, decrypt=True)
+        finally:
+            tempfile.tempdir = old
+
     # ---- What the caller hears ----
 
     def test_from_html(self) -> None:

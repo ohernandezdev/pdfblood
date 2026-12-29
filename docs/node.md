@@ -336,8 +336,7 @@ character. What is good to know, such as that a password is easy to guess, goes 
 
 **Where the password goes.** These functions, and `compress`, hand it to the program through its standard input: it is not among the arguments or in the environment of the process, where others could see it,
 and in no message or error. The memory in which it was sent is overwritten when the call ends; the string is yours, and JavaScript cannot overwrite it. When you give the PDF as
-bytes, both go the same way, and with `encrypt` and `decrypt` nothing of either is written to a disk but the `output`. Only a PDF that has something before its `%PDF-`, or that comes with a
-password that holds these letters, goes through a private folder for temporary files. The functions that read, `merge` and the others above take
+bytes, both go the same way, and nothing of either is written to a disk but the `output`. The functions that read, `merge` and the others above take
 `password` too, and hand it over in the environment of the program, which other programs of the same user can read as long as it runs.
 
 **No new file after an error.** When one of these three functions rejects, whatever the reason, there is nothing at `output` that was not there before: also when a `signal` comes at the last
@@ -812,9 +811,10 @@ The import takes 7 ms, and the tables of a one-page file 3 ms after that (`npm/t
 ## How it works
 
 The package holds the pdfblood program and runs it for each file, never through a shell. That costs two or three milliseconds, and what a file does to the program
-stays there: memory, time and faults are its own, and your process gets an error. Bytes go through a pipe. Only `merge` with several of
-them, `fillForm` with bytes, `fromHtml` with `files` or `fonts`, `compress` without an `output`, and `split` and `extractImages` without a `directory` use a private folder for temporary files. It is gone
-when they return, and when your process ends by `process.exit` or an error. When it is killed, or a worker thread is terminated, in the middle of such a call, a folder
+stays there: memory, time and faults are its own, and your process gets an error. Bytes go through a pipe, and the program is told how many will come: when your process is ended while it sends them, nothing is written,
+and an older file at the `output` stays. Only `merge` with several of
+them, `fillForm` with bytes, `fromHtml` with `files` or `fonts`, and `split` and `extractImages` without a `directory` use a private folder for temporary files. It is gone
+when they return, and when your process ends by `process.exit` or an error. When a signal ends it, such as that of Ctrl+C, or a worker thread is terminated, in the middle of such a call, a folder
 `pdfblood-...` stays among the temporary files of the system. The programs end with your process in every case. [In browsers and on the edge](#in-browsers-and-on-the-edge) the same code runs as WebAssembly, inside your process.
 
 `findProgram()` gives the path of the program, and the environment variable `PDFBLOOD_BINARY` names another one to use.

@@ -86,6 +86,11 @@ pdfblood --licenses | --version | --help
 - `FILE` is a PDF, a directory (its `.pdf` files by name; `--recursive` goes further down) or `-` for standard input,
   which can be named once. In a directory, a `.pdf` name that is not a regular file is reported, not opened, and links
   to directories are not followed (which is said).
+- **A pipe ends in the same way when all of a file was sent and when its sender was ended in the middle.** pdfblood cannot tell the two apart by itself: it takes the part for a damaged file, and with `--force` what
+  it makes of it takes the place of an older file. Who sends a file can say what is to come, before the command: `pdfblood --stdin-bytes 10394130 rotate - --by 90 -o out.pdf` takes exactly so many bytes (lines with
+  [passwords](#encrypt-decrypt) before them do not count). When the length is not known beforehand, `--stdin-end WORD` waits for a word behind the file, which is not part of it:
+  `(curl -f https://example.com/a.pdf && echo all-of-it) | pdfblood --stdin-end all-of-it rotate - --by 90 -o out.pdf`. If less or more comes, or no such word, the status is 3 and nothing is written.
+  The libraries for [Node.js](node.md) and [Python](python.md) always say the length. A version of pdfblood that does not know these options refuses the command.
 - In output and messages, control characters and bytes that are not UTF-8 in a file name are written `\xHH`, and a
   backslash is doubled (not on Windows), so that two files never look alike.
 - `--jobs N` reads several files at the same time (default: the CPU count, at most 8). The output is always in input
@@ -635,7 +640,7 @@ smaller: it looks for the shortest packing, and writes JPEG pictures in passes (
 loss, nothing is lost. Else the most detail that fits is looked for, not more than `--for` allows. Photographs go down to 72 pixels an inch and quality 36, all others only as far as
 is said above. When that does not fit, the status is 4, the message says how small the file gets, and nothing is written.
 
-**Output.** For each file its size before and after, and where the bytes were and are: pictures, fonts, content of pages, and all other objects. `--json` gives one object, or
+**Output.** For each file its size before and after, and where the bytes were and are: pictures, fonts, content of pages, and all other objects. When the PDF goes to standard output, only `--json` tells this, as one line on standard error. `--json` gives one object, or
 with several files `{"files":[...]}` with one for each:
 
 | Field | |
@@ -678,7 +683,8 @@ Without the password these can still be seen: the size of the file, how many obj
 rank: file, environment, terminal. No option takes one directly, because other programs can see the command line and shells keep it. They are in no message and in no
 output. Standard input can hold them and the file together: with `--password-file -`, `--owner-password-file -` and `-` as `FILE`, or two of these, its first line is the password, the next one
 that of the owner, and the PDF comes behind them. So that a password that was forgotten is noticed, no line may begin with `%PDF-` then and the PDF has to:
-a password or a PDF for which that is not so goes into a file. The lines are UTF-8; a file with a password alone can be UTF-16 with a mark as well, as PowerShell writes it. A password can have up to 127 bytes in UTF-8, and any letters. One that is easy to guess is used, with a note: whoever has the file can try as many as they like.
+a password or a PDF for which that is not so goes into a file. One case cannot be told apart: a single line of something else before `%PDF-` looks like a password. With `--stdin-bytes` there is no doubt, and none of this
+holds: bytes that were taken for a password are missing then. The lines are UTF-8; a file with a password alone can be UTF-16 with a mark as well, as PowerShell writes it. A password can have up to 127 bytes in UTF-8, and any letters. One that is easy to guess is used, with a note: whoever has the file can try as many as they like.
 Letters and blanks that can be written in several ways are stored in one of them, as the standard has it (SASLprep). Some programs do not do that and will not take such a password as it was typed; a note says so.
 When the program is ended while it asks, the terminal shows again what is typed. `PDFBLOOD_PASSWORD` can be read by other programs of the same user as long as the command runs; a file or the terminal is better.
 
@@ -689,6 +695,8 @@ password for who may change the permissions. Without it there is none: it is ran
 `decrypt` takes the password of the file, or none for a file that opens without one. It does not guess, and there is no way round a password that is missing: the status is 5. It opens what the reading commands
 open: RC4 and AES, revisions 2 to 6. Others may read the output only if they may read the input, whatever is usual for new files. Usage rights that were signed for Adobe's Reader do not hold
 for the output, which is said.
+
+A file that is damaged already is written as far as it can be read, and what is damaged is said, with status 6, as `rotate` does: look at that before you throw the old file away.
 
 Both write the file anew as `rotate` does, take several files and directories, and refuse signed files without `--break-signatures`. When one of the three commands is ended (Ctrl+C) before it has said
 that the new file is there, there is none. A new file that has taken the place of an older one by then (`--force`) stays, for a whole file is better than none, and so do those of several files that were

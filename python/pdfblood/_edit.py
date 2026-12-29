@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 import time
 import weakref
-from typing import Any, Callable, Dict, Iterable, List, Literal, Mapping, Optional, Sequence, Tuple, Union, cast, overload
+from typing import Any, Dict, Iterable, List, Literal, Mapping, Optional, Sequence, Tuple, Union, cast, overload
 
 from ._document import MOST_RANGES, Source, read_source, spec_of
 from ._messages import Message, UsageError, error_of_all, json_of, parse, warn
@@ -51,6 +51,8 @@ class _Run:
         self.secret: Optional[Secret] = None
         # gets what the program says on standard output, also when the call is interrupted
         self.told: Optional[Told] = None
+        # all that it said on standard error
+        self.errors = b""
 
     def __enter__(self) -> "_Run":
         return self
@@ -74,14 +76,13 @@ class _Run:
             file.write(data)
         return path
 
-    def source(self, source: Source, number: int = 1, apart: Callable[[bytes], bool] = lambda _: False) -> str:
-        """`apart`: bytes go through a file."""
+    def source(self, source: Source, number: int = 1) -> str:
         path, data, _ = read_source(source)
         if path is not None:
             return path
         assert data is not None
         # standard input can be named once; what comes after goes through a file
-        if self.input is None and not apart(data):
+        if self.input is None:
             self.input = data
             return "-"
         return self.hold(data, f"bytes-{number}.pdf")
@@ -94,6 +95,7 @@ class _Run:
         except BaseException:
             _end(running)
             raise
+        self.errors = errors
         messages = parse(errors, status, lost)
         if self.folder is not None:
             inside = self.folder + os.sep
@@ -296,17 +298,15 @@ def _anew(command: str, source: Source, output: Optional[StrPath], overwrite: bo
             run.secret = secret
             data: Optional[bytes] = None
             report: Dict[str, Any] = {}
-            words = [command, run.source(source, apart=secret.keeps_apart), *secret.options, *arguments]
-            if path is None and not reports:
+            words = [command, run.source(source), *secret.options, *arguments, "--json"]
+            if path is None and "--dry-run" not in words:
+                # the PDF takes standard output for itself, and what the program tells is a line beside its messages
                 data, messages = run(*words, "-o", "-")
+                report = json_of(next((line for line in reversed(run.errors.split(b"\n")) if line.startswith(b"{")), b""))
             else:
                 run.told = told
-                dry = "--dry-run" in words
-                made = path or (None if dry else run.place("new.pdf"))
-                out, messages = run(*words, *([] if made is None else ["-o", made]), "--json", *(["--force"] if overwrite else []))
-                report = cast(Dict[str, Any], json_of(out))
-                if path is None and made is not None:
-                    data = pathlib.Path(made).read_bytes()
+                out, messages = run(*words, *([] if path is None else ["-o", path]), *(["--force"] if overwrite else []))
+                report = json_of(out)
         _tell(messages)
         result: Any = data if output is None else pathlib.Path(output)
         if reports:

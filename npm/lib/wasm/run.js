@@ -217,7 +217,7 @@ module.exports = (place) => {
       this.stopped = false
       /** @type {Uint8Array | null} what it printed when it was given up: here it is over by then, or never began */
       this.report = null
-      /** @type {{ out: Uint8Array, said: Said[], status: number } | null} */
+      /** @type {{ out: Uint8Array, said: Said[], errors: string, status: number } | null} */
       this.done = null
       this.at = 0
     }
@@ -230,10 +230,7 @@ module.exports = (place) => {
       // the folder for new files has one name inside
       const args = [...this.args]
       const folder = this.into
-      if (folder !== null) {
-        const at = args.lastIndexOf('-o') + 1
-        args[at] = `/out${/** @type {string} */ (args[at]).slice(folder.length)}`
-      }
+      if (folder !== null) args[args.lastIndexOf('-o') + 1] = '/out'
       const given = files.of(args)
       if (this.input !== null) given.push(['-', this.input])
       if (this.fonts !== null) {
@@ -249,7 +246,8 @@ module.exports = (place) => {
       }
       const [status, out, errors, ...made] = answers
       for (let i = 0; i + 1 < made.length; i += 2) files.held.set(`${folder}/${decoder.decode(made[i])}`, /** @type {Uint8Array} */ (made[i + 1]))
-      this.done = { out: /** @type {Uint8Array} */ (out), said: parse(decoder.decode(errors)), status: /** @type {Uint8Array} */ (status)[0] ?? 1 }
+      const words = decoder.decode(errors)
+      this.done = { out: /** @type {Uint8Array} */ (out), said: parse(words), errors: words, status: /** @type {Uint8Array} */ (status)[0] ?? 1 }
       return this.done
     }
 
@@ -265,9 +263,9 @@ module.exports = (place) => {
 
     /** The rest of the output. */
     async finish () {
-      const { out, said, status } = await this.work()
+      const { out, said, errors, status } = await this.work()
       this.among.delete(this)
-      return { out: this.at === 0 ? out : out.slice(this.at), said, status, signal: null }
+      return { out: this.at === 0 ? out : out.slice(this.at), said, errors, status, signal: null }
     }
 
     ask () {}
