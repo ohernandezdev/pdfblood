@@ -613,10 +613,10 @@ layers, attachments and metadata stay. What makes the file smaller:
 follows from the largest place where a page draws it, and one with less than half as many again as it needs keeps its size.
 
 **Print keeps the pixels that it needs, and what cannot be told counts as print.** Only a picture that is clearly a photograph, soft all over, goes down to these
-numbers. Lines of letters are looked for upright and turned by a quarter, also in soft masks. The small letters among them keep 12 pixels for the height of an x and the smallest line of all 10,
+numbers. Lines of letters are looked for upright and turned by a quarter, also in soft masks, and where both seem to be there, as in a table of numbers, the smaller letters decide. The small letters among them keep 12 pixels for the height of an x and the smallest line of all 10,
 however many pixels an inch that makes, and the quality is 8 higher. Everything else with thin strokes keeps what letters with such strokes would need: slanted print, handwriting, figures that touch,
-letters that only their colour shows, but also hair, grass and dirt. A mask with anything but soft shades in it stays as it is, and so does a picture less than 32 pixels wide or high. So a page of
-ordinary print comes to 150 to 200 pixels an inch, one with small print stays at 300, and a soft photograph goes down to 150. A page that was scanned in strips or halves counts as one.
+letters that only their colour shows, a single number in a photograph, but also hair, grass and dirt. A mask with anything but soft shades in it stays as it is, and so does a picture less than 32 pixels wide or high. So a
+soft photograph goes down to 150 pixels an inch, while many scans of print keep all their pixels and get smaller by the quality alone, if at all. A page that was scanned in strips or halves counts as one.
 
 **This also holds for `--max-size`: no size that is asked for makes print smaller than that, and the quality of JPEG stays at 64 or more.** With less, a figure can
 turn into another one without anybody noticing. Measured with 98,575 figures of known value on 69 made-up scans, with 15 fonts, blur and noise: at
