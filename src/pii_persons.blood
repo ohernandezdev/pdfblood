@@ -503,6 +503,103 @@ pub fn PiiPage.box_of(p: PiiPage, h: PiiHit, k: u64) -> SmallBox {
 /// Three-letter codes of ICAO for the countries that most travelers of the United States come from, and names of countries.
 const COUNTRY_WORDS: str = "usa gbr can mex fra deu ita esp prt nld bel che aut irl swe nor dnk fin pol cze svk hun rou bgr grc tur ukr rus blr ltu lva est hrv srb svn bih alb mda geo arm aze kaz uzb chn twn hkg jpn kor prk ind pak bgd lka npl phl vnm tha mys sgp idn khm lao mmr aus nzl bra arg chl col per ven ecu bol pry ury gtm hnd slv nic cri pan cub dom hti jam tto bhs brb guy sur egy mar dza tun lby sdn eth eri som ken uga tza rwa cmr nga gha civ sen mli bfa ner tgo ben lbr sle gin gmb cod cog ago moz zmb zwe mwi zaf nam bwa isr jor lbn syr irq irn sau are kwt qat bhr omn yem afg mexico canada france germany italy spain portugal netherlands belgium switzerland austria ireland sweden norway denmark finland poland czechia hungary romania bulgaria greece turkey ukraine russia china taiwan japan korea india pakistan bangladesh nepal philippines vietnam thailand malaysia singapore indonesia cambodia australia brazil argentina chile colombia peru venezuela ecuador bolivia paraguay uruguay guatemala honduras salvador nicaragua panama cuba haiti jamaica egypt morocco algeria tunisia ethiopia eritrea somalia kenya uganda tanzania rwanda cameroon nigeria ghana senegal liberia angola mozambique zambia zimbabwe israel jordan lebanon syria iraq iran british canadian mexican french german italian spanish brazilian indian chinese japanese korean"
 
+/// The parts of a line of travel papers as airlines print them, with strokes between them: a passport with who gave it, the birth
+/// date, whether man or woman, the last day and the name, "P/PHL/P7944144R/PHL/13APR87/M/11APR30/BAUTISTA/RODEL"; and a visa,
+/// "//V/49574265/MANILA/10MAY22/USA".
+pub fn PiiSheet.airline_lines(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
+    let n = s.t.norm.len()
+    let from: u64 = 0
+    while from < n {
+        let to = from
+        let parts: Vec<(u64, u64)> = []
+        let start = from
+        while to < n && s.t.norm[to] > ' ' {
+            if s.t.norm[to] == '/' {
+                add_to(mut parts, (start, to))
+                start = to + 1
+            }
+            to += 1
+        }
+        add_to(mut parts, (start, to))
+        from = to + 1
+        if parts.len() == 2 {
+            s.passenger(x, parts[0], parts[1], mut hits)
+        }
+        if parts.len() < 5 {
+            continue
+        }
+        for k in 1..parts.len() {
+            let own = parts[k]
+            let last = parts[k - 1]
+            if own.1 - own.0 < 6 || own.1 - own.0 > 14 || s.t.figures(own.0, own.1).len() < 5 || !s.t.is_code(own.0, own.1) {
+                continue
+            }
+            if last.1 - last.0 == 1 && s.t.norm[last.0] == 'V' {
+                add_hit(mut hits, PiiHit { from: own.0.to_u32(), to: own.1.to_u32(), kind: PII_VISA, sure: SURE_HIGH, how: HOW_FORM, phrase: NO_PHRASE })
+                continue
+            }
+            if last.1 - last.0 < 2 || last.1 - last.0 > 3 || k + 3 >= parts.len() || parts[k + 3].1 - parts[k + 3].0 > 2 {
+                continue
+            }
+            let day = parts[k + 2]
+            if day.1 != day.0 + 7 || !s.t.is_short_day(x, day.0) {
+                continue
+            }
+            add_hit(mut hits, PiiHit { from: own.0.to_u32(), to: own.1.to_u32(), kind: PII_PASSPORT, sure: SURE_HIGH, how: HOW_FORM, phrase: NO_PHRASE })
+            add_hit(mut hits, PiiHit { from: day.0.to_u32(), to: day.1.to_u32(), kind: PII_BIRTH, sure: SURE_HIGH, how: HOW_FORM, phrase: NO_PHRASE })
+            if k + 6 < parts.len() && s.t.is_name_part(parts[k + 5]) && s.t.is_name_part(parts[k + 6]) {
+                add_hit(mut hits, PiiHit { from: parts[k + 5].0.to_u32(), to: parts[k + 6].1.to_u32(), kind: PII_NAME, sure: SURE_HIGH, how: HOW_FORM, phrase: NO_PHRASE })
+            }
+        }
+    }
+}
+
+/// "1.BAUTISTA/RODEL MR" in a list of passengers, and "(CHD/16MAR19)" behind a child.
+priv fn PiiSheet.passenger(s: PiiSheet, x: PiiLexicon, one: (u64, u64), two: (u64, u64), mut hits: Vec<PiiHit>) {
+    let first = one.0
+    if two.0 + 7 <= two.1 && one.1 - one.0 >= 3 && s.t.is_short_day(x, two.0) {
+        let k = s.token_at(one.1 - 3)
+        if s.tok(k).from.to_u64() == one.1 - 3 && is_one_of(s.tok(k).hash, "chd inf") {
+            add_hit(mut hits, PiiHit { from: two.0.to_u32(), to: two.0.to_u32() + 7, kind: PII_BIRTH, sure: SURE_HIGH, how: HOW_FORM, phrase: NO_PHRASE })
+        }
+        return
+    }
+    for i in one.0..one.1 {
+        if s.t.norm[i] == '.' || is_digit(s.t.norm[i]) {
+            first = i + 1
+        }
+    }
+    let k = s.token_at(two.1)
+    if s.t.is_name_part((first, one.1)) && s.t.is_name_part(two) && s.t.is_code(first, one.1) && s.t.is_code(two.0, two.1) && k < s.tokens.len() && s.tok(k).from.to_u64() == two.1 + 1 && is_one_of(s.tok(k).hash, "mr ms mrs miss mstr chd inf") {
+        add_hit(mut hits, PiiHit { from: first.to_u32(), to: two.1.to_u32(), kind: PII_NAME, sure: SURE_HIGH, how: HOW_FORM, phrase: NO_PHRASE })
+    }
+}
+
+/// Whether a day such as 13APR87 stands at a place.
+priv fn PiiText.is_short_day(t: PiiText, x: PiiLexicon, at: u64) -> bool {
+    at + 7 <= t.norm.len() && is_digit(t.norm[at]) && is_digit(t.norm[at + 1]) && is_digit(t.norm[at + 5]) && is_digit(t.norm[at + 6]) && x.has(T_MONTH, word_hash(std.text.lower(t.value(at + 2, at + 5))))
+}
+
+/// Whether there are only capitals and figures between two places.
+priv fn PiiText.is_code(t: PiiText, from: u64, to: u64) -> bool {
+    for i in from..to {
+        if !is_letter_or_digit(t.norm[i]) || t.norm[i] >= 'a' {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether a part of such a line is all letters.
+priv fn PiiText.is_name_part(t: PiiText, part: (u64, u64)) -> bool {
+    for i in part.0..part.1 {
+        if !is_letter_or_digit(t.norm[i]) || is_digit(t.norm[i]) {
+            return false
+        }
+    }
+    part.1 > part.0 + 1
+}
+
 /// Numbers in the form of a passport right after a country, where the page speaks of travel papers: "JPN - TA1697273", "U.S. 712833340".
 pub fn PiiSheet.passports_of_countries(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
     if !s.travels {
