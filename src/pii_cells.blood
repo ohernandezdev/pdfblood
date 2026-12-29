@@ -387,6 +387,8 @@ priv fn PiiSheet.follow_column(mut s: PiiSheet, x: PiiLexicon, l: PiiLabel, way:
     let any = false
     // how far the first value is from its head: a birth date far under the last one belongs to another table
     let pace: f32 = height
+    let last = v
+    let bare = false
     let v = v
     let left = u0
     let right = u1
@@ -395,10 +397,7 @@ priv fn PiiSheet.follow_column(mut s: PiiSheet, x: PiiLexicon, l: PiiLabel, way:
         let reach: f32 = if in_table && any { if l.kind == PII_BIRTH { std.f32.min(160.0, std.f32.max(50.0, 5.0 * pace)) } else { 160.0 } } else if closing || in_table { 80.0 } else { std.f32.max(2.5 * height, 26.0) }
         let under = s.cell_under(way, v, left, right, reach)
         let .Some(c) = under else {
-            // the page ends here, but for what stands at its foot
-            if (any || row == 0 && in_table) && !closing && s.steps > 0 && s.is_low(v) && columns.len() < 100 {
-                columns.push(OpenColumn { label: l, u0: left, u1: right, height })
-            }
+            bare = row == 0 && in_table
             break
         }
         let cell = s.t.cells[c]
@@ -446,6 +445,7 @@ priv fn PiiSheet.follow_column(mut s: PiiSheet, x: PiiLexicon, l: PiiLabel, way:
         if found {
             missed = 0
             any = true
+            last = cell.v1
             if closing {
                 break
             }
@@ -468,9 +468,13 @@ priv fn PiiSheet.follow_column(mut s: PiiSheet, x: PiiLexicon, l: PiiLabel, way:
         // "N/A" and a dash are empty cells of a column
         missed += if (any || in_table && row < 8) && cell.to - cell.from <= 4 && s.t.only_figures(cell).len() == 0 { 0 } else { 1 }
         // a sentence ends the table; an empty or odd cell does not, but the first has to be right
-        if cell.to - cell.from > 60 || missed > (if row == 0 && !closing && !goes_on { 0 } else { 2 }) {
+        if cell.to - cell.from > 60 || missed > (if row == 0 && !closing && !goes_on { 0 } else if goes_on && !any { 4 } else { 2 }) {
             break
         }
+    }
+    // the page ends here, but for what stands at its foot
+    if (any || bare) && !closing && s.steps > 0 && s.is_low(last) && columns.len() < 100 {
+        columns.push(OpenColumn { label: l, u0: left, u1: right, height })
     }
     any
 }
@@ -567,9 +571,19 @@ priv fn PiiSheet.read_over(mut s: PiiSheet, x: PiiLexicon, l: PiiLabel, cell: Pi
     let _ = s.read_cells(x, l, i, over.from.to_u64(), HOW_BEFORE, mut hits)
 }
 
-/// Whether a height is among the lowest of the page: under it is at most a tenth of what the text fills.
+/// Whether a height is among the lowest of the page: under it is at most a tenth of what the text fills, or a few lines that
+/// say what the columns mean.
 priv fn PiiSheet.is_low(s: PiiSheet, v: f32) -> bool {
     let first = s.t.cells[s.rows[0].to_u64()].v0
     let last = s.t.cells[s.rows[s.rows.len() - 1].to_u64()].v1
-    v > last - 0.1 * (last - first) - 12.0
+    if v > last - 0.1 * (last - first) - 12.0 {
+        return true
+    }
+    let below: u64 = 0
+    let k = s.rows.len()
+    while k > 0 && s.t.cells[s.rows[k - 1].to_u64()].v0 > v {
+        k -= 1
+        below += 1
+    }
+    below <= 8 && v > first + 0.6 * (last - first)
 }
