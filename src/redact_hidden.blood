@@ -158,21 +158,22 @@ pub fn page_row(g: PageGeometry, y: f64) -> u32 {
     std.f64.clamp(std.f64.floor((y - g.box.y0) / std.f64.max(g.box.y1 - g.box.y0, 1.0) * PAGE_ROWS.to_f64()), 0.0, PAGE_ROWS.to_f64() - 1.0).to_u64().to_u32()
 }
 
-/// Notes a page that is a picture: one without text, or a scan of which the text says only a small part.
+pub const SCAN_NONE: u8 = 0
+pub const SCAN_BARE: u8 = 1
+pub const SCAN_THIN: u8 = 2
+
+/// Whether a page is a picture without text, or a scan of which the text says only a small part. `rows` are those of the page in which letters stand, as bits.
 @inline(never)
-pub fn Redactor.note_scan(mut r: Redactor, g: PageGeometry) {
-    if r.so_far.pictures.len() == 0 {
-        return
-    }
+pub fn scan_state(g: PageGeometry, pictures: Vec<Box4>, rows: u32) -> u8 {
     let covered: u64 = 0
     let shown: u64 = 0
     let told: u64 = 0
     let side = PAGE_ROWS.to_f64()
-    for y in 0..PAGE_ROWS {
+    for y in 0..(if pictures.len() == 0 { 0u32 } else { PAGE_ROWS }) {
         let before = covered
         for x in 0..PAGE_ROWS {
             let p = Point { x: g.box.x0 + (g.box.x1 - g.box.x0) * (x.to_f64() + 0.5) / side, y: g.box.y0 + (g.box.y1 - g.box.y0) * (y.to_f64() + 0.5) / side }
-            for b in r.so_far.pictures {
+            for b in pictures {
                 if p.x >= b.x0 && p.x <= b.x1 && p.y >= b.y0 && p.y <= b.y1 {
                     covered += 1
                     break
@@ -181,16 +182,104 @@ pub fn Redactor.note_scan(mut r: Redactor, g: PageGeometry) {
         }
         if covered > before {
             shown += 1
-            told += if r.so_far.rows & 1u32 << y != 0 { 1 } else { 0 }
+            told += if rows & 1u32 << y != 0 { 1 } else { 0 }
         }
     }
-    let _ = r.covering.take(400 * r.so_far.pictures.len())
     let share = covered.to_f64() / (side * side)
-    if r.so_far.rows == 0 && share >= BARE_SHARE {
+    if rows == 0 && share >= BARE_SHARE {
+        SCAN_BARE
+    } else if rows != 0 && share >= SCAN_SHARE && told.to_f64() < THIN_ROWS * shown.to_f64() {
+        SCAN_THIN
+    } else {
+        SCAN_NONE
+    }
+}
+
+/// Notes a page that is one of these.
+@inline(never)
+pub fn Redactor.note_scan(mut r: Redactor, g: PageGeometry) {
+    let _ = r.covering.take(400 * r.so_far.pictures.len())
+    let state = scan_state(g, r.so_far.pictures, r.so_far.rows)
+    if state == SCAN_BARE {
         note_page(mut r.bare_on, r.page)
-    } else if r.so_far.rows != 0 && share >= SCAN_SHARE && told.to_f64() < THIN_ROWS * shown.to_f64() {
+    } else if state == SCAN_THIN {
         note_page(mut r.thin_on, r.page)
     }
+}
+
+/// What a person has to know of pages that cannot be read, or not all of them: the same words whatever was asked for. `pages` count from 1.
+pub fn bare_words(pages: Vec<u64>) -> str {
+    "${page_words(pages.view_of())} ${if pages.len() == 1 { "is a picture without text, so what it shows" } else { "are pictures without text, so what they show" }} was not searched"
+}
+
+pub fn thin_words(pages: Vec<u64>) -> str {
+    "on ${page_words(pages.view_of())} the text says only a small part of what the scan shows; the rest was not searched"
+}
+
+pub fn nameless_words(n: u64, pages: Vec<u64>) -> str {
+    "${counted(n, "character", "characters")} cannot be told, because their fonts do not say what they are, on ${page_words(pages.view_of())}: a person has to look at them"
+}
+
+pub fn dark_words(pages: Vec<u64>) -> str {
+    "most letters on ${page_words(pages.view_of())} are such: what they say was not searched"
+}
+
+/// Pages of which `pii` cannot read all.
+pub struct UnseenPages {
+    nameless: u64 = 0
+    nameless_on: Vec<u64> = []
+    dark_on: Vec<u64> = []
+    bare_on: Vec<u64> = []
+    thin_on: Vec<u64> = []
+}
+
+/// Looks at a page as it was read, with what its letters look like.
+@inline(never)
+pub fn UnseenPages.look(mut u: UnseenPages, mut looks: GlyphLooks, page: PageContent, index: u64, mut doc: Document, store: FontStore) {
+    let unnamed = looks.unnamed(page, mut doc, store)
+    let letters: u64 = 0
+    let rows: u32 = 0
+    for i in 0..page.chars.len() {
+        if !is_blank(char_text(page, i)) {
+            letters += 1
+            rows |= 1u32 << page_row(page.geometry, (page.chars[i].top + page.chars[i].bottom) * 0.5)
+        }
+    }
+    if unnamed > 0 {
+        u.nameless += unnamed
+        note_page(mut u.nameless_on, index)
+        if 2 * unnamed >= letters && unnamed >= LEAST_DARK {
+            note_page(mut u.dark_on, index)
+        }
+    }
+    let pictures: Vec<Box4> = []
+    for d in page.drawn {
+        pictures.push(d.seen)
+    }
+    let state = scan_state(page.geometry, pictures, rows)
+    if state == SCAN_BARE {
+        note_page(mut u.bare_on, index)
+    } else if state == SCAN_THIN {
+        note_page(mut u.thin_on, index)
+    }
+}
+
+/// What is said of them, each as an error with the status 6.
+pub fn UnseenPages.errors(u: UnseenPages) -> Vec<PdfError> {
+    let out: Vec<PdfError> = []
+    if u.nameless > 0 {
+        out.push(PdfError.new(.UnsupportedFeature, nameless_words(u.nameless, u.nameless_on)))
+    }
+    if u.dark_on.len() > 0 {
+        out.push(PdfError.new(.UnsupportedFeature, "${dark_words(u.dark_on)}; print the paper anew, or have its text recognised"))
+    }
+    if u.bare_on.len() > 0 {
+        out.push(PdfError.new(.UnsupportedFeature, "${bare_words(u.bare_on)}: have the text recognised first"))
+    }
+    if u.thin_on.len() > 0 {
+        out.push(PdfError.new(.UnsupportedFeature, "${thin_words(u.thin_on)}: have the text recognised first"))
+    }
+    out
 }
 
 const MANY_COVERS: u64 = 400

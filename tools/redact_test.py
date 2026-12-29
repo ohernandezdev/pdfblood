@@ -1716,7 +1716,9 @@ def test_ways_of_asking():
     ways = {"a text": ("--text", "Quillon Vexmoor"), "a list": ("--text-file", "way.txt"), "kinds": ("--types", "ssn,name"), "a profile": ("--profile", "hipaa"), "all": ("--profile", "all"), "both": ("--profile", "hipaa", "--text", "Quillon Vexmoor"), "finds": ("--from", "way.json")}
     papers = {"printed": (6, (b"cannot be told", b"most letters on page 1")), "scan": (6, (b"page 1 is a picture without text",)), "thin": (6, (b"on page 1 the text says only a small part",)), "whole": (0, (b"text in pictures cannot be read",)), "sign": (0, (b"text in pictures cannot be read",)), "little": (0, ()), "hyphen": (0, ()), "plain": (0, ())}
     for name, (status, words) in papers.items():
-        (WORK / "way.json").write_bytes(run("pii", f"way-{name}.pdf", "--json").stdout)
+        listed = run("pii", f"way-{name}.pdf", "--json")
+        (WORK / "way.json").write_bytes(listed.stdout)
+        check(f"ways: {name}, pii alone", listed.returncode == status and (status == 0 or all(w in listed.stderr for w in words)), (listed.returncode, listed.stderr))
         for way, args in ways.items():
             r = redact(f"ways: {name}, {way}", f"way-{name}.pdf", "way.out.pdf", *args, status=status)
             check(f"ways: {name}, {way}, said", all(w in r.stderr for w in words) and (status or b"error[" not in r.stderr), r.stderr)
