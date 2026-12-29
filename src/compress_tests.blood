@@ -1,0 +1,69 @@
+// What is packed comes back as it was.
+namespace pdfblood
+
+priv fn comes_back(d: [u8]) -> u64 {
+    let least: u64 = 0
+    for effort in [EFFORT_USUAL, EFFORT_MOST] {
+        let packed = pack_well(d, effort)
+        let back = try std.compress.deflate.inflate_zlib(packed, std.compress.deflate.Options { max_out: d.len() + 1, max_blocks: 1_000_000, size_hint: 0 })
+        assert back is .Ok(got) && got == d.to_vec()
+        least = packed.len()
+    }
+    least
+}
+
+test "deflate: short data, runs, text, noise and long distances" {
+    let _ = comes_back(b"")
+    let _ = comes_back(b"a")
+    let _ = comes_back(b"abcabcabc")
+    let run: Vec<u8> = Vec.filled(600_000, 'x')
+    assert comes_back(run) < 700
+    let text: Vec<u8> = []
+    let noise: Vec<u8> = []
+    let v: u64 = 12345
+    for i in 0u64..90_000 {
+        v = std.u64.wrapping_mul(v, 6364136223846793005) + 1442695040888963407 & 0x7fff_ffff_ffff_ffff
+        noise.push((v >> 40 & 255).to_u8())
+        text.push('a' + ((v >> 40) % 7).to_u8())
+        if i % 9 == 0 {
+            put(mut text, " and the same words again ")
+        }
+    }
+    assert comes_back(noise) <= noise.len() + 30
+    let _ = comes_back(text)
+    // a repetition from as far as can be reached, and one from a byte further
+    for gap in [32768u64, 32769] {
+        let far = noise.view_of()[0..300].to_vec()
+        far.push_bytes(noise.view_of()[1000..1000 + gap - 300])
+        far.push_bytes(noise.view_of()[0..300])
+        let _ = comes_back(far)
+    }
+    // of several kinds, so that it is cut
+    let mixed: Vec<u8> = text.view_of()[0..100_000].to_vec()
+    mixed.push_bytes(noise)
+    mixed.push_bytes(run.view_of()[0..70_000])
+    mixed.push_bytes(text.view_of()[0..100_000])
+    let _ = comes_back(mixed)
+}
+
+test "code lengths are the best there are within the limit" {
+    assert code_lengths([1u32, 1, 2, 4, 8, 16], 15) == [5u8, 5, 4, 3, 2, 1]
+    assert code_lengths([1u32, 1, 2, 4, 8, 16], 3) == [3u8, 3, 3, 3, 2, 2]
+    assert code_lengths([0u32, 5, 0], 15) == [0u8, 1, 0]
+    let steep: Vec<u32> = []
+    let a: u32 = 1
+    let b: u32 = 1
+    for _ in 0u64..40 {
+        steep.push(a)
+        let c = a + b
+        a = b
+        b = c
+    }
+    let lengths = code_lengths(steep, 15)
+    let room: u64 = 0
+    for l in lengths {
+        assert l >= 1 && l <= 15
+        room += 32768u64 >> l.to_u32()
+    }
+    assert room == 32768
+}
