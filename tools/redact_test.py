@@ -773,6 +773,13 @@ def test_covers():
     r = redact("covers: a picture in the content", "cover.pdf", "cover.out.pdf", "--under-boxes")
     after = next(samples_of(v) for _, v in objects(Pdf((WORK / "cover.out.pdf").read_bytes())) if hasattr(v, "data") and v.get("Width") == 60)
     check("covers: a picture in the content", len(set(after[122:148])) == 1 and after[155:178] == bytes.fromhex(row)[35:58], (after[120:180].hex(), r.stderr))
+    # a line that is drawn in strips: each time a part of it, and the ground of the next strip over the rest
+    strip = lambda y, h: f"q 60 {y} 400 {h} re W n BT /H 14 Tf 72 672 Td (Patient {A[0]}) Tj ET Q "
+    for top, copies in ((674, 2), (690, 1)):
+        page_doc(strip(670, 14) + f".8 .9 1 rg 60 660 400 {top - 660} re f 0 g " + strip(660, 14)).write("cover.pdf")
+        redact(f"covers: strips to {top}", "cover.pdf", "cover.out.pdf", "--under-boxes")
+        data = bytes_of("cover.out.pdf")
+        check(f"covers: strips to {top}", data.count(b")tj") == copies and "Jane" in run("text", "cover.out.pdf").stdout.decode(), data[:900])
     # a dry run and the list for programs name the place
     page_doc(f"BT /H 14 Tf 72 672 Td ({A[0]}) Tj ET 60 650 400 60 re f").write("cover.pdf")
     r = run("redact", "cover.pdf", "--under-boxes", "--dry-run", "--json")

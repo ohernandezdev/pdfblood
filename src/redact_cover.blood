@@ -408,9 +408,10 @@ priv fn alpha_of_mask(mut doc: Document, mask: u32, raw: Vec<u8>) -> Option<Alph
 pub fn Redactor.find_covers(mut r: Redactor, mut doc: Document, page: PageContent) {
     let g = page.geometry
     let first = SceneCounts { letters: r.so_far.letters.len().to_u32(), shapes: r.so_far.shapes, pictures: r.so_far.pictures.len().to_u32(), time: r.so_far.time }
+    let bodies = bodies_of(page)
     for i in 0..page.chars.len() {
         let c = page.chars[i]
-        r.so_far.letters.push(if c.shade & (CHAR_UNSEEN | CHAR_CROPPED) != 0 || is_blank(char_text(page, i)) { Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } } else { Box4 { x0: c.x0, y0: c.top, x1: c.x1, y1: c.bottom } })
+        r.so_far.letters.push(if c.shade & (CHAR_UNSEEN | CHAR_CROPPED) != 0 || is_blank(char_text(page, i)) { Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } } else { bodies[i] })
     }
     for k in 0..page.shapes.len() {
         let s = page.shapes[k]
@@ -567,13 +568,42 @@ pub const COVERED_SHARE: f64 = 0.97
 /// The same for a letter, of which the part between the lines counts, and for an annotation.
 pub const HIDDEN_SHARE: f64 = 0.5
 
-/// Whether a letter lies under it: most of it does, and not only a stroke of a pen that crosses it.
+/// What counts of each letter: the part between the lines, as far as its clip shows it. Programs draw a line of text many times, each time
+/// a strip of it, and cover the rest.
+@inline(never)
+priv fn bodies_of(page: PageContent) -> Vec<Box4> {
+    // the box that each clip leaves
+    let clips: Vec<Box4> = [Box4 { x0: -1000000000.0, y0: -1000000000.0, x1: 1000000000.0, y1: 1000000000.0 }]
+    for k in 1..page.clip_paths.len() {
+        let around = clips[std.num.min(page.clip_paths[k].parent.to_u64(), k - 1)]
+        clips.push(if box_of_path(page.clip_paths[k].outline) is .Some(b) { common_box(b, around) } else { around })
+    }
+    let out: Vec<Box4> = Vec.with_capacity(page.chars.len())
+    for i in 0..page.chars.len() {
+        let c = page.chars[i]
+        let high = std.f64.max(c.bottom - c.top, 0.01)
+        let whole = Box4 { x0: c.x0, y0: c.top, x1: std.f64.max(c.x1, c.x0 + 0.01), y1: c.top + high }
+        let body = Box4 { x0: whole.x0, y0: whole.y0 + 0.25 * high, x1: whole.x1, y1: whole.y1 - 0.25 * high }
+        let clip = if i < page.char_clips.len() && page.char_clips[i].to_u64() < clips.len() { clips[page.char_clips[i].to_u64()] } else { clips[0] }
+        let seen = common_box(whole, clip)
+        if seen.y1 - seen.y0 > 0.9 * high {
+            seen = common_box(body, clip)
+        }
+        out.push(if seen.x1 > seen.x0 && seen.y1 > seen.y0 { seen } else { body })
+    }
+    out
+}
+
+priv fn common_box(a: Box4, b: Box4) -> Box4 {
+    Box4 { x0: std.f64.max(a.x0, b.x0), y0: std.f64.max(a.y0, b.y0), x1: std.f64.min(a.x1, b.x1), y1: std.f64.min(a.y1, b.y1) }
+}
+
+/// Whether a letter lies under it: most of what counts of it does, and not only a stroke of a pen that crosses it.
 pub fn Cover.hides(c: Cover, b: Box4, least: f64) -> bool {
     if b.x1 <= b.x0 || !overlaps(b, c.around) {
         return false
     }
-    let part = 0.25 * (b.y1 - b.y0)
-    c.share_of(Box4 { x0: b.x0, y0: b.y0 + part, x1: b.x1, y1: b.y1 - part }) >= least
+    c.share_of(b) >= least
 }
 
 /// Whether it hides enough of a picture to hold a word.
@@ -608,6 +638,7 @@ pub fn Cover.share_of(c: Cover, given: Box4) -> f64 {
 /// Lays the covers of a page over a scene, whose own things follow on so many characters, shapes and pictures: letters under them go.
 @inline(never)
 pub fn Scene.lay_covers(mut s: Scene, covers: Vec<Cover>, before: SceneCounts) {
+    let bodies = if covers.len() > 0 { bodies_of(s.page) } else { [] }
     for c in covers {
         let own = c.clone()
         own.after = c.after - std.num.min(before.letters, c.after)
@@ -628,8 +659,7 @@ pub fn Scene.lay_covers(mut s: Scene, covers: Vec<Cover>, before: SceneCounts) {
             s.plan.loosened = Vec.filled(s.page.chars.len(), false)
         }
         for i in 0..std.num.min(own.after.to_u64(), s.page.chars.len()) {
-            let c = s.page.chars[i]
-            if own.hides(Box4 { x0: c.x0, y0: c.top, x1: std.f64.max(c.x1, c.x0 + 0.01), y1: std.f64.max(c.bottom, c.top + 0.01) }, HIDDEN_SHARE) {
+            if own.hides(bodies[i], HIDDEN_SHARE) {
                 s.plan.deeds[i] = DEED_DROP
             }
         }
