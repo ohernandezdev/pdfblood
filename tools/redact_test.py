@@ -1070,6 +1070,19 @@ def test_halves():
     check("halves: other names", first in left() and last in left() and b"halves" not in r.stderr, (left(), r.stderr))
 
 
+def test_halves_of_finds():
+    """A name, a number and an address that were found on the first page and that go on over its end once more."""
+    page = lambda lines: "".join(f"BT /H {size} Tf {x} {y} Td ({t}) Tj ET " for x, y, size, t in lines)
+    for front, behind, halves in (("Name: Jane", "Roe, room 4", ("Jane", "Roe")), ("her SSN is 536-22-", "8147 as the file says", ("536-22", "8147")), ("write to jane.roe@", "example.com for it", ("jane.roe", "example.com"))):
+        m = page_doc(page([(72, 740, 11, "Patient: Jane Roe, SSN 536-22-8147, jane.roe@example.com")] + [(72, 700 - 15 * i, 11, "and more words of the letter that name nobody") for i in range(30)] + [(72, 110, 11, front), (72, 60, 8, "1 See the report of the ward."), (300, 40, 8, "page 1 of 2")]))
+        m.bodies["tree"] = ("<</Type/Pages/Count 2/Kids[{page}{next}]>>", None)
+        m.add("next", "<</Type/Page/Parent {tree}/MediaBox[0 0 612 792]/Contents {more}/Resources<</Font<</H {helv}>>>>>>").add("more", "<<>>", page([(300, 770, 8, "Ward 7"), (72, 720, 11, behind), (72, 700, 11, "nothing else is on this page")]).encode())
+        m.write("finds2.pdf")
+        r = redact(f"halves of finds: {front}", "finds2.pdf", "finds2.out.pdf", "--profile", "all")
+        left = run("text", "finds2.out.pdf").stdout.decode()
+        check(f"halves of finds: {front}", not any(h in left for h in halves) and "Ward 7" in left, (left[-300:], r.stderr))
+
+
 def test_pieces():
     """What cells, reports and stars leave of a name or a number; and words that only begin alike."""
     (one, two), number = B[0].split(), "536-22-8147"
