@@ -190,8 +190,9 @@ def with_own_table() -> None:
 def beside_each_other() -> None:
     """Two processes with one run: each step once, none that may not run beside another does, and one that is killed leaves no gap."""
     program = f"import sys; sys.path.insert(0, {str(pathlib.Path(__file__).parent)!r}); import pathlib, check\ncheck.ROOT = pathlib.Path({str(check.ROOT)!r}); check.RUNS = check.ROOT / 'build' / 'check'\n"
-    log = check.ROOT / "build" / "log"
-    program += f"check.STEPS[:] = [check.Step(f's{{i}}', f\"bash -c 'echo +{{i}} >> {log}; sleep 0.3; echo -{{i}} >> {log}'\", 'every', 0.3, 1, 0.1, '', 'one' if i < 3 else '') for i in range(8)]\nsys.exit(check.main())"
+    log, hold = check.ROOT / "build" / "log", check.ROOT / "build" / "hold"
+    # a step goes on for as long as there is a file `hold`, at most a minute
+    program += f"check.STEPS[:] = [check.Step(f's{{i}}', f\"bash -c 'echo +{{i}} >> {log}; sleep 0.3; for k in {{{{1..600}}}}; do [ -e {hold} ] || break; sleep 0.1; done; echo -{{i}} >> {log}'\", 'every', 0.3, 1, 0.1, '', 'one' if i < 3 else '') for i in range(8)]\nsys.exit(check.main())"
     start = lambda name: subprocess.Popen([sys.executable, "-I", "-c", program, "--share", name, "--threads", "3"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     log.unlink(missing_ok=True)
     two = [start("both"), start("both")]
@@ -214,11 +215,16 @@ def beside_each_other() -> None:
     second = start("killed")
     said = second.communicate(timeout=60)[0]
     expect("another takes over from one that was killed", second.returncode == 0 and "all 8 checks passed" in said, said)
+    # it is at work when the signal comes, however late that is on a busy computer
+    log.unlink()
+    hold.touch()
     third = start("ended")
-    while log.read_text().count("+") < 18 and time.monotonic() < until:
+    until = time.monotonic() + 40
+    while not log.exists() and time.monotonic() < until:
         time.sleep(0.01)
     third.send_signal(signal.SIGTERM)
     said = third.communicate(timeout=60)[0]
+    hold.unlink()
     expect("one that is ended says what it leaves", third.returncode == 128 + signal.SIGTERM and "left without a result" in said, said)
 
 
