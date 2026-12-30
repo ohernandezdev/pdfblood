@@ -23,6 +23,8 @@ pub struct TextLetters {
     dense: bool = false
     /// They follow the text and not the page: behind the last line of a column comes the first one of the next.
     flows: bool = false
+    /// There is a `<` among them.
+    fillers: bool = false
 }
 
 /// A capital, or a letter of a script that has none.
@@ -40,6 +42,8 @@ pub const SIGN_APART: u16 = 128
 pub const SIGN_TURN: u16 = 256
 /// The next letter stands on another line.
 pub const SIGN_LINE: u16 = 512
+/// A `<`, with which the lines for machines in passports fill the room between words.
+pub const SIGN_FILLER: u16 = 1024
 /// How long a line has to be for that, and how far the next one may be, in sizes of its letters.
 const LONG_LINE: f64 = 15.0
 const NEXT_LINE: f64 = 2.3
@@ -271,7 +275,8 @@ priv fn TextLetters.one(mut l: TextLetters, given: u32, owner: u32) {
     c = if c == 0x24ff || c == 0x1f10c { '0' } else { c }
     if is_no_letter(c) {
         l.apart = true
-        l.signs |= sign_kind(c)
+        l.signs |= sign_kind(c) | (if c == '<' { SIGN_FILLER } else { 0 })
+        l.fillers = l.fillers || c == '<'
         l.blanks = if c == 32 || c == 0xa0 { l.blanks + 1 } else { 0 }
         l.signs |= if l.blanks >= 3 { SIGN_WIDE } else { 0 }
         return
@@ -319,6 +324,37 @@ pub fn TextLetters.clear(mut l: TextLetters) {
     l.last = LETTER_NONE
     l.apart = true
     l.dense = false
+    l.fillers = false
+}
+
+/// The names in the lines for machines of passports as a list has them: `P<USAVEXMOOR<<QUILLON<ANSELM` with the surname apart from the country before it, a
+/// comma for two fillers and a blank for one.
+@inline(never)
+pub fn TextLetters.part_passport_lines(mut l: TextLetters) {
+    let n = l.codes.len()
+    for i in 0..n {
+        if l.codes[i] == 'p' && i + 5 < n && l.begins_word(i) && l.is_large_at(i) {
+            // the kind of paper can have a second letter in the place of the filler
+            let s = if l.signs_at(i + 1) & SIGN_FILLER != 0 { i + 4 } else { i + 5 }
+            let fits = s < n && l.word_end(s - 3) > s && (for k in i..s + 1 {
+                if !l.is_large_at(k) || is_figure(l.codes[k]) {
+                    break false
+                }
+            } else {
+                true
+            })
+            if fits && (s == i + 4 || l.word_end(i) > s && l.signs_at(l.word_end(i)) & SIGN_FILLER != 0) {
+                l.starts[s] = true
+                l.marks[s] |= SIGN_APART
+            }
+        }
+    }
+    for i in 1..n {
+        let m = l.marks[i]
+        if m & SIGN_FILLER != 0 && m & (SIGN_WIDE | SIGN_LINE) == 0 && l.is_large_at(i) && l.is_large_at(i - 1) {
+            l.marks[i] = m & ~SIGN_ELSE | (if l.owners[i] > l.owners[i - 1] + 2 { SIGN_COMMA } else { 0 })
+        }
+    }
 }
 
 /// One text that has to go.
@@ -1704,6 +1740,9 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
         last = c
         before = i.to_u64()
         have = true
+    }
+    if l.fillers {
+        l.part_passport_lines()
     }
 }
 
