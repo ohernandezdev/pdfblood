@@ -60,6 +60,11 @@ def with_own_table() -> None:
     expect("all good", code == 0 and "all 3 checks passed" in out, out)
     expect("the last line of each is told", "two" in out, out)
 
+    # only the whole run has every test of Blood run anew
+    table(*good, ("c", "echo anew=$BLOOD_NO_VERDICT_CACHE", "build"))
+    expect("the whole run takes no kept verdicts", "anew=1" in call("--full")[1])
+    expect("a choice may", "anew=1" not in (got := call("--only", "c")[1]) and "anew=" in got, got)
+
     # each of these has to be told, and to be the status
     table(*good, ("c", "echo wrong >&2; exit 3", "build"))
     code, out = call("--full")

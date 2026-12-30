@@ -471,6 +471,9 @@ class Run:
         (own / "tmp").mkdir(parents=True)
         env = {k: v for k, v in os.environ.items() if k not in ("PDFBLOOD_BIN", "PDFBLOOD_BINARY", "PDFBLOOD_RUN_PREFIX", "PDFBLOOD_PASSWORD")}
         env |= {"TMPDIR": str(own / "tmp"), "PDFBLOOD_TEST_WORK": str(own), "BLOOD_JOBS": str(max(1, int(s.threads)))}
+        if self.plan["kind"] == "full":
+            # `blood test` keeps verdicts of tests whose code is the same; the whole run asks for all of them anew
+            env |= {"BLOOD_NO_VERDICT_CACHE": "1"}
         with (self.folder / f"{s.name}.log").open("wb") as log:
             command = [w for w in s.argv() if w != "{commands}"]
             if "{commands}" in s.command and self.plan["commands"]:
