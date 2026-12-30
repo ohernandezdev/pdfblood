@@ -1251,8 +1251,9 @@ the same on every computer.
 Installed fonts are those of all users and those that you installed for yourself.
 
 - Ligatures, kerning, marks and text to the left work as in browsers for Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic, Chinese,
-  Japanese, Korean and a few more scripts. Thai and Lao break only at spaces. Text in another script, such as Devanagari or
-  Khmer, is set with its letters perhaps in the wrong places; a warning says so, and the exit status is then 6.
+  Japanese, Korean, the scripts of India (Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada, Malayalam) and a few more.
+  Thai and Lao break only at spaces. Text in another script, such as Khmer or Burmese, is set with its letters perhaps in the wrong places; a
+  warning says so, and the exit status is then 6.
 - Arabic letters need a font that joins them the OpenType way. One that has only the tables of Apple, such as Geeza Pro of macOS, is passed
   over for the next font that can; where there is none, the letters stand alone and a message says so.
 - Lines end where Chromium ends them. Chinese, Japanese and Korean text is justified between its signs, and full-width punctuation side by side is

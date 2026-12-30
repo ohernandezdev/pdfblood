@@ -319,8 +319,8 @@ def main() -> None:
         p.check("its corners are round", bool(re.search(rb" c\n[^f]*f", p.content)))
         p = Page(binary, folder, "<p>\ue123 \ue124 \U000f1234</p>", "characters of private use")
         p.check("they are told in one line, not drawn from another font", p.status == 6 and p.said.count("no font has") == 1)
-        p = Page(binary, folder, "<p>नमस्ते</p>", "a script that is not shaped")
-        p.check("it counts as lost", p.status == 6 and "Deva" in p.said)
+        p = Page(binary, folder, "<p>ភាសាខ្មែរ</p>", "a script that is not shaped")
+        p.check("it counts as lost", p.status == 6 and "Khmr" in p.said)
 
         p = Page(binary, folder, "<style>p{color:red}</style><p style='background:linear-gradient(red,blue),url(tile.png)'>x</p><p style='background:url(tile.png) no-repeat,url(none.png)'>y", "layers of a background in an attribute")
         p.check("both are painted, and the missing one told with its line", p.status == 6 and "none.png" in p.said and "(line 1)" in p.said and b"/Subtype/Image" in p.content + p.raw)

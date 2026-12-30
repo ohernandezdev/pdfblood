@@ -398,6 +398,10 @@ def main():
                 done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<!DOCTYPE html><title>x</title><p>" + body.encode(codec))
                 said = done.stderr.decode()
                 check(f"no encoding named, {codec}: {text[:20]}", done.returncode == (6 if foreign else 0) and "windows-1252" in said and ("may be wrong" in said and "charset=shift_jis" in said) == foreign, (done.returncode, said))
+        # syllables whose signs stand before their letter say what they are; which font shows them is all the same
+        page = "<meta charset=utf-8><p>हिन्दी में लिखा</p>"
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page.encode())
+        check("scripts of India", b"not shaped" not in done.stderr, done.stderr.decode())
         # small capitals that the font lacks are capitals in whole pixels: 6 at a size of 9, where seven tenths would be 6.3
         wide = []
         for look, letters in (("small-caps 9px", "hello there"), ("6px", "HELLO THERE"), ("small-caps 14px", "hello there"), ("10px", "HELLO THERE")):

@@ -1,0 +1,1068 @@
+// The scripts of India: Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada and Malayalam.
+//
+// They are written in syllables. A syllable has one base letter; letters before it lose their vowel and become halves or join it, a ra
+// at the start may become a hook over the end, and some vowel signs stand to the left of what they are spoken after. Text comes in the
+// order of speech, so the characters of each syllable are put into the order in which fonts expect them, the features of the font are
+// applied group by group, and what depends on the glyphs that came out is moved last (OpenType, "Developing OpenType Fonts for
+// Devanagari Script" and its sisters).
+namespace pdfblood.fonts
+
+// What a character does in a syllable; the order is that of scripts/gen_type_data.py.
+priv const LETTER: u8 = 1
+priv const VOWEL: u8 = 2
+/// A nukta, the dot that makes another letter.
+priv const DOT: u8 = 3
+/// The halant, which takes the vowel away.
+priv const KILLER: u8 = 4
+priv const NONJOINER: u8 = 5
+priv const JOINER: u8 = 6
+/// A vowel sign.
+priv const SIGN: u8 = 7
+/// Nasals and the like, at the end.
+priv const FINAL: u8 = 8
+priv const ACCENT: u8 = 9
+/// A digit, or a sign that stands for a letter.
+priv const HOLDER: u8 = 10
+priv const CIRCLE: u8 = 11
+priv const SHIFTER: u8 = 12
+/// A hook that is a character of its own (Malayalam).
+priv const DOTREPH: u8 = 13
+priv const RA: u8 = 14
+priv const MEDIAL: u8 = 15
+priv const SYMBOL: u8 = 16
+priv const STACKER: u8 = 17
+/// A vowel sign that may come after a nasal.
+priv const LATE: u8 = 18
+
+// Places in a syllable, in the order in which its characters are sorted.
+priv const AT_START: u8 = 0
+priv const AT_HOOK: u8 = 1
+/// Vowel signs on the left.
+priv const AT_LEFT: u8 = 2
+/// Letters before the base.
+priv const AT_FRONT: u8 = 3
+priv const AT_BASE: u8 = 4
+priv const AFTER_BASE: u8 = 5
+priv const AT_ABOVE: u8 = 6
+priv const BEFORE_BELOW: u8 = 7
+priv const AT_BELOW: u8 = 8
+priv const AFTER_BELOW: u8 = 9
+priv const BEFORE_POST: u8 = 10
+priv const AT_POST: u8 = 11
+priv const AFTER_POST: u8 = 12
+priv const AT_LAST: u8 = 13
+priv const AT_END: u8 = 14
+
+// Kinds of syllables, in the lowest bits of `Slot.syllable`.
+priv const NO_SYLLABLE: u8 = 0
+priv const WHOLE: u8 = 1
+priv const SIGNS: u8 = 2
+/// It begins with what cannot begin one: a dotted circle takes the place of the letter.
+priv const BROKEN: u8 = 3
+
+/// A syllable has at most this many letters before its base, and as many vowel signs. Words have three or four; the limit keeps the
+/// work small for what is no word.
+priv const MOST_JOINED: u64 = 32
+
+/// The features of the first groups in their order; each group sees what the one before it made. Those that are true go to all glyphs,
+/// the others only to those in the right place.
+const INDIC_GROUPS: [(str, bool); 11] = [
+    ("nukt", true), ("akhn", true), ("rphf", false), ("rkrf", true), ("pref", false), ("blwf", false), ("abvf", false), ("half", false),
+    ("pstf", false), ("vatu", true), ("cjct", true),
+]
+
+/// And those that come together, when all has its last place.
+const INDIC_LAST: [(str, bool); 6] = [("init", false), ("pres", true), ("abvs", true), ("blws", true), ("psts", true), ("haln", true)]
+
+/// How a script differs from its sisters.
+@derive(Copy)
+priv struct Habit {
+    /// Where a hook goes.
+    hook: u8
+    /// The place of vowel signs that stand above, below and to the right.
+    above: u8
+    below: u8
+    right: u8
+}
+
+/// What a plan knows of a font for these scripts.
+pub struct IndicPlan {
+    /// The font follows the first version of the rules, in which the halant comes after the letter that it changes.
+    old: bool = false
+    /// The stage that begins with characters in their first order, and the one that begins with glyphs in their last.
+    first: u8 = 255
+    last: u8 = 255
+    hook: u32 = 0
+    front: u32 = 0
+    below: u32 = 0
+    above: u32 = 0
+    half: u32 = 0
+    post: u32 = 0
+    start: u32 = 0
+    /// Lookups of the features `rphf`, `pref`, `blwf`, `pstf` and `vatu`.
+    lookups: [Vec<u32>; 5] = [[], [], [], [], []]
+    /// Whether a feature takes a few glyphs; asked once for each.
+    known: Map<u64, bool> = Map.new()
+}
+
+priv const ASK_HOOK: u64 = 0
+priv const ASK_FRONT: u64 = 1
+priv const ASK_BELOW: u64 = 2
+priv const ASK_POST: u64 = 3
+priv const ASK_VATU: u64 = 4
+
+/// Whether a character is a halant that ties the letters around it into one for the reader (Indic_Conjunct_Break=Linker): not those of
+/// Gurmukhi, Tamil and Kannada.
+pub fn binds_letters(c: u32) -> bool {
+    c == 0x94d || c == 0x9cd || c == 0xacd || c == 0xb4d || c == 0xc4d || c == 0xd4d
+}
+
+pub fn is_indic(script: u8) -> bool {
+    script == pdfdata.SCRIPT_DEVA || (script >= pdfdata.SCRIPT_BENG && script <= pdfdata.SCRIPT_MLYM)
+}
+
+/// The tag of a script in fonts that follow the second version of the rules.
+pub fn indic_tag(script: u8) -> u32 {
+    if script == pdfdata.SCRIPT_DEVA {
+        tag("dev2")
+    } else if script == pdfdata.SCRIPT_BENG {
+        tag("bng2")
+    } else if script == pdfdata.SCRIPT_GURU {
+        tag("gur2")
+    } else if script == pdfdata.SCRIPT_GUJR {
+        tag("gjr2")
+    } else if script == pdfdata.SCRIPT_ORYA {
+        tag("ory2")
+    } else if script == pdfdata.SCRIPT_TAML {
+        tag("tml2")
+    } else if script == pdfdata.SCRIPT_TELU {
+        tag("tel2")
+    } else if script == pdfdata.SCRIPT_KNDA {
+        tag("knd2")
+    } else {
+        tag("mlm2")
+    }
+}
+
+priv fn habit_of(script: u8) -> Habit {
+    if script == pdfdata.SCRIPT_DEVA {
+        Habit { hook: BEFORE_POST, above: AFTER_BELOW, below: AFTER_BELOW, right: AFTER_BELOW }
+    } else if script == pdfdata.SCRIPT_BENG {
+        Habit { hook: AFTER_BELOW, above: AFTER_BELOW, below: AFTER_BELOW, right: AFTER_POST }
+    } else if script == pdfdata.SCRIPT_GURU {
+        Habit { hook: BEFORE_BELOW, above: AFTER_POST, below: AFTER_POST, right: AFTER_POST }
+    } else if script == pdfdata.SCRIPT_GUJR {
+        Habit { hook: BEFORE_POST, above: AFTER_BELOW, below: AFTER_POST, right: AFTER_POST }
+    } else if script == pdfdata.SCRIPT_ORYA {
+        Habit { hook: AFTER_BASE, above: AFTER_BASE, below: AFTER_BELOW, right: AFTER_POST }
+    } else if script == pdfdata.SCRIPT_TAML {
+        Habit { hook: AFTER_POST, above: AFTER_BELOW, below: AFTER_POST, right: AFTER_POST }
+    } else if script == pdfdata.SCRIPT_TELU || script == pdfdata.SCRIPT_KNDA {
+        Habit { hook: AFTER_POST, above: BEFORE_BELOW, below: BEFORE_BELOW, right: AFTER_BELOW }
+    } else {
+        Habit { hook: AFTER_BASE, above: AT_ABOVE, below: AFTER_POST, right: AFTER_POST }
+    }
+}
+
+/// What the table says of a character: its kind times eight, and the side of a vowel sign.
+priv fn indic_entry(c: u32) -> u8 {
+    if c >= 0x900 && c < 0xd80 {
+        pdfdata.TYPE_INDIC[(c - 0x900).to_u64()]
+    } else if c == 0x200c {
+        NONJOINER << 3
+    } else if c == 0x200d {
+        JOINER << 3
+    } else if c == 0x25cc {
+        CIRCLE << 3
+    } else if c >= 0x1cd0 && c < 0x1d00 {
+        pdfdata.TYPE_INDIC[(c - 0x1cd0).to_u64() + 0x480]
+    } else if c >= 0xa8e0 && c < 0xa900 {
+        pdfdata.TYPE_INDIC[(c - 0xa8e0).to_u64() + 0x4b0]
+    } else if c == 0x2d || c == 0xa0 || c == 0xd7 || (c >= 0x2010 && c <= 0x2014) || (c >= 0x25fb && c <= 0x25fe) {
+        HOLDER << 3
+    } else {
+        0
+    }
+}
+
+priv fn place_of(c: u32, kind: u8, side: u8, script: u8, h: Habit) -> u8 {
+    if is_letter(kind) {
+        return AT_BASE
+    }
+    if kind == FINAL || kind == ACCENT || kind == SYMBOL {
+        // the moon over an Oriya letter goes before what stands below
+        return if c == 0xb01 { BEFORE_BELOW } else { AT_LAST }
+    }
+    if !is_sign(kind) {
+        return AT_END
+    }
+    if c == 0xa51 {
+        // the udaat of Gurmukhi hangs from the letter, over the vowel signs below
+        return AFTER_BELOW
+    }
+    if side == 1 {
+        return AT_LEFT
+    }
+    if side == 2 {
+        return h.above
+    }
+    if side == 3 {
+        return h.below
+    }
+    if side == 5 {
+        return AFTER_BASE
+    }
+    // long signs of Telugu and Kannada belong to the ones above
+    if script == pdfdata.SCRIPT_TELU {
+        return if c <= 0xc42 { BEFORE_BELOW } else { AFTER_BELOW }
+    }
+    if script == pdfdata.SCRIPT_KNDA {
+        return if c < 0xcc3 || c > 0xcd6 { BEFORE_BELOW } else { AFTER_BELOW }
+    }
+    h.right
+}
+
+/// Whether a syllable can stand on it.
+@inline
+priv fn is_letter(kind: u8) -> bool {
+    kind == LETTER || kind == RA || kind == STACKER || kind == MEDIAL || kind == VOWEL || kind == HOLDER || kind == CIRCLE
+}
+
+@inline
+priv fn is_sign(kind: u8) -> bool {
+    kind == SIGN || kind == LATE
+}
+
+@inline
+priv fn is_any_joiner(kind: u8) -> bool {
+    kind == JOINER || kind == NONJOINER
+}
+
+/// The kind of a glyph; one that several were made into has none of its own any more.
+@inline
+priv fn kind_of(slot: Slot) -> u8 {
+    if slot.bits & SLOT_LIGATED != 0 { 0 } else { slot.kind }
+}
+
+// ---------------------------------------------------------------- syllables
+
+/// The characters of a text by their kinds, 0 behind the end.
+priv struct Kinds {
+    list: Vec<u8>
+}
+
+@inline
+priv fn Kinds.at(k: Kinds, p: u64) -> u8 {
+    if p < k.list.len() { k.list[p] } else { 0 }
+}
+
+/// Past the dots after a letter.
+priv fn Kinds.dots(k: Kinds, from: u64) -> u64 {
+    let p = from
+    if k.at(p) == SHIFTER {
+        p += 1
+    } else if k.at(p) == NONJOINER && k.at(p + 1) == SHIFTER {
+        p += 2
+    }
+    if k.at(p) == DOT {
+        p += 1
+        if k.at(p) == DOT {
+            p += 1
+        }
+    }
+    p
+}
+
+/// Past a letter with its dots, or `from` when none is there.
+priv fn Kinds.letter(k: Kinds, from: u64) -> u64 {
+    if k.at(from) != LETTER && k.at(from) != RA {
+        return from
+    }
+    k.dots(if k.at(from + 1) == JOINER { from + 2 } else { from + 1 })
+}
+
+/// Past a halant with its joiners.
+priv fn Kinds.killer(k: Kinds, from: u64) -> u64 {
+    let p = if is_any_joiner(k.at(from)) { from + 1 } else { from }
+    if k.at(p) != KILLER {
+        return from
+    }
+    if k.at(p + 1) != JOINER {
+        return p + 1
+    }
+    if k.at(p + 2) == DOT { p + 3 } else { p + 2 }
+}
+
+/// Past nasals and accents.
+priv fn Kinds.finals(k: Kinds, from: u64) -> u64 {
+    let p = from
+    let q = if is_any_joiner(k.at(p)) { p + 1 } else { p }
+    if k.at(q) == FINAL {
+        p = q + 1
+        if k.at(p) == FINAL {
+            p += 1
+        }
+        if k.at(p) == NONJOINER {
+            p += 1
+        }
+    }
+    while k.at(p) == ACCENT {
+        p += 1
+    }
+    p
+}
+
+/// Past all that may follow the first letter of a syllable.
+priv fn Kinds.rest(k: Kinds, from: u64) -> u64 {
+    let p = from
+    for _ in 0..MOST_JOINED {
+        let q = k.killer(p)
+        let r = if q > p { k.letter(q) } else { q }
+        if r == q {
+            break
+        }
+        p = r
+    }
+    if k.at(p) == MEDIAL {
+        p += 1
+    }
+    let q = k.killer(p)
+    if q > p {
+        p = if q == p + 1 && k.at(q) == NONJOINER { q + 1 } else { q }
+    } else {
+        for _ in 0..MOST_JOINED {
+            q = p
+            while is_any_joiner(k.at(q)) {
+                q += 1
+            }
+            if k.at(q) == FINAL && k.at(q + 1) == LATE {
+                q += 1
+            }
+            if !is_sign(k.at(q)) {
+                break
+            }
+            p = q + 1
+            if k.at(p) == DOT {
+                p += 1
+            }
+            if k.at(p) == KILLER {
+                p += 1
+            }
+        }
+    }
+    k.finals(p)
+}
+
+/// The syllable that begins at `p`: where it ends, and what it is.
+priv fn Kinds.syllable(k: Kinds, p: u64) -> (u64, u8) {
+    let head = if k.at(p) == DOTREPH || k.at(p) == STACKER { p + 1 } else { p }
+    let ra = if k.at(p) == DOTREPH { p + 1 } else if k.at(p) == RA && k.at(p + 1) == KILLER { p + 2 } else { p }
+    let end = p
+    let letter = k.letter(head)
+    if letter > head {
+        end = k.rest(letter)
+    }
+    if k.at(ra) == VOWEL {
+        let q = k.dots(ra + 1)
+        end = std.num.max(end, std.num.max(k.rest(q), if k.at(q) == JOINER { q + 1 } else { q }))
+    }
+    if k.at(head) == HOLDER {
+        end = std.num.max(end, k.rest(k.dots(head + 1)))
+    }
+    if k.at(ra) == CIRCLE {
+        end = std.num.max(end, k.rest(k.dots(ra + 1)))
+    }
+    if end > p {
+        return (end, WHOLE)
+    }
+    if k.at(p) == SYMBOL {
+        return (k.finals(if k.at(p + 1) == DOT { p + 2 } else { p + 1 }), SIGNS)
+    }
+    if k.at(p) == 0 {
+        return (p + 1, NO_SYLLABLE)
+    }
+    end = k.rest(k.dots(if k.at(p) == DOTREPH { p + 1 } else { p }))
+    if end > p { (end, BROKEN) } else { (p + 1, NO_SYLLABLE) }
+}
+
+/// Finds the syllables and what each character does in its own.
+pub fn Shaper.find_syllables(mut s: Shaper, script: u8) {
+    let h = habit_of(script)
+    let k = Kinds { list: [] }
+    for i in 0..s.slots.len() {
+        let c = s.slots[i].char
+        let e = indic_entry(c)
+        let kind = e >> 3
+        s.slots[i].kind = kind
+        s.slots[i].place = place_of(c, kind, e & 7, script, h)
+        k.list.push(kind)
+    }
+    let p: u64 = 0
+    let serial: u8 = 0
+    while p < s.slots.len() {
+        let (end, what) = k.syllable(p)
+        // neighbours are told apart; that is all the number is for
+        serial = if serial == 31 { 1 } else { serial + 1 }
+        for i in p..std.num.min(end, s.slots.len()) {
+            s.slots[i].syllable = serial << 3 | what
+        }
+        p = end
+    }
+}
+
+/// Puts a dotted circle between letters and signs that make no syllable: Unicode has another letter for what they look like together.
+pub fn Shaper.part_strangers(mut s: Shaper) {
+    let some = false
+    for i in 1..s.slots.len() {
+        some = some || s.are_strangers(i)
+    }
+    if !some {
+        return
+    }
+    let parted: Vec<Slot> = []
+    for i in 0..s.slots.len() {
+        let slot = s.slots[i]
+        if i > 0 && s.are_strangers(i) {
+            parted.push(Slot { glyph: 0, char: 0x25cc, at: slot.at, mask: slot.mask })
+        }
+        parted.push(slot)
+    }
+    s.slots = move parted
+}
+
+/// Whether character `i` makes no syllable with those before it.
+priv fn Shaper.are_strangers(s: Shaper, i: u64) -> bool {
+    let c = s.slots[i].char
+    let b = s.slots[i - 1].char
+    // only signs, and one letter after a hook
+    if b < 0x900 || b >= 0xd80 || c < 0x900 || c >= 0xd80 || !(is_sign(indic_entry(c) >> 3) || b & 0x7f == 0x4d) {
+        return false
+    }
+    let table: [u8] = pdfdata.TYPE_NEVER_TOGETHER[0..]
+    let k: u64 = 0
+    while k < table.len() {
+        if u16_at(table, k + 4) == c && u16_at(table, k + 2) == b {
+            let a = u16_at(table, k)
+            if a == 0 || i > 1 && s.slots[i - 2].char == a {
+                return true
+            }
+        }
+        k += 6
+    }
+    false
+}
+
+/// The end of the syllable that begins at `from`.
+priv fn Shaper.syllable_end(s: Shaper, from: u64) -> u64 {
+    let end = from + 1
+    while end < s.slots.len() && s.slots[end].syllable == s.slots[from].syllable {
+        end += 1
+    }
+    end
+}
+
+// ---------------------------------------------------------------- asking the font
+
+/// Whether a feature makes something of exactly these glyphs. A rule that wants others around them counts only in old fonts and in
+/// Malayalam, whose fonts are made that way.
+priv fn Shaper.takes(mut s: Shaper, d: [u8], mut y: Layout, plan: u64, feature: u64, a: u32, b: u32, c: u32) -> bool {
+    let key = feature << 48 | a.to_u64() << 32 | b.to_u64() << 16 | c.to_u64()
+    if y.plans[plan].indic.known.lookup(key) is .Some(v) {
+        return v
+    }
+    let lookups = y.plans[plan].indic.lookups[feature].clone()
+    let alone = y.plans[plan].indic.old || y.plans[plan].script == pdfdata.SCRIPT_MLYM
+    let kept = std.mem.take(mut s.slots)
+    let answer = false
+    for index in lookups {
+        s.slots.clear()
+        for glyph in [a, b, c] {
+            if glyph != 0 {
+                let slot = Slot { glyph, char: 0, at: 0, mask: MASK_ALL }
+                s.slots.push(y.replaced(d, slot, glyph, CLASS_BASE))
+            }
+        }
+        s.left = 0
+        s.right = 0
+        if s.apply(d, mut y, index, Turn { mask: MASK_ALL, over_zwnj: false, over_zwj: false, positions: false, rtl: false, inside: false, alone }, 0) && s.left == s.len() {
+            answer = true
+            break
+        }
+    }
+    s.slots = move kept
+    s.left = 0
+    s.right = 0
+    y.plans[plan].indic.known.insert(key, answer)
+    answer
+}
+
+/// Where a letter goes that comes after the base: below it, behind it, or it can only be a base itself.
+priv fn Shaper.place_in_font(mut s: Shaper, d: [u8], mut y: Layout, plan: u64, glyph: u32, killer: u32) -> u8 {
+    if s.takes(d, mut y, plan, ASK_BELOW, killer, glyph, 0) || s.takes(d, mut y, plan, ASK_BELOW, glyph, killer, 0) || s.takes(d, mut y, plan, ASK_VATU, killer, glyph, 0) || s.takes(d, mut y, plan, ASK_VATU, glyph, killer, 0) {
+        return AT_BELOW
+    }
+    if s.takes(d, mut y, plan, ASK_POST, killer, glyph, 0) || s.takes(d, mut y, plan, ASK_POST, glyph, killer, 0) || s.takes(d, mut y, plan, ASK_FRONT, killer, glyph, 0) || s.takes(d, mut y, plan, ASK_FRONT, glyph, killer, 0) {
+        return AT_POST
+    }
+    AT_BASE
+}
+
+// ---------------------------------------------------------------- the first order
+
+/// Puts the characters of all syllables into the order that the font expects, and marks which features each gets.
+pub fn Shaper.order_syllables(mut s: Shaper, d: [u8], mut y: Layout, plan: u64) {
+    let script = y.plans[plan].script
+    let killer = y.face.glyph(d, killer_of(script))
+    if killer != 0 {
+        for i in 0..s.slots.len() {
+            if s.slots[i].place == AT_BASE {
+                s.slots[i].place = s.place_in_font(d, mut y, plan, s.slots[i].glyph, killer)
+            }
+        }
+    }
+    s.add_circles(d, y)
+    let p: u64 = 0
+    while p < s.slots.len() {
+        let end = s.syllable_end(p)
+        let what = s.slots[p].syllable & 7
+        if what == WHOLE || what == BROKEN {
+            s.order_syllable(d, mut y, plan, p, end)
+        }
+        p = end
+    }
+}
+
+priv fn killer_of(script: u8) -> u32 {
+    if script == pdfdata.SCRIPT_DEVA { 0x94d } else { 0x9cd + 0x80 * (script - pdfdata.SCRIPT_BENG).to_u32() }
+}
+
+/// Gives syllables without a letter a dotted circle to stand on.
+priv fn Shaper.add_circles(mut s: Shaper, d: [u8], y: Layout) {
+    let some = false
+    for slot in s.slots {
+        some = some || slot.syllable & 7 == BROKEN
+    }
+    let circle = if some { y.face.glyph(d, 0x25cc) } else { 0 }
+    if circle == 0 {
+        return
+    }
+    let old = std.mem.take(mut s.slots)
+    let last: u8 = 0
+    for i in 0..old.len() {
+        let slot = old[i]
+        if slot.syllable & 7 == BROKEN && slot.syllable != last {
+            last = slot.syllable
+            let made = y.replaced(d, Slot { glyph: circle, char: 0x25cc, at: slot.at, mask: slot.mask, kind: CIRCLE, place: AT_BASE, syllable: slot.syllable }, circle, CLASS_BASE)
+            if slot.kind == DOTREPH {
+                s.slots.push(slot)
+                s.slots.push(made)
+                continue
+            }
+            s.slots.push(made)
+        } else if slot.syllable & 7 != BROKEN {
+            last = 0
+        }
+        s.slots.push(slot)
+    }
+}
+
+/// Moves a slot; those between make room.
+priv fn Shaper.shift(mut s: Shaper, from: u64, to: u64) {
+    let slot = s.slots[from]
+    let i = from
+    while i < to {
+        s.slots[i] = s.slots[i + 1]
+        i += 1
+    }
+    while i > to {
+        s.slots[i] = s.slots[i - 1]
+        i -= 1
+    }
+    s.slots[to] = slot
+}
+
+priv fn Shaper.order_syllable(mut s: Shaper, d: [u8], mut y: Layout, plan: u64, start: u64, end: u64) {
+    let script = y.plans[plan].script
+    let old = y.plans[plan].indic.old
+    // the whole of it is one to the reader: a search or a cursor does not stop inside
+    s.join(start, end)
+    if script == pdfdata.SCRIPT_KNDA && start + 3 <= end && s.slots[start].kind == RA && s.slots[start + 1].kind == KILLER && s.slots[start + 2].kind == JOINER {
+        // there the joiner keeps the ra from being a hook, and stands before the halant
+        s.shift(start + 2, start + 1)
+    }
+    // ---- a hook at the start
+    let base = end
+    let hooked = false
+    let limit = start
+    let joined = script == pdfdata.SCRIPT_TELU
+    if y.plans[plan].indic.hook != 0 && start + 3 <= end && (if joined { s.slots[start + 2].kind == JOINER } else { script != pdfdata.SCRIPT_MLYM && !is_any_joiner(s.slots[start + 2].kind) }) {
+        let a = s.slots[start].glyph
+        let b = s.slots[start + 1].glyph
+        if s.takes(d, mut y, plan, ASK_HOOK, a, b, 0) || joined && s.takes(d, mut y, plan, ASK_HOOK, a, b, s.slots[start + 2].glyph) {
+            limit += 2
+            hooked = true
+        }
+    } else if script == pdfdata.SCRIPT_MLYM && s.slots[start].kind == DOTREPH {
+        limit += 1
+        hooked = true
+    }
+    if hooked {
+        while limit < end && is_any_joiner(s.slots[limit].kind) {
+            limit += 1
+        }
+        base = start
+    }
+    // ---- the base: the last letter that has no form below or behind another
+    let below = false
+    let i = end
+    while i > limit {
+        i -= 1
+        let slot = s.slots[i]
+        if is_letter(slot.kind) {
+            base = i
+            if slot.place != AT_BELOW && (slot.place != AT_POST || below) {
+                break
+            }
+            below = below || slot.place == AT_BELOW
+        } else if i > start && slot.kind == JOINER && s.slots[i - 1].kind == KILLER {
+            // a half form was asked for: what comes before it is no base
+            break
+        }
+    }
+    if hooked && base == start && limit - base <= 2 {
+        // it has nothing to stand on
+        hooked = false
+    }
+    // ---- places
+    for k in start..base {
+        s.slots[k].place = std.num.min(s.slots[k].place, AT_FRONT)
+    }
+    if base < end {
+        s.slots[base].place = AT_BASE
+    }
+    if hooked {
+        s.slots[start].place = AT_HOOK
+    }
+    if old {
+        // the first halant behind the base goes behind the last letter
+        for k in base + 1..end {
+            if s.slots[k].kind == KILLER {
+                let j = end - 1
+                while j > k && !is_letter(s.slots[j].kind) && !(script == pdfdata.SCRIPT_KNDA && s.slots[j].kind == KILLER) {
+                    j -= 1
+                }
+                if j > k && s.slots[j].kind != KILLER {
+                    s.shift(k, j)
+                }
+                break
+            }
+        }
+    }
+    // dots, halants and joiners go with what stands before them
+    let last: u8 = AT_START
+    for k in start..end {
+        let kind = s.slots[k].kind
+        if is_any_joiner(kind) || kind == DOT || kind == SHIFTER || kind == MEDIAL || kind == KILLER {
+            s.slots[k].place = last
+            if kind == KILLER && last == AT_LEFT {
+                // but a halant does not go to the left with a vowel sign
+                let j = k
+                while j > start {
+                    if s.slots[j - 1].place != AT_LEFT {
+                        s.slots[k].place = s.slots[j - 1].place
+                        break
+                    }
+                    j -= 1
+                }
+            }
+        } else if s.slots[k].place != AT_LAST {
+            if kind == LATE && k > start && s.slots[k - 1].kind == FINAL {
+                // a nasal that was written before it stays there
+                s.slots[k - 1].place = s.slots[k].place
+            }
+            last = s.slots[k].place
+        }
+    }
+    // and all between two letters behind the base with the second one
+    let before = base
+    for k in std.num.min(base + 1, end)..end {
+        if is_letter(s.slots[k].kind) {
+            for j in before + 1..k {
+                if s.slots[j].place < AT_LAST {
+                    s.slots[j].place = s.slots[k].place
+                }
+            }
+            before = k
+        } else if is_sign(s.slots[k].kind) {
+            before = k
+        }
+    }
+    s.sort_places(start, end)
+    base = end
+    let left = end
+    let left_end = end
+    for k in start..end {
+        if s.slots[k].place == AT_BASE {
+            base = k
+            break
+        }
+        if s.slots[k].place == AT_LEFT {
+            left = std.num.min(left, k)
+            left_end = k + 1
+        }
+    }
+    if left < end && left_end - left > 1 {
+        // of several signs on the left the one that was written last stands first, each with its dots
+        s.reverse(left, left_end)
+        let from = left
+        for k in left..left_end {
+            if is_sign(s.slots[k].kind) {
+                s.reverse(from, k + 1)
+                from = k + 1
+            }
+        }
+    }
+    s.mark_features(d, mut y, plan, start, base, end)
+}
+
+/// Sorts by place; what has the same one stays in its order.
+priv fn Shaper.sort_places(mut s: Shaper, start: u64, end: u64) {
+    let sorted = true
+    for k in start + 1..end {
+        sorted = sorted && s.slots[k - 1].place <= s.slots[k].place
+    }
+    if sorted {
+        return
+    }
+    let list = s.slots.slice(start, end)
+    list.sort_by { a, b => a.place.cmp(b.place) }
+    for k in 0..list.len() {
+        s.slots[start + k] = list[k]
+    }
+}
+
+priv fn Shaper.mark_features(mut s: Shaper, d: [u8], mut y: Layout, plan: u64, start: u64, base: u64, end: u64) {
+    let script = y.plans[plan].script
+    let old = y.plans[plan].indic.old
+    let hook = y.plans[plan].indic.hook
+    let below = y.plans[plan].indic.below
+    let half = y.plans[plan].indic.half
+    let k = start
+    while k < end && s.slots[k].place == AT_HOOK {
+        s.slots[k].mask |= hook
+        k += 1
+    }
+    // letters before the base, which in some scripts may also go below it
+    let front = half | if !old && script != pdfdata.SCRIPT_TELU && script != pdfdata.SCRIPT_KNDA { below } else { 0 }
+    for i in start..base {
+        s.slots[i].mask |= front
+    }
+    let behind = below | y.plans[plan].indic.above | y.plans[plan].indic.post
+    for i in std.num.min(base + 1, end)..end {
+        s.slots[i].mask |= behind
+    }
+    if old && script == pdfdata.SCRIPT_DEVA {
+        // a ra in the middle hangs below what stands before it
+        let i = start
+        while i + 1 < base {
+            if s.slots[i].kind == RA && s.slots[i + 1].kind == KILLER && (i + 2 == base || s.slots[i + 2].kind != JOINER) {
+                s.slots[i].mask |= below
+                s.slots[i + 1].mask |= below
+            }
+            i += 1
+        }
+    }
+    let ahead = y.plans[plan].indic.front
+    if ahead != 0 && base + 2 < end {
+        // a letter behind the base that goes before it
+        for i in base + 1..end - 1 {
+            if s.takes(d, mut y, plan, ASK_FRONT, s.slots[i].glyph, s.slots[i + 1].glyph, 0) {
+                s.slots[i].mask |= ahead
+                s.slots[i + 1].mask |= ahead
+                break
+            }
+        }
+    }
+    for i in start + 1..end {
+        if s.slots[i].kind == NONJOINER {
+            // the letter before it stays whole
+            let j = i
+            while j > start {
+                j -= 1
+                s.slots[j].mask &= ~half
+                if is_letter(s.slots[j].kind) {
+                    break
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the last order
+
+/// Moves signs and hooks to where they stand among the glyphs that were made.
+pub fn Shaper.settle_syllables(mut s: Shaper, d: [u8], y: Layout, plan: u64) {
+    let script = y.plans[plan].script
+    let killer = y.face.glyph(d, killer_of(script))
+    let front = y.plans[plan].indic.front
+    let first = y.plans[plan].indic.start
+    let p: u64 = 0
+    while p < s.slots.len() {
+        let end = s.syllable_end(p)
+        let what = s.slots[p].syllable & 7
+        if what == WHOLE || what == BROKEN {
+            s.settle_syllable(script, killer, front, p, end)
+            if first != 0 && s.slots[p].place == AT_LEFT {
+                // a sign at the start of a word
+                // letters, marks and what is no visible character go on with it
+                let inner = p > 0 && { let c = pdfblood.char_info(s.slots[p - 1].char).category
+                    c <= pdfblood.GC_MN + 2 || c >= pdfblood.GC_CF }
+                if !inner {
+                    s.slots[p].mask |= first
+                }
+            }
+        }
+        p = end
+    }
+}
+
+/// Whether a glyph is a ligature, and was not taken apart again.
+@inline
+priv fn is_ligature(slot: Slot) -> bool {
+    slot.bits & SLOT_LIGATED != 0 && slot.bits & SLOT_MULTIPLIED == 0
+}
+
+priv fn Shaper.settle_syllable(mut s: Shaper, script: u8, killer: u32, front: u32, start: u64, end: u64) {
+    if killer != 0 {
+        for i in start..end {
+            if s.slots[i].glyph == killer && s.slots[i].bits & SLOT_LIGATED != 0 && s.slots[i].bits & SLOT_MULTIPLIED != 0 {
+                // it was part of another glyph for a while
+                s.slots[i].kind = KILLER
+                s.slots[i].bits = s.slots[i].bits & ~(SLOT_LIGATED | SLOT_MULTIPLIED)
+            }
+        }
+    }
+    let southern = script == pdfdata.SCRIPT_MLYM || script == pdfdata.SCRIPT_TAML
+    let ahead = front != 0
+    let base = start
+    while base < end && s.slots[base].place < AT_BASE {
+        base += 1
+    }
+    if base < end {
+        if ahead && base + 1 < end {
+            for i in base + 1..end {
+                if s.slots[i].mask & front != 0 {
+                    if !is_ligature(s.slots[i]) {
+                        // it was not made: then it is the base
+                        base = i
+                        while base < end && kind_of(s.slots[base]) == KILLER {
+                            base += 1
+                        }
+                        if base < end {
+                            s.slots[base].place = AT_BASE
+                        }
+                        ahead = false
+                    }
+                    break
+                }
+            }
+        }
+        if script == pdfdata.SCRIPT_MLYM && base < end {
+            // letters below that did not form are bases as well
+            let i = base + 1
+            while i < end {
+                while i < end && is_any_joiner(kind_of(s.slots[i])) {
+                    i += 1
+                }
+                if i == end || kind_of(s.slots[i]) != KILLER {
+                    break
+                }
+                i += 1
+                while i < end && is_any_joiner(kind_of(s.slots[i])) {
+                    i += 1
+                }
+                if i < end && is_letter(kind_of(s.slots[i])) && s.slots[i].place == AT_BELOW {
+                    base = i
+                    s.slots[base].place = AT_BASE
+                }
+                i += 1
+            }
+        }
+        if base < end && start < base && s.slots[base].place > AT_BASE {
+            base -= 1
+        }
+    }
+    if base == end && start < base && kind_of(s.slots[base - 1]) == JOINER {
+        base -= 1
+    }
+    if base < end {
+        while start < base && (kind_of(s.slots[base]) == DOT || kind_of(s.slots[base]) == KILLER) {
+            base -= 1
+        }
+    }
+    base = s.settle_left(southern, start, base, end)
+    base = s.settle_hook(script, start, base, end)
+    if ahead && base + 1 < end {
+        for i in base + 1..end {
+            if s.slots[i].mask & front != 0 {
+                if is_ligature(s.slots[i]) {
+                    let to = base
+                    if !southern {
+                        while to > start && !(is_sign(kind_of(s.slots[to - 1])) || kind_of(s.slots[to - 1]) == KILLER) {
+                            to -= 1
+                        }
+                    }
+                    if to > start && kind_of(s.slots[to - 1]) == KILLER && to < end && is_any_joiner(kind_of(s.slots[to])) {
+                        to += 1
+                    }
+                    s.shift(i, to)
+                }
+                break
+            }
+        }
+    }
+}
+
+/// Vowel signs on the left stand before the base with all that joined it, but behind letters that kept their halant.
+priv fn Shaper.settle_left(mut s: Shaper, southern: bool, start: u64, from: u64, end: u64) -> u64 {
+    let base = from
+    if start + 1 >= end || start >= base {
+        return base
+    }
+    // behind the last halant in sight
+    let to = if base == end { base - std.num.min(2, base - start) } else { base - 1 }
+    if !southern {
+        loop {
+            while to > start && !(is_sign(kind_of(s.slots[to])) || kind_of(s.slots[to]) == KILLER) {
+                to -= 1
+            }
+            if kind_of(s.slots[to]) == KILLER && s.slots[to].place != AT_LEFT {
+                if to + 1 < end && kind_of(s.slots[to + 1]) == JOINER && to > start {
+                    // the halant made a half form
+                    to -= 1
+                    continue
+                }
+            } else {
+                to = start
+            }
+            break
+        }
+    }
+    if start < to && s.slots[to].place != AT_LEFT {
+        let i = to
+        while i > start {
+            if s.slots[i - 1].place == AT_LEFT {
+                let was = i - 1
+                if was < base && base <= to {
+                    base -= 1
+                }
+                s.shift(was, to)
+                to -= 1
+            }
+            i -= 1
+        }
+    }
+    base
+}
+
+/// The hook over a syllable stands behind the letters or the signs, as the script has it.
+priv fn Shaper.settle_hook(mut s: Shaper, script: u8, start: u64, from: u64, end: u64) -> u64 {
+    let base = from
+    if start + 1 >= end || s.slots[start].place != AT_HOOK || (s.slots[start].kind == DOTREPH) == is_ligature(s.slots[start]) {
+        return base
+    }
+    let hook = habit_of(script).hook
+    let to = end
+    if hook != AFTER_POST {
+        to = s.behind_halant(start, base, end)
+        if to == end && hook == AFTER_BASE {
+            to = base
+            while to + 1 < end && s.slots[to + 1].place <= AFTER_BASE {
+                to += 1
+            }
+        } else if to == end && hook == AFTER_BELOW {
+            to = base
+            while to + 1 < end && s.slots[to + 1].place != AT_POST && s.slots[to + 1].place != AFTER_POST && s.slots[to + 1].place != AT_LAST {
+                to += 1
+            }
+        }
+    }
+    if to >= end {
+        to = s.behind_halant(start, base, end)
+    }
+    if to >= end {
+        to = end - 1
+        while to > start && s.slots[to].place == AT_LAST {
+            to -= 1
+        }
+        if kind_of(s.slots[to]) == KILLER {
+            // behind a vowel sign with a halant it stands before that halant
+            let i = base + 1
+            while i < to {
+                if is_sign(kind_of(s.slots[i])) {
+                    to -= 1
+                }
+                i += 1
+            }
+        }
+    }
+    s.shift(start, to)
+    if start < base && base <= to { base - 1 } else { base }
+}
+
+/// Behind the first halant before the base that still shows, with its joiner; `end` when there is none.
+priv fn Shaper.behind_halant(s: Shaper, start: u64, base: u64, end: u64) -> u64 {
+    let to = start + 1
+    while to < base && kind_of(s.slots[to]) != KILLER {
+        to += 1
+    }
+    if to >= base {
+        return end
+    }
+    if to + 1 < base && is_any_joiner(kind_of(s.slots[to + 1])) { to + 1 } else { to }
+}
+
+test "syllables of the scripts of India" {
+    // a bar where one ends, an exclamation mark before one that has no letter
+    let cases: [(str, str); 16] = [
+        ("नमस्ते", "न|म|स्ते|"),
+        ("हिन्दी", "हि|न्दी|"),
+        ("कर्म", "क|र्म|"),
+        ("क्ष्म्य", "क्ष्म्य|"),
+        ("र्अ", "र्अ|"),
+        ("अंक", "अं|क|"),
+        ("क्\u{200c}ष", "क्\u{200c}|ष|"),
+        ("क्\u{200d}ष", "क्\u{200d}ष|"),
+        ("ज़्यादा", "ज़्या|दा|"),
+        ("िक", "!ि|क|"),
+        ("क ् ख", "क| |!्| |ख|"),
+        ("১২টি", "১|২|টি|"),
+        ("স্ত্রী", "স্ত্রী|"),
+        ("கொ", "கொ|"),
+        ("శ్రీ", "శ్రీ|"),
+        ("ൎക", "ൎക|"),
+    ]
+    for (text, want) in cases {
+        let k = Kinds { list: [] }
+        let chars: Vec<u32> = []
+        for c in text.chars() {
+            let u: u32 = c
+            k.list.push(indic_entry(u) >> 3)
+            chars.push(u)
+        }
+        let got: Vec<u8> = []
+        let p: u64 = 0
+        while p < chars.len() {
+            let (end, what) = k.syllable(p)
+            if what == BROKEN {
+                got.push('!')
+            }
+            for i in p..end {
+                pdfblood.push_utf8(mut got, chars[i])
+            }
+            got.push('|')
+            p = end
+        }
+        assert std.text.from_utf8_lossy(got) == want
+    }
+}

@@ -410,6 +410,8 @@ pub enum Manner {
     Hebrew,
     Hangul,
     Thai,
+    /// The nine scripts of India that Unicode took over from ISCII.
+    Indic,
 }
 
 /// One lookup to apply, for the glyphs that have a bit of `mask`.
@@ -422,6 +424,8 @@ pub struct Step {
     /// Sequences may be matched across a zero-width (non-)joiner.
     over_zwnj: bool
     over_zwj: bool
+    /// What is replaced together lies in one syllable.
+    inside: bool = false
 }
 
 /// The forms of a joining letter in the order of the features `isol fina fin2 fin3 medi med2 init`.
@@ -449,6 +453,7 @@ pub struct Plan {
     has_marks: bool
     uses_gpos: bool
     uses_kern: bool
+    indic: IndicPlan = IndicPlan {}
     /// Whether a rule reaches over the blank: 0 not looked at, 1 no, 2 yes.
     past: u8 = 0
 }
@@ -470,6 +475,7 @@ priv struct Request {
     strict_zwnj: bool
     strict_zwj: bool
     mask: u32
+    inside: bool = false
 }
 
 priv struct Requests {
@@ -491,6 +497,12 @@ priv fn Requests.add(mut r: Requests, tag: u32, value: u32, everywhere: bool, st
     r.list.push(Request { tag, value, stage: r.stage, everywhere, strict_zwnj, strict_zwj, mask: 0 })
 }
 
+/// A request that keeps to syllables and sees all joiners.
+priv fn Requests.add_inside(mut r: Requests, tag: u32, everywhere: bool) {
+    r.add(tag, 1, everywhere, true, true)
+    r.list[r.list.len() - 1].inside = true
+}
+
 pub fn manner_of(script: u8) -> Manner {
     if script == pdfdata.SCRIPT_ARAB || script == pdfdata.SCRIPT_SYRC {
         .Arabic
@@ -500,6 +512,8 @@ pub fn manner_of(script: u8) -> Manner {
         .Hangul
     } else if script == pdfdata.SCRIPT_THAI || script == pdfdata.SCRIPT_LAOO {
         .Thai
+    } else if is_indic(script) {
+        .Indic
     } else {
         .Plain
     }
@@ -546,6 +560,7 @@ pub fn Layout.plan(mut y: Layout, d: [u8], script: u8, languages: [u32], rtl: bo
         }
     }
     let manner = manner_of(script)
+    let indic_first: u8 = 255
     let r = Requests { list: [], stage: 0 }
     r.add(tag("rvrn"), 1, true, false, false)
     r.stage += 1
@@ -589,6 +604,21 @@ pub fn Layout.plan(mut y: Layout, d: [u8], script: u8, languages: [u32], rtl: bo
         r.add(tag("ljmo"), 1, false, false, false)
         r.add(tag("vjmo"), 1, false, false, false)
         r.add(tag("tjmo"), 1, false, false, false)
+    } else if manner == .Indic {
+        r.stage += 1
+        r.add(tag("locl"), 1, true, false, false)
+        r.list[r.list.len() - 1].inside = true
+        r.add(tag("ccmp"), 1, true, false, false)
+        r.list[r.list.len() - 1].inside = true
+        indic_first = r.stage + 1
+        for (name, everywhere) in INDIC_GROUPS {
+            r.stage += 1
+            r.add_inside(tag(name), everywhere)
+        }
+        r.stage += 1
+        for (name, everywhere) in INDIC_LAST {
+            r.add_inside(tag(name), everywhere)
+        }
     }
     r.add(tag("abvm"), 1, true, false, false)
     r.add(tag("blwm"), 1, true, false, false)
@@ -610,6 +640,9 @@ pub fn Layout.plan(mut y: Layout, d: [u8], script: u8, languages: [u32], rtl: bo
     if manner == .Hangul {
         // CJK fonts put rules for single jamo there, which would break whole syllables
         r.add(tag("calt"), 0, true, false, false)
+    } else if manner == .Indic {
+        // the scripts have their own ligatures, and in old fonts the usual ones break syllables
+        r.add(tag("liga"), 0, true, false, false)
     }
     let p = Plan {
         script,
@@ -672,7 +705,7 @@ pub fn Layout.plan(mut y: Layout, d: [u8], script: u8, languages: [u32], rtl: bo
             p.mirrored = q.mask
         }
     }
-    let scripts: [u32; 1] = [script_tag(script)]
+    let scripts: Vec<u32> = if manner == .Indic { [indic_tag(script), script_tag(script)] } else { [script_tag(script)] }
     let found: u32 = 0
     let system = y.sub.language(d, scripts, languages, mut found)
     let has_fraction = y.sub.feature(d, system, tag("frac")) != 0 || (y.sub.feature(d, system, tag("numr")) != 0 && y.sub.feature(d, system, tag("dnom")) != 0)
@@ -682,6 +715,45 @@ pub fn Layout.plan(mut y: Layout, d: [u8], script: u8, languages: [u32], rtl: bo
         p.denominator = 0
     }
     p.sub = y.sub.steps(d, system, r.list.view_of(), true)
+    if manner == .Indic {
+        p.indic.old = found != indic_tag(script)
+        p.indic.first = indic_first
+        p.indic.last = indic_first + INDIC_GROUPS.len().to_u8()
+        for q in r.list {
+            // a feature that the font does not have asks for nothing
+            let at = y.sub.feature(d, system, q.tag)
+            if at == 0 {
+                continue
+            }
+            let k: u64 = 5
+            if q.tag == tag("rphf") {
+                p.indic.hook = q.mask
+                k = 0
+            } else if q.tag == tag("pref") {
+                p.indic.front = q.mask
+                k = 1
+            } else if q.tag == tag("blwf") {
+                p.indic.below = q.mask
+                k = 2
+            } else if q.tag == tag("pstf") {
+                p.indic.post = q.mask
+                k = 3
+            } else if q.tag == tag("vatu") {
+                k = 4
+            } else if q.tag == tag("abvf") {
+                p.indic.above = q.mask
+            } else if q.tag == tag("half") {
+                p.indic.half = q.mask
+            } else if q.tag == tag("init") {
+                p.indic.start = q.mask
+            }
+            if k < 5 {
+                for i in 0..u16_at(d, at + 2).to_u64() {
+                    p.indic.lookups[k].push(u16_at(d, at + 4 + 2 * i))
+                }
+            }
+        }
+    }
     let place = y.pos.language(d, scripts, languages, mut found)
     let kern = false
     for q in r.list {
@@ -697,7 +769,7 @@ pub fn Layout.plan(mut y: Layout, d: [u8], script: u8, languages: [u32], rtl: bo
     }
     let (required, _) = y.pos.required(d, place)
     let gpos_kerns = kern && (y.pos.feature(d, place, tag("kern")) != 0 || required == tag("kern"))
-    p.uses_kern = kern && (!gpos_kerns || !p.uses_gpos) && y.face.kern.len > 0 && manner != .Hangul && manner != .Thai
+    p.uses_kern = kern && (!gpos_kerns || !p.uses_gpos) && y.face.kern.len > 0 && manner != .Hangul && manner != .Thai && manner != .Indic
     y.plans.push(p)
     y.plans.len() - 1
 }
@@ -731,7 +803,7 @@ priv fn LookupTable.steps(t: LookupTable, d: [u8], language: u64, requests: [Req
         if q.mask != 0 {
             let at = t.feature(d, language, q.tag)
             if at != 0 {
-                t.add_steps(d, at, Step { lookup: 0, mask: q.mask, stage: if staged { q.stage } else { 0 }, over_zwnj: !q.strict_zwnj, over_zwj: !q.strict_zwj }, mut steps)
+                t.add_steps(d, at, Step { lookup: 0, mask: q.mask, stage: if staged { q.stage } else { 0 }, over_zwnj: !q.strict_zwnj, over_zwj: !q.strict_zwj, inside: q.inside }, mut steps)
             }
         }
     }
