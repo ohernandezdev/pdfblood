@@ -32,7 +32,8 @@ pub struct Tagger {
     replaces: bool
     /// Words with a hyphen inside, as the pages so far write them.
     compounds: Map<u64, bool> = []
-    /// What the pictures are, by the number of their object.
+    /// The file as one number, and its pictures by the number of their object.
+    sum: str
     pictures: Map<u32, u64> = []
     /// Fields that got the words beside them, which are in `suggestion`.
     taken: Vec<Ask> = []
@@ -66,7 +67,7 @@ pub fn read_answers(o: EditOptions) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio
 
 /// The answers of a run: those of the file, and over them those of the command line.
 @inline(never)
-priv fn answers_of(o: EditOptions, given: Option<Vec<u8>>) -> Answers fails { PdfError } {
+priv fn answers_of(o: EditOptions, given: Option<Vec<u8>>, own: str) -> Answers fails { PdfError } {
     let a = Answers {}
     if given is .Some(raw) {
         let text = if is_utf16(raw) { from_utf16(raw) ?? [] } else { raw.clone() }
@@ -83,6 +84,10 @@ priv fn answers_of(o: EditOptions, given: Option<Vec<u8>>) -> Answers fails { Pd
                 fail PdfError.new(.Usage, "the language in the file with answers is none, such as en, es or pt-BR")
             }
         }
+        if a.list.len() > 0 && a.made_for.len() == 0 {
+            fail PdfError { code: .Usage, message: "the file with answers does not say which PDF it is for, so its numbers could be those of other pictures. What tag --json prints says it, as \"input_sum\"", step: .Some(Step.Try { command: "pdfblood tag FILE --json > open.json" }) }
+        }
+        a.settle(own)
     }
     let t = o.anew.tag
     if t.lang.len() > 0 {
@@ -92,7 +97,8 @@ priv fn answers_of(o: EditOptions, given: Option<Vec<u8>>) -> Answers fails { Pd
         a.title = t.title.clone()
     }
     for alt in t.alts {
-        a.words.insert(alt.0, alt.1.clone())
+        // on the command line it is for the number that was seen
+        a.put(Answer { number: alt.0, words: alt.1.clone(), typed: true })
     }
     a
 }
@@ -100,7 +106,10 @@ priv fn answers_of(o: EditOptions, given: Option<Vec<u8>>) -> Answers fails { Pd
 /// Tags the document in `s`. Without an output nothing is written.
 @inline(never)
 pub fn Plan.write_tagged(p: Plan, o: EditOptions, mut s: Source, place: Destination, job: Job, secrets: Secrets, mut r: Outcome) -> Renewed needs { Processes, std.sys.Fs, std.sys.Stdio, std.sys.Random } fails { PdfError } {
-    let answers = answers_of(o, secrets.answers)?
+    let digest = std.hash.Xxh64.new(0)
+    digest.update(s.doc.data.view_of())
+    let sum = sum_words(digest.finish())
+    let answers = answers_of(o, secrets.answers, sum)?
     s.doc.keeps_steps = true
     if s.tagged && !o.anew.tag.replaces {
         return p.leave_tags(o, mut s, place, job, mut r)?
@@ -131,7 +140,7 @@ pub fn Plan.write_tagged(p: Plan, o: EditOptions, mut s: Source, place: Destinat
     let where_to = place.clone()
     where_to.stdout = where_to.stdout || !writes
     let file = p.begin_file(where_to)?
-    let g = Tagger { m: html.TagMaker.new(0), next_key: s.tree.pages.len().to_u32(), answers, form: read_form(mut s.doc, s.tree), writes, replaces: o.anew.tag.replaces }
+    let g = Tagger { m: html.TagMaker.new(0), next_key: s.tree.pages.len().to_u32(), answers, form: read_form(mut s.doc, s.tree), writes, replaces: o.anew.tag.replaces, sum }
     let _ = g.m.add(0, html.TagNode { role: .Document, parent: 0 })
     if g.form.fields.len() > 0 {
         s.doc.keeps_steps = false
@@ -185,6 +194,11 @@ pub fn Plan.write_tagged(p: Plan, o: EditOptions, mut s: Source, place: Destinat
         return Renewed {}
     }
     s.doc.keeps_steps = false
+    if g.answers.stray() is .Some(number) {
+        file.abandon()
+        w.lock.forget()
+        fail PdfError.new(.Usage, if g.number == 0 { "there is an answer for number $number, but nothing in this file is asked for by number" } else { "there is an answer for number $number, but the numbers of this file go from 1 to ${g.number}" })
+    }
     check_fonts(mut s.doc, mut s.c, mut w, store, g.uses, mut g.refused)
     mend_document(mut s, mut w, g.form, version, mut g.refused)
     let made = g.close(mut s, mut w, mut r, job)
@@ -377,7 +391,7 @@ pub fn Tagger.page(mut g: Tagger, mut s: Source, mut w: PdfWriter, move given: P
             break
         }
     }
-    g.ask(mut b, t, number)
+    g.ask(mut b, mut s.doc, t, number)
     // the marks
     let ends = Vec.filled(t.steps.len(), false)
     let rooms: Vec<f32> = Vec.filled(t.steps.len(), 1.0)
@@ -502,7 +516,7 @@ priv fn file_box(g: PageGeometry, b: Box4) -> [f64; 4] {
 
 /// Goes through the pictures and notes of a page in the order in which they are read: each has its number, and an answer or none.
 @inline(never)
-pub fn Tagger.ask(mut g: Tagger, mut b: PageBuild, t: PageTrace, number: u64) {
+pub fn Tagger.ask(mut g: Tagger, mut b: PageBuild, mut doc: Document, t: PageTrace, number: u64) {
     let list: Vec<(u32, bool, u64)> = []
     for f in 0..b.figures.len() {
         list.push((b.elements[b.figures[f].element.to_u64()].rank, true, f))
@@ -516,7 +530,8 @@ pub fn Tagger.ask(mut g: Tagger, mut b: PageBuild, t: PageTrace, number: u64) {
     for i in sorted_order(list.len(), { x, y => list[x].0 > list[y].0 }) {
         let k = list[i].2
         g.number += 1
-        let answer: Option<str> = if g.answers.words.lookup(g.number) is .Some(words) { .Some(words.clone()) } else { .None }
+        let sum = if list[i].1 { b.figures[k].key } else { doc.sum_of_note(b.notes[k].num, b.notes[k].name) }
+        let answer = g.answers.find(g.number, number, if list[i].1 { b.figures[k].shown } else { b.notes[k].box }, sum)
         if list[i].1 {
             let e = b.figures[k].element.to_u64()
             if answer is .Some(words) {
@@ -532,7 +547,7 @@ pub fn Tagger.ask(mut g: Tagger, mut b: PageBuild, t: PageTrace, number: u64) {
             for a in t.unread {
                 scan = scan || a.reason != REASON_ANNOTATION && share_in(b.figures[k].shown, a.box) > 0.3
             }
-            g.asks.push(Ask { kind: if b.figures[k].drawing { .Drawing } else { .Picture }, number: g.number, page: number, box: b.figures[k].shown, name: b.figures[k].caption.clone(), writing: scan })
+            g.asks.push(Ask { kind: if b.figures[k].drawing { .Drawing } else { .Picture }, number: g.number, page: number, box: b.figures[k].shown, name: b.figures[k].caption.clone(), writing: scan, sum })
             continue
         }
         let field = b.notes[k].role == .Field
@@ -540,9 +555,9 @@ pub fn Tagger.ask(mut g: Tagger, mut b: PageBuild, t: PageTrace, number: u64) {
             b.notes[k].suggestion = words.clone()
         } else if !field || b.notes[k].suggestion.len() == 0 {
             b.notes[k].suggestion = ""
-            g.asks.push(Ask { kind: if field { .Field } else { .Note }, number: g.number, page: number, box: b.notes[k].box, name: b.notes[k].name.clone() })
+            g.asks.push(Ask { kind: if field { .Field } else { .Note }, number: g.number, page: number, box: b.notes[k].box, name: b.notes[k].name.clone(), sum })
         } else {
-            g.taken.push(Ask { kind: .Field, number: g.number, page: number, box: b.notes[k].box, name: b.notes[k].name.clone(), suggestion: b.notes[k].suggestion.clone() })
+            g.taken.push(Ask { kind: .Field, number: g.number, page: number, box: b.notes[k].box, name: b.notes[k].name.clone(), suggestion: b.notes[k].suggestion.clone(), sum })
         }
     }
 }
@@ -969,7 +984,7 @@ pub fn Tagger.close(mut g: Tagger, mut s: Source, mut w: PdfWriter, mut r: Outco
     }
     let made = Renewed {}
     g.tell(mut made, title, title_from, lang, lang_from, passes)
-    if !passes {
+    if !passes || g.answers.list.any({ a => !a.used }) || g.answers.refused.len() > 0 {
         r.status = 6
     }
     made

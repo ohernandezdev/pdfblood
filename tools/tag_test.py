@@ -340,12 +340,60 @@ def questions():
     (WORK / "answers.json").write_text(json.dumps(listed))
     t, j = tagged("pictures.pdf", "--answers", "answers.json", status=6)
     check("what --json printed comes back in", "Figure[picture 1]" in t.line and "Figure[picture 2]" in t.line and j["title"] == "From a file" and j["open"] == [], (t.line, j))
-    r = run("tag", "pictures.pdf", "-o", "out.pdf", "--force", "--json", "--answers", "-", stdin=b'{"title": "T", "lang": "en-GB", "alt": {"1": "a", "2": ""}}')
+    by_hand = {"title": "T", "lang": "en-GB", "alt": {"1": "a", "2": ""}}
+    r = run("tag", "pictures.pdf", "-o", "bad.pdf", "--answers", "-", stdin=json.dumps(by_hand).encode())
+    check("answers by number have to say for which file they are", r.returncode == 2 and b"input_sum" in r.stderr and not (WORK / "bad.pdf").exists(), r)
+    r = run("tag", "pictures.pdf", "-o", "out.pdf", "--force", "--json", "--answers", "-", stdin=json.dumps(by_hand | {"input_sum": listed["input_sum"]}).encode())
     j = json.loads(r.stdout)
     check("answers from standard input", j["title"] == "T" and j["lang"] == "en-GB" and j["open"] == [], j)
     for bad in (b"[]", b"{", b'{"alt": {"x": "y"}}', b'{"lang": "not a language"}'):
         r = run("tag", "pictures.pdf", "-o", "bad.pdf", "--answers", "-", stdin=bad)
         check(f"answers {bad} are refused", r.returncode == 2 and not (WORK / "bad.pdf").exists(), r)
+
+
+def answers_for_one_file():
+    """An answer goes to what it was given for and to nothing else, also when the file has changed."""
+    def picture(grey, of=2):
+        return ("<</Type/XObject/Subtype/Image/Width %d/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray>>" % of, bytes([grey] * of))
+
+    def page(*names):
+        return prose(700)[0] + "".join(f"q 100 0 0 80 72 {500 - 100 * i} cm /{n} Do Q\n" for i, n in enumerate(names))
+
+    names = "/XObject<</R{r}/G{g}/B{b}>>"
+    more = {"r": picture(10), "g": picture(100), "b": picture(200)}
+    file("two.pdf", page("R", "G"), resources=names, more=more, info="<</Title(Two)>>")
+    j = json.loads(run("tag", "two.pdf", "--json", "--lang", "en").stdout)
+    for a, words_ in zip(j["open"], ("A red boat", "A green tree")):
+        a["answer"] = words_
+    (WORK / "boats.json").write_text(json.dumps(j))
+    t, _ = tagged("two.pdf", "--answers", "boats.json", status=6)
+    check("the answers fit their file", t.line.index("[A red boat]") < t.line.index("[A green tree]"), t.line)
+    # a third one in front of them, and the first one gone
+    file("three.pdf", page("B", "R", "G"), resources=names, more=more, info="<</Title(Three)>>")
+    t, j = tagged("three.pdf", "--answers", "boats.json", status=6)
+    check("no answer goes to another picture", "boat" not in t.line and "tree" not in t.line and len([a for a in j["open"] if a["kind"] == "picture"]) == 3, (t.line, j))
+    check("and each is refused with the reason", [(a["number"], "another file" in a["reason"]) for a in j["unused"] if "number" in a] == [(1, True), (2, True)] and [a["kind"] for a in j["unused"] if "kind" in a] == ["title", "lang"], j["unused"])
+    check("nor does the title", j["title"] == "Three", j["title"])
+    file("later.pdf", page("R", "B"), resources=names, more=more, info="<</Title(Later)>>")
+    t, j = tagged("later.pdf", "--answers", "boats.json", status=6)
+    check("what is still there keeps its answer", "[A red boat]" in t.line and "tree" not in t.line and [a["number"] for a in j["open"] if "number" in a] == [2], (t.line, j))
+    # the same picture data in other colours is another picture
+    other = ("<</Type/XObject/Subtype/Image/Width 2/Height 1/BitsPerComponent 8/ColorSpace[/Indexed/DeviceGray 1<%s>]>>", b"\0\1")
+    for name, table in (("red", "00FF"), ("blue", "FF00")):
+        file(f"{name}.pdf", page("R"), resources="/XObject<</R{r}>>", more={"r": (other[0] % table, other[1])}, info="<</Title(One)>>")
+    j = json.loads(run("tag", "red.pdf", "--json").stdout)
+    for a in j["open"]:
+        a["answer"] = "Red" if a["kind"] == "picture" else "en"
+    (WORK / "red.json").write_text(json.dumps(j))
+    t, _ = tagged("blue.pdf", "--answers", "red.json", status=6)
+    check("the colours belong to a picture", "Red" not in t.line, t.line)
+    old = {k: v for k, v in j.items() if k != "input_sum"}
+    for name, given in (("old", old), ("list", {"alt": {"1": "x"}})):
+        r = run("tag", "red.pdf", "-o", "bad.pdf", "--answers", "-", stdin=json.dumps(given).encode())
+        check(f"an {name} file that does not name its PDF is refused", r.returncode == 2 and not (WORK / "bad.pdf").exists(), r)
+    for args in (["--alt", "9=Nothing"], ["--alt", "1=One", "--alt", "2=Two"]):
+        r = run("tag", "red.pdf", "-o", "bad.pdf", *args)
+        check(f"{args}: a number that is not there is a mistake", r.returncode == 2 and b"from 1 to 1" in r.stderr and not (WORK / "bad.pdf").exists(), r)
 
 
 def all_is_read():
@@ -632,7 +680,7 @@ def main():
     WORK.mkdir(parents=True, exist_ok=True)
     for f in WORK.iterdir():
         f.unlink()
-    for test in (plain_text, blanks, questions, all_is_read, tables, links, heads_and_feet, forms, marks_there, tags_there, refused):
+    for test in (plain_text, blanks, questions, answers_for_one_file, all_is_read, tables, links, heads_and_feet, forms, marks_there, tags_there, refused):
         try:
             test()
         except Exception as e:  # noqa: BLE001
