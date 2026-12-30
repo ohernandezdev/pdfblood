@@ -308,7 +308,7 @@ $ echo '<p>Patient: Jane Roe, MRN 48213377<p>Ms. Roe has a cough. Jane Roe will 
 $ pdfblood pii note.pdf
 # place	type	value	sure	why
 page 1	name	J*** R***	high	after "patient"
-page 1	mrn	****3377	high	after "mrn"
+page 1	mrn	****3377	medium	after "mrn"
 page 1	name	R***	medium	after "ms"
 page 1	name	J*** R***	medium	with a common first name
 $ echo 'Jane Roe' > names.txt

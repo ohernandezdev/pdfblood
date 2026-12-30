@@ -17,7 +17,7 @@ Expect a readable error for the non-PDF and local results for both PDFs.
 
 The browser demo limits the input to 64 MiB and the engine to 256 MiB.
 Results stay in the page as text. The command examples use the native
-pdfblood 0.3.0 executable, those of compress and encrypt 0.4.0. The sample print order is the same PDF used
+pdfblood 0.3.0 executable, those of compress and encrypt 0.4.0, that of redact 0.5.0. The sample print order is the same PDF used
 for the Read, Tables, Links and Pictures examples.
 
 The canonical and social URLs use https://ohernandezdev.github.io/pdfblood/.
