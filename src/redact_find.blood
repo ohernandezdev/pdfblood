@@ -1302,7 +1302,7 @@ pub fn page_orders(page: PageContent, lines: LineRuns) -> PageOrders {
         out.lists.push(slanted)
     }
     out.flows = out.lists.len()
-    for list in flowing_orders(page, if cells.runs.len() > lines.runs.len() { with_gutters(cells) } else { lines }, MOST_FLOWS) {
+    for list in flowing_orders(page, with_gutters(cells), MOST_FLOWS) {
         if list.len() < lines.members.len() || list.contains(NEXT_PIECE) {
             out.lists.push(list.clone())
         }
@@ -1333,7 +1333,12 @@ priv fn with_gutters(cells: LineRuns) -> LineRuns {
             line += 1
         }
         let last = out.runs.len()
-        if i == firsts[line] || r.start - cells.runs[i - 1].end > COLUMN_GAP * r.size {
+        if i == firsts[line] {
+            out.runs.push(r)
+            continue
+        }
+        let wide = r.start - cells.runs[i - 1].end > COLUMN_GAP * r.size
+        if wide && !(line > 0 && has_mark(cells, firsts[line - 1], firsts[line], cells.runs[i - 1].end, r) || line + 1 < firsts.len() && has_mark(cells, firsts[line + 1], if line + 2 < firsts.len() { firsts[line + 2] } else { cells.runs.len() }, cells.runs[i - 1].end, r)) {
             out.runs.push(r)
             continue
         }
@@ -1344,7 +1349,7 @@ priv fn with_gutters(cells: LineRuns) -> LineRuns {
                 same += 1
             }
         }
-        if same >= GUTTER_LINES {
+        if !wide && same >= GUTTER_LINES {
             out.runs.push(r)
         } else {
             let q = out.runs[last - 1]
@@ -1358,6 +1363,17 @@ priv fn with_gutters(cells: LineRuns) -> LineRuns {
         }
     }
     out
+}
+
+/// Whether a raised number fills the gap between `start` and `r`: the mark of a note, which has a line of its own.
+priv fn has_mark(cells: LineRuns, from: u64, to: u64, start: f64, r: LineRun) -> bool {
+    for i in from..to {
+        let q = cells.runs[i]
+        if q.direction == r.direction && q.size < 0.85 * r.size && std.f64.abs(q.base - r.base) < 0.7 * r.size && q.start > start - 0.4 * r.size && q.end < r.start + 0.4 * r.size {
+            return true
+        }
+    }
+    false
 }
 
 /// Whether one of the gaps before the runs `from..to` is, for half a size or more, over that between `start` and `r`.
@@ -2259,7 +2275,7 @@ pub fn page_ends(page: PageContent, lines: LineRuns) -> PageEnds {
     }
     ends.flows.push(FlowEnds { size: 0.0, first: end_lines(page, lines, false), last: end_lines(page, lines, true) })
     let cells = runs_with_gap(page.chars.view_of(), lines.members, NARROW_GAP)
-    for list in flowing_orders(page, if cells.runs.len() > lines.runs.len() { with_gutters(cells) } else { lines }, MOST_END_FLOWS) {
+    for list in flowing_orders(page, with_gutters(cells), MOST_END_FLOWS) {
         let first = ends.flow_lines(page, list, false)
         let last = ends.flow_lines(page, list, true)
         if first.len() > 0 {
