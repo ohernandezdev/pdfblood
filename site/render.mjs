@@ -22,7 +22,8 @@ self.onmessage = async ({ data: { sources, preview, token } }) => {
   let task
   try {
     task = getDocument({
-      data: await sources[0].arrayBuffer(), useWorkerFetch: false, useWasm: false,
+      data: preview === 'html' ? sources[0] : await sources[0].arrayBuffer(),
+      useWorkerFetch: false, useWasm: false,
       useSystemFonts: false, disableFontFace: true, isEvalSupported: false,
       CanvasFactory, stopAtErrors: true, enableXfa: false
     })
@@ -40,6 +41,7 @@ self.onmessage = async ({ data: { sources, preview, token } }) => {
       await page.render({ canvas, viewport }).promise
       if (preview) {
         const image = canvas.transferToImageBitmap()
+        canvas.width = canvas.height = 0
         postMessage({ image, current: i, count: pdf.numPages, token }, [image])
         page.cleanup()
         continue
