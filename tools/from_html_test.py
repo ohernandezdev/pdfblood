@@ -184,6 +184,21 @@ def main() -> None:
         p = Page(binary, folder, f"<style>{both}p{{font:40px apart}}</style><p dir=rtl>{beh}{beh}", "letters that join, and no font for it", {"PDFBLOOD_FONTS": "/nonexistent"})
         p.check("they are written, and the message says so", p.status == 6 and p.text == beh * 2 and "joins the letters of the script Arab" in p.said)
 
+        tables = tables_of(plain_font)
+        tables[b"CFF2"] = tables.pop(b"glyf")
+        del tables[b"loca"]
+        (folder / "beyond").mkdir()
+        (folder / "beyond" / "beyond.ttf").write_bytes(font_of(tables))
+        kind = "@font-face{font-family:Beyond;src:url(beyond/beyond.ttf)}body{font-family:Beyond}"
+        p = Page(binary, folder, f"<style>{kind}</style><p>Weight", "outlines of CFF2 in a font of the page")
+        p.check("another font has the text, and that is said", p.status == 6 and p.text == "Weight" and p.fonts != ["PdfbloodTest"] and "CFF2" in p.said)
+        p = Page(binary, folder, "<style>body{font-family:PdfbloodTest}</style><p>Weight", "outlines of CFF2 in a font that is installed", {"PDFBLOOD_FONTS": str(folder / "beyond")})
+        p.check("another font has the text", p.status == 0 and p.text == "Weight" and p.fonts != ["PdfbloodTest"])
+
+        (folder / "damaged.ttf").write_bytes(plain_font[:40] + bytes(400))
+        p = Page(binary, folder, "<style>@font-face{font-family:Damaged;src:url(damaged.ttf)}body{font-family:Damaged}</style><p>Weight", "a damaged font of the page, and plain text")
+        p.check("another font has the text, and that is said", p.status == 6 and p.text == "Weight" and "damaged.ttf" in p.said)
+
         # -apple-system is a font on macOS alone
         absent = "'No Such Font'" if sys.platform == "darwin" else "-apple-system,BlinkMacSystemFont"
         p = Page(binary, folder, f"<style>{face}:root{{--f:{absent},'Page Font',sans-serif}}body{{font-family:var(--f)}}</style><p>Weight", "family through a variable")
