@@ -1543,6 +1543,31 @@ def test_surnames_by_themselves():
     check("words of lines", b"single words of the removed texts still stand on page 1: number 2, 3 in the order given;" in r.stderr, r.stderr)
 
 
+def test_half_a_surname():
+    """A half of a surname with a hyphen goes with the first name, but never when another word is joined to it: that is somebody else, and is told."""
+    dashes = ("-", "\\226", "\\227", " - ", " \\226 ", "-) Tj 0 -14 Td (")
+    others = [t.format(d=d) for d in dashes for t in ("Smith{d}Brown A came", "A. Smith{d}Brown came", "Mr. Smith{d}Brown came", "A. Jones{d}Brown came", "Brown{d}Smith A came", "Anna Smith{d}Brown came", "Anna Jones{d}Brown came", "Smith{d}Brown, Anna", "Brown{d}Smith, Anna", "ANNA SMITH{d}BROWN CAME")] + [
+        "Anna Smith Brown came", "Smith Vexmoor, Anna", "Anna Smith-Browning came", "Anna Smith-led work"]
+    whole = "It was signed by Anna Smith-Jones in Boston."
+    for given in ("Anna Smith-Jones", "Smith-Jones, Anna"):
+        for line in others:
+            for head in (whole, "The lease ends soon."):
+                page_doc(f"BT /H 11 Tf 72 700 Td ({head}) Tj 0 -40 Td ({line}) Tj 0 -40 Td (Nothing else.) Tj ET").write("one.pdf")
+                before = run("text", "one.pdf").stdout.decode().split("\n", 1)[1]
+                r = redact(f"half a surname: {line}", "one.pdf", "one.out.pdf", "--text", given, status=6)
+                left = run("text", "one.out.pdf").stdout.decode()
+                check(f"half a surname: {line}, text", left.split() [-len(before.split()):] == before.split(), (left, before))
+        for line, gone in (("Anna Smith came", "Smith"), ("Smith, Anna came", "Smith"), ("Anna Jones came", "Jones"), ("ANNA SMITH PAID THE RENT", "SMITH"), ("Anna Smith's house", "Smith"), ("Anna Smith - plaintiff", "Smith"), ("Anna Smith Jr. came", "Smith"), ("Anna Smith Jones came", "Smith"), ("Anna Jones-Smith came", "Smith")):
+            paper([(72, 700, 11, whole), (72, 660, 11, line)])
+            both_ways(f"half a surname, hers: {line}", [given], (gone,))
+    for line in ("Ana Prado Ruiz vino", "Prado Ruiz vino", "Ana Prado y Ruiz vino", "Ana Prado de Ruiz vino", "A. Prado Ruiz", "Sr. Prado Ruiz", "Ruiz Prado, Ana", "ANA PRADO RUIZ"):
+        paper([(72, 700, 11, "Firma Ana Prado-Casas."), (72, 660, 11, line)])
+        redact(f"half a surname: {line}", "one.pdf", "one.out.pdf", "--text", "Ana Prado-Casas", status=6)
+        check(f"half a surname: {line}, text", line in run("text", "one.out.pdf").stdout.decode(), run("text", "one.out.pdf").stdout)
+    paper([(72, 700, 11, "Firma Ana Prado-Casas."), (72, 660, 11, "Ana Prado y Luis Vexal vinieron")])
+    both_ways("half a surname: two people", ["Ana Prado-Casas"], ("Prado",), ("Luis Vexal",))
+
+
 def test_names_with_a_hyphen():
     """A surname with a hyphen is one and also two, with every kind of dash on the list, and a first name too."""
     for dash in ("-", "\u2010", "\u2011", "\u2013", "\u2212", "\u00ad"):

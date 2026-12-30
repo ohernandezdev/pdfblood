@@ -43,6 +43,8 @@ pub struct Person {
     forms: Vec<u32> = []
     /// The whole name stands in the paper, so its first letter with the surname means the same person there.
     present: bool = false
+    /// Of a name with a hyphen that was read as two: all its words. A half of it that another word is joined to is none of it.
+    halves: Vec<Vec<u32>> = []
 }
 
 /// Words with which forms ask for the parts of a name; one of the first ones has to be there.
@@ -531,6 +533,15 @@ pub fn Wanted.add_person(mut w: Wanted, one: ListedName, source: u32, text: u32,
             person.middles.push(letters)
         }
     }
+    for word in one.halves {
+        person.halves.push(folded_letters(std.bytes.of_str(word).view_of()))
+    }
+    if one.halves.len() > 0 && !one.last.contains(" ") {
+        // `Anna Jones` of Anna Smith-Jones
+        for f in [text, turned] {
+            w.half_forms.insert(f, who)
+        }
+    }
     for part in one.parts {
         let letters = folded_letters(std.bytes.of_str(part).view_of())
         if letters.len() >= 3 && person.parts.len() < 100 {
@@ -734,14 +745,20 @@ pub fn ListedName.with_surname_first(n: ListedName, all: bool) -> str {
 pub fn Wanted.add_listed(mut w: Wanted, l: ListedText, source: u64, word: str, keep: u64, mut added: Vec<str>, mut others: Vec<str>) -> Vec<u64> {
     let out: Vec<u64> = []
     for p in l.people {
-        let text = w.add_form(p.as_written(false), false, l.reversed, source, word, keep, mut added)
+        // `Anna Jones` of Anna Smith-Jones can stand in a paper as a part of somebody else, so its letters by themselves are no proof that something was left
+        let half: Vec<str> = []
+        let is_half = p.halves.len() > 0 && !p.last.contains(" ")
+        let text = w.add_form(p.as_written(false), false, l.reversed, source, word, keep, mut half)
         let turned = w.add_form(p.with_surname_first(false), true, l.reversed, source, word, keep, mut others)
         let forms: Vec<u32> = [text.to_u32(), turned.to_u32()]
         if p.middles.len() > 0 {
-            for one in [w.add_form(p.as_written(true), false, l.reversed, source, word, keep, mut added), w.add_form(p.with_surname_first(true), true, l.reversed, source, word, keep, mut others)] {
+            for one in [w.add_form(p.as_written(true), false, l.reversed, source, word, keep, mut half), w.add_form(p.with_surname_first(true), true, l.reversed, source, word, keep, mut others)] {
                 out.push(one)
                 forms.push(one.to_u32())
             }
+        }
+        if !is_half {
+            added.append_move(half)
         }
         out.push(text)
         out.push(turned)
