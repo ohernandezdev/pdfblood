@@ -18,6 +18,8 @@ pub struct PageOptions {
     scale: f32 = 1.0
     /// How much larger than on paper the area of the pages is, when the content is too wide; see `LayoutOptions.zoom`.
     zoom: f32 = 0.0
+    /// The containers of the page as the layout before has them; see `css_container.blood`.
+    containers: Vec<Container> = []
     /// The date of today for a header or footer; empty where it is not known.
     date: str = ""
     /// Makes the tags of the structure.
@@ -116,6 +118,7 @@ pub fn read_sheets(mut doc: Doc, options: PageOptions, mut css: Css, mut loader:
     }
     rules.media_width /= options.scale
     rules.media_height /= options.scale
+    rules.containers = options.containers.clone()
     rules.zoom = if options.zoom > 0.0 { options.zoom } else { 1.0 / options.scale }
     rules.add_sheet(DEFAULT_SHEET, "", 0, 0, ORIGIN_BROWSER, "", mut css, mut doc.atoms, mut loader, mut notes)
     if doc.quirks {
@@ -130,16 +133,50 @@ pub fn read_sheets(mut doc: Doc, options: PageOptions, mut css: Css, mut loader:
 /// ready once more for the larger area.
 pub fn lay_out_ready(input: [u8], options: PageOptions, mut ready: ReadyPage, mut notes: Notes) -> Pages needs { std.sys.Fs, std.sys.Env } {
     let base = 1.0 / options.scale.to_f64()
+    let known: Vec<Container> = []
+    settle_containers(input, options, base, base, mut ready, mut known, mut notes)
     let l = lay_out_with(ready.doc, ready.styles, ready.images, mut ready.fonts, mut notes, LayoutOptions { zoom: base, base, stops: ready.styles.asks_view, tags: options.tags })
     if l.wanted_zoom > 0.0 {
         let zoom = l.wanted_zoom
-        // what there is to say was said the first time
-        let said = Notes {}
-        ready = prepare(input, PageOptions { zoom: zoom.to_f32(), ..options.clone() }, mut said)
-        ready.fonts.prepare(ready.doc, ready.styles)
+        prepare_again(input, PageOptions { zoom: zoom.to_f32(), containers: known.clone(), ..options.clone() }, mut ready, mut notes)
+        settle_containers(input, options, zoom, base, mut ready, mut known, mut notes)
         l = lay_out_with(ready.doc, ready.styles, ready.images, mut ready.fonts, mut notes, LayoutOptions { zoom, base, tags: options.tags })
     }
     std.mem.replace(mut l.out, Pages {})
+}
+
+/// Makes a page ready once more, with something known that was not before. What there is to say was said the first time, but for rules that
+/// did not hold then.
+priv fn prepare_again(input: [u8], options: PageOptions, mut ready: ReadyPage, mut notes: Notes) needs { std.sys.Fs, std.sys.Env } {
+    let said = Notes {}
+    ready = prepare(input, options, mut said)
+    ready.fonts.prepare(ready.doc, ready.styles)
+    for n in said.list {
+        let old = false
+        for m in notes.list {
+            old = old || m.line == n.line && m.text == n.text && m.file == n.file
+        }
+        for _ in 0..if old { 0 } else { n.count } {
+            notes.add(n.kind, n.text, n.file, n.line)
+        }
+    }
+}
+
+/// Works out the styles again and again until the containers of the page have the sizes that the styles were worked out for.
+priv fn settle_containers(input: [u8], options: PageOptions, zoom: f64, base: f64, mut ready: ReadyPage, mut known: Vec<Container>, mut notes: Notes) needs { std.sys.Fs, std.sys.Env } {
+    if !ready.styles.asks_room {
+        return
+    }
+    for _ in 0..MOST_ROUNDS {
+        // what this layout has to say the last one says too
+        let quiet = Notes {}
+        let l = lay_out_with(ready.doc, ready.styles, ready.images, mut ready.fonts, mut quiet, LayoutOptions { zoom, base, measures: true })
+        if same_containers(l.containers, known) {
+            return
+        }
+        known = std.mem.take(mut l.containers)
+        prepare_again(input, PageOptions { zoom: zoom.to_f32(), containers: known.clone(), ..options.clone() }, mut ready, mut notes)
+    }
 }
 
 /// The most pictures in SVG that get their styles; a drawing can name others.

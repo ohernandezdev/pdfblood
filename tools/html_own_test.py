@@ -688,6 +688,23 @@ def main():
             run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<style>@page{{size:300px 200px;margin:0}}body{{margin:0;font:16px/20px serif}}</style><div style='height:{140 + extra}px'></div><div style='{clamp}'>{some}</div>".encode())
             pages = json.loads(run(args.binary, "words", "--json", folder / "o.pdf").stdout)["pages"]
             check(f"clamped lines at the end of a page, {extra}", [bool(p["words"]) for p in pages] == [True] * (wanted == 1) + [False, True] * (wanted == 2), pages)
+        # rules and lengths that go by the size of a container: styles are worked out until they fit the sizes that they lead to
+        boxes = "<style>@page{size:800px 600px;margin:0}body{margin:0;font:10px serif}p{margin:0}.c{container-type:inline-size}%s</style>%s"
+        for name, rules, inside, wanted in (
+            ("its width", "@container (min-width:300px){p{margin-left:50px}}", "<div class=c style='width:300px'><p>a</div><div class=c style='width:299px'><p>b</div><p>c", {"a": 50, "b": 0, "c": 0}),
+            ("names", ".n{container-name:x y}@container y (width>10px){p{margin-left:50px}}@container z (width>10px){p{margin-left:70px}}", "<div class='c n'><div class=c><p>a</div></div><div class=c><p>b</div>", {"a": 50, "b": 0}),
+            ("one in the other", ".d{width:400px}@container (min-width:500px){.d{width:200px}}@container (max-width:200px){.e{width:100px}}@container (max-width:100px){p{margin-left:50cqw}}", "<div class=c><div class='c d'><div class='c e'><p>a</div></div></div>", {"a": 50}),
+            ("nested rules", "@container (min-width:100px){div{& p{margin-left:10px}@container (min-width:300px){& p{margin-left:20px}}}}", "<div class=c style='width:200px'><p>a</div><div class=c style='width:400px'><p>b</div>", {"a": 10, "b": 20}),
+            ("what stands before", ".c::before{content:'x'}@container (min-width:300px){.c::before{margin-left:30px}}", "<div class=c style='width:300px'></div><div style='position:absolute;top:50px;left:0' class=c>b</div>", {"x": 30, "xb": 0}),
+            ("heights", ".s{container-type:size;height:80px}@container (min-height:80px){p{margin-left:10cqh}}", "<div class='c s'><p>a</div><div class=c style='height:90px'><p>b</div>", {"a": 8, "b": 0}),
+            ("its content does not count", ".f{display:flex}@container (min-width:1px){p{margin-left:50px}}", "<div class=f><div class=c><p>a</div><i>b</i></div>", {"b": 0}),
+        ):
+            found = places(boxes % (rules, inside))
+            check(f"containers: {name}", all(abs(found.get(w, (-1,))[0] - x) < 0.1 for w, x in wanted.items()), found)
+        deep = "<p>a"
+        for _ in range(40):
+            deep = f"<div class=c>{deep}</div>"
+        check("containers forty deep", "a" in places(boxes % ("@container (min-width:1px){.c{margin-left:1px}}", deep)))
         # a header and a footer from HTML: on every page, over what stands there, with its number and in its size
         (folder / "h.html").write_text("<div class='q' style='font-size:10px'>H <b class=pageNumber>x</b>/<b class='z totalPages'></b> <i class=title></i> <i class=date></i> <img src=no.png></div><div>")
         (folder / "f.html").write_text("<style>.q{color:red}</style><p style='font-size:12px;width:100%;text-align:right'>F<a href='https://example.com/a'>oot</a> &amp; <span class=pageNumber></span></p>")

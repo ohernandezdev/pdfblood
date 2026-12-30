@@ -142,6 +142,10 @@ pub struct Cascade {
     hidden: u32 = 0
     /// Declarations that the box being made has beyond those of the rules.
     own: Span = Span {}
+    /// The containers around the element in hand, the innermost last, by their place in `Rules.containers`; and the room in them.
+    inside: Vec<u32> = []
+    room_width: f32 = 0.0
+    room_height: f32 = 0.0
     /// How many more nodes may be looked at for first lines.
     line_room: u64 = 2_000_000
     /// Per node, whether an `<svg>` is below it; empty until something is hidden.
@@ -169,6 +173,9 @@ pub fn cascade(mut doc: Doc, mut css: Css, move rules: Rules, mut loader: Loader
     let at = doc.nodes[0].first
     while at != 0 {
         let below = c.enter(mut doc, at, mut css, mut loader, mut images, mut fonts, mut notes)
+        if below && c.rules.containers.len() > 0 && c.as_container(at) is .Some(k) {
+            c.inside.push(k)
+        }
         let first = doc.nodes[at.to_u64()].first
         if below && first != 0 {
             at = first
@@ -201,7 +208,8 @@ pub fn cascade(mut doc: Doc, mut css: Css, move rules: Rules, mut loader: Loader
         c.make_pages(mut doc, mut css, mut loader, mut images, mut fonts, mut first_time)
     }
     // known only now, as lengths in attributes are read on the way
-    c.styles.asks_view = css.asks_view
+    c.styles.asks_view = css.asks_view || css.asks_room
+    c.styles.asks_room = css.asks_room || c.rules.queries.len() > 0
     let Cascade { styles: out, .. } = move c
     out
 }
@@ -338,7 +346,15 @@ priv fn Cascade.find_drawings(mut c: Cascade, doc: Doc) {
 }
 
 /// On the way up: what comes after the content, and the counters that end here.
+/// The end of an element, and with it of the container that it may be.
 pub fn Cascade.leave(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css, mut loader: Loader, mut images: Images, mut fonts: Fonts, mut notes: Notes) needs { std.sys.Fs } {
+    c.finish_element(mut doc, n, mut css, mut loader, mut images, mut fonts, mut notes)
+    if c.inside.len() > 0 && c.rules.containers[c.inside[c.inside.len() - 1].to_u64()].node == n {
+        c.inside.truncate(c.inside.len() - 1)
+    }
+}
+
+priv fn Cascade.finish_element(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css, mut loader: Loader, mut images: Images, mut fonts: Fonts, mut notes: Notes) needs { std.sys.Fs } {
     let node = doc.nodes[n.to_u64()]
     if c.hidden != 0 {
         if c.hidden == n {
@@ -466,6 +482,17 @@ pub fn Cascade.enclose(mut c: Cascade, mut doc: Doc, n: u32, first: u32, tag: u3
 // ---------------------------------------------------------------- which rules
 
 pub fn Cascade.collect(mut c: Cascade, doc: Doc, css: Css, n: u32) {
+    c.collect_rules(doc, css, n)
+    if c.rules.queries.len() > 0 {
+        c.ask_containers(css, doc.atoms, n)
+    }
+    if c.rules.queries.len() > 0 || css.asks_room {
+        // what kin share does not reach into containers of another size
+        c.kin = 0
+    }
+}
+
+priv fn Cascade.collect_rules(mut c: Cascade, doc: Doc, css: Css, n: u32) {
     c.matches.clear()
     c.kin = 0
     let kind = c.kinship.find_kind(doc, n)
@@ -571,6 +598,11 @@ pub fn Cascade.has_aspect(c: Cascade, aspect: Aspect) -> bool {
 /// The style of an element or of a box it makes, shared with all that have the same rules.
 pub fn Cascade.style_of(mut c: Cascade, mut doc: Doc, n: u32, parent: u32, aspect: Aspect, mut css: Css, mut loader: Loader, mut images: Images, mut fonts: Fonts, mut notes: Notes) -> u32 needs { std.sys.Fs } {
     c.key.clear()
+    if css.asks_room {
+        c.room_around(n, aspect == .Itself)
+        c.key.push(c.room_width.to_bits())
+        c.key.push(c.room_height.to_bits())
+    }
     let node = doc.nodes[n.to_u64()]
     let itself = aspect == .Itself
     let hinted = Span {}
@@ -1052,7 +1084,7 @@ pub fn Cascade.compute(mut c: Cascade, mut doc: Doc, parent: u32, from_browser: 
             d.text.rtl = rtl
         }
     }
-    let z = Sizing { font: ptext.size, root: if root { 16.0 } else { c.root_size }, line: pline, root_line: c.root_line, width: c.rules.width, height: c.rules.height, quirks: c.rules.declarer.quirks || svg, color: ptext.color, ex: 0.5 * ptext.size, ch: 0.5 * ptext.size, cap: 0.7 * ptext.size }
+    let z = Sizing { font: ptext.size, root: if root { 16.0 } else { c.root_size }, line: pline, root_line: c.root_line, width: c.rules.width, height: c.rules.height, room_width: c.room_width, room_height: c.room_height, quirks: c.rules.declarer.quirks || svg, color: ptext.color, ex: 0.5 * ptext.size, ch: 0.5 * ptext.size, cap: 0.7 * ptext.size }
     if css.asks_font {
         c.ask_font(mut z, pstyle.text, mut fonts, mut notes)
     }

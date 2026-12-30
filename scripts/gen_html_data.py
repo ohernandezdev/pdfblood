@@ -194,7 +194,7 @@ accent-color appearance letter-spacing word-spacing text-align text-align-last t
 text-transform word-break word-wrap overflow-wrap line-break hyphens tab-size widows orphans border-collapse border-spacing caption-side
 empty-cells list-style list-style-type list-style-position list-style-image quotes text-shadow text-overflow
 text-decoration text-decoration-line text-decoration-style text-decoration-color text-decoration-thickness text-underline-offset
-text-underline-position text-fill-color line-clamp box-orient
+text-underline-position text-fill-color line-clamp box-orient container container-type container-name
 background-color background-image background-position background-position-x background-position-y background-size background-repeat
 background-attachment background-origin background-clip background-blend-mode box-shadow transform transform-origin transform-box vector-effect rotate scale translate
 transform-style perspective object-fit object-position aspect-ratio box-decoration-break
@@ -213,7 +213,7 @@ animation-play-state pointer-events user-select will-change scroll-behavior scro
 scroll-padding-top scroll-snap-type scroll-snap-align overscroll-behavior overscroll-behavior-x overscroll-behavior-y touch-action resize
 caret-color color-scheme print-color-adjust color-adjust forced-color-adjust text-size-adjust tap-highlight-color
 overflow-scrolling font-smoothing osx-font-smoothing backface-visibility image-rendering shape-rendering color-interpolation
-interpolation-mode speak content-visibility container container-type container-name scrollbar-width scrollbar-color
+interpolation-mode speak content-visibility scrollbar-width scrollbar-color
 scrollbar-gutter overflow-anchor zoom behavior supported-color-schemes field-sizing enable-background
 high-contrast-adjust -webkit-progress-inner-element -webkit-progress-bar -webkit-progress-value -webkit-meter-inner-element -webkit-meter-bar -webkit-meter-optimum-value
 -webkit-meter-suboptimum-value -webkit-meter-even-less-good-value text-rendering overflow-style text-stroke animation-timeline view-transition-name nav-index ime-mode math-style text-decoration-skip-ink text-decoration-skip font-smooth font-synthesis-weight font-optical-sizing-settings page-policy -webkit-input-placeholder"""
@@ -252,7 +252,7 @@ root first-child last-child only-child nth-child nth-last-child first-of-type la
 nth-last-of-type empty is where has matches any lang any-link visited active focus focus-visible focus-within enabled
 read-only read-write scope optional defined before after first-line first-letter backdrop selection placeholder-shown indeterminate
 default valid invalid in-range out-of-range user-valid user-invalid host fullscreen of even odd n blank
-import media-rule supports layer font-face keyframes namespace counter-style container-rule property starting-style initial-value inherits syntax
+import media-rule supports layer font-face keyframes namespace counter-style scroll-state property starting-style initial-value inherits syntax
 top-left-corner top-left top-center top-right top-right-corner right-top right-middle right-bottom bottom-right-corner bottom-right
 bottom-center bottom-left bottom-left-corner left-bottom left-middle left-top pages marks bleed crop cross page-orientation
 px pt pc in cm mm q em rem ex rex ch rch cap ic lh rlh vw vh vmin vmax vi vb svw svh lvw lvh dvw dvh cqw cqh cqi cqb cqmin cqmax deg

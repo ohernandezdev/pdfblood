@@ -14,6 +14,8 @@ pub struct Rule {
     origin: u8
     /// An index in `Rules.layers`, 0 for none.
     layer: u32
+    /// The `@container` around it, an index in `Rules.queries`; 0 for none.
+    query: u32 = 0
 }
 
 /// A selector and its rule, in a list by the class, identifier or tag that an element must have.
@@ -102,6 +104,11 @@ pub struct Rules {
     paper_margin: [f32; 4] = [DEFAULT_MARGIN, DEFAULT_MARGIN, DEFAULT_MARGIN, DEFAULT_MARGIN]
     paper_fixed: bool = false
     margin_fixed: bool = false
+    /// `@container`, the first of them none; the one that is being read; and the containers as the layout before has them, in the order of
+    /// their nodes.
+    queries: Vec<BoxQuery> = []
+    query: u32 = 0
+    containers: Vec<Container> = []
     /// Some selector is about `::after`.
     any_after: bool = false
     any_line: bool = false
@@ -277,7 +284,7 @@ priv fn Rules.read_block(mut r: Rules, block: Span, group: u32, selectors: Span,
 
 priv fn Rules.file_rule(mut r: Rules, rule: Rule, selectors: Span) {
     let number = r.rules.len().to_u32()
-    r.rules.push(rule)
+    r.rules.push(Rule { query: r.query, ..rule })
     for i in selectors.from..selectors.to {
         r.file_entry(i, number)
     }
@@ -456,7 +463,18 @@ priv fn Rules.at_rule(mut r: Rules, name: u32, head: Span, block: Span, parent: 
         W_PROPERTY => r.register(head, block, mut css, mut atoms)
         // nothing moves on paper, and names of namespaces are not used
         W_KEYFRAMES | W_WEBKIT_KEYFRAMES | ATTR_CHARSET | W_NAMESPACE | W_STARTING_STYLE | W_VIEW_TRANSITION => {}
-        W_SCOPE | W_CONTAINER | W_COUNTER_STYLE | W_FONT_FEATURE_VALUES | W_FONT_PALETTE_VALUES => {
+        W_CONTAINER => {
+            if r.box_query(css, head, r.query) is .Some(query) {
+                if r.queries[query.to_u64()].odd {
+                    let where_ = r.place(css, head.from)
+                    notes.add(.Unsupported, "an @container that asks for a style or for scrolling holds nowhere", where_.0, where_.1)
+                }
+                let outer = std.mem.replace(mut r.query, query)
+                r.read_group(block, parent, origin, layer, mut css, mut atoms, mut loader, mut notes, depth + 1)
+                r.query = outer
+            }
+        }
+        W_SCOPE | W_COUNTER_STYLE | W_FONT_FEATURE_VALUES | W_FONT_PALETTE_VALUES => {
             let where_ = r.place(css, head.from)
             let shown = pdfblood.quoted(std.text.from_utf8_lossy(atoms.name(name)))
             notes.add(.Unsupported, "@$shown is not supported", where_.0, where_.1)
@@ -913,6 +931,17 @@ pub fn read_page_size(css: Css, value: Span, mut width: f32, mut height: f32) ->
 /// Dots for each pixel, as browsers tell it for print: 300 to the inch.
 const PAPER_RESOLUTION: f32 = 3.125
 
+/// What a condition is about: the page, or the box of a container.
+@derive(Copy)
+pub struct Seen {
+    width: f32
+    height: f32
+    box: bool = false
+    /// Of a container: the size of its font and of that of the root.
+    font: f32 = 16.0
+    root: f32 = 16.0
+}
+
 /// Whether a list of media queries holds for a printed page of the size in `r`.
 pub fn Rules.media_holds(mut r: Rules, css: Css, list: Span) -> bool {
     if list.from >= list.to {
@@ -951,23 +980,23 @@ priv fn Rules.media_query(r: Rules, css: Css, query: Span) -> bool {
             if !read_word_if(css, mut q, W_AND) {
                 return false
             }
-            holds = holds && (r.condition(css, q, 0) ?? false)
+            holds = holds && (condition_holds(Seen { width: r.media_width, height: r.media_height }, css, q, 0) ?? false)
         }
         return holds != not
     }
-    r.condition(css, q, 0) ?? false
+    condition_holds(Seen { width: r.media_width, height: r.media_height }, css, q, 0) ?? false
 }
 
 /// `(...) and (...)`, `(...) or (...)`, `not (...)`. None for what is not understood, which holds in no case.
-priv fn Rules.condition(r: Rules, css: Css, range: Span, depth: u64) -> Option<bool> {
+pub fn condition_holds(r: Seen, css: Css, range: Span, depth: u64) -> Option<bool> {
     let q = range
     if depth > DEEPEST_RULE {
         return .None
     }
     if read_word_if(css, mut q, W_NOT) {
-        return .Some(!r.in_parens(css, mut q, depth)?)
+        return .Some(!in_parens(r, css, mut q, depth)?)
     }
-    let out = r.in_parens(css, mut q, depth)?
+    let out = in_parens(r, css, mut q, depth)?
     let join: u32 = 0
     while q.len() > 0 {
         let word = read_word(css, mut q)
@@ -975,30 +1004,38 @@ priv fn Rules.condition(r: Rules, css: Css, range: Span, depth: u64) -> Option<b
             return .None
         }
         join = word
-        let next = r.in_parens(css, mut q, depth)?
+        let next = in_parens(r, css, mut q, depth)?
         out = if word == W_AND { out && next } else { out || next }
     }
     .Some(out)
 }
 
-priv fn Rules.in_parens(r: Rules, css: Css, mut q: Span, depth: u64) -> Option<bool> {
+priv fn in_parens(r: Seen, css: Css, mut q: Span, depth: u64) -> Option<bool> {
     if css.token(q.from).kind != .OpenParen || q.len() == 0 {
         return .None
     }
     let inside = read_inside(css, mut q)
     let t = css.token(inside.from)
     if t.kind == .OpenParen || t.kind == .Ident && t.word == W_NOT {
-        return r.condition(css, inside, depth + 1)
+        return condition_holds(r, css, inside, depth + 1)
     }
     r.feature(css, inside)
 }
 
 /// The value of a feature of the paper, in pixels where it is a length.
-priv fn Rules.feature_value(r: Rules, word: u32) -> Option<f32> {
+priv fn Seen.feature_value(r: Seen, word: u32) -> Option<f32> {
+    if r.box {
+        return match word {
+            W_WIDTH | W_INLINE_SIZE => .Some(r.width)
+            W_HEIGHT | W_BLOCK_SIZE => .Some(r.height)
+            W_ASPECT_RATIO => .Some(r.width / std.f32.max(r.height, 0.001))
+            _ => .None
+        }
+    }
     match word {
-        W_WIDTH | W_DEVICE_WIDTH => .Some(r.media_width)
-        W_HEIGHT | W_DEVICE_HEIGHT => .Some(r.media_height)
-        W_ASPECT_RATIO | W_DEVICE_ASPECT_RATIO => .Some(r.media_width / r.media_height)
+        W_WIDTH | W_DEVICE_WIDTH => .Some(r.width)
+        W_HEIGHT | W_DEVICE_HEIGHT => .Some(r.height)
+        W_ASPECT_RATIO | W_DEVICE_ASPECT_RATIO => .Some(r.width / r.height)
         W_RESOLUTION | W_DEVICE_PIXEL_RATIO => .Some(PAPER_RESOLUTION)
         ATTR_COLOR => .Some(8.0)
         W_MONOCHROME | W_COLOR_INDEX | W_GRID => .Some(0.0)
@@ -1007,13 +1044,13 @@ priv fn Rules.feature_value(r: Rules, word: u32) -> Option<f32> {
 }
 
 /// The number that a feature is compared with.
-priv fn read_feature_value(css: Css, mut v: Span) -> Option<f32> {
+priv fn Seen.read_value(r: Seen, css: Css, mut v: Span) -> Option<f32> {
     let t = css.token(v.from)
     if t.kind == .Dimension && (t.word == W_DPI || t.word == W_DPCM || t.word == W_DPPX || t.word == ATTR_X) {
         v.from = css.solid(v.from + 1, v.to)
         return .Some(if t.word == W_DPI { t.num / 96.0 } else if t.word == W_DPCM { t.num / 37.795276 } else { t.num })
     }
-    let a = read_amount(css, mut v, Sizing {})?
+    let a = read_amount(css, mut v, Sizing { font: r.font, root: r.root })?
     if a.kind == .Number && read_sign(css, mut v, '/') {
         let b = read_number_value(css, mut v, Sizing {})?
         return if b == 0.0 { .None } else { .Some(a.px / b) }
@@ -1042,18 +1079,18 @@ priv fn compared(a: f32, how: i32, b: f32) -> bool {
     }
 }
 
-priv fn Rules.feature(r: Rules, css: Css, range: Span) -> Option<bool> {
+priv fn Seen.feature(r: Seen, css: Css, range: Span) -> Option<bool> {
     let q = range
     let t = css.token(q.from)
     if t.kind != .Ident {
         // `400px <= width <= 700px`
-        let low = read_feature_value(css, mut q)?
+        let low = r.read_value(css, mut q)?
         let how = read_comparison(css, mut q)?
         let have = r.feature_value(read_word(css, mut q))?
         let holds = compared(low, how, have)
         if q.len() > 0 {
             let how2 = read_comparison(css, mut q)?
-            holds = compared(have, how2, read_feature_value(css, mut q)?) && holds
+            holds = compared(have, how2, r.read_value(css, mut q)?) && holds
         }
         return .Some(holds)
     }
@@ -1069,26 +1106,29 @@ priv fn Rules.feature(r: Rules, css: Css, range: Span) -> Option<bool> {
     if css.token(q.from).kind != .Colon {
         let have = r.feature_value(name)?
         let how = read_comparison(css, mut q)?
-        return .Some(compared(have, how, read_feature_value(css, mut q)?))
+        return .Some(compared(have, how, r.read_value(css, mut q)?))
     }
     q.from = css.solid(q.from + 1, q.to)
     let word: u32 = if css.token(q.from).kind == .Ident { css.token(q.from).word } else { 0 }
+    if r.box && !(name is W_ORIENTATION | W_WIDTH | W_HEIGHT | W_INLINE_SIZE | W_BLOCK_SIZE | W_ASPECT_RATIO | W_MIN_WIDTH | W_MAX_WIDTH | W_MIN_HEIGHT | W_MAX_HEIGHT | W_MIN_INLINE_SIZE | W_MAX_INLINE_SIZE | W_MIN_BLOCK_SIZE | W_MAX_BLOCK_SIZE | W_MIN_ASPECT_RATIO | W_MAX_ASPECT_RATIO) {
+        return .None
+    }
     match name {
-        W_ORIENTATION => .Some(word == if r.media_width > r.media_height { W_LANDSCAPE } else { W_PORTRAIT })
+        W_ORIENTATION => .Some(word == if r.width > r.height { W_LANDSCAPE } else { W_PORTRAIT })
         W_PREFERS_COLOR_SCHEME => .Some(word == W_LIGHT)
         W_PREFERS_REDUCED_MOTION | W_PREFERS_CONTRAST | W_PREFERS_REDUCED_TRANSPARENCY | W_PREFERS_REDUCED_DATA => .Some(word == W_NO_PREFERENCE)
         W_HOVER | W_ANY_HOVER | W_POINTER | W_ANY_POINTER | W_SCRIPTING | W_UPDATE | W_FORCED_COLORS | W_INVERTED_COLORS => .Some(word == W_NONE)
         W_COLOR_GAMUT => .Some(word == W_SRGB)
         W_DISPLAY_MODE => .Some(word == W_BROWSER)
-        W_MIN_WIDTH | W_MIN_DEVICE_WIDTH => .Some(r.media_width >= read_feature_value(css, mut q)?)
-        W_MAX_WIDTH | W_MAX_DEVICE_WIDTH => .Some(r.media_width <= read_feature_value(css, mut q)?)
-        W_MIN_HEIGHT | W_MIN_DEVICE_HEIGHT => .Some(r.media_height >= read_feature_value(css, mut q)?)
-        W_MAX_HEIGHT | W_MAX_DEVICE_HEIGHT => .Some(r.media_height <= read_feature_value(css, mut q)?)
-        W_MIN_ASPECT_RATIO => .Some(r.media_width / r.media_height >= read_feature_value(css, mut q)?)
-        W_MAX_ASPECT_RATIO => .Some(r.media_width / r.media_height <= read_feature_value(css, mut q)?)
-        W_MIN_RESOLUTION | W_MIN_DEVICE_PIXEL_RATIO => .Some(PAPER_RESOLUTION >= read_feature_value(css, mut q)?)
-        W_MAX_RESOLUTION | W_MAX_DEVICE_PIXEL_RATIO => .Some(PAPER_RESOLUTION <= read_feature_value(css, mut q)?)
-        _ => .Some(r.feature_value(name)? == read_feature_value(css, mut q)?)
+        W_MIN_WIDTH | W_MIN_DEVICE_WIDTH | W_MIN_INLINE_SIZE => .Some(r.width >= r.read_value(css, mut q)?)
+        W_MAX_WIDTH | W_MAX_DEVICE_WIDTH | W_MAX_INLINE_SIZE => .Some(r.width <= r.read_value(css, mut q)?)
+        W_MIN_HEIGHT | W_MIN_DEVICE_HEIGHT | W_MIN_BLOCK_SIZE => .Some(r.height >= r.read_value(css, mut q)?)
+        W_MAX_HEIGHT | W_MAX_DEVICE_HEIGHT | W_MAX_BLOCK_SIZE => .Some(r.height <= r.read_value(css, mut q)?)
+        W_MIN_ASPECT_RATIO => .Some(r.width / r.height >= r.read_value(css, mut q)?)
+        W_MAX_ASPECT_RATIO => .Some(r.width / r.height <= r.read_value(css, mut q)?)
+        W_MIN_RESOLUTION | W_MIN_DEVICE_PIXEL_RATIO => .Some(PAPER_RESOLUTION >= r.read_value(css, mut q)?)
+        W_MAX_RESOLUTION | W_MAX_DEVICE_PIXEL_RATIO => .Some(PAPER_RESOLUTION <= r.read_value(css, mut q)?)
+        _ => .Some(r.feature_value(name)? == r.read_value(css, mut q)?)
     }
 }
 
