@@ -297,6 +297,8 @@ pub struct ProofResult {
     doubts: Vec<(u8, u32, u64)> = []
     /// Names whose first name and surname are each the name of some part of the file, such as an ink.
     in_names: u64 = 0
+    /// Drawings that have both words of a name in different lines or cells.
+    drawn: u64 = 0
     /// Objects that nothing leads to.
     loose: Vec<u32> = []
 }
@@ -495,6 +497,9 @@ pub fn whole_text(bytes: [u8]) -> str {
     text_up_to(bytes, std.num.max(bytes.len(), 4))
 }
 
+/// So many thousandths of the size between two words are the room between two cells of a line.
+const CELL_KERN: u64 = 1500
+
 /// Takes a number, with those before it.
 priv fn SyntaxReader.number(mut s: SyntaxReader, t: ProofTexts, v: u64) {
     s.recent[s.count & 7] = v
@@ -606,8 +611,8 @@ priv fn ProofTexts.read_syntax(t: ProofTexts, d: [u8], singly: bool) -> str {
                 }
             }
             if c == '-' && v > 180 && s.pieces.len() > 0 {
-                // as wide as a blank
-                s.held.push(' ')
+                // as wide as a blank; and as wide as the room between two cells, of which the page says whether they are one name
+                s.held.push(if v >= CELL_KERN && !singly { '\n' } else { ' ' })
             }
             if whole {
                 s.number(t, v)
@@ -1067,12 +1072,14 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
             }
             // pictures in formats of their own are looked at as they are
             let bytes: Vec<u8> = if read.status != 0 && read.data.len() == 0 { doc.raw_stream(h, place) } else { std.mem.take(mut read.data) }
+            let apart = false
             if doc.objs.is_name(type, "ObjStm") {
                 texts.note_names(bytes.view_of(), mut named)
             }
-            if texts.reads_stream(mut doc, mut store, h, bytes.view_of(), read_there.contains(num.to_u32())) is .Some(what) {
+            if texts.reads_stream(mut doc, mut store, h, bytes.view_of(), read_there.contains(num.to_u32()), mut apart) is .Some(what) {
                 out.found.push(what)
             }
+            out.drawn += if apart { 1 } else { 0 }
         }
         doc.let_go(mark, scanned)
     }
@@ -1199,7 +1206,7 @@ priv fn without_shown(d: [u8]) -> Vec<u8> {
 
 /// Searches one stream: what in it says something that was removed.
 @inline(never)
-priv fn ProofTexts.reads_stream(t: ProofTexts, mut doc: Document, mut store: FontStore, h: u32, d: [u8], read_there: bool) -> Option<str> {
+priv fn ProofTexts.reads_stream(t: ProofTexts, mut doc: Document, mut store: FontStore, h: u32, d: [u8], read_there: bool, mut apart: bool) -> Option<str> {
     // the strings of a page can have any bytes in them
     if !read_there && !is_written(d) {
         let font = is_font_data(d)
@@ -1223,7 +1230,12 @@ priv fn ProofTexts.reads_stream(t: ProofTexts, mut doc: Document, mut store: Fon
         let orders = page_orders(s.page, line_runs(s.page.chars.view_of()))
         for v in t.whole.on_part(s.page, orders, false) {
             if v != 0 {
-                return .Some("a drawing of the file")
+                if t.whole.is_plainly_on(s.page, orders) {
+                    return .Some("a drawing of the file")
+                }
+                // two words of a name in different lines or cells: the page with its marks said that they are none
+                apart = true
+                break
             }
         }
     }

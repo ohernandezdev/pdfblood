@@ -9,6 +9,8 @@ const SHORT_FIRST: [(str, str); 3] = [("maria", "ma"), ("francisco", "fco frco")
 const FIRST_NAME_WORDS: str = "de del la los las"
 /// Words between two people who share a surname.
 const JOINING_WORDS: str = "and y e et und og en i"
+/// Words before the surname that somebody was born with.
+const BIRTH_WORDS: str = "nee geb geborene born formerly aka"
 /// Titles that stand right before a surname.
 const SURNAME_TITLES: str = "mr mrs ms miss mx dr drs prof professor judge justice hon rev reverend sgt lt capt captain officer detective sir madam herr herrn frau senor senora senorita sr sra srta dona monsieur mme mlle madame signor signora sig pan pani pana senhor senhora dra mevrouw meneer"
 
@@ -140,7 +142,7 @@ pub fn Person.is_abbreviated(p: Person, l: TextLetters, a: u64, e: u64) -> bool 
 /// Where a surname ends that has another one behind a dash or a stroke: `Vexmoor-Lee`, `Vexmoor/Lee`. It is one word for whoever bears it. The end itself
 /// for all others.
 @inline(never)
-pub fn Person.double_end(p: Person, l: TextLetters, b: u64) -> u64 {
+pub fn Wanted.double_end(w: Wanted, p: Person, l: TextLetters, b: u64) -> u64 {
     let n = l.codes.len()
     if b == 0 || b >= n {
         return b
@@ -150,7 +152,36 @@ pub fn Person.double_end(p: Person, l: TextLetters, b: u64) -> u64 {
     if !joined || !l.is_large_at(b) || is_figure(l.codes[b]) || l.word_end(b) - b < 2 || p.first_end(l, b) is .Some(_) || p.middle_end(l, b) is .Some(_) {
         return b
     }
-    l.word_end(b)
+    let e = l.word_end(b)
+    if l.signs_at(b) & SIGN_AND != 0 && (!w.is_name_like(l, b, e) && !l.is_known_word(b, true) || e < n && l.is_large_at(e) && l.signs_at(e) & ~(LETTER_IS_LARGE | SIGN_APART) == 0) {
+        // `Vexmoor/The Picture House`
+        return b
+    }
+    e
+}
+
+/// Whether another surname of the same person stands behind a name that ends here: `Vexmoor (Lee)`, `Vexmoor y Lee`, `Vexmoor, geb. Lee`. It can be somebody
+/// else's, so it stays and is told.
+@inline(never)
+priv fn Person.has_second(p: Person, l: TextLetters, b: u64) -> bool {
+    let n = l.codes.len()
+    if b >= n || l.codes[b] == 0 || is_cell(l.signs_at(b)) || l.signs_at(b) & (SIGN_COLON | SIGN_ELSE | SIGN_PIECE | SIGN_STOP) != 0 {
+        return false
+    }
+    let quoted = l.signs_at(b) & SIGN_QUOTE != 0
+    let e = l.word_end(b)
+    let born = l.word_in(b, e, BIRTH_WORDS)
+    let i = if born || !quoted && l.word_in(b, e, "y e") && !l.is_large_at(b) { e } else { b }
+    if i >= n || i == b && !quoted || l.codes[i] == 0 || !l.is_large_at(i) || is_figure(l.codes[i]) || l.signs_at(i) & (SIGN_COMMA | SIGN_ELSE | SIGN_PIECE) != 0 || is_cell(l.signs_at(i)) {
+        return false
+    }
+    let to = l.word_end(i)
+    if to - i < 2 || p.first_end(l, i) is .Some(_) || p.last_words.contains(l.codes.view_of()[i..to].to_vec()) {
+        return false
+    }
+    // `Vexmoor y Ana Lee` are two, and `Vexmoor (Plaintiff)` has no other name
+    let ends = to >= n || !l.is_large_at(to) || l.signs_at(to) & (SIGN_COMMA | SIGN_STOP | SIGN_QUOTE | SIGN_COLON | SIGN_ELSE | SIGN_WIDE) != 0
+    born || ends && l.is_known_word(i, true)
 }
 
 /// Whether a title stands right before a surname that begins here.
@@ -499,4 +530,24 @@ pub fn Wanted.each_apart(w: Wanted, l: TextLetters, each: (u64) -> ()) {
             }
         }
     }
+}
+
+/// The given texts of which a name goes on a page and a second surname stays behind it.
+@inline(never)
+pub fn Wanted.seconds_on(w: Wanted, page: PageContent, orders: PageOrders) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let l = TextLetters {}
+    for which in 1..(if w.people.len() > 0 { orders.lists.len() } else { 0 }) {
+        if which > 1 && which < orders.flows {
+            continue
+        }
+        orders.letters_of(page, which, mut l)
+        w.each_name(l) { kind, who, _from, to =>
+            let p = w.people[who]
+            if kind == NAME_TAKEN && !out.contains(p.source) && p.source.to_u64() < FOUND_BY_RULE && p.has_second(l, to) {
+                out.push(p.source)
+            }
+        }
+    }
+    out
 }
