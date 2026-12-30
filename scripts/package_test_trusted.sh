@@ -42,7 +42,7 @@ path.parent.mkdir()
 path.write_bytes(module)
 PY
 python3 -I "$repo/scripts/package_files.py" make "$work/programs" "$work/release" HEAD > /dev/null
-cp -r "$work/release" "$work/served"
+cp -R "$work/release" "$work/served"
 
 # ---- GitHub, npm and PyPI ----
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout "$work/key.pem" -out "$work/cert.pem" 2> /dev/null
@@ -70,11 +70,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path.path.startswith("/releases/download/v9.9.9/"):
             file = work / "served" / "github" / pathlib.PurePosixPath(path.path).name
             return self.say(200, file.read_bytes()) if file.is_file() else self.say(404, {})
-        if path.path == "/repos/ohernandezdev/pdfblood/environments/release":
-            file = work / "environment"
+        asked = {"environments/release": "environment", "environments/release/deployment-branch-policies": "policies", "releases/tags/v9.9.9": "about"}
+        if path.path.startswith("/repos/ohernandezdev/pdfblood/"):
+            file = work / asked.get(path.path.removeprefix("/repos/ohernandezdev/pdfblood/"), "nothing")
+            assert self.headers["Authorization"] == "Bearer read-only"
             return self.say(200, file.read_bytes()) if file.is_file() else self.say(404, {})
         if path.path.endswith("/visibility"):
             self.note("npm is about to make a provenance")
+        if path.path == "/forget":
+            seen.clear()
+            return self.say(200, {})
         if path.path == "/token":
             assert self.headers["Authorization"].lower() == "bearer of-the-runner"
             audience = urllib.parse.parse_qs(path.query)["audience"][0]
@@ -90,14 +95,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path.startswith("/-/npm/v1/oidc/token/exchange/package/"):
             assert login.startswith("Bearer e30.")
             return self.say(201, {"token": "npm-for " + urllib.parse.unquote(self.path.rpartition("/")[2])})
-        if self.path.startswith("/-/stage/package/"):
-            about = json.loads(body)
-            if about["name"] in seen or login != f"Bearer npm-for {about['name']}":
-                return self.say(403, {"error": "no"})
-            seen.add(about["name"])
-            [(name, file)] = about["_attachments"].items()  # provenance would be a second one
-            self.note(f"npm {hashlib.sha256(base64.b64decode(file['data'])).hexdigest()} {about['access']} {list(about['dist-tags'])[0]}")
-            return self.say(201, {"stageId": "1"})
         if self.path == "/_/oidc/mint-token":
             return self.say(200, {"success": True, "token": "pypi-short"})
         if self.path == "/legacy/":
@@ -105,6 +102,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.note("pypi " + re.search(rb'name="sha256_digest"\r\n\r\n([0-9a-f]{64})', body)[1].decode())
             return self.say(200, b"")
         self.say(404, {})
+
+    def do_PUT(self):  # npm publish
+        about = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        refused = work / "refused"
+        if about["name"] in seen or refused.is_file() and refused.read_text().strip() == about["name"] or self.headers["Authorization"] != f"Bearer npm-for {about['name']}":
+            return self.say(403, {"error": "no"})
+        assert urllib.parse.unquote(self.path) == "/" + about["name"]
+        seen.add(about["name"])
+        [(name, file)] = about["_attachments"].items()  # provenance would be a second one
+        self.note(f"npm {hashlib.sha256(base64.b64decode(file['data'])).hexdigest()} {about['access']} {list(about['dist-tags'])[0]}")
+        self.say(200, {"ok": True})
 
     def log_message(self, *_):
         pass
@@ -145,20 +153,28 @@ refuses() { # WORDS WHAT COMMAND...
   if run "$@"; then echo "FAIL  $what: it went on"; failed=1; elif grep -qF -- "$words" "$work/said"; then echo "ok    $what"; else echo "FAIL  $what:"; tail -n 5 "$work/said"; failed=1; fi
   [ ! -s "$work/log" ] || { echo "FAIL  $what: something went out"; failed=1; }
 }
-served() { rm -rf "$work/served"; cp -r "$work/release" "$work/served"; }
+served() { rm -rf "$work/served"; cp -R "$work/release" "$work/served"; }
 sums_again() { (cd "$work/served/github" && rm SHA256SUMS && sha256sum -- * > "$work/new" && mv "$work/new" SHA256SUMS); }
 
 # ---- As it should go ----
-protected='{"can_admins_bypass": false, "deployment_branch_policy": {"custom_branch_policies": true}, "protection_rules": [{"type": "required_reviewers", "reviewers": [{"type": "User"}]}, {"type": "branch_policy"}]}'
+protected='{"can_admins_bypass": false, "deployment_branch_policy": {"custom_branch_policies": true}, "protection_rules": [{"type": "branch_policy"}]}'
+tags='{"total_count": 1, "branch_policies": [{"id": 1, "name": "v*", "type": "tag"}]}'
 echo "$protected" > "$work/environment"
+echo "$tags" > "$work/policies"
+echo '{"tag_name": "v9.9.9", "immutable": true}' > "$work/about"
 sums=$(sha256sum < "$work/release/github/SHA256SUMS" | cut -c 1-64)
 run check || { cat "$work/said"; exit 1; }
 same "$(cat "$work/output")" "sums=$sums"$'\nnpm=5\npypi=5' "the release fits its commit, and all is to go out"
 same "$(grep -c "$sums" "$work/summary")" 1 "the summary has the checksum to compare"
+# the second is refused: the first is out, and nothing after it, above all not pdfblood
+echo pdfblood-linux-arm64 > "$work/refused"
+if run npm "$sums"; then echo "FAIL  a package that npm refuses is not told"; failed=1; fi
+same "$(grep -c '^npm ' "$work/log") $(grep -c 'npm did not take pdfblood-linux-arm64-9.9.9.tgz' "$work/said")" "1 1" "npm refuses one: it is told, and nothing goes out after it"
+rm "$work/refused"
+curl --fail --silent --output /dev/null "$http/forget"
 run npm "$sums" || { tail -n 30 "$work/said"; exit 1; }
 same "$(cut -d ' ' -f 2- "$work/log")" "$(cd "$work/release/npm" && sha256sum pdfblood-{linux-x64,linux-arm64,darwin-arm64}-9.9.9.tgz ohernandezdev-pdfblood-win32-x64-9.9.9.tgz pdfblood-9.9.9.tgz | sed 's/ .*/ public latest/')" \
   "npm gets the five files to the byte, pdfblood last, without provenance"
-if run npm "$sums"; then echo "FAIL  what is staged already is not told"; failed=1; else same "$(grep -c 'npm did not take: .*pdfblood-9.9.9.tgz' "$work/said")" 1 "what is staged already is told"; fi
 run pypi "$sums" || { tail -n 30 "$work/said"; exit 1; }
 same "$(cut -d ' ' -f 2 "$work/log" | sort)" "$(cd "$work/release/pypi" && sha256sum -- * | cut -c 1-64 | sort)" "PyPI gets its five files to the byte"
 
@@ -167,20 +183,32 @@ ref=main ref_type=branch refuses "start this from the tag" "a branch" check
 ref='v1.0.0$(id)' refuses "start this from the tag" "a tag with a command in it" check
 ref=v9.9.8 refuses "cannot download" "a tag without a release" check
 rm "$work/environment"
-refuses "is not protected" "no environment" check
-echo "${protected/required_reviewers/wait_timer}" > "$work/environment"
-refuses "is not protected" "an environment without a reviewer" check
+refuses "is not limited to the tags" "no environment" check
 echo "${protected/policies\": true/policies\": false}" > "$work/environment"
-refuses "is not protected" "an environment for any branch" check
+refuses "is not limited to the tags" "an environment for any branch" check
 echo "${protected/false/true}" > "$work/environment"
-refuses "is not protected" "an environment that administrators can bypass" check
+refuses "is not limited to the tags" "an environment that administrators can bypass" check
 echo "$protected" > "$work/environment"
+for other in '"name": "v*", "type": "branch"' '"name": "*", "type": "tag"' '"name": "v*", "type": "tag"}, {"name": "main", "type": "branch"'; do
+  echo "{\"branch_policies\": [{$other}]}" > "$work/policies"
+  refuses "is not limited to the tags" "an environment for $other" check
+done
+echo '{"branch_policies": []}' > "$work/policies"
+refuses "is not limited to the tags" "an environment for nothing" check
+rm "$work/policies"
+refuses "is not limited to the tags" "an environment whose limits are not told" check
+echo "$tags" > "$work/policies"
+echo '{"tag_name": "v9.9.9", "immutable": false}' > "$work/about"
+refuses "can still be changed" "a release that can be changed" check
+echo '{"tag_name": "v9.9.9"}' > "$work/about"
+refuses "can still be changed" "a release that does not say whether it can be changed" check
+echo '{"tag_name": "v9.9.9", "immutable": true}' > "$work/about"
 printf x >> "$work/served/github/install.sh"
 refuses "install.sh is not the file" "a changed file" check
 sums_again
 refuses "github/install.sh" "a changed file with its checksum changed too" check
-refuses "the release has changed" "a release that changed after it was approved, npm" npm "$sums"
-refuses "the release has changed" "a release that changed after it was approved, PyPI" pypi "$sums"
+refuses "the release has changed" "a release that changed after it was checked, npm" npm "$sums"
+refuses "the release has changed" "a release that changed after it was checked, PyPI" pypi "$sums"
 served
 printf x >> "$work/served/github/registry-packages.tar"
 refuses "registry-packages.tar is not the file" "changed packages" npm "$sums"
