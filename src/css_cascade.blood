@@ -289,7 +289,7 @@ pub fn Cascade.enter(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css, mut loa
     }
     if node.tag == TAG_MATH {
         // one half would read as twelve, so this is more than a matter of looks
-        notes.add(.Lost, "a formula in MathML is set as plain letters in a row, without its fractions, roots and raised signs", "", node.line)
+        notes.add(.Lost, "a formula in MathML is set in a simple way: no line stands over what is under a root, the figure of a root such as 3 stands behind it, and brackets do not grow", "", node.line)
     }
     if node.tag == TAG_RT && node.space == .Html {
         notes.add(.Unsupported, "the readings of 'ruby' stand after their characters, not above them", "", node.line)
@@ -992,7 +992,7 @@ pub fn Cascade.apply(mut c: Cascade, mut d: Draft, decl: Decl, prop: u32, z: Siz
     }
 }
 
-priv fn fade_color(color: u32, by: f32) -> u32 {
+pub fn fade_color(color: u32, by: f32) -> u32 {
     color & 0xffff_ff00 | std.f32.round((color & 255).to_f32() * by).to_u32()
 }
 
@@ -1158,6 +1158,17 @@ pub fn Cascade.finish(mut c: Cascade, mut doc: Doc, mut d: Draft, parent: u32, s
     let around = c.extras[parent.to_u64()].inside
     let s = d.style
     // ---- the kind of box
+    if d.old_box && d.upright {
+        // the flex layout of before 2012, which lives on for one thing: to end a text after some lines
+        if d.box.clamp > 0 {
+            s.display = if s.display == .InlineFlex { .InlineBlock } else { .FlowRoot }
+        } else {
+            d.item.direction = .Column
+            d.touched |= TOUCHED_ITEM
+        }
+    } else {
+        d.box.clamp = 0
+    }
     if root && s.display == .Contents {
         s.display = .Block
     }
@@ -1207,6 +1218,7 @@ pub fn Cascade.finish(mut c: Cascade, mut doc: Doc, mut d: Draft, parent: u32, s
         if s.display == .Inline {
             faded *= d.ground.opacity
             d.text.color = fade_color(clear, faded)
+            d.text.fill_fade = faded
             d.ground.color = fade_color(d.ground.color, faded)
             for k in 0..4 {
                 d.edge.color[k] = fade_color(d.edge.color[k], faded)
@@ -1217,6 +1229,7 @@ pub fn Cascade.finish(mut c: Cascade, mut doc: Doc, mut d: Draft, parent: u32, s
         } else {
             // a box of its own fades as a whole
             d.text.color = clear
+            d.text.fill_fade = 1.0
             d.ground.opacity *= faded
             d.touched |= TOUCHED_GROUND
             faded = 1.0
@@ -1247,7 +1260,7 @@ pub fn Cascade.finish(mut c: Cascade, mut doc: Doc, mut d: Draft, parent: u32, s
             let one = c.styles.decorations[i]
             c.styles.decorations.push(one)
         }
-        c.styles.decorations.push(Decoration { lines: d.line_bits, style: d.line_style, color: d.line_color ?? d.text.color, thickness: d.line_thickness, offset: d.line_offset, text: s.text })
+        c.styles.decorations.push(Decoration { lines: d.line_bits, style: d.line_style, color: d.line_color ?? d.text.letters(), thickness: d.line_thickness, offset: d.line_offset, text: s.text })
         s.decorations = from
         s.decoration_count = c.styles.decorations.len().to_u32() - from
     }

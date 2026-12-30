@@ -194,7 +194,7 @@ accent-color appearance letter-spacing word-spacing text-align text-align-last t
 text-transform word-break word-wrap overflow-wrap line-break hyphens tab-size widows orphans border-collapse border-spacing caption-side
 empty-cells list-style list-style-type list-style-position list-style-image quotes text-shadow text-overflow
 text-decoration text-decoration-line text-decoration-style text-decoration-color text-decoration-thickness text-underline-offset
-text-underline-position 
+text-underline-position text-fill-color line-clamp box-orient
 background-color background-image background-position background-position-x background-position-y background-size background-repeat
 background-attachment background-origin background-clip background-blend-mode box-shadow transform transform-origin transform-box vector-effect rotate scale translate
 transform-style perspective object-fit object-position aspect-ratio box-decoration-break
@@ -214,7 +214,7 @@ scroll-padding-top scroll-snap-type scroll-snap-align overscroll-behavior oversc
 caret-color color-scheme print-color-adjust color-adjust forced-color-adjust text-size-adjust tap-highlight-color
 overflow-scrolling font-smoothing osx-font-smoothing backface-visibility image-rendering shape-rendering color-interpolation
 interpolation-mode speak content-visibility container container-type container-name scrollbar-width scrollbar-color
-scrollbar-gutter overflow-anchor zoom behavior line-clamp box-orient supported-color-schemes field-sizing enable-background
+scrollbar-gutter overflow-anchor zoom behavior supported-color-schemes field-sizing enable-background
 high-contrast-adjust -webkit-progress-inner-element -webkit-progress-bar -webkit-progress-value -webkit-meter-inner-element -webkit-meter-bar -webkit-meter-optimum-value
 -webkit-meter-suboptimum-value -webkit-meter-even-less-good-value text-rendering overflow-style text-stroke animation-timeline view-transition-name nav-index ime-mode math-style text-decoration-skip-ink text-decoration-skip font-smooth font-synthesis-weight font-optical-sizing-settings page-policy -webkit-input-placeholder"""
 WORDS = """non-scaling-stroke fill-box stroke-box view-box markers inherit initial unset revert revert-layer none auto normal contents block inline inline-block flow-root flow list-item inline-flex
@@ -263,7 +263,7 @@ inverted-colors max-device-height min-device-height max-device-pixel-ratio min-d
 prefers-reduced-transparency selector view-transition -webkit-keyframes auto-flow -webkit-any -webkit-any-link context-fill context-stroke flat horizontal-tb inline-start inline-end justify-all legacy ltr rtl masonry on off overlay slice
 -webkit-baseline-middle -webkit-box -webkit-inline-box -webkit-center -webkit-left -webkit-right -webkit-fill-available
 -webkit-fit-content -webkit-min-content -webkit-max-content -webkit-flex -webkit-inline-flex -webkit-isolate -webkit-sticky
--webkit-xxx-large -webkit-match-parent hanging-punctuation each-line full-width manual-break strict loose use-script static-position center-word edge-only pi e infinity nan"""
+-webkit-xxx-large -webkit-match-parent hanging-punctuation each-line full-width manual-break strict loose use-script static-position center-word edge-only pi e infinity nan vertical horizontal block-axis inline-axis"""
 COLORS = """aliceblue f0f8ff antiquewhite faebd7 aqua 00ffff aquamarine 7fffd4 azure f0ffff beige f5f5dc bisque ffe4c4 black 000000
 blanchedalmond ffebcd blue 0000ff blueviolet 8a2be2 brown a52a2a burlywood deb887 cadetblue 5f9ea0 chartreuse 7fff00
 chocolate d2691e coral ff7f50 cornflowerblue 6495ed cornsilk fff8dc crimson dc143c cyan 00ffff darkblue 00008b darkcyan 008b8b

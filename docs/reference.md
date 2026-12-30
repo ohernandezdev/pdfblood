@@ -1168,8 +1168,9 @@ the name is unknown and the bytes are UTF-8, it is read as that, with a note.
 layout, floats, positions, tables, columns, flex and grid; page breaks, with the head and foot of a table repeated; gradients, shadows, rounded borders,
 transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
 
-- Media queries see a printer: `print` holds, `screen` and `hover` do not, and their size is that of A4 or of `--paper`, less
-  the usual margins or those of `--margin`. What `@page` says about the paper comes too late for them, as in browsers. `vw` and `vh` are parts of the area of the first page.
+- Media queries see a printer: `print` holds, `screen` and `hover` do not, and their size is that of the whole sheet, A4 or `--paper`: 794 pixels
+  across for A4. `--margin` is taken off it. This is what Puppeteer and Playwright do; `chrome --print-to-pdf` takes margins of its own off first, and `--margin 0.4in` gives its 720 pixels.
+  What `@page` says about the paper comes too late for them, as in browsers. `vw` and `vh` are parts of the area of the first page.
 - Where a picture is missing, its `alt` stands, or its `title`, 16 pixels further to the right, where browsers draw a sign. So the rest of the page
   stands where it does there.
 - Counters and markers of lists have all styles that CSS Counter Styles defines, from `lower-roman` to `trad-chinese-formal`, `ethiopic-numeric` and `thai`.
@@ -1187,7 +1188,8 @@ transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
   In an inline SVG the area of a link is the box around what it paints, and an `id` leads to the drawing. SVG files in `<img>` have no links, as in browsers.
 - What a closed `<details>` holds is not printed.
 - Vertical text (`writing-mode`) is set in simple blocks and in cells, such as narrow heads of columns, and not for a whole page.
-- Formulas in MathML are set as plain letters in a row, so one half reads as 12. A warning says so, and the exit status is 6.
+- Formulas in MathML are set in a simple way: fractions, raised and lowered signs and tables stand as they should, but no line stands over what is under a root,
+  the figure of a root such as 3 stands behind it, and brackets do not grow. A warning says so, and the exit status is 6.
 - `hyphens: auto` is the same as `manual`: a word is cut only at a soft hyphen. An `@import` counts only before all other rules, as in browsers.
 - `<progress>` and `<meter>` are drawn as bars, with `accent-color`, `appearance: none` and the `::-webkit-` names of their parts.
 - Fields and buttons of forms are printed with what stands in them, as browsers show them; they cannot be filled in in the PDF. Dates in fields are printed as the page writes them.
