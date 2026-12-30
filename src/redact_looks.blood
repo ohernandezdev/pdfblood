@@ -66,6 +66,45 @@ pub struct GlyphLooks {
     dicts: Vec<(u32, bool)> = []
     /// Faces by what they are read from: some programs write the fonts anew for each page, with one program for all.
     same: Map<u64, u32> = []
+    /// Fonts with letters that nobody can name.
+    unread: Vec<UnreadFont> = []
+}
+
+/// What is seen of a font with such letters: how many on which pages, and whether some stand where a word can.
+pub struct UnreadFont {
+    dict: u32
+    count: u64
+    pages: Vec<u64>
+    beside: bool
+    /// Its name says that it has signs only.
+    known: bool
+}
+
+/// What nobody can name: letters, and signs that stand by themselves.
+pub struct UnreadLetters {
+    letters: u64 = 0
+    letters_on: Vec<u64> = []
+    signs: u64 = 0
+    signs_on: Vec<u64> = []
+}
+
+/// Fonts of brackets, sums, arrows and pictures, by the beginning of their names.
+const SIGN_FONTS: str = "cmex cmsy lmmathextension lmmathsymbols msam txex pxex txsy pxsy euex eufm wasy stmary marvosym fontawesome wingdings webdings zapfdingbats itczapfdingbats bbding pifont mtextra mtsy mathematicalpi rmtmi esint cambriamath-ex"
+
+/// Whether a font has signs only; of those for formulas some have capitals in their places for `A` to `Z`.
+@inline(never)
+priv fn is_of_signs(name: str, code: u32) -> bool {
+    let low = std.text.lower(name)
+    let own = if low.len() > 7 && low.byte(6) == '+' { low[7..].clone() } else { low }
+    if code >= 'A' && code <= 'Z' && !own.starts_with("cmex") && !own.contains("ding") && !own.contains("extension") && !own.contains("awesome") {
+        return false
+    }
+    for one in SIGN_FONTS.split(" ") {
+        if own.starts_with(one) {
+            return true
+        }
+    }
+    false
 }
 
 /// A number for all that a face is read from; none for a font that has no program, or draws its letters.
@@ -501,7 +540,7 @@ pub fn GlyphLooks.readings(mut l: GlyphLooks, page: PageContent, mut doc: Docume
 /// How many letters of a page nobody can name though they are drawn. A private sign that stands alone is a symbol, such as
 /// the dot before a line of a list; where two stand together they can be a word.
 @inline(never)
-pub fn GlyphLooks.unnamed(mut l: GlyphLooks, page: PageContent, mut doc: Document, store: FontStore) -> u64 {
+pub fn GlyphLooks.unnamed(mut l: GlyphLooks, page: PageContent, mut doc: Document, store: FontStore, note: Option<u64>) -> u64 {
     let n: u64 = 0
     let before: Option<(u64, u32)> = .None
     for i in 0..std.num.min(page.cids.len(), page.chars.len()) {
@@ -515,6 +554,11 @@ pub fn GlyphLooks.unnamed(mut l: GlyphLooks, page: PageContent, mut doc: Documen
         }
         if !look.private {
             n += 1
+            if note is .Some(index) {
+                let f = store.fonts[c.font.to_u64()]
+                let known = is_of_signs(f.name, page.cids[i])
+                l.note_unread(f.dict, index, !known && stands_beside(page, i), known)
+            }
             continue
         }
         if before is .Some(b) && b.0 + 1 == i && b.1 != page.cids[i] {
@@ -522,11 +566,75 @@ pub fn GlyphLooks.unnamed(mut l: GlyphLooks, page: PageContent, mut doc: Documen
             let (start, _, own) = line_place(c)
             if std.f64.abs(line - own) < 0.45 * em_of(c) && start - end < 0.3 * em_of(c) {
                 n += 1
+                if note is .Some(index) {
+                    l.note_unread(store.fonts[c.font.to_u64()].dict, index, true, false)
+                }
             }
         }
         before = .Some((i, page.cids[i]))
     }
     n
+}
+
+@inline(never)
+priv fn GlyphLooks.note_unread(mut l: GlyphLooks, dict: u32, index: u64, beside: bool, known: bool) {
+    let at = for k in 0..l.unread.len() {
+        if l.unread[k].dict == dict {
+            break k
+        }
+    } else {
+        l.unread.push(UnreadFont { dict, count: 0, pages: [], beside: false, known })
+        l.unread.len() - 1
+    }
+    l.unread[at].count += 1
+    l.unread[at].beside = l.unread[at].beside || beside
+    l.unread[at].known = l.unread[at].known && known
+    note_page(mut l.unread[at].pages, index)
+}
+
+/// Whether a character has another right beside it that can be of the same word: a letter, or one that cannot be named either.
+priv fn stands_beside(page: PageContent, i: u64) -> bool {
+    let c = page.chars[i]
+    for k in [if i > 0 { i - 1 } else { i }, i + 1] {
+        if k == i || k >= page.chars.len() || is_blank(char_text(page, k)) {
+            continue
+        }
+        let gap = if k < i { gap_along(page.chars[k], c) } else { gap_along(c, page.chars[k]) }
+        let text = char_text(page, k)
+        let sign = is_only_sign(text) && !(text.len() > 2 && text[0] == 0xef)
+        if gap is .Some(g) && std.f64.abs(g) < 0.3 * em_of(c) && !sign {
+            return true
+        }
+    }
+    false
+}
+
+/// What nobody can name in all that was read. Triangles, envelopes and the brackets of formulas are signs: none of them ever has a letter beside it, and
+/// their font has no letter that can be read, or is one that everybody knows for such signs.
+@inline(never)
+pub fn GlyphLooks.unread_letters(l: GlyphLooks) -> UnreadLetters {
+    let out = UnreadLetters {}
+    let readable: Map<u32, bool> = []
+    for k in l.looks {
+        if !k.unnamed && k.count > 0 && k.char > 32 && !is_no_letter(k.char) {
+            readable.insert(k.font, true)
+        }
+    }
+    for f in l.unread {
+        let letters = f.beside || !f.known && readable.contains(f.dict)
+        for p in f.pages {
+            if letters {
+                note_page(mut out.letters_on, p - 1)
+            } else {
+                note_page(mut out.signs_on, p - 1)
+            }
+        }
+        out.letters += if letters { f.count } else { 0 }
+        out.signs += if letters { 0 } else { f.count }
+    }
+    out.letters_on.sort()
+    out.signs_on.sort()
+    out
 }
 
 /// Counts what is seen of the fonts, for a judgement on them when all is read.
