@@ -19,6 +19,9 @@ import sys
 import time
 import zlib
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from cff2_font import with_cff2
+
 TAGS = """html head body div p span a b i u em strong font table tr td th tbody thead tfoot caption col colgroup ul ol li dl dt dd h1 h2 h3 h6 pre
 code br hr img svg g path rect circle text tspan use defs linearGradient stop clipPath mask pattern marker symbol foreignObject title desc math mi
 select option optgroup input button textarea form fieldset legend details summary template script style noscript iframe object ruby rt rp
@@ -98,6 +101,7 @@ def files():
     """Pictures and fonts of the tests, to be broken and put into pages."""
     root = pathlib.Path(__file__).resolve().parent.parent
     out = {"font": [p.read_bytes() for p in sorted((root / "tests" / "fonts").glob("*.ttf"))]}
+    out["font"].append(with_cff2((root / "tests" / "fonts" / "axis.ttf").read_bytes()))
     grey = b"".join(b"\0" + bytes((x * 16 + y) % 256 for x in range(16)) for y in range(16))
 
     def chunk(kind, data):
