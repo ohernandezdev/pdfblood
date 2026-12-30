@@ -8,6 +8,7 @@ case "${1:---dry-run}" in
   --publish) flags=() ;;
   *) echo 'Use --dry-run or --publish' >&2; exit 2 ;;
 esac
+unset PDFBLOOD_SITE_PREVIEW
 scripts/site.sh
 python3 scripts/check_site.py
 for file in build/site/*.js build/site/engine/tools.js; do node --check "$file"; done

@@ -2,6 +2,7 @@
 from html import escape
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 from string import Template
@@ -105,6 +106,13 @@ TOOLS = {
 }
 
 
+# Add a tool to this set after checking both languages in all three engines.
+# Preview builds exercise the rest without making them public.
+CHECKED = {'merge', 'compress', 'markdown', 'html'}
+if os.environ.get('PDFBLOOD_SITE_PREVIEW') != 'all':
+    TOOLS = {key: value for key, value in TOOLS.items() if key in CHECKED}
+
+
 def path(tool, es):
     return ('es/' if es else '') + TOOLS[tool][1 + es][0] + '/'
 
@@ -161,9 +169,13 @@ def catalog(es, home=False):
     for en_label, es_label, keys in GROUPS:
         links = []
         for key in keys:
+            if key not in TOOLS:
+                continue
             label = LABELS[key][es] if key in LABELS else TOOLS[key][1+es][1]
             links.append(f'<a href="{base}{path(key, es)}">{label}</a>')
             seen.append(key)
+        if not links:
+            continue
         groups.append(f'<div><h3>{tr(en_label, es_label)}</h3>{"".join(links)}</div>')
     if sorted(seen) != sorted(TOOLS):
         raise ValueError('Each tool needs one place in the directory')

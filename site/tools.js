@@ -22,7 +22,6 @@ const messages = {
   stopped: tr('Stopped. You can try again.', 'Proceso detenido. Puedes volver a intentarlo.'),
   invalid: tr('Could not read this file. Check its format or save a fresh copy.', 'No se pudo leer el archivo. Comprueba el formato o guarda una copia nueva.'),
   encrypted: tr('This PDF is locked. Choose an unlocked copy.', 'El PDF está protegido. Elige una copia desbloqueada.'),
-  large: tr('Over the size limit. Choose less data or use the command below.', 'Supera el límite. Elige archivos más pequeños o usa el comando de abajo.'),
   limit_exceeded: tr('This file needs more memory. Try a smaller one or use the command below.', 'El archivo necesita más memoria. Prueba con uno más pequeño o usa el comando de abajo.'),
   count: merge ? tr('Choose between 2 and 50 PDFs.', 'Elige entre 2 y 50 PDF.') : tr('Choose one file.', 'Elige un archivo.'),
   empty: tr('No text found. Try a document with selectable text.', 'No se encontró texto. Prueba un documento con texto seleccionable.'),
@@ -45,7 +44,12 @@ const downloads = []
 // for the browser, source and download on phones and low-memory computers.
 const compact = navigator.deviceMemory <= 2 || matchMedia('(pointer: coarse)').matches
 const memory = (compact ? 1 : 4) * 2 ** 30
-const maxBytes = 201_000_000
+// A 100 MB job can approach 1.8 GB with browser and live copies. On
+// touch devices without a memory hint, leave half that budget for other apps.
+const maxMB = compact && !(navigator.deviceMemory >= 4) ? 50 : 100
+const maxBytes = maxMB * 1_000_000
+messages.large = tr('Over ' + maxMB + ' MB. Choose less data or use the command below.', 'Más de ' + maxMB + ' MB. Elige archivos más pequeños o usa el comando de abajo.')
+get('limit').textContent = maxMB + ' MB' + (merge ? tr(' total', ' en total') : '')
 
 async function asset(name) {
   const response = await fetch(new URL(name, root), { credentials: 'omit', redirect: 'error' })
@@ -91,15 +95,15 @@ async function loadEngine() {
   return prepared
 }
 async function prepareWasm() {
-  const [script, module] = await Promise.all([
+  const [script, wasm] = await Promise.all([
     asset('tools.js').then(r => r.blob()),
-    asset('pdfblood.wasm').then(async r => WebAssembly.compile(await r.arrayBuffer()))
+    asset('pdfblood.wasm').then(r => r.blob())
   ])
   const url = URL.createObjectURL(new Blob([script], { type: 'text/javascript' }))
-  return { url, module }
+  return { url, wasm }
 }
 function prepare() {
-  // Retain the compiled module and trusted worker only. Stop and retry work offline.
+  // Only immutable site assets survive a job. Terminating the worker releases its module and heap.
   return engine ??= loadEngine().catch(() => {
     get('offline').textContent = messages.network
     return null
@@ -239,7 +243,7 @@ async function run() {
       else if (data.error) error(data.error)
       else finish(data)
     }
-    worker.postMessage({ module: ready.module, sources, tool, memory, settings: config, html: sources.length ? undefined : editor?.value })
+    worker.postMessage({ wasm: ready.wasm, sources, tool, memory, settings: config, html: sources.length ? undefined : editor?.value })
   } catch { error('network') }
 }
 

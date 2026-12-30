@@ -58,7 +58,7 @@ pdfblood('form', form, '--set', 'Paper=Ivory', '-o', 'forms.pdf', '--force')
 const samples = { photo, tables: table, forms: form, images: picture, split: joined, keep: joined, drop: joined, rotate: joined }
 const routes = [...fs.readFileSync('build/site/sitemap.xml', 'utf8').matchAll(/<loc>https:\/\/pdfblood\.com(.*?)<\/loc>/g)]
   .map(match => match[1]).filter(page => !['/', '/tools/', '/es/herramientas/'].includes(page) && !page.startsWith('/docs/'))
-assert(routes.length >= 26)
+assert(routes.length >= 8)
 
 async function checkRace(page) {
   await page.goto(origin + '/#proof')
@@ -83,6 +83,16 @@ async function exercise(context, width) {
   page.setDefaultTimeout(6000)
   const errors = []
   const requests = []
+  // WebKit's protocol emulation blocks blob: workers and responses from
+  // CacheStorage as well. Deny only HTTP and HTTPS in this engine.
+  let blocked = false
+  async function offline(value) {
+    if (browserName !== 'webkit') return context.setOffline(value)
+    blocked = value
+  }
+  if (browserName === 'webkit') {
+    await context.route(/^https?:/, route => blocked ? route.abort('internetdisconnected') : route.continue())
+  }
   context.on('request', request => {
     if (request.url().startsWith('blob:')) return
     requests.push(request.url())
@@ -100,7 +110,7 @@ async function exercise(context, width) {
     if (route === routes[0]) {
       const cached = await page.evaluate(() => Boolean(navigator.serviceWorker?.controller))
       if (cached) {
-        await context.setOffline(true)
+        await offline(true)
         await page.reload()
         await page.waitForSelector('#offline[data-ready]')
         await page.evaluate(() => document.fonts.ready)
@@ -116,7 +126,8 @@ async function exercise(context, width) {
       await page.screenshot({ path: path.join(out, label + '.png'), fullPage: true })
       fs.writeFileSync(path.join(out, label + '.txt'), await page.locator('body').ariaSnapshot())
     }
-    await context.setOffline(true)
+    await offline(true)
+    if (browserName === 'chromium') await page.waitForSelector('#offline[data-network=off]')
     requests.length = 0
     const file = page.locator('#file')
     const run = page.locator('#run')
@@ -182,7 +193,7 @@ async function exercise(context, width) {
     }
     assert.deepEqual(requests, [], label)
     console.log(label, status, 'offline, no requests, output OK')
-    await context.setOffline(false)
+    await offline(false)
   }
   assert.deepEqual(errors, [])
   await page.close()

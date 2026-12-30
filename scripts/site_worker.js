@@ -3,7 +3,8 @@
 const fail = code => { throw { code } }
 const stage = (step, current, total) => postMessage({ step, current, total })
 
-async function convert({ module, tool, sources, html, settings, memory }) {
+async function convert({ wasm, tool, sources, html, settings, memory }) {
+  const module = await WebAssembly.compile(await wasm.arrayBuffer())
   const api = make({ pages: initialPages, most: memory, compile: () => module })
   const notes = new Set()
   const options = {
