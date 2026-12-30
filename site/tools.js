@@ -11,7 +11,10 @@ const reset = get('reset')
 const stopButton = get('stop')
 const statusLine = get('status')
 const root = new URL('engine/', document.currentScript.src)
-const bytes = n => new Intl.NumberFormat(document.documentElement.lang).format(n) + ' B'
+// Decimal units match the file limit. Keep the formatter off the frame loop.
+const mb = new Intl.NumberFormat(document.documentElement.lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+const kb = new Intl.NumberFormat(document.documentElement.lang, { maximumFractionDigits: 2 })
+const bytes = n => n >= 1e6 ? mb.format(n / 1e6) + ' MB' : n >= 1000 ? kb.format(n / 1000) + ' KB' : n + ' B'
 const messages = {
   reading: tr('Reading files…', 'Leyendo archivos…'),
   working: tr('Processing…', 'Procesando…'),
@@ -189,11 +192,16 @@ function clearResult() {
   get('terminal').hidden = true
   statusLine.textContent = ''
 }
+function release(task) {
+  if (!task) return
+  task.onmessage = task.onerror = null
+  task.terminate()
+}
 function end(keepRenderer = false) {
   job++
   clearTimeout(timer)
   if (worker && !(tool === 'render' && keepRenderer)) {
-    worker.terminate()
+    release(worker)
     if (tool === 'render') engine = null
   }
   worker = null
@@ -217,7 +225,7 @@ function finish({ outputs, notes }) {
   if (tool === 'compress') {
     const before = sources[0].size
     const after = outputs[0].data.length
-    report.push(bytes(before) + ' → ' + bytes(after))
+    report.push(bytes(before) + ' → ' + bytes(after) + '.')
     // A saving below one percent rounds away in many file pickers.
     if (after > before * .99) {
       get('screen').hidden = false
@@ -377,8 +385,7 @@ function queue() {
         row.append(button)
       }
       const size = document.createElement('small')
-      size.textContent = file.size < 1000 ? bytes(file.size) : new Intl.NumberFormat(document.documentElement.lang,
-        { maximumFractionDigits: 1 }).format(file.size / (file.size < 1e6 ? 1e3 : 1e6)) + (file.size < 1e6 ? ' KB' : ' MB')
+      size.textContent = bytes(file.size)
       name.append(size)
       if (sources.length > 1) handle(row, i)
       const move = j => arrange(i, j)
@@ -528,8 +535,8 @@ window.addEventListener('pagehide', () => {
     get('draft').replaceChildren()
   }
   engine?.then(assets => {
-    assets?.preview?.terminate()
-    assets?.renderer?.terminate()
+    release(assets?.preview)
+    release(assets?.renderer)
     if (assets?.url) URL.revokeObjectURL(assets.url)
   })
   engine = null

@@ -135,4 +135,4 @@ self.onmessage = ({ data }) => convert(data).catch(error => {
   const code = error.code === 'unsupported_feature' && /password/i.test(error.message) ? 'encrypted'
     : error instanceof WebAssembly.RuntimeError || error instanceof RangeError ? 'limit_exceeded' : error.code
   postMessage({ error: code || 'invalid' })
-})
+}).finally(() => self.close())

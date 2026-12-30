@@ -144,7 +144,7 @@ const proofs = (() => {
     revision++
     clearTimeout(draftTimer)
     clearTimeout(deadline)
-    draft?.terminate()
+    release(draft)
     draft = null
     get('draft')?.removeAttribute('aria-busy')
     if (drawing) {
@@ -173,7 +173,7 @@ const proofs = (() => {
       deadline = setTimeout(discard, 10000)
       task.onmessage = ({ data }) => {
         if (token !== revision || data.step) return
-        task.terminate()
+        release(task)
         draft = null
         if (!data.outputs) return discard()
         const renderer = drawing = ready.preview

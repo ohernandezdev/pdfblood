@@ -276,7 +276,8 @@ async function exercise(context, width, cases) {
       assert.deepEqual(qpdf('--show-npages', target), qpdf('--show-npages', reference))
     }
     if (tool === 'compress') {
-      assert.equal(await page.locator('#proof span').textContent(), new Intl.NumberFormat(route.startsWith('/es/') ? 'es' : 'en').format(fs.statSync(target).size) + ' B')
+      const kb = new Intl.NumberFormat(route.startsWith('/es/') ? 'es' : 'en', { maximumFractionDigits: 2 })
+      assert.equal(await page.locator('#proof span').textContent(), kb.format(fs.statSync(target).size / 1000) + ' KB')
       assert.match(status, /already compact|ya ocupa poco/)
       assert.match(await page.locator('#screen').innerText(), /photo detail|detalle de las fotos/)
       assert.match(await page.locator('#screen code').innerText(), /--for screen/)
