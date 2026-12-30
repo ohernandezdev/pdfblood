@@ -1604,6 +1604,12 @@ def test_half_a_surname():
         for line, gone in (("Anna Smith came", "Smith"), ("Smith, Anna came", "Smith"), ("Anna Jones came", "Jones"), ("ANNA SMITH PAID THE RENT", "SMITH"), ("Anna Smith's house", "Smith"), ("Anna Smith - plaintiff", "Smith"), ("Anna Smith Jr. came", "Smith"), ("Anna Smith Jones came", "Smith"), ("Anna Jones-Smith came", "Smith")):
             paper([(72, 700, 11, whole), (72, 660, 11, line)])
             both_ways(f"half a surname, hers: {line}", [given], (gone,))
+    # at the end of a line or a cell, where a name can be cut off
+    for given, name in (("Anna Smith-Jones", "Brown-Jones A"), ("Anna Smith-Jones", "Brown-Jones An"), ("Anna Smith", "Brown-Smith A"), ("Anna Smith-Jones", "Brown\u2013Jones A")):
+        for head in (whole, "It was signed by Anna Smith in Boston."):
+            paper([(72, 700, 11, head), (72, 660, 11, name), (240, 660, 11, "44"), (72, 640, 11, name)])
+            redact(f"half a surname: {name} at the end", "one.pdf", "one.out.pdf", "--text", given, status=6)
+            check(f"half a surname: {name} at the end, text", run("text", "one.out.pdf").stdout.decode().count(name) == 2, run("text", "one.out.pdf").stdout)
     for line in ("Ana Prado Ruiz vino", "Prado Ruiz vino", "Ana Prado y Ruiz vino", "Ana Prado de Ruiz vino", "A. Prado Ruiz", "Sr. Prado Ruiz", "Ruiz Prado, Ana", "ANA PRADO RUIZ"):
         paper([(72, 700, 11, "Firma Ana Prado-Casas."), (72, 660, 11, line)])
         redact(f"half a surname: {line}", "one.pdf", "one.out.pdf", "--text", "Ana Prado-Casas", status=6)
