@@ -615,7 +615,7 @@ def refused() -> None:
     check("a Social Security number behind a label for a file", page("file-no", (30, 740, "File No. 219-09-9998"), plain), ["ssn:219-09-9998"])
     check("the number of a part", page("part-no", (30, 740, "Service Bulletin 219-09-9998"), plain), [])
     # a name after its label, whatever its words mean
-    for name in ("Pat Smith", "Odessa Church", "Mark Price", "April Day", "Will Lane"):
+    for name in ("Pat Smith", "Odessa Church", "Mark Price", "April Day", "Will Lane", "Mary Court"):
         for label in ("Patient", "Name"):
             check(f"{label}: {name}", page("name-words", (30, 740, f"{label}: {name}"), plain), [f"name:{name}"])
     # one word of a page
@@ -635,6 +635,12 @@ def refused() -> None:
     member = lines((30, 740, "Name"), (200, 740, "Member No"), (330, 740, "Telephone"), *((x, 726 - 14 * i, v) for i, (n, _, _) in enumerate(people * 2) for x, v in ((30, n), (200, f"W88412{i}77{i}"), (330, f"(217) 555-010{i}"))))
     short, long = (brief(finds(save("long.pdf", pages(*[lines((30, 740, "The rest of the page is plain."))] * k, member)))) for k in (5, 24))
     check("a list at the end of a long file", [v for v in short if v not in long], [])
+    check("and a note says how it was read", b"many pages and no sure number" in subprocess.run([BIN, "pii", str(save("report.pdf", pages(*[lines((30, 740, "The rest of the page is plain."))] * 24)))], capture_output=True, timeout=60).stderr, True)
+    # more bookmarks than an object has levels: each hangs on the one before
+    count = 900
+    marks = [b"<< /Type /Outlines /First 5 0 R /Last %d 0 R /Count %d >>" % (4 + count, count)] + [b"<< /Title (%s) /Parent 4 0 R%s >>" % (b"Phone 217-555-0143" if i == count - 1 else b"Part", b"" if i == count - 1 else b" /Next %d 0 R" % (6 + i)) for i in range(count)]
+    path = save("marks.pdf", pages(lines((30, 740, "The rest of the page is plain.")), extra=b"/Outlines 4 0 R", more=marks))
+    check("the last of many bookmarks", [f["value"] for f in finds(path)["findings"] if f["in"] == "bookmark"], ["217-555-0143"])
     # columns under a head for a thing
     got = page("things", (30, 740, "Name"), (200, 740, "Date of birth"), (330, 740, "Lot No"), *((x, 726 - 14 * i, v) for i, (n, _, d) in enumerate(people) for x, v in ((30, n), (200, d), (330, f"48219{i}7"))), args=low)
     check("numbers under a head for a thing", [i for i in range(3) if f"id:48219{i}7" not in got], [])
