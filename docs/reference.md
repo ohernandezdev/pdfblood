@@ -3,6 +3,7 @@
 Every command, its output, and how pdfblood decides. The [README](../README.md) is the short version.
 
 - [Installing](#installing)
+- [Completions](#completions)
 - [Commands](#commands)
 - [On Windows](#on-windows)
 - [read](#read)
@@ -57,6 +58,22 @@ It runs on:
   All the ways above install it so that it runs. A copy that was downloaded with a browser and is opened with a double click stops at "Windows protected your PC":
   *More info*, then *Run anyway*. A window then says how to use it from a terminal, where it runs without that.
 
+## Completions
+
+`pdfblood completions SHELL` prints a script with which the Tab key completes commands, the options of each command, the values of options that have a fixed list, and file names: `.pdf` where a PDF
+belongs, `.html` for `from-html`. Folders are always offered.
+
+| | Install |
+|---|---|
+| bash | `mkdir -p ~/.local/share/bash-completion/completions && pdfblood completions bash > ~/.local/share/bash-completion/completions/pdfblood` |
+| zsh | `mkdir -p ~/.zfunc && pdfblood completions zsh > ~/.zfunc/_pdfblood`, and in `~/.zshrc` the line `fpath=(~/.zfunc $fpath)` before `autoload -Uz compinit && compinit` |
+| fish | `mkdir -p ~/.config/fish/completions && pdfblood completions fish > ~/.config/fish/completions/pdfblood.fish` |
+| PowerShell | `if (!(Test-Path $PROFILE)) { New-Item -Force $PROFILE }`, then `Add-Content $PROFILE 'pdfblood completions powershell \| Out-String \| Invoke-Expression'` |
+
+- They work in a new terminal. After an update of pdfblood write the file again, as a new version can have new options; the line for PowerShell asks the program each time.
+- **bash** finds the file with the package `bash-completion`. Without it, as on macOS, put `eval "$(pdfblood completions bash)"` into `~/.bashrc` (on macOS `~/.bash_profile`).
+- **To remove them**, delete the file, or the lines in the profile.
+
 ## Commands
 
 ```
@@ -80,6 +97,7 @@ pdfblood compress FILE... -o OUT|DIR [--for screen|print|archive] [--max-size SI
 pdfblood encrypt  FILE... -o OUT|DIR [--password-file FILE] [--owner-password-file FILE] [--allow LIST] [--break-signatures] [--force] [--json]
 pdfblood decrypt  FILE... -o OUT|DIR [--password-file FILE] [--break-signatures] [--force] [--json]
 pdfblood from-html FILE.html -o OUT.pdf [--paper SIZE] [--landscape] [--margin LENGTHS] [--base DIR] [--allow DIR]... [--tagged] [--pdf-ua] [--force] [--json]
+pdfblood completions bash|zsh|fish|powershell
 pdfblood --licenses | --version | --help
 ```
 

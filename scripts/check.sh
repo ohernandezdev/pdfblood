@@ -14,6 +14,7 @@ $CAP blood test
 $CAP blood build -o pdfblood
 $CAP python3 -I tools/cases.py
 $CAP python3 -I tools/cli_test.py
+$CAP python3 -I tools/completions_test.py
 $CAP python3 -I tools/read_test.py
 $CAP python3 -I tools/marks_test.py
 $CAP python3 -I tools/links_test.py

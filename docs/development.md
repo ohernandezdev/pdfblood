@@ -11,6 +11,7 @@ scripts/bench.sh          # speed and peak memory, file by file, against pdfplum
 scripts/check_python.sh   # the Python package: types, tests, the examples of docs/python.md; check.sh runs it too
 scripts/check_node.sh     # the library of the npm package: types, tests, the examples of docs/node.md; needs Node.js 22. check.sh runs it too
 scripts/check_wasm.sh     # builds pdfblood as WebAssembly, and compares its library with that of the program; other places than Node.js are named as arguments. check.sh runs it too
+python3 tools/completions_test.py --shells   # presses Tab in bash 5 and 3.2, zsh, fish and PowerShell, each in a container; needs Docker
 scripts/package.sh        # everything that is published, in build/release (see the script for what it needs)
 scripts/package_test.sh   # installs that in clean containers, in every way; see releasing.md
 scripts/package_test_places.sh   # and the npm packages in Next.js, Cloudflare Workers, browsers, AWS Lambda, Alpine, Electron, Deno and bundles
@@ -20,6 +21,12 @@ The scripts use the compiler in `PDFBLOOD_BLOOD_HOME` when that is set, and put 
 limiter) in front of heavy commands.
 
 `scripts/gen_data.py` rewrites the tables under `src/data/` from their publishers' files.
+
+## Help and completions
+
+The texts of `--help` are also the table from which `pdfblood completions` makes its scripts. A new option needs a row in the help and, where the row does not say it, a mark in braces behind it: which commands
+have the option, and which values it takes. The start of `src/help_table.blood` explains the marks; they are not printed. `tools/completions_test.py` compares help, scripts and parser for every
+command and option, and fails when one of them is behind.
 
 ## WebAssembly
 

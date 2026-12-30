@@ -1,0 +1,229 @@
+// The help as a table. Its texts are the one place that says which commands and options there are: `--help` prints them, and the
+// scripts of `pdfblood completions` are made from their rows. What a row does not say in words stands behind it in a mark, which
+// is not printed:
+//
+//   --strategy NAME        auto, lines or text {tables markdown = auto lines text}
+//
+//   {text words}      in the general help: only these commands have the option; without a mark all that read have it
+//   {not read info}   all but these; {pdfblood} stands before any command
+//   {= a b}           the values that it takes; {,= a b} several of them with commas. RULES stands for the names of `--compat`
+//
+// A row that is a mark as a whole, `{--stdin-end WORD ...}`, is an option that the help names in a sentence, not in a row.
+namespace pdfblood
+
+/// The program itself, where a command could stand.
+pub const NO_COMMAND: str = "pdfblood"
+
+pub struct HelpOption {
+    names: Vec<str>
+    /// What stands for the value; empty when it takes none.
+    value: str = ""
+    about: str = ""
+    /// The values there are, when the list is closed, and whether several go together with commas.
+    words: Vec<str> = []
+    listed: bool = false
+    /// The commands of the mark.
+    whose: str = ""
+}
+
+pub struct HelpCommand {
+    name: str
+    about: str
+    /// What it takes besides options, if that is no file.
+    words: Vec<str> = []
+    options: Vec<HelpOption> = []
+}
+
+/// The text as it is printed, without the marks.
+pub fn printed_help(text: str) -> str {
+    let lines: Vec<str> = []
+    for line in text.split("\n") {
+        if line.trim().starts_with("{") {
+            continue
+        }
+        lines.push(if line.ends_with("}") { line[..line.find(" {") ?? line.len()].clone() } else { line.clone() })
+    }
+    std.text.join(lines, "\n")
+}
+
+/// The start of an explanation, short enough to stand beside a completion.
+priv fn in_short(text: str) -> str {
+    let end = text.len()
+    for stop in ["; ", " ("] {
+        end = std.num.min(end, text.find(stop) ?? end)
+    }
+    let short = text[..end].trim()
+    while short.ends_with(",") || short.ends_with(";") || short.ends_with(":") || short.ends_with(".") {
+        short = short[..short.len() - 1].clone()
+    }
+    short
+}
+
+/// Letters only, so it is a word to type and stands for nothing else.
+priv fn is_word(value: str) -> bool {
+    for b in std.bytes.of_str(value) {
+        if b < 'a' || b > 'z' {
+            return false
+        }
+    }
+    value.len() > 0
+}
+
+/// A line that begins with an option.
+priv fn option_row(line: str) -> Option<HelpOption> {
+    if !line.starts_with("  -") && !line.starts_with("  {-") {
+        return .None
+    }
+    let text = line.trim()
+    if text.starts_with("{") {
+        text = text[1..text.len() - 1].trim()
+    }
+    let o = HelpOption { names: [] }
+    if text.ends_with("}") && (try text.find(" {")) is .Ok(at) {
+        let mark = text[at + 2..text.len() - 1].clone()
+        text = text[..at].trim()
+        if (try mark.find("=")) is .Ok(equal) {
+            for word in mark[equal + 1..].trim().split(" ") {
+                if word == "RULES" {
+                    for rule in RULE_NAMES.split(" ") {
+                        o.words.push(rule.clone())
+                    }
+                } else {
+                    o.words.push(word.clone())
+                }
+            }
+            mark = mark[..equal].trim()
+            if mark.ends_with(",") {
+                o.listed = true
+                mark = mark[..mark.len() - 1].trim()
+            }
+        }
+        o.whose = mark
+    }
+    let end = text.find("  ") ?? text.len()
+    o.about = in_short(text[end..])
+    // `images: where the pictures go`
+    if (try o.about.find(": ")) is .Ok(colon) && command_of(o.about[..colon]) is .Some(_) {
+        o.about = o.about[colon + 2..].clone()
+    }
+    let head = text[..end].clone()
+    for word in head.split(" ") {
+        if word.starts_with("-") {
+            o.names.push(word.replace(",", ""))
+        } else {
+            o.value = if o.value.len() > 0 { "${o.value} $word" } else { word.clone() }
+        }
+    }
+    if o.words.len() == 0 {
+        if o.value.contains("|") {
+            o.words = o.value.split("|")
+        } else if is_word(o.value) {
+            o.words.push(o.value.clone())
+        }
+    }
+    .Some(o)
+}
+
+/// Adds a row. One option can have several, each for one of its values: `--for screen`, `--for print`.
+priv fn add_row(mut list: Vec<HelpOption>, row: HelpOption) {
+    for i in 0..list.len() {
+        if list[i].names[0] == row.names[0] {
+            for word in row.words {
+                if !list[i].words.contains(word) {
+                    list[i].words.push(word.clone())
+                }
+            }
+            if row.words.len() > 0 {
+                list[i].about = std.text.join(list[i].words, ", ")
+            } else if list[i].about.len() == 0 {
+                list[i].about = row.about.clone()
+            }
+            return
+        }
+    }
+    list.push(row.clone())
+}
+
+/// Whether a row of the general help is for a command.
+priv fn is_for(row: HelpOption, command: str) -> bool {
+    if row.whose.len() == 0 {
+        return command != NO_COMMAND
+    }
+    let names = row.whose.split(" ")
+    if names[0] == "not" { command != NO_COMMAND && !names.contains(command) } else { names.contains(command) }
+}
+
+/// A command from its own help: the first sentence, and the rows.
+priv fn command_from(name: str, text: str) -> HelpCommand {
+    let c = HelpCommand { name: name.clone(), about: "" }
+    let lines = text.trim().split("\n")
+    // usage: pdfblood completions bash|zsh
+    let usage = lines[0].split(" ")
+    if usage.len() > 3 && usage[3].contains("|") {
+        c.words = usage[3].split("|")
+    }
+    let paragraph: u64 = 0
+    let sentence: str = ""
+    for line in lines {
+        if line.len() == 0 {
+            paragraph += 1
+        } else if option_row(line) is .Some(row) {
+            add_row(mut c.options, row)
+        } else if paragraph == 1 {
+            sentence.push("$line ")
+        }
+    }
+    c.about = in_short(sentence[..sentence.find(". ") ?? sentence.len()])
+    c
+}
+
+/// Every command with its options, the program itself first.
+pub fn help_table() -> Vec<HelpCommand> {
+    let table: Vec<HelpCommand> = [HelpCommand { name: NO_COMMAND.clone(), about: "" }]
+    let rows: Vec<HelpOption> = []
+    let in_commands = false
+    let in_options = false
+    for line in USAGE.split("\n") {
+        if line.len() == 0 {
+            in_commands = false
+            in_options = false
+        } else if line == "commands:" {
+            in_commands = true
+        } else if line.ends_with("options:") {
+            in_options = true
+        } else if in_commands {
+            let text = line.trim()
+            let end = text.find(" ") ?? text.len()
+            table.push(HelpCommand { name: text[..end].clone(), about: in_short(text[end..]) })
+        } else if in_options && option_row(line) is .Some(row) {
+            // `--version, --help` are two; `-o, --output` is one
+            if row.names[0].starts_with("--") {
+                for name in row.names {
+                    let one = row.clone()
+                    one.names = [name.clone()]
+                    rows.push(one)
+                }
+            } else {
+                rows.push(row)
+            }
+        }
+    }
+    for i in 0..table.len() {
+        for row in rows {
+            if is_for(row, table[i].name) {
+                add_row(mut table[i].options, row)
+            }
+        }
+    }
+    for name in EDIT_COMMANDS {
+        if edit_command(name) is .Some(command) {
+            table.push(command_from(name, edit_help(command)))
+        }
+    }
+    table.push(command_from("from-html", HTML_HELP))
+    table.push(command_from("completions", COMPLETIONS_HELP))
+    for i in 0..table.len() {
+        add_row(mut table[i].options, HelpOption { names: ["--help"], about: "what it does and its options" })
+    }
+    table
+}
