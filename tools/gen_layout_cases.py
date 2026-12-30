@@ -405,6 +405,18 @@ def touching_strings():
     p.text(67.3, 220, "e")
     p.text(68.4, 220, "\xb4")
     p.text(72.9, 220, "s here")
+    # three in a row, in all ways in which the third can stand
+    for i, x in enumerate((88.0, 91.5, 93.0)):
+        p.text(54, 280 + 20 * i, "If you ")
+        p.text(76.0, 280 + 20 * i, "only ")
+        p.text(x, 280 + 20 * i, "owe the tax")
+    # a figure or a capital after a small letter, without a blank: another word
+    p.text(54, 340, "the Service")
+    p.text(97.5, 340, "Mr. Lee")
+    p.text(54, 360, "a_long_T")
+    p.text(88.5, 360, "ouring_car")
+    p.text(54, 380, "the smaller ")
+    p.text(105.2, 380, "of two")
     # one word whose halves overlap, on a line that draws its blanks; a stroke through a letter
     p.text(54, 240, "one regi")
     p.text(88.0, 240, "ster of all")

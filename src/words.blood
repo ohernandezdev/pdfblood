@@ -1068,8 +1068,8 @@ const FOLLOWS: f64 = 2.0
 /// made for: read glyph by glyph from the left, the end of the one and the start of the other would be shuffled. The second is
 /// put behind the first.
 ///
-/// They follow each other when the second starts before the last letter of the first does, and goes on past it, and when less than
-/// half of either is covered. What covers more is another text on the same spot, and its line is left to `untangle`. A letter
+/// They follow each other when the second starts before the last letter of the first does, or over it with a blank drawn between
+/// them, and goes on past it, and when less than half of either is covered. What covers more is another text on the same spot, and its line is left to `untangle`. A letter
 /// by itself is an accent or a stroke through another one, and what is written from the right is drawn in other ways.
 priv fn keep_strings(mut run: Vec<Placed>, chars: [Char], pool: [u8]) -> bool {
     let moved = false
@@ -1079,7 +1079,7 @@ priv fn keep_strings(mut run: Vec<Placed>, chars: [Char], pool: [u8]) -> bool {
         let to = from + 1
         let over = false
         while to < n && run[to].group == run[from].group {
-            over = over || !run[to].blank && !run[to - 1].blank && on_top(run[to - 1], run[to])
+            over = over || on_top(run[to - 1], run[to])
             to += 1
         }
         if over && to - from <= 4000 && follow_on(mut run, from, to, chars, pool) {
@@ -1146,13 +1146,15 @@ priv fn follow_on(mut run: Vec<Placed>, from: u64, to: u64, chars: [Char], pool:
         let b = strokes[i]
         let em = std.f64.min(run[order[a.last]].em, run[order[b.from]].em)
         let shared = std.f64.min(a.u1, b.u1) - b.u0
-        if shared < 0.2 * em {
+        // a blank between them says that they are two words, wherever the second starts
+        let blank = blank_between(run, order, a, b)
+        if shared < (if blank { 0.04 } else { 0.2 }) * em {
             continue
         }
         if b.u1 <= a.u1 || shared > FOLLOWS * em || shared > 0.5 * std.f64.min(a.u1 - a.u0, b.u1 - b.u0) {
             return false
         }
-        if b.u0 < a.last_u0 && in_word(run, order, a, a.last, true) && in_word(run, order, b, b.from, false) {
+        if (blank || b.u0 < a.last_u0) && in_word(run, order, a, a.last, true) && in_word(run, order, b, b.from, false) {
             pairs.push(i)
         }
     }
@@ -1180,12 +1182,26 @@ priv fn follow_on(mut run: Vec<Placed>, from: u64, to: u64, chars: [Char], pool:
             key = run[m].key
         }
         let p = run[order[head]]
-        let blank = head > 0 && run[order[head - 1]].blank || run[order[std.num.min(a.last + 1, order.len() - 1)]].blank
-        let lettered = is_lettered(text_of(pool, chars[end.index.to_u64()])) && is_lettered(text_of(pool, chars[p.index.to_u64()]))
+        let (t, next) = (text_of(pool, chars[end.index.to_u64()]), text_of(pool, chars[p.index.to_u64()]))
+        // drawn on without a blank: a small letter goes on with the word after a capital, and after a small one in a line that
+        // has blanks
+        let capital = t.len() == 1 && t[0] >= 'A' && t[0] <= 'Z'
+        let goes_on = p.index == end.index + 1 && is_small_letter(next) && (capital || spaced && is_small_letter(t))
         run[order[head]].follows = true
-        run[order[head]].begins = blank || lettered && (!spaced || p.index != end.index + 1)
+        run[order[head]].begins = blank_between(run, order, a, b) || is_lettered(t) && is_lettered(next) && !goes_on
     }
     pairs.len() > 0
+}
+
+/// Whether a blank was drawn right behind `a` or right before `b`.
+priv fn blank_between(run: Vec<Placed>, order: Vec<u64>, a: Stroke, b: Stroke) -> bool {
+    let end = run[order[a.last]].index
+    let k = b.from
+    while run[order[k]].blank {
+        k += 1
+    }
+    let start = run[order[k]].index
+    a.last + 1 < order.len() && run[order[a.last + 1]].blank && run[order[a.last + 1]].index == end + 1 || k > 0 && run[order[k - 1]].blank && run[order[k - 1]].index + 1 == start
 }
 
 /// A letter or a figure of a script that puts blanks between its words.
@@ -1194,8 +1210,8 @@ priv fn is_lettered(t: [u8]) -> bool {
 }
 
 /// Whether the first or last visible glyph of a stroke, from `k` on, has another one right beside it.
-priv fn in_word(run: Vec<Placed>, order: Vec<u64>, s: Stroke, k: u64, last: bool) -> bool {
-    let k = k
+priv fn in_word(run: Vec<Placed>, order: Vec<u64>, s: Stroke, at: u64, last: bool) -> bool {
+    let k = at
     while k < s.to && run[order[k]].blank {
         k += 1
     }
