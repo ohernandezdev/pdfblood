@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes src/data/type_unicode.blood: the character properties that line breaking, bidirectional
+"""Writes pdfdata/src/type_unicode.blood: the character properties that line breaking, bidirectional
 order and shaping need, from the Unicode Character Database.
 
 Run it only to refresh the table. Downloads are pinned by digest.
@@ -204,7 +204,7 @@ def main() -> None:
         other, kind = v.split()
         brackets += a.to_bytes(3, "big") + int(other, 16).to_bytes(3, "big") + (b"\1" if kind == "o" else b"\2")
 
-    source = HEADER + f"// Unicode {VERSION}.\nnamespace pdfblood\n\n"
+    source = HEADER + f"// Unicode {VERSION}.\nnamespace pdfdata\n\n"
     source += f"/// Characters per block of the three-step table, and blocks per group.\npub const TYPE_BLOCK: u64 = {BLOCK}\npub const TYPE_GROUP: u64 = {GROUP}\n"
     source += f"pub const TYPE_GROUPS_AT: u64 = {len(top)}\n"
     source += f"pub const TYPE_BLOCKS_AT: u64 = {len(top) + len(index_bytes)}\n"
@@ -216,12 +216,12 @@ def main() -> None:
     source += byte_const("TYPE_MIRRORS", mirrors).replace("const ", "pub const ", 1) + "\n"
     source += "/// Bracket, its pair, and 1 for an opening or 2 for a closing one, sorted.\n"
     source += byte_const("TYPE_BRACKETS", brackets).replace("const ", "pub const ", 1) + "\n"
-    source += "/// The ISO 15924 tags of the scripts, by the number in the records.\n"
+    source += "/// The ISO 15924 tags of the scripts, four letters each, by the number in the records. Plain text, from Scripts.txt and PropertyValueAliases.txt.\n"
     source += byte_const("TYPE_SCRIPTS", "".join(tags).encode()).replace("const ", "pub const ", 1) + "\n"
     for tag in ("Latn Grek Cyrl Armn Geor Hebr Arab Hani Hira Kana Hang Bopo Thai Laoo Syrc Nkoo Mong Goth Copt Glag "
                 "Cher Ethi Tfng Ogam Runr Vaii Yiii Lisu Deva Tibt Khmr Mymr").split():
         source += f"pub const SCRIPT_{tag.upper()}: u8 = {tags.index(tag)}\n"
-    (ROOT / "src" / "data" / "type_unicode.blood").write_text(source)
+    (ROOT / "pdfdata" / "src" / "type_unicode.blood").write_text(source)
     print(f"{len(records)} records, {len(blocks)} blocks, {len(out)} bytes, {len(decompositions)} decompositions, "
           f"{len(mirrors) + len(brackets)} mirrors, {len(tags)} scripts")
 

@@ -48,7 +48,7 @@ pub struct CMap {
 }
 
 pub fn index_u32(at: u64) -> u64 {
-    (cmap_index_byte(at).to_u64() << 24) | (cmap_index_byte(at + 1).to_u64() << 16) | (cmap_index_byte(at + 2).to_u64() << 8) | cmap_index_byte(at + 3).to_u64()
+    (pdfdata.cmap_index_byte(at).to_u64() << 24) | (pdfdata.cmap_index_byte(at + 1).to_u64() << 16) | (pdfdata.cmap_index_byte(at + 2).to_u64() << 8) | pdfdata.cmap_index_byte(at + 3).to_u64()
 }
 
 /// The record of a predefined CMap in the index.
@@ -58,11 +58,11 @@ priv fn predefined_record(name: [u8]) -> Option<u64> {
     while low < high {
         let mid = (low + high) / 2
         let at = index_u32(4 + 4 * mid)
-        let n = cmap_index_byte(at).to_u64()
+        let n = pdfdata.cmap_index_byte(at).to_u64()
         let order: i32 = 0
         let shared = if n < name.len() { n } else { name.len() }
         for k in 0..shared {
-            let c = cmap_index_byte(at + 1 + k)
+            let c = pdfdata.cmap_index_byte(at + 1 + k)
             if c != name[k] {
                 order = if c < name[k] { -1 } else { 1 }
                 break
@@ -92,19 +92,19 @@ pub fn load_predefined(name: [u8], mut map: CMap) -> bool {
     let wanted: Vec<u8> = name.to_vec()
     for _ in 0..4 {
         let .Some(at) = predefined_record(wanted.view_of()) else { return false }
-        let n = cmap_index_byte(at).to_u64()
+        let n = pdfdata.cmap_index_byte(at).to_u64()
         let parent_at = at + 1 + n
-        let parent_len = cmap_index_byte(parent_at).to_u64()
+        let parent_len = pdfdata.cmap_index_byte(parent_at).to_u64()
         let parent: Vec<u8> = []
         for k in 0..parent_len {
-            parent.push(cmap_index_byte(parent_at + 1 + k))
+            parent.push(pdfdata.cmap_index_byte(parent_at + 1 + k))
         }
         let fields = parent_at + 1 + parent_len
-        let layer = Layer { predefined: true, form: cmap_index_byte(fields + 1), chunk: cmap_index_byte(fields + 2).to_u64(), table: index_u32(fields + 3) }
+        let layer = Layer { predefined: true, form: pdfdata.cmap_index_byte(fields + 1), chunk: pdfdata.cmap_index_byte(fields + 2).to_u64(), table: index_u32(fields + 3) }
         // four counts, then the index of each
         let next = layer.table + 16
         for k in 0u64..4 {
-            let count = cmap_blob_word(layer.chunk, layer.table + 4 * k).to_u64()
+            let count = pdfdata.cmap_blob_word(layer.chunk, layer.table + 4 * k).to_u64()
             layer.at[k] = next
             layer.count[k] = count
             next += (count + BLOCK_RECORDS - 1) / BLOCK_RECORDS * 8
@@ -157,13 +157,13 @@ priv fn Layer.last_from(l: Layer, length: u8, code: u64) -> Option<(u32, u32, u3
 /// The number at `at` in a table, which moves behind it: seven bits in a byte, the lowest first.
 @inline
 priv fn Layer.number(l: Layer, mut at: u64) -> u32 {
-    let b = cmap_blob_byte(l.chunk, at)
+    let b = pdfdata.cmap_blob_byte(l.chunk, at)
     at += 1
     let v = (b & 127).to_u32()
     let shift: u32 = 7
     // five bytes are the most that such a number has
     while b & 128 != 0 && shift < 35 {
-        b = cmap_blob_byte(l.chunk, at)
+        b = pdfdata.cmap_blob_byte(l.chunk, at)
         at += 1
         v |= (b & 127).to_u32() << shift
         shift += 7
@@ -179,7 +179,7 @@ priv fn Layer.last_record(l: Layer, length: u8, code: u64) -> Option<(u32, u32, 
     let high = (count + BLOCK_RECORDS - 1) / BLOCK_RECORDS
     while low < high {
         let mid = (low + high) / 2
-        if cmap_blob_word(l.chunk, l.at[k] + 8 * mid).to_u64() <= code {
+        if pdfdata.cmap_blob_word(l.chunk, l.at[k] + 8 * mid).to_u64() <= code {
             low = mid + 1
         } else {
             high = mid
@@ -189,8 +189,8 @@ priv fn Layer.last_record(l: Layer, length: u8, code: u64) -> Option<(u32, u32, 
         return .None
     }
     let entry = l.at[k] + 8 * (low - 1)
-    let at = l.table + cmap_blob_word(l.chunk, entry + 4).to_u64()
-    let next_code = cmap_blob_word(l.chunk, entry)
+    let at = l.table + pdfdata.cmap_blob_word(l.chunk, entry + 4).to_u64()
+    let next_code = pdfdata.cmap_blob_word(l.chunk, entry)
     let next_cid: u32 = 0
     let found = (0u32, 0u32, 0u32)
     for _ in 0..std.num.min(BLOCK_RECORDS, count - (low - 1) * BLOCK_RECORDS) {
