@@ -1262,6 +1262,8 @@ Installed fonts are those of all users and those that you installed for yourself
   letters can then have other forms.
 - Lines end where Chromium ends them. Chinese, Japanese and Korean text is justified between its signs, and full-width punctuation side by side is
   drawn together. `hyphens: auto` adds no hyphens; soft hyphens work.
+- Ideographs that the fonts of the page lack are in a font for the region of the text, by its `lang`: Japan, Korea, Taiwan and Hong Kong, or mainland China.
+  Without `lang`, kana or hangul in the same paragraph tell it. Give Japanese and traditional Chinese a `lang`, for the same sign looks different there.
 - A character that no font has is said and shown as an empty box; the exit status is then 6.
 - Underlines leave out the places where letters reach through them.
 - Not supported: emoji drawn with gradients (COLR version 1), `text-decoration-skip-ink`.

@@ -87,6 +87,19 @@ def joining(font: bytes, char: str, like: str, joins: bool) -> bytes:
     return font_of(tables)
 
 
+def called(font: bytes, family: str, chars: str) -> bytes:
+    """The font under another name, in which each of `chars` is drawn as an e."""
+    tables = tables_of(font)
+    glyph = glyph_in(tables[b"cmap"], "e")
+    groups = b"".join(struct.pack(">III", ord(c), ord(c), glyph) for c in sorted(chars))
+    tables[b"cmap"] = struct.pack(">HHHHI", 0, 1, 3, 10, 12) + struct.pack(">HHIII", 12, 0, 16 + len(groups), 0, len(chars)) + groups
+    words = [family, "Regular", family, family.replace(" ", "")]
+    texts = [w.encode("utf-16-be") for w in words]
+    records = b"".join(struct.pack(">6H", 3, 1, 0x409, n, len(t), sum(map(len, texts[:i]))) for i, (n, t) in enumerate(zip((1, 2, 4, 6), texts)))
+    tables[b"name"] = struct.pack(">HHH", 0, 4, 6 + len(records)) + records + b"".join(texts)
+    return font_of(tables)
+
+
 def large(font: bytes) -> bytes:
     """The font in a file so large that only the parts in use are read. Its variations stand far from all that is read when it is opened."""
     tables = tables_of(font)
@@ -187,6 +200,15 @@ def main() -> None:
         p.check("the message says that the text is lost", p.status == 6 and "cannot be embedded" in p.said)
         p = Page(binary, folder, "<style>body{font-family:PdfbloodTest}</style><p>Weight", "outlines of CFF2 in a font that is installed", {"PDFBLOOD_FONTS": str(folder / "second")})
         p.check("the font has the text", p.status == 0 and p.text == "Weight" and p.fonts == ["PdfbloodTest"] and len(p.font_files) == 1)
+
+        # each of these has the ideograph; the one of the region of the text is taken
+        (folder / "asia").mkdir()
+        for file, family, chars in (("msyh", "Microsoft YaHei", "\u7528\u3002"), ("YuGothR", "Yu Gothic", "\u7528\u3002\u3042"), ("msjh", "Microsoft JhengHei", "\u7528\u3002"), ("malgun", "Malgun Gothic", "\u7528\u3002\uac00")):
+            (folder / "asia" / f"{file}.ttf").write_bytes(called(plain_font, family, chars))
+        for lang, text, font in ((" lang=ja", "\u7528\u3002", "YuGothic"), ("", "\u7528\u3042\u3002", "YuGothic"), (" lang=en", "\u7528\u3042\u3002", "YuGothic"), (" lang=zh-TW", "\u7528\u3002", "MicrosoftJhengHei"), (" lang=zh-Hant-HK", "\u7528\u3002", "MicrosoftJhengHei"),
+                                 (" lang=zh", "\u7528\u3002", "MicrosoftYaHei"), ("", "\u7528\u3002", "MicrosoftYaHei"), (" lang=ko", "\u7528\uac00\u3002", "MalgunGothic")):
+            p = Page(binary, folder, f"<p{lang}>{text}", f"ideographs{lang or ' and no language'}, {len(text)} signs", {"PDFBLOOD_FONTS": str(folder / "asia")})
+            p.check(f"all in {font}", p.status == 0 and p.fonts == [font])
 
         (folder / "damaged.ttf").write_bytes(plain_font[:40] + bytes(400))
         p = Page(binary, folder, "<style>@font-face{font-family:Damaged;src:url(damaged.ttf)}body{font-family:Damaged}</style><p>Weight", "a damaged font of the page, and plain text")
