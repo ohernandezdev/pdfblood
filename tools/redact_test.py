@@ -1584,10 +1584,10 @@ def test_days_in_doubt():
         paper([(72, 700, 11, line), (72, 660, 11, "The 15th day of March, 1961 is another one.")])
         both_ways(f"days: {line}", ["03/14/1961"], (" 14", "14th", "3.14", "3-14", "3/14"), ("The 15th day of March, 1961",))
     told = b"as a date that can be another day, or as figures that can be something else"
-    for line in ("see Section 14.3.61 there", "see Chapter 3.14.61 there", "see version 3.14.61 there", "see v3.14.61 there", "see P/N 03-14-61 there", "see A-03-14-61 there", "the Sort code 14-03-61 there"):
+    for line in ("see Section 14.3.61 there", "see Chapter 3.14.61 there", "see version 3.14.61 there", "see v3.14.61 there", "see P/N 03-14-61 there", "see A-03-14-61 there", "the Sort code 14-03-61 there", "the code 03-14-61-B there", "3.14.61 Scope of the work", "see \u00a7 3.14.61 there"):
         paper([(72, 700, 11, line)])
         both_ways(f"no days: {line}", ["03/14/1961"], (), (line,), 6, told)
-    for given, line, there, status in (("3/14/26", "The visit of March 14, 2026 was good", True, 6), ("3/14/61", "In March 14, 1861 it began", True, 6), ("3/14/61", "Born on March 14, 1961 there", False, 0), ("3/14/61", "Date of birth: 03/14/1961 there", False, 0), ("3/14/61", "On 03/14/61 there", False, 0)):
+    for given, line, there, status in (("3/14/26", "The visit of March 14, 2026 was good", True, 6), ("3/14/61", "In March 14, 1861 it began", True, 6), ("3/14/61", "Born on March 14, 1961 there", False, 0), ("3/14/61", "Date of birth: 03/14/1961 there", False, 0), ("3/14/61", "On 03/14/61 there", False, 0), ("03/14/1926", "Visit date 3/14/26 there", True, 6), ("03/14/1926", "DOB 3/14/26 there", False, 0), ("03/14/1961", "Visit date 3/14/61 there", False, 0)):
         paper([(72, 700, 11, line)])
         both_ways(f"a short year: {line}", [given], () if there else ("14",), (line,) if there else (), status, told if there else b"")
 
@@ -1645,7 +1645,7 @@ def test_pasted_lines():
         redact(f"a pasted line: {line!a}", "one.pdf", "one.out.pdf", "--text-file", "line.txt")
         left = run("text", "one.out.pdf").stdout.decode()
         check(f"a pasted line: {line!a}, text", "moor" not in left and "Quillon" not in left and "Quay Street" in left, left)
-    for line, given in (("Ana Mar\u00eda de la Cruz 44172209", "Ana de la Cruz"), ("J. R. Vexmoor 4417", "J. R. Vexmoor"), ("Mary-Ann Smith-Jones 44172209", "Mary Ann Smith"), ("quillon vexmoor 44172209", n), ("Carlos Garc\u00eda L\u00f3pez 44172209 03/14/1961", "Carlos Garc\u00eda"), (f"Cc: {n}; Brisa Talmoor", n), (f"Cc: {n}; Brisa Talmoor", "Brisa Talmoor"), (f"{n} / Brisa Talmoor", "Brisa Talmoor"), ("Mark Price 44172209", "Mark Price")):
+    for line, given in (("Ana Mar\u00eda de la Cruz 44172209", "Ana de la Cruz"), ("J. R. Vexmoor 4417", "J. R. Vexmoor"), ("Mary-Ann Smith-Jones 44172209", "Mary Ann Smith"), ("quillon vexmoor 44172209", n), ("Carlos Garc\u00eda L\u00f3pez 44172209 03/14/1961", "Carlos Garc\u00eda"), (f"Cc: {n}; Brisa Talmoor", n), (f"Cc: {n}; Brisa Talmoor", "Brisa Talmoor"), (f"{n} / Brisa Talmoor", "Brisa Talmoor"), ("Mark Price 44172209", "Mark Price"), ("Maria do Carmo de Oliveira Talmoor 44172209", "Maria do Carmo de Oliveira Talmoor"), ("44172209 Maria do Carmo de Oliveira Talmoor", "Maria do Carmo de Oliveira Talmoor")):
         paper([(72, 700, 11, f"Then {given} came.")])
         redact(f"a pasted line: {line!a}, {given!a}", "one.pdf", "one.out.pdf", "--text", line)
         check(f"a pasted line: {line!a}, {given!a}, text", given.split()[-1] not in run("text", "one.out.pdf").stdout.decode())
@@ -1657,8 +1657,55 @@ def test_pasted_lines():
     for line, text in (("Studio 54", "The Studio was full."), ("Boeing 747", "The Boeing landed."), ("Windows Server 2019", "A Windows Server crashed."), ("Form 1040 Schedule C", "See Schedule C there."), ("General Electric 441722", "We asked General Electric."), ("Quay Street 12", "We met on Quay Street there."),
                        ("Boston Medical Center 441722", "At Boston Medical Center we met."), ("Lease Agreement 44172209", "The Lease Agreement ends."), ("Wells Fargo 44172209", "He went to Wells Fargo there."), ("Telefon Nummer 555-010-0142", "Die Telefon Nummer steht da.")):
         paper([(72, 700, 11, text)])
-        redact(f"no name: {line}", "one.pdf", "one.out.pdf", "--text", line)
+        # a person is asked where two of its words stand together, unless they are words of the language
+        redact(f"no name: {line}", "one.pdf", "one.out.pdf", "--text", line, status=6 if line.split()[0] in ("Quay", "Wells", "Telefon") else 0)
         check(f"no name: {line}, text", run("text", "one.out.pdf").stdout.decode().strip() == text, run("text", "one.out.pdf").stdout)
+
+
+def test_lists_with_a_heading():
+    """What stands over the names never hides them: a comma within a column, a bar before the first one, and lines that do not fit."""
+    people = [("Karen", "", "Stone", "64771498"), ("Quillon", "B", "Talmoor", "55128890"), ("Al", "", "Johnson", "44172209"), ("Mar", "", "Ruiz Prado", "53604400"), ("Al", "S", "Ferngill", "90817265")]
+    first = lambda p: " ".join(x for x in p[:3] if x)
+    last = lambda p: p[2] + ", " + " ".join(x for x in p[:2] if x)
+    lines = [t for p in people for t in (f"{p[0]} {p[2]} paid the rent.", f"Then {p[2]}, {p[0]} left.", f"The number {p[3]} is here.")] + ["We asked Mercedes Ruiz Prado about it.", "Los hermanos Ruiz Prado pagaron."]
+    paper([(72, 760 - 24 * k, 10, t) for k, t in enumerate(lines)], name="names.pdf")
+    shapes = [(h, f) for h in ("Name", "NAME", "Names", "Name:", "Full Name", "Patient", "Patient Name", "Client", "Employee", "Nombre", "Surname") for f in (first, last)]
+    for head in ("Name", "Nombre", "Patient Name"):
+        shapes += [(f"{head}\tMRN", lambda p: f"{last(p)}\t{p[3]}"), (f"{head}\tMRN", lambda p: f"{first(p)}\t{p[3]}"), (f"{head}   MRN", lambda p: f"{last(p)}   {p[3]}"), (f"| {head} | MRN |", lambda p: f"| {first(p)} | {p[3]} |"), (f"| {head} | MRN |", lambda p: f"| {last(p)} | {p[3]} |"),
+                   (f",{head},MRN", lambda p: f",{first(p)},{p[3]}"), (f"{head},MRN", lambda p: f'"{last(p)}",{p[3]}'), (f"{head},MRN", lambda p: f"{last(p)}, {p[3]}")]
+    for head in ("Last, First,MRN", "Last Name,First Name,MRN", None):
+        shapes += [(head, lambda p: f'"{last(p)}",{p[3]}'), (head, lambda p: f"{last(p)} {p[3]}"), (head, lambda p: f"{last(p)},{p[3]}")]
+    shapes += [("Apellidos\tNombre\tNHC", lambda p: f"{p[2]}\t{p[0]}\t{p[3]}"), ("First\tLast\tID", lambda p: f"{p[0]}\t{p[2]}\t{p[3]}"), (None, lambda p: f"{last(p)}; {p[3]}"), (None, lambda p: f"{last(p).upper()} {p[3]}"), (None, lambda p: f"{first(p)} {p[3]}"), (None, lambda p: f"{p[3]} {first(p)}")]
+    for head, shape in shapes:
+        (WORK / "list.txt").write_text("\n".join(([head] if head else []) + [shape(p) for p in people]) + "\n")
+        r = redact(f"a heading: {head!r} over {shape(people[0])!r}", "names.pdf", "names.out.pdf", "--text-file", "list.txt", status=6)
+        left = run("text", "names.out.pdf").stdout.decode()
+        stay = [p for p in people if f"{p[0]} {p[2]}" in left or f"{p[2]}, {p[0]}" in left or p[3] in shape(p) and p[3] in left]
+        check(f"a heading: {head!r} over {shape(people[0])!r}, text", not stay and "Mercedes Ruiz Prado" in left and "hermanos Ruiz Prado" in left, (stay, left, r.stderr))
+        check(f"a heading: {head!r}, how it was read", head is None or b"The list was read as: " in r.stderr, r.stderr)
+    # a net under all of it: a shape that nobody thought of ends with 6
+    paper([(72, 700, 11, "Karen Stone paid the rent."), (72, 660, 11, "Quillon Talmoor left.")])
+    for lines in (("Stone~~x~~Karen",), ("K@ren St0ne", "Stone 1 2 3 the 4 Karen"), ("Vexal Karen 12 Orrvik 14 Stone 16",)):
+        (WORK / "list.txt").write_text("\n".join(lines) + "\n")
+        r = redact(f"a net: {lines[-1]}", "one.pdf", "one.out.pdf", "--text-file", "list.txt", status=6)
+        check(f"a net: {lines[-1]}, what is said", "Karen Stone" not in run("text", "one.out.pdf").stdout.decode() or b"still stand" in r.stderr, r.stderr)
+    # and one word of a line is none
+    for line in ("Karen Miller 44172209", "Quillon Vexmoor 44172209", "Name\nMiller, Karen\nVexmoor, Quillon\nBrown, Susan"):
+        (WORK / "list.txt").write_text(line + "\n")
+        redact(f"no net: {line!r}", "one.pdf", "one.out.pdf", "--text-file", "list.txt")
+
+
+def test_words_in_pieces():
+    """A word that is drawn in two strings, as kerning does it, is one: in the days, the telephones and the words beside a surname."""
+    cases = (("07/31/2015", "met on July 31, 2015, in it", "31, 2015", 0), ("07/31/2015", "met on 31/07/2015 in it", "31/07/2015", 0), ("07/31/2015", "on the 31st day of July, 2015 it", "31st", 0), ("555-010-0142", "call +1 (555) 010-0142 now", "010-0142", 0), ("Quillon Vexmoor", "Then Vexmoor, Quillon left", "Vexmoor", 0),
+             ("Quillon Vexmoor", "They met Maren Vexmoor there", "Maren Vexmoor", None), ("Quillon Vexmoor", "the Tenant Vexmoor paid", "Vexmoor", 6), ("Quillon Vexmoor", "See Exhibit B Vexmoor there", "Vexmoor", 6), ("Carlos Vexmoor", "Carlos Vexmoor, Carlos Harbor came", "Carlos Harbor", None), ("03/14/1961", "see Section 14.3.61 there", "14.3.61", 6))
+    cell = lambda t: t.replace("(", "\\(").replace(")", "\\)")
+    for given, line, what, status in cases:
+        for k in range(1, len(line)):
+            page_doc(f"BT /C 11 Tf 72 700 Td ({cell(line[:k])}) Tj ({cell(line[k:])}) Tj ET", fonts="/C <</Type/Font/Subtype/Type1/BaseFont/Courier/Encoding/WinAnsiEncoding>>").write("cut.pdf")
+            r = redact(f"in pieces: {line[:k]}|{line[k:]}", "cut.pdf", "cut.out.pdf", "--text", given, status=status or 0)
+            left = run("text", "cut.out.pdf").stdout.decode()
+            check(f"in pieces: {line[:k]}|{line[k:]}, text", (what in left) == (status != 0), left)
 
 
 def test_telephones_with_a_country():

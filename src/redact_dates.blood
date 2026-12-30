@@ -36,6 +36,8 @@ pub struct ListedDate {
     source: u32
 }
 
+/// Two figures up to this one can be a year of this century that a paper speaks of.
+const YEARS_OF_NOW: u64 = 35
 const DATE_NOT: u8 = 0
 const DATE_SAME: u8 = 1
 const DATE_MAYBE: u8 = 2
@@ -44,7 +46,7 @@ const DATE_MAYBE: u8 = 2
 priv fn TextLetters.one_number(l: TextLetters, i: u64) -> (u64, u64, u64) {
     let v: u64 = 0
     let k = i
-    while k < l.codes.len() && is_figure(l.codes[k]) && k - i < 9 && (k == i || l.signs_at(k) & (NUMBER_SIGNS | SIGN_WIDE | SIGN_LINE) == 0 && !l.begins_word(k)) {
+    while k < l.codes.len() && is_figure(l.codes[k]) && k - i < 9 && (k == i || l.signs_at(k) & (NUMBER_SIGNS | SIGN_WIDE | SIGN_LINE) == 0 && !l.begins_whole(k)) {
         v = v * 10 + (l.codes[k] - '0').to_u64()
         k += 1
     }
@@ -84,7 +86,7 @@ priv fn TextLetters.is_close(l: TextLetters, k: u64) -> bool {
 @inline(never)
 pub fn TextLetters.date_at(l: TextLetters, i: u64) -> Option<WrittenDate> {
     let n = l.codes.len()
-    if !l.begins_word(i) || i > 0 && is_figure(l.codes[i]) && is_figure(l.codes[i - 1]) && l.is_near(i) {
+    if !l.begins_whole(i) || i > 0 && is_figure(l.codes[i]) && is_figure(l.codes[i - 1]) && l.is_near(i) {
         return .None
     }
     if is_figure(l.codes[i]) {
@@ -123,26 +125,26 @@ pub fn TextLetters.date_at(l: TextLetters, i: u64) -> Option<WrittenDate> {
         }
         // `14 March 1961`, `14th of March, 1961`, `14 de marzo de 1961`, `1961 March 14`
         let k = at
-        if wide <= 2 && l.goes_on_in_date(k) && l.word_in(k, l.word_end(k), DAY_ENDINGS) {
-            k = l.word_end(k)
+        if wide <= 2 && l.goes_on_in_date(k) && l.word_in(k, l.whole_end(k), DAY_ENDINGS) {
+            k = l.whole_end(k)
         }
         for _ in 0..5 {
-            if l.goes_on_in_date(k) && l.word_in(k, l.word_end(k), DATE_WORDS) {
-                k = l.word_end(k)
+            if l.goes_on_in_date(k) && l.word_in(k, l.whole_end(k), DATE_WORDS) {
+                k = l.whole_end(k)
             }
         }
         if !l.goes_on_in_date(k) {
             return .None
         }
-        let e = l.word_end(k)
+        let e = l.whole_end(k)
         let month = date_month(l, k, e)
         if month == 0 {
             return .None
         }
         k = e
         for _ in 0..3 {
-            if l.goes_on_in_date(k) && l.word_in(k, l.word_end(k), DATE_WORDS) {
-                k = l.word_end(k)
+            if l.goes_on_in_date(k) && l.word_in(k, l.whole_end(k), DATE_WORDS) {
+                k = l.whole_end(k)
             }
         }
         if !l.goes_on_in_date(k) || !is_figure(l.codes[k]) {
@@ -158,13 +160,13 @@ pub fn TextLetters.date_at(l: TextLetters, i: u64) -> Option<WrittenDate> {
         return if a >= 1 && a <= 31 && (wide_c == 4 || wide_c == 2) { .Some(WrittenDate { from: i, to: end, year: c, short: wide_c == 2, first: month, second: a, certain: true }) } else { .None }
     }
     // `March 14, 1961`, `marzo 14 de 1961`
-    let k = l.word_end(i)
+    let k = l.whole_end(i)
     let month = date_month(l, i, k)
     if month == 0 || !l.goes_on_in_date(k) {
         return .None
     }
-    if l.word_in(k, l.word_end(k), DATE_WORDS) {
-        k = l.word_end(k)
+    if l.word_in(k, l.whole_end(k), DATE_WORDS) {
+        k = l.whole_end(k)
     }
     if !l.goes_on_in_date(k) || !is_figure(l.codes[k]) {
         return .None
@@ -174,11 +176,11 @@ pub fn TextLetters.date_at(l: TextLetters, i: u64) -> Option<WrittenDate> {
         return .None
     }
     k = at
-    if l.goes_on_in_date(k) && l.word_in(k, l.word_end(k), DAY_ENDINGS) {
-        k = l.word_end(k)
+    if l.goes_on_in_date(k) && l.word_in(k, l.whole_end(k), DAY_ENDINGS) {
+        k = l.whole_end(k)
     }
-    if l.goes_on_in_date(k) && l.word_in(k, l.word_end(k), DATE_WORDS) {
-        k = l.word_end(k)
+    if l.goes_on_in_date(k) && l.word_in(k, l.whole_end(k), DATE_WORDS) {
+        k = l.whole_end(k)
     }
     if !l.goes_on_in_date(k) || !is_figure(l.codes[k]) {
         return .None
@@ -197,16 +199,41 @@ priv fn day_in_order(a: u64, b: u64, year: u64, short: bool, from: u64, to: u64,
     .Some(WrittenDate { from, to, year, short, first, second, certain, plain })
 }
 
+/// Whether points stand between the numbers of a day.
+priv fn TextLetters.has_points(l: TextLetters, d: WrittenDate) -> bool {
+    for k in d.from + 1..d.to {
+        if l.signs_at(k) & SIGN_STOP != 0 {
+            return true
+        }
+    }
+    false
+}
+
 /// Whether figures stand where a day does not: behind `Section` and its like, or stuck to a letter.
 priv fn TextLetters.is_no_day(l: TextLetters, d: WrittenDate) -> bool {
-    if !d.loose || d.from == 0 || l.codes[d.from - 1] == 0 {
+    if !d.loose {
         return false
+    }
+    if d.from == 0 || l.codes[d.from - 1] == 0 {
+        return d.to < l.codes.len() && l.is_large_at(d.to) && l.is_only_blank(d.to) && l.has_points(d)
     }
     let m = l.signs_at(d.from)
     if l.is_near(d.from) && !is_figure(l.codes[d.from - 1]) && m & (SIGN_COMMA | SIGN_COLON | SIGN_QUOTE) == 0 {
         return true
     }
-    m & (SIGN_LINE | SIGN_COLUMN | SIGN_PIECE) == 0 && l.word_in(l.word_before(d.from), d.from, NO_DATE_WORDS)
+    let n = l.codes.len()
+    if d.to < n && l.is_near(d.to) && l.codes[d.to] != 0 && !is_figure(l.codes[d.to]) && l.signs_at(d.to) & SIGN_HYPHEN != 0 {
+        // `03-14-61-B`
+        return true
+    }
+    if l.is_birth_day(d) {
+        return false
+    }
+    // `§ 3.14.61`, and `3.14.61 Scope of the work` at the beginning of a line
+    if m & SIGN_ELSE != 0 && m & SIGN_AND == 0 || m & (SIGN_LINE | SIGN_COLUMN | SIGN_PIECE) != 0 && d.to < n && l.is_large_at(d.to) && l.is_only_blank(d.to) && l.has_points(d) {
+        return true
+    }
+    m & (SIGN_LINE | SIGN_COLUMN | SIGN_PIECE) == 0 && l.word_in(l.whole_before(d.from), d.from, NO_DATE_WORDS)
 }
 
 /// Whether a word for a birth stands before a day: `born on March 14, 1961`, `Date of birth: 03/14/1961`.
@@ -216,7 +243,7 @@ priv fn TextLetters.is_birth_day(l: TextLetters, d: WrittenDate) -> bool {
         if e == 0 || l.codes[e - 1] == 0 || is_figure(l.codes[e - 1]) {
             return false
         }
-        let a = l.word_before(e)
+        let a = l.whole_before(e)
         if l.word_in(a, e, DAY_OF_BIRTH) {
             return true
         }
@@ -246,7 +273,7 @@ pub fn Wanted.each_date(w: Wanted, l: TextLetters, each: (u64, u64, ListedDate, 
     let births: Vec<(u32, u64)> = []
     let done: u64 = 0
     for i in 0..l.codes.len() {
-        if i < done || !l.begins_word(i) || !(is_figure(l.codes[i]) || l.codes[i] < 128 && w.month_letters & (1u32 << (l.codes[i] & 31)) != 0) {
+        if i < done || !l.begins_whole(i) || !(is_figure(l.codes[i]) || l.codes[i] < 128 && w.month_letters & (1u32 << (l.codes[i] & 31)) != 0) {
             continue
         }
         let .Some(there) = l.date_at(i) else { continue }
@@ -254,7 +281,9 @@ pub fn Wanted.each_date(w: Wanted, l: TextLetters, each: (u64, u64, ListedDate, 
             let one = w.dates[at.to_u64()]
             let how = compare_dates(one.day, there)
             if how != DATE_NOT {
-                places.push((there, at, if how == DATE_SAME && l.is_no_day(there) { DATE_MAYBE } else { how }))
+                // `3/14/26` can be a day of this century, where the list has 1926
+                let young = there.short && !one.day.short && one.day.year < 2000 && there.year % 100 <= YEARS_OF_NOW && !l.is_birth_day(there)
+                places.push((there, at, if how == DATE_SAME && (young || l.is_no_day(there)) { DATE_MAYBE } else { how }))
                 if one.day.short && !there.short && l.is_birth_day(there) {
                     births.push((at, there.year))
                 }
@@ -295,7 +324,7 @@ pub fn dates_of_line(line: str, beside_name: bool) -> Vec<(str, WrittenDate)> {
             i += 1
             continue
         }
-        let label = d.from > 0 && l.word_in(l.word_before(d.from), d.from, "dob b born birth birthdate birthday geb geboren nacimiento nac nacido nacida fdn dod died deceased fallecimiento date dated signed fecha") || d.from > 0 && l.word_end(0) == d.from && d.to == l.codes.len() && l.word_in(0, d.from, "the this on el al")
+        let label = d.from > 0 && l.word_in(l.whole_before(d.from), d.from, "dob b born birth birthdate birthday geb geboren nacimiento nac nacido nacida fdn dod died deceased fallecimiento date dated signed fecha") || d.from > 0 && l.whole_end(0) == d.from && d.to == l.codes.len() && l.word_in(0, d.from, "the this on el al")
         if !d.plain && (d.from == 0 && d.to == l.codes.len() || label || beside_name) {
             let (a, b) = (l.owners[d.from].to_u64(), l.owners[d.to - 1].to_u64())
             out.push((line[a..b + 1].clone(), d))

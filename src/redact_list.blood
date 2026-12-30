@@ -32,15 +32,18 @@ pub struct ListedText {
     rest: bool = false
     /// It was read in pieces: a name, and numbers and addresses beside it.
     pasted: bool = false
+    /// It stands under a heading; and of the heading itself what its columns hold, in words.
+    columned: bool = false
+    columns: str = ""
     /// The days that it names, in their own words.
     dates: Vec<(str, WrittenDate)> = []
     /// It is the heading of a column.
     heading: bool = false
 }
 
-const LIST_TITLES: str = "mr mrs ms miss mx dr prof professor judge justice hon honorable rev reverend fr sister capt captain sgt lt officer sir madam attorney herr frau señor sr señora sra srta don doña dña monsieur mme mlle med"
+pub const LIST_TITLES: str = "mr mrs ms miss mx dr prof professor judge justice hon honorable rev reverend fr sister capt captain sgt lt officer sir madam attorney herr frau señor sr señora sra srta don doña dña monsieur mme mlle med"
 const LIST_DEGREES: str = "md do phd rn np pa dds dmd dvm od dpm lpn lcsw esq esquire cpa jd mba msw bsn msn facs faap jr sr ii iii iv"
-const LIST_HEADINGS: str = "name names last first middle mi surname family given full forename preferred nickname alias suffix title person patient patients client clients student employee member nombre nombres apellido apellidos nachname familienname vorname nom prénom prenom cognome nome lname fname lastname firstname patientname fullname no nr id ids number mrn ssn dob birth date of sex gender geburtsdatum phone telephone email mail e address account room unit ward"
+const LIST_HEADINGS: str = "name names last first middle mi surname family given full forename preferred nickname alias suffix title person patient patients client clients student employee member nombre nombres apellido apellidos nachname familienname vorname nom prénom prenom cognome nome lname fname lastname firstname patientname fullname no nr id ids number mrn ssn dob birth date of sex gender geburtsdatum phone telephone email mail e address account room unit ward nhc nif nie dni cip nuhsa historia clinica clínica num núm número numero telefono teléfono correo fecha nacimiento direccion dirección codigo código"
 const HEADS_LAST: str = "last surname family apellido apellidos nachname familienname lname lastname nom cognome"
 const HEADS_FIRST: str = "first given forename vorname prénom prenom fname firstname nombre nombres nome"
 const HEADS_FULL: str = "name names patient client student employee member person patientname fullname"
@@ -267,10 +270,11 @@ priv fn heading_words(cell: str) -> Vec<str> {
 priv fn roles_of(line: str) -> Vec<u8> {
     let out: Vec<u8> = []
     let any = false
-    for cell in cells_of_line(line) {
+    // also those with nothing in them, as before the first bar of `| Name | MRN |`: the lines have them too
+    for cell in columns_of_line(line, true) {
         let words = heading_words(cell.text)
         let role = ROLE_NONE
-        let known = words.len() > 0 && figures_in(cell.text) == 0
+        let known = figures_in(cell.text) == 0 && (words.len() > 0 || cell.text.len() == 0)
         for w in words {
             known = known && is_in_list(w, LIST_HEADINGS)
             if is_in_list(w, "mi middle") {
@@ -457,8 +461,8 @@ pub fn names_in_words(given: Vec<str>, turned: bool, mut out: ListedText) {
         // `VEXMOOR QUILLON A`
         list.push((some_words(words, 0, n - 2), some_words(words, n - 2, n)))
         out.reversed = true
-    } else if is_in_list(words[0], PARTICLES) {
-        // `de la Cruz Ana`
+    } else if is_in_list(words[0], PARTICLES) && !((is_known_first(words[0]) || is_in_list(words[0], "al")) && plain_word(words[1]).char_count() == 1) {
+        // `de la Cruz Ana`, but `Al B Vexmoor`
         let k: u64 = 0
         while k + 2 < n && is_in_list(words[k], PARTICLES) {
             k += 1
@@ -593,9 +597,131 @@ priv fn pieces_of_line(line: str) -> Vec<str> {
     kept
 }
 
-/// Reads a piece of a line. `roles` says what its columns hold, when the list has a heading.
+/// The heading of a list: what its columns hold, and the sign between them; 32 for many blanks, and 0 for a single column.
+pub struct ListHead {
+    roles: Vec<u8> = []
+    sign: u32 = 0
+}
+
+priv fn heading_of(line: str) -> ListHead {
+    let roles = roles_of(line)
+    if roles.len() < 2 {
+        return ListHead { roles }
+    }
+    let signs: Vec<u32> = [9, 124, 59, 44]
+    for sign in signs {
+        let one: str = ""
+        one.push_char(std.text.Char.check(sign) ?? ' ')
+        if line.contains(one) {
+            return ListHead { roles, sign }
+        }
+    }
+    ListHead { roles, sign: 32 }
+}
+
+/// The columns of a line under a heading: only its sign parts them, so that `Roe, Jane` is one between tabs.
 @inline(never)
-priv fn read_piece(given: str, roles: Vec<u8>, listed: bool, turned: bool, mut out: ListedText) {
+priv fn ListHead.columns(h: ListHead, line: str) -> Vec<ListCell> {
+    let out: Vec<ListCell> = []
+    let one: str = ""
+    let quoted = false
+    let inside = false
+    let blanks: u64 = 0
+    for c in line.chars() {
+        let v: u32 = c
+        if v == '"' && (inside || one.trim().len() == 0) {
+            inside = !inside
+            quoted = true
+            continue
+        }
+        blanks = if v == 32 { blanks + 1 } else { 0 }
+        if !inside && (v == h.sign && h.sign != 32 || h.sign == 32 && (blanks == 2 || v == 9)) {
+            if h.sign != 32 || one.trim().len() > 0 {
+                out.push(ListCell { text: one.trim().clone(), quoted })
+            }
+            one = ""
+            quoted = false
+        } else {
+            one.push_char(c)
+        }
+    }
+    if one.trim().len() > 0 {
+        out.push(ListCell { text: one.trim().clone(), quoted })
+    }
+    out
+}
+
+/// Reads a line by the heading of its list. Whether it fits: it has as many columns, and each has what the heading says.
+@inline(never)
+priv fn ListHead.read_line(h: ListHead, line: str, turned: bool, mut out: ListedText) -> bool {
+    let cells = h.columns(line)
+    let fits = cells.len() == h.roles.len()
+    let last: Vec<str> = []
+    let first: Vec<str> = []
+    let middles: Vec<str> = []
+    let notes = NameNotes {}
+    for k in 0..std.num.min(cells.len(), h.roles.len()) {
+        let role = h.roles[k]
+        let text = cells[k].text.clone()
+        if role == ROLE_FULL {
+            read_piece(text, false, turned, mut out)
+        } else if role == ROLE_NONE {
+            if figures_in(text) >= 6 || text.contains("@") {
+                out.numbers.push(text)
+            }
+        } else {
+            fits = fits && !text.contains(",") && figures_in(text) == 0
+            let words = words_of_name(text, mut notes)
+            if role == ROLE_LAST {
+                last = words
+            } else if role == ROLE_FIRST {
+                first = words
+            } else if role == ROLE_MIDDLE {
+                middles = words
+            } else if words.len() > 0 {
+                notes.nicks.push(words[0].clone())
+            }
+        }
+    }
+    for m in middles {
+        first.push(m.clone())
+    }
+    let two = last.len() >= 2
+    if made_name(last, first, mut out.trimmed) is .Some(name) {
+        name.double = two
+        out.people.push(name)
+    }
+    add_other_names(notes, mut out)
+    fits && out.people.len() > 0
+}
+
+/// What the columns hold, in words.
+priv fn ListHead.words(h: ListHead, line: str) -> str {
+    let out: str = ""
+    let cells = columns_of_line(line, true)
+    for k in 0..h.roles.len() {
+        let said: str = if k < cells.len() { std.text.lower(cells[k].text) } else { "" }
+        let is_mail = said.contains("mail")
+        let is_day = said.contains("dob") || said.contains("birth") || said.contains("date") || said.contains("geburt")
+        let word = match h.roles[k] {
+            ROLE_LAST => "surname"
+            ROLE_FIRST => "first name"
+            ROLE_MIDDLE => "middle name"
+            ROLE_FULL => "name"
+            ROLE_NICK => "short name"
+            _ => if said.len() == 0 { "" } else if is_mail { "mail address" } else if is_day { "day" } else { "number" }
+        }
+        if word.len() > 0 {
+            out.push(if out.len() > 0 { ", " } else { "" })
+            out.push(word)
+        }
+    }
+    out
+}
+
+/// Reads a piece of a line.
+@inline(never)
+priv fn read_piece(given: str, listed: bool, turned: bool, mut out: ListedText) {
     let line = given.clone()
     // `Jane Roe <jane@example.org>`
     if std.bytes.find(std.bytes.of_str(line), 0, line.len(), b"<") < line.len() && line.contains("@") {
@@ -624,50 +750,12 @@ priv fn read_piece(given: str, roles: Vec<u8>, listed: bool, turned: bool, mut o
         }
     }
     let cells = cells_of_line(line)
-    if roles.len() > 0 && cells.len() >= 2 {
-        cells = columns_of_line(line, true)
-        let last: Vec<str> = []
-        let first: Vec<str> = []
-        let middles: Vec<str> = []
-        let notes = NameNotes {}
-        for k in 0..std.num.min(cells.len(), roles.len()) {
-            let role = roles[k]
-            if role == ROLE_FULL {
-                read_piece(cells[k].text, [], false, turned, mut out)
-            } else if role == ROLE_NONE {
-                if figures_in(cells[k].text) >= 6 || cells[k].text.contains("@") {
-                    out.numbers.push(cells[k].text.clone())
-                }
-            } else {
-                let words = words_of_name(cells[k].text, mut notes)
-                if role == ROLE_LAST {
-                    last = words
-                } else if role == ROLE_FIRST {
-                    first = words
-                } else if role == ROLE_MIDDLE {
-                    middles = words
-                } else if words.len() > 0 {
-                    notes.nicks.push(words[0].clone())
-                }
-            }
-        }
-        for m in middles {
-            first.push(m.clone())
-        }
-        let two = last.len() >= 2
-        if made_name(last, first, mut out.trimmed) is .Some(name) {
-            name.double = two
-            out.people.push(name)
-        }
-        add_other_names(notes, mut out)
-        return
-    }
     let notes = NameNotes {}
     let names: Vec<Vec<str>> = []
     for cell in cells {
         if cell.quoted && cells_of_line(cell.text).len() > 1 {
             // `"Roe, Jane"`
-            read_piece(cell.text, [], false, turned, mut out)
+            read_piece(cell.text, false, turned, mut out)
             continue
         }
         let own = NameNotes {}
@@ -706,6 +794,13 @@ priv fn read_piece(given: str, roles: Vec<u8>, listed: bool, turned: bool, mut o
         if names.len() == 2 && names[0].len() >= 2 && names[1].len() == 1 && plain_word(names[1][0]).char_count() == 1 {
             // `Quillon Vexmoor | F`
             names_in_words(names[0], turned, mut out)
+        }
+        let end = plain_word(names[0][names[0].len() - 1])
+        if names.len() == 2 && names[0].len() == 2 && end.char_count() == 1 && names[1].len() == 1 && plain_word(names[1][0]).char_count() > 1 {
+            // `Quillon A<tab>Vexmoor`
+            if made_name(names[1], names[0], mut out.trimmed) is .Some(name) {
+                out.people.push(name)
+            }
         }
         if names.len() > 2 && names[1].len() == 1 && plain_word(names[1][0]).char_count() == 1 {
             // `Quillon<tab>A<tab>Vexmoor`
@@ -974,12 +1069,12 @@ priv fn ListedText.add_unhyphened(mut l: ListedText, from: u64) {
 pub fn read_list(texts: Vec<str>, typed: u64, pasted: bool) -> Vec<ListedText> {
     let out: Vec<ListedText> = []
     let lexicon: Vec<PiiLexicon> = []
-    let roles: Vec<u8> = []
+    let head = ListHead {}
     let heading: Option<u64> = .None
     for k in typed..std.num.min(texts.len(), typed + 2) {
-        let own = roles_of(texts[k])
-        if own.len() > 0 && heading is .None && texts.len() > k + 1 {
-            roles = own
+        let own = heading_of(texts[k])
+        if own.roles.len() > 0 && heading is .None && texts.len() > k + 1 {
+            head = own
             heading = .Some(k)
         }
     }
@@ -997,82 +1092,152 @@ pub fn read_list(texts: Vec<str>, typed: u64, pasted: bool) -> Vec<ListedText> {
         let one = ListedText {}
         if heading is .Some(h) && h == k {
             one.heading = true
+            one.columns = head.words(texts[k])
             out.push(one)
             continue
-        }
-        let line = texts[k].clone()
-        for sign in HYPHENS.chars() {
-            let one: str = ""
-            one.push_char(sign)
-            if line.contains(one) {
-                line = line.replace(one, "-")
-            }
-        }
-        // a day is no name with a number in front: `14 March 1961`
-        let day = dates_of_line(line, false)
-        if day.len() == 1 && is_whole_date(line) {
-            one.dates = day
-            out.push(one)
-            continue
-        }
-        if account_of_iban(line) is .Some(number) {
-            one.numbers.push(number)
-        }
-        let own: Vec<u8> = if k >= typed && heading is .Some(h) && k > h { roles.clone() } else { [] }
-        if own.len() < 2 && without_counter(line) is .Some(rest) {
-            // what is left has to be a name in letters, or it was the beginning of a number
-            let cells = cells_of_line(rest)
-            let notes = NameNotes {}
-            if cells.len() > 0 && words_of_name(cells[0].text, mut notes).len() > 0 && notes.numbers.len() == 0 {
-                line = rest
-                one.trimmed = true
-            }
         }
         let turned = k >= typed && ends > 0 && within == 0
-        let plain = plain_line(line, k >= typed)
-        if own.len() < 2 && one_name(name_words(plain.replace("\t", " "))) != one_name(name_words(line.replace("\t", " "))) {
-            // as it is without all that, when that is a name
-            let other = ListedText { trimmed: true }
-            for piece in pieces_of_line(plain) {
-                for name in people_of(piece) {
-                    read_piece(name, own, k >= typed, turned, mut other)
+        let below = k >= typed && (if heading is .Some(h) { k > h } else { false })
+        if !below || head.roles.len() < 2 {
+            // a single column under its heading is read as any other line: `Name` over `Roe, Jane`
+            one = read_line(texts[k], k >= typed, turned, pasted, mut lexicon)
+        } else {
+            let line = with_plain_hyphens(texts[k])
+            let fits = head.read_line(line, turned, mut one)
+            if !fits {
+                // what stands there otherwise than the heading says is read as if there were none, and what both find is looked for
+                let other = read_line(texts[k], true, turned, pasted, mut lexicon)
+                if other.people.len() > 0 && head.columns(line).len() > head.roles.len() {
+                    // `Name,MRN` over `Prado Ruiz, Ana, 53604400`: its first column is two surnames, and nobody
+                    for i in 0..one.people.len() {
+                        one.people[i].unsure = true
+                    }
+                    one.turned.clear()
                 }
-            }
-            if other.people.len() > 0 {
-                if pasted {
-                    other.read_runs(texts[k], turned, mut lexicon)
-                }
-                other.add_unhyphened(0)
-                other.dates = dates_of_line(texts[k], true)
-                out.push(other)
-                continue
+                one.take_in(other)
+            } else {
+                one.add_unhyphened(0)
+                one.dates = dates_of_line(texts[k], true)
+                one.add_telephones(line)
             }
         }
-        let pieces: Vec<str> = if own.len() >= 2 { [line.clone()] } else { pieces_of_line(line) }
-        for piece in pieces {
-            let names: Vec<str> = if own.len() >= 2 { [piece.clone()] } else { people_of(piece) }
-            for name in names {
-                read_piece(name, own, k >= typed, turned, mut one)
-            }
-        }
-        if pasted && own.len() < 2 {
-            one.read_runs(texts[k], turned, mut lexicon)
-        }
-        one.add_unhyphened(0)
-        one.dates = dates_of_line(texts[k], one.people.len() > 0)
-        let telephones: Vec<str> = []
-        telephones.push(other_telephone(line))
-        for t in one.numbers {
-            telephones.push(other_telephone(t))
-        }
-        for t in telephones {
-            if t.len() > 0 {
-                one.numbers.push(t.clone())
-            }
-        }
+        one.columned = below
         out.push(one)
     }
     out
+}
+
+priv fn with_plain_hyphens(text: str) -> str {
+    let line = text.clone()
+    for sign in HYPHENS.chars() {
+        let one: str = ""
+        one.push_char(sign)
+        if line.contains(one) {
+            line = line.replace(one, "-")
+        }
+    }
+    line
+}
+
+/// Adds the telephones among its numbers with and without the code of their country.
+priv fn ListedText.add_telephones(mut l: ListedText, line: str) {
+    let telephones: Vec<str> = []
+    telephones.push(other_telephone(line))
+    for t in l.numbers {
+        telephones.push(other_telephone(t))
+    }
+    for t in telephones {
+        if t.len() > 0 {
+            l.numbers.push(t.clone())
+        }
+    }
+}
+
+/// Adds what another reading of the same line has.
+@inline(never)
+priv fn ListedText.take_in(mut l: ListedText, other: ListedText) {
+    for p in other.people {
+        let known = for own in l.people {
+            if own.as_written(true) == p.as_written(true) && own.last == p.last && own.unsure == p.unsure {
+                break true
+            }
+        } else {
+            false
+        }
+        if !known {
+            l.people.push(p.clone())
+        }
+    }
+    for t in other.turned {
+        l.turned.push(t.clone())
+    }
+    for t in other.numbers {
+        if !l.numbers.contains(t.clone()) {
+            l.numbers.push(t.clone())
+        }
+    }
+    l.dates = other.dates.clone()
+    l.reversed = l.reversed || other.reversed
+    l.trimmed = l.trimmed || other.trimmed
+    l.rest = l.rest || other.rest
+    l.pasted = l.pasted || other.pasted
+}
+
+/// Reads a line that has no heading. `listed` says that it is one of a list.
+@inline(never)
+priv fn read_line(text: str, listed: bool, turned: bool, pasted: bool, mut lexicon: Vec<PiiLexicon>) -> ListedText {
+    let one = ListedText {}
+    let line = with_plain_hyphens(text)
+    // a day is no name with a number in front: `14 March 1961`
+    let day = dates_of_line(line, false)
+    if day.len() == 1 && is_whole_date(line) {
+        one.dates = day
+        return one
+    }
+    if account_of_iban(line) is .Some(number) {
+        one.numbers.push(number)
+    }
+    if without_counter(line) is .Some(rest) {
+        // what is left has to be a name in letters, or it was the beginning of a number
+        let cells = cells_of_line(rest)
+        let notes = NameNotes {}
+        if cells.len() > 0 && words_of_name(cells[0].text, mut notes).len() > 0 && notes.numbers.len() == 0 {
+            line = rest
+            one.trimmed = true
+        }
+    }
+    let plain = plain_line(line, listed)
+    if one_name(name_words(plain.replace("\t", " "))) != one_name(name_words(line.replace("\t", " "))) {
+        // as it is without all that, when that is a name
+        let other = ListedText { trimmed: true }
+        for piece in pieces_of_line(plain) {
+            for name in people_of(piece) {
+                read_piece(name, listed, turned, mut other)
+            }
+        }
+        if other.people.len() > 0 {
+            if pasted {
+                other.read_runs(text, turned, mut lexicon)
+            }
+            other.add_unhyphened(0)
+            other.dates = dates_of_line(text, true)
+            return other
+        }
+    }
+    let pieces = pieces_of_line(line)
+    for piece in pieces {
+        let names = people_of(piece)
+        for name in names {
+            read_piece(name, listed, turned, mut one)
+        }
+    }
+    if pasted {
+        one.read_runs(text, turned, mut lexicon)
+    }
+    one.add_unhyphened(0)
+    one.dates = dates_of_line(text, one.people.len() > 0)
+    one.add_telephones(line)
+    one
 }
 
 /// A name as machines spell it that know no accents: `ue` for `ü`; empty when nothing changes.

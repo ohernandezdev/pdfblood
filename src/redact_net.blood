@@ -1,0 +1,221 @@
+// A net under the reading of a list. A list can look in ways that nobody thought of, and a line that was read wrongly finds nothing. So the words of each line are
+// looked for by themselves in the finished file: where two of them stand near each other and the line was found nowhere, a person has to look.
+namespace pdfblood
+
+/// Words of a line that can stand between two others of it, in one line of the paper.
+const NET_WORDS: u64 = 6
+/// A word that more lines have says nothing of one of them.
+const MOST_NET_LINES: u64 = 400
+const MOST_NET_PLACES: u64 = 20
+
+priv struct NetLine {
+    /// Its place among the given texts.
+    text: u32
+    /// Its words, and which of them are none of the language.
+    words: Vec<u64> = []
+    rare: Vec<bool> = []
+    /// How many figures it has, for a number.
+    figures: Vec<u8> = []
+    /// Two words of a name that was read in it: the search for people says what is near each other.
+    known: Map<u64, bool> = []
+    /// It stands under a heading.
+    columned: bool = false
+}
+
+/// The lines of a list by their words.
+pub struct ListNet {
+    lines: Vec<NetLine> = []
+    words: Map<u64, Vec<u32>> = []
+}
+
+/// What stands in the finished file of them.
+pub struct NetFinds {
+    /// Lines with two words near each other, by their places among the texts, and the page.
+    near: Vec<(u32, u64)> = []
+    said: Map<u32, u64> = []
+    words: Map<u64, bool> = []
+}
+
+priv fn net_pair(a: u64, b: u64) -> u64 {
+    std.num.min(a, b).wrapping_mul(0x9e3779b97f4a7c15) ^ std.num.max(a, b)
+}
+
+/// The words of a text as `TextLetters` parts them: the number of each, how many letters it has, whether it is a number, and the word.
+@inline(never)
+priv fn net_words(text: str) -> Vec<(u64, u64, bool, str)> {
+    let l = TextLetters {}
+    l.add(std.bytes.of_str(text).view_of(), 0)
+    let out: Vec<(u64, u64, bool, str)> = []
+    let i: u64 = 0
+    while i < l.codes.len() {
+        let e = l.whole_end(i)
+        let word: str = ""
+        for k in i..e {
+            word.push_char(std.text.Char.check(l.codes[k]) ?? ' ')
+        }
+        out.push((letters_number(l.codes.view_of()[i..e]), e - i, is_figure(l.codes[i]), word))
+        i = e
+    }
+    out
+}
+
+/// Makes the net of the given texts, of which `listed` says how each was read.
+@inline(never)
+pub fn net_of_list(texts: Vec<str>, listed: Vec<ListedText>) -> ListNet {
+    let net = ListNet {}
+    let lexicon = PiiLexicon.new()
+    for k in 0..std.num.min(texts.len(), listed.len()) {
+        if listed[k].heading || texts[k].len() > 400 {
+            continue
+        }
+        let line = NetLine { text: k.to_u32(), columned: listed[k].columned }
+        let any = false
+        for (key, long, figures, word) in net_words(texts[k]) {
+            if long < (if figures { 3u64 } else { 2u64 }) || line.words.contains(key) || !figures && (is_in_list(word, PARTICLES) || is_in_list(word, LIST_HEADINGS) || is_in_list(word, LIST_TITLES) || is_in_list(word, LIST_DEGREES)) {
+                continue
+            }
+            let rare = !figures && !is_word_of_ours(word, lexicon)
+            any = any || rare
+            line.words.push(key)
+            line.rare.push(rare)
+            line.figures.push(if figures { std.num.min(long, 30).to_u8() } else { 0 })
+        }
+        if !any || line.words.len() < 2 || line.words.len() > 40 {
+            continue
+        }
+        for p in listed[k].people {
+            if p.unsure {
+                continue
+            }
+            let first: Vec<u64> = net_words(p.given).map { w => w.0 }
+            for m in p.middles {
+                first.append_move(net_words(m).map { w => w.0 })
+            }
+            for b in net_words(p.last) {
+                for a in first {
+                    line.known.insert(net_pair(a, b.0), true)
+                }
+            }
+        }
+        let at = net.lines.len().to_u32()
+        for key in line.words {
+            let list = net.words.remove(key) ?? []
+            list.push(at)
+            net.words.insert(key, list)
+        }
+        net.lines.push(line)
+    }
+    net
+}
+
+/// Looks for the words of the lines on a page, in some of the orders in which it can be read.
+@inline(never)
+pub fn ListNet.look(n: ListNet, page: PageContent, orders: PageOrders, index: u64, mut out: NetFinds) {
+    if n.lines.len() == 0 || page.chars.len() == 0 {
+        return
+    }
+    let l = TextLetters {}
+    for which in 0..std.num.min(orders.lists.len(), 3) {
+        orders.letters_of(page, which, mut l)
+        let last: Vec<(u64, u64)> = []
+        let number: u64 = 0
+        let i: u64 = 0
+        while i < l.codes.len() {
+            let e = l.whole_end(i)
+            let m = l.signs_at(i)
+            if l.codes[i] == 0 || m & SIGN_LINE != 0 && m & SIGN_TURN == 0 || m & (SIGN_COLUMN | SIGN_PIECE) != 0 {
+                last.clear()
+            }
+            number += 1
+            let key = letters_number(l.codes.view_of()[i..e])
+            i = e
+            let .Some(list) = n.words.get_view(key) else { continue }
+            out.words.insert(key, true)
+            last.retain { one => number - one.1 <= NET_WORDS }
+            if list.len() <= MOST_NET_LINES {
+                for at in list {
+                    let line = n.lines[at.to_u64()]
+                    if (out.said.lookup(line.text) ?? 0) == index + 1 {
+                        continue
+                    }
+                    if line.is_number(key) {
+                        out.said.insert(line.text, index + 1)
+                        out.near.push((line.text, index + 1))
+                        continue
+                    }
+                    for one in last {
+                        if one.0 != key && line.says(one.0, key, number - one.1) {
+                            out.said.insert(line.text, index + 1)
+                            out.near.push((line.text, index + 1))
+                            break
+                        }
+                    }
+                }
+            }
+            last.push((key, number))
+        }
+    }
+}
+
+/// Whether a word is a number of the line that is long enough to be somebody's by itself.
+priv fn NetLine.is_number(line: NetLine, key: u64) -> bool {
+    for k in 0..line.words.len() {
+        if line.words[k] == key {
+            return line.figures[k] >= 6
+        }
+    }
+    false
+}
+
+/// Whether two words are both of a line, one of them is no word of the language, and nothing else looks after the two; or two groups of one number.
+priv fn NetLine.says(line: NetLine, a: u64, b: u64, apart: u64) -> bool {
+    let figures: u64 = 0
+    let numbers: u64 = 0
+    let both: u64 = 0
+    let rare = false
+    for k in 0..line.words.len() {
+        if line.words[k] == a || line.words[k] == b {
+            both += 1
+            rare = rare || line.rare[k]
+            figures += line.figures[k].to_u64()
+            numbers += if line.figures[k] > 0 { 1 } else { 0 }
+        }
+    }
+    both == 2 && (rare || numbers == 2 && figures >= 7 && apart <= 2) && !line.known.contains(net_pair(a, b))
+}
+
+/// How many lines under the heading were found nowhere while all their words stand in the file, and how many there are.
+@inline(never)
+pub fn ListNet.lines_astray(n: ListNet, finds: NetFinds, found: Vec<bool>) -> (u64, u64) {
+    let all: u64 = 0
+    let astray: u64 = 0
+    for line in n.lines {
+        if !line.columned {
+            continue
+        }
+        all += 1
+        let stand = for k in 0..line.words.len() {
+            if line.rare[k] && !finds.words.contains(line.words[k]) {
+                break false
+            }
+        } else {
+            true
+        }
+        let count: u64 = 0
+        for key in line.words {
+            count += if finds.words.contains(key) { 1 } else { 0 }
+        }
+        astray += if stand && count >= 2 && !(line.text.to_u64() < found.len() && found[line.text.to_u64()]) { 1 } else { 0 }
+    }
+    (astray, all)
+}
+
+/// Whether a line of the net stands under a heading.
+pub fn ListNet.is_columned(n: ListNet, text: u32) -> bool {
+    for line in n.lines {
+        if line.text == text {
+            return line.columned
+        }
+    }
+    false
+}

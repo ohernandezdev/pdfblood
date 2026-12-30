@@ -14,6 +14,8 @@ const RUN_FIRMS: str = "inc llc llp lp ltd limited plc corp corporation company 
 const RUN_STATES: str = "al ak az ar ca co ct de fl ga hi id il in ia ks ky la me md ma mi mn ms mo mt ne nv nh nj nm ny nc nd oh ok or pa ri sc sd tn tx ut vt va wa wv wi wy dc"
 const RUN_MONTHS: str = "january february march april may june july august september october november december jan feb mar apr jun jul aug sep sept oct nov dec monday tuesday wednesday thursday friday saturday sunday enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre"
 const RUN_TOWNS: str = "new los las san santa saint st fort north south east west mount el la port palm long salt great little"
+/// Towns that stand behind a name: `Jane Roe, Boston, MA 02134`.
+const RUN_CITIES: str = "boston chicago houston phoenix philadelphia dallas austin denver seattle miami atlanta detroit portland sacramento oakland baltimore cleveland pittsburgh cincinnati minneapolis tampa orlando brooklyn queens manhattan bronx albany buffalo newark trenton nashville memphis louisville milwaukee tucson fresno omaha tulsa honolulu anchorage madrid barcelona valencia sevilla zaragoza bilbao malaga málaga granada london manchester birmingham dublin paris lyon berlin munich münchen hamburg köln frankfurt wien zürich"
 /// A line with more words is a sentence.
 const MOST_RUN_WORDS: u64 = 24
 
@@ -41,6 +43,11 @@ priv struct LineParts {
     /// The words and numbers of each part.
     texts: Vec<Vec<str>> = []
     words: u64 = 0
+}
+
+/// Whether a word is a first name: those of the census, and Spanish ones that it lacks and that are words as well.
+priv fn is_first_of_run(word: str) -> bool {
+    is_known_first(word) || is_in_list(word, "al ed jo bo ty cy di mo su mar sol luz paz raúl josé jesús iván lucía maría sofía inés andrés")
 }
 
 priv fn is_mail_letter(b: u8) -> bool {
@@ -143,6 +150,10 @@ priv fn parted_line(given: str, mut mails: Vec<str>) -> str {
 
 /// Whether a word can be one of a name: letters, with a capital first unless the whole line is small.
 priv fn is_run_word(word: str, small: bool) -> bool {
+    if word.len() == 1 && word.byte(0) >= 'A' && word.byte(0) <= 'Z' {
+        // `Jane B Roe`
+        return true
+    }
     if !are_name_words([word.clone()]) && !(word.char_count() == 2 && word.ends_with(".") && std.text.lower(word) != word) {
         return false
     }
@@ -189,7 +200,7 @@ priv fn parts_of_run_line(line: str) -> LineParts {
                     out.numbers.push(words[k].clone())
                 }
             }
-            let named = !end && figures == 0 && (is_run_word(words[k], small) || run.len() > 0 && is_in_list(words[k], PARTICLES) && k + 1 < words.len() && figures_in(words[k + 1]) == 0)
+            let named = !end && figures == 0 && (is_run_word(words[k], small) || run.len() > 0 && (is_in_list(words[k], PARTICLES) || is_in_list(words[k], "e y")) && k + 1 < words.len() && figures_in(words[k + 1]) == 0)
             if named {
                 if run.len() == 0 {
                     from = k
@@ -242,7 +253,12 @@ const RUN_NAME: u8 = 2
 priv fn WordRun.kind(r: WordRun, lexicon: PiiLexicon) -> u8 {
     let words = r.words
     let n = words.len()
-    if n < 2 || n > 5 {
+    // `Maria do Carmo de Oliveira Roe`
+    let small: u64 = 0
+    for w in words {
+        small += if is_in_list(w, PARTICLES) || is_in_list(w, "do da dos das e y") { 1 } else { 0 }
+    }
+    if n < 2 || n - small > 5 || n > 8 {
         return RUN_NONE
     }
     if n == 2 && is_in_list(words[1], LIST_DEGREES) {
@@ -252,10 +268,10 @@ priv fn WordRun.kind(r: WordRun, lexicon: PiiLexicon) -> u8 {
     let ordinary: u64 = 0
     for k in 0..n {
         let low = std.text.lower(plain_word(words[k]))
-        if is_in_list(low, RUN_FIRMS) || is_in_list(low, RUN_MONTHS) && !is_known_first(low) {
+        if is_in_list(low, RUN_FIRMS) || is_in_list(low, RUN_MONTHS) && !is_first_of_run(low) {
             return RUN_NONE
         }
-        if low.char_count() < 2 || is_in_list(low, PARTICLES) {
+        if low.char_count() < 2 || is_in_list(low, PARTICLES) && !(k == 0 && is_first_of_run(low)) {
             continue
         }
         long += 1
@@ -266,7 +282,7 @@ priv fn WordRun.kind(r: WordRun, lexicon: PiiLexicon) -> u8 {
     if long < 1 || long == 1 && first.char_count() > 1 && last.char_count() > 1 {
         return RUN_NONE
     }
-    let given = is_known_first(first)
+    let given = is_first_of_run(first)
     // `12 Quay Street`, `Quay Street 12`, `Quay Street`
     let house = r.before > 0 && r.before <= 5 || r.behind > 0 && r.behind <= 4
     if is_in_list(last, RUN_STREETS) && (house || !given) || is_in_list(first, "calle avenida avda plaza paseo carretera camino rue via viale c po p.o") || last.ends_with("straße") || last.ends_with("strasse") {
@@ -298,6 +314,18 @@ priv fn is_lead(words: Vec<str>) -> bool {
 
 /// Whether the part behind a name says what that is and is none itself: `CEO`, `Vexcorp Inc.`, `MA 02134`.
 priv fn is_about(words: Vec<str>, lexicon: PiiLexicon) -> bool {
+    // `Ana 53604400` is the rest of a name before a comma
+    let begin = plain_word(words[0])
+    if is_first_of_run(begin) && !is_in_list(begin, RUN_CITIES) {
+        return false
+    }
+    if is_in_list(begin, RUN_CITIES) {
+        return true
+    }
+    if figures_in(words[0]) == 0 && !is_lead([words[0].clone()]) && !is_in_list(begin, RUN_TAILS) && !is_in_list(begin, RUN_FIRMS) && !(is_in_list(begin, RUN_STATES) && is_capitals(words[0])) && !is_word_of_ours(begin, lexicon) {
+        // or of one that no list has, but for `Vexcorp Inc.`
+        return for w in words { if is_in_list(plain_word(w), RUN_FIRMS) || is_in_list(plain_word(w), RUN_STREETS) { break true } } else { false }
+    }
     for w in words {
         let low = plain_word(w)
         if figures_in(w) > 0 || is_in_list(low, RUN_FIRMS) || is_in_list(low, RUN_STREETS) || is_in_list(low, RUN_TAILS) || low.len() == 2 && is_in_list(low, RUN_STATES) && is_capitals(w) {
@@ -305,7 +333,7 @@ priv fn is_about(words: Vec<str>, lexicon: PiiLexicon) -> bool {
         }
     }
     let first = plain_word(words[0])
-    is_lead(words) || is_word_of_ours(first, lexicon) && !is_known_first(first)
+    is_lead(words) || is_word_of_ours(first, lexicon) && !is_first_of_run(first)
 }
 
 /// Reads the names, numbers and addresses in a line, whatever stands between them. What was read already stays, and what is not certain is looked for only to be
@@ -367,16 +395,17 @@ pub fn ListedText.read_runs(mut l: ListedText, line: str, turned: bool, mut lexi
             }
             if r.part == main && main + 1 < parts.texts.len() {
                 let next = parts.texts[main + 1].clone()
-                let about = for k in main + 1..parts.texts.len() { if is_about(parts.texts[k], lexicon[0]) { break true } } else { false }
-                if is_in_list(next[0], RUN_STATES) && is_capitals(next[0]) && (next.len() == 1 || figures_in(next[1]) == 5 || figures_in(next[1]) == 9) && !is_known_first(r.words[0]) {
+                let about = is_about(next, lexicon[0])
+                if is_in_list(next[0], RUN_STATES) && is_capitals(next[0]) && (next.len() == 1 || figures_in(next[1]) == 5 || figures_in(next[1]) == 9) && !is_first_of_run(r.words[0]) {
                     // `Palo Alto, CA 94301`
                     kind = RUN_MAYBE
                 } else if !about && !(next.len() > 1 && l.has_person(next)) {
                     // but in `Cc: Quillon Vexmoor; Brisa Talmoor` somebody else follows
-                    if is_known_first(next[0]) && !is_known_first(r.words[0]) || plain_word(next[0]).char_count() == 1 {
+                    if is_first_of_run(next[0]) || plain_word(next[0]).char_count() == 1 {
+                        // `Prado Ruiz, Ana 53604400`: two surnames and a first name, and nobody else
                         continue
                     }
-                    kind = if is_known_first(r.words[0]) { kind } else { RUN_MAYBE }
+                    kind = RUN_MAYBE
                 }
             }
         }
@@ -385,7 +414,16 @@ pub fn ListedText.read_runs(mut l: ListedText, line: str, turned: bool, mut lexi
             kind = RUN_MAYBE
         }
         let one = ListedText {}
+        let end = plain_word(r.words[r.words.len() - 1])
+        if r.words.len() > 2 && end.char_count() == 1 {
+            // `Jane Roe F 44172209`: an initial or the sex, and the surname can stand first
+            names_in_words(r.words.view_of()[..r.words.len() - 1].to_vec(), turned, mut one)
+        }
         names_in_words(r.words, turned, mut one)
+        if whole.len() > r.words.len() && whole.len() <= 5 && is_first_of_run(whole[0]) && !is_in_list(whole[0], RUN_LEADS) {
+            // `Don Prado Ruiz`: a title, or a first name
+            names_in_words(whole, turned, mut one)
+        }
         if r.words.len() > 2 && plain_word(r.words[0]).char_count() == 1 {
             // `D. Quillon Vexmoor`: a title, or an initial
             names_in_words(r.words.view_of()[1..].to_vec(), turned, mut one)

@@ -388,9 +388,11 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     maker.doubted_on = doubted.1
     let bytes: Vec<u8> = []
     let proof = ProofResult {}
+    let net = net_of_list(query.texts, listed)
     if !what.dry_run {
         let looked_for = proof_texts(move same, removed)
         looked_for.spelled = move spelled
+        looked_for.net = net.clone()
         for round in 0..MOST_TAKEN_MORE {
             outcomes.clear()
             bytes.clear()
@@ -516,7 +518,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         r.tell_given(g, proof)
     }
     r.tell_list(maker, listed, numbers, spread)
-    r.tell_scattered(maker, proof, listed, numbers, spread)
+    r.tell_scattered(maker, proof, listed, numbers, spread, net)
     for text in notes {
         r.tell("note", "", text)
     }
@@ -768,6 +770,7 @@ priv fn RedactOutcome.tell_list(mut r: RedactOutcome, m: Redactor, listed: Vec<L
     let headings: Vec<u64> = []
     let rest: Vec<u64> = []
     let pasted: Vec<u64> = []
+    let guessed: Vec<u64> = []
     for k in 0..listed.len() {
         let l = listed[k]
         if l.heading {
@@ -775,14 +778,16 @@ priv fn RedactOutcome.tell_list(mut r: RedactOutcome, m: Redactor, listed: Vec<L
         }
         reversed += if l.reversed { 1 } else { 0 }
         trimmed += if l.trimmed { 1 } else { 0 }
-        if l.pasted {
+        if l.pasted && l.numbers.len() + l.dates.len() == 0 {
+            guessed.push(k)
+        } else if l.pasted {
             pasted.push(k)
         } else if l.rest {
             rest.push(k)
         }
     }
     if headings.len() > 0 {
-        r.tell("warning", "", "number ${numbers_text(headings)} of the texts was taken for the heading of the list, and was not looked for: give it with --text if it has to go")
+        r.tell("warning", "", "number ${numbers_text(headings)} of the texts was taken for the heading of the list, and was not looked for: give it with --text if it has to go. The list was read as: ${listed[headings[0]].columns}")
     }
     if reversed > 0 {
         r.tell_count("note", "", reversed, "text was", "texts were", " read as a name with the surname first, and looked for in both orders")
@@ -793,34 +798,45 @@ priv fn RedactOutcome.tell_list(mut r: RedactOutcome, m: Redactor, listed: Vec<L
     if pasted.len() > 0 {
         r.tell("note", "", "of the texts number ${numbers_text(pasted)} was read as a name with something beside it: the name and each number of six figures or more, day and address were looked for by themselves")
     }
+    if guessed.len() > 0 {
+        r.tell("warning", "", "of the texts number ${numbers_text(guessed)} was read as a name with something beside it, and those words went wherever they stand together: see whether they are a name")
+    }
     if rest.len() > 0 {
         r.tell("warning", "", "of the texts number ${numbers_text(rest)} has more than a name: its other parts were not looked for by themselves; give each a line of its own if it has to go")
     }
 }
 
-/// A line that says more than a name, or that was read in pieces, and was found nowhere, while single words of the name stand in the file: it can have been read in a wrong way, or the paper has the name in
-/// one that nobody thought of.
+/// Lines that were found nowhere while some of their words still stand near each other, or their number does: they can have been read in a wrong way.
 @inline(never)
-priv fn RedactOutcome.tell_scattered(mut r: RedactOutcome, m: Redactor, proof: ProofResult, listed: Vec<ListedText>, numbers: Vec<u64>, spread: Vec<bool>) {
-    let which: Vec<u64> = []
+priv fn RedactOutcome.tell_scattered(mut r: RedactOutcome, m: Redactor, proof: ProofResult, listed: Vec<ListedText>, numbers: Vec<u64>, spread: Vec<bool>, net: ListNet) {
+    let found: Vec<bool> = Vec.filled(listed.len(), false)
     for i in 0..numbers.len() {
         let k = numbers[i]
-        if k >= listed.len() || listed[k].people.len() == 0 || !listed[k].pasted && !listed[k].rest || i < m.hits.len() && m.hits[i] > 0 || i < spread.len() && spread[i] || (for d in proof.doubts { if d.1.to_u64() == i { break true } } else { false }) {
-            continue
-        }
-        let stands = false
-        for p in listed[k].people {
-            for word in words_in(p.as_written(true)) {
-                stands = stands || proof.words_found.contains(word) || proof.outside.words_found.contains(word)
-            }
-        }
-        if stands {
-            which.push(k)
+        if k < found.len() {
+            found[k] = found[k] || i < m.hits.len() && m.hits[i] > 0 || i < spread.len() && spread[i] || (for d in proof.doubts { if d.1.to_u64() == i { break true } } else { false })
         }
     }
-    if which.len() > 0 {
+    let near: Vec<u64> = []
+    let near_on: Vec<u64> = []
+    for one in proof.net.near {
+        let k = one.0.to_u64()
+        // under a heading the whole list can have been read in a wrong way, and what went was a part of the line
+        if k < found.len() && (!found[k] || net.is_columned(one.0)) {
+            if !near.contains(k) {
+                near.push(k)
+            }
+            note_page(mut near_on, one.1 - 1)
+        }
+    }
+    if near.len() > 0 {
         r.status = 6
-        r.tell_count("error", code_name(.UnsupportedFeature), which.len(), "text with a name was", "texts with a name were", " found nowhere, and single words of ${if which.len() == 1 { "it" } else { "them" }} stand in the file: number ${numbers_text(which)} in the order given; look whether it stands there in another way")
+        r.tell_count("error", code_name(.UnsupportedFeature), near.len(), "line of the list has", "lines of the list have", " words that still stand near each other on ${page_words(near_on.view_of())}, and may have been read wrongly: number ${numbers_text(near)} in the order given; look there, and write the name in the list as the paper has it")
+    }
+    let (astray, all) = net.lines_astray(proof.net, found)
+    if all > 1 && 2 * astray > all {
+        let columns = for l in listed { if l.heading { break l.columns.clone() } } else { "" }
+        r.status = 6
+        r.tell("error", code_name(.UnsupportedFeature), "the list may have been read wrongly: $astray of its $all lines were found nowhere though their words stand in the file. Its columns were read as: $columns")
     }
 }
 
