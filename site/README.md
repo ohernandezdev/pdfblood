@@ -5,7 +5,7 @@ From the repository root, run `scripts/site.sh`, then
 and open http://127.0.0.1:8000/. Serve .mjs as JavaScript and .wasm as
 application/wasm. No custom response headers are needed.
 
-The engine is the browser export of pdfblood/wasm from pdfblood@0.3.0.
+The engine is the browser export of pdfblood/wasm from pdfblood@0.5.0.
 It is compiled code, so it is not kept here: `scripts/site.sh` takes it
 from npm, compares it with its checksum and puts it into engine/ with
 its licence. To publish, make the branch gh-pages the content of build/site.
