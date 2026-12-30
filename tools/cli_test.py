@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zlib
 
@@ -370,6 +371,9 @@ def abandoned() -> None:
             check(f"{name} is still at work, {way}", second is not None, (first, processes().get(first)))
             before = processes()
             stop(p, first, second)
+            if not p.stdout.closed:
+                # on a busy computer the first pages are out by then, and the first process may wait for whoever reads them
+                threading.Thread(target=p.stdout.read, daemon=True).start()
             began = time.time()
             runs = lambda pid: processes().get(pid, (0, False, 0))[1]
             # On a busy computer they may wait long for their turn. What counts is that they do not go on working: the work
@@ -387,9 +391,9 @@ def abandoned() -> None:
             left = [pid for pid in (first, second) if runs(pid)]
             for pid in left:
                 end(pid)
+            p.wait(10)
             if not p.stdout.closed:
                 p.stdout.close()
-            p.wait(10)
             check(f"{name} ends after {way}", not left, (left, took, worked))
     # what goes to a file is wanted, whoever listens to what is said about it
     out = WORK / "unheard.pdf"
