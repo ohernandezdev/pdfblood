@@ -562,6 +562,7 @@ def found_table_cases() -> None:
     check("A35 labels beside their rows", half[0] == [[[t, *f] for t, f in zip(("Work of all ages", "Work, women", "Work, men", "Farms", "Building", "Trade", "Services"), figures)]], half[0])
     check("A35 a passage in a tall cell", half[1] == [[[passage if i == 0 else None, *f] for i, f in enumerate(figures)]], half[1])
     check("A35 the second line of a label is no row", len(half[2]) == 1 and not any(row[0] == "forests" for row in half[2][0]), half[2])
+    found("A36-flat")
     # code in a frame, numbered titles, the boxes of a diagram, a grid of marks, the values over bars, prose and lists in frames, and a title that runs down beside lines
     found("A25-no-tables")
     found("A17-side-bar")
