@@ -753,6 +753,13 @@ def engine_cases() -> None:
 
     text("E33-left-over", "kept\nnext", "kept\nnext", status=6, error="damaged_stream")
     text("E34-name-left", "kept\nnext", "kept\nnext", status=6, error="damaged_stream")
+    text("E53-map-by-code", "map by code")
+    text("E54-map-by-glyph", "map by glyph")
+    text("E55-character-names", "Rocket and Spacecraft")
+    text("E56-glyph-names", "Rocket and Spacecraft")
+    check("E57 a guess is not made", "ocket" not in run("E57-names-unproved", "text")[1], run("E57-names-unproved", "text"))
+    text("E59-names-repeat", "Rocket\u2019s")
+    text("E58-font-outside", "Rocket and Spacecraft")
     text("E35-no-content", "", "")
     quiet("E35-no-content")
     text("E36-content-gone", "", "", status=6, error="damaged_stream")

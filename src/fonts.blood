@@ -729,6 +729,99 @@ priv fn Font.load_simple(mut f: Font, mut doc: Document, dict: u32, descriptor_o
     } else {
         f.declared_widths(mut doc, descriptor_owner, descriptor, type3, estimate)
     }
+    if doc.rules.has(RULE_FONT_PROGRAM) && doc.objs.kind(to_unicode) != .Stream && standard is .None {
+        let letters = false
+        for code in 65u64..123 {
+            letters = letters || listed[code] && (code < 91 || code > 96)
+        }
+        // a list with letters in it is of all that is used; pdfTeX writes such ones
+        if !type3 && (!has_encoding || doc.objs.kind(encoding) == .Dict && doc.objs.is_null(base) && !letters) {
+            let program = doc.get(descriptor, "FontFile3")
+            f.program_codes(mut doc, program, !has_encoding, listed, mut names)
+        }
+        f.read_numbered_names(names)
+    }
+}
+
+/// Takes the codes that the program of a font, in the compact format, has for its glyphs: all of them, or only those that nothing
+/// else says anything about.
+priv fn Font.program_codes(mut f: Font, mut doc: Document, program: u32, all: bool, listed: Vec<bool>, mut names: Vec<Vec<u8>>) {
+    if doc.objs.kind(program) != .Stream {
+        return
+    }
+    let data = stream_bytes(mut doc, program)
+    // an OpenType font around it is for fonts of many glyphs
+    if data.len() < 8 || data[0] != 1 {
+        return
+    }
+    let t = pdfblood.fonts.Table { at: 0, len: data.len() }
+    let .Some(c) = pdfblood.fonts.Cff.read(data.view_of(), t) else { return }
+    let known = pdfblood.fonts.CffNames.read(data.view_of(), t, c)
+    if known.numbered {
+        return
+    }
+    for (code, glyph) in known.codes(data.view_of()) ?? [] {
+        let k = code.to_u64()
+        if k < 256 && !listed[k] && (all || f.codes[k].at == NO_TEXT) {
+            let name = known.name_of(data.view_of(), glyph)
+            f.set_from_name(k, name.view_of(), false)
+            names[k] = name
+        }
+    }
+    let _ = doc.spend(ENTRY_WORK * 256)
+}
+
+/// Names that are one letter and a number in decimals: `C82` is the character 82, `g36` the glyph 36 of a font in the usual order.
+/// Which of the two, if any, the widths tell: ornaments are named so as well.
+priv fn Font.read_numbered_names(mut f: Font, names: Vec<Vec<u8>>) {
+    let found: Vec<(u64, u32)> = []
+    let letter: u8 = 0
+    for code in 0u64..256 {
+        let name = names[code].view_of()
+        if name.len() < 2 || name.len() > 4 || !is_letter(name[0]) || letter != 0 && name[0] != letter {
+            continue
+        }
+        let value = read_number(name, 1)
+        if value.ok && !value.real && value.end == name.len() && value.int >= 0 {
+            letter = name[0]
+            found.push((code, value.int.to_u64().to_u32()))
+        }
+    }
+    // where the number is the code itself, as TeX names the glyphs of its bitmap fonts, the name adds nothing
+    let new = for (code, n) in found {
+        if code != n.to_u64() {
+            break true
+        }
+    } else {
+        false
+    }
+    if found.len() < 10 || !new {
+        return
+    }
+    let characters: Vec<(u32, f64)> = []
+    let glyphs: Vec<(u32, f64)> = []
+    for (code, n) in found {
+        characters.push((n, f.widths[code]))
+        glyphs.push((n + 32 - FIRST_USUAL, f.widths[code]))
+    }
+    let (by_character, by_glyph) = (likeness(characters), likeness(glyphs))
+    if by_character < 0.49 && by_glyph < 0.49 {
+        return
+    }
+    for (code, n) in found {
+        // the widths prove the basic letters and signs. Beyond them each maker has its own: a `fi` at 174, a bullet at glyph 115
+        let c = if by_character >= by_glyph { n } else { n + 32 - FIRST_USUAL }
+        if c < 32 || c >= 127 {
+            c = 0
+        }
+        // what the base encoding has there is not it
+        f.codes[code] = Piece { at: NO_TEXT, len: 0 }
+        if c != 0 {
+            let from = f.pool.len()
+            push_utf8(mut f.pool, c)
+            f.codes[code] = f.piece_of(from)
+        }
+    }
 }
 
 priv fn plain_letter(c: u32) -> bool {
@@ -1182,6 +1275,16 @@ priv fn Font.load_composite(mut f: Font, mut doc: Document, dict: u32, descendan
     if doc.objs.kind(to_unicode) == .Stream {
         f.cid_text = CID_TABLE
         f.to_unicode(mut doc, to_unicode)
+        if f.identity == 0 && f.status == 0 && doc.rules.has(RULE_MAP_BY_CODE) {
+            let _ = doc.spend(ENTRY_WORK * f.unicode.entries.len())
+            let turned = f.unicode.by_glyph(f.cmap)
+            if turned is .Some(map) {
+                if map.cut {
+                    doc.limit_hits += 1
+                }
+                f.unicode = map
+            }
+        }
         return
     }
     if doc.objs.kind(to_unicode) == .Dict {
@@ -1212,6 +1315,10 @@ priv fn Font.load_composite(mut f: Font, mut doc: Document, dict: u32, descendan
             if f.glyphs.len() == 0 && doc.rules.has(RULE_CID_FALLBACK) && f.has_usual_order() {
                 f.usual_order()
             }
+        } else if doc.rules.has(RULE_FONT_PROGRAM) && f.has_usual_order() {
+            // the viewer has a font of that name
+            f.cid_text = CID_TRUETYPE
+            f.usual_order()
         }
         return
     }
@@ -1260,9 +1367,10 @@ priv fn stray_stream(mut doc: Document, dict: u32) -> bool {
 /// table, "Macintosh glyph order"): the space. The printable ASCII characters follow in their order.
 const FIRST_USUAL: u32 = 3
 
-/// Whether the glyphs of a font that says nothing about its characters are numbered in the usual order.
-/// The widths tell: those of the letters of any proportional face go up and down with Helvetica's.
-priv fn Font.has_usual_order(f: Font) -> bool {
+/// How well widths go with characters: the square of the correlation with those of Helvetica, 0 for fewer than ten or where they
+/// go the other way. The widths of any proportional face go up and down with Helvetica's: they correlate at 0.7 and more, by
+/// chance less than once in a hundred fonts. A face with one width for all says nothing.
+priv fn likeness(widths: Vec<(u32, f64)>) -> f64 {
     let known: Vec<f64> = Vec.filled(128, 0.0f64)
     for g in metrics(0).glyphs {
         if g.code >= 32 && g.code < 127 {
@@ -1271,30 +1379,39 @@ priv fn Font.has_usual_order(f: Font) -> bool {
     }
     let n: f64 = 0.0
     let (sx, sy, sxx, syy, sxy) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    for (code, width) in widths {
+        if code < 32 || code >= 127 || width <= 0.0 {
+            continue
+        }
+        let x = known[code.to_u64()]
+        n += 1.0
+        sx += x
+        sy += width
+        sxx += x * x
+        syy += width * width
+        sxy += x * width
+    }
+    let vx = n * sxx - sx * sx
+    let vy = n * syy - sy * sy
+    let both = n * sxy - sx * sy
+    if n >= 10.0 && vx > 0.0 && vy > 0.0 && both > 0.0 { both * both / (vx * vy) } else { 0.0 }
+}
+
+/// Whether the glyphs of a font that says nothing about its characters are numbered in the usual order.
+priv fn Font.has_usual_order(f: Font) -> bool {
+    let widths: Vec<(u32, f64)> = []
     for r in f.ranges {
         // a range states one width for all its glyphs; long ones say nothing, nor do those behind the last character
         if r.last < r.first || r.last - r.first > 8 || r.last >= 127 {
             continue
         }
         for glyph in r.first..r.last + 1 {
-            let code = glyph + 32 - FIRST_USUAL
-            if glyph < FIRST_USUAL || code >= 127 || r.width <= 0.0 {
-                continue
+            if glyph >= FIRST_USUAL {
+                widths.push((glyph + 32 - FIRST_USUAL, r.width))
             }
-            let x = known[code.to_u64()]
-            n += 1.0
-            sx += x
-            sy += r.width
-            sxx += x * x
-            syy += r.width * r.width
-            sxy += x * r.width
         }
     }
-    let vx = n * sxx - sx * sx
-    let vy = n * syy - sy * sy
-    let both = n * sxy - sx * sy
-    // ten characters whose widths correlate at 0.7: by chance less than once in a hundred fonts
-    n >= 10.0 && vx > 0.0 && vy > 0.0 && both > 0.0 && both * both > 0.49 * vx * vy
+    likeness(widths) > 0.49
 }
 
 /// Fills `glyphs` with the usual order.

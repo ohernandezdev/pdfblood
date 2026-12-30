@@ -238,6 +238,8 @@ where pdfplumber differs from what a reader of the page would expect. `--compat 
 | `annotations` | text that filled form fields, notes, stamps and signatures show is read in its place, once (see below) |
 | `scan-trailer`, `offset-recovery`, `stream-length`, `untyped-page` | damaged files: the newest revision wins, wrong offsets and lengths are recovered, untyped pages are kept, and a page listed twice is read twice |
 | `capitals` | where the encoding of a font names a capital and its character map the small letter, as in text that was typed small and set in capitals, the capital counts: it is what the page shows. Only where all other letters of the font fit its encoding, and not in fonts whose glyphs are chosen by code (symbolic ones, Type 3, TrueType programs without a table by Unicode) |
+| `map-by-code` | the character map of a composite font goes by the codes in the text, as ISO 32000 says, and not by the numbers of the glyphs; where it plainly was written by the latter, it is read so |
+| `font-program` | where the file does not say which characters a font has: the codes of its own program count, and names or numbers of glyphs in a known order, but only when the widths of ten letters and more bear it out. What nobody can tell stays `(cid:N)` |
 | `cmap-resync` | a byte that breaks a multibyte code starts the next one instead of being dropped with it |
 | `one-byte-maps` | character maps that write one byte for a character, or the ends of a range in different lengths, are read |
 | `inline-images` | an image inside the content ends where its size or its filter says, so what follows is not lost |
