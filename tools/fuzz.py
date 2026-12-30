@@ -51,7 +51,7 @@ import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from links_test import samples as link_files
-from processes import BIN, ROOT, WINDOWS, measured
+from processes import BIN, MADE, ROOT, WINDOWS, measured
 
 if not WINDOWS:
     import resource
@@ -1415,7 +1415,7 @@ def main() -> None:
     parser.add_argument("--drawn", action="store_true", help="crowded pages")
     parser.add_argument("--numbers", action="store_true", help="numbers of any size")
     parser.add_argument("--links", action="store_true", help="links, buttons and bookmarks")
-    parser.add_argument("--keep", default=str(ROOT / "build" / "fuzz"))
+    parser.add_argument("--keep", default=str(MADE / "fuzz"))
     parser.add_argument("--only", type=int, help="write this case to --keep and stop")
     args = parser.parse_args()
 

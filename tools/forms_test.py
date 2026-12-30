@@ -9,9 +9,10 @@ import sys
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from cli_test import BIN, ROOT, WINDOWS, pdf, stream  # noqa: E402
+from cli_test import BIN, WINDOWS, pdf, stream  # noqa: E402
+from processes import MADE  # noqa: E402
 
-WORK = ROOT / "build" / "forms"
+WORK = MADE / "forms"
 failures: list[str] = []
 checks = 0
 

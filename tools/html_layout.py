@@ -20,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CASES = ROOT / "tests" / "html_layout"
 EXPECTED = CASES / "expected.json"
-DUMP = os.environ.get("PDFBLOOD_LAYOUT_DUMP", str(ROOT / "build" / "layout_dump"))
+DUMP = [os.environ.get("PDFBLOOD_PROBES", str(ROOT / "build" / "probes")), "layout"]
 CLOSE = 0.5
 
 PLACES = """() => {
@@ -172,7 +172,7 @@ def words(chars: list) -> list:
 
 def dumped(html: str, *args: str) -> tuple[object, str]:
     try:
-        p = subprocess.run([DUMP, *args], input=html.encode(), capture_output=True, timeout=3)
+        p = subprocess.run([*DUMP, *args], input=html.encode(), capture_output=True, timeout=3)
     except subprocess.TimeoutExpired:
         return None, "no answer in 3 s"
     if p.returncode != 0:

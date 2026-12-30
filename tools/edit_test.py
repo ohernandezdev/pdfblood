@@ -18,9 +18,9 @@ import traceback
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from pdf_reader import Name, Pdf, Ref  # noqa: E402
-from processes import BIN, ROOT, WINDOWS, end, interrupt, may_link, second_process  # noqa: E402
+from processes import BIN, MADE, ROOT, WINDOWS, end, interrupt, may_link, second_process  # noqa: E402
 
-WORK = ROOT / "build" / "edit"
+WORK = MADE / "edit"
 failures = []
 # a new file takes Windows some 2 ms, with somebody looking for viruses in it, and some tests make thousands
 SLOWER = 4 if WINDOWS else 1

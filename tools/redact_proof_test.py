@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Does the proof of `redact` see a text wherever it stands? Puts one into finished files at random and asks it.
 
-    blood build pdfblood.redactprobe.main -o build/redact_proof
-    python3 -I tools/redact_proof_test.py build/redact_proof [--cases 3000] [--seed 1] [--jobs 4] [--keep DIR]
+    blood build pdfblood.probes.main -o build/probes
+    python3 -I tools/redact_proof_test.py build/probes [--cases 3000] [--seed 1] [--jobs 4] [--keep DIR]
 
 A case takes a redacted file apart into its objects and puts a name or a number into one of them, or between them: as a value under
 a key that the standard has or one that nobody knows, as the key itself, into a list, a stream, a new object that nothing leads to,
@@ -243,7 +243,7 @@ def main():
         sources.append(folder / f"{name}.out.pdf")
     (folder / "texts").write_text("\n".join(VALUES))
     probe = str(pathlib.Path(o.probe).resolve())
-    ask = lambda files: subprocess.run([probe, folder / "texts", *files], capture_output=True, timeout=300).stdout.decode().split("\n")
+    ask = lambda files: subprocess.run([probe, "proof", folder / "texts", *files], capture_output=True, timeout=300).stdout.decode().split("\n")
     rng = random.Random(o.seed)
     pdfs = [Pdf(s.read_bytes()) for s in sources]
     bad = [f"untouched {s.name}: {a}" for s, a in zip(sources, ask(sources)) if a != "nothing"]
@@ -256,11 +256,12 @@ def main():
         work.append((f, sources[k].name, v, where, way))
     parts = [work[i:i + 100] for i in range(0, len(work), 100)]
     with concurrent.futures.ThreadPoolExecutor(o.jobs) as pool:
-        for part, said in zip(parts, pool.map(lambda part: ask([w[0] for w in part]), parts)):
-            answers += list(zip(part, said + ["no answer"] * (len(part) - len(said))))
         if o.redact:
             binary = str(pathlib.Path(o.redact).resolve())
             answers = list(zip(work, pool.map(lambda job: redacted(binary, job), work)))
+        else:
+            for part, said in zip(parts, pool.map(lambda part: ask([w[0] for w in part]), parts)):
+                answers += list(zip(part, said + ["no answer"] * (len(part) - len(said))))
     counts, ways = collections.Counter(), collections.defaultdict(collections.Counter)
     for (f, source, v, where, way), said in answers:
         kind = said.split(":")[0] or "no answer"

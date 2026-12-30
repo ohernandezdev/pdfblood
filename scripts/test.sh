@@ -4,12 +4,5 @@
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
 cd "$root"
-
-$CAP blood check
-$CAP blood lint > /dev/null || { $CAP blood lint; exit 1; }
-$CAP blood test
-scripts/build.sh
-for name in cases read_test links_test images_test forms_test edit_test lock_test compress_test marks_test cli_test completions_test from_html_test html_own_test; do
-  $CAP python3 -I "tools/$name.py"
-done
-echo "all of it passed"
+mkdir -p build
+exec $CAP python3 -I tools/check.py --only types,lint,test,build,cases,read,links,emphasis,images,forms,edit,lock,compress,marks,cli,completions,fromhtml,own,pii,redact "$@"
