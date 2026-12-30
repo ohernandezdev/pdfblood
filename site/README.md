@@ -58,7 +58,9 @@ In a 100 MB merge test the WASM heap grew to 601 MB. The complete job
 peaked at about 950 MB in Chromium and 1,400 MB in Firefox. WebKit under
 a virtual address space limit could reject much smaller inputs.
 Limit combined input to 100 MB, or 50 MB on small devices without
-a memory hint of at least 4 GiB. Input size alone cannot predict the cost
+a memory hint of at least 4 GiB. Firefox uses 50 MB for Markdown.
+WebKit uses 25 MB until Safari can be measured on hardware.
+Input size alone cannot predict the cost
 of decoding a file. HTML files over 1 MB bypass the editor to avoid layout
 on the main thread. Merge takes up to 50 files to keep keyboard reordering
 manageable.

@@ -44,9 +44,14 @@ const downloads = []
 // for the browser, source and download on phones and low-memory computers.
 const compact = navigator.deviceMemory <= 2 || matchMedia('(pointer: coarse)').matches
 const memory = (compact ? 1 : 4) * 2 ** 30
-// A 100 MB job can approach 1.8 GB with browser and live copies. On
-// touch devices without a memory hint, leave half that budget for other apps.
-const maxMB = compact && !(navigator.deviceMemory >= 4) ? 50 : 100
+// The browser exposes no reliable remaining memory budget. In the 0.5.1
+// probes Firefox ran out of memory converting 100 MB to Markdown. Linux
+// WebKit rejected some 50 MB inputs. Keep its cap conservative until we
+// can measure Safari. Blink also includes AppleWebKit in its user agent.
+const agent = navigator.userAgent
+const webkit = agent.includes('AppleWebKit/') && !/Chrom(e|ium)\//.test(agent)
+const deviceMB = compact && !(navigator.deviceMemory >= 4) ? 50 : 100
+const maxMB = webkit ? 25 : tool === 'markdown' && agent.includes('Firefox/') ? 50 : deviceMB
 const maxBytes = maxMB * 1_000_000
 messages.large = tr('Over ' + maxMB + ' MB. Choose less data or use the command below.', 'Más de ' + maxMB + ' MB. Elige archivos más pequeños o usa el comando de abajo.')
 get('limit').textContent = maxMB + ' MB' + (merge ? tr(' total', ' en total') : '')

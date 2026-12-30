@@ -63,7 +63,6 @@ execFileSync(process.env.PDFBLOOD_BIN || 'pdfblood',
   { cwd: out, input: require('node:crypto').randomBytes(32).toString('hex') + '\n' })
 const over = path.join(out, 'oversize.pdf')
 fs.writeFileSync(over, '')
-fs.truncateSync(over, 100000001)
 execFileSync('pdftoppm', ['-singlefile', '-jpeg', '-scale-to', '300', a, 'photo'], { cwd: out })
 fs.writeFileSync(path.join(out, 'photo.html'), '<img src="photo.jpg" style="max-width:100%;max-height:250mm">')
 fs.writeFileSync(path.join(out, 'table.html'), '<style>td{border:1px solid;padding:8px}</style><table><tr><td>Paper<td>Count<tr><td>Ivory<td>14<tr><td>White<td>7</table>')
@@ -150,6 +149,11 @@ async function exercise(context, width) {
     }
     const tool = await page.locator('body').getAttribute('data-tool')
     const label = width + '-' + route.split('/').at(-2)
+    const { hint, touch } = await page.evaluate(() => ({ hint: navigator.deviceMemory, touch: matchMedia('(pointer: coarse)').matches }))
+    const expectedMB = browserName === 'webkit' ? 25
+      : browserName === 'firefox' && tool === 'markdown' ? 50
+      : hint <= 2 || (touch && !(hint >= 4)) ? 50 : 100
+    assert.equal(parseInt(await page.locator('#limit').innerText(), 10), expectedMB, label)
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, label)
     assert.equal(await page.getByRole('heading', { level: 1 }).count(), 1)
     assert(await page.locator('#choose').innerText())
@@ -258,12 +262,14 @@ async function exercise(context, width) {
       await page.waitForSelector('#terminal:not([hidden])')
       assert.equal(await result.count(), 0)
       assert(await page.locator('#status').innerText())
-      for (const [source, hint] of [[locked, /locked|protegido/], [over, /MB/], [picture, /OCR/]]) {
+      fs.truncateSync(over, expectedMB * 1_000_000 + 1)
+      for (const [source, hint] of [[locked, /locked|protegido/], [over, new RegExp(expectedMB + ' MB')], [picture, /OCR/]]) {
         await page.locator('#reset').click()
         await file.setInputFiles(source)
         await page.waitForSelector('#terminal:not([hidden])')
         assert.equal(await result.count(), 0)
         assert.match(await page.locator('#status').innerText(), hint)
+        assert.match(await page.locator('#terminal code').innerText(), /pdfblood markdown/)
       }
     }
     if (tool === 'html') {
