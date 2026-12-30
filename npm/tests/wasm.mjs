@@ -68,6 +68,9 @@ if (Buffer.compare(await required.fromHtml('<h1>Invoice 17'), await (await impor
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'pdfblood-wasm-'))
 fs.cpSync(wasm, path.join(work, 'wasm'), { recursive: true })
+// Chromium has a rule for modules of more than 8 MB. Ours has to pass it, whatever its size is today: a section that says nothing makes it larger
+const filling = 9 << 20
+fs.appendFileSync(path.join(work, 'wasm', 'pdfblood.wasm'), Buffer.concat([Buffer.from([0, filling & 127 | 128, filling >> 7 & 127 | 128, filling >> 14 & 127 | 128, filling >> 21, 1, 120]), Buffer.alloc(filling - 2)]))
 fs.cpSync(path.join(here, 'wasm-calls.mjs'), path.join(work, 'wasm-calls.mjs'))
 fs.writeFileSync(path.join(work, 'run.mjs'), RUN)
 fs.writeFileSync(path.join(work, 'files.json'), packed)
@@ -180,6 +183,9 @@ const PLACES = {
 
 let failed = 0
 {
+  // in the thread of a page Chromium makes no instance of a module of more than 8 MB at once, only by and by
+  const { Instance } = WebAssembly
+  WebAssembly.Instance = function () { throw new RangeError('WebAssembly.Instance is disallowed on the main thread, if the buffer size is larger than 8MB') }
   // the first calls, all at once, make one module; one that could not be had is asked for again
   const { default: make } = await import('../wasm/core.mjs')
   let compiled = 0
@@ -207,6 +213,7 @@ let failed = 0
   for (const size of [invoice.length, 20 << 20, 45 << 20]) held.push(await small.open(padded(size), { onWarning () {} }).then((pdf) => pdf.pageCount, (error) => error.code))
   WebAssembly.Memory = Memory
   const counted = held.join() === '1,1,limit_exceeded' && sizes[0] === 100 << 20 && sizes.at(-1) === 80 << 20
+  WebAssembly.Instance = Instance
   for (const [what, right] of Object.entries({ 'the files count too': counted, 'the names of the library': same, 'a module that cannot be had': first === 'missing_program: pdfblood.wasm cannot be loaded: no network', 'one module for all': compiled === 4 && counts.every((n) => n === 1), 'no memory at all': none?.code === 'limit_exceeded' })) {
     if (!right) { failed++; console.log(`FAIL ${what}: ${first}, ${compiled}, ${counts}, ${none}, ${held}, ${sizes}`) }
   }

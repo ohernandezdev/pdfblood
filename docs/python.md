@@ -455,6 +455,7 @@ invoice.pdf 1 [['Oak shelf', '129.50'], ['Brackets', '12.00']]
   `pageNumber`, `totalPages`, `title` or `date` are filled in, and each text needs a `font-size`.
 - `tagged=True` writes the structure of the page into the PDF, for screen readers. `pdf_ua=True` also keeps to PDF/UA-1, the standard that laws on
   accessibility ask for; a page that lacks what this needs, such as a `<title>`, is refused, and the exception says what.
+- PDF/A for archives, electronic invoices and files inside the PDF are not here yet. The command has them: [`pdfblood from-html --pdf-a`, `--invoice` and `--attach`](reference.md#from-html).
 - Pictures, fonts and style sheets are read from the folder of the page and below it, and from the folders of `allow`. For a page given as
   bytes that folder is `base`, or the current directory: name an empty one when the page comes from somebody you do not trust.
 - Nothing comes from the network, and scripts do not run. What is missing from the PDF is a `PartialWarning`, what only looks different a

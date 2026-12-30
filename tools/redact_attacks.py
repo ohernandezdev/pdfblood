@@ -23,6 +23,7 @@ import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import redact_test as made  # noqa: E402
+from processes import ROOT  # noqa: E402
 from redact_test import helvetica, page_doc  # noqa: E402
 
 NAME, NUMBER = made.A
@@ -113,7 +114,7 @@ def pictures():
         note(f"rows below the last one of a picture, {how}", bool(data) and hidden not in data and hidden.lower() not in data)
         data = redact(picture_page(gray + "/Filter/FlateDecode", zlib.compress(rows) + hidden), "behind", *(extra or ["--text", NAME]))
         note(f"bytes behind the end of packed pixels, {how}", bool(data) and hidden.lower() not in data)
-        d = re.search(rb"\xff\xd8\xff.*?\xff\xd9(?=\s*endstream)", (made.ROOT / "tests" / "pictures" / "jpeg.pdf").read_bytes(), re.S)
+        d = re.search(rb"\xff\xd8\xff.*?\xff\xd9(?=\s*endstream)", (ROOT / "tests" / "pictures" / "jpeg.pdf").read_bytes(), re.S)
         if d:
             d = d[0]
             wide, high = (int.from_bytes(re.search(rb"\xff[\xc0-\xc2]..." + rb"(....)", d, re.S)[1][k:k + 2], "big") for k in (2, 0))

@@ -11,22 +11,26 @@ import sys
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from cli_test import BIN, ROOT, pdf, stream  # noqa: E402
+from cli_test import pdf, stream  # noqa: E402
+from groups import main  # noqa: E402
+from processes import BIN, MADE, ROOT, ran  # noqa: E402
 
-WORK = ROOT / "build" / "pii"
+WORK = MADE / "pii"
 failures: list[str] = []
 checks = 0
+LONG = ("limits_of_fields", "limits_said", "limits", "long_words", "long_words_2", "long_words_3")
 
 
 def check(name: str, got, want) -> None:
     global checks
     checks += 1
     if got != want:
-        failures.append(f"{name}: got {str(got)[:600]}\n      not {str(want)[:600]}")
+        failures.append(name)
+        print(f"FAIL {name}: got {str(got)[:600]}\n      not {str(want)[:600]}")
 
 
 def run(*args, status: int = 0, given: bytes = b""):
-    r = subprocess.run([BIN, "pii", *map(str, args)], capture_output=True, input=given, timeout=60)
+    r = ran(["pii", *map(str, args)], given)
     check(f"status of {args[1:]}", r.returncode, status)
     return r.stdout.decode(), r.stderr.decode()
 
@@ -66,7 +70,7 @@ def utf16(value: str) -> bytes:
 
 def letters_in(path, found: dict, key: str) -> str:
     """The characters of the page of which more than half lies in the boxes of a find."""
-    r = subprocess.run([BIN, "chars", str(path), "--json"], capture_output=True, timeout=60)
+    r = ran(["chars", str(path), "--json"])
     out = ""
     for c in json.loads(r.stdout)["pages"][found["page"] - 1]["chars"]:
         for x0, top, x1, bottom in found[key]:
@@ -387,9 +391,9 @@ def output() -> None:
     broken = save("broken.pdf", pages(lines((30, 750, "SSN: 219-09-9998"))).replace(b" Tj ET", b" Tj (cut ")[:-40])
     check("damage is said", "error" in finds(broken, status=6), True)
     for args in (["--types", "nonsense"], ["--profile", "gdpr"], ["--sure", "very"], ["--text", " "], ["--csv"], ["--text-file", "nowhere.txt"]):
-        r = subprocess.run([BIN, "pii", str(path), *args], capture_output=True, timeout=60)
+        r = ran(["pii", str(path), *args])
         check(f"refused {args}", (r.returncode in (2, 3), r.stdout, r.stderr.startswith(b"pdfblood: error[")), (True, b"", True))
-    r = subprocess.run([BIN, "text", str(path), "--types", "ssn"], capture_output=True, timeout=60)
+    r = ran(["text", str(path), "--types", "ssn"])
     check("only for pii", r.returncode, 2)
 
 
@@ -412,8 +416,8 @@ def guesses() -> None:
     check("nor does another profile", [f["value"] for f in finds(path, "--profile", "court")["findings"] if f["sure"] == "low"], [])
     out = WORK / "guesses-out.pdf"
     for profile, left, words in (("hipaa", False, "1 page has one to three places that may be personal data"), ("all", True, "2 pages have one to three places each that may be personal data and are in no find")):
-        r = subprocess.run([BIN, "redact", str(path), "--profile", profile, "-o", str(out), "--force"], capture_output=True, timeout=60)
-        text = subprocess.run([BIN, "text", str(out), "--pages", "1"], capture_output=True, timeout=60).stdout.decode()
+        r = ran(["redact", str(path), "--profile", profile, "-o", str(out), "--force"])
+        text = ran(["text", str(out), "--pages", "1"]).stdout.decode()
         check(f"redact, {profile}", (r.returncode, "219099998" in text, "Halloran" in text, "1,204.50" in text), (0, left, left, True))
         check(f"redact says so, {profile}", words in r.stderr.decode(), True)
     row = lambda y, *cells: [(x, y, t) for x, t in zip((30, 200, 320, 450), cells)]
@@ -638,7 +642,7 @@ def refused() -> None:
     member = lines((30, 740, "Name"), (200, 740, "Member No"), (330, 740, "Telephone"), *((x, 726 - 14 * i, v) for i, (n, _, _) in enumerate(people * 2) for x, v in ((30, n), (200, f"W88412{i}77{i}"), (330, f"(217) 555-010{i}"))))
     short, long = (brief(finds(save("long.pdf", pages(*[lines((30, 740, "The rest of the page is plain."))] * k, member)))) for k in (5, 24))
     check("a list at the end of a long file", [v for v in short if v not in long], [])
-    check("and a note says how it was read", b"many pages and no sure number" in subprocess.run([BIN, "pii", str(save("report.pdf", pages(*[lines((30, 740, "The rest of the page is plain."))] * 24)))], capture_output=True, timeout=60).stderr, True)
+    check("and a note says how it was read", b"many pages and no sure number" in ran(["pii", str(save("report.pdf", pages(*[lines((30, 740, "The rest of the page is plain."))] * 24)))]).stderr, True)
     # more bookmarks than an object has levels: each hangs on the one before
     count = 900
     marks = [b"<< /Type /Outlines /First 5 0 R /Last %d 0 R /Count %d >>" % (4 + count, count)] + [b"<< /Title (%s) /Parent 4 0 R%s >>" % (b"Phone 217-555-0143" if i == count - 1 else b"Part", b"" if i == count - 1 else b" /Next %d 0 R" % (6 + i)) for i in range(count)]
@@ -712,7 +716,7 @@ def strict() -> None:
     check("what stays and why", [(k["page"], [(g.get("numbers"), g.get("words"), g["kept_as"]) for g in k["groups"]]) for k in kept], [(1, [(3, None, "amounts, measures or times"), (1, None, "years"), (None, 1, "short forms")])])
     check("each with its place", [g for k in kept for g in k["groups"] if len(g["boxes"]) != (g.get("numbers") or g.get("words"))], [])
     check("only with the option", "kept" in finds(path), False)
-    rows = subprocess.run([BIN, "pii", str(path), "--strict"], capture_output=True, timeout=60).stdout.decode()
+    rows = ran(["pii", str(path), "--strict"]).stdout.decode()
     pin = finds(save("strict-pin.pdf", pages(lines(*person, (30, 660, "The PIN is 4417.")))), "--strict")["kept"]
     check("a PIN is not said to be nobody's", [g["kept_as"] for k in pin for g in k["groups"] if g.get("numbers")], ["shorter than five figures"])
     check("a line of type kept", [r.split("\t")[0] for r in rows.split("\n") if "\tkept\t" in r], ["page 1"])
@@ -723,18 +727,43 @@ def strict() -> None:
     path = save("strict-in.pdf", pages(lines(*person, (30, 660, "Tray 6601482 of Zedwick, 1,204.50 due to the Department"))))
     check("as it is without the option", [f["value"] for f in finds(path)["findings"]], ["Marisol Vandermeer", "03/14/1962", "219-09-9998"])
     out = WORK / "strict-out.pdf"
-    r = subprocess.run([BIN, "redact", str(path), "--profile", "hipaa", "--strict", "-o", str(out), "--force"], capture_output=True, timeout=60)
-    text = subprocess.run([BIN, "text", str(out)], capture_output=True, timeout=60).stdout.decode()
+    r = ran(["redact", str(path), "--profile", "hipaa", "--strict", "-o", str(out), "--force"])
+    text = ran(["text", str(out)]).stdout.decode()
     check("redact takes the same", (r.returncode, [w for w in ("6601482", "Zedwick", "Vandermeer", "1,204.50", "Department", "Tray") if w in text]), (0, ["1,204.50", "Department", "Tray"]))
 
 
-def long_words() -> None:
+LONG_WORDS = (*((w, 400_000) for w in ("A-1", "AB-12", "DR.", "N.a.", "A#", "a/A/", "Dr. ", "N@a@", "aB.A.", "NV-", "A1-", "Mr-", "Mr - ", "Mr/A.", "Name: ", "Hello-", "Gr*", "To, ", "Date-", "H/")), ("Ms#Roe#", 390_000), ("Hello 1 ", 390_000))
+
+
+def grows_slowly(work, letters: int, enough: float = 8) -> bool:
+    """Whether `work` of so many letters is done soon, or takes less than twice as long for each letter as for a fourth of them: by their square it
+    would be four times as long. A busy computer makes a run slow and not the work larger, so the least of three runs counts then."""
+    took = work(letters)
+    if took < enough:
+        return True
+    took = min(took, work(letters), work(letters))
+    return took < enough or took < 8 * min(work(letters // 4) for _ in range(3))
+
+
+def long_words(part: int = 0) -> None:
     """One word of many signs, or many short words in a row: the work grows with the letters and not with their square."""
-    for word, letters in (*((w, 400_000) for w in ("A-1", "AB-12", "DR.", "N.a.", "A#", "a/A/", "Dr. ", "N@a@", "aB.A.", "NV-", "A1-", "Mr-", "Mr - ", "Mr/A.", "Name: ", "Hello-", "Gr*", "To, ", "Date-", "H/")), ("Ms#Roe#", 390_000), ("Hello 1 ", 390_000)):
-        path = save("long-word.pdf", pages(lines((30, 740, "Patient Name: Marisol Vandermeer"), (30, 720, "SSN: 219-09-9998")) + b" BT /F1 .01 Tf 30 700 Td (" + (word * (letters // len(word))).encode() + b") Tj ET"))
-        start = time.monotonic()
-        code = subprocess.run([BIN, "pii", str(path), "--strict"], capture_output=True, timeout=120).returncode
-        check(f"{letters:,} letters of {word}", (code in (0, 6), time.monotonic() - start < 8), (True, True))
+    for word, letters in LONG_WORDS[part::3]:
+        codes = []
+
+        def work(many: int) -> float:
+            path = save("long-word.pdf", pages(lines((30, 740, "Patient Name: Marisol Vandermeer"), (30, 720, "SSN: 219-09-9998")) + b" BT /F1 .01 Tf 30 700 Td (" + (word * (many // len(word))).encode() + b") Tj ET"))
+            start = time.monotonic()
+            codes.append(ran(["pii", str(path), "--strict"], seconds=120).returncode)
+            return time.monotonic() - start
+        check(f"{letters:,} letters of {word}", (grows_slowly(work, letters), all(c in (0, 6) for c in codes)), (True, True))
+
+
+def long_words_2() -> None:
+    long_words(1)
+
+
+def long_words_3() -> None:
+    long_words(2)
 
 
 # of so many surnames with a stroke or a comma between them, how many the ordinary list and the guesses had when these tests were written
@@ -829,7 +858,7 @@ SPANISH = ("Informe de alta del paciente Marisol Vandermeer, que nació el 14 de
 def beyond_the_rules() -> None:
     """A page that is not in English, or has very many numbers and names in no find: `pii` says so, and `redact` by a profile ends with 6."""
     def redact(path, *args) -> tuple[int, str]:
-        r = subprocess.run([BIN, "redact", str(path), *args, "-o", str(WORK / "beyond-out.pdf"), "--force"], capture_output=True, timeout=60)
+        r = ran(["redact", str(path), *args, "-o", str(WORK / "beyond-out.pdf"), "--force"])
         return r.returncode, r.stderr.decode()
     spanish = save("beyond.pdf", pages(lines(*((30, 740 - 14 * i, r) for i, r in enumerate(SPANISH)))))
     found = finds(spanish, "--profile", "hipaa")
@@ -851,18 +880,26 @@ def beyond_the_rules() -> None:
     check("very many numbers", ([x.get("beyond_rules") for x in finds(many, "--profile", "court", "--sure", "high")["look"]], redact(many, "--types", "ssn")[0]), (["many"], 6))
 
 
+# 4,500 patients on one page: more dates, days, cells and pieces than were compared once
+rows = 4500
+surnames = "Johnson Davis Garcia Wilson Moore Taylor Lopez Rodriguez Martinez Hernandez Gonzalez Perez Sanchez Ramirez Torres".split()
+given = "Robert Linda James Patricia Michael Susan Karen Nancy Betty Helen Sandra Donna Carol".split()
+born = [f"{1 + i % 12:02d}/{1 + i % 28:02d}/{1940 + i % 60}" for i in range(rows)]
+
+
+def said(path, *args) -> tuple[int, str]:
+    r = ran(["pii", str(path), "--json", *args], seconds=120)
+    return r.returncode, r.stderr.decode()
+
+
+def crowded(words: list[str], step: float = 0.01) -> bytes:
+    return b"BT /F1 %.3f Tf 30 700 Td %.3f TL " % (step, 2 * step) + b" ".join(b"(%s) '" % w.encode() for w in words) + b" ET"
+
+
 def limits() -> None:
     """No limit ends a rule in silence. What a long table can reach has none any more, and the rest is said with the page."""
-    def said(path, *args) -> tuple[int, str]:
-        r = subprocess.run([BIN, "pii", str(path), "--json", *args], capture_output=True, timeout=120)
-        return r.returncode, r.stderr.decode()
-    # 4,500 patients on one page: more dates, days, cells and pieces than were compared once
-    rows = 4500
-    surnames = "Johnson Davis Garcia Wilson Moore Taylor Lopez Rodriguez Martinez Hernandez Gonzalez Perez Sanchez Ramirez Torres".split()
-    given = "Robert Linda James Patricia Michael Susan Karen Nancy Betty Helen Sandra Donna Carol".split()
     high = 10 * rows + 100
     cells = [(30, high - 30, "Name"), (200, high - 30, "Date of birth"), (330, high - 30, "Telephone"), (460, high - 30, "Member No")]
-    born = [f"{1 + i % 12:02d}/{1 + i % 28:02d}/{1940 + i % 60}" for i in range(rows)]
     for i in range(rows):
         cells += [(30, high - 45 - 10 * i, f"{surnames[i % 15]}, {given[i % 13]}"), (200, high - 45 - 10 * i, born[i]), (330, high - 45 - 10 * i, f"(217) 555-01{i % 100:02d}"), (460, high - 45 - 10 * i, f"W88{1000000 + 7 * i}")]
     path = save("limits-table.pdf", pages(lines(*cells), page=b"/MediaBox [0 0 612 %d]" % high))
@@ -874,8 +911,9 @@ def limits() -> None:
     path = save("limits-dates.pdf", pages(lines(*(c for c in cells[4:] if c[0] < 330)), page=b"/MediaBox [0 0 612 %d]" % high))
     kinds = collections.Counter(f["type"] for f in finds(path)["findings"])
     check("and without heads", kinds["birth_date"] + kinds["date"] >= rows, True)
-    def crowded(words: list[str], step: float = 0.01) -> bytes:
-        return b"BT /F1 %.3f Tf 30 700 Td %.3f TL " % (step, 2 * step) + b" ".join(b"(%s) '" % w.encode() for w in words) + b" ET"
+
+
+def limits_said() -> None:
     # more letters on a page than are compared, more pieces in a row, a long listing, and more fields. The
     # memory for a file is tried in src/pii_tests.blood: a file that fills it has eight thousand pages
     plain = lines((30, 740, "Nothing is here."))
@@ -888,11 +926,14 @@ def limits() -> None:
         check(f"said: {name}", (code, want in words, words.count("than are compared"), time.monotonic() - start < 20), (6, True, 1, True))
     kinds = collections.Counter(f["type"] for f in finds(listing)["findings"])
     check("a listing of 6,000 lines is read to its end", (kinds["ssn"], kinds["birth_date"] + kinds["date"], said(listing)[0]), (6000, 6000, 0))
+    for args in (("--profile", "hipaa"), ("--types", "ssn"), ("--strict", "--profile", "all")):
+        r = ran(["redact", str(row), *args, "-o", str(WORK / "limits-out.pdf"), "--force"], seconds=120)
+        check(f"redact {args[0]} and a limit", (r.returncode, b"page 1 has more text" in r.stderr), (6, True))
+
+
+def limits_of_fields() -> None:
     fields = save("limits-fields.pdf", pages(b"", extra=b"/AcroForm << /Fields [4 0 R] >>", more=[b"<< /FT /Tx /T (list) /Kids [%s] >>" % b" ".join(b"%d 0 R" % (5 + i) for i in range(200_100))] + [b"<< /Parent 4 0 R /T (SSN) /V (219-09-%04d) /Subtype /Widget /Rect [1 1 9 9] /P 3 0 R >>" % (1000 + i % 9000) for i in range(200_100)], page=b"/Annots [%s]" % b" ".join(b"%d 0 R" % (5 + i) for i in range(200_100))))
     check("two hundred thousand fields", (said(fields)[0], "limit" in said(fields)[1]), (6, True))
-    for args in (("--profile", "hipaa"), ("--types", "ssn"), ("--strict", "--profile", "all")):
-        r = subprocess.run([BIN, "redact", str(row), *args, "-o", str(WORK / "limits-out.pdf"), "--force"], capture_output=True, timeout=120)
-        check(f"redact {args[0]} and a limit", (r.returncode, b"page 1 has more text" in r.stderr), (6, True))
 
 
 def speakers() -> None:
@@ -911,8 +952,8 @@ def speakers() -> None:
         check(f"{label} and a name", brief(finds(save("second.pdf", pages(lines((30, 740, label), (200, 740, "Ottavian Zedwick"), (30, 700, "The rest of the page is plain."))))))[:1], ["name:Ottavian Zedwick"])
 
 
-def nothing_lost() -> None:
-    """On every page that these tests made and that has three finds of a person: each day and each number of five figures and more
+def finish() -> None:
+    """After each group: on every page that it made and that has three finds of a person: each day and each number of five figures and more
     stands in the list with --sure low."""
     form = re.compile(r"(?<![\w.$,])(?:\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|[A-Z]{0,4}\d[\d-]{4,}[A-Z]{0,2})(?![\w%]|[.,]\d)")
     lost, missed = [], []
@@ -920,11 +961,11 @@ def nothing_lost() -> None:
         # "OWNER-TAXID 270-278" says where a field stands in its record
         if path.name == "fields-listed.pdf":
             continue
-        out = subprocess.run([str(BIN), "pii", str(path), "--json", "--show", "--sure", "low"], capture_output=True, text=True).stdout
+        out = ran(["pii", str(path), "--json", "--show", "--sure", "low"]).stdout.decode()
         if not out.startswith("{"):
             continue
         found = json.loads(out)["findings"]
-        strict = json.loads(subprocess.run([str(BIN), "pii", str(path), "--json", "--show", "--strict"], capture_output=True, text=True).stdout)["findings"]
+        strict = json.loads(ran(["pii", str(path), "--json", "--show", "--strict"]).stdout.decode())["findings"]
         for page in {f["page"] for f in found if f["page"]}:
             own = [f for f in found if f["page"] == page]
             if sum(f["sure"] != "low" and f["type"] in ("ssn", "birth_date", "mrn", "health_plan", "driver_license", "medicaid", "medicare") for f in own) < 3:
@@ -932,7 +973,7 @@ def nothing_lost() -> None:
             hard = " ".join("".join(c for c in f["value"] if c.isalnum()) for f in strict if f["page"] == page)
             missed += [(path.name, f["value"]) for f in own if f["in"] == "page" and "".join(c for c in f["value"] if c.isalnum()) not in hard]
             letters = " ".join("".join(c for c in f["value"] if c.isalnum()) for f in own)
-            text = subprocess.run([str(BIN), "text", str(path), "--pages", str(page)], capture_output=True, text=True).stdout
+            text = ran(["text", str(path), "--pages", str(page)]).stdout.decode()
             lost += [(path.name, v) for v in form.findall(text) if sum(c.isdigit() for c in v) >= 5 and "".join(c for c in v if c.isdigit()) not in letters and "".join(c for c in v if c.isalnum()) not in letters]
     check("nothing is thrown away without a word", lost, [])
     check("what is listed is listed with --strict too", missed, [])
@@ -983,8 +1024,7 @@ def every_case_ends() -> None:
         check("every case ends", [f.name for f, fine in zip(files, pool.map(one, files)) if not fine], [])
 
 
-for part in (every_case_ends, layouts, profiles, elsewhere, names, documents, tables, looks, columns, halves, sentences, again, output, guesses, dumps, rows_and_boxes, exports_and_heads, types, refused, small_letters, strict, long_words, long_lists, ordinary_papers, spain, beyond_the_rules, limits, speakers, nothing_lost):
-    part()
-print("\n".join("FAILED " + f for f in failures))
-print(f"{checks} checks, {len(failures)} failed")
-sys.exit(1 if failures else 0)
+if __name__ == "__main__":
+    # the longest first
+    groups = sorted((every_case_ends, layouts, profiles, elsewhere, names, documents, tables, looks, columns, halves, sentences, again, output, guesses, dumps, rows_and_boxes, exports_and_heads, types, refused, small_letters, strict, long_words, long_words_2, long_words_3, long_lists, ordinary_papers, spain, beyond_the_rules, limits, limits_said, limits_of_fields, speakers), key=lambda g: g.__name__ not in LONG)
+    sys.exit(main("pii_test", "pii", [g.__name__ for g in groups]))

@@ -41,11 +41,8 @@ pub struct Source {
     page_of: Vec<u32> = []
     /// The form fields and tags of the document, and whether it had been scanned when it was opened.
     tagged: bool = false
-    /// The part of PDF/A that the document says it follows; 0 for none.
-    archive_part: u8 = 0
-    /// It says that it follows the strictest level of that, which wants tags; and that it follows PDF/UA.
-    archive_tagged: bool = false
-    accessible: bool = false
+    /// What it says that it is.
+    claims: Claims = Claims {}
     signed: bool = false
     scanned: bool = false
     /// How often it has been put into the new file already.
@@ -112,7 +109,7 @@ pub fn open_source(move bytes: SparseBytes, password: Option<Vec<u8>>, name: str
     s.search_left = 4 * s.doc.work_left
     let catalog = s.doc.catalog()
     s.tagged = s.doc.objs.dict_of(s.doc.get(catalog, "StructTreeRoot")) != 0
-    s.read_claims()
+    s.claims = read_claims(mut s.doc)
     s.base = Vec.filled(s.doc.xref.len(), 0u32)
     s.is_tree = Vec.filled(s.base.len(), false)
     for num in s.tree.nodes {
@@ -157,40 +154,6 @@ pub fn Source.version(mut s: Source, least: u8) -> (u8, u8) {
         }
     }
     (major, minor)
-}
-
-/// Metadata longer than this is not searched.
-const MOST_METADATA: u64 = 4_194_304
-
-/// Which part of PDF/A (ISO 19005) the metadata claims, as `pdfaid:part="1"` or `<pdfaid:part>1</pdfaid:part>`, and whether
-/// it claims PDF/UA (ISO 14289).
-priv fn Source.read_claims(mut s: Source) {
-    let metadata = s.doc.get(s.doc.catalog(), "Metadata")
-    if s.doc.objs.kind(metadata) != .Stream {
-        return
-    }
-    let data = s.doc.decode_stream(metadata, MOST_METADATA).data
-    let text: [u8] = data.view_of()
-    s.archive_part = first_after(text, b"pdfaid:part") { b => is_digit(b) } - '0'
-    s.archive_tagged = s.archive_part > 0 && first_after(text, b"pdfaid:conformance") { b => b >= 'A' && b <= 'Z' } == 'A'
-    s.accessible = first_after(text, b"pdfuaid:part") { b => is_digit(b) } > '0'
-}
-
-/// The first byte of a kind that stands close behind a word; `0` when there is none.
-priv fn first_after(text: [u8], word: [u8], fits: (u8) -> bool) -> u8 {
-    let at = std.bytes.find(text, 0, text.len(), word) + word.len()
-    // some programs put the value on a line of its own
-    let left: u64 = 9
-    for i in at..std.num.max(at, std.num.min(at + 200, text.len())) {
-        if fits(text[i]) {
-            return text[i]
-        }
-        left -= if is_space(text[i]) { 0 } else { 1 }
-        if left == 0 {
-            break
-        }
-    }
-    '0'
 }
 
 /// The annotations of a page, resolved, with the number of each; 0 for one that stands in the list itself.

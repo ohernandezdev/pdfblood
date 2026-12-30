@@ -3,9 +3,10 @@
 with a decryption written for this test, and files locked by six other programs (tests/locked) are opened. Run from the root of
 the repository after building ./pdfblood; words choose groups, such as `prompt refused`."""
 
+import ctypes
+import ctypes.util
 import hashlib
 import json
-import multiprocessing
 import os
 import pathlib
 import re
@@ -15,22 +16,26 @@ import struct
 import subprocess
 import sys
 import time
-import traceback
 import unicodedata
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from groups import NotHere, main  # noqa: E402
 from pdf_reader import Name, Parser, Pdf, Ref  # noqa: E402
-from processes import BIN, ROOT, WINDOWS, named_check, second_process  # noqa: E402
+from processes import BIN, MADE, ROOT, WINDOWS, named_check, second_process  # noqa: E402
 
-WORK = ROOT / "build" / "lock"
+WORK = MADE / "lock"
 LOCKED = ROOT / "tests" / "locked"
 WORD = "una clave ñ larga"
 STRONG = "correct horse battery staple"
 failures = []
+checks = 0
+LONG = ()
 
 
 def check(name, good, why=""):
+    global checks
+    checks += 1
     if not good:
         failures.append(name)
         print(f"FAIL {name}: {why}")
@@ -45,7 +50,7 @@ def run(*args, stdin=b"", **env):
     return r
 
 
-# ---- AES by FIPS 197, as plainly as it goes ----
+# ---- AES by FIPS 197, as plainly as it goes. OpenSSL does the work where there is one; this says whether it does it right ----
 
 def times(a, b):
     out = 0
@@ -112,7 +117,7 @@ def closed_block(keys, block):
     return tuple((BOX[s[i] >> 24] << 24 | BOX[s[(i + 1) % 4] >> 16 & 255] << 16 | BOX[s[(i + 2) % 4] >> 8 & 255] << 8 | BOX[s[(i + 3) % 4] & 255]) ^ keys[-1][i] for i in range(4))
 
 
-def open_chain(key, start, data):
+def plainly_opened(key, start, data):
     keys, out = spread(key), b""
     for i in range(0, len(data), 16):
         out += bytes(a ^ b for a, b in zip(opened_block(keys, data[i:i + 16]), start))
@@ -120,13 +125,57 @@ def open_chain(key, start, data):
     return out
 
 
-def close_chain(key, start, data):
+def plainly_closed(key, start, data):
     keys, out = [struct.unpack(">4I", bytes(k)) for k in spread(key)], []
     last = struct.unpack(">4I", start)
     for block in struct.iter_unpack(">4I", data):
         last = closed_block(keys, tuple(a ^ b for a, b in zip(block, last)))
         out += last
     return struct.pack(f">{len(out)}I", *out)
+
+
+def openssl():
+    """The library that Python's own hashes come from, or nothing. That of macOS ends a program that loads it."""
+    if sys.platform == "darwin":
+        return None
+    names = [str(p) for p in pathlib.Path(sys.base_prefix, "DLLs").glob("libcrypto-*.dll")] if WINDOWS else ["libcrypto.so.3", ctypes.util.find_library("crypto")]
+    for name in filter(None, names):
+        try:
+            lib = ctypes.CDLL(name)
+            for made in ("EVP_CIPHER_CTX_new", "EVP_aes_128_cbc", "EVP_aes_256_cbc"):
+                getattr(lib, made).restype = ctypes.c_void_p
+            lib.EVP_CipherInit_ex.argtypes = [ctypes.c_void_p] * 3 + [ctypes.c_char_p] * 2 + [ctypes.c_int]
+            lib.EVP_CIPHER_CTX_set_padding.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            lib.EVP_CipherUpdate.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_int), ctypes.c_char_p, ctypes.c_int]
+            lib.EVP_CIPHER_CTX_free.argtypes = [ctypes.c_void_p]
+            return lib
+        except (OSError, AttributeError):
+            continue
+    return None
+
+
+LIBRARY = openssl()
+
+
+def chain(key, start, data, close):
+    if not LIBRARY or len(key) not in (16, 32):
+        return (plainly_closed if close else plainly_opened)(key, start, data)
+    assert len(start) == 16 and len(data) % 16 == 0
+    context, out, done = LIBRARY.EVP_CIPHER_CTX_new(), ctypes.create_string_buffer(len(data) + 16), ctypes.c_int()
+    kind = LIBRARY.EVP_aes_128_cbc() if len(key) == 16 else LIBRARY.EVP_aes_256_cbc()
+    good = LIBRARY.EVP_CipherInit_ex(context, kind, None, bytes(key), bytes(start), close) and LIBRARY.EVP_CIPHER_CTX_set_padding(context, 0) \
+        and LIBRARY.EVP_CipherUpdate(context, out, ctypes.byref(done), bytes(data), len(data))
+    LIBRARY.EVP_CIPHER_CTX_free(context)
+    assert good and done.value == len(data), (good, done.value, len(data))
+    return out.raw[:len(data)]
+
+
+def open_chain(key, start, data):
+    return chain(key, start, data, 0)
+
+
+def close_chain(key, start, data):
+    return chain(key, start, data, 1)
 
 
 def unsealed(key, data):
@@ -573,7 +622,7 @@ def group_cut():
 def group_ended():
     """Ended at any moment, the new file is there exactly when it was told: whoever gives up a call can remove what it hears of."""
     if WINDOWS:
-        return
+        raise NotHere("windows_test.py anew ends programs at any moment there")
     from concurrent.futures import ThreadPoolExecutor
     (WORK / "a.pdf").write_bytes(sample())
     run("encrypt", "a.pdf", "-o", "locked.pdf", PDFBLOOD_PASSWORD=STRONG)
@@ -617,7 +666,7 @@ def group_between():
     """Ended exactly between the moment when the new file has its name and the one when somebody is told of it: there the program waits for
     ever when it has a note and nobody reads standard error."""
     if WINDOWS:
-        return
+        raise NotHere("windows_test.py named ends programs in the instant before it there")
     (WORK / "a.pdf").write_bytes(sample())
     for old in (False, True):
         for number, whom in ((signal.SIGTERM, "first"), (signal.SIGTERM, "second"), (signal.SIGKILL, "first"), (signal.SIGKILL, "second"), (None, "nobody")):
@@ -671,14 +720,22 @@ def group_named():
     run("decrypt", "a.pdf", "-o", "whole.pdf")
     env = {k: v for k, v in os.environ.items() if not k.startswith("PDFBLOOD_")}
     # On Linux the instant is too short to be hit: strace has the program wait behind it. tools/windows_test.py hits it without help
-    slow = [shutil.which("strace") or "", "-f", "-qq", "-o", os.devnull, "-e", "trace=link,linkat,rename,renameat,renameat2", "-e", "inject=link,linkat,rename,renameat,renameat2:delay_exit=100000"]
+    slow = [shutil.which("strace") or "", "-f", "-qq", "-o", os.devnull, "-e", "trace=link,linkat,rename,renameat,renameat2", "-e", "inject=link,linkat,rename,renameat,renameat2:delay_exit=300000"]
     if not slow[0] or subprocess.run([*slow, str(BIN), "decrypt", "a.pdf", "-o", "tried.pdf"], cwd=WORK, env=env, capture_output=True).returncode != 0:
-        print("NOT TRIED: a program that is ended in the instant in which its file gets the name, which needs strace")
-        return
+        raise NotHere("a program that is ended in the instant in which its file gets the name, which needs strace")
     (WORK / "tried.pdf").unlink()
-    wrong, seen = named_check(WORK, [([*slow, str(BIN), "decrypt", "a.pdf"], (WORK / "whole.pdf").read_bytes())], env, 10)
+    wrong, seen, hit = [], {}, 0
+    # on a PC with much to do the end can come late: then there are more turns, until as many as ever have hit
+    for _ in range(5):
+        bad, went = named_check(WORK, [([*slow, str(BIN), "decrypt", "a.pdf"], (WORK / "whole.pdf").read_bytes())], env, 10)
+        wrong += bad
+        for state, n in went.items():
+            seen[state] = seen.get(state, 0) + n
+            hit += n * (state != "done before")
+        if hit >= 15:
+            break
     check("it is whole or not there, and what is said is true", not wrong, (len(wrong), wrong[:3]))
-    check("most were ended in that instant", seen.get("done before", 0) <= 5, seen)
+    check("many were ended in that instant", hit >= 15, seen)
     check("nothing else is left", sorted(os.listdir(WORK)) == ["a.pdf", "whole.pdf"], (os.listdir(WORK), seen))
 
 
@@ -796,7 +853,7 @@ def group_missing():
 def group_many_signatures():
     """The work grows with the number of signatures in one object and not with its square. The catalog is packed, so that a small file has them."""
     if WINDOWS:
-        return
+        raise NotHere("Windows does not tell the time of the processor in this way")
     import resource
 
     def work(command, source, out):
@@ -890,7 +947,7 @@ def group_refused():
 def group_prompt():
     """What is typed on a terminal."""
     if WINDOWS:
-        return
+        raise NotHere("windows_test.py prompt types in a console there")
     import pty
     import select
 
@@ -969,25 +1026,22 @@ def group_prompt():
     check("three tries", code == 5 and not (WORK / "t5.pdf").exists(), (code, shown))
 
 
-def one_group(name):
-    global WORK
-    WORK = WORK / name
-    shutil.rmtree(WORK, ignore_errors=True)
-    WORK.mkdir(parents=True)
-    try:
-        globals()["group_" + name]()
-    except Exception:
-        failures.append(name)
-        traceback.print_exc()
-    shutil.rmtree(WORK, ignore_errors=True)
-    return len(failures)
+def group_cipher():
+    """The cipher of this test itself: FIPS 197, appendix C, and OpenSSL beside the plain one."""
+    plain = bytes.fromhex("00112233445566778899aabbccddeeff")
+    for size, want in ((16, "69c4e0d86a7b0430d8cdb78070b4c55a"), (32, "8ea2b7ca516745bfeafc49904b496089")):
+        key = bytes(range(size))
+        for name, close, open_ in (("plainly", plainly_closed, plainly_opened), ("as used", close_chain, open_chain)):
+            check(f"AES-{8 * size}, {name}", close(key, bytes(16), plain).hex() == want and open_(key, bytes(16), bytes.fromhex(want)) == plain)
+        for n in (1, 2, 40):
+            start, data = os.urandom(16), os.urandom(16 * n)
+            closed = plainly_closed(key, start, data)
+            check(f"AES-{8 * size}, {n} blocks, both", close_chain(key, start, data) == closed and open_chain(key, start, closed) == plainly_opened(key, start, closed) == data)
+    print("lock tests: AES of " + ("OpenSSL, compared with the one written here" if LIBRARY else "this test"))
 
 
 if __name__ == "__main__":
-    # FIPS 197, appendix C.1: the cipher of this test itself
-    KEY, PLAIN = bytes(range(16)), bytes.fromhex("00112233445566778899aabbccddeeff")
-    assert close_chain(KEY, bytes(16), PLAIN).hex() == "69c4e0d86a7b0430d8cdb78070b4c55a" and open_chain(KEY, bytes(16), close_chain(KEY, bytes(16), PLAIN)) == PLAIN
-    with multiprocessing.Pool(4, maxtasksperchild=1) as pool:
-        failed = sum(pool.map(one_group, sys.argv[1:] or [k[6:] for k in globals() if k.startswith("group_")], chunksize=1))
-    print("lock tests: " + (f"{failed} failed" if failed else "all good"))
-    sys.exit(1 if failed else 0)
+    groups = [k for k in globals() if k.startswith("group_")]
+    # the longest first
+    groups.sort(key=lambda g: g[6:] not in LONG)
+    sys.exit(main("lock_test", "lock tests", groups, "group_"))

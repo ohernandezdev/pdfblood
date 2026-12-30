@@ -43,6 +43,8 @@ pub struct Person {
     forms: Vec<u32> = []
     /// The whole name stands in the paper, so its first letter with the surname means the same person there.
     present: bool = false
+    /// Of a name with a hyphen that was read as two: all its words. A half of it that another word is joined to is none of it.
+    halves: Vec<Vec<u32>> = []
 }
 
 /// Words with which forms ask for the parts of a name; one of the first ones has to be there.
@@ -147,16 +149,28 @@ pub fn TextLetters.is_of_another(l: TextLetters, i: u64, to: u64) -> bool {
     e >= n || l.signs_at(e) & (SIGN_COMMA | SIGN_STOP | SIGN_COLON | SIGN_ELSE | SIGN_WIDE) != 0 || !l.is_large_at(e) || l.word_end(e) == e + 1
 }
 
-/// Where a surname with the ending of a genitive ends, `Vexmoors` or `Vexmoor's`; none for another word.
-pub fn TextLetters.genitive_end(l: TextLetters, i: u64, last: Vec<u32>) -> Option<u64> {
-    let b = i + last.len()
-    if b >= l.codes.len() || last.len() < 3 || l.codes[b] != 's' || l.signs_at(b) & ~SIGN_APART != 0 || !l.begins_word(i) || b + 1 < l.codes.len() && !l.begins_word(b + 1) {
+/// Where a surname with the ending of a genitive or a plural ends, `Vexmoors` or `Vexmoor's`, and with `all` also `THE VEXMOORS` and `the Talmosses`,
+/// which are told and not taken; none for another word.
+pub fn TextLetters.genitive_end(l: TextLetters, i: u64, last: Vec<u32>, all: bool) -> Option<u64> {
+    let n = l.codes.len()
+    if i + last.len() >= n || last.len() < 3 || !l.begins_word(i) {
         return .None
     }
+    let capitals = true
     for k in 0..last.len() {
         if l.codes[i + k] != last[k] {
             return .None
         }
+        capitals = capitals && l.is_large_at(i + k)
+    }
+    let own = SIGN_APART | (if all && capitals { LETTER_IS_LARGE } else { 0 })
+    let b = i + last.len()
+    let end = last[last.len() - 1]
+    if all && (end == 's' || end == 'x' || end == 'z' || end == 'h') && b + 1 < n && l.codes[b] == 'e' && l.codes[b + 1] == 's' && l.signs_at(b) & ~own == 0 && l.signs_at(b + 1) & ~own == 0 && !l.begins_word(b) && !l.begins_word(b + 1) && (b + 2 == n || l.begins_word(b + 2)) {
+        return .Some(b + 2)
+    }
+    if l.codes[b] != 's' || l.signs_at(b) & ~own != 0 || b + 1 < n && !l.begins_word(b + 1) {
+        return .None
     }
     // the sign of the apostrophe is one character, and a blank is none
     if l.signs_at(b) & SIGN_APART != 0 && l.owners[b].to_u64() != l.owners[b - 1].to_u64() + 2 { .None } else { .Some(b + 1) }
@@ -164,7 +178,7 @@ pub fn TextLetters.genitive_end(l: TextLetters, i: u64, last: Vec<u32>) -> Optio
 
 /// Calls `each` with every surname that stands in `l`: from, to, whose, and which part of the surname: `PART_WHOLE`, from `PART_CORE` on one that counts as much,
 /// or the number of a word of it.
-pub fn Wanted.each_surname(w: Wanted, l: TextLetters, each: (u64, u64, u64, u64) -> ()) {
+pub fn Wanted.each_surname(w: Wanted, l: TextLetters, all: bool, each: (u64, u64, u64, u64) -> ()) {
     let n = l.codes.len()
     for i in 0..n {
         if !l.begins_word(i) {
@@ -179,7 +193,7 @@ pub fn Wanted.each_surname(w: Wanted, l: TextLetters, each: (u64, u64, u64, u64)
                 let p = w.people[(one & 0xffffff).to_u64()]
                 let part = (one >> 24).to_u64()
                 let letters = if part == PART_WHOLE { p.last } else if part >= PART_CORE { p.cores[part - PART_CORE] } else { p.parts[part - 1] }
-                if (part == PART_WHOLE || part >= PART_CORE) && l.genitive_end(i, letters) is .Some(e) {
+                if (part == PART_WHOLE || part >= PART_CORE) && l.genitive_end(i, letters, all) is .Some(e) {
                     each(i, e, (one & 0xffffff).to_u64(), part)
                 } else if l.has_at(i, letters) {
                     each(i, i + letters.len(), (one & 0xffffff).to_u64(), part)
@@ -519,6 +533,15 @@ pub fn Wanted.add_person(mut w: Wanted, one: ListedName, source: u32, text: u32,
             person.middles.push(letters)
         }
     }
+    for word in one.halves {
+        person.halves.push(folded_letters(std.bytes.of_str(word).view_of()))
+    }
+    if one.halves.len() > 0 && !one.last.contains(" ") {
+        // `Anna Jones` of Anna Smith-Jones
+        for f in [text, turned] {
+            w.half_forms.insert(f, who)
+        }
+    }
     for part in one.parts {
         let letters = folded_letters(std.bytes.of_str(part).view_of())
         if letters.len() >= 3 && person.parts.len() < 100 {
@@ -722,14 +745,20 @@ pub fn ListedName.with_surname_first(n: ListedName, all: bool) -> str {
 pub fn Wanted.add_listed(mut w: Wanted, l: ListedText, source: u64, word: str, keep: u64, mut added: Vec<str>, mut others: Vec<str>) -> Vec<u64> {
     let out: Vec<u64> = []
     for p in l.people {
-        let text = w.add_form(p.as_written(false), false, l.reversed, source, word, keep, mut added)
+        // `Anna Jones` of Anna Smith-Jones can stand in a paper as a part of somebody else, so its letters by themselves are no proof that something was left
+        let half: Vec<str> = []
+        let is_half = p.halves.len() > 0 && !p.last.contains(" ")
+        let text = w.add_form(p.as_written(false), false, l.reversed, source, word, keep, mut half)
         let turned = w.add_form(p.with_surname_first(false), true, l.reversed, source, word, keep, mut others)
         let forms: Vec<u32> = [text.to_u32(), turned.to_u32()]
         if p.middles.len() > 0 {
-            for one in [w.add_form(p.as_written(true), false, l.reversed, source, word, keep, mut added), w.add_form(p.with_surname_first(true), true, l.reversed, source, word, keep, mut others)] {
+            for one in [w.add_form(p.as_written(true), false, l.reversed, source, word, keep, mut half), w.add_form(p.with_surname_first(true), true, l.reversed, source, word, keep, mut others)] {
                 out.push(one)
                 forms.push(one.to_u32())
             }
+        }
+        if !is_half {
+            added.append_move(half)
         }
         out.push(text)
         out.push(turned)
@@ -787,6 +816,6 @@ pub fn Wanted.names_it(w: Wanted, path: std.path.OsPath) -> bool {
     l.add(std.bytes.of_str(whole)[from..], 0)
     let found = false
     w.each(l) { _from, _to, _which => found = true }
-    w.each_surname(l) { _i, _b, _who, part => found = found || part == PART_WHOLE }
+    w.each_surname(l, false) { _i, _b, _who, part => found = found || part == PART_WHOLE }
     found
 }

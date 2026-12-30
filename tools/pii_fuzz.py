@@ -1,6 +1,7 @@
 """Pages and strings made of pieces of labels, numbers, names and signs put together by chance: `pii` neither fails nor hangs on
 any, its JSON is whole, what it says without --show has no value in it, and --strict lists all that --sure low does.
 
+    blood build pdfblood.probes.main -o build/probes
     python3 -I tools/pii_fuzz.py [--cases 2000] [--seed 1] [--jobs 3]"""
 
 import argparse
@@ -15,9 +16,9 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from cli_test import BIN, ROOT, pdf, stream  # noqa: E402
+from cli_test import pdf, stream  # noqa: E402
+from processes import BIN, PROBES  # noqa: E402
 
-TRACE = ROOT / "build" / "pii_trace"
 PIECES = """Social Security No. SSN: # (mm/dd/yyyy) DOB Date of Birth MRN Account Number Acct. routing Card visa IBAN GB82 WEST DE89 Medicare 1EG4 TE5 MK73 NPI DEA License plate VIN
  Name Patient: Dear Mr. Mrs. Dr DR. /s/ Sincerely, Plaintiff, a minor Jane Roe ROE O'Brien Ro- Smith, John J. III Jr. the of is was P.O. Box 12 Main Street St. Apt # Springfield, IL 62701 62701-1234 New York
  Phone (212) 555-0134 +1 +44 ext. x12 1-800- 219-09-9999 219 09 219099999 12-3456789 900-70-1234 4111 1111 4111111111111111 5500-0000-0000-0004 021000021 1234567893 AB1234563 1M8GDM9AXKP042788
@@ -153,11 +154,12 @@ def one(seed):
         if gone:
             return seed, f"--strict leaves out what --sure low lists: {gone[0]['type']} {gone[0]['value']!r}, {gone[0]['why']}"
         # each number of five figures and more on a page about persons is in a find, a guess, explained or unexplained
-        if TRACE.exists():
-            lines = subprocess.run([TRACE, str(path)], capture_output=True, timeout=20).stdout.decode("utf-8", "replace").split("\n")
-            lost = [line for line in lines if "\tstate\tnothing\t" in line]
-            if lost:
-                return seed, f"a number in no state: {lost[0]}"
+        trace = subprocess.run([PROBES, "trace", str(path)], capture_output=True, timeout=20)
+        if trace.returncode:
+            return seed, f"status {trace.returncode} of the trace"
+        lost = [line for line in trace.stdout.decode("utf-8", "replace").split("\n") if "\tstate\tnothing\t" in line]
+        if lost:
+            return seed, f"a number in no state: {lost[0]}"
     return seed, None
 
 
@@ -167,6 +169,8 @@ def main() -> int:
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--jobs", type=int, default=3)
     a = p.parse_args()
+    if not pathlib.Path(PROBES).exists():
+        sys.exit(f"there is no {PROBES}: blood build pdfblood.probes.main -o build/probes")
     bad, said = 0, collections.Counter()
     with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
         for seed, trouble in pool.map(one, range(a.seed, a.seed + a.cases)):

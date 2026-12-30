@@ -10,10 +10,10 @@ import sys
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from cli_test import BIN, ROOT, pdf, stream  # noqa: E402
-from processes import may_link  # noqa: E402
+from cli_test import pdf, stream  # noqa: E402
+from processes import BIN, MADE, ROOT, may_link  # noqa: E402
 
-WORK = ROOT / "build" / "images"
+WORK = MADE / "images"
 failures: list[str] = []
 checks = 0
 

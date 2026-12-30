@@ -4,42 +4,42 @@
 A document hides a name and a number in every place that is known. After redact they are looked for in all objects, streams and
 bytes, read with the strict reader of pdf_reader.py. Its twin has another name and number, longer and with other letters,
 and has to give the same file to the last byte: then nothing in it tells anything of what was removed. Run from the root of
-the repository after building ./pdfblood; words choose groups, such as `twins places`."""
+the repository after building ./pdfblood; words choose groups, such as `twins places`, and --jobs says how many run beside each other."""
 
 import base64
 import json
-import os
 import pathlib
 import random
 import re
-import shutil
 import struct
-import subprocess
 import sys
 import time
-import traceback
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from groups import main  # noqa: E402
 from pdf_reader import Pdf, Ref  # noqa: E402
-from processes import BIN, ROOT  # noqa: E402
+from processes import MADE, ran  # noqa: E402
 
-# groups that are named can run beside others
-WORK = ROOT / "build" / "-".join(["redact", *sys.argv[1:2]])
+WORK = MADE / "redact"
 failures = []
+checks = 0
+LONG = ("test_many_covers", "test_too_many_covers", "test_exported_names", "test_covers", "test_broken_texts", "test_covers_together")
 A = ("Jane Roe", "123-45-6789")
 B = ("Maximilian Featherstonehaugh", "987-65-4321")
 LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 -.,:"
 
 
 def check(name, good, why=""):
+    global checks
+    checks += 1
     if not good:
         failures.append(name)
         print(f"FAIL {name}: {why}")
 
 
 def run(*args, stdin=None):
-    return subprocess.run([BIN, *map(str, args)], capture_output=True, cwd=WORK, input=stdin, timeout=60, env={k: v for k, v in os.environ.items() if not k.startswith("PDFBLOOD")})
+    return ran(args, stdin, folder=WORK)
 
 
 class Maker:
@@ -945,6 +945,9 @@ def test_many_covers():
     check("many covers, what is seen", all(same(x, y) for x, y in rest if not hidden(x, y)), sum(not same(x, y) for x, y in rest if not hidden(x, y)))
     under = [(x, y) for x, y in rest if hidden(x, y)]
     check("many covers, what is not", sum(same(x, y) for x, y in under) < len(under) / 20)
+
+
+def test_too_many_covers():
     page_doc(f"BT /H 12 Tf 72 700 Td ({A[0]}) Tj ET " + "70 690 m 90 690 l 95 700 l 90 720 l 70 720 l 65 700 l h W n " * 20000 + "/S sh " * 20000, resources="/Shading<</S<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 612 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[.3]/N 1>>/Extend[true true]>>>>").write("many.pdf")
     r = run("redact", "many.pdf", "--under-boxes", "-o", "many.no.pdf")
     check("too many covers", r.returncode == 4 and b"so many things" in r.stderr and not (WORK / "many.no.pdf").exists(), r.stderr)
@@ -1102,6 +1105,9 @@ def test_exported_names():
             for k, w in enumerate(stays + stays_with_middle + others):
                 doubt = w in stays or w in stays_with_middle and middle
                 gone = w in stays_with_middle and not middle
+                # a surname with a hyphen is two as well: with both of them the first letter is enough, and somebody else who has both is told
+                if "-" in S:
+                    gone, doubt = gone or w in ("{g}. {S}", "{g}. {m}. {S}"), (doubt or w == "Tomas {S}") and w not in ("{g}. {S}", "{g}. {m}. {S}")
                 r = redact(f"exports: {G}, {name}, {w}", f"way{k}.pdf", "way.out.pdf", "--text-file", "export.txt", status=6 if doubt else 0)
                 left = run("text", "way.out.pdf").stdout.decode()
                 check(f"exports: {G}, {name}, {w}, text", (S not in left) if gone else fill(w) in left and (not doubt or b"page 1" in r.stderr), (left, r.stderr))
@@ -1512,6 +1518,80 @@ def test_lines_stay():
     check("lines: heads with clips", place("lines.out.pdf") == [(249, "Exercised"), (323, "Cancelled"), (402, "Lapsed")], place("lines.out.pdf"))
 
 
+def test_surnames_by_themselves():
+    """A surname of the list that is still there is told, also when it is a word of the language: all but labels, counts, small words and other people."""
+    says = ["Dear Mr. {S},", "Mr. {S} paid the rent.", "Patient: {S}", "Attn: {S}", "{S} paid the rent.", "He met {S} there.", "Mr. {S}: I agree.", "{S}: I agree.", "MR. {U}: I agree.", "{U}: I agree.", "{U}: 12 years ago I came.", "THE WITNESS {U}: I agree.", "Mr. {S} 12", "Mr. {S} 219-09-9999",
+            "{S} 219-09-9999", "{S} 44172209 paid", "{S} (555) 010-0142", "{S} 03/14/1961", "Mr. {S}, 44, paid.", "Patient {S} 1960", "la testigo {S} 12", "Familia {S} 12", "dear mr {s},", "mr. {s} paid", "the witness {s} said so", "the {S}s paid.", "THE {U}S PAID.", "THE {U}S\\222 HOUSE", "NOTICE TO THE {U}S", "{S} & Co", "Lee, {S}, Ross", "Lady {S} 12"]
+    for given in ("Anna Miller", "Mark Price", "Al Miller", "Quillon Vexmoor"):
+        last = given.split()[1]
+        for say in says:
+            for whole in ("The lease ends soon.", f"It was signed by {given} in Boston."):
+                line = say.format(S=last, U=last.upper(), s=last.lower())
+                page_doc(f"BT /H 11 Tf 72 700 Td ({whole}) Tj 0 -30 Td ({line.replace('(', '%s(' % chr(92)).replace(')', '%s)' % chr(92))}) Tj 0 -30 Td (Please call us when it is late.) Tj ET").write("one.pdf")
+                r = run("redact", "one.pdf", "-o", "one.out.pdf", "--force", "--text", given)
+                left = run("text", "one.out.pdf").stdout.decode()
+                check(f"a surname by itself: {line}", r.returncode == 6 or r.returncode == 0 and last.lower() not in left.lower(), (r.returncode, r.stderr, left))
+    paper([(72, 700, 11, "Miller"), (240, 700, 11, "44"), (400, 700, 11, "Boston"), (72, 680, 11, "Carter"), (240, 680, 11, "31"), (400, 680, 11, "Dover")])
+    both_ways("a surname by itself: a row of cells", ["Anna Miller"], (), ("Miller",), 6)
+    for given, line in (("Mark Price", "Price: 12.50"), ("Mark Price", "PRICE: 12"), ("Mark Price", "Price: $1,250,000.00 net"), ("Mark Price", "The price is 12."), ("Mark Price", "Price: 03/14/2024"), ("Anna Page", "Page 3 of 12"), ("Anna May", "May 12, 2024"), ("Anna May", "It may be so."), ("Rose Field", "Field 3"), ("Rose Field", "the field is green")):
+        paper([(72, 700, 11, "The lease ends soon."), (72, 670, 11, line)])
+        r = redact(f"no surname: {line}", "one.pdf", "one.out.pdf", "--text", given)
+        check(f"no surname: {line}", b"alone in" not in r.stderr, r.stderr)
+    # the weak warning says which lines of the list it is about
+    paper([(72, 700, 11, "The price is high. A field is green.")])
+    r = redact("words of lines", "one.pdf", "one.out.pdf", "--text", "Ann Vexmoor", "--text", "Mark Price", "--text", "Rose Field")
+    check("words of lines", b"single words of the removed texts still stand on page 1: number 2, 3 in the order given;" in r.stderr, r.stderr)
+
+
+def test_half_a_surname():
+    """A half of a surname with a hyphen goes with the first name, but never when another word is joined to it: that is somebody else, and is told."""
+    dashes = ("-", "\\226", "\\227", " - ", " \\226 ", "-) Tj 0 -14 Td (")
+    others = [t.format(d=d) for d in dashes for t in ("Smith{d}Brown A came", "A. Smith{d}Brown came", "Mr. Smith{d}Brown came", "A. Jones{d}Brown came", "Brown{d}Smith A came", "Anna Smith{d}Brown came", "Anna Jones{d}Brown came", "Smith{d}Brown, Anna", "Brown{d}Smith, Anna", "ANNA SMITH{d}BROWN CAME")] + [
+        "Anna Smith Brown came", "Smith Vexmoor, Anna", "Anna Smith-Browning came", "Anna Smith-led work"]
+    whole = "It was signed by Anna Smith-Jones in Boston."
+    for given in ("Anna Smith-Jones", "Smith-Jones, Anna"):
+        for line in others:
+            for head in (whole, "The lease ends soon."):
+                page_doc(f"BT /H 11 Tf 72 700 Td ({head}) Tj 0 -40 Td ({line}) Tj 0 -40 Td (Nothing else.) Tj ET").write("one.pdf")
+                before = run("text", "one.pdf").stdout.decode().split("\n", 1)[1]
+                r = redact(f"half a surname: {line}", "one.pdf", "one.out.pdf", "--text", given, status=6)
+                left = run("text", "one.out.pdf").stdout.decode()
+                check(f"half a surname: {line}, text", left.split() [-len(before.split()):] == before.split(), (left, before))
+        for line, gone in (("Anna Smith came", "Smith"), ("Smith, Anna came", "Smith"), ("Anna Jones came", "Jones"), ("ANNA SMITH PAID THE RENT", "SMITH"), ("Anna Smith's house", "Smith"), ("Anna Smith - plaintiff", "Smith"), ("Anna Smith Jr. came", "Smith"), ("Anna Smith Jones came", "Smith"), ("Anna Jones-Smith came", "Smith")):
+            paper([(72, 700, 11, whole), (72, 660, 11, line)])
+            both_ways(f"half a surname, hers: {line}", [given], (gone,))
+    for line in ("Ana Prado Ruiz vino", "Prado Ruiz vino", "Ana Prado y Ruiz vino", "Ana Prado de Ruiz vino", "A. Prado Ruiz", "Sr. Prado Ruiz", "Ruiz Prado, Ana", "ANA PRADO RUIZ"):
+        paper([(72, 700, 11, "Firma Ana Prado-Casas."), (72, 660, 11, line)])
+        redact(f"half a surname: {line}", "one.pdf", "one.out.pdf", "--text", "Ana Prado-Casas", status=6)
+        check(f"half a surname: {line}, text", line in run("text", "one.out.pdf").stdout.decode(), run("text", "one.out.pdf").stdout)
+    paper([(72, 700, 11, "Firma Ana Prado-Casas."), (72, 660, 11, "Ana Prado y Luis Vexal vinieron")])
+    both_ways("half a surname: two people", ["Ana Prado-Casas"], ("Prado",), ("Luis Vexal",))
+
+
+def test_names_with_a_hyphen():
+    """A surname with a hyphen is one and also two, with every kind of dash on the list, and a first name too."""
+    for dash in ("-", "\u2010", "\u2011", "\u2013", "\u2212", "\u00ad"):
+        for given in (f"Anna Smith{dash}Jones", f"Vexmoor{dash}Talmoor, Anna"):
+            one, two = given.replace(", Anna", "").split()[-1].split(dash)
+            for line in (f"Dear Ms. {one},", f"Dear Ms. {two},", f"{one} paid.", f"He met {two} there.", f"A. {one}", f"Patient: {two}", f"the {one}s", f"{one.upper()}: I agree."):
+                paper([(72, 700, 11, f"It was signed by Anna {one}-{two} in Boston."), (72, 670, 11, line)])
+                r = run("redact", "one.pdf", "-o", "one.out.pdf", "--force", "--text", given)
+                left = run("text", "one.out.pdf").stdout.decode()
+                check(f"a hyphen: {ascii(given)}, {line}", r.returncode == 6 or r.returncode == 0 and one not in left and two not in left, (r.returncode, r.stderr, left))
+                check(f"a hyphen: {ascii(given)}, the whole", "signed by" in left and f"{one}-{two}" not in left, left)
+    paper([(72, 700, 11, "Anne-Marie Vexmoor came."), (72, 670, 11, "Anne Marie Vexmoor came."), (72, 640, 11, "Anne Vexmoor came."), (72, 610, 11, "Quillon Al-Talmoor and Al Orrvik came.")])
+    both_ways("a first name with a hyphen", ["Anne-Marie Vexmoor"], ("Vexmoor",), ("Talmoor",))
+    both_ways("a short piece is no surname", ["Quillon Al-Talmoor"], ("Talmoor",), ("Al Orrvik",))
+
+
+def test_long_runs():
+    """A row of dashes in a column of codes is no number too large for the program."""
+    for sign in ("-", " ", "#", "/", "."):
+        rows = [(72, 700, 11, "Name"), (240, 700, 11, "ID number")] + [(x, 680 - 14 * k, 11, t) for k in range(8) for x, t in ((72, "Anna Berg"), (240, f"AB{sign * (18 + 7 * k)}1234{k}"))]
+        paper(rows)
+        check(f"long runs of {sign}", run("pii", "one.pdf").returncode == 0 and run("redact", "one.pdf", "--types", "name,id", "-o", "one.out.pdf", "--force").returncode in (0, 6))
+
+
 def test_one_number_of_many():
     """A number goes only whole: its figures on both sides of the point stand in many others."""
     amounts = [f"{17 + 13 * i}.{37 * i % 100:02d}" for i in range(40)]
@@ -1613,6 +1693,10 @@ def test_same_name():
     both_ways("same name, told: rows between labels", both[:1], (), ("Vexmoor", "Harold"), 6, near)
     paper([(72, 740, 11, "Seen: Harold Vexmoor."), (72, 700, 11, "Mr. Vexmoor&Talmoor Ltd")])
     both_ways("same name: a firm of two", both[:1], ("Vexmoor",), ("Talmoor Ltd",))
+    # what is joined to a name and is none of it stays, also where no word behind it says so
+    for line, stay in (("Mr. Vexmoor&Talmoor came", "&Talmoor came"), ("Harold Vexmoor+Talmoor came", "+Talmoor came"), ("Harold Vexmoor-Term Residents", "-Term Residents")):
+        paper([(72, 740, 11, "Seen: Harold Vexmoor."), (72, 700, 11, line)])
+        both_ways(f"same name, joined: {line}", both[:1], ("Vexmoor",), (stay,))
     # somebody else, and words of the language
     for given, line in ((both[:1], "Brisa Vexmoor came"), (both[:1], "Vexmoor, Brisa came"), (both[:1], "B. Vexmoor came"), (["Will Grant"], "the clinic does grant this, and a grant is paid"), (["Jan Smith"], "Jane Smith came"), (both[1:], "Harold and Ann Talmoor")):
         paper([(72, 740, 11, f"1 {given[0]} 2"), (72, 700, 11, line)])
@@ -1913,7 +1997,8 @@ def test_common_words():
     """Common words of a removed text that stand somewhere by chance: small letters at the end of a line, and a word that goes on behind two blanks of other lines."""
     lines = ["a lock of the kind that is made in one piece with the", "body of the nut.", "", "Boots are made with a spring, and with three slots for the", "threads that hold it", "", "Boots again"]
     page_doc("".join(f"BT /H 11 Tf 72 {700 - 14 * i} Td ({t}) Tj ET " for i, t in enumerate(lines))).write("common.pdf")
-    redact("common words", "common.pdf", "common.out.pdf", "--text", "The Boots")
+    # `Boots` at the head of a sentence can be somebody, and is told
+    redact("common words", "common.pdf", "common.out.pdf", "--text", "The Boots", status=6)
     left = run("text", "common.out.pdf").stdout.decode()
     check("common words", left.count("the\n") == 2 and left.count("Boots") == 2, left)
     # letters that are written one by one, and strings that end within a word
@@ -2771,20 +2856,12 @@ def test_finds():
     check("court keeps four figures", "6789" in text and "45-6789" not in text, text)
 
 
-def main():
-    shutil.rmtree(WORK, ignore_errors=True)
-    WORK.mkdir(parents=True)
+def prepare():
     plain_lines(*A).write("o.pdf")
-    wanted = sys.argv[1:]
-    for name, test in list(globals().items()):
-        if name.startswith("test_") and (not wanted or name[5:] in wanted):
-            try:
-                test()
-            except Exception:
-                check(name, False, traceback.format_exc())
-    print("redact:", f"{len(failures)} failures" if failures else "all good")
-    return bool(failures)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    groups = [name for name in globals() if name.startswith("test_")]
+    # the longest first
+    groups.sort(key=lambda g: g not in LONG)
+    sys.exit(main("redact_test", "redact", groups, "test_"))

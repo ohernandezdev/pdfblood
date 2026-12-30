@@ -6,6 +6,8 @@ const HTML_FORM: str = "pdfblood from-html FILE.html -o out.pdf"
 pub const HTML_HELP: str = """
     usage: pdfblood from-html FILE.html -o OUT.pdf [--paper SIZE] [--landscape] [--margin LENGTHS] [--scale N]
                               [--header FILE] [--footer FILE] [--base DIR] [--allow DIR]... [--tagged] [--pdf-ua]
+                              [--pdf-a KIND] [--invoice FILE.xml]
+                              [--attach FILE [--attach-name NAME] [--attach-type TYPE] [--attach-relation WORD]]...
 
     Makes a PDF from a page of HTML and CSS: an invoice, a report, a letter. No browser, no scripts, no network.
 
@@ -19,6 +21,13 @@ pub const HTML_HELP: str = """
                              own folder and those below it are read
       --tagged               with the structure of the page, for screen readers: headings, lists, tables, links
       --pdf-ua               the same, and keeps to PDF/UA-1; refuses a page that lacks what this needs
+      --pdf-a KIND           a file for archives: 2b, 2u, 2a, 3b, 3u or 3a; refuses a page that has what this forbids {= 2b 2u 2a 3b 3u 3a}
+      --invoice FILE         puts an electronic invoice into the PDF, for Factur-X and ZUGFeRD, also with the XRechnung profile: XML in the syntax CII.
+                             Says where the page and the XML differ. The PDF is a PDF/A-3b, unless --pdf-a says 3u or 3a
+      --attach FILE          puts a file into the PDF; can be given again
+      --attach-name NAME     another name for the file of the --attach before it
+      --attach-type TYPE     its type, such as text/csv (default: by its ending)
+      --attach-relation WORD  what it is to the page: data, source, alternative, supplement or unspecified {= data source alternative supplement unspecified}
       --base DIR             where relative addresses begin (default: the folder of the page)
       -o, --output FILE      the new file; - is standard output
       --force                replace a file that is there; one that the page uses is never changed
@@ -39,9 +48,77 @@ pub struct HtmlOptions {
     header: Option<std.path.OsPath> = Option.None
     footer: Option<std.path.OsPath> = Option.None
     accessible: bool = false
+    archive: html.Archive = html.Archive {}
+    attached: Vec<Attached> = []
     max_memory: Option<u64> = Option.None
     /// For a page from standard input.
     due: Due = Due.Open
+}
+
+/// A file that goes into the PDF, as the command line names it.
+pub struct Attached {
+    file: std.path.OsPath
+    name: str
+    kind: str
+    /// Empty when it is not given.
+    relation: str = ""
+    invoice: bool = false
+}
+
+/// Types by the ending of a name, for files that people send with a document.
+priv const KINDS_BY_ENDING: [(str, str); 16] = [
+    (".xml", "text/xml"), (".csv", "text/csv"), (".txt", "text/plain"), (".json", "application/json"), (".pdf", "application/pdf"),
+    (".html", "text/html"), (".htm", "text/html"), (".png", "image/png"), (".jpg", "image/jpeg"), (".jpeg", "image/jpeg"), (".zip", "application/zip"),
+    (".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"), (".docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+    (".ods", "application/vnd.oasis.opendocument.spreadsheet"), (".odt", "application/vnd.oasis.opendocument.text"), (".md", "text/markdown"),
+]
+
+priv fn kind_by_ending(name: str) -> str {
+    let small = std.text.ascii_lower_str(name)
+    for (ending, kind) in KINDS_BY_ENDING {
+        if small.ends_with(ending) {
+            return kind.clone()
+        }
+    }
+    "application/octet-stream"
+}
+
+/// `text/csv`: two words of letters, digits and `-+._`, no longer than a name in a PDF may be.
+priv fn is_mime(text: str) -> bool {
+    let slash: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == '/' {
+            if slash > 0 || i == 0 || i + 1 == text.len() {
+                return false
+            }
+            slash = i
+        } else if !((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '-' || c == '+' || c == '.' || c == '_') {
+            return false
+        }
+    }
+    slash > 0 && text.len() <= 127
+}
+
+/// A name that a file can have inside a PDF: no folders, nothing that is not seen.
+priv fn can_be_enclosed(text: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < 32 || c == 127 || c == '/' || c == '\\' {
+            return false
+        }
+    }
+    text.len() > 0 && text.len() <= 1000 && text != "." && text != ".."
+}
+
+/// The name of a file without its folder.
+priv fn bare_name(path: std.path.OsPath) -> str {
+    let raw = path.view_of()
+    let from = raw.len()
+    while from > 0 && !std.path.is_sep_in(std.path.host_flavor(), raw[from - 1]) {
+        from -= 1
+    }
+    std.text.from_utf8_lossy(raw[from..])
 }
 
 pub fn is_html_command(name: str) -> bool {
@@ -149,10 +226,10 @@ pub fn parse_html_options(args: Vec<std.bytes.Bytes>) -> HtmlOptions fails { Pdf
             o.accessible = true
             continue
         }
-        let valued: [str; 10] = ["-o", "--output", "--paper", "--margin", "--base", "--allow", "--max-memory", "--scale", "--header", "--footer"]
+        let valued: [str; 16] = ["-o", "--output", "--paper", "--margin", "--base", "--allow", "--max-memory", "--scale", "--header", "--footer", "--pdf-a", "--attach", "--attach-name", "--attach-type", "--attach-relation", "--invoice"]
         let which: Option<u64> = .None
         let value: Vec<u8> = []
-        for k in 0u64..10 {
+        for k in 0u64..16 {
             if arg == valued[k] {
                 if i >= args.len() {
                     fail html_error("$arg needs a value")
@@ -201,6 +278,59 @@ pub fn parse_html_options(args: Vec<std.bytes.Bytes>) -> HtmlOptions fails { Pdf
             o.header = .Some(std.path.OsPath.from_bytes(value.view_of()))
         } else if k == 9 {
             o.footer = .Some(std.path.OsPath.from_bytes(value.view_of()))
+        } else if k == 10 {
+            let .Some(kind) = html.Archive.read(text) else { fail html_error("--pdf-a takes 2b, 2u, 2a, 3b, 3u or 3a") }
+            o.archive = kind
+        } else if k == 11 || k == 15 {
+            let path = std.path.OsPath.from_bytes(value.view_of())
+            if path.is_dash() {
+                fail html_error("${valued[k]} takes the name of a file")
+            }
+            if k == 15 {
+                for a in o.attached {
+                    if a.invoice {
+                        fail html_error("--invoice is given twice")
+                    }
+                }
+                o.attached.push(Attached { file: path, kind: "text/xml", name: "factur-x.xml", invoice: true })
+                continue
+            }
+            let name = bare_name(path)
+            o.attached.push(Attached { file: path, kind: kind_by_ending(name), name })
+        } else if k > 11 {
+            let n = o.attached.len()
+            if n == 0 {
+                fail html_error("$arg belongs to the --attach before it, and there is none")
+            }
+            if o.attached[n - 1].invoice && k != 14 {
+                fail html_error("the name and the type of an invoice in a PDF are fixed: $arg belongs behind an --attach")
+            }
+            if k == 12 {
+                if !can_be_enclosed(text) {
+                    fail html_error("--attach-name takes the name of a file, without a folder")
+                }
+                if o.attached[n - 1].kind == kind_by_ending(o.attached[n - 1].name) {
+                    o.attached[n - 1].kind = kind_by_ending(text)
+                }
+                o.attached[n - 1].name = text
+            } else if k == 13 {
+                if !is_mime(text) {
+                    fail html_error("--attach-type takes a type such as text/csv or application/pdf")
+                }
+                o.attached[n - 1].kind = text
+            } else {
+                let relations: [(str, str); 5] = [("data", "Data"), ("source", "Source"), ("alternative", "Alternative"), ("supplement", "Supplement"), ("unspecified", "Unspecified")]
+                let known = false
+                for r in relations {
+                    if text == r.0 {
+                        o.attached[n - 1].relation = r.1.clone()
+                        known = true
+                    }
+                }
+                if !known {
+                    fail html_error("--attach-relation takes data, source, alternative, supplement or unspecified")
+                }
+            }
         } else {
             let n = parse_size(text) ?? 1
             if n != 0 && n < LEAST_CEILING {
@@ -214,6 +344,27 @@ pub fn parse_html_options(args: Vec<std.bytes.Bytes>) -> HtmlOptions fails { Pdf
     }
     if !has_output {
         fail html_error("-o FILE says where the output goes")
+    }
+    if o.archive.part == 2 && o.attached.len() > 0 {
+        fail html_error("PDF/A-2 takes no files such as these; '--pdf-a 3${o.archive.name()[7..]}' does")
+    }
+    for i in 0..o.attached.len() {
+        if !can_be_enclosed(o.attached[i].name) {
+            fail html_error("--attach takes the name of a file")
+        }
+        for k in 0..i {
+            if o.attached[k].name == o.attached[i].name {
+                fail html_error("two files are to be ${quoted(o.attached[i].name)} in the PDF; --attach-name gives one of them another name")
+            }
+        }
+    }
+    for a in o.attached {
+        if a.invoice && !o.archive.is_on() {
+            o.archive = html.Archive { part: 3, level: 'B' }
+        }
+    }
+    if o.archive.level == 'A' {
+        o.page.tags = true
     }
     if turned && o.page.width < o.page.height {
         let w = o.page.width
@@ -251,6 +402,13 @@ pub fn plan_html(o: HtmlOptions, program: str, machine: u64, taken: Option<Taken
     if own is .Some(s) {
         size = s.len
         stats.push(s)
+    }
+    for a in o.attached {
+        if (try std.sys.Fs.stat_follow_os(reachable(a.file))) is .Ok(s) {
+            // it is held once as it is and once packed
+            size += s.len / 5
+            stats.push(s)
+        }
     }
     // the tree and the styles of a page take more room than its text
     let room = ceiling(o.max_memory, machine, 10 * size)
@@ -329,13 +487,48 @@ priv fn Guard.spare_inputs(g: Guard, files: Vec<std.sys.Stat>, o: HtmlOptions) n
     }
 }
 
-/// Says what a page lacks for `--pdf-ua`, and that nothing is written.
-priv fn refuse_page(lacks: html.Notes) -> PdfError needs { std.sys.Stdio } {
+/// Says what a page lacks for `--pdf-ua` and has against `--pdf-a`, and that nothing is written.
+priv fn refuse_page(o: HtmlOptions, lacks: html.Notes) -> PdfError needs { std.sys.Stdio } {
     let err = std.bytes.Bytes.new()
     let said: Vec<str> = []
     let _ = note_lines(lacks, mut err, mut said)
     write_errors(err.view_of())
+    if o.archive.is_on() {
+        let kind = "${o.archive.name()}${if o.accessible { " and PDF/UA" } else { "" }}"
+        return PdfError.new(.UnsupportedFeature, "this page cannot be a $kind file as it is; nothing was written. Without '--pdf-a'${if o.accessible { " and '--pdf-ua'" } else { "" }} it becomes a plain PDF")
+    }
     PdfError.new(.UnsupportedFeature, "this page cannot be a PDF/UA file as it is; nothing was written. '--tagged' writes it with its structure all the same")
+}
+
+/// Reads the files that go into the PDF, and the invoice among them.
+priv fn read_attached(o: HtmlOptions, mut invoice: Option<Invoice>) -> Vec<html.Enclosed> needs { Processes, std.sys.Fs, std.sys.Stdio } fails { PdfError } {
+    let files: Vec<html.Enclosed> = []
+    for a in o.attached {
+        let data = std.bytes.Bytes.new()
+        if read_input(Input { path: a.file.clone(), stdin: false, name: shown_path(a.file), due: Due.Open }, false, mut data) is .Some(e) {
+            fail e.clone()
+        }
+        let file = html.Enclosed { name: a.name.clone(), kind: a.kind.clone(), relation: if a.relation.len() > 0 { a.relation.clone() } else { "Unspecified" }, data: data.view_of().to_vec() }
+        if a.invoice {
+            let why: str = ""
+            let .Some(v) = read_invoice(file.data, mut why) else { fail PdfError.new(.UnsupportedFeature, "${shown_path(a.file)} cannot be the invoice of a PDF: $why; nothing was written") }
+            file.name = v.profile.file()
+            file.about = "Invoice as XML, ${v.profile.name()}"
+            if a.relation.len() == 0 {
+                file.relation = v.profile.relation()
+            }
+            for f in files {
+                if f.name == file.name {
+                    fail html_error("the invoice is ${quoted(file.name)} in the PDF; --attach-name gives the other file of that name another one")
+                }
+            }
+            invoice = .Some(v)
+        } else if invoice is .Some(v) && file.name == v.profile.file() {
+            fail html_error("the invoice is ${quoted(file.name)} in the PDF; --attach-name gives the other file of that name another one")
+        }
+        files.push(file)
+    }
+    files
 }
 
 /// The date where the user is, such as 2027-01-31: a form that reads the same everywhere.
@@ -376,6 +569,8 @@ priv fn make_html(o: HtmlOptions, g: Guard, today: str) -> u8 needs { Processes,
     if data.len() >= 5 && data.view_of()[0..5].eq("%PDF-") {
         fail html_error("this is a PDF already; from-html takes a page of HTML")
     }
+    let invoice: Option<Invoice> = .None
+    let files = read_attached(o, mut invoice)?
     let notes = html.Notes {}
     let ready = html.prepare(data.view_of(), o.page, mut notes)
     if ready.unknown.len() > 0 {
@@ -403,41 +598,77 @@ priv fn make_html(o: HtmlOptions, g: Guard, today: str) -> u8 needs { Processes,
         fail PdfError.new(.LimitExceeded, "this page would make more than 100000 pages of paper; nothing was written")
     }
     let count = pages.pages.len()
-    if o.page.tags {
+    let archived = o.archive.is_on()
+    if o.page.tags || archived {
         html.settle_language(ready.doc, mut ready.info)
     }
-    if o.accessible {
-        pages.tags.accessible = true
-        let lacks = html.Notes {}
-        if !html.check_tags(ready.doc, pages, ready.info, mut lacks) {
-            fail refuse_page(lacks)
-        }
-    }
-    let file = g.begin_file()?
     let running: Option<html.Running> = .None
     if framed && count > 0 {
         let page = html.PageOptions { date: today.clone(), ..o.page.clone() }
         running = .Some(html.make_running(around[0].view_of(), around[1].view_of(), page, ready.info, pages.pages[0], count, mut ready.fonts, mut notes))
     }
-    let painted = html.paint_with(ready.doc, ready.styles, ready.images, ready.loader, mut ready.fonts, pages, ready.info, mut running, PdfWriter.new(PdfWriterOptions {}), mut notes) { mut w => let _ = file.take(mut w, []) }
-    let (w, root, info) = painted
+    let lacks = html.Notes {}
     if o.accessible {
-        let lacks = html.Notes {}
-        for n in notes.list {
-            if n.text.starts_with("no font has") {
-                lacks.add(.Lost, n.text, "", 0)
+        pages.tags.accessible = true
+        let _ = html.check_tags(ready.doc, pages, ready.info, true, mut lacks)
+    } else if o.archive.level == 'A' {
+        let _ = html.check_tags(ready.doc, pages, ready.info, false, mut notes)
+    }
+    let unlike: Vec<str> = []
+    // what is wrong with the invoice comes first, and finds room however much there is to say of the page
+    let about = html.Notes {}
+    if invoice is .Some(v) {
+        ready.info.invoice = .Some(html.InvoiceMark { file: v.profile.file(), version: v.version.clone(), profile: v.profile.name() })
+        let shown = html.painted_text(pages, ready.styles)
+        // the header and the footer may hold the number
+        match move std.mem.replace(mut running, .None) {
+            .Some(r) => {
+                r.lay(1, pages.pages[0].width, pages.pages[0].height, mut ready.fonts, mut notes)
+                shown.push_bytes(html.painted_text(r.pages, r.styles))
+                running = .Some(move r)
+            }
+            .None => {}
+        }
+        let hints: Vec<str> = []
+        unlike = v.unlike(shown, mut hints)
+        note_invoice(v, unlike, hints, files, mut about)
+    }
+    ready.info.files = files
+    if archived {
+        ready.info.archive = o.archive
+        ready.info.settle()
+        let _ = html.check_archive(ready.doc, pages, ready.info, mut lacks)
+    }
+    if lacks.list.len() > 0 {
+        fail refuse_page(o, lacks)
+    }
+    let file = g.begin_file()?
+    let painted = html.paint_with(ready.doc, ready.styles, ready.images, ready.loader, mut ready.fonts, pages, ready.info, mut running, PdfWriter.new(PdfWriterOptions {}), mut notes, mut lacks) { mut w => let _ = file.take(mut w, []) }
+    let (w, root, info) = painted
+    if o.accessible || archived {
+        if notes.unwritten {
+            let named = false
+            for n in notes.list {
+                if n.text.contains("no font has") {
+                    lacks.add(.Lost, n.text, "", 0)
+                    named = true
+                }
+            }
+            if !named {
+                lacks.add(.Lost, "no font has some of the characters", "", 0)
             }
         }
         if lacks.list.len() > 0 {
             file.abandon()
-            fail refuse_page(lacks)
+            fail refuse_page(o, lacks)
         }
     }
     w.finish(root, info, [])
     let bytes = file.commit(mut w, [])?
     let err = std.bytes.Bytes.new()
     let said: Vec<str> = []
-    let status = note_lines(notes, mut err, mut said)
+    let status = note_lines(about, mut err, mut said)
+    status = std.num.max(status, note_lines(notes, mut err, mut said))
     write_errors(err.view_of())
     if !g.place.stdout {
         let out = std.bytes.Bytes.new()
@@ -456,15 +687,94 @@ priv fn make_html(o: HtmlOptions, g: Guard, today: str) -> u8 needs { Processes,
                 }
                 json_text(mut out, said[i])
             }
-            out.push_str("]}\n")
+            out.push_str("]")
+            if invoice is .Some(v) {
+                json_invoice(mut out, v, unlike)
+            }
+            out.push_str("}\n")
         } else {
             out.push_str("$name: $count ${if count == 1 { "page" } else { "pages" }}, $bytes bytes\n")
+            if invoice is .Some(v) {
+                let broken = v.broken()
+                out.push_str("invoice: ${v.profile.name()}, ${v.looked.len()} rules looked at, ${if broken == 0 { "none" } else { "$broken" }} broken. The standard has more: this is no full check\n")
+            }
         }
         if write_bytes(out.view_of()) == WRITE_FAILED {
             fail write_error("cannot write the output")
         }
     }
     status
+}
+
+/// How many rules an invoice breaks.
+priv fn Invoice.broken(v: Invoice) -> u64 {
+    let names: Vec<str> = []
+    for f in v.faults {
+        if !names.contains(f.rule) {
+            names.push(f.rule.clone())
+        }
+    }
+    names.len()
+}
+
+/// What is wrong with the invoice, and where the page differs from it.
+priv fn note_invoice(v: Invoice, unlike: Vec<str>, hints: Vec<str>, files: Vec<html.Enclosed>, mut notes: html.Notes) {
+    for f in v.faults {
+        let place = if f.line > 0 { " (line ${f.line})" } else { "" }
+        let more = if f.count > 1 { ", ${f.count} times" } else { "" }
+        notes.add(.Lost, "the invoice breaks the rule ${f.rule}: ${f.text}$place$more", "", 0)
+    }
+    for text in unlike {
+        notes.add(.Lost, "the page and the invoice do not agree: $text", "", 0)
+    }
+    for h in hints {
+        notes.add(.Unsupported, h, "", 0)
+    }
+    if v.profile == .Extended {
+        notes.add(.Unsupported, "the sums of an invoice of the profile EXTENDED are not looked at: lines, allowances and rates of the tax may add up to something else", "", 0)
+    }
+    if v.narrowed {
+        notes.add(.Unsupported, "the invoice names a set of rules within EN 16931 that is not known here; only rules of the standard itself were looked at", "", 0)
+    }
+    for f in files {
+        // chapter 6.2.2 of Factur-X; Germany takes Alternative only
+        if f.name == v.profile.file() && f.relation != v.profile.relation() && (v.profile is .Minimum | .BasicWl | .XRechnung || !(f.relation is "Data" | "Source")) {
+            notes.add(.Unsupported, "Factur-X and ZUGFeRD want the relation '${std.text.ascii_lower_str(v.profile.relation())}' for an invoice of the profile ${v.profile.name()}", "", 0)
+        }
+    }
+}
+
+/// The invoice as a member of the JSON.
+priv fn json_invoice(mut out: std.bytes.Bytes, v: Invoice, unlike: Vec<str>) {
+    out.push_str(",\"invoice\":{")
+    let day = if v.date.year > 0 { "${v.date.year}-${two_figures(v.date.month)}-${two_figures(v.date.day)}" } else { "" }
+    for (name, value) in [("profile", v.profile.name()), ("file", v.profile.file()), ("number", v.number.clone()), ("date", day), ("currency", v.currency.clone())] {
+        out.push_str(if name == "profile" { "\"" } else { ",\"" })
+        out.push_str(name)
+        out.push_str("\":")
+        json_text(mut out, value)
+    }
+    for (name, amount) in [("total", v.total), ("due", v.due)] {
+        out.push_str(",\"$name\":")
+        out.push_str(if amount is .Some(a) { "\"${amount_words(a)}\"" } else { "null" })
+    }
+    out.push_str(",\"rules\":${v.looked.len()},\"broken\":[")
+    for i in 0..v.faults.len() {
+        let f = v.faults[i]
+        out.push_str(if i > 0 { ",{\"rule\":" } else { "{\"rule\":" })
+        json_text(mut out, f.rule)
+        out.push_str(",\"text\":")
+        json_text(mut out, f.text)
+        out.push_str(",\"line\":${f.line},\"count\":${f.count}}")
+    }
+    out.push_str("],\"differs\":[")
+    for i in 0..unlike.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        json_text(mut out, unlike[i])
+    }
+    out.push_str("]}")
 }
 
 test "sizes of paper on the command line" {
@@ -474,4 +784,10 @@ test "sizes of paper on the command line" {
     assert paper_size("100pxx200px") is .Some(s) && s.0 == 100.0 && s.1 == 200.0
     assert paper_size("huge") is .None
     assert paper_margins("1in 2in") is .Some(m) && m[0] == 96.0 && m[3] == 192.0
+}
+
+test "types and names of files" {
+    assert kind_by_ending("a.CSV") == "text/csv" && kind_by_ending("a") == "application/octet-stream"
+    assert is_mime("application/vnd.ms-excel") && !is_mime("text") && !is_mime("text/a b") && !is_mime("/x") && !is_mime("a/b/c")
+    assert can_be_enclosed("Rechnung 1.xml") && !can_be_enclosed("a/b") && !can_be_enclosed("..") && !can_be_enclosed("")
 }

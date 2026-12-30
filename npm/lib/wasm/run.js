@@ -100,6 +100,8 @@ module.exports = (place) => {
   let busy = 0
   /** @type {{ engine: Engine, most: number } | null} */
   let ready = null
+  /** the end of the last call that was asked for @type {Promise<unknown>} */
+  let last = Promise.resolve()
 
   /** One for all calls; when it could not be had, the next call tries again. */
   function compiled () {
@@ -110,13 +112,22 @@ module.exports = (place) => {
     return compiling
   }
 
-  /** The instance for a call that may take so many bytes. @param {WebAssembly.Module} module @param {number} bytes */
-  function engineFor (module, bytes) {
+  /** What `work` gives, when all that was asked for before is done: each call has the engine for itself, also while it is made.
+   * @template T @param {() => Promise<T>} work @returns {Promise<T>} */
+  function inTurn (work) {
+    const mine = last.then(work)
+    last = mine.catch(() => {})
+    return mine
+  }
+
+  /** The instance for a call that may take so many bytes. Never made by `new WebAssembly.Instance`: in the thread of a page Chromium refuses
+   * that for a module of more than 8 MB. @param {WebAssembly.Module} module @param {number} bytes */
+  async function engineFor (module, bytes) {
     // four gigabytes are the most that there can be
     const most = Math.min(65536, Math.max(place.pages, Math.floor(bytes / PAGE)))
     if (ready === null || ready.most !== most) {
       const memory = new WebAssembly.Memory({ initial: place.pages, maximum: most })
-      const { exports } = new WebAssembly.Instance(module, { env: { memory } })
+      const { exports } = await WebAssembly.instantiate(module, { env: { memory } })
       const engine = /** @type {Engine} */ (/** @type {unknown} */ ({ ...exports, memory }))
       engine.__wasm_call_ctors?.()
       ready = { engine, most }
@@ -132,7 +143,7 @@ module.exports = (place) => {
 
   /** One command over files in memory.
    * @param {WebAssembly.Module} module @param {string[]} args @param {string} password @param {[string, Uint8Array][]} given @param {string | number | undefined} most */
-  function command (module, args, password, given, most) {
+  async function command (module, args, password, given, most) {
     const wanted = sizeOf(most)
     let limit = wanted === null || wanted < LEAST ? place.most : wanted
     if (wanted === null && place.whole !== undefined) {
@@ -157,7 +168,7 @@ module.exports = (place) => {
     /** @type {Engine | null} */
     let engine = null
     try {
-      engine = engineFor(module, limit)
+      engine = await engineFor(module, limit)
       const start = engine.blood_alloc(request.size, 16) >>> 0
       if (start === 0) throw new NoMemory()
       let end = start
@@ -238,13 +249,15 @@ module.exports = (place) => {
         const inside = `${this.fonts}/`
         for (const [name, data] of files.held) if (name.startsWith(inside)) given.push([`/fonts/${name.slice(inside.length)}`, data])
       }
-      const start = performance.now()
-      let answers
-      try {
-        answers = command(module, args, this.password, given, this.most)
-      } finally {
-        busy += performance.now() - start
-      }
+      const answers = await inTurn(async () => {
+        if (this.stopped) throw new PdfbloodError('stopped', 'closed')
+        const start = performance.now()
+        try {
+          return await command(module, args, this.password, given, this.most)
+        } finally {
+          busy += performance.now() - start
+        }
+      })
       const [status, out, errors, ...made] = answers
       for (let i = 0; i + 1 < made.length; i += 2) files.held.set(`${folder}/${decoder.decode(made[i])}`, /** @type {Uint8Array} */ (made[i + 1]))
       const words = decoder.decode(errors)

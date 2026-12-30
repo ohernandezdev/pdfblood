@@ -17,11 +17,13 @@ import traceback
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import edit_test  # noqa: E402
 from edit_test import Maker  # noqa: E402
 from pdf_reader import Pdf, Ref, Stream  # noqa: E402
-from processes import BIN, ROOT  # noqa: E402
+from processes import BIN, MADE, ROOT  # noqa: E402
 
-WORK = ROOT / "build" / "compress"
+# also for what `Maker` writes
+WORK = edit_test.WORK = MADE / "compress"
 PICTURES = ROOT / "tests" / "pictures"
 failures = []
 

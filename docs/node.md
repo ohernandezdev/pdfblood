@@ -408,6 +408,7 @@ await pdf.close()
 - Media queries see the whole sheet, 794 pixels for A4, as with Puppeteer and Playwright, less a `margin` that you name.
 - `tagged: true` writes the structure of the page into the PDF, for screen readers: headings, lists, tables, links and the `alt` of pictures. `pdfUa: true` also keeps to
   PDF/UA-1, the standard that laws on accessibility ask for. A page that lacks what this needs, such as a `<title>`, is refused, and the error says what.
+- PDF/A for archives, electronic invoices and files inside the PDF are not here yet. The command has them: [`pdfblood from-html --pdf-a`, `--invoice` and `--attach`](reference.md#from-html).
 - Pictures, fonts and style sheets are read from the folder of the file and below it. A string has no folder: name one with `base`, and more with
   `allow`. So a page that somebody else wrote reaches none of your files unless you say so.
 - What you have as bytes or as text needs no folder: `files: { 'style.css': css, 'images/logo.png': logo }` takes the place of `base`, with the names
@@ -752,7 +753,7 @@ cp node_modules/pdfblood-linux-x64/pdfblood dist/
 
 ## In browsers and on the edge
 
-`import { open } from 'pdfblood'` gives the same functions there, with the same results, from a WebAssembly module of 6.5 MB, 3 MB with gzip. Bundlers choose it by the
+`import { open } from 'pdfblood'` gives the same functions there, with the same results, from a WebAssembly module of 7.9 MB, 3.7 MB with gzip. Bundlers choose it by the
 conditions `browser`, `workerd` and `edge-light` of the package. `import { open } from 'pdfblood/wasm'` asks for it anywhere, also in Node.js, Bun and Deno, and with `require`.
 
 **Cloudflare Workers.** Nothing to set for `wrangler dev` and `wrangler deploy`, and no `nodejs_compat`:
@@ -778,6 +779,7 @@ What is different there:
 - **Bytes in, bytes out.** There are no files: sources, pictures and fonts are given as bytes, results come back as a `Uint8Array`, and a path is a `UsageError`.
   `split` and `extractImages` give the `data` of each part.
 - **No `encrypt` and `decrypt`**, and no `compress` with a `password`: they are refused with a `PdfbloodError` with the code `unsupported_feature`. `open` and the others take a `password` as everywhere.
+- **No PDF/A, no electronic invoices and no list of the files inside a PDF.** Only the command `pdfblood` has these.
 - **Fonts are yours to give.** The one that is built in has Latin, Greek and Cyrillic letters. For others, or for the look of your page, give `fonts` to
   `fromHtml`: `fonts: [await (await fetch('/fonts/inter.ttf')).arrayBuffer()]`. Letters that no font has are said to `onWarning`.
 - **It works in your thread**, and nothing else does meanwhile. Between two calls, and between every 32 pages of `for await`, others get their turn; only there does a

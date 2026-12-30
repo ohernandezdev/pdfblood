@@ -1,43 +1,40 @@
 """Regression cases: small PDFs in tests/cases/, each with what it must give by default and, where it
 differs, with `--compat pdfplumber`.
 
-  cases.py            run all
-  cases.py NAME       run the cases whose name contains NAME
+  cases.py                  run all
+  cases.py review_cases     these groups; --jobs says how many run beside each other
 """
 
 import json
-import os
 import pathlib
 import re
-import subprocess
 import sys
 import unicodedata
 from collections import Counter
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from processes import BIN, ROOT
+from groups import main
+from processes import MADE, ROOT, ran
 
 CASES = ROOT / "tests" / "cases"
+WORK = MADE / "cases"
 COMPAT = ["--compat", "pdfplumber"]
 
 failures: list[str] = []
-passed = 0
+checks = 0
 
 
 def run(name: str, *args: str, password: str | None = None) -> tuple[int, str, str]:
-    env = {k: v for k, v in os.environ.items() if k != "PDFBLOOD_PASSWORD"}
-    if password is not None:
-        env["PDFBLOOD_PASSWORD"] = password
-    p = subprocess.run([BIN, *args, str(CASES / f"{name}.pdf")], capture_output=True, timeout=30, env=env)
+    p = ran([*args, str(CASES / f"{name}.pdf")], seconds=30, password=password)
     return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
 
 
 def check(label: str, condition: bool, detail: object) -> None:
-    global passed
-    if condition:
-        passed += 1
-    else:
-        failures.append(f"{label}: {str(detail)[:400]}")
+    global checks
+    checks += 1
+    if not condition:
+        failures.append(label)
+        print(f"FAIL {label}: {str(detail)[:400]}")
 
 
 def page(name: str, command: str, *args: str, password: str | None = None, status: int = 0) -> dict:
@@ -719,14 +716,6 @@ def engine_cases() -> None:
     text("E37-part-gone", "first part\nlast part", "first part\nlast part", status=6, error="damaged_stream")
 
 
-def main() -> None:
-    for group in (review_cases, page_text_cases, working_cases, better_cases, damaged_cases, layout_cases, review_fix_cases, inspect_cases, look_cases, annotation_cases, engine_cases, markdown_cases, hidden_cases, table_cases, found_table_cases):
-        group()
-    for failure in failures:
-        print("FAIL", failure)
-    print(f"cases: {passed} checks passed, {len(failures)} failed")
-    sys.exit(1 if failures else 0)
-
-
 if __name__ == "__main__":
-    main()
+    groups = (review_cases, page_text_cases, working_cases, better_cases, damaged_cases, layout_cases, review_fix_cases, inspect_cases, look_cases, annotation_cases, engine_cases, markdown_cases, hidden_cases, table_cases, found_table_cases)
+    sys.exit(main("cases", "cases", [g.__name__ for g in groups]))

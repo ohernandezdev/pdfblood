@@ -15,9 +15,10 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from cli_test import BIN, ROOT  # noqa: E402
+from cli_test import BIN  # noqa: E402
+from processes import MADE  # noqa: E402
 
-WORK = ROOT / "build" / "pii"
+WORK = MADE / "pii-make"
 FIRST = """Janet Marisol Theodore Rosa Harold Anika Desmond Priya Callum Yolanda Bertrand Ximena Oswald Leticia Ruben Fiona Gustavo Ingrid Malik
  Noelle Percival Saoirse Tobias Ursula Vikram Wilhelmina Zachary Delphine Emmett Francesca José Zoë""".split()
 LAST = """Vandermeer Brinkley Delgado Whitcombe Okonkwo Srinivasan Halloran Pemberton Quintanilla Rasmussen Szymanski Thackeray Umansky Villareal
