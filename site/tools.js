@@ -212,6 +212,7 @@ async function selectFiles(list) {
     if (!merge) run()
   }
 }
+start.onclick = run
 choose.onclick = () => input.click()
 input.onchange = () => {
   selectFiles([...input.files])
