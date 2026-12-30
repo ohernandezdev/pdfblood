@@ -808,5 +808,110 @@ def signs() -> None:
     write("A39-signs", p)
 
 
-for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills, bare, notes, words, drawn, parts_in_grid, halves, skewed, half_drawn, flat, spaced, passages, signs):
+def box_rows(p: Page, y: float, edges: tuple, rows: list, high: int = 16) -> float:
+    """Rows of drawn cells from `y` down; gives the height where they end."""
+    for line in rows:
+        for x in edges:
+            p.rule(x, y, x, y - high)
+        p.rule(edges[0], y, edges[-1], y)
+        for x, t in zip(edges, line):
+            if t:
+                p.text(x + 4, y - high + 4, t)
+        y -= high
+    p.rule(edges[0], y, edges[-1], y)
+    return y
+
+
+GLOSSARY = [("Range", 1), ("Reading", 3), ("Recovery", 2), ("Result", 3), ("Sample", 2), ("Scale", 3), ("Series", 2), ("Signal", 3), ("Span", 2), ("Step", 3), ("Stock", 2), ("Trial", 3), ("Unit", 2), ("Value", 3), ("Weight", 2), ("Yield", 3), ("Zero", 2)]
+
+
+def whole() -> None:
+    """A glossary as long as its page; boxes with heads of their own in the frame of a page and by themselves; a list of code; labels that
+    cannot be cut at the rows drawn beside them."""
+    p = Page()
+    p.rule(72, 745, 540, 745)
+    p.text(76, 731, "Term")
+    p.text(200, 731, "Definition")
+    p.rule(72, 725, 540, 725)
+    y = 711
+    for name, lines in GLOSSARY:
+        p.text(76, y, name)
+        for i in range(lines):
+            p.text(200, y - 12 * i, f"{RIGHT[i]} {LEFT[i]}"[:54 if i + 1 < lines else 30].strip())
+        y -= 12 * lines + 6
+    p.rule(72, y + 8, 540, y + 8)
+    pages = [p]
+    # three tables in the frame of the page, their columns not quite below each other
+    p = Page()
+    for a, b in (((24, 24), (588, 24)), ((24, 768), (588, 768)), ((24, 24), (24, 768)), ((588, 24), (588, 768))):
+        p.rule(*a, *b)
+    y = 700
+    for k, (names, letter) in enumerate(((("Trade", "Ships", "Farms", "Roads"), "A"), (("Mines", "Mills", "Banks"), "B"), (("Towns", "Ports", "Woods", "Lakes"), "C"))):
+        x = 300 + 5 * (k % 2)
+        p.rule(72, y, 480, y)
+        p.rule(72, y - 16, 480, y - 16)
+        low = y - 16 * (len(names) + 1)
+        p.rule(72, low, 480, low)
+        for v in (72, 480):
+            p.rule(v, y, v, low)
+        for v in (x, 400):
+            p.rule(v, y - 16, v, low)
+        for i, line in enumerate((("Kind of work", "Group", "Factor"), *((n, letter, f"{k}.{70 + i}") for i, n in enumerate(names)))):
+            for v, t in zip((76, 330, 420), line):
+                p.text(v, y - 12 - 16 * i, t)
+        y = low - 11
+    pages.append(p)
+    # two boxes near each other, each with heads of its own, a text over the labels too
+    p = Page()
+    y = box_rows(p, 700, (72, 252, 342, 412), [("Place", "Votes", "Share"), ("Cast", "5,911", "22.01%")])
+    box_rows(p, y - 8, (72, 252, 342, 412), [("Name", "Votes", "Part"), ("For the tax", "2,686", "45.44%"), ("Against", "3,221", "54.49%")])
+    pages.append(p)
+    # the same heads over two columns
+    p = Page()
+    y = box_rows(p, 700, (72, 252, 412), [("Name", "Place"), ("Ana North", "Vigo"), ("Ben South", "Gijon")])
+    box_rows(p, y - 8, (72, 252, 412), [("Name", "Place"), ("Cy West", "Bilbao"), ("Di East", "Cadiz")])
+    pages.append(p)
+    p = Page()
+    for i, line in enumerate((("(0)", "st", "#1,[A]"), ("(1)", "st", "#1,[B]"), ("(2)", "ld", "[B],%r1"), ("(3)", "st", "%r1,[C]"), ("(4)", "ld", "[C],%r1"), ("(5)", "ld", "[A],%r2"), ("Assertions:",), ("A1: !(r1", "= 1 &&", "r2 = 0)"))):
+        for x, t in zip((72, 172, 252), line):
+            p.text(x, 700 - 13 * i - (12 if i == 6 else 24 if i == 7 else 0), t)
+    pages.append(p)
+    p = Page()
+    for i, line in enumerate((("(0)", "st", "#1,[A]"), ("(1)", "st", "#1,[B]"), ("(2)", "ld", "[B],%r1"), ("(3)", "st", "%r1,[C]"), ("(4)", "ld", "[C],%r1"), ("(5)", "ld", "[A],%r2"))):
+        for x, t in zip((72, 172, 252), line):
+            p.text(x, 700 - 13 * i, t)
+    pages.append(p)
+    # the rows of one column shaded one by one, by paths whose left side is not drawn; the labels have titles between them
+    p = Page()
+    for y in (720, 700, 591):
+        for x0, x1 in ((72, 222), (222, 292), (292, 362)):
+            p.rule(x0, y, x1, y)
+    p.shade(222, 687, 70, 13)
+    for i in range(1, 9):
+        y, low = 700 - 13 * i, 687 - 13 * i if i < 8 else 590
+        p.ops.append(f"0.9 0.9 1 rg 222 {y} m 292 {y} l 292 {low} l 222 {low} l f 0 g")
+    for x, t in zip((76, 226, 296), ("Name", "2022", "2021")):
+        p.text(x, 706, t)
+    for i, line in enumerate((("Work",), ("of women", "50.0", "48.0"), ("of men", "53.1", "52.1"), ("of others", "56.2", "56.2"), ("Land",), ("in farms", "59.3", "60.3"), ("in woods", "62.4", "64.4"), ("in towns", "65.5", "68.5"))):
+        y = 690 - 13 * i - (2 if i > 3 else 0)
+        p.text(76, y, line[0])
+        for x, t in zip((286, 356), line[1:]):
+            p.right(x, y, t)
+    pages.append(p)
+    # a stamp in taller letters over the line of a form, a little higher than its number
+    p = Page()
+    for i, (t, n) in enumerate((("Other credits, see the notes", 12), ("Care of children, half of it", 13), ("Credit for income that was earned, for which all papers asked", 14), ("Sum of the lines 11 to 14", 15), ("Rest, line 9 less line 15", 16), ("Paid before", 17))):
+        y = 700 - 13 * i
+        p.text(72, y, f"{n}.")
+        p.text(110, y, t[:62])
+        if n in (12, 13, 17):
+            p.text(440, y, "00")
+        if n == 14:
+            p.text(486, y + 4, "ADD", 14)
+        p.text(520, y - (1 if n == 14 else 0), str(n))
+    pages.append(p)
+    write("A42-whole", *pages)
+
+
+for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills, bare, notes, words, drawn, parts_in_grid, halves, skewed, half_drawn, flat, spaced, passages, signs, whole):
     case()
