@@ -809,12 +809,14 @@ def signs() -> None:
 
 
 def titled() -> None:
-    """A grid with a title over all of its columns: names under it, then years, then figures at once, which are no names."""
+    """A grid with a title over all of its columns: names under it, then years, then figures at once, which are no names. A year
+    is a title too, another figure is none, and a row that begins with its number names nothing."""
     pages = []
-    for lines in ((("Code", "ALL", "BI"), ("Y", "0.11", "0.05"), ("N", "0.00", "0.00")), (("Servers", "2007", "2008"), ("Closets", "1,505", "1,580"), ("Rooms", "1,512", "1,586")), (("Widget", "3.10", "4.50"), ("Gadget", "10.20", "0.99"), ("Lever", "7.00", "9.90"))):
+    names = (("Code", "ALL", "BI"), ("Y", "0.11", "0.05"), ("N", "0.00", "0.00"))
+    for title, lines in zip(["Surcharge of the year"] * 3 + ["2016", "174.572", "Versions of the text"], ((("Code", "ALL", "BI"), ("Y", "0.11", "0.05"), ("N", "0.00", "0.00")), (("Servers", "2007", "2008"), ("Closets", "1,505", "1,580"), ("Rooms", "1,512", "1,586")), (("Widget", "3.10", "4.50"), ("Gadget", "10.20", "0.99"), ("Lever", "7.00", "9.90")), names, names, (("1", "March", "First"), ("2", "April", "Second"), ("3", "June", "Third")))):
         p = Page()
         p.rule(72, 700, 372, 700)
-        p.text(160, 688, "Surcharge of the year")
+        p.text(160, 688, title)
         for x in (72, 372):
             p.rule(x, 700, x, 684)
         for i, line in enumerate(lines):

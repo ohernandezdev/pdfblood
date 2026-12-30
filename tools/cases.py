@@ -574,9 +574,9 @@ def found_table_cases() -> None:
     found("A39-signs")
     code, out, _ = run("A40-titled", "markdown", "--json")
     heads = [p["markdown"].strip().splitlines()[:3] for p in json.loads(out)["pages"]]
-    check("A40 the title of a table stands above it", heads == [["Surcharge of the year", "", "| Code | ALL | BI |"], ["Surcharge of the year", "", "| Servers | 2007 | 2008 |"], ["| Surcharge of the year |  |  |", "| --- | --- | --- |", "| Widget | 3.10 | 4.50 |"]], heads)
+    check("A40 the title of a table stands above it", heads == [["Surcharge of the year", "", "| Code | ALL | BI |"], ["Surcharge of the year", "", "| Servers | 2007 | 2008 |"], ["| Surcharge of the year |  |  |", "| --- | --- | --- |", "| Widget | 3.10 | 4.50 |"], ["2016", "", "| Code | ALL | BI |"], ["| 174.572 |  |  |", "| --- | --- | --- |", "| Code | ALL | BI |"], ["| Versions of the text |  |  |", "| --- | --- | --- |", "| 1 | March | First |"]], heads)
     code, out, _ = run("A40-titled", "tables", "--json")
-    check("A40 and stays a row of it in tables", [p["tables"][0][0] for p in json.loads(out)["pages"]] == [["Surcharge of the year", None, None]] * 3, out)
+    check("A40 and stays a row of it in tables", [p["tables"][0][0] for p in json.loads(out)["pages"]] == [["Surcharge of the year", None, None]] * 3 + [["2016", None, None], ["174.572", None, None], ["Versions of the text", None, None]], out)
     code, out, _ = run("A42-whole", "tables", "--json")
     whole = [p["tables"] for p in json.loads(out)["pages"]]
     check("A42 a glossary as long as its page", len(whole[0]) == 1 and [row[0] for row in whole[0][0]] == ["Term", "Range", "Reading", "Recovery", "Result", "Sample", "Scale", "Series", "Signal", "Span", "Step", "Stock", "Trial", "Unit", "Value", "Weight", "Yield", "Zero"] and all(row[1] for row in whole[0][0]), whole[0])
