@@ -754,7 +754,19 @@ def spaced() -> None:
             if i == 2 and title:
                 p.text(72, y - 18, title)
         pages.append(p)
-    write("A37-spaced", *pages)
+    # two boxes near each other, the second with heads of its own over the figures: two tables
+    p = Page()
+    y = 700
+    for box in ((("", "2022", "2021"), ("Farms", "298", "320"), ("Ships", "280", "297")), (("", "Net 2022", "Net 2021"), ("Levy", "26", "28"))):
+        for line in box:
+            y -= 16
+            for x, wide, t in zip((72, 192, 262), (120, 70, 120), line):
+                for a, b in (((x, y), (x + wide, y)), ((x, y + 16), (x + wide, y + 16)), ((x, y), (x, y + 16)), ((x + wide, y), (x + wide, y + 16))):
+                    p.rule(*a, *b)
+                if t:
+                    p.text(x + 4, y + 4, t)
+        y -= 8
+    write("A37-spaced", *pages, p)
 
 
 def passages() -> None:

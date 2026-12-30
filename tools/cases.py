@@ -570,7 +570,7 @@ def found_table_cases() -> None:
     check("A35 the second line of a label is no row", len(half[2]) == 1 and not any(row[0] == "forests" for row in half[2][0]), half[2])
     found("A36-flat")
     people = [["Name", "Rate", "Fields"], ["Ana North", "$350", "Trade"], ["Ben South", "$300", "Farms"], ["Cy West", "$450", "Ships"], ["Di East", "$275", "Trade"]]
-    found("A37-spaced", people, people[:3], people[3:])
+    found("A37-spaced", people, people[:3], people[3:], [["", "2022", "2021"], ["Farms", "298", "320"], ["Ships", "280", "297"]], [["", "Net 2022", "Net 2021"], ["Levy", "26", "28"]])
     code, out, _ = run("A38-passages", "tables", "--json")
     passages = [[[[(c or "")[:9] for c in row] for row in t] for t in p["tables"]] for p in json.loads(out)["pages"]]
     check("A38 long passages in four drawn columns", passages == [[[["Focus: ne", "", "", ""], ["T4", "The first", "Trials\nPl", "People"]]], []], passages)
