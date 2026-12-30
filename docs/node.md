@@ -782,6 +782,8 @@ What is different there:
 - **No PDF/A, no electronic invoices and no list of the files inside a PDF.** Only the command `pdfblood` has these.
 - **Fonts are yours to give.** The one that is built in has Latin, Greek and Cyrillic letters. For others, or for the look of your page, give `fonts` to
   `fromHtml`: `fonts: [await (await fetch('/fonts/inter.ttf')).arrayBuffer()]`. Letters that no font has are said to `onWarning`.
+  In a Worker the size of the font counts: a line of Japanese was printed with Noto Sans CJK of 19 MB, while Noto Serif CJK of 26 MB ended in `limit_exceeded`. A font of 4 to 10 MB
+  leaves room for the page.
 - **It works in your thread**, and nothing else does meanwhile. Between two calls, and between every 32 pages of `for await`, others get their turn; only there does a
   `signal` stop it. A warning about many pages comes in as many parts. In a browser, put large files into a Web Worker, which you can also end.
 - **Memory has a limit:** 1 GB in browsers and 2 GB in Node.js. In Workers and on the edge everything together may take 128 MB, and Cloudflare ends a Worker that takes more. So
