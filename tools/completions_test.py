@@ -113,7 +113,9 @@ def against_the_program() -> "tuple[dict[str, set[str]], dict[tuple[str, str], l
                 more = ["-o", str(pathlib.Path(place, "out.pdf")), "--force"] if command not in READING else []
                 if command == "redact":
                     more += ["--area", "1:0,0,9,9"]
-                answer = run(command, PDF, option, word, *more, place=place)
+                # it speaks of the file that was attached before it
+                before = ["--attach", PDF] if option == "--attach-relation" else []
+                answer = run(command, PDF, *before, option, word, *more, place=place)
                 wrong = answer.returncode == 2 and re.search(rf"{option}( takes|: unknown| does not know)", answer.stderr) is not None
                 # `explicit` needs settings too, and says so
                 check(f"{command} {option} {word}", wrong == (word == "no-such-word"), answer.stderr)
