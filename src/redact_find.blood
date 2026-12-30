@@ -53,6 +53,8 @@ const LONG_LINE: f64 = 15.0
 /// Or how many words it has to have, and how long it has to be then: a line of a narrow column.
 const LINE_WORDS: u64 = 4
 const SHORT_LINE: f64 = 8.0
+/// How far the next line of a column begins before the one over it, or behind it.
+const INDENT: f64 = 4.0
 const NEXT_LINE: f64 = 2.7
 
 /// What a sign or a blank between two letters says.
@@ -826,7 +828,7 @@ pub fn Wanted.each_place(w: Wanted, l: TextLetters, inside: bool, each: (u64, u6
                 if same && !whole && to < n && l.codes[to] >= 0x1161 && l.codes[to] <= 0x11ff {
                     continue
                 }
-                if same && whole && !inside && w.plain_names.contains(index) && l.is_of_another(i, to) {
+                if same && whole && !inside && w.plain_names.contains(index) && (l.is_of_another(i, to) || l.is_over_piece(i, to)) {
                     continue
                 }
                 if same && whole {
@@ -1753,6 +1755,9 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
     // where the line at hand begins, and how many words it has so far
     let begins = 0.0
     let words: u64 = 0
+    // the same of the part of it behind the last wide gap
+    let part = 0.0
+    let before_part: u64 = 0
     for k in 0..order.len() {
         let i = order[k]
         if l.flows && i == NEXT_PIECE && have && is_full_line(line_place(last).1 - begins, em_of(last), words) {
@@ -1790,11 +1795,23 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
                 let far = c.direction != last.direction || std.f64.abs(b.2 - a.2) > SAME_LINE * em_of(c) || b.0 - a.1 > WIDE_SPACE * em_of(c) || a.1 - b.0 > OVERLAP * em_of(c)
                 l.signs |= if far { SIGN_WIDE } else { 0 }
                 let down = (b.2 - a.2) / std.f64.max(em_of(c), 0.1)
-                l.signs |= if c.direction == last.direction && down > SAME_LINE && down < NEXT_LINE && is_full_line(a.1 - begins, em_of(c), words) { SIGN_TURN } else { 0 }
+                // the next line of the same column, and not one of a column beside it
+                let below = l.flows || std.f64.abs(b.0 - part) < INDENT * em_of(c)
+                l.signs |= if c.direction == last.direction && down > SAME_LINE && down < NEXT_LINE && below && is_full_line(a.1 - begins, em_of(c), words) { SIGN_TURN } else { 0 }
+                l.signs |= if !below && std.f64.abs(b.2 - a.2) > SAME_LINE * em_of(c) && is_full_line(a.1 - part, em_of(c), words - before_part) { SIGN_PIECE } else { 0 }
                 if c.direction != last.direction || std.f64.abs(b.2 - a.2) > SAME_LINE * em_of(c) {
                     l.signs |= SIGN_LINE
                     begins = b.0
                     words = 0
+                } else if far && !l.flows {
+                    // behind a line of prose stands the next column, and not what goes on
+                    l.signs |= if is_full_line(a.1 - part, em_of(c), words - before_part) { SIGN_PIECE } else { 0 }
+                    part = b.0
+                    before_part = words
+                }
+                if l.signs & SIGN_LINE != 0 {
+                    part = b.0
+                    before_part = 0
                 }
             } else {
                 // a narrow blank counts where the letters before it stand close
@@ -1821,6 +1838,8 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
             // a line with wide gaps is still one line
             begins = line_place(c).0
             words = 1
+            part = begins
+            before_part = 0
         }
         last = c
         before = i.to_u64()
