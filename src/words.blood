@@ -846,6 +846,96 @@ priv fn place(c: Char, frame: u8, index: u64) -> Placed {
     p
 }
 
+/// A slanted letter in the frame of its own line: its box turned back around the middle, which stays where it is.
+priv fn place_slanted(c: Char, cos: f64, sin: f64, index: u64) -> Placed {
+    let (wide, high) = (c.x1 - c.x0, c.bottom - c.top)
+    let tall = c.tall.to_f64() / 65536.0 * SLANTED_REACH * std.f64.max(wide, high)
+    let (a, b) = (std.f64.abs(cos), std.f64.abs(sin))
+    // its length along the line, seen from both sides of the box. Of lettering in perspective, whose stems stay upright while the line
+    // climbs, one is too long by as much as the other is too short
+    let long = std.f64.max(0.0, 0.5 * ((wide - tall * b) / a + (high - tall * a) / b))
+    let (x, y) = ((c.x0 + c.x1) * 0.5, (c.top + c.bottom) * 0.5)
+    let (u, v) = (x * cos - y * sin, x * sin + y * cos)
+    // fonts reach about a fifth of their size below the baseline
+    Placed { u0: u - long * 0.5, u1: u + long * 0.5, v0: v - tall * 0.5, v1: v + tall * 0.5, base: v + 0.3 * tall, em: tall, key: u - long * 0.5, index: index.to_u32(), group: 0, script: false }
+}
+
+/// A letter by itself, whichever way it runs: its middle, its length along its line and its height, and how far the line is turned
+/// there, in degrees against the clock. `.None` for vertical writing and where the page does not say it.
+priv fn lone_letter(c: Char) -> Option<(f64, f64, f64, f64, f64)> {
+    let (x, y) = ((c.x0 + c.x1) * 0.5, (c.top + c.bottom) * 0.5)
+    let turned = c.turn.to_f64() / WHOLE_TURN * 360.0
+    if c.direction == 4 {
+        if c.tall == 0 {
+            return .None
+        }
+        let angle = turned / 57.29577951308232
+        let p = place_slanted(c, std.f64.cos(angle), std.f64.sin(angle), 0)
+        return .Some((x, y, p.u1 - p.u0, p.em, turned))
+    }
+    if c.direction > 4 {
+        return .None
+    }
+    let (long, high) = if c.direction == 1 || c.direction == 3 { (c.bottom - c.top, c.x1 - c.x0) } else { (c.x1 - c.x0, c.bottom - c.top) }
+    .Some((x, y, long, high, if c.turn != 0 { turned } else { c.direction.to_f64() * 90.0 }))
+}
+
+/// The room between two letters that are drawn one after the other along a curve, in points, and by how many degrees the line turns
+/// between them; `.None` where the second does not go on with the first.
+priv fn step_on_curve(a: (f64, f64, f64, f64, f64), b: (f64, f64, f64, f64, f64)) -> Option<(f64, f64)> {
+    let bend = b.4 - a.4
+    bend = if bend > 180.0 { bend - 360.0 } else if bend < -180.0 { bend + 360.0 } else { bend }
+    let high = std.f64.min(a.3, b.3)
+    if std.f64.abs(bend) > 35.0 || std.f64.max(a.3, b.3) > 1.5 * high {
+        return .None
+    }
+    let angle = (a.4 + 0.5 * bend) / 57.29577951308232
+    let (cos, sin) = (std.f64.cos(angle), std.f64.sin(angle))
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1)
+    // at their feet: the middles, a third of the height above, are further apart where the letters lean away from each other
+    let gap = dx * cos - dy * sin - 0.5 * (a.2 + b.2) + 0.3 * high * bend / 57.29577951308232
+    if gap < -0.4 * high || gap > 1.5 * high || std.f64.abs(dx * sin + dy * cos) > 0.4 * high { .None } else { .Some((gap, bend)) }
+}
+
+/// The texts of a page that run along a curve, such as the names of rivers and streets on a map: `from..to` of its glyphs for each.
+/// They are drawn letter by letter, each turned a little further than the one before.
+priv fn find_curves(chars: [Char], skip: Vec<bool>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < chars.len() {
+        let from = i
+        i += 1
+        if skip[from] {
+            continue
+        }
+        let .Some(last) = lone_letter(chars[from]) else { continue }
+        // how far it has turned so far, the least and the most of that, and at how many places
+        let (turned, least, most) = (0.0f64, 0.0f64, 0.0f64)
+        let bends: u64 = 0
+        while i < chars.len() && !skip[i] && chars[i].font == chars[from].font {
+            let .Some(next) = lone_letter(chars[i]) else { break }
+            let .Some(step) = step_on_curve(last, next) else { break }
+            turned += step.1
+            least = std.f64.min(least, turned)
+            most = std.f64.max(most, turned)
+            bends += if std.f64.abs(step.1) > 0.5 { 1 } else { 0 }
+            last = next
+            i += 1
+        }
+        // two labels that touch have one bend, and a line within two degrees is read as a straight one
+        if bends >= 2 && most - least > 3.0 {
+            out.push((from, i))
+        }
+    }
+    out
+}
+
+/// Whether two slanted letters can stand on one line: within two degrees.
+priv fn is_like_turned(a: u16, b: u16) -> bool {
+    let away = if a > b { a - b } else { b - a }
+    a == b || a != 0 && b != 0 && (away < 364 || away > 65172)
+}
+
 priv fn compare_f64(a: f64, b: f64) -> std.Ordering {
     if a < b {
         std.Ordering.Less
@@ -2433,7 +2523,8 @@ priv fn font_scales(chars: [Char], skip: Vec<bool>) -> Vec<f64> {
     for i in 0..chars.len() {
         let c = chars[i]
         let f = c.font.to_u64()
-        if skip[i] || f > 100_000 {
+        // the box of a slanted letter says nothing of its width
+        if skip[i] || f > 100_000 || c.direction == 4 {
             continue
         }
         while sums.len() <= f {
@@ -2508,8 +2599,28 @@ pub fn extract_words(chars: [Char], pool: [u8], settings: WordSettings, rules: R
             if !skip[i] {
                 let c = chars[i]
                 count[layer_frame(c).to_u64()] += 1
-                wide = wide || c.x1 - c.x0 > 1.3 * c.size
+                wide = wide || c.x1 - c.x0 > 1.3 * c.size && c.direction != 4
             }
+        }
+        // text along a curve is taken out first, and read after all else
+        let curves: Vec<(u64, u64)> = if count[4] + count[5] > 0 { find_curves(chars, skip) } else { [] }
+        let bent: Vec<Vec<Placed>> = []
+        for one in curves {
+            let on_curve: Vec<Placed> = []
+            let u = 0.0
+            let last: Option<(f64, f64, f64, f64, f64)> = .None
+            for i in one.0..one.1 {
+                let c = chars[i]
+                let .Some(next) = lone_letter(c) else { continue }
+                // rolled out into a straight line
+                u += if last is .Some(a) && step_on_curve(a, next) is .Some(step) { step.0 } else { 0.0 }
+                on_curve.push(Placed { u0: u, u1: u + next.2, v0: 0.0, v1: next.3, base: 0.0, em: next.3, key: u, index: i.to_u32(), group: 0, script: false, blank: is_blank(text_of(pool, c)) })
+                u += next.2
+                last = .Some(next)
+                skip[i] = true
+                count[layer_frame(c).to_u64()] -= 1
+            }
+            bent.push(move on_curve)
         }
         let scales: Vec<f64> = if wide { font_scales(chars, skip) } else { [] }
         let alone = count[0] == n
@@ -2531,8 +2642,12 @@ pub fn extract_words(chars: [Char], pool: [u8], settings: WordSettings, rules: R
             // signature has its name in large letters beside several small lines. Letters up to twice as large or as
             // small stay together, since raised figures and capitals are within that. Each turn goes over the
             // whole page, so there are only as many as stay a small part of the work on it
-            let apart = place_of >= 7 && turns * n < 50_000_000
-            if place_of < 7 || !apart {
+            //
+            // Slanted text is taken in the same way: all that is turned alike, in the order in which it begins on the page
+            let over = place_of >= 7
+            let slanted = frame % 7 == 4 || frame % 7 == 5
+            let apart = (over || slanted) && turns * n < 50_000_000
+            if !apart {
                 count[frame] = 0
             } else {
                 turns += 1
@@ -2542,12 +2657,30 @@ pub fn extract_words(chars: [Char], pool: [u8], settings: WordSettings, rules: R
             let right_to_left = false
             run.clear()
             let lead_size: Option<f64> = .None
+            let lead_turn: Option<u16> = .None
+            let (cos, sin) = (1.0f64, 0.0f64)
             for i in 0..n {
                 let c = chars[i]
                 if !alone && (skip[i] || layer_frame(c) != place_of) {
                     continue
                 }
-                if apart {
+                if apart && slanted {
+                    if lead_turn is .Some(first) {
+                        if !is_like_turned(first, c.turn) {
+                            continue
+                        }
+                    } else {
+                        lead_turn = .Some(c.turn)
+                        if c.turn != 0 {
+                            let angle = c.turn.to_f64() / WHOLE_TURN * 6.283185307179586
+                            cos = std.f64.cos(angle)
+                            sin = std.f64.sin(angle)
+                            // from here on its lines run across
+                            frame = 0
+                        }
+                    }
+                }
+                if apart && over {
                     // up or down the page the size says how wide a letter is
                     let high = if c.direction == 1 || c.direction == 3 { c.x1 - c.x0 } else { c.size }
                     if lead_size is .Some(first) {
@@ -2557,10 +2690,12 @@ pub fn extract_words(chars: [Char], pool: [u8], settings: WordSettings, rules: R
                     } else {
                         lead_size = .Some(high)
                     }
+                }
+                if apart {
                     skip[i] = true
                     count[place_of.to_u64()] -= 1
                 }
-                let next = place(c, frame, i)
+                let next = if slanted && frame == 0 { place_slanted(c, cos, sin, i) } else { place(c, frame, i) }
                 let lead = pool[c.at.to_u64()]
                 if c.len == 1 && lead > 32 {
                     // nearly every glyph is one printable ASCII character
@@ -2626,6 +2761,13 @@ pub fn extract_words(chars: [Char], pool: [u8], settings: WordSettings, rules: R
             }
             if list.turns {
                 order_right_to_left(mut list, first)
+            }
+        }
+        for one in bent {
+            let first = list.words.len()
+            line = cut_words(mut list, one.view_of(), 0, line, chars, pool, settings, rules, punctuation, mut gaps)
+            for k in first..list.words.len() {
+                list.words[k].direction = 4
             }
         }
         return list
