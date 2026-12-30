@@ -69,7 +69,7 @@ Tab completes commands, options and file names in bash, zsh, fish and PowerShell
 | `pdfblood` ... | What it gives |
 |---|---|
 | `read` | Markdown within a size limit, for agents: start here. `--find WORDS` searches |
-| `markdown` | headings, paragraphs, lists, tables and links to the web, in reading order |
+| `markdown` | headings, paragraphs, lists, tables, bold and italic, and links to the web, in reading order |
 | `tables` | tables, with lines or without; `--csv`, `--json` |
 | `text` | text, page by page; `--layout` keeps the places |
 | `words`, `chars` | words or characters with their boxes |
