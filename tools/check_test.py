@@ -1,6 +1,7 @@
 """Whether tools/check.py ever calls good what is not: with a small table and repository of its own, a step that fails, one that gives no
 result, one from another commit, and the rest that could hide a failure. Also which steps some files ask for, with the real table."""
 
+import ast
 import contextlib
 import dataclasses
 import io
@@ -218,7 +219,55 @@ def beside_each_other() -> None:
     expect("one that is ended says what it leaves", third.returncode == 128 + signal.SIGTERM and "left without a result" in said, said)
 
 
+def shared_folders(texts: dict[str, str]) -> list[str]:
+    """Tests, by name, that write into the folder of another one: two with the same WORK, or one that uses functions of another which write there
+    and does not give that one a folder of its own first."""
+    trees = {name: ast.parse(text) for name, text in texts.items()}
+    folder, writers, wrong = {}, {}, []
+    for name, tree in trees.items():
+        for n in tree.body:
+            if isinstance(n, ast.Assign) and any(isinstance(x, ast.Name) and x.id == "WORK" for x in n.targets):
+                folder[name] = ast.unparse(n.value)
+        uses = {f.name: {n.id for n in ast.walk(f) if isinstance(n, ast.Name)} for f in tree.body if isinstance(f, ast.FunctionDef | ast.ClassDef)}
+        found = {"WORK"} if name in folder else set()
+        while more := {f for f, names in uses.items() if names & found and f not in found}:
+            found |= more
+        writers[name] = found
+    wrong += [f"{a} and {b} have one folder" for a in folder for b in folder if a < b and folder[a] == folder[b]]
+    for name, tree in trees.items():
+        nodes = list(ast.walk(tree))
+        called = {a.asname or a.name: a.name for n in nodes if isinstance(n, ast.Import) for a in n.names if a.name in writers}
+        # `other.WORK = ...` anywhere
+        given = {called.get(x.value.id) for n in nodes if isinstance(n, ast.Assign) for x in n.targets if isinstance(x, ast.Attribute) and x.attr == "WORK" and isinstance(x.value, ast.Name)}
+        used = {(n.module, a.name) for n in nodes if isinstance(n, ast.ImportFrom) and n.module in writers for a in n.names}
+        used |= {(called[n.value.id], n.attr) for n in nodes if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id in called and isinstance(n.ctx, ast.Load)}
+        wrong += [f"{name} uses {what} of {other}, which writes to the folder of that" for other, what in sorted(used) if what in writers[other] and other not in given and other != name]
+    return wrong
+
+
+def groups_on_this_system() -> None:
+    """A group that is not for this system says so, and is told; one that says nothing and checks nothing is a failure."""
+    with tempfile.TemporaryDirectory(prefix="groups-") as place:
+        (pathlib.Path(place) / "three_groups.py").write_text("from groups import NotHere\nchecks, failures = 0, []\ndef away():\n    raise NotHere('no such thing')\ndef silent():\n    pass\n"
+                                                              "def late():\n    failures.append('x')\n    raise NotHere('the rest')\n")
+        sys.path.insert(0, place)
+        got = {}
+        for group in ("away", "silent", "late"):
+            sys.modules.pop("three_groups", None)
+            with contextlib.redirect_stdout(io.StringIO()) as more:
+                _, _, failed, printed, _, here = groups.one(("three_groups", group, str(pathlib.Path(place) / "work")))
+            got[group] = failed, here, printed.strip() + more.getvalue()
+        sys.path.remove(place)
+    expect("one that is not for this system", got["away"] == (0, False, "NOT TRIED: away: no such thing"), got)
+    expect("one that checks nothing and does not say why", got["silent"][:2] == (1, True) and "checked nothing" in got["silent"][2], got)
+    expect("a failure before that stays one", got["late"][0] == 1, got)
+
+
 def with_the_real_table() -> None:
+    texts = {p.stem: p.read_text(encoding="utf-8") for p in pathlib.Path(__file__).parent.glob("*.py")}
+    expect("no two tests write into one folder", not (got := shared_folders(texts)), got)
+    small = {"one": "WORK = 1\ndef write():\n    WORK\ndef far():\n    write()\ndef other(): pass\n", "two": "WORK = 1\n", "three": "from one import other\n", "four": "from one import far\n", "five": "import one\none.write()\n", "six": "import one\none.WORK = 3\none.write()\n"}
+    expect("and those that do are found", len(got := shared_folders(small)) == 3 and "two" in got[0] and "four uses far" in got[1] and "five uses write" in got[2], got)
     every = set(check.every_step())
     asks = lambda *files: set(check.chosen(list(files))[0])
     for file in ("src/document.blood", "src/keeper.blood", "src/a_new_one.blood", "package.blood", ".blood-version", "scripts/env.sh", "scripts/check.sh", "tools/check.py", "tools/processes_of_mine/x", "requirements.txt", "a_new_folder/file", "blood-lint.json"):
@@ -265,6 +314,7 @@ def with_the_real_table() -> None:
 
 def main() -> int:
     with_the_real_table()
+    groups_on_this_system()
     kept = check.STEPS[:], check.ROOT, check.RUNS
     with tempfile.TemporaryDirectory(prefix="check-") as folder:
         os.environ["PDFBLOOD_BUILD_CACHE"] = str(pathlib.Path(folder) / "cache")
