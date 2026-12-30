@@ -61,6 +61,15 @@ python -X utf8 tools\windows_test.py    # paths, patterns, devices, held files, 
 python -X utf8 tools\cases.py           # likewise cli_test.py, read_test.py, marks_test.py, links_test.py, hostile.py and fuzz.py
 ```
 
+Starting a program takes some fifty milliseconds there, and these tests start it thousands of times. `cases.py`, `redact_test.py` and `pii_test.py`, which ask only what comes out, can ask one process for all
+of it instead (`src/calls.blood`). The others, about the command line, processes, memory, passwords and damaged files, always start `pdfblood.exe`:
+
+```powershell
+# built with: scripts/windows.sh build/windows-x64/probes.exe pdfblood.probes.main
+$env:PDFBLOOD_PROBES = "probes.exe"; $env:PDFBLOOD_CALLS = "1"
+python -X utf8 tools\redact_test.py --jobs 4
+```
+
 The unit tests, the parity with pdfplumber and the examples of the README run on Linux and macOS only.
 
 ## Numbers and examples in the README

@@ -1,0 +1,113 @@
+// Many commands in one process, for tests of what a command gives: where starting a program costs some fifty milliseconds, as on Windows,
+// they take far less time. The rules, the files and the messages are those of the program. What stands around them is not here: the
+// second process, the watch on memory, signals, passwords typed in, the command line as the system hands it over. Tests of those start the
+// program. `build/probes calls` (src/probes.blood); `Calls` in tools/processes.py is the other side.
+//
+// A request on standard input: its length in four bytes, the lowest first, then the number of arguments, each behind its length, the
+// password (empty for none) and standard input. The answer, behind its length in the same way: status, standard output, standard error.
+namespace pdfblood
+
+/// Reads until `held` has so many bytes; false when no more come.
+priv fn read_up_to(mut held: std.bytes.Bytes, size: u64) -> bool needs { std.sys.Stdio } {
+    while held.len() < size {
+        let got = try std.sys.Stdio.read_in_max(mut held, size - held.len())
+        let n = if got is .Ok(n) { n } else { 0 }
+        if n == 0 {
+            return false
+        }
+    }
+    true
+}
+
+/// The number in four bytes at `at`, which goes behind it.
+priv fn next_number(d: [u8], mut at: u64) -> u64 {
+    let v = std.bytes.load_u32_le(d, at).to_u64()
+    at += 4
+    v
+}
+
+priv fn next_bytes(d: [u8], mut at: u64) -> [u8] from { d } {
+    let n = next_number(d, mut at)
+    let from = at
+    at += n
+    d[from..from + n]
+}
+
+priv fn is_redact(args: Vec<std.bytes.Bytes>) -> bool {
+    args.len() > 0 && edit_command(std.text.from_utf8_lossy(args[0].view_of())) is .Some(c) && c == EDIT_REDACT
+}
+
+/// The module for WebAssembly refuses `redact`.
+priv fn redact_here(args: Vec<std.bytes.Bytes>, password: Option<Vec<u8>>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, Processes } {
+    let status: u8 = 0
+    let .Some(plan) = plan_edit(EDIT_REDACT, args, "pdfblood", 0, .None, mut status) else { return status }
+    plan.run_redact(plan.o, password)
+}
+
+/// And `pii`, with some options of the commands that read, such as `--jobs`: the files one after the other, as `read_files` does it.
+priv fn read_here(args: Vec<std.bytes.Bytes>, password: Option<Vec<u8>>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Tty, std.sys.Random, std.tasks.Tasks, Processes } {
+    match (try parse_options(args)) {
+        .Ok(given) => {
+            let o = given.clone()
+            // these run elsewhere, or not at all
+            if o.command == COMMAND_READ || o.command == COMMAND_IMAGES {
+                return run_here(args, password)
+            }
+            if o.pii.text_file.len() > 0 && read_texts(mut o.pii) is .Some(e) {
+                say_failure(e, "pdfblood")
+                return exit_status(e.code)
+            }
+            let inputs = gather_inputs(o.files, o.recursive)
+            for w in inputs.warnings {
+                std.sys.Stdio.eprintln("pdfblood: warning: ${note_text(w)}")
+            }
+            let state: u8 = WRITE_OK
+            let summary = Summary {}
+            run_in_turn(inputs, 0, inputs.list.len(), 0, 0, o, password, Keeper.new(o, 0, .None, inputs.temporary), mut summary, mut state)
+            summary.status()
+        }
+        .Err(e) => {
+            say_failure(e, "pdfblood")
+            exit_status(e.code)
+        }
+    }
+}
+
+pub fn answer_calls() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks, Processes } {
+    while true {
+        let head = std.bytes.Bytes.new()
+        if !read_up_to(mut head, 4) {
+            return if head.len() == 0 { 0 } else { 2 }
+        }
+        let from: u64 = 0
+        let size = next_number(head.view_of(), mut from)
+        let body = std.bytes.Bytes.new()
+        if !read_up_to(mut body, size) {
+            return 2
+        }
+        let request: [u8] = body.view_of()
+        let at: u64 = 0
+        let args: Vec<std.bytes.Bytes> = []
+        for _ in 0..next_number(request, mut at) {
+            args.push(std.bytes.Bytes.from_vec(next_bytes(request, mut at).to_vec()))
+        }
+        let secret = next_bytes(request, mut at)
+        let input = next_bytes(request, mut at)
+        let out = std.bytes.Bytes.new()
+        out.push_u32_le(0)
+        provide { std.sys.Stdio.Capture, NoRandom, NoTerminal } {
+            std.sys.Stdio.Capture.feed(input)
+            let password: Option<Vec<u8>> = if secret.len() > 0 { .Some(secret.to_vec()) } else { .None }
+            let status = if unknown_here(args) is .None { run_here(args, password) } else if is_redact(args) { redact_here(args, password) } else { read_here(args, password) }
+            answer(mut out, [status])
+            answer(mut out, std.sys.Stdio.Capture.stdout_bytes())
+            answer(mut out, std.sys.Stdio.Capture.stderr_bytes())
+        }
+        out.put_u32_le(0, (out.len() - 4).to_u32())
+        let written = try std.sys.Stdio.write_out(out.view_of())
+        if written is .Err(_) {
+            return 1
+        }
+    }
+    0
+}

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds pdfblood.exe for Windows 10 and later on x86-64, on Linux or macOS: scripts/windows.sh [OUTPUT]
+# Builds pdfblood.exe for Windows 10 and later on x86-64, on Linux or macOS: scripts/windows.sh [OUTPUT [ENTRY]]
+# With `build/windows-x64/probes.exe pdfblood.probes.main` it builds the program that tests ask, see docs/development.md.
 # Beside it goes OUTPUT.commit with the commit it was built from, unless there are changes that are not in one.
 #
 # Needs, besides the pinned Blood: clang, lld-link and the import libraries of the Windows SDK and of the
@@ -28,6 +29,6 @@ cp "$sdk/sdk/lib/ucrt/x86_64/libucrt.lib" "$static/ucrt.lib"
 
 mkdir -p "$(dirname "$out")"
 LIB="$static;$crt;$sdk/sdk/lib/um/x86_64;$sdk/sdk/lib/ucrt/x86_64" BLOOD_CPU=x86-64 \
-  $CAP blood build --target x86_64-pc-windows-msvc -o "$out"
+  $CAP blood build ${2:-} --target x86_64-pc-windows-msvc -o "$out"
 rm -f "$out.commit"
 [ -n "$(git status --porcelain)" ] || git rev-parse HEAD > "$out.commit"

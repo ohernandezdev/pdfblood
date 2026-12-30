@@ -6,6 +6,7 @@ import pathlib
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -34,10 +35,58 @@ if WINDOWS:
                     ("threads", wintypes.DWORD), ("parent", wintypes.DWORD), ("priority", wintypes.LONG), ("flags", wintypes.DWORD), ("name", ctypes.c_wchar * 260)]
 
 
+class Calls:
+    """One process that answers many commands (src/calls.blood), started in `folder`."""
+
+    def __init__(self, folder: str) -> None:
+        self.process = subprocess.Popen([PROBES, "calls"], cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={k: v for k, v in os.environ.items() if not k.startswith("PDFBLOOD")})
+
+    def ask(self, args: list[bytes], password: bytes, given: bytes, seconds: float) -> tuple[int, bytes, bytes] | None:
+        """Status and what was printed; None when the process ended instead."""
+        part = lambda b: len(b).to_bytes(4, "little") + b  # noqa: E731
+        whole = part(len(args).to_bytes(4, "little") + b"".join(map(part, args)) + part(password) + part(given))
+        late = threading.Timer(seconds, self.process.kill)
+        late.start()
+        try:
+            self.process.stdin.write(whole)
+            self.process.stdin.flush()
+            size = int.from_bytes(self.process.stdout.read(4), "little")
+            answer = self.process.stdout.read(size)
+        except OSError:
+            return None
+        finally:
+            late.cancel()
+        if not size or len(answer) < size:
+            return None
+        found, at = [], 0
+        for _ in range(3):
+            n = int.from_bytes(answer[at : at + 4], "little")
+            found.append(answer[at + 4 : at + 4 + n])
+            at += 4 + n
+        return found[0][0], found[1], found[2]
+
+
+# With PDFBLOOD_CALLS=1 tests of what comes out ask one process for all of it: on Windows starting the program costs fifty milliseconds each time.
+CALLS = os.environ.get("PDFBLOOD_CALLS") == "1"
+READY: dict[str, Calls] = {}
+ANSWERED = {"text", "markdown", "words", "chars", "tables", "info", "inspect", "links", "images", "read", "pii", "redact", "merge", "split", "pages", "rotate", "form", "compress", "from-html"}
+
+
 def ran(args: list, given: bytes | None = None, seconds: float = 60, folder: pathlib.Path | None = None, password: str | None = None) -> subprocess.CompletedProcess:
-    """What a command gives, whatever PDFBLOOD_ variables are set here."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("PDFBLOOD")} | ({"PDFBLOOD_PASSWORD": password} if password is not None else {})
-    return subprocess.run([BIN, *map(str, args)], capture_output=True, input=given, timeout=seconds, cwd=folder, env=env)
+    """What a command gives, for tests that ask nothing else: whatever has to do with processes, memory or passwords that are set has to start
+    the program itself. That does so too for what the other way does not know."""
+    words = [os.fsencode(a if isinstance(a, (str, bytes, os.PathLike)) else str(a)) for a in args]
+    if not CALLS or os.fsdecode(words[0]) not in ANSWERED or any(w in (b"--help", b"-h") or w.startswith(b"--max-memory") for w in words):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("PDFBLOOD")} | ({"PDFBLOOD_PASSWORD": password} if password is not None else {})
+        return subprocess.run([BIN, *map(os.fsdecode, words)], capture_output=True, input=given, timeout=seconds, cwd=folder, env=env)
+    place = str(folder or os.getcwd())
+    if place not in READY:
+        READY[place] = Calls(place)
+    answer = READY[place].ask(words, os.fsencode(password or ""), given or b"", seconds)
+    if answer is None:
+        code = READY.pop(place).process.wait()
+        raise RuntimeError(f"the process of many calls ended with status {code} at {b' '.join(words)[:300]!r}")
+    return subprocess.CompletedProcess(args, *answer)
 
 
 def may_link(folder: pathlib.Path) -> bool:

@@ -71,9 +71,11 @@ STEPS = [
     Step("lint", "blood lint", CODE, 3, 2, 1, "build", "blood"),
     Step("test", "blood test", CODE, 18, 4, 2, "build", "blood"),
     # what tells the tests of the inside. Without optimizing it is built six seconds sooner, and then takes three to five times as long
-    Step("probes", "scripts/built.py build/probes blood build pdfblood.probes.main -o build/probes", "fonts html pii redact", 15, 4, 1.5, "build", "blood"),
+    Step("probes", "scripts/built.py build/probes blood build pdfblood.probes.main -o build/probes", "fonts html pii redact calls", 15, 4, 1.5, "build", "blood"),
     # the command line, and what is so quick that any change can have it
     Step("cases", "tools/cases.py", CODE, 3),
+    # as the tests on Windows ask, many commands to one process
+    Step("calls", "env PDFBLOOD_CALLS=1 python3 -I tools/cases.py", "calls redact pii", 2, 2, needs="build probes"),
     Step("completions", "tools/completions_test.py", CODE, 4),
     Step("readme", "tools/readme_test.py", CODE + " readme", 2),
     Step("cli", "tools/cli_test.py", "cli reading", 25, 4, 2),
@@ -135,7 +137,8 @@ ALL = "*"
 # `--look` compares this with the sources, and fails when one uses what another has and its area is not here.
 SOURCES = [
     ("src/*_tests.blood", CODE),
-    ("src/probes.blood", "fonts html pii redact"),
+    ("src/probes.blood", "fonts html pii redact calls"),
+    ("src/calls.blood", "calls fonts"),
     ("src/cmap_dump.blood", "fonts"),
     ("src/html_dump.blood src/html_short.blood src/layout_html_dump.blood src/style_dump.blood", "html"),
     ("src/pii_trace.blood src/pii_many.blood", "pii"),
@@ -183,7 +186,7 @@ SOURCES = [
     ("tests/cases/*", "reading edit pii redact"),
 ]
 # These start what the others do, so that they use all of it.
-STARTERS = {"src/main.blood", "src/wasm.blood", "src/cli.blood", "src/run.blood", "src/pipeline.blood", "src/edit.blood", "src/edit_run.blood", "src/help_table.blood", "src/completions.blood"}
+STARTERS = {"src/main.blood", "src/calls.blood", "src/wasm.blood", "src/cli.blood", "src/run.blood", "src/pipeline.blood", "src/edit.blood", "src/edit_run.blood", "src/help_table.blood", "src/completions.blood"}
 # Tests that are started by hand: no step has them.
 BY_HAND = "cjk_test encoding_test extract_test image_test jpeg_test paint_test shape_test style_test subset_test type_test vary_test webp_test windows_test woff_test".split()
 # Which commands the bombs try for an area; for everything, all.
