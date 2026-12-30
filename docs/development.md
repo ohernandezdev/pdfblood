@@ -35,6 +35,7 @@ network, no programs. The two are the workspace that `workspace.blood` names, wi
 | a step failed | read `build/check/last/STEP.log`; when it is mended, `scripts/check.sh --only STEP`, and then `--changed` again | |
 | before a pull request, without the public test files | `scripts/test.sh` | a minute or two |
 | before a release, on its commit, in a clean clone after `scripts/setup.sh` | `scripts/check.sh --full` | six minutes on ten threads with nothing else running |
+| and what goes out, once the programs for the Mac and Windows are there (see [releasing.md](releasing.md)) | `scripts/check.sh --packages`, or `--release` for both as one run | |
 
 Only `all 66 checks passed: COMMIT` is a release's answer; the number is that of the table. A choice of steps says `14 of 66 checks passed`, however good it is.
 
@@ -72,22 +73,17 @@ the same code. A fault is an exception of JavaScript: the instance is dropped, a
 `scripts/windows.sh` builds `pdfblood.exe` in `build/windows-x64`, on Linux or macOS, from the libraries that `xwin splat` lays out (the
 script says where it looks for them). What differs from system to system is in `src/system.blood`.
 
-The tests run on Windows with Python 3.12 or later, from a copy of the repository with `pdfblood.exe` in its root or named by
-`PDFBLOOD_BIN`. Use an account without administrator rights:
+The tests run on Windows with Python 3.12 or later, from a copy of the repository with `pdfblood.exe` and `build\probes.exe` in it, each with its `.commit` file. Use an account without administrator rights:
 
 ```powershell
-python -X utf8 tools\windows_test.py    # paths, patterns, devices, held files, shells, memory
-python -X utf8 tools\cases.py           # likewise cli_test.py, read_test.py, marks_test.py, links_test.py, hostile.py and fuzz.py
+# built with: scripts/windows.sh OUT/pdfblood.exe; scripts/windows.sh OUT/probes.exe pdfblood.probes.main
+python -X utf8 tools\windows_all.py            # all of them beside each other, with one answer; --list names them
+python -X utf8 tools\windows_all.py redact     # one
+python -X utf8 tools\windows_test.py shells    # and of what is particular to Windows one part: paths, patterns, devices, held files, shells, memory
 ```
 
-Starting a program takes some fifty milliseconds there, and these tests start it thousands of times. `cases.py`, `redact_test.py` and `pii_test.py`, which ask only what comes out, can ask one process for all
-of it instead (`src/calls.blood`). The others, about the command line, processes, memory, passwords and damaged files, always start `pdfblood.exe`:
-
-```powershell
-# built with: scripts/windows.sh build/windows-x64/probes.exe pdfblood.probes.main
-$env:PDFBLOOD_PROBES = "probes.exe"; $env:PDFBLOOD_CALLS = "1"
-python -X utf8 tools\redact_test.py --jobs 4
-```
+Starting a program takes some fifty milliseconds there, and these tests start it thousands of times. `cases.py` and `redact_test.py`, which ask only what comes out, ask one process for all of it instead
+(`PDFBLOOD_CALLS=1`, `src/calls.blood`). The others, about the command line, processes, memory, passwords and damaged files, always start `pdfblood.exe`. `hostile.py` and `fuzz.py` run there too, by hand.
 
 The unit tests, the parity with pdfplumber and the examples of the README run on Linux and macOS only.
 

@@ -7,6 +7,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import signal
 import subprocess
 import sys
@@ -18,6 +19,7 @@ sys.path.insert(1, str(pathlib.Path(__file__).resolve().parent.parent / "scripts
 import built
 import check
 import groups
+import windows_all
 
 checks, failed = 0, []
 
@@ -246,6 +248,11 @@ def with_the_real_table() -> None:
         ("the runner itself", alter("time.sleep(0.05)", "time.sleep(0.06)"), None), ("another table", alter('"pii": "pii"', '"pii": "text"'), None), ("a comment", alter("# ---- running ----", "# ---- at work ----"), []),
     ):
         expect(f"tables: {name}", got == wanted, got)
+    here = pathlib.Path(__file__).parent
+    parts = set(re.findall(r'"(\w+)": \1\b', re.search(r"^    parts = \{.*\}$", (here / "windows_test.py").read_text(encoding="utf-8"), re.M)[0]))
+    asked = {w for _, command, *_ in windows_all.TESTS if command.startswith("windows_test.py") for w in command.split()[1:]}
+    expect("every part of the test for Windows is in the list", parts and parts == asked, parts ^ asked)
+    expect("and every script of it is there", all((here / command.split()[0]).is_file() for _, command, *_ in windows_all.TESTS))
     kept = check.STEPS[:]
     check.STEPS[:] = [dataclasses.replace(s, needs="build") if s.name == "proof2" else s for s in kept]
     with contextlib.redirect_stdout(io.StringIO()) as said:
