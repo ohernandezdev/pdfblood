@@ -19,6 +19,8 @@ pub struct PdfFont {
     /// Width by CID, in thousandths of the size, as written in the file.
     widths: Vec<f32> = [0.0f32]
     ghosts: Vec<u32> = []
+    /// For PDF/A of level A: signs of private use are not plain text.
+    strict: bool = false
     /// By glyph: its first CID, for the way through plain text.
     quick: Vec<Quick>
 }
@@ -52,7 +54,7 @@ pub fn Painter.font(mut p: Painter, fonts: Fonts, font: u32) -> u64 {
         return (p.font_of[i] - 1).to_u64()
     }
     let open = fonts.set.open[i]
-    let made = PdfFont { num: p.w.reserve(), font, first: Vec.filled(open.layout.face.glyphs.to_u64() + 1, 0), quick: Vec.filled(open.layout.face.glyphs.to_u64() + 1, Quick {}) }
+    let made = PdfFont { num: p.w.reserve(), strict: p.archive.level == 'A', font, first: Vec.filled(open.layout.face.glyphs.to_u64() + 1, 0), quick: Vec.filled(open.layout.face.glyphs.to_u64() + 1, Quick {}) }
     made.widths[0] = written_width(open, 0)
     p.fonts.push(made)
     p.font_of[i] = p.fonts.len().to_u32()
@@ -92,7 +94,7 @@ pub fn PdfFont.cid(mut f: PdfFont, open: pdfblood.fonts.OpenFont, glyph: u32, te
     f.widths.push(written_width(open, glyph))
     if last == 0 {
         f.first[g] = c.to_u16()
-        if text.len() > 0 && text.len() < 4 {
+        if text.len() > 0 && text.len() < 4 && !(f.strict && has_private(text)) {
             let key: u32 = text.len().to_u32()
             for k in 0u64..3 {
                 key = key << 8 | if k < text.len() { text[k].to_u32() } else { 0 }
@@ -452,6 +454,18 @@ pub fn Painter.plain_glyphs(mut p: Painter, fonts: Fonts, pages: Pages, x: f32, 
             string = true
         }
         pen += g.advance.to_f64()
+        if p.archive.level == 'A' && g.at < run.to {
+            let (a, b) = part_of(pages, run, i, from.to_u64(), to.to_u64())
+            let part: [u8] = pages.text.view_of()[a..b]
+            if has_private(part) {
+                let cid = p.fonts[f].cid(open, g.id.to_u32(), part)
+                p.unspoken()
+                p.silent(cid)
+                string = false
+                shown += p.fonts[f].widths[cid.to_u64()].to_f64() * size.to_f64() / 1000.0
+                continue
+            }
+        }
         if rtl && g.at < run.to {
             let (a, b) = part_of(pages, run, i, from.to_u64(), to.to_u64())
             chars.clear()
@@ -758,6 +772,13 @@ priv fn Painter.silent(mut p: Painter, cid: u32) {
     p.ink.out.push('[')
 }
 
+/// A sign of private use is about to be written without words. That is true of decoration only.
+priv fn Painter.unspoken(mut p: Painter) {
+    if !(p.mark is .Some(m) && (m == MARK_DECORATION || m == MARK_PAGE)) {
+        p.lack("a sign that only its font knows, as fonts of icons have them, stands in the text and is not marked as decoration with 'aria-hidden=true',")
+    }
+}
+
 /// Appends a glyph of a text to the left to the open array. When it stands for several characters, because it is a ligature or
 /// has marks, it takes the last letter, the one furthest left. Marks come before it and the other letters after it, further right
 /// inside it, as glyphs without width or ink. So readers that turn the order of a line round find every character by itself.
@@ -850,6 +871,11 @@ pub fn Painter.write_fonts(mut p: Painter, mut fonts: Fonts, mut notes: Notes) n
         }
         plain.truncate(std.num.min(plain.len(), 100))
         let name = "${subset_tag(p.fonts[i])}+${std.text.from_utf8_lossy(plain)}"
+        if p.archive.is_on() && face.forbidden != 0 {
+            p.source_line = 0
+            p.sheet = 0
+            p.lack("the font ${std.text.from_utf8_lossy(plain)} says of itself that ${match face.forbidden { 1 => "it must not be put into files", 2 => "files must not hold a part of it, and only the letters that a page uses are put in", _ => "files may hold only pictures of its letters" }}")
+        }
         let made = fonts.set.open[k].embed(p.fonts[i].glyphs, name)
         let file = p.w.reserve()
         let compact = false
@@ -861,6 +887,9 @@ pub fn Painter.write_fonts(mut p: Painter, mut fonts: Fonts, mut notes: Notes) n
             }
             .None => {
                 notes.add(.Lost, "the font ${std.text.from_utf8_lossy(plain)} cannot be embedded; its text shows wrongly or not at all", "", 0)
+                p.source_line = 0
+                p.sheet = 0
+                p.lack("the font ${std.text.from_utf8_lossy(plain)} cannot be embedded")
                 file = 0
             }
         }
@@ -926,7 +955,7 @@ pub fn Painter.write_font(mut p: Painter, i: u64, face: pdfblood.fonts.Face, nam
     p.w.add(child, body)
 
     let map = p.w.reserve()
-    p.w.add_stream(map, [], unicode_map(p.fonts[i]).view_of())
+    p.w.add_stream(map, [], unicode_map(p.fonts[i], p.archive.is_on()).view_of())
     body.clear()
     pdfblood.put(mut body, "<</Type/Font/Subtype/Type0/BaseFont/$name/Encoding/Identity-H/DescendantFonts[")
     pdfblood.put_ref(mut body, child)
@@ -965,8 +994,8 @@ priv fn put_hex4(mut out: Vec<u8>, v: u32) {
 /// as many.
 const MOST_UNITS: u64 = 60
 
-/// The CMap from CIDs to text (ISO 32000 §9.10.3).
-priv fn unicode_map(f: PdfFont) -> Vec<u8> {
+/// The CMap from CIDs to text (ISO 32000 §9.10.3). PDF/A forbids three values in it that are no characters.
+priv fn unicode_map(f: PdfFont, clean: bool) -> Vec<u8> {
     let out: Vec<u8> = []
     pdfblood.put(mut out, "/CIDInit/ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo<</Registry(Adobe)/Ordering(UCS)/Supplement 0>>def\n/CMapName/Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000><FFFF>\nendcodespacerange\n")
     let rows: Vec<u8> = []
@@ -979,6 +1008,9 @@ priv fn unicode_map(f: PdfFont) -> Vec<u8> {
         let start = rows.len()
         for ch in std.text.from_utf8_lossy(f.words.view_of()[f.from[c].to_u64()..f.ends[c].to_u64()]).chars() {
             let u: u32 = ch
+            if clean && (u == 0 || u == 0xfeff || u == 0xfffe) {
+                continue
+            }
             if rows.len() - start > 4 * (MOST_UNITS - 2) {
                 break
             }
@@ -1086,10 +1118,18 @@ pub fn Painter.unseen_text(mut p: Painter, mut fonts: Fonts, pages: Pages, x: f3
     p.ink.number(x)
     p.ink.number(y)
     p.ink.word("Tm")
+    let private = p.archive.level == 'A' && has_private(text)
+    if private {
+        p.unspoken()
+        p.ink.word("/Span<</ActualText()>>BDC")
+    }
     p.ink.out.push('(')
     put_code(mut p.ink.out, (cid >> 8).to_u8())
     put_code(mut p.ink.out, (cid & 255).to_u8())
     p.ink.out.push(')')
     p.ink.word("Tj")
+    if private {
+        p.ink.word("EMC")
+    }
     p.ink.word("ET")
 }

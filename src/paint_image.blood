@@ -191,6 +191,9 @@ pub fn Painter.draw(mut p: Painter, num: u32, r: Rect, turn: u32) {
 
 pub fn Painter.add_jpeg(mut p: Painter, d: [u8]) -> u32 {
     let .Some(h) = jpeg_head(d) else { return 0 }
+    if h.parts == 4 && p.archive.is_on() {
+        return p.add_inks(d, h.adobe)
+    }
     let space = if h.parts == 1 { "/DeviceGray" } else if h.parts == 3 { "/DeviceRGB" } else { "/DeviceCMYK" }
     let entries: Vec<u8> = []
     pdfblood.put(mut entries, "/Type/XObject/Subtype/Image/Width ${h.width}/Height ${h.height}/ColorSpace$space/BitsPerComponent 8/Filter/DCTDecode")
@@ -199,6 +202,30 @@ pub fn Painter.add_jpeg(mut p: Painter, d: [u8]) -> u32 {
     }
     let num = p.w.reserve()
     p.w.add_encoded(num, entries, d)
+    num
+}
+
+/// A JPEG in the four inks of a press, as colours of a screen: PDF/A wants to know what each ink looks like, and the file says so only for
+/// sRGB. The colours are those in which `pdfblood` shows such a picture.
+priv fn Painter.add_inks(mut p: Painter, d: [u8], turned: bool) -> u32 {
+    let cramped = false
+    let left = pdfblood.MAX_MADE * 8
+    let .Some(s) = pdfblood.jpeg_samples(d, .None, pdfblood.MAX_MADE, mut cramped, mut left) else { return 0 }
+    if s.parts != 4 {
+        return 0
+    }
+    p.partial_png = s.cut
+    let n = s.width * s.height
+    let colors: Vec<u8> = Vec.with_capacity(3 * n)
+    // Adobe's programs write how much light an ink leaves
+    let flip: u8 = if turned { 255 } else { 0 }
+    for i in 0..n {
+        for v in pdfblood.inks_to_rgb(s.data[4 * i] ^ flip, s.data[4 * i + 1] ^ flip, s.data[4 * i + 2] ^ flip, s.data[4 * i + 3] ^ flip) {
+            colors.push(v)
+        }
+    }
+    let num = p.w.reserve()
+    p.add_samples(num, std.bytes.of_str("/Type/XObject/Subtype/Image/Width ${s.width}/Height ${s.height}/ColorSpace/DeviceRGB/BitsPerComponent 8"), colors, 3 * s.width, 3)
     num
 }
 

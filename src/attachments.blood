@@ -1,0 +1,266 @@
+// `pdfblood attachments`: the files that stand inside a PDF, such as the XML of an electronic invoice: what they are called, and the files
+// themselves into a directory.
+namespace pdfblood
+
+/// A file inside the PDF.
+priv struct AttachedFile {
+    /// Its name as the PDF has it, and one that every system takes.
+    name: str
+    safe: str
+    about: str
+    kind: str
+    relation: str
+    /// The page it is pinned to, from 1; 0 for the whole document.
+    page: u64
+    /// 0 when the PDF names the file and does not have it.
+    stream: u32
+}
+
+/// The files of a PDF as they are found.
+priv struct AttachedList {
+    files: Vec<AttachedFile> = []
+    seen: Map<u32, bool> = Map.new()
+    taken: Map<str, u64> = Map.new()
+    /// There are more than are listed.
+    more: bool = false
+}
+
+/// Files in one PDF: an archive of mail can have thousands.
+priv const MOST_ATTACHED: u64 = 100_000
+/// The largest file that is unpacked.
+priv const LARGEST_ATTACHED: u64 = 2_147_483_648
+
+/// The name for the file outside: letters, figures and `-_.` of its own name, and `_` for all else. No folder, no hidden file, no name that is
+/// that of a device on Windows, and none that is in `taken`.
+priv fn outside_name(name: str, stem: str, mut taken: Map<str, u64>) -> str {
+    let d = std.bytes.of_str(name)
+    let from: u64 = 0
+    for i in 0..d.len() {
+        if d[i] == '/' || d[i] == '\\' {
+            from = i + 1
+        }
+    }
+    let out: Vec<u8> = []
+    for c in d.view_of()[from..] {
+        let plain = is_digit(c) || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '-' || c == '.' && out.len() > 0
+        if plain {
+            out.push(c)
+        } else if out.len() > 0 && out[out.len() - 1] != '_' {
+            out.push('_')
+        }
+    }
+    while out.len() > 0 && (out[out.len() - 1] == '.' || out[out.len() - 1] == '_') {
+        out.truncate(out.len() - 1)
+    }
+    let whole = std.text.from_utf8_lossy(out)
+    // the ending says what the file is, so a long name loses its middle
+    let dot = whole.len()
+    for i in 1..whole.len() {
+        if whole.byte(i) == '.' && whole.len() - i <= 12 && dot == whole.len() {
+            dot = i
+        }
+    }
+    let first = whole[..std.num.min(dot, 100)].clone()
+    let ending = whole[dot..].clone()
+    if first.len() == 0 {
+        first = "file"
+    }
+    let head = std.text.ascii_lower_str(first[..first.find(".") ?? first.len()].clone())
+    if head is "con" | "prn" | "aux" | "nul" || head.len() == 4 && (head.starts_with("com") || head.starts_with("lpt")) {
+        first = "file-$first"
+    }
+    if stem.len() > 0 {
+        first = "$stem-$first"
+    }
+    let made = "$first$ending"
+    // two names that differ in capitals only are one on many systems; the number goes on from the last one of that name
+    let low = std.text.ascii_lower_str(made)
+    let n = taken.lookup(low) ?? 0
+    if n > 0 {
+        while taken.contains(std.text.ascii_lower_str(made)) {
+            n += 1
+            made = "$first-$n$ending"
+        }
+        taken.insert(low, n)
+    }
+    taken.insert(std.text.ascii_lower_str(made), 1)
+    made
+}
+
+/// Adds the file that a specification leads to, unless it is there already.
+priv fn AttachedList.add(mut l: AttachedList, mut doc: Document, spec: u32, key: str, page: u64, stem: str) {
+    let dict = doc.objs.dict_of(spec)
+    let there = doc.get(dict, "EF")
+    let files = doc.objs.dict_of(there)
+    let stream: u32 = 0
+    for name in ["UF", "F", "Unix", "Mac", "DOS"] {
+        if stream == 0 && doc.objs.stream_data(doc.get(files, name)) is .Some(_) {
+            stream = doc.get(files, name)
+        }
+    }
+    // a name in the list of files inside, or data that is named, and nothing there: the file is lost. Without either it is one outside
+    if stream == 0 && key.len() == 0 && doc.objs.is_null(there) || l.seen.contains(if stream != 0 { stream } else { spec }) {
+        return
+    }
+    if l.files.len() >= MOST_ATTACHED {
+        l.more = true
+        return
+    }
+    l.seen.insert(if stream != 0 { stream } else { spec }, true)
+    let name: str = ""
+    for k in ["UF", "F", "Unix", "Mac", "DOS"] {
+        if name.len() == 0 {
+            name = text_up_to(doc.objs.bytes(doc.get(dict, k)), 1000)
+        }
+    }
+    if name.len() == 0 {
+        name = key.clone()
+    }
+    let about = text_up_to(doc.objs.bytes(doc.get(dict, "Desc")), 1000)
+    let kind = text_up_to(doc.objs.bytes(doc.get(doc.objs.dict_of(stream), "Subtype")), 200)
+    let relation = text_up_to(doc.objs.bytes(doc.get(dict, "AFRelationship")), 200)
+    l.files.push(AttachedFile { safe: outside_name(name, stem, mut l.taken), name, about, kind, relation, page, stream })
+}
+
+/// All files inside: those that the document lists by name, those that belong to it or to a page, and those pinned to a page as notes.
+priv fn attached_files(mut doc: Document, tree: PageTree, stem: str) -> AttachedList {
+    let list = AttachedList {}
+    let catalog = doc.catalog()
+    let names = doc.get(catalog, "Names")
+    for pair in doc.tree_pairs(doc.objs.lookup(names, "EmbeddedFiles"), "Names") {
+        let key = text_up_to(doc.objs.bytes(pair.0), 1000)
+        let spec = doc.resolve(pair.1)
+        list.add(mut doc, spec, if key.len() > 0 { key } else { "file" }, 0, stem)
+    }
+    let own = doc.get(catalog, "AF")
+    for i in 0..doc.objs.array_len(own) {
+        let spec = doc.item(own, i)
+        list.add(mut doc, spec, "", 0, stem)
+    }
+    for p in 0..tree.pages.len() {
+        let dict = tree.pages[p].dict
+        let files = doc.get(dict, "AF")
+        for i in 0..doc.objs.array_len(files) {
+            let spec = doc.item(files, i)
+            list.add(mut doc, spec, "", p + 1, stem)
+        }
+        let notes = doc.get(dict, "Annots")
+        for i in 0..doc.objs.array_len(notes) {
+            let note = doc.item(notes, i)
+            if doc.objs.is_name(doc.get(note, "Subtype"), "FileAttachment") {
+                let spec = doc.get(note, "FS")
+                list.add(mut doc, spec, "", p + 1, stem)
+            }
+        }
+    }
+    list
+}
+
+/// Runs the command over one file: lists what is inside, and writes it into the directory of `-o` when there is one.
+pub fn run_attachments(move data: Vec<u8>, input: Input, o: Options, password: Option<Vec<u8>>, job: Job, stem: str, emit: (move Chunk) -> bool) -> FileResult needs { Processes, std.sys.Fs } {
+    let doc = Document.empty()
+    let opened = try open_document(move data, password, o.rules, mut doc)
+    if opened is .Err(e) {
+        return refuse(job, o, PdfError.new(e.code, e.message), emit)
+    }
+    let tree = doc.page_tree()
+    let writes = o.output.len() > 0
+    if writes && make_folder(o.output) is .Some(e) {
+        return refuse(job, o, e, emit)
+    }
+    let status: u8 = 0
+    let chunk = Chunk.new()
+    chunk.head = true
+    doc_warnings(mut doc, job, mut chunk.err)
+    if writes && doc.is_encrypted() && !doc.opens_freely() {
+        message_line(mut chunk.err, job, "warning", "", "the file is encrypted and needs a password; the files that are written can be opened by everybody")
+    }
+    let inputs: Vec<std.sys.Stat> = []
+    if !input.stdin {
+        if (try std.sys.Fs.stat_follow_os(reachable(input.path))) is .Ok(own) {
+            inputs.push(own)
+        }
+    }
+    let found = attached_files(mut doc, tree, stem)
+    let list: [AttachedFile] = found.files.view_of()
+    if found.more {
+        status = 6
+        message_line(mut chunk.err, job, "warning", "", "there are more than $MOST_ATTACHED files inside; the others are not listed")
+    }
+    if o.format == FORMAT_JSON {
+        chunk.out.push_str("{")
+        if job.named {
+            chunk.out.push_str("\"file\":")
+            json_text(mut chunk.out, job.name)
+            chunk.out.push_str(",")
+        }
+        chunk.out.push_str("\"attachments\":[")
+    }
+    for i in 0..list.len() {
+        let f = list[i]
+        let made = doc.decode_stream(f.stream, LARGEST_ATTACHED)
+        let bad = f.stream == 0 || made.status & (DECODE_DAMAGED | DECODE_UNSUPPORTED | DECODE_LIMIT) != 0
+        if bad {
+            status = 6
+            message_line(mut chunk.err, job, "warning", "", "the file ${quoted(f.name)} inside the PDF ${if f.stream == 0 { "is named and its data is missing" } else if made.status & DECODE_LIMIT != 0 { "is too large to unpack" } else if made.data.len() > 0 { "is damaged; what can be read of it is there" } else { "cannot be read" }}")
+        }
+        let path: str = ""
+        if writes && !(bad && made.data.len() == 0) {
+            let place = o.output.join_str(f.safe)
+            path = shown_path(place)
+            let saved = try save_picture(place, o.force, inputs, job.temporary, made.data.view_of())
+            if saved is .Err(e) {
+                let _ = emit(move chunk)
+                let end = cut_short(job, o, true, e)
+                let _ = emit(move end)
+                return FileResult { status: exit_status(e.code), produced: false }
+            }
+        }
+        // whether it is an invoice shows in its first bytes
+        let why: str = ""
+        let head = std.num.min(made.data.len(), 65_536)
+        let invoice = if std.bytes.find(made.data, 0, head, "CrossIndustryInvoice") < head { read_invoice(made.data, mut why) } else { Option<Invoice>.None }
+        if o.format == FORMAT_JSON {
+            chunk.out.push_str(if i > 0 { ",{\"name\":" } else { "{\"name\":" })
+            json_text(mut chunk.out, f.name)
+            for (key, value) in [("type", f.kind.clone()), ("relation", f.relation.clone()), ("description", f.about.clone()), ("invoice", if invoice is .Some(v) { v.profile.name() } else { "" }), ("path", path.clone())] {
+                chunk.out.push_str(",\"$key\":")
+                if value.len() > 0 {
+                    json_text(mut chunk.out, value)
+                } else {
+                    chunk.out.push_str("null")
+                }
+            }
+            chunk.out.push_str(",\"page\":${if f.page > 0 { "${f.page}" } else { "null" }},\"bytes\":${made.data.len()},\"whole\":${!bad}}")
+        } else {
+            if job.named {
+                chunk.out.push_str("${job.name}\t")
+            }
+            chunk.out.push_str("${if path.len() > 0 { path } else { f.safe }}\t${made.data.len()} bytes${if invoice is .Some(v) { "\tinvoice, ${v.profile.name()}" } else { "" }}${if f.page > 0 { "\tpage ${f.page}" } else { "" }}\n")
+        }
+    }
+    if o.format == FORMAT_JSON {
+        chunk.out.push_str("]}\n")
+    } else if list.len() == 0 {
+        message_line(mut chunk.err, job, "note", "", "no files inside")
+    }
+    for e in file_problems(doc, tree) {
+        status = 6
+        error_line(mut chunk.err, job, e)
+    }
+    chunk.last = true
+    let _ = emit(move chunk)
+    FileResult { status, produced: true }
+}
+
+test "names of files that come out of a PDF" {
+    let taken: Map<str, u64> = Map.new()
+    assert outside_name("factur-x.xml", "", mut taken) == "factur-x.xml"
+    assert outside_name("Factur-X.xml", "", mut taken) == "Factur-X-2.xml"
+    assert outside_name("../../etc/passwd", "", mut taken) == "passwd"
+    assert outside_name("..\\..\\x\\.bashrc", "", mut taken) == "bashrc"
+    assert outside_name("con.txt", "", mut taken) == "file-con.txt"
+    assert outside_name("", "", mut taken) == "file" && outside_name("..", "", mut taken) == "file-2"
+    assert outside_name("Año 1.\u{202e}fdp", "a", mut taken) == "a-A_o_1._fdp"
+    assert outside_name("a\nb.csv", "", mut taken) == "a_b.csv"
+}

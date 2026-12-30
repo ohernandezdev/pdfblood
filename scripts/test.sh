@@ -5,4 +5,4 @@ set -euo pipefail
 source "$(dirname "$0")/env.sh"
 cd "$root"
 mkdir -p build
-exec $CAP python3 -I tools/check.py --only types,lint,test,build,cases,read,links,emphasis,images,forms,edit,lock,compress,marks,cli,completions,fromhtml,own,pii,redact "$@"
+exec $CAP python3 -I tools/check.py --only types,lint,test,build,cases,read,links,emphasis,images,forms,edit,lock,compress,marks,cli,completions,fromhtml,own,archive,pii,redact "$@"
