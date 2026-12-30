@@ -55,6 +55,8 @@ const LONG_LINE: f64 = 15.0
 /// Or how many words it has to have, and how long it has to be then: a line of a narrow column.
 const LINE_WORDS: u64 = 4
 const SHORT_LINE: f64 = 8.0
+/// So much of a line, in sizes, counts for a name that was taken from its beginning.
+const MARKED_NAME: f64 = 5.0
 /// How far the next line of a column begins before the one over it, or behind it.
 const INDENT: f64 = 4.0
 const NEXT_LINE: f64 = 2.7
@@ -1066,6 +1068,8 @@ pub struct PageOrders {
     texts: PageTexts = PageTexts {}
     /// The characters that are in one of the lists from `flows` on: of the others nobody else says what goes on behind them.
     known: Vec<bool> = []
+    /// For each of those the next one with a letter.
+    follow: Vec<u32> = []
     /// The letters of each, once they are read.
     letters: Vec<TextLetters> = []
 }
@@ -1114,6 +1118,12 @@ priv fn PageOrders.join_unknown(o: PageOrders, which: u64, mut l: TextLetters) {
             if i >= MARK_PIECE || i.to_u64() >= o.known.len() || !o.known[i.to_u64()] {
                 l.marks[k] = l.marks[k] & ~SIGN_PIECE
             }
+        } else if k > 0 && l.marks[k] & SIGN_TURN != 0 {
+            // running text ends its line here, and its own order says that it goes on in another place
+            let (p, i) = (list[l.owners[k - 1].to_u64()], list[l.owners[k].to_u64()])
+            if p < MARK_PIECE && i < MARK_PIECE && p.to_u64() < o.known.len() && o.known[p.to_u64()] && i.to_u64() < o.known.len() && o.known[i.to_u64()] && o.follow[p.to_u64()] != i {
+                l.marks[k] = l.marks[k] & ~SIGN_TURN | SIGN_PIECE
+            }
         }
     }
 }
@@ -1149,12 +1159,31 @@ pub fn PageOrders.part_at(mut o: PageOrders, page: PageContent, marks: Vec<Box4>
         for i in o.lists[which] {
             if i < MARK_PIECE && before < MARK_PIECE && is_between(page.chars[before.to_u64()], page.chars[i.to_u64()], marks) {
                 list.push(MARK_PIECE)
+            } else if i < MARK_PIECE && (before >= MARK_PIECE || !are_in_one_line(page, before, i)) && begins_at_mark(page.chars[i.to_u64()], marks) {
+                // a line that began with what went is as long as it was
+                list.push(MARK_PIECE)
             }
             list.push(i)
             before = i
         }
         o.lists[which] = list
     }
+}
+
+priv fn are_in_one_line(page: PageContent, a: u32, b: u32) -> bool {
+    let (p, q) = (page.chars[a.to_u64()], page.chars[b.to_u64()])
+    p.direction == q.direction && std.f64.abs(line_place(p).2 - line_place(q).2) < SAME_LINE * em_of(q)
+}
+
+/// Whether a mark stands right before a character.
+priv fn begins_at_mark(c: Char, marks: Vec<Box4>) -> bool {
+    let y = (c.top + c.bottom) * 0.5
+    for m in marks {
+        if c.direction == 0 && m.y0 < y && m.y1 > y && m.x0 < c.x0 && c.x0 - m.x1 < em_of(c) {
+            return true
+        }
+    }
+    false
 }
 
 /// Whether a wanted text is still there with marks between its letters. Whole words that come to stand on both sides of a
@@ -1423,13 +1452,22 @@ pub fn marked_orders(page: PageContent, lines: LineRuns, marks: Vec<Box4>) -> Pa
     out.flows = out.lists.len()
     out.turned = turns
     out.known = Vec.filled(chars.len(), false)
+    out.follow = Vec.filled(chars.len(), NEXT_PIECE)
     out.texts = texts_of_page(page, with_gutters(cells, false, marks))
     for k in 0..std.num.min(out.texts.list.len(), MOST_FLOWS) {
         // also where it is the order across the page: that one parts what stands behind a wide gap, and this one knows that the text goes on
         let list = out.texts.list[k].1
+        let before: Option<u32> = .None
         for i in list {
-            if i < MARK_PIECE {
-                out.known[i.to_u64()] = true
+            if i >= MARK_PIECE {
+                continue
+            }
+            out.known[i.to_u64()] = true
+            if !is_blank(char_text(page, i.to_u64())) && !is_only_sign(char_text(page, i.to_u64())) {
+                if before is .Some(b) {
+                    out.follow[b.to_u64()] = i
+                }
+                before = .Some(i)
             }
         }
         out.lists.push(if turns { from_the_right(page, list) } else { list.clone() })
@@ -1464,7 +1502,13 @@ priv fn with_gutters(cells: LineRuns, wide_too: bool, marks: Vec<Box4>) -> LineR
             out.runs.push(r)
             continue
         }
-        let gone = lies_on_mark(marks, cells.runs[i - 1].end, r)
+        // what was taken from the beginning of a column leaves the room before it as it was
+        let mark = mark_before(marks, cells.runs[i - 1].end, r)
+        let gone = mark is .Some(x) && x - cells.runs[i - 1].end < NARROW_GAP * r.size
+        let whole = r
+        if mark is .Some(x) && !gone {
+            r.start = x
+        }
         let wide = r.start - cells.runs[i - 1].end > COLUMN_GAP * r.size && !gone
         let marked = line > 0 && has_mark(cells, firsts[line - 1], firsts[line], cells.runs[i - 1].end, r) || line + 1 < firsts.len() && has_mark(cells, firsts[line + 1], if line + 2 < firsts.len() { firsts[line + 2] } else { cells.runs.len() }, cells.runs[i - 1].end, r)
         let same: u64 = 0
@@ -1483,11 +1527,11 @@ priv fn with_gutters(cells: LineRuns, wide_too: bool, marks: Vec<Box4>) -> LineR
         // stand by itself beside a long one
         let p = cells.runs[i - 1]
         if !gone && (wide && wide_too || same >= (if wide && !marked { 1 } else { GUTTER_LINES }) || !marked && p.end - out.runs[last - 1].start > SHORT_LINE * r.size && ends_columns(cells, firsts, line, r)) {
-            out.runs.push(r)
+            out.runs.push(whole)
         } else {
             let q = out.runs[last - 1]
-            q.to = r.to
-            q.end = std.f64.max(q.end, r.end)
+            q.to = whole.to
+            q.end = std.f64.max(q.end, whole.end)
             if r.size > q.size * 1.05 {
                 q.size = r.size
                 q.base = r.base
@@ -1498,15 +1542,16 @@ priv fn with_gutters(cells: LineRuns, wide_too: bool, marks: Vec<Box4>) -> LineR
     out
 }
 
-/// Whether something was taken out of the gap between `start` and `r`.
-priv fn lies_on_mark(marks: Vec<Box4>, start: f64, r: LineRun) -> bool {
+/// Where the first mark begins in the gap between `start` and `r`.
+priv fn mark_before(marks: Vec<Box4>, start: f64, r: LineRun) -> Option<f64> {
     let y = r.base - 0.3 * r.size
+    let out: Option<f64> = .None
     for m in marks {
-        if r.direction == 0 && m.y0 < y && m.y1 > y && m.x0 < r.start && m.x1 > start {
-            return true
+        if r.direction == 0 && m.y0 < y && m.y1 > y && m.x0 < r.start && m.x1 > start && !(out is .Some(x) && x <= m.x0) {
+            out = .Some(m.x0)
         }
     }
-    false
+    out
 }
 
 /// The text of each size; none of them stands for the whole page where that has columns.
@@ -1942,8 +1987,8 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
         }
         if !have && !((l.flows || marked) && l.codes.len() > 0 && last.direction == c.direction && std.f64.abs(line_place(last).2 - line_place(c).2) < SAME_LINE * em_of(c) && line_place(c).0 > begins) {
             // a line with wide gaps is still one line
-            begins = line_place(c).0
-            words = 1
+            begins = line_place(c).0 - (if marked { MARKED_NAME * em_of(c) } else { 0.0 })
+            words = if marked { 3 } else { 1 }
             part = begins
             before_part = 0
         }
