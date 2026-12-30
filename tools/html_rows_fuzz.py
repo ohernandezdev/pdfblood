@@ -1,7 +1,7 @@
 """Long tables with random damage, laid out piece by piece and as a whole.
 
-A page of more than 400 KB that is mostly one table is laid out some hundred rows at a time, but never with `--tagged`. So every page is printed in both ways:
-the exit status, the warnings and the words of every page have to be the same. Some of the damage is what HTML moves to another place, or what makes a row
+A page of more than 400 KB that is mostly one table is laid out some hundred rows at a time, but never when a selector has `:has()` in it. So every page is
+printed in both ways, once with such a rule that holds for nothing: the exit status, the warnings and every word on every page have to be the same. Some of the damage is what HTML moves to another place, or what makes a row
 depend on others; then the program has to see that by itself and take the page as a whole. At least a fifth of the pages have to go by pieces, which their
 memory shows, or this would test nothing.
 
@@ -23,7 +23,7 @@ WORDS = "alpha beta house river stone amount of the in".split()
 MILD = ["<td rowspan=2>", "<td rowspan=7>", "<td colspan=3>", "<td colspan=2 rowspan=3>", "</td>", "</tr>", "<b>", "<b>x</b>", "<i><b>y</i></b>", "<p>para</p>", "<div>box</div>", "<br>", "&#x202e;abc",
         "&#x627;&#x628;", "&#x10fffd;", "text and more text", "<ul><li>one<li>two</ul>", "<img src=x alt=y>", '<tr style="display:none">', '<tr style="break-before:page">', '<tr style="break-after:avoid">',
         '<tr style="height:90px">', '<tr style="height:700px">', '<td style="float:left">f', '<td style="width:300px">w', '<td style="font-size:60px">big', '<td style="border:6px solid red">b',
-        '<tr style="background:#fcc"><td>', '<td style="padding:30px">p', "<h2>head</h2>", '<td style="vertical-align:bottom">', "<td><table><tr><td>in<td>ner</table>", "<tr hidden>",
+        '<tr style="background:#fcc"><td>', '<td style="padding:30px">p', "<h2>head</h2>", '<td style="vertical-align:bottom">', "<td><table><tr><td>in<td>ner</table>", "<tr hidden>", "<!---->", "<td title=''>", "<img alt='' src=x>", "<p></p>", "<b></b>",
         "<td nowrap>" + "long words " * 30, "<td>" + "W" * 90, "<!-- c -->", "<svg width=9 height=9><rect width=9 height=9></svg>", '<td style="overflow:auto;height:20px">' + "much text " * 30]
 # what moves things, ends the table or counts for the whole page
 WILD = ["<td rowspan=0>", "<td rowspan=70>", "<td colspan=0>", "<tbody>", "</tbody>", "</table>", "<table><tr><td>in", "</b>", "<p>", "</div>", "<div>", "<a href=x>", "</a>", "<a href=#x>to</a>", "<form>", "<select><option>", "<template>",
@@ -58,18 +58,16 @@ def page(number):
         + r.choice(["", "<h1>T</h1>", "before", '<div style="padding:9px;border:1px solid">']) + "<table>" + head + r.choice(["", "<tbody>"]) + "".join(rows) + foot
 
 
-def printed(binary, folder, name, *extra):
+def printed(binary, folder, name, text):
     """The status, the warnings, the words of each page, and the peak memory in KB."""
     out = folder / f"{name}.pdf"
+    (folder / "page.html").write_text(text, encoding="utf-8", newline="")
     # the memory of a child counts from that of its parent on: a small program in between
-    code = "import os,sys;p=os.posix_spawn(sys.argv[1],sys.argv[1:],os.environ);_,s,u=os.wait4(p,0);print(u.ru_maxrss,file=open(3,'w'));sys.exit(os.waitstatus_to_exitcode(s)%256)"
-    read, write = os.pipe()
-    done = subprocess.run([sys.executable, "-I", "-S", "-c", "import os;os.dup2(int(__import__('sys').argv.pop(1)),3);" + code, str(write), binary, "from-html", folder / "page.html", "-o", out, "--force", *extra],
-                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, pass_fds=(write, 3) if write != 3 else (3,), timeout=100)
-    os.close(write)
-    with os.fdopen(read) as f:
-        # macOS counts bytes
-        memory = int(f.read() or 0) // (1024 if sys.platform == "darwin" else 1)
+    code = "import os,sys;p=os.posix_spawn(sys.argv[2],sys.argv[2:],os.environ);_,s,u=os.wait4(p,0);open(sys.argv[1],'w').write(str(u.ru_maxrss));sys.exit(os.waitstatus_to_exitcode(s)%256)"
+    done = subprocess.run([sys.executable, "-I", "-S", "-c", code, folder / "memory", binary, "from-html", folder / "page.html", "-o", out, "--force"],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=100)
+    # macOS counts bytes
+    memory = int((folder / "memory").read_text()) // (1024 if sys.platform == "darwin" else 1)
     words = []
     if done.returncode in (0, 6):
         found = json.loads(subprocess.run([binary, "words", "--json", out], capture_output=True, timeout=100).stdout)
@@ -77,25 +75,12 @@ def printed(binary, folder, name, *extra):
     return done.returncode, sorted(done.stderr.decode(errors="replace").replace(str(out), "").splitlines()), words, memory
 
 
-def same_words(one, other):
-    """With tags a word can stand a few hundredths of a point elsewhere."""
-    left = {}
-    for text, x, y in one:
-        left.setdefault(text, []).append((x, y))
-    for text, x, y in other:
-        near = [p for p in left.get(text, []) if abs(p[0] - x) < 0.06 and abs(p[1] - y) < 0.06]
-        if not near:
-            return False
-        left[text].remove(near[0])
-    return not any(left.values())
-
-
 def case(binary, number, keep):
     with tempfile.TemporaryDirectory() as folder:
         folder = pathlib.Path(folder)
         text = page(number)
-        (folder / "page.html").write_text(text, encoding="utf-8", newline="")
-        a, b = printed(binary, folder, "pieces"), printed(binary, folder, "whole", "--tagged")
+        a = printed(binary, folder, "pieces", text)
+        b = printed(binary, folder, "whole", text.replace("<style>", "<style>x-none:has(x-none){color:red}", 1))
         if keep:
             pathlib.Path(f"build/rows-{number}.html").write_text(text, encoding="utf-8", newline="")
         wrong = ""
@@ -106,7 +91,7 @@ def case(binary, number, keep):
         elif len(a[2]) != len(b[2]):
             wrong = f"{len(a[2])} pages, as a whole {len(b[2])}"
         else:
-            wrong = next((f"other words on page {i + 1}" for i, (x, y) in enumerate(zip(a[2], b[2])) if not same_words(x, y)), "")
+            wrong = next((f"other words on page {i + 1}" for i, (x, y) in enumerate(zip(a[2], b[2])) if sorted(x) != sorted(y)), "")
         return number, wrong, a[3], b[3], len(text), len(a[2])
 
 
@@ -122,11 +107,10 @@ def main():
     failures = by_pieces = 0
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         for number, wrong, memory, whole, size, pages in pool.map(lambda n: case(args.binary, n, args.keep), range(args.first, args.first + args.cases)):
-            # as a whole a page takes about as much as with tags, by pieces less than half of it
-            small = memory < 55_000 and memory * 3 < whole * 2
+            small = memory < 55_000 and memory * 4 < whole * 3
             by_pieces += small
             if args.show:
-                print(f"{number}: {size // 1000} KB, {pages} pages, {memory // 1024} MB, as a whole with tags {whole // 1024} MB{', by pieces' if small else ''}")
+                print(f"{number}: {size // 1000} KB, {pages} pages, {memory // 1024} MB, as a whole {whole // 1024} MB{', by pieces' if small else ''}")
             if wrong:
                 failures += 1
                 print(f"FAIL case {number}: {wrong}", flush=True)
