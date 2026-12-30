@@ -46,6 +46,8 @@ pub const SIGN_LINE: u16 = 512
 pub const SIGN_FILLER: u16 = 1024
 /// A hyphen or a low line: it parts words as a blank does, and holds them together in the name of a file.
 pub const SIGN_HYPHEN: u16 = 2048
+/// The reading starts anew in another part of the page, in an order that does not follow the text.
+pub const SIGN_PIECE: u16 = 4096
 /// How long a line has to be for that, and how far the next one may be, in sizes of its letters.
 const LONG_LINE: f64 = 15.0
 const NEXT_LINE: f64 = 2.3
@@ -1056,8 +1058,13 @@ pub struct PageOrders {
 }
 
 const MOST_KEPT_LETTERS: u64 = 1_000_000
-/// The letters of a page that are searched, in bytes: a page of a book has a few thousand.
-pub const MOST_PAGE_LETTERS: u64 = 16_000_000
+/// The letters of a page that are searched, in bytes, and its characters: a page of a book has a few thousand, and a map some ten thousands.
+const MOST_PAGE_LETTERS: u64 = 16_000_000
+const MOST_PAGE_CHARS: u64 = 500_000
+
+pub fn has_too_many_letters(page: PageContent) -> bool {
+    page.text.len() > MOST_PAGE_LETTERS || page.chars.len() > MOST_PAGE_CHARS
+}
 
 pub fn too_many_letters() -> PdfError {
     PdfError.new(.LimitExceeded, "a page of this file says more than is searched, so nobody can say what is in the rest")
@@ -1404,10 +1411,7 @@ priv fn with_gutters(cells: LineRuns) -> LineRuns {
             continue
         }
         let wide = r.start - cells.runs[i - 1].end > COLUMN_GAP * r.size
-        if wide && !(line > 0 && has_mark(cells, firsts[line - 1], firsts[line], cells.runs[i - 1].end, r) || line + 1 < firsts.len() && has_mark(cells, firsts[line + 1], if line + 2 < firsts.len() { firsts[line + 2] } else { cells.runs.len() }, cells.runs[i - 1].end, r)) {
-            out.runs.push(r)
-            continue
-        }
+        let marked = line > 0 && has_mark(cells, firsts[line - 1], firsts[line], cells.runs[i - 1].end, r) || line + 1 < firsts.len() && has_mark(cells, firsts[line + 1], if line + 2 < firsts.len() { firsts[line + 2] } else { cells.runs.len() }, cells.runs[i - 1].end, r)
         let same: u64 = 0
         for other in (if line > GUTTER_REACH { line - GUTTER_REACH } else { 0 })..std.num.min(firsts.len(), line + GUTTER_REACH + 1) {
             let end = if other + 1 < firsts.len() { firsts[other + 1] } else { cells.runs.len() }
@@ -1415,7 +1419,8 @@ priv fn with_gutters(cells: LineRuns) -> LineRuns {
                 same += 1
             }
         }
-        if same >= GUTTER_LINES {
+        // a wide gap with nothing like it near is a place that something was taken from, or a form's: its line is one
+        if same >= (if wide && !marked { 1 } else { GUTTER_LINES }) {
             out.runs.push(r)
         } else {
             let q = out.runs[last - 1]
@@ -1723,7 +1728,7 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
                 l.push(0, k.to_u32(), true)
             }
             l.apart = true
-            l.signs |= SIGN_WIDE | SIGN_LINE
+            l.signs |= SIGN_WIDE | SIGN_LINE | (if l.flows { 0 } else { SIGN_PIECE })
             have = false
             continue
         }

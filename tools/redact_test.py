@@ -1172,6 +1172,127 @@ def test_first_letters():
     check("first letters: others, text", "A. Vexmoor, Rosalind" in left and "Vexmoor A4" in left, left)
 
 
+def paper(*pages, name="one.pdf", width=612):
+    """Pages with lines at places, (x, y, size, text), in a font that says of each letter what it is, whatever its script."""
+    m = Maker()
+    m.add("root", "<</Type/Catalog/Pages {tree}>>")
+    m.add("tree", f"<</Type/Pages/Count {len(pages)}/Kids[{' '.join('{p%d}' % i for i in range(len(pages)))}]>>")
+    f = Subset(m, "sub", True)
+    for i, lines in enumerate(pages):
+        m.add(f"p{i}", f"<</Type/Page/Parent {{tree}}/MediaBox[0 0 {width} 792]/Contents {{c{i}}}/Resources<</Font<</S {{sub}}>>>>>>")
+        m.add(f"c{i}", "<<>>", "\n".join(f"BT /S {z} Tf {x} {y} Td {f.show(t)} Tj ET" for x, y, z, t in lines).encode())
+    f.finish()
+    return m.write(name)
+
+
+def both_ways(name, given, gone=(), stays=(), status=0, words=b"", way="--text-file"):
+    """The list by itself, and `pii` with the list and `redact --from` behind it: both have to take and to tell the same."""
+    (WORK / "one.txt").write_text("\n".join(given) + "\n")
+    a = redact(name, "one.pdf", "one.out.pdf", "--text-file", "one.txt", status=status)
+    left = run("text", "one.out.pdf").stdout.decode()
+    check(f"{name}: text", not any(g in left for g in gone) and all(s in left for s in stays), (left[-600:], a.stderr))
+    check(f"{name}: said", words in a.stderr, a.stderr)
+    listed = run("pii", "one.pdf", "--text-file", "one.txt", "--types", "iban", "--json")
+    (WORK / "one.json").write_bytes(listed.stdout)
+    b = redact(f"{name}: by finds", "one.pdf", "one.from.pdf", "--from", "one.json", status=status)
+    left = run("text", "one.from.pdf").stdout.decode()
+    check(f"{name}: by finds, text", not any(g in left for g in gone) and all(s in left for s in stays), (left[-600:], b.stderr))
+
+
+RUNNING = ["the court then heard the parties and went on with them", "and a paper was read to all who sat there on that day", "so that nobody could say later what had been said of it"]
+
+
+def test_one_search():
+    """One search for a person over lines, columns, notes and pages, whichever of them a name goes over and whatever part of it stands there."""
+    name, others = ["Quillon Vexmoor"], ("Harbour Mills", "Letterhead")
+    body = lambda n, y=700, x=72, size=11: [(x, y - 14 * i, size, RUNNING[i % 3]) for i in range(n)]
+    feet = lambda page: [(72, 60, 9, f"Harbour Mills annual report, page {page}")]
+    heads = [(72, 760, 9, "Letterhead of the Harbour Mills")]
+    # over the end of a page: a middle letter, a middle name, a hyphen, a comma, with heads and feet that repeat
+    for what, one, two in (("a letter", "and it was said by Quillon A.", "Vexmoor on the next day"), ("a middle name", "and it was said by Quillon Anselm", "Vexmoor on the next day"), ("a middle name behind the end", "and it was said by Quillon", "Anselm Vexmoor on the next day"),
+                           ("a hyphen", "and it was said by Quillon Vex-", "moor on the next day"), ("a comma", "it was signed there by Vexmoor,", "Quillon on the next day")):
+        paper(heads + body(20) + [(72, 420, 11, one)] + feet(1), heads + [(72, 700, 11, two)] + body(20, 686) + feet(2), heads + body(9) + feet(3))
+        both_ways(f"one search: a page, {what}", name, ("Quillon", "Vexmoor", "moor on"), others)
+    # notes go on in the notes, and the text in the text
+    paper(body(20) + [(72, 420, 11, "and it was said by Quillon"), (72, 200, 8, "1 A note of the first page, by Brisa")], [(72, 700, 11, "Vexmoor on the next day")] + body(20, 686) + [(72, 200, 8, "Talmoor and by nobody else"), (72, 190, 8, "2 Another note")])
+    both_ways("one search: notes", [*name, "Brisa Talmoor"], ("Quillon", "Vexmoor", "Brisa", "Talmoor"), ("Another note", "nobody else"))
+    # columns that stand closer than wide blanks do, whose lines are not at one height, with a short paragraph and the raised numbers of notes
+    left = [(57, 700 - 9.3 * i, 8, "so that the paper went to the clerk and was read again") for i in range(40)]
+    right = [(310, 700 - 9.3 * i - (3 if shift else 0), 8, "and then a second one came which nobody had asked for") for shift in (0,) for i in range(40)]
+    for shift in (0, 4):
+        for what, one, two in (("a middle name", "and in the end there was only the word of Quillon Anselm", "Vexmoor as clerk of the harbour, who had not been there"), ("a letter", "and in the end there was only the word of Quillon A.", "Vexmoor as clerk of the harbour, who had not been there")):
+            paper([(72, 760, 9, "Harbour Mills v. Doe")] + left + [(57, 700 - 9.3 * 40, 8, one), (57, 700 - 9.3 * 12, 8, "")][:1] + [(310, 709.3 - shift, 8, two)] + [(x, y - shift, z, t) for x, y, z, t in right if not 560 < y < 575])
+            both_ways(f"one search: columns, {what}, {shift}", name, ("Quillon", "Vexmoor"), ("Harbour Mills", "nobody had asked"))
+    paper(body(3) + [(72, 640, 11, "and it was said by Quillon Vexmoor"), (248, 644, 7, "12"), (260, 640, 11, "and Quillon"), (72, 626, 11, "Vexmoor again")])
+    both_ways("one search: a raised number", name, ("Quillon", "Vexmoor"), ("again",))
+    # what stands in the same line, the same column or the next cell without being the person
+    paper([(72, 700, 9, "To: Talmoor, Brisa"), (72, 690, 9, "Cc: Zedwick, Ottavian; Vexmoor, Maren"), (72, 680, 9, "Subject: Lease"), (72, 660, 9, "Please see the draft and say what you think of it."), (72, 650, 9, "Best,"), (72, 640, 9, "Quillon"), (72, 600, 9, "From: Quillon Vexmoor")])
+    both_ways("one search: names of a mail", ["Quillon Vexmoor", "Brisa Talmoor", "Ottavian Zedwick"], ("Quillon Vexmoor", "Talmoor", "Zedwick"), ("Vexmoor, Maren",))
+
+
+def test_forms_of_a_name():
+    """How a name can stand in a paper beside the way it was given."""
+    whole = "Seen: Quillon Vexmoor"
+    for given, line, goes in (
+        ("Quillon Vexmoor", "P<USAVEXMOOR<<QUILLON<ANSELM<<<<<<<<<<<<<<<<", True), ("Quillon Vexmoor", "PMUTOVEXMOOR<<QUILLON<<<<<<<<<<<<<<<<<<<<<<<", True), ("Quillon Vexmoor", "VEXMOOR<<QUILLON<ANSELM<<<<<<<", True),
+        ("Quillon Vexmoor", "see quillon.a.vexmoor@example.org", True), ("Quillon Vexmoor", "see q.vexmoor@example.org", True), ("Quillon Vexmoor", "in chart-vexmoor-quillon.pdf", True), ("Quillon Vexmoor", "in Vexmoor_Q_chart.pdf", True), ("Quillon Vexmoor", "in VexmoorQuillon_scan.pdf", True),
+        ("Quillon Vexmoor", "see quinn.vexmoor@example.org", False), ("Quillon Vexmoor", "Vexmoor's file, by Quillon Vexmoor's clerk", None), ("Quillon Vexmoor", "Акты Quillоn Vехmооr", True),
+    ):
+        paper([(72, 700, 11, whole), (72, 600, 11, line)])
+        (WORK / "one.txt").write_text(given + "\n")
+        r = redact(f"forms: {line}", "one.pdf", "one.out.pdf", "--text", given)
+        left = run("text", "one.out.pdf").stdout.decode()
+        if goes is not None:
+            check(f"forms: {line}, text", ("exmoor" not in left.lower() and "quillon" not in left.lower()) == goes, (left, r.stderr))
+        check(f"forms: {line}, the whole name", "Quillon Vexmoor" not in left, left)
+    # what a person has to judge: it stays, and that is said with the page and the number
+    ending, near, title = b"with another ending or a small word stuck to it", b"in two words near each other", b"with one of its parts and a title only"
+    for given, line, words in (
+        ("Małgorzata Wexlińska", "Akta Małgorzaty Wexlińskiej leżą tutaj", ending), ("Krzysztof Vexmorski", "Rozmowa z Krzysztofem Vexmorskim", ending), ("Jana Vexnerová", "Spis Jany Vexnerové leží zde", ending), ("Анна Вексмурова", "Дело Анны Вексмуровой", ending), ("Иван Петрович Вексмуров", "Дело Вексмурова И.П.", ending),
+        ("Γιώργος Βεξόπουλος", "του Γιώργου Βεξόπουλου", ending), ("Vexnai Gábor", "Vexnai Gábornak", ending), ("Matti Vexinen", "Matti Vexisen asiakirja", ending),
+        ("山田 飛楠", "姓：山田　名：飛楠", near), ("山田 飛楠", "山田さんは来ました。", title), ("欧阳飞克", "欧阳先生来了。", title), ("김빅스", "성: 김  이름: 빅스", near), ("김빅스", "빅스 씨", title),
+        ("Quillon Vexmoor", "Vexmoor and then Quillon", near),
+    ):
+        paper([(72, 700, 11, f"1 {given} 2"), (72, 600, 11, line)])
+        both_ways(f"forms: {line}", [given], (f"1 {given}",), (), 6, words)
+        left = run("text", "one.out.pdf").stdout.decode()
+        check(f"forms: {line}, it stays", re.sub(r"\s", "", line)[-4:] in re.sub(r"\s", "", left), left)
+    # from the right: drawn from the left as programs write them, letter by letter
+    for given, line, words in (("شرة وكسمور", "ملف لشرة وكسمور", ending), ("שרה פקסמור", "מכתב לשרה פקסמור", ending)):
+        paper([(72, 700, 11, given[::-1]), (72, 600, 11, line[::-1])])
+        both_ways(f"forms: {line}", [given], (), (), 6, words)
+    # neighbours are other people
+    for given, line in (("Jan Smith", "Jane Smith came"), ("Paul Simon", "Paula Simon came"), ("山田 飛楠", "山川さんは来ました。"), ("Martin Vexmoor", "Martina Vexmoor came")):
+        paper([(72, 700, 11, f"1 {given} 2"), (72, 600, 11, line)])
+        both_ways(f"forms: {line}", [given], (), (line.split()[0],))
+
+
+def test_words_beside():
+    """A word of a name that stays beside another word of it that goes is told; one in the next sentence, or with a surname of its own, is not."""
+    for lines, status in ((["Name: Vexmoor", "then all the others came, and Quillon"], 0), (["Quillon Vexmoor came. Quillon sat down."], 0), (["Anna Vexmoor, then Quillon", "Quillon Vexmoor"], 6)):
+        paper([(72, 700 - 40 * k, 11, t) for k, t in enumerate(lines)])
+        r = redact(f"words beside: {lines[0]}", "one.pdf", "one.out.pdf", "--text", "Quillon Vexmoor", status=status)
+        check(f"words beside: {lines[0]}, said", (b"in two words near each other on page 1" in r.stderr) == (status == 6), r.stderr)
+
+
+def test_signs_of_fonts():
+    """Signs that nobody can name and that have no letter beside them, in a font without letters, are a warning; beside a letter they can be one."""
+    for what, name, text, status in (("bullets", "ABCDEF+Test", "\ue001   ", 0), ("a formula", "ABCDEF+CMEX10", "\x01x", 0), ("in a word", "ABCDEF+Test", "R\x01e", 6)):
+        m = page_doc("", fonts="/S {sub}/T {other}")
+        f, g = Subset(m, "sub", True), Subset(m, "other", True)
+        dark = [c for c in text if ord(c) < 32]
+        shown = "".join(f"/{'T' if c in dark else 'S'} 12 Tf {(g if c in dark else f).show(c)} Tj " for c in text)
+        m.add("content", "<<>>", f"BT 72 700 Td {shown} /S 12 Tf 0 -40 Td {f.show('Dear Jane Roe there')} Tj ET".encode())
+        if not dark:
+            g.show("x")
+        f.finish()
+        g.finish()
+        m.bodies["other"] = (m.bodies["other"][0].replace("ABCDEF+Test", name).replace("/ToUnicode {othermap}", "" if dark else "/ToUnicode {othermap}"), None)
+        m.write("signs.pdf")
+        r = redact(f"signs of fonts: {what}", "signs.pdf", "signs.out.pdf", "--text", A[0], status=status)
+        check(f"signs of fonts: {what}, said", (b"error[" in r.stderr) == (status == 6), r.stderr)
+
+
 def test_names_in_forms():
     """The halves of a name with their labels between them, beside or above; and in two fields of a form. Both go; what cannot be told gives status 6."""
     papers = {
