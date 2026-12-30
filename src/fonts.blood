@@ -1466,8 +1466,116 @@ priv fn Font.usual_order(mut f: Font) {
     }
 }
 
+/// The number in F020 to F0FF that a text of one character has: the place of a sign in a font of signs, for which Windows uses
+/// these private codes. They say nothing to a reader, and most programs show nothing for them.
+priv fn private_place(t: [u8]) -> Option<u64> {
+    if t.len() != 3 || t[0] != 0xef || t[1] < 0x80 || t[1] > 0x83 {
+        return .None
+    }
+    let place = ((t[1] & 3).to_u64() << 6) | (t[2] & 63).to_u64()
+    if place < 32 { .None } else { .Some(place) }
+}
+
+/// Gives the signs of a Symbol font their characters where its map has private codes for them. The name alone proves nothing, as
+/// some fonts have it with other letters: a sign has to be as wide as the one that Symbol has in this place.
+priv fn Font.name_signs(mut f: Font) {
+    if !contains_bytes(std.bytes.of_str(f.name).view_of(), "Symbol") {
+        return
+    }
+    let signs: Vec<Vec<u8>> = []
+    let widths: Vec<f64> = Vec.filled(256, 0.0f64)
+    for _ in 0..256 {
+        signs.push([])
+    }
+    for g in metrics(12).glyphs {
+        if g.code >= 0 && g.code < 256 {
+            let code = g.code.to_i64().to_u64()
+            let name: Vec<u8> = []
+            afm_name(g, mut name)
+            let sign: Vec<u8> = []
+            // some parts of brackets have private codes of their own
+            if glyph_text(name.view_of(), false, mut sign) && !(sign.len() == 3 && (sign[0] == 0xee || sign[0] == 0xef)) {
+                signs[code] = sign
+                widths[code] = g.width.to_f64() * 0.001
+            }
+        }
+    }
+    if !f.composite {
+        for code in 0u64..256 {
+            let p = f.codes[code]
+            if p.at == NO_TEXT {
+                continue
+            }
+            if private_place(f.pool.view_of()[p.at.to_u64()..p.at.to_u64() + p.len.to_u64()]) is .Some(k) {
+                if signs[k].len() > 0 && std.f64.abs(f.widths[code] - widths[k]) < SAME_WIDTH {
+                    let from = f.pool.len()
+                    for b in signs[k] {
+                        f.pool.push(b)
+                    }
+                    f.codes[code] = f.piece_of(from)
+                }
+            }
+        }
+        return
+    }
+    if f.cid_text == CID_TABLE {
+        for i in 0..f.unicode.entries.len() {
+            let e = f.unicode.entries[i]
+            if private_place(f.unicode.pool.view_of()[e.at.to_u64()..e.at.to_u64() + e.len.to_u64()]) is .Some(k) {
+                if signs[k].len() > 0 && std.f64.abs(f.width_of(e.code) - widths[k]) < SAME_WIDTH {
+                    let from = f.unicode.pool.len()
+                    for b in signs[k] {
+                        f.unicode.pool.push(b)
+                    }
+                    e.at = from.to_u32()
+                    e.len = signs[k].len().to_u32()
+                    f.unicode.entries[i] = e
+                }
+            }
+        }
+    } else if f.cid_text == CID_TRUETYPE {
+        for i in 0..f.glyphs.len() {
+            let g = f.glyphs[i]
+            if g.char < 0xf020 || g.char > 0xf0ff {
+                continue
+            }
+            let k = (g.char - 0xf000).to_u64()
+            if signs[k].len() > 0 && std.f64.abs(f.width_of(g.glyph) - widths[k]) < SAME_WIDTH {
+                g.char = first_character(signs[k].view_of())
+                f.glyphs[i] = g
+            }
+        }
+    }
+}
+
+/// Widths that differ by less are the same, but for rounding: a hundredth of the size.
+const SAME_WIDTH: f64 = 0.01
+
+priv fn first_character(t: [u8]) -> u32 {
+    if t[0] < 0x80 {
+        t[0].to_u32()
+    } else if t[0] < 0xe0 {
+        ((t[0] & 31).to_u32() << 6) | (t[1] & 63).to_u32()
+    } else {
+        ((t[0] & 15).to_u32() << 12) | ((t[1] & 63).to_u32() << 6) | (t[2] & 63).to_u32()
+    }
+}
+
+/// The width of a glyph of a composite font, in sizes.
+priv fn Font.width_of(f: Font, cid: u32) -> f64 {
+    (if f.width_range(cid) is .Some(r) { r.width } else { f.default_width }) * 0.001
+}
+
 /// Loads the font dictionary `dict` (resolved).
 pub fn load_font(mut doc: Document, dict: u32) -> Font {
+    let f = read_font(mut doc, dict)
+    if doc.rules.has(RULE_SYMBOL_ENCODING) {
+        f.name_signs()
+    }
+    f
+}
+
+priv fn read_font(mut doc: Document, dict: u32) -> Font {
     let f = Font {}
     doc.check_keys(dict)
     if stray_stream(mut doc, dict) {

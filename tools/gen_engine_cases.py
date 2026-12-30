@@ -343,6 +343,14 @@ def main() -> None:
     moved = {33 + i: c for i, c in enumerate(plain)}
     write("E66-names-true", line(700, b"".join(b"\\%03o" % (33 + plain.index(c)) for c in "Rocket and Spacecraft")), own(moved, {k: helvetica[c] for k, c in moved.items()}))
 
+    # signs of a Symbol font under private codes: true where they are as wide as in Symbol, and left alone where they are not
+    def signs(name: bytes, ohm: int, micro: int) -> dict[int, bytes]:
+        table = b"begincmap 1 begincodespacerange <0000> <ffff> endcodespacerange 2 beginbfchar <003a> <F057> <0050> <F06D> endbfchar endcmap"
+        return {5: b"<< /Type /Font /Subtype /Type0 /BaseFont /%s /Encoding /Identity-H /DescendantFonts [7 0 R] /ToUnicode 6 0 R >>" % name, 6: stream(table),
+                7: b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /%s /DW 1000 /W [58 [%d] 80 [%d]] /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>" % (name, ohm, micro)}
+    for name, font in (("E67-symbol-signs", signs(b"ABCDEF+SymbolMT", 768, 576)), ("E68-symbol-by-name-only", signs(b"MySymbols", 600, 600)), ("E69-other-signs", signs(b"Other", 768, 576))):
+        write(name, b"BT /F1 12 Tf 72 700 Td <003A0050> Tj ET", font)
+
     # a font that is not in the file and does not say what its glyphs are, in the usual order by its widths
     places = sorted((ord(c) - 29, w) for c, w in helvetica.items())
     outside = {5: b"<< /Type /Font /Subtype /Type0 /BaseFont /Arial /Encoding /Identity-H /DescendantFonts [7 0 R] >>",
