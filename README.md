@@ -2,7 +2,7 @@
 
 # pdfblood
 
-**[Try it in your browser](https://ohernandezdev.github.io/pdfblood/)**: your file never leaves the page.
+**[Try it in your browser](https://pdfblood.com)**: your file never leaves the page.
 
 [![npm version](https://img.shields.io/npm/v/pdfblood?style=for-the-badge&labelColor=1a1a1a&color=8a0303&logo=npm&logoColor=white)](https://www.npmjs.com/package/pdfblood)
 [![Written in Blood](https://img.shields.io/badge/written_in-Blood-8a0303?style=for-the-badge&labelColor=1a1a1a&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iI2U1MzgzYiI%2BPHBhdGggZD0iTTEyIDEuNVM0LjUgMTAgNC41IDE1LjJhNy41IDcuNSAwIDAgMCAxNSAwQzE5LjUwMCAxMCAxMiAxLjUwMCAxMiAxLjUwMHoiLz48L3N2Zz4%3D)](https://github.com/anomalyco/blood)

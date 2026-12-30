@@ -56,7 +56,7 @@
           '';
           meta = {
             description = "Read, edit and make PDFs: text, tables, Markdown, forms, HTML to PDF";
-            homepage = "https://github.com/ohernandezdev/pdfblood";
+            homepage = "https://pdfblood.com";
             license = pkgs.lib.licenses.mit;
             sourceProvenance = [ pkgs.lib.sourceTypes.binaryNativeCode ];
             platforms = builtins.attrNames archives;

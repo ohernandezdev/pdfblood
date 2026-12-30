@@ -46,6 +46,7 @@ CHECKOUT = pathlib.Path(__file__).resolve().parent.parent
 # where the texts are taken from; `check` sets it to those of the release's commit
 ROOT = CHECKOUT
 REPOSITORY = "https://github.com/ohernandezdev/pdfblood"
+HOMEPAGE = "https://pdfblood.com"
 NOTICES = ["LICENSE", "THIRD_PARTY.md"]
 WASM = "pdfblood-wasm"
 PACKAGES = "registry-packages.tar"
@@ -171,7 +172,8 @@ def metadata(number: str) -> bytes:
         f"Author: {about['author']['name']}",
         "License-Expression: MIT",
         *(f"License-File: {name}" for name in NOTICES),
-        f"Project-URL: Homepage, {REPOSITORY}",
+        f"Project-URL: Homepage, {HOMEPAGE}",
+        f"Project-URL: Source, {REPOSITORY}",
         f"Project-URL: Documentation, {REPOSITORY}/blob/v{number}/docs/python.md",
         f"Project-URL: Issues, {REPOSITORY}/issues",
         "Keywords: pdf,markdown,tables,extract,text",
