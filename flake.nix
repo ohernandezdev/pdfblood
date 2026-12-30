@@ -7,19 +7,19 @@
     { self, nixpkgs }:
     let
       # The programs of the newest release. scripts/after_release.py writes the version and the checksums.
-      version = "0.5.2";
+      version = "0.5.3";
       archives = {
         x86_64-linux = {
           name = "pdfblood-linux-x64";
-          sha256 = "294c716b9021299c37d01ef41e273489d95cea0d51a98a4ee4b00938e71b7ca4";
+          sha256 = "ec985256cdd35f8305644cb8c0aeff33e9203fe15615f2e06d8b396a5c7a9e55";
         };
         aarch64-linux = {
           name = "pdfblood-linux-arm64";
-          sha256 = "aa4898e06d905bca598c438941cd68ec35851927e286c7ed8343d768cac66d2c";
+          sha256 = "bf7867c923680328e838c5c16ff9c47c1d4667975911774469a0a23dc9a1e530";
         };
         aarch64-darwin = {
           name = "pdfblood-macos-arm64";
-          sha256 = "c81ce2c313e5fddc06b4c3fd28869aa187c3ec7e1c8504bfd7986457394ab064";
+          sha256 = "a990810244e725624e0db49f41f0da2eedb6eda29b0654fb1e72042c71f8415a";
         };
       };
       package =

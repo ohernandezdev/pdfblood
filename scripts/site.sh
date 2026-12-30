@@ -7,18 +7,24 @@
 # To move the site to a newer engine change both lines; `sha256sum` of the file from npm gives the second.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-version=0.3.0
-sha256=63b0ac0fb320f40b4bf7ef5c2194fb937447fa5f34bf73ae94173494718f7bef
+version=0.5.2
+sha256=81db4f31a756f0e97ca5829f370e81ff25ce13d93bad7d31eda0bbfa7d4ba567
 out=build/site
 rm -rf "$out"
 mkdir -p build
 cp -r site "$out"
+rm -f "$out/deploy.sh" "$out/wrangler.jsonc"
 mkdir -p "$out/engine"
 archive=$(mktemp)
 trap 'rm -f "$archive"' EXIT
-curl --fail --silent --show-error --location --output "$archive" "https://registry.npmjs.org/pdfblood/-/pdfblood-$version.tgz"
+if [[ -n ${PDFBLOOD_SITE_ARCHIVE:-} ]]; then
+  cp "$PDFBLOOD_SITE_ARCHIVE" "$archive"
+else
+  curl --fail --silent --show-error --location --output "$archive" "https://registry.npmjs.org/pdfblood/-/pdfblood-$version.tgz"
+fi
 echo "$sha256  $archive" | sha256sum --check --quiet
 tar -xzf "$archive" -C "$out/engine" --strip-components=2 package/wasm/{browser.mjs,core.mjs,pdfblood.wasm}
 tar -xzf "$archive" -C "$out/engine" --strip-components=1 package/{LICENSE,THIRD_PARTY.md}
+python3 scripts/site_tools.py
 touch "$out/.nojekyll"
 echo "the site is in $out, with the engine of pdfblood $version"
