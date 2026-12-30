@@ -150,7 +150,8 @@ def catalog(es, home=False):
         actions += f'<button data-go="{base}{path(key, es)}">{label}</button>'
     question = tr('What would you like to do?', '¿Qué quieres hacer?')
     clear = tr('Clear', 'Quitar')
-    prompt = f"""<div class="intake">
+    prompt = f"""<div class="intake" id="sheet">
+      <div class="folio" aria-hidden="true"><span>pdfblood</span><span>№ 00</span></div>
       <input type="file" id="paper" accept="application/pdf,.pdf" hidden>
       <button class="pick">{pick}</button>
       <div id="handover" hidden><p role="status"></p><strong>{question}</strong>{actions}<button id="forget">{clear}</button></div>
@@ -178,7 +179,7 @@ def catalog(es, home=False):
       <nav class="tool-list" aria-label="{title}">{''.join(groups)}</nav>
       <div class="local-only"><h3>{privacy} · {program}</h3>
         <div>{lock}<code>pdfblood encrypt input.pdf -o locked.pdf</code></div>
-        <div>{redact}<code>pdfblood redact input.pdf --profile all -o review.pdf</code></div>
+        <div>{redact}<code>pdfblood redact input.pdf --text-file names.txt -o clean.pdf</code></div>
       </div>
     </section>"""
 
@@ -188,6 +189,7 @@ def directory_page(es):
     lead = 'Todo en tu navegador, sin subir archivos.' if es else 'Work in your browser without uploading files.'
     lang, other, language = ('es', 'en', 'English') if es else ('en', 'es', 'Español')
     url = ROOT + catalog_path(es)
+    install = 'Instalar' if es else 'Install'
     base = '../../' if es else '../'
     return f"""<!doctype html>
 <html lang="{lang}"><head>
@@ -201,7 +203,8 @@ def directory_page(es):
 <script defer src="{base}intake.js"></script>
 </head><body>
 <header><a class="brand" href="{base}"><img alt="" src="{base}mark.svg" width="27" height="38">pdfblood</a>
-<a href="{base}{catalog_path(not es)}" lang="{other}">{language}</a></header>
+<nav><a href="{base}docs/">Docs</a><a href="{base}#install">{install}</a>
+<a href="{base}{catalog_path(not es)}" lang="{other}">{language}</a></nav></header>
 <main>{catalog(es)}</main></body></html>"""
 
 

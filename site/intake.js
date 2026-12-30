@@ -33,9 +33,13 @@
     document.addEventListener(event, e => {
       if (e.target.closest('#drop')) return
       e.preventDefault()
+      document.getElementById('sheet').classList.toggle('over', event === 'dragover')
       if (event === 'drop') take(e.dataTransfer.files[0])
     })
   }
+  document.addEventListener('dragleave', e => {
+    if (!e.relatedTarget) document.getElementById('sheet').classList.remove('over')
+  })
   for (const button of box.querySelectorAll('[data-go]')) button.onclick = () => {
     child = window.open(button.dataset.go, '_blank')
     if (!child) label.textContent = es ? 'Permite abrir la herramienta en otra pestaña.' : 'Allow the tool to open in another tab.'

@@ -7,8 +7,8 @@
 # To move the site to a newer engine change both lines; `sha256sum` of the file from npm gives the second.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-version=0.5.0
-sha256=64675f7992ed339ec765ae0ae3b97cc60b49d16f60518888065c57a8f238fde2
+version=0.5.1
+sha256=4ca765d0169f3d0632826ded05ec47cb91c6d87225b92ea53247bac3fd9ada19
 out=build/site
 rm -rf "$out"
 mkdir -p build
