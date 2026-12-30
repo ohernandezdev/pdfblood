@@ -698,11 +698,22 @@ def refused():
     check("a font without letters is named", r.returncode == 6 and any(f["rule"] == "7.21.7" and "Odd" in f["reason"] for f in j["refused"]), j)
 
 
+def archives():
+    """The list of the glyphs of a font is what PDF/A-1 asks for, and what PDF/UA-1 only wants to be right where it is there."""
+    font = {"t": ("<</Type/Font/Subtype/Type1/BaseFont/ABCDEF+Odd/FirstChar 65/LastChar 65/Widths[500]/FontDescriptor{d}>>",), "d": ("<</Type/FontDescriptor/FontName/ABCDEF+Odd/Flags 32/FontBBox[0 0 500 700]/ItalicAngle 0/Ascent 700/Descent 0/CapHeight 700/StemV 80/CharSet(/A)>>",)}
+    for part, stays in ((1, True), (2, False)):
+        about = f'<?xpacket begin=""?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/"><pdfaid:part>{part}</pdfaid:part><pdfaid:conformance>B</pdfaid:conformance></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>'
+        file("archive.pdf", line(72, 700, "AAA", font="T") + prose(660)[0], root="/Metadata{m}", fonts="/T{t}", more=font | {"m": ("<</Type/Metadata/Subtype/XML>>", about.encode())}, info="<</Title(Kept)>>")
+        t, _ = tagged("archive.pdf", "--lang", "en", status=6)
+        has = "CharSet" in t.pdf.get(t.pdf.pages[0], "Resources", "Font", "T", "FontDescriptor")
+        check(f"the glyphs of a font in PDF/A-{part}", has == stays, has)
+
+
 def main():
     WORK.mkdir(parents=True, exist_ok=True)
     for f in WORK.iterdir():
         f.unlink()
-    for test in (plain_text, blanks, questions, answers_for_one_file, all_is_read, tables, links, heads_and_feet, forms, marks_there, tags_there, refused):
+    for test in (plain_text, blanks, questions, answers_for_one_file, all_is_read, tables, links, heads_and_feet, forms, marks_there, tags_there, archives, refused):
         try:
             test()
         except Exception as e:  # noqa: BLE001
