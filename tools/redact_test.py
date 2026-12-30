@@ -1559,6 +1559,14 @@ def test_names_with_a_hyphen():
     both_ways("a short piece is no surname", ["Quillon Al-Talmoor"], ("Talmoor",), ("Al Orrvik",))
 
 
+def test_long_runs():
+    """A row of dashes in a column of codes is no number too large for the program."""
+    for sign in ("-", " ", "#", "/", "."):
+        rows = [(72, 700, 11, "Name"), (240, 700, 11, "ID number")] + [(x, 680 - 14 * k, 11, t) for k in range(8) for x, t in ((72, "Anna Berg"), (240, f"AB{sign * (18 + 7 * k)}1234{k}"))]
+        paper(rows)
+        check(f"long runs of {sign}", run("pii", "one.pdf").returncode == 0 and run("redact", "one.pdf", "--types", "name,id", "-o", "one.out.pdf", "--force").returncode in (0, 6))
+
+
 def test_one_number_of_many():
     """A number goes only whole: its figures on both sides of the point stand in many others."""
     amounts = [f"{17 + 13 * i}.{37 * i % 100:02d}" for i in range(40)]
