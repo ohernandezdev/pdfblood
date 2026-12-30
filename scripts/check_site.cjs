@@ -113,7 +113,7 @@ async function checkRace(page) {
   }
 }
 
-async function exercise(context, width) {
+async function exercise(context, width, cases) {
   const page = await context.newPage()
   page.setDefaultTimeout(6000)
   const errors = []
@@ -133,11 +133,11 @@ async function exercise(context, width) {
     if (message.type() === 'error') console.error(message.text().slice(0, 200))
   })
   await checkRace(page)
-  for (const route of routes) {
+  for (const route of cases) {
     await page.goto(origin + route)
     await page.waitForSelector('#offline[data-ready]', { timeout: 18000 })
     await page.evaluate(() => document.fonts.ready)
-    if (route === routes[0]) {
+    if (route === cases[0]) {
       // The open-tab fallback is useful with storage disabled. In these fresh,
       // storage-enabled profiles a failed cache installation must fail the test.
       await page.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 20000 })
@@ -303,13 +303,21 @@ async function test() {
     firefoxUserPrefs: { 'layers.acceleration.disabled': true, 'gfx.webrender.software': true }
   })
   try {
+    // Give each WebKit edition its own history and offline installation.
+    // Linux WebKit can exhaust its address space retaining a long history.
+    const groups = browserName === 'webkit'
+      ? [routes.filter(path => !path.startsWith('/es/')), routes.filter(path => path.startsWith('/es/'))]
+      : [routes]
+    assert.deepEqual(groups.flat().sort(), [...routes].sort())
     for (const width of [1280, 360]) {
-      const context = await browser.newContext({
-        viewport: { width, height: width === 360 ? 800 : 840 },
-        hasTouch: width === 360, isMobile: width === 360 && browserName !== 'firefox',
-        reducedMotion: 'reduce', acceptDownloads: true
-      })
-      try { await exercise(context, width) } finally { await context.close() }
+      for (const cases of groups) {
+        const context = await browser.newContext({
+          viewport: { width, height: width === 360 ? 800 : 840 },
+          hasTouch: width === 360, isMobile: width === 360 && browserName !== 'firefox',
+          reducedMotion: 'reduce', acceptDownloads: true
+        })
+        try { await exercise(context, width, cases) } finally { await context.close() }
+      }
     }
   } finally { await browser.close() }
 }
