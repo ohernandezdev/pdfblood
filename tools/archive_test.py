@@ -398,6 +398,17 @@ def main() -> None:
         check("two invoices in one", re.search(rb"/AF\s*\[\s*\d+ 0 R\s+\d+ 0 R\s*\]", pdf) and b"<pdfaid:part>3<" in pdf and b"<fx:" not in pdf and "one electronic invoice" in said, (said, pdf[-900:]))
         pdf, said = said_of("annex.pdf", "merge", folder / "first.pdf", folder / "two-2b.pdf")
         check("an invoice and more pages", b"/AF" in pdf and b"<fx:DocumentFileName>factur-x.xml<" in pdf and b"<pdfaid:part>3<" in pdf and "claim" not in said, said)
+        check("no advice where the invoice is first", "put the invoice first" not in said, said)
+        pdf, said = said_of("cover.pdf", "merge", folder / "two-3a.pdf", folder / "first.pdf")
+        check("an invoice behind a cover", b"factur-x.xml" in pdf and "put the invoice first" in said, said)
+        said_of("plain.pdf", "from-html", ROOT / "tests" / "html" / "exam-paper.html")
+        pdf, said = said_of("cover2.pdf", "merge", folder / "plain.pdf", folder / "first.pdf")
+        check("an invoice behind a cover that claims nothing", "put the invoice first" in said, said)
+        # the older kind names its properties in another way
+        for name in ("first", "other"):
+            (folder / f"zf-{name}.pdf").write_bytes((folder / f"{name}.pdf").read_bytes().replace(b"fx:", b"zf:"))
+        pdf, said = said_of("zf.pdf", "merge", folder / "zf-first.pdf", folder / "zf-other.pdf")
+        check("two of ZUGFeRD 1", b"<zf:" not in pdf and "one electronic invoice" in said, said)
         pdf, said = said_of("dropped.pdf", "pages", folder / "first.pdf", "--drop", "2")
         check("an invoice without its last page", b"/AF" in pdf and b"<fx:DocumentFileName>factur-x.xml<" in pdf and "claim" not in said, said)
         pdf, said = said_of("second.pdf", "merge", folder / "two-2b.pdf", folder / "first.pdf")
@@ -409,7 +420,7 @@ def main() -> None:
         done = run("split", folder / "first.pdf", "-o", folder / "parts")
         parts = sorted((folder / "parts").glob("*.pdf"))
         check("an invoice in parts", len(parts) == 2 and all(b"<fx:" not in plain(p.read_bytes()) and b"<pdfaid:part>3<" in plain(p.read_bytes()) for p in parts) and b"one electronic invoice" in done.stderr, done.stderr)
-        claims += [("3b", folder / n) for n in ("merged.pdf", "annex.pdf", "dropped.pdf")] + [("3u", folder / "part.pdf")] + [("3b", p) for p in parts]
+        claims += [("3b", folder / n) for n in ("merged.pdf", "annex.pdf", "dropped.pdf", "zf.pdf")] + [("3b", folder / "cover.pdf")] + [("3u", folder / "part.pdf")] + [("3b", p) for p in parts]
 
         if a.verapdf:
             for kind in sorted({k for k, _ in claims}):

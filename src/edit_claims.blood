@@ -26,6 +26,8 @@ pub struct Kept {
     profile: Option<u64> = Option.None
     /// The metadata is to be written at the end, when it is known what holds.
     owed: bool = false
+    /// How many invoices come behind a first document that is none.
+    hidden: u64 = 0
 }
 
 /// Metadata longer than this is not searched.
@@ -44,6 +46,7 @@ pub fn read_claims(mut doc: Document) -> Claims {
     let part = place_after(text, "pdfaid:part") { b => is_digit(b) }
     let access = place_after(text, "pdfuaid:part") { b => is_digit(b) }
     let named = place_after(text, "fx:DocumentFileName") { b => is_word_byte(b | 32) }
+    let older = place_after(text, "zf:DocumentFileName") { b => is_word_byte(b | 32) }
     if part is .Some(i) {
         c.part = text[i] - '0'
     }
@@ -51,7 +54,7 @@ pub fn read_claims(mut doc: Document) -> Claims {
         c.level = text[i]
     }
     c.accessible = access is .Some(i) && text[i] > '0'
-    c.invoice = named is .Some(_)
+    c.invoice = named is .Some(_) || older is .Some(_)
     if (c.part > 0 || c.accessible || c.invoice) && made.status & (DECODE_DAMAGED | DECODE_UNSUPPORTED | DECODE_LIMIT) == 0 {
         c.text = text.to_vec()
     }
@@ -151,6 +154,8 @@ pub fn Assembly.write_claims(mut a: Assembly) -> u32 {
     }
     if a.kept.no_invoice {
         strike(mut text, "fx:")
+        // ZUGFeRD 1 and 2.0
+        strike(mut text, "zf:")
     }
     let num = a.w.reserve()
     // as it is: programs that know nothing of PDF look for it in the file

@@ -1002,6 +1002,8 @@ The metadata may claim PDF/A or PDF/UA, or say that the file is an electronic in
 claims 3u; PDF/A-2 when files are added that it does not allow; the invoice when its XML is left out or a second invoice is added. What may be false, because a file without that claim or with another colour profile is added, stays, and a note says so.
 Files inside that belong to the document stay so (`/AF`).
 
+An electronic invoice has to be the first file of a `merge`, as the metadata is that of the first; a note says so when it is not.
+
 Bookmarks and named destinations that lead to none of the pages taken are left out with those pages; a bookmark that stands
 over one that stays is kept.
 
