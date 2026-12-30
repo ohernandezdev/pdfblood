@@ -580,6 +580,16 @@ def found_table_cases() -> None:
     check("A40 the title of a table stands above it", heads == [["Surcharge of the year", "", "| Code | ALL | BI |"], ["Surcharge of the year", "", "| Servers | 2007 | 2008 |"], ["| Surcharge of the year |  |  |", "| --- | --- | --- |", "| Widget | 3.10 | 4.50 |"]], heads)
     code, out, _ = run("A40-titled", "tables", "--json")
     check("A40 and stays a row of it in tables", [p["tables"][0][0] for p in json.loads(out)["pages"]] == [["Surcharge of the year", None, None]] * 3, out)
+    code, out, _ = run("A42-whole", "tables", "--json")
+    whole = [p["tables"] for p in json.loads(out)["pages"]]
+    check("A42 a glossary as long as its page", len(whole[0]) == 1 and [row[0] for row in whole[0][0]] == ["Term", "Range", "Reading", "Recovery", "Result", "Sample", "Scale", "Series", "Signal", "Span", "Step", "Stock", "Trial", "Unit", "Value", "Weight", "Yield", "Zero"] and all(row[1] for row in whole[0][0]), whole[0])
+    groups = [[["Kind of work", "Group", "Factor"], *([t, g, f"{k}.{70 + i}"] for i, t in enumerate(names))] for k, (g, names) in enumerate((("A", ("Trade", "Ships", "Farms", "Roads")), ("B", ("Mines", "Mills", "Banks")), ("C", ("Towns", "Ports", "Woods", "Lakes"))))]
+    check("A42 three tables in the frame of a page", whole[1] == groups, whole[1])
+    check("A42 a box with heads of its own", whole[2] == [[["Place", "Votes", "Share"], ["Cast", "5,911", "22.01%"]], [["Name", "Votes", "Part"], ["For the tax", "2,686", "45.44%"], ["Against", "3,221", "54.49%"]]], whole[2])
+    check("A42 the same heads over two columns", whole[3] == [[["Name", "Place"], ["Ana North", "Vigo"], ["Ben South", "Gijon"]], [["Name", "Place"], ["Cy West", "Bilbao"], ["Di East", "Cadiz"]]], whole[3])
+    check("A42 lines of code", whole[4] == [] and whole[5] == [], whole[4:6])
+    check("A42 no figure without its label", len(whole[6]) == 1 and len({(row[1] or "").count("\n") - (row[2] or "").count("\n") for row in whole[6][0]}) == 1 and all(row[0] for row in whole[6][0]), whole[6])
+    check("A42 a stamp over the line of a form", len(whole[7]) == 1 and [[n for row in whole[7][0] for n in (row[c] or "").split()] for c in (0, -1)] == [[f"{n}." for n in range(12, 18)], [str(n) for n in range(12, 18)]], whole[7])
     # code in a frame, numbered titles, the boxes of a diagram, a grid of marks, the values over bars, prose and lists in frames, and a title that runs down beside lines
     found("A25-no-tables")
     found("A17-side-bar")
