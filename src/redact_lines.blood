@@ -628,6 +628,41 @@ priv fn with_stretched(page: PageContent, move lines: LineRuns) -> LineRuns {
     lines
 }
 
+/// From where to where across the page the clips around a letter let it be seen.
+@inline(never)
+priv fn seen_between(page: PageContent, i: u64) -> (f64, f64) {
+    let from = -1000000000.0f64
+    let to = 1000000000.0f64
+    let clip: u64 = if i < page.char_clips.len() { page.char_clips[i].to_u64() } else { 0 }
+    for _ in 0..12 {
+        if clip == 0 || clip >= page.clip_paths.len() {
+            break
+        }
+        let low = 1000000000.0f64
+        let high = -1000000000.0f64
+        for p in page.clip_paths[clip].outline.points {
+            low = std.f64.min(low, p.x)
+            high = std.f64.max(high, p.x)
+        }
+        if low <= high {
+            from = std.f64.max(from, low)
+            to = std.f64.min(to, high)
+        }
+        clip = page.clip_paths[clip].parent.to_u64()
+    }
+    (from, to)
+}
+
+/// Whether two letters of a line stand under two clips, of which neither shows the place of the other.
+priv fn are_clipped_apart(page: PageContent, a: u64, b: u64) -> bool {
+    if a >= page.char_clips.len() || b >= page.char_clips.len() || page.char_clips[a] == page.char_clips[b] || page.chars[a].direction != 0 || page.chars[b].direction != 0 {
+        return false
+    }
+    let (one, other) = (seen_between(page, a), seen_between(page, b))
+    let (p, q) = ((page.chars[a].x0 + page.chars[a].x1) * 0.5, (page.chars[b].x0 + page.chars[b].x1) * 0.5)
+    (q > one.1 || q < one.0) && (p < other.0 || p > other.1)
+}
+
 /// Where the cells of a run begin, as places in the lines: what stands behind a gap that parts columns.
 @inline(never)
 priv fn cells_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, r: LineRun, e: LineEdges, gone: Vec<u32>) -> Vec<u64> {
@@ -661,6 +696,9 @@ priv fn cells_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, r: LineR
         }
         let placed = !blank && begun && !is_one_text(trace, before, i)
         if begun && is_ruled(e, page.chars[before], c) && !(gone[before] != 0 && frame_between(page, lines, r, gone, before, c)) && !(gone[i] != 0 && frame_before(page, lines, r, gone, i, page.chars[before])) {
+            ruled.push(k)
+        } else if begun && gap > LETTER_GAP && are_clipped_apart(page, before, i) {
+            // the cells of Word and Excel have a clip each: what moved out of its own would not be seen
             ruled.push(k)
         } else if begun && gap <= WIDE_GAP && gone[i] != 0 && gone[i] == gone[before] {
             // words of one text that goes: where they part would tell how long they are
@@ -1008,7 +1046,7 @@ priv fn ScenePlan.loosen(mut plan: ScenePlan, page: PageContent, trace: Vec<Trac
             // a size that no other line has and nobody would choose
             let size = trace[i].em
             // the mark of a text that went whole is as high as it was
-            if !is_blank(char_text(page, i)) && (sizes.lookup(std.f64.round(size * 100.0).to_i64()) ?? 0) <= 1 && std.f64.abs(size * 20.0 - std.f64.round(size * 20.0)) > 0.01 {
+            if !is_blank(char_text(page, i)) && (sizes.lookup(std.f64.round(size * 100.0).to_i64()) ?? 0) <= 1 && std.f64.abs(size * 20.0 - std.f64.round(size * 20.0)) > (if is_slanted(page.chars[i], trace[i]) || page.chars[i].direction == 4 { 0.01 } else { 0.004 }) {
                 plan.measured = true
             }
         }
@@ -1916,6 +1954,13 @@ priv fn tells_by_thing(page: PageContent, b: LineBand, e: LineEdges, r: LineRun,
     for k in 1..page.clip_paths.len() {
         if page.clip_paths[k].outline.points.len() <= 5 && box_of_path(page.clip_paths[k].outline) is .Some(c) {
             things.push(c)
+        }
+    }
+    if level {
+        for s in page.shapes {
+            if stands_by(page, b, Box4 { x0: s.x0, y0: s.top, x1: s.x1, y1: s.bottom }) {
+                return true
+            }
         }
     }
     for t in things {
