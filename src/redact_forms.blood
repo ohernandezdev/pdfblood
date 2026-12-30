@@ -1,0 +1,299 @@
+// When two names are the same name. A name is given in one form, and a paper has it in another: written short, spelled without the letters that a machine does
+// not know, with the surnames in the order of its country, or together with somebody who has the same surname. All of that is told here, once for all searches:
+// what a word can be written as is noted with the person, and the search compares with that.
+namespace pdfblood
+
+/// First names as papers write them short, each behind the whole one. The list is closed: `Mª` with its raised letter is said by `SIGN_RAISED`.
+const SHORT_FIRST: [(str, str); 3] = [("maria", "ma"), ("francisco", "fco frco"), ("francisca", "fca")]
+/// Words that stand between the parts of a first name: `Mª de los Ángeles` for María Ángeles.
+const FIRST_NAME_WORDS: str = "de del la los las"
+/// Words between two people who share a surname.
+const JOINING_WORDS: str = "and y e et und og en i"
+/// Titles that stand right before a surname.
+const SURNAME_TITLES: str = "mr mrs ms miss mx dr drs prof professor judge justice hon rev reverend sgt lt capt captain officer detective sir madam herr herrn frau senor senora senorita sr sra srta dona monsieur mme mlle madame signor signora sig pan pani pana senhor senhora dra mevrouw meneer"
+
+/// A word as machines spell it that know no `ü`, and the other way round: `ue` for `ü`, `u` for `ue`. Letters are folded already, so `ü` is `u` in them.
+@inline(never)
+priv fn other_spellings(word: str) -> Vec<Vec<u32>> {
+    let out: Vec<Vec<u32>> = []
+    let plain = plain_spelling(word)
+    if plain.len() > 0 {
+        out.push(folded_letters(std.bytes.of_str(plain).view_of()))
+        return out
+    }
+    // `Vexmuehle` is Vexmühle; but `Bauer` is no Baür, and `Enrique` no Enriqü
+    let own = folded_letters(std.bytes.of_str(word).view_of())
+    let short: Vec<u32> = []
+    let k: u64 = 0
+    while k < own.len() {
+        short.push(own[k])
+        let before: u32 = if k > 0 { own[k - 1] } else { 0 }
+        let pair = k + 1 < own.len() && own[k + 1] == 'e' && (own[k] == 'a' || own[k] == 'o' || own[k] == 'u') && !(before == 'a' || before == 'e' || before == 'o' || before == 'q')
+        k += if pair { 2 } else { 1 }
+    }
+    if short.len() < own.len() && short.len() >= 4 {
+        out.push(short)
+    }
+    out
+}
+
+/// The other ways to write a first name.
+@inline(never)
+pub fn first_name_forms(word: str) -> Vec<Vec<u32>> {
+    let out = other_spellings(word)
+    let own = folded_letters(std.bytes.of_str(word).view_of())
+    for (whole, short) in SHORT_FIRST {
+        if folded_letters(std.bytes.of_str(whole).view_of()) == own {
+            for one in short.split(" ") {
+                out.push(folded_letters(std.bytes.of_str(one).view_of()))
+            }
+        }
+    }
+    out
+}
+
+/// The other ways to write a surname, each of which counts as much as it.
+pub fn surname_forms(name: str) -> Vec<Vec<u32>> {
+    other_spellings(name)
+}
+
+/// The whole first name for one that a list has written short; the word itself for all others.
+@inline(never)
+pub fn whole_first_name(word: str) -> str {
+    let raised = word.contains("ª") || word.contains("º")
+    let own = folded_letters(std.bytes.of_str(word).view_of())
+    if raised && own.len() == 1 && own[0] == 'm' {
+        return "María"
+    }
+    let short = word.ends_with(".") || raised
+    for (whole, forms) in SHORT_FIRST {
+        for one in forms.split(" ") {
+            if short && folded_letters(std.bytes.of_str(one).view_of()) == own {
+                return if whole == "maria" { "María" } else if whole == "francisco" { "Francisco" } else { "Francisca" }
+            }
+        }
+    }
+    word.clone()
+}
+
+/// Whether the letter that ends at `e` is raised behind it: the `M` of `Mª`.
+pub fn TextLetters.is_raised_m(l: TextLetters, a: u64, e: u64) -> bool {
+    e == a + 1 && l.codes[a] == 'm' && l.is_large_at(a) && e < l.codes.len() && l.signs_at(e) & SIGN_RAISED != 0
+}
+
+/// Where the first name ends that begins here, in any of its forms.
+@inline(never)
+pub fn Person.first_end(p: Person, l: TextLetters, i: u64) -> Option<u64> {
+    if l.has_at(i, p.given) {
+        return .Some(i + p.given.len())
+    }
+    for one in p.given_forms {
+        if l.has_at(i, one) {
+            return .Some(i + one.len())
+        }
+    }
+    if p.is_maria && i < l.codes.len() && l.begins_word(i) && l.is_raised_m(i, l.word_end(i)) { .Some(i + 1) } else { .None }
+}
+
+/// Where the first name begins that ends here.
+@inline(never)
+pub fn Person.first_start(p: Person, l: TextLetters, e: u64) -> Option<u64> {
+    if e >= p.given.len() && l.has_at(e - p.given.len(), p.given) {
+        return .Some(e - p.given.len())
+    }
+    for one in p.given_forms {
+        if e >= one.len() && l.has_at(e - one.len(), one) {
+            return .Some(e - one.len())
+        }
+    }
+    if p.is_maria && e > 0 && l.begins_word(e - 1) && l.is_raised_m(e - 1, e) { .Some(e - 1) } else { .None }
+}
+
+/// The same for a middle name.
+@inline(never)
+pub fn Person.middle_end(p: Person, l: TextLetters, i: u64) -> Option<u64> {
+    if begins_with_one(l, i, p.middles) is .Some(e) {
+        return .Some(e)
+    }
+    if begins_with_one(l, i, p.middle_forms) is .Some(e) {
+        return .Some(e)
+    }
+    if p.has_maria && i < l.codes.len() && l.begins_word(i) && l.is_raised_m(i, l.word_end(i)) { .Some(i + 1) } else { .None }
+}
+
+@inline(never)
+pub fn Person.middle_start(p: Person, l: TextLetters, e: u64) -> Option<u64> {
+    if ends_with_one(l, e, p.middles) is .Some(a) {
+        return .Some(a)
+    }
+    if ends_with_one(l, e, p.middle_forms) is .Some(a) {
+        return .Some(a)
+    }
+    if p.has_maria && e > 0 && l.begins_word(e - 1) && l.is_raised_m(e - 1, e) { .Some(e - 1) } else { .None }
+}
+
+/// Whether the first name from `a` to `e` is written short, so that the point behind it ends no sentence: `Fco. Javier`.
+pub fn Person.is_abbreviated(p: Person, l: TextLetters, a: u64, e: u64) -> bool {
+    !l.has_at(a, p.given) && e - a <= 4 && e < l.codes.len() && l.signs_at(e) & SIGN_STOP != 0
+}
+
+/// Where a surname ends that has another one behind a dash or a stroke: `Vexmoor-Lee`, `Vexmoor/Lee`. It is one word for whoever bears it. The end itself
+/// for all others.
+@inline(never)
+pub fn Person.double_end(p: Person, l: TextLetters, b: u64) -> u64 {
+    let n = l.codes.len()
+    if b == 0 || b >= n {
+        return b
+    }
+    let m = l.signs_at(b)
+    let joined = m & (SIGN_HYPHEN | SIGN_AND) != 0 && m & (SIGN_COMMA | SIGN_STOP | SIGN_COLON | SIGN_QUOTE | SIGN_PIECE) == 0 && l.owners[b].to_u64() == l.owners[b - 1].to_u64() + 2
+    if !joined || !l.is_large_at(b) || is_figure(l.codes[b]) || l.word_end(b) - b < 2 || p.first_end(l, b) is .Some(_) || p.middle_end(l, b) is .Some(_) {
+        return b
+    }
+    l.word_end(b)
+}
+
+/// Whether a title stands right before a surname that begins here.
+@inline(never)
+pub fn TextLetters.has_title_before(l: TextLetters, i: u64) -> bool {
+    if i == 0 || l.codes[i - 1] == 0 || !l.is_large_at(i) || l.signs_at(i) & (SIGN_COMMA | SIGN_COLON | SIGN_ELSE | SIGN_QUOTE | SIGN_PIECE) != 0 || l.signs_at(i) & (SIGN_WIDE | SIGN_TURN) == SIGN_WIDE {
+        return false
+    }
+    let a = l.word_before(i)
+    l.is_large_at(a) && l.word_in(a, i, SURNAME_TITLES)
+}
+
+// ---- Two people with one surname ----
+
+/// What a sign or a word between two first names says of them.
+priv fn TextLetters.is_joining(l: TextLetters, a: u64, e: u64) -> bool {
+    if !l.word_in(a, e, JOINING_WORDS) {
+        return false
+    }
+    // `Ann E. Vexmoor` and `LUCÍA E ANA`: a capital joins two names only among capitals
+    e > a + 1 || !l.is_large_at(a) || e + 1 < l.codes.len() && l.signs_at(e) & SIGN_STOP == 0 && l.is_large_at(e) && l.is_large_at(e + 1)
+}
+
+/// The first name of somebody between the surname and the name that is looked for: up to two words of a first name, or its letters. Nobody else's surname is among
+/// them. `known` says that a census or the list has the first of them.
+priv struct PassedName {
+    at: u64
+    known: bool
+}
+
+/// Where the first name of another person ends or begins, read from the surname on.
+@inline(never)
+priv fn Wanted.pass_name(w: Wanted, l: TextLetters, p: Person, from: u64, back: bool) -> Option<PassedName> {
+    let at = from
+    let known = false
+    let words: u64 = 0
+    for k in 0u64..4 {
+        if back && at == 0 || !back && at >= l.codes.len() || l.codes[if back { at - 1 } else { at }] == 0 {
+            break
+        }
+        // what stands between this word and the one before
+        let m = l.signs_at(at)
+        let a = if back { l.word_before(at) } else { at }
+        let e = if back { at } else { l.word_end(at) }
+        if k > 0 && (m & (SIGN_COMMA | SIGN_COLON | SIGN_ELSE | SIGN_PIECE | SIGN_COLUMN) != 0 || m & (SIGN_WIDE | SIGN_TURN) == SIGN_WIDE || m & SIGN_STOP != 0 && e - a > 2 && !l.word_in(a, e, SURNAME_TITLES)) {
+            break
+        }
+        if !l.is_large_at(a) || is_figure(l.codes[a]) || l.is_joining(a, e) || l.has_at(a, p.last) {
+            break
+        }
+        let title = l.word_in(a, e, SURNAME_TITLES)
+        if !title {
+            if words >= 2 {
+                return .None
+            }
+            words += 1
+            known = known || e - a == 1 || l.is_known_word(a, false) || w.is_first_of(l, a, p)
+        }
+        at = if back { a } else { e }
+    }
+    if words == 0 { .None } else { .Some(PassedName { at, known }) }
+}
+
+/// Whether a word is the first name of somebody else of the list with the same surname.
+@inline(never)
+priv fn Wanted.is_first_of(w: Wanted, l: TextLetters, a: u64, p: Person) -> bool {
+    let .Some(list) = w.surnames.get_view(beginning(p.last.view_of(), 0, std.num.min(p.last.len(), 3))) else { return false }
+    for one in list {
+        let q = w.people[(one & 0xffffff).to_u64()]
+        if one >> 24 == 0 && q.last == p.last && q.first_end(l, a) is .Some(_) {
+            return true
+        }
+    }
+    false
+}
+
+/// The first name of a person who shares the surname with somebody who stands between: `Harold and Ann Vexmoor`, `VEXMOOR, HAROLD AND ANN`. From and to of the
+/// first name, whether it is whole and no letter, and whether it is clear who is meant.
+@inline(never)
+pub fn Wanted.shared_first(w: Wanted, l: TextLetters, p: Person, i: u64, b: u64, back: bool) -> Option<(u64, u64, bool, bool)> {
+    let at = if back { i } else { b }
+    let sure = true
+    for _ in 0..4 {
+        let .Some(other) = w.pass_name(l, p, at, back) else { return .None }
+        sure = sure && other.known
+        at = other.at
+        // `and`, a stroke, or a comma where more than two are named
+        if back && at == 0 || !back && at >= l.codes.len() {
+            return .None
+        }
+        let m = l.signs_at(at)
+        if m & (SIGN_COLON | SIGN_PIECE | SIGN_COLUMN | SIGN_QUOTE) != 0 || m & (SIGN_WIDE | SIGN_TURN) == SIGN_WIDE {
+            return .None
+        }
+        let a = if back { l.word_before(at) } else { at }
+        let e = if back { at } else { l.word_end(at) }
+        if l.is_joining(a, e) {
+            at = if back { a } else { e }
+            if back && at == 0 || !back && at >= l.codes.len() {
+                return .None
+            }
+        } else if m & (SIGN_AND | SIGN_COMMA) == 0 {
+            return .None
+        }
+        if back {
+            // `Harold J. and Ann Vexmoor`
+            let to = at
+            for _ in 0..2 {
+                if p.first_start(l, to) is .Some(from) {
+                    return .Some((from, at, true, sure))
+                }
+                let c = if to > 0 { l.word_before(to) } else { return .None }
+                if to - c == 1 && l.codes[c] == p.initials[0] && l.is_large_at(c) && to == at {
+                    return .Some((c, at, false, sure))
+                }
+                to = if to - c == 1 { c } else { p.middle_start(l, to) ?? break }
+                if to == 0 {
+                    return .None
+                }
+            }
+        } else {
+            let to = p.first_end(l, at)
+            if to is .None && l.word_end(at) == at + 1 && l.codes[at] == p.initials[0] && l.is_large_at(at) {
+                to = .Some(at + 1)
+            }
+            if to is .Some(ends) {
+                let end = ends
+                let whole = end > at + 1 || l.is_raised_m(at, end)
+                for _ in 0..3 {
+                    // the middle names and letters behind it
+                    if end < l.codes.len() && l.signs_at(end) & (SIGN_COMMA | SIGN_COLON | SIGN_ELSE | SIGN_WIDE | SIGN_PIECE) == 0 {
+                        if p.middle_end(l, end) is .Some(more) {
+                            end = more
+                        } else if l.word_end(end) == end + 1 && l.is_large_at(end) && !is_figure(l.codes[end]) {
+                            end += 1
+                        }
+                    }
+                }
+                // `Vexmoor, Harold and Ann Talmoor`: she has a surname of her own
+                let alone = end >= l.codes.len() || l.signs_at(end) & (SIGN_COMMA | SIGN_STOP | SIGN_COLON | SIGN_ELSE | SIGN_WIDE | SIGN_QUOTE) != 0 || !l.is_large_at(end) || is_figure(l.codes[end]) || l.is_joining(end, l.word_end(end))
+                return .Some((at, end, whole, sure && alone))
+            }
+        }
+    }
+    .None
+}

@@ -22,6 +22,11 @@ pub struct Person {
     first_parts: Vec<Vec<u32>> = []
     /// Surnames by which the person is known as well: without `von der`, or the first one of two.
     cores: Vec<Vec<u32>> = []
+    /// The other ways to write the first name and the middle names, as redact_forms.blood has them; and whether one of them is María, for `Mª`.
+    given_forms: Vec<Vec<u32>> = []
+    middle_forms: Vec<Vec<u32>> = []
+    is_maria: bool = false
+    has_maria: bool = false
     /// The words of a surname of several, and those of them that are written small.
     last_words: Vec<Vec<u32>> = []
     particles: Vec<Vec<u32>> = []
@@ -187,7 +192,7 @@ pub fn Wanted.has_short(w: Wanted, page: PageContent, orders: PageOrders) -> boo
     let l = TextLetters {}
     for which in 0..std.num.min(orders.lists.len(), 3) {
         orders.letters_of(page, which, mut l)
-        w.each_name(l) { kind, who, _from, _to => any = any || kind == DOUBT_INITIAL && !w.people[who].present }
+        w.each_name(l) { kind, who, _from, _to => any = any || (kind == DOUBT_INITIAL || kind == NAME_WAITS) && !w.people[who].present }
         if any {
             break
         }
@@ -209,6 +214,20 @@ pub fn Wanted.note_present(mut w: Wanted, hits: Vec<u64>, spread: Vec<bool>) -> 
             false
         }
         if there && !w.people[k].present && w.people[k].given.len() > 1 {
+            w.people[k].present = true
+            any = true
+        }
+    }
+    // `María Vexal Quiñones` is read with one surname and with two: where one of them stands, so does the other
+    let there: Map<u64, bool> = []
+    for p in w.people {
+        if p.present {
+            there.insert(letters_number(p.given.view_of()) ^ p.source.to_u64().wrapping_mul(0x9e3779b97f4a7c15), true)
+        }
+    }
+    for k in 0..w.people.len() {
+        let p = w.people[k]
+        if !p.present && p.given.len() > 1 && there.contains(letters_number(p.given.view_of()) ^ p.source.to_u64().wrapping_mul(0x9e3779b97f4a7c15)) {
             w.people[k].present = true
             any = true
         }
@@ -304,8 +323,8 @@ pub fn Wanted.each_near(w: Wanted, l: TextLetters, each: (u64, u64, u64, u64) ->
 
 /// Whether a first name has the surname of somebody else right behind it: `Anna Smith` says nothing of Anna Vexmoor.
 priv fn TextLetters.is_with_another(l: TextLetters, a: u64, p: Person) -> bool {
-    let b = a + p.given.len()
-    if b >= l.codes.len() || !l.has_at(a, p.given) || !l.is_large_at(b) || l.signs_at(b) & ~(LETTER_IS_LARGE | SIGN_APART | SIGN_TURN | SIGN_LINE | SIGN_WIDE) != 0 || l.signs_at(b) & (SIGN_WIDE | SIGN_TURN) == SIGN_WIDE {
+    let b = p.first_end(l, a) ?? return false
+    if b >= l.codes.len() || !l.is_large_at(b) || l.signs_at(b) & ~(LETTER_IS_LARGE | SIGN_APART | SIGN_TURN | SIGN_LINE | SIGN_WIDE) != 0 || l.signs_at(b) & (SIGN_WIDE | SIGN_TURN) == SIGN_WIDE {
         return false
     }
     let e = l.word_end(b)
@@ -418,7 +437,7 @@ pub fn Wanted.doubts_in(w: Wanted, l: TextLetters) -> Vec<(u8, u32)> {
     let said: Map<u32, bool> = []
     let out: Vec<(u8, u32)> = []
     w.each_name(l) { kind, who, _from, _to =>
-        if kind != NAME_TAKEN {
+        if kind != NAME_TAKEN && kind != NAME_WAITS {
             let source = w.people[who].source
             let key = source.to_u64() << 8 | kind.to_u64()
             if !known.contains(key) {
@@ -486,6 +505,18 @@ pub fn Wanted.add_person(mut w: Wanted, one: ListedName, source: u32, text: u32,
             person.parts.push(letters)
         }
     }
+    person.given_forms = first_name_forms(one.given)
+    let maria = folded_letters(b"maria")
+    person.is_maria = person.given == maria
+    for m in one.middles {
+        person.has_maria = person.has_maria || folded_letters(std.bytes.of_str(m).view_of()) == maria
+        person.middle_forms.append_move(first_name_forms(m))
+    }
+    for form in surname_forms(one.last) {
+        if form.len() >= 3 {
+            person.cores.push(form.clone())
+        }
+    }
     // the parts of a first name with a hyphen, and the letters by which it is written short
     for part in one.given.replace("‐", "-").replace("‑", "-").split("-") {
         let letters = folded_letters(std.bytes.of_str(part).view_of())
@@ -523,6 +554,11 @@ pub fn Wanted.add_person(mut w: Wanted, one: ListedName, source: u32, text: u32,
             let letters = folded_letters(std.bytes.of_str(form).view_of())
             if letters.len() >= 2 && letters != person.last {
                 person.cores.push(letters)
+                for other in surname_forms(form) {
+                    if other.len() >= 3 {
+                        person.cores.push(other.clone())
+                    }
+                }
             }
         }
     }
@@ -557,22 +593,30 @@ pub fn Wanted.add_person(mut w: Wanted, one: ListedName, source: u32, text: u32,
 /// Notes the words of a name for the last check, each with a number of its own.
 @inline(never)
 priv fn Wanted.add_words(mut w: Wanted, p: Person, who: u32) {
-    let kind: u32 = 0
-    let words: Vec<Vec<u32>> = [p.given.clone()]
+    // every form of a word has the number of that word
+    let words: Vec<(Vec<u32>, u32)> = [(p.given.clone(), 1)]
+    for f in p.given_forms {
+        words.push((f.clone(), 1))
+    }
+    let kind: u32 = 1
     for m in p.middles {
-        words.push(m.clone())
+        kind += 1
+        words.push((m.clone(), kind))
     }
-    if p.last_words.len() != 1 {
-        words.push(p.last.clone())
+    for f in p.middle_forms {
+        words.push((f.clone(), 2))
     }
-    for one in p.last_words {
-        words.push(one.clone())
+    kind += 1
+    words.push((p.last.clone(), kind))
+    for f in p.cores {
+        // `d'Aubervexe`, and `Vexmuehle` for Vexmühle
+        words.push((f.clone(), kind))
     }
-    if p.last_words.len() == 1 && p.cores.len() > 0 {
-        // `d'Aubervexe`
-        words.push(p.cores[0].clone())
+    for one in if p.last_words.len() > 1 { p.last_words.clone() } else { [] } {
+        kind += 1
+        words.push((one.clone(), kind))
     }
-    for one in words {
+    for (one, number) in words {
         let particle = for q in p.particles {
             if q == one {
                 break true
@@ -580,14 +624,15 @@ priv fn Wanted.add_words(mut w: Wanted, p: Person, who: u32) {
         } else {
             false
         }
-        // one letter is said of by itself, and so are `de` and `von`
-        if one.len() < 2 || particle || is_small_word(one) {
+        // one letter is said of by itself, and so are `de` and `von`; two of a short form are a word too
+        if one.len() < 2 || particle || is_small_word(one) || number <= 2 && one.len() == 2 && one != p.given {
             continue
         }
-        kind += 1
         let key = letters_number(one.view_of())
         let list = w.name_words.remove(key) ?? []
-        list.push(who | kind << 24)
+        if !list.contains(who | number << 24) {
+            list.push(who | number << 24)
+        }
         w.name_words.insert(key, list)
     }
 }

@@ -5,6 +5,8 @@ namespace pdfblood
 
 /// What a place is: taken, or one that a person has to judge.
 pub const NAME_TAKEN: u8 = 255
+/// It goes when the whole name is found somewhere in the paper.
+pub const NAME_WAITS: u8 = 254
 pub const DOUBT_MIDDLE: u8 = 0
 pub const DOUBT_INITIAL: u8 = 1
 pub const DOUBT_PART: u8 = 2
@@ -109,7 +111,7 @@ priv fn TextLetters.is_joined_small(l: TextLetters, i: u64) -> bool {
 }
 
 /// The whole middle name, or the word of a surname, that ends at `e`: where it begins.
-priv fn ends_with_one(l: TextLetters, e: u64, list: Vec<Vec<u32>>) -> Option<u64> {
+pub fn ends_with_one(l: TextLetters, e: u64, list: Vec<Vec<u32>>) -> Option<u64> {
     for m in list {
         if m.len() > 1 && e >= m.len() && l.has_at(e - m.len(), m) {
             return .Some(e - m.len())
@@ -118,7 +120,7 @@ priv fn ends_with_one(l: TextLetters, e: u64, list: Vec<Vec<u32>>) -> Option<u64
     .None
 }
 
-priv fn begins_with_one(l: TextLetters, a: u64, list: Vec<Vec<u32>>) -> Option<u64> {
+pub fn begins_with_one(l: TextLetters, a: u64, list: Vec<Vec<u32>>) -> Option<u64> {
     for m in list {
         if m.len() > 1 && l.has_at(a, m) {
             return .Some(a + m.len())
@@ -152,12 +154,13 @@ priv fn Person.side_before(p: Person, l: TextLetters, i: u64) -> Option<NameSide
         let a = l.word_before(e)
         let small = e - a <= 2
         quoted = if m & SIGN_QUOTE != 0 { !quoted } else { quoted }
-        if m & (SIGN_COMMA | SIGN_COLON | SIGN_PIECE) != 0 || m & SIGN_ELSE != 0 && !l.is_small_text(a) || m & SIGN_STOP != 0 && !small && !l.is_small_text(a) {
+        let start = p.first_start(l, e)
+        let brief = start is .Some(from) && p.is_abbreviated(l, from, e)
+        if m & (SIGN_COMMA | SIGN_COLON | SIGN_PIECE) != 0 || m & SIGN_ELSE != 0 && !l.is_small_text(a) || m & SIGN_STOP != 0 && !small && !brief && !l.is_small_text(a) {
             break
         }
         let cell = is_cell(m)
-        if e >= p.given.len() && l.has_at(e - p.given.len(), p.given) {
-            let from = e - p.given.len()
+        if start is .Some(from) {
             if strange > 1 && l.ends_with_two_people(e, i) {
                 return .None
             }
@@ -170,9 +173,14 @@ priv fn Person.side_before(p: Person, l: TextLetters, i: u64) -> Option<NameSide
             e = a
             continue
         }
-        if ends_with_one(l, e, p.middles) is .Some(from) {
+        if p.middle_start(l, e) is .Some(from) {
             known += if l.word_in(from, e, NO_MIDDLE) { 0 } else { 1 }
             e = from
+            continue
+        }
+        if known > 0 && l.word_in(a, e, FIRST_NAME_WORDS) {
+            // `Mª de los Ángeles`
+            e = a
             continue
         }
         let own = p.letters_in(l, a, e)
@@ -228,7 +236,7 @@ priv fn TextLetters.ends_with_two_people(l: TextLetters, from: u64, to: u64) -> 
 }
 
 /// Whether a word is a surname of the census, or a first name of it.
-priv fn TextLetters.is_known_word(l: TextLetters, i: u64, last: bool) -> bool {
+pub fn TextLetters.is_known_word(l: TextLetters, i: u64, last: bool) -> bool {
     let word: Vec<u8> = []
     for k in i..l.word_end(i) {
         if l.codes[k] >= 128 {
@@ -269,11 +277,11 @@ priv fn Person.side_behind(p: Person, l: TextLetters, b: u64) -> Option<NameSide
         comma = comma || m & SIGN_COMMA != 0
         turned = turned || m & SIGN_LINE != 0
         let to = l.word_end(e)
-        if l.word_in(e, to, PERSON_ENDINGS) || l.word_in(e, to, PERSON_TITLES) || begins_with_one(l, e, p.last_words) is .Some(_) && !l.has_at(e, p.given) {
+        if l.word_in(e, to, PERSON_ENDINGS) || l.word_in(e, to, PERSON_TITLES) || begins_with_one(l, e, p.last_words) is .Some(_) && p.first_end(l, e) is .None {
             e = begins_with_one(l, e, p.last_words) ?? to
             continue
         }
-        if to == e + 1 && l.is_large_at(e) && !is_figure(l.codes[e]) && l.has_at(to, p.given) && l.signs_at(to) & (SIGN_COLON | SIGN_ELSE | SIGN_COMMA) == 0 {
+        if to == e + 1 && l.is_large_at(e) && !is_figure(l.codes[e]) && p.first_end(l, e) is .None && p.first_end(l, to) is .Some(_) && l.signs_at(to) & (SIGN_COLON | SIGN_ELSE | SIGN_COMMA) == 0 {
             // `Vexmoor J Harold`, as in columns with the initial before the first name
             e = to
             continue
@@ -290,9 +298,12 @@ priv fn Person.side_behind(p: Person, l: TextLetters, b: u64) -> Option<NameSide
     let short = false
     let part = false
     let known: u64 = 0
-    if l.has_at(e, p.given) {
+    // a point behind a word that is written short ends no sentence
+    let brief: u64 = 0
+    if p.first_end(l, e) is .Some(t) {
         whole = true
-        e += p.given.len()
+        brief = if p.is_abbreviated(l, e, t) { t } else { 0 }
+        e = t
     } else if p.first_parts.len() > 1 && l.has_at(e, p.first_parts[0]) {
         part = true
         e += p.first_parts[0].len()
@@ -339,15 +350,28 @@ priv fn Person.side_behind(p: Person, l: TextLetters, b: u64) -> Option<NameSide
             }
             m = m & ~SIGN_QUOTE
         }
-        let after_letter = e > first && e - l.word_before(e) <= 2
+        let after_letter = e > first && (e - l.word_before(e) <= 2 || e == brief)
         if is_cell(m) || m & (SIGN_COMMA | SIGN_COLON | SIGN_ELSE | SIGN_PIECE) != 0 || m & SIGN_STOP != 0 && !after_letter {
             break
         }
-        if begins_with_one(l, e, p.middles) is .Some(t) {
+        if p.middle_end(l, e) is .Some(t) {
             known += if l.word_in(e, t, NO_MIDDLE) { 0 } else { 1 }
             e = t
             end = e
             continue
+        }
+        if l.word_in(e, to, FIRST_NAME_WORDS) && p.middles.len() > 0 {
+            // `Mª de los Ángeles`
+            let next = to
+            for _ in 0..2 {
+                next = if next < n && l.word_in(next, l.word_end(next), FIRST_NAME_WORDS) { l.word_end(next) } else { next }
+            }
+            if p.middle_end(l, next) is .Some(t) {
+                known += 1
+                e = t
+                end = e
+                continue
+            }
         }
         if begins_with_one(l, e, p.particles) is .Some(t) {
             // `Vexmühle, Jürgen von der`
@@ -404,16 +428,20 @@ priv fn Person.with_labels(p: Person, l: TextLetters, i: u64, b: u64, labels: Ma
             let a = if back { l.word_before(e) } else { e }
             let to = if back { e } else { l.word_end(e) }
             let own: Option<(u64, u64)> = .None
-            if back && e >= p.given.len() && l.has_at(e - p.given.len(), p.given) {
-                own = .Some((e - p.given.len(), e))
+            let start: Option<u64> = if back { p.first_start(l, e) } else { .None }
+            let end: Option<u64> = if back { .None } else { p.first_end(l, e) }
+            if start is .Some(at) {
+                own = .Some((at, e))
                 first = true
-            } else if !back && l.has_at(e, p.given) {
-                own = .Some((e, e + p.given.len()))
+            } else if end is .Some(at) {
+                own = .Some((e, at))
                 first = true
-            } else if back && (ends_with_one(l, e, p.last_words) ?? ends_with_one(l, e, p.middles) ?? e) < e {
-                own = .Some((ends_with_one(l, e, p.last_words) ?? ends_with_one(l, e, p.middles) ?? e, e))
-            } else if !back && (begins_with_one(l, e, p.last_words) ?? begins_with_one(l, e, p.middles) ?? e) > e {
-                own = .Some((e, begins_with_one(l, e, p.last_words) ?? begins_with_one(l, e, p.middles) ?? e))
+            } else if back && (ends_with_one(l, e, p.last_words) ?? p.middle_start(l, e) ?? e) < e {
+                own = .Some((ends_with_one(l, e, p.last_words) ?? p.middle_start(l, e) ?? e, e))
+            } else if !back && (begins_with_one(l, e, p.last_words) ?? p.middle_end(l, e) ?? e) > e {
+                own = .Some((e, begins_with_one(l, e, p.last_words) ?? p.middle_end(l, e) ?? e))
+            } else if !back && first && p.middles.len() > 0 && l.word_in(e, to, FIRST_NAME_WORDS) {
+                own = .Some((e, to))
             }
             if own is .Some(o) {
                 out.push(o)
@@ -490,7 +518,7 @@ priv fn TextLetters.label_number(l: TextLetters, i: u64, labels: Map<u64, u8>) -
 priv fn Person.are_two(p: Person, l: TextLetters, i: u64, to: u64) -> bool {
     let n = l.codes.len()
     let apart = SIGN_COMMA | SIGN_COLON | SIGN_ELSE | SIGN_WIDE
-    if i > 0 && l.signs_at(i) & (apart | SIGN_STOP) == 0 && i >= p.given.len() && l.has_at(i - p.given.len(), p.given) {
+    if i > 0 && l.signs_at(i) & (apart | SIGN_STOP) == 0 && p.first_start(l, i) is .Some(_) {
         // `Quillon Vexmoor, Quillon Ferngill`: it has its first name already
         return true
     }
@@ -539,13 +567,14 @@ priv fn TextLetters.counts_a_line(l: TextLetters, b: u64) -> bool {
 /// two places comes twice.
 @inline(never)
 pub fn Wanted.each_name(w: Wanted, l: TextLetters, each: (u8, u64, u64, u64) -> ()) {
-    w.each_surname(l) { i, b, who, part =>
+    w.each_surname(l) { i, end, who, part =>
         let p = w.people[who]
         let strong = part == PART_WHOLE || part >= PART_CORE
+        let b = if strong { p.double_end(l, end) } else { end }
         let length = if part == PART_WHOLE { p.last.len() } else if part >= PART_CORE { p.cores[part - PART_CORE].len() } else { 0 }
-        if part == PART_WHOLE && b > i + length && p.source.to_u64() >= FOUND_BY_RULE {
+        if part == PART_WHOLE && end > i + length && p.source.to_u64() >= FOUND_BY_RULE {
             // `Vexmoor's visit`: with a profile the surname alone goes too
-            each(NAME_TAKEN, who, i, b)
+            each(NAME_TAKEN, who, i, end)
         }
         let large = l.is_large_at(i) || p.particle || l.is_small_text(i)
         let labels = if part == PART_WHOLE || part >= PART_CORE || p.double { p.with_labels(l, i, b, w.labels) } else { [] }
@@ -603,6 +632,23 @@ pub fn Wanted.each_name(w: Wanted, l: TextLetters, each: (u8, u64, u64, u64) -> 
                 doubt = .Some((if s.other { DOUBT_MIDDLE } else { DOUBT_INITIAL }, i, s.to))
             }
         }
+        // `Harold and Ann Vexmoor` for both of them, or for one
+        for back in [true, false] {
+            if strong && large && !taken && w.shared_first(l, p, i, b, back) is .Some(s) {
+                if s.3 && (s.2 || p.present && !bare) {
+                    each(NAME_TAKEN, who, s.0, s.1)
+                    each(NAME_TAKEN, who, i, b)
+                    taken = true
+                } else {
+                    doubt = .Some((if s.2 { DOUBT_NEAR } else { DOUBT_INITIAL }, std.num.min(s.0, i), std.num.max(s.1, b)))
+                }
+            }
+        }
+        if strong && !taken && !bare && l.has_title_before(i) {
+            // `Mr. Vexmoor`, where the paper has the whole name too
+            each(if p.present { NAME_TAKEN } else { NAME_WAITS }, who, i, b)
+            taken = p.present
+        }
         if bare && !taken && doubt is .None && large {
             // the whole first name where the list has its letter alone
             let a = if i > 0 { l.word_before(i) } else { 0 }
@@ -640,7 +686,7 @@ pub fn Wanted.is_stacked_name(w: Wanted, l: TextLetters, i: u64, to: u64, text: 
 
 /// Where the first name behind a surname ends, for the word behind it.
 priv fn TextLetters.first_behind(l: TextLetters, b: u64, p: Person) -> u64 {
-    if l.has_at(b, p.given) { b + p.given.len() } else if b < l.codes.len() { l.word_end(b) } else { b }
+    p.first_end(l, b) ?? (if b < l.codes.len() { l.word_end(b) } else { b })
 }
 
 /// The places that are taken, by the text that counts them.

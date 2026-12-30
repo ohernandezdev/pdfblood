@@ -95,7 +95,8 @@ def one(seed):
         left = made.run("text", f"{name}.out.pdf").stdout.decode() if p.returncode in (0, 6) else ""
         silent, gone = [] if p.returncode in (0, 6) else [f"status {p.returncode} {p.stderr[-200:]}"], []
         if others:
-            stay = len(re.findall(r"Maren Vexmoor|Vexmoor, Maren|Mr\. Vexmoor", text))
+            # `Mr. Vexmoor` is the one who stands there with the whole name
+            stay = len(re.findall(r"Maren Vexmoor|Vexmoor, Maren", text))
             gone = [w for w, n in (("Vexmoor", stay), *((w, text.count(w)) for w in ("Maren", "Talmoor", "Brisa"))) if left.count(w) < n]
         elif p.returncode == 0:
             silent += OWN.findall(left)

@@ -2141,7 +2141,7 @@ def test_names():
     page_doc("BT /H 12 Tf 72 700 Td (Roe, Jane) Tj 0 -40 Td (Mr. Roe and Janes Roe) Tj ET").write("names.pdf")
     r = redact("names", "names.pdf", "names.out.pdf", "--text", A[0])
     text = run("text", "names.out.pdf").stdout.decode()
-    check("names", "Jane\n" not in text and "Roe," not in text and "Mr. Roe and Janes Roe" in text, text)
+    check("names", "Jane\n" not in text and "Roe," not in text and "Mr. and Janes Roe" in text, text)
     check("names: what is said", b"nowhere" not in r.stderr and b"2 single words" in r.stderr, r.stderr)
 
 
