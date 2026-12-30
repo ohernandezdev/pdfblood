@@ -94,8 +94,7 @@ async function loadEngine() {
     indicator.textContent = navigator.onLine ? ready : tr('Network off. You can still use this tool.', 'Sin red. Puedes seguir usando esta herramienta.')
   }
   update()
-  window.addEventListener('online', update)
-  window.addEventListener('offline', update)
+  window.ononline = window.onoffline = update
   indicator.dataset.ready = 'true'
   return prepared
 }
@@ -511,3 +510,31 @@ if (window.opener) {
   window.addEventListener('message', receive)
   window.opener.postMessage('ready-for-pdf', location.origin)
 }
+
+// A history entry can retain the page long after the tab has moved on. Do
+// not leave a PDF, a renderer or a form in that entry. A restored tab can
+// start afresh from the public offline assets.
+window.addEventListener('pagehide', () => {
+  end()
+  proofs.cancelDraft()
+  sources = []
+  queue()
+  reset.hidden = true
+  if (editor) {
+    editor.hidden = false
+    editor.value = editor.defaultValue
+    get('draft').replaceChildren()
+  }
+  engine?.then(assets => {
+    assets?.preview?.terminate()
+    assets?.renderer?.terminate()
+    if (assets?.url) URL.revokeObjectURL(assets.url)
+  })
+  engine = null
+  delete get('offline').dataset.ready
+})
+window.addEventListener('pageshow', event => {
+  if (!event.persisted) return
+  prepare()
+  if (editor) proofs.scheduleDraft()
+})

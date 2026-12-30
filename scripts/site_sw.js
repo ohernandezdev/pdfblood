@@ -5,7 +5,16 @@ const cacheName = prefix + version
 const allowed = new Set(paths)
 self.addEventListener('install', event => event.waitUntil((async () => {
   const cache = await caches.open(cacheName)
-  await cache.addAll(paths.map(path => new Request(path, { cache: 'reload', credentials: 'omit' })))
+  // Avoid flooding the origin with the whole bilingual directory at once.
+  // The new content version becomes visible only after all batches succeed.
+  try {
+    for (let i = 0; i < paths.length; i += 4) {
+      await cache.addAll(paths.slice(i, i + 4).map(path => new Request(path, { cache: 'reload', credentials: 'omit' })))
+    }
+  } catch (error) {
+    await caches.delete(cacheName)
+    throw error
+  }
   await self.skipWaiting()
 })()))
 self.addEventListener('activate', event => event.waitUntil((async () => {

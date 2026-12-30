@@ -280,6 +280,11 @@ async function exercise(context, width) {
     console.log(label, status, 'offline, no requests, output OK')
     await offline(false)
   }
+  // Going back must not restore a processed file or a filled form.
+  await page.goto(origin + '/tools/')
+  await page.goBack()
+  await page.waitForSelector('#offline[data-ready]')
+  assert.equal(await page.locator('#result a, #queue li, #options input').count(), 0)
   assert.deepEqual(errors, [])
   await page.close()
 }
