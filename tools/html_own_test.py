@@ -758,6 +758,25 @@ def main():
                     text = run(args.binary, "text", folder / "o.pdf").stdout
                     seen.append((r.returncode, sorted(r.stderr.splitlines()), text.count(b"ASTRAY"), text.count(b"\f"), len(text.split())))
                 check(f"long table: {name}, row {at}", seen[0] == seen[1], seen)
+        # what depends on rows that are laid out at another time: `:has()` makes the program take the page as a whole
+        wide = [f"<tr{' class=x' if i % 700 == 3 else ''}><td>{i}<td>{'some words of it ' * (i % 4 + 1)}<td>{i * 37 % 9973}.50" for i in range(9000)]
+        for name, css, odd in (
+            ("a style in a row", "", "<tr><td>1<td><style>td{font-size:20px}</style>x<td>y"), ("a sheet that is not there", "", "<tr><td>1<td><link rel=stylesheet href=no.css>x<td>y"), ("a script in a row", "", "<tr><td>1<td><script>x</script>x<td>y"),
+            ("every other row wider", "tr:nth-child(even) td{padding:2px 30px;font-size:15px}", ""), ("the last row larger", "tr:last-child td{font-size:40px}tr:nth-last-child(2) td{font-size:34px}", ""),
+            ("a row after another", ".x + tr td{padding:2px 60px;font-size:18px}", ""), ("two rows after another", ".x + tr + tr td{padding:2px 60px;font-size:18px}", ""), ("quotes left open", "td::before{content:open-quote}", ""),
+            ("out of its row downwards", "", "<tr><td>1<td><div style='height:5px'>" + "over " * 3000 + "</div><td>y"), ("out of its row upwards", "", "<tr><td>1<td style='position:relative;top:-1500px'>up<td>y"),
+            ("a drawing from another row", "", "<tr><td><svg width=9 height=9><use href=#s /></svg><td>x<td>y"),
+        ):
+            for at in (60, 4500, 8980):
+                seen = []
+                for whole in ("", "x-none:has(x-none){color:red}"):
+                    r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=("<!DOCTYPE html><html lang=en><meta charset=utf-8><title>T</title><style>td{padding:2px}" + whole + css + "</style>" + head + "".join(wide[:20])
+                            + "<tr><td><svg width=9 height=9><rect id=s width=9 height=9 /></svg><td>x<td>y" + "".join(wide[20:at]) + odd + "".join(wide[at:])).encode())
+                    pages = json.loads(run(args.binary, "words", "--json", folder / "o.pdf").stdout)["pages"]
+                    seen.append((r.returncode, sorted(r.stderr.splitlines()), [sorted((w["text"], w["x0"], w["top"]) for w in p["words"]) for p in pages]))
+                check(f"long table: {name}, row {at}", seen[0] == seen[1], [(x[0], x[1], len(x[2])) for x in seen])
+                if not odd:
+                    break
         # a header and a footer from HTML: on every page, over what stands there, with its number and in its size
         (folder / "h.html").write_text("<div class='q' style='font-size:10px'>H <b class=pageNumber>x</b>/<b class='z totalPages'></b> <i class=title></i> <i class=date></i> <img src=no.png></div><div>")
         (folder / "f.html").write_text("<style>.q{color:red}</style><p style='font-size:12px;width:100%;text-align:right'>F<a href='https://example.com/a'>oot</a> &amp; <span class=pageNumber></span></p>")

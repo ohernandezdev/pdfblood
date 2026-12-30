@@ -58,6 +58,7 @@ pub struct RowStream {
     given: GivenRows
     /// The body of the table, its first row and the one after it, and how many nodes there are when the reading stops first.
     body: u32
+    first: u32
     second: u32
     first_stop: u64
     /// The foot of the table, which stands behind the rows: its node in this document.
@@ -74,6 +75,14 @@ pub struct RowStream {
 }
 
 /// The table that the row `row` belongs to, its body, and the first two rows of that; none when it is not worth it, or not all of what was read since is rows.
+priv fn first_row(d: Doc, body: u32) -> u32 {
+    let n = d.nodes[body.to_u64()].first
+    while n != 0 && d.nodes[n.to_u64()].tag != TAG_TR {
+        n = d.nodes[n.to_u64()].next
+    }
+    n
+}
+
 priv fn place_of_rows(r: RowReader, row: u32) -> Option<(u32, u32, u32)> {
     let d = r.parser.doc
     let body = d.nodes[row.to_u64()].parent
@@ -81,10 +90,7 @@ priv fn place_of_rows(r: RowReader, row: u32) -> Option<(u32, u32, u32)> {
     if d.nodes[body.to_u64()].tag != TAG_TBODY || d.nodes[table.to_u64()].tag != TAG_TABLE {
         return .None
     }
-    let first = d.nodes[body.to_u64()].first
-    while first != 0 && d.nodes[first.to_u64()].tag != TAG_TR {
-        first = d.nodes[first.to_u64()].next
-    }
+    let first = first_row(d, body)
     let second = if first != 0 { free_row(d, first, 0) } else { 0 }
     if second == 0 || second == row || (row - second).to_u64() * 2 < d.nodes.len() || !r.is_apart(second) || !only_rows(d, second, body) {
         return .None
@@ -141,6 +147,9 @@ priv fn RowStream.is_sound(st: RowStream, r: RowReader) -> bool {
     if front_of(r.parser.doc, st.given.node) != st.front || !r.parser.doc.is_apart_from(st.second) {
         return false
     }
+    if has_head_parts(r.parser.doc, st.second, st.body) {
+        return false
+    }
     r.parser.row == 0 || r.is_apart(st.second) && only_rows(r.parser.doc, st.second, st.body)
 }
 
@@ -155,25 +164,48 @@ priv fn only_rows(d: Doc, from: u32, body: u32) -> bool {
     true
 }
 
-/// Whether a selector may ask for rows that are not there.
+/// Whether a selector may ask for rows that are not there. The row above a piece is there, and so are the two at the end of the table on the pages where they stand.
 priv fn selectors_reach_far(s: Selectors) -> bool {
     for p in s.parts {
         match p.kind {
             .Has | .Later => return true
-            // from the end; the last ones are on the last page of a piece, which is laid out again
             .Nth => if p.d & 1 != 0 && (p.a != 0 || p.b > 2) || p.c != 0 {
                 return true
             }
             _ => {}
         }
     }
+    for one in s.list {
+        let above: u64 = 0
+        for i in one.first.to_u64()..one.last.to_u64() {
+            above += if s.parts[i].kind == .Next { 1 } else { 0 }
+        }
+        if above > 1 {
+            return true
+        }
+    }
     false
 }
 
-/// Whether the tokens from `from` on set a counter: these go on from row to row.
-priv fn has_counters(css: Css, from: u64) -> bool {
+/// Whether the tokens from `from` on have something in them that goes on from row to row, such as a counter, or that names an element, which may be in a row that is not there.
+priv fn has_far_words(css: Css, from: u64) -> bool {
     for i in from..css.tokens.len() {
-        if css.tokens[i].kind == .Ident && css.tokens[i].word is W_COUNTER_INCREMENT | W_COUNTER_RESET | W_COUNTER_SET {
+        let t = css.tokens[i]
+        if t.kind == .Ident && t.word is W_COUNTER_INCREMENT | W_COUNTER_RESET | W_COUNTER_SET | W_OPEN_QUOTE | W_CLOSE_QUOTE | W_NO_OPEN_QUOTE | W_NO_CLOSE_QUOTE {
+            return true
+        }
+        if (t.kind == .Url || t.kind == .String) && css.name(t).len() > 0 && css.name(t)[0] == '#' {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether an element from `from` on is one that counts for the whole page wherever it stands, or one between the rows of `body` that is no row.
+priv fn has_head_parts(d: Doc, from: u32, body: u32) -> bool {
+    for i in from.to_u64()..d.nodes.len() {
+        let n = d.nodes[i]
+        if n.kind == .Element && (n.tag is TAG_STYLE | TAG_LINK | TAG_BASE | TAG_TITLE | TAG_META | TAG_SCRIPT || n.parent == body && n.tag != TAG_TR) {
             return true
         }
     }
@@ -258,7 +290,7 @@ priv fn begin_rows(text: [u8], options: PageOptions, seed: u64, kind: u8, folder
     if rules.queries.len() > 0 || css.asks_room || selectors_reach_far(rules.selectors) {
         return .None
     }
-    if has_counters(css, css.of_page) {
+    if has_far_words(css, css.of_page) {
         return .None
     }
     let sided = false
@@ -272,7 +304,7 @@ priv fn begin_rows(text: [u8], options: PageOptions, seed: u64, kind: u8, folder
         return .None
     }
     fonts.add_faces(faces, loader, mut said)
-    let st = RowStream { base: 1.0 / options.scale.to_f64(), css, rules, loader, images: Images {}, fonts, info, given: GivenRows { node: table }, body, second, first_stop: stop, end: Doc { nodes: [], atoms: Atoms { starts: [], slots: [] } }, sided, front: front_of(reader.parser.doc, table), said }
+    let st = RowStream { base: 1.0 / options.scale.to_f64(), css, rules, loader, images: Images {}, fonts, info, given: GivenRows { node: table }, body, first: first_row(reader.parser.doc, body), second, first_stop: stop, end: Doc { nodes: [], atoms: Atoms { starts: [], slots: [] } }, sided, front: front_of(reader.parser.doc, table), said }
     .Some((st, reader))
 }
 
@@ -289,7 +321,7 @@ priv fn RowStream.styles_of(mut st: RowStream, mut doc: Doc, mut notes: Notes) -
     let _ = st.fonts.set_aside()
     let styles = cascade(mut doc, mut st.css, st.rules.clone(), mut st.loader, mut st.images, mut st.fonts, mut notes)
     // those of `style` attributes
-    st.counts = st.counts || has_counters(st.css, tokens)
+    st.counts = st.counts || has_far_words(st.css, tokens)
     st.css.text.truncate(text)
     st.css.tokens.truncate(tokens)
     // it knows names that only this piece has
@@ -307,17 +339,31 @@ priv fn RowStream.styles_of(mut st: RowStream, mut doc: Doc, mut notes: Notes) -
 priv fn RowStream.measure(mut st: RowStream, text: [u8], mut reader: RowReader, k: u64, n: u64) -> Option<RowShare> needs { std.sys.Fs } {
     let out = RowShare { pieces: [], end: .None, files: [] }
     let number: u64 = 0
+    // the first row of the piece, 0 for the first of all, and the elements left out before the row above it
+    let begin: u32 = 0
+    let skipped: u32 = 0
     loop {
         let last = reader.parser.row == 0
         // all of them look at it: rows of another table cannot be dropped
         if !st.is_sound(reader) {
             return .None
         }
+        // the last rows of a piece look as if the table ended there: they belong to the next one
+        let until = if last { 0 } else { free_row(reader.parser.doc, st.second, third_row_above(reader.parser.doc, reader.parser.row)) }
+        if !last && until <= begin {
+            if reader.parser.doc.nodes.len() > MOST_STREAM_NODES {
+                return .None
+            }
+            let _ = reader.read(text, reader.parser.doc.nodes.len() + STREAM_NODES)
+            continue
+        }
         if number % n == k {
             let doc = reader.so_far()
             if has_inner_links(doc) || last && !st.ends_well(doc) {
                 return .None
             }
+            doc.skipped_at = if skipped > 0 { st.second } else { 0 }
+            doc.skipped = skipped
             let quiet = Notes {}
             let styles = st.styles_of(mut doc, mut quiet)
             for g in styles.grounds {
@@ -326,7 +372,7 @@ priv fn RowStream.measure(mut st: RowStream, text: [u8], mut reader: RowReader, 
                 }
             }
             let seen = GivenRows { node: st.given.node }
-            if st.counts || read_rows(doc, styles, st.images, mut st.fonts, st.given.node, st.body, st.second, last, mut seen).len() > 0 {
+            if st.counts || read_rows(doc, styles, st.images, mut st.fonts, st.given.node, st.body, begin, until, mut seen).len() > 0 {
                 return .None
             }
             out.pieces.push((number, seen))
@@ -338,24 +384,61 @@ priv fn RowStream.measure(mut st: RowStream, text: [u8], mut reader: RowReader, 
             out.files = st.loader.files.clone()
             return .Some(out)
         }
-        let to = free_row(reader.parser.doc, st.second, reader.parser.row)
-        if to != 0 {
-            reader.drop_rows(st.second, to)
-        } else if reader.parser.doc.nodes.len() > MOST_STREAM_NODES {
-            return .None
-        }
+        begin = drop_above(mut reader, st.second, until, mut skipped)
         let _ = reader.read(text, reader.parser.doc.nodes.len() + STREAM_NODES)
         number += 1
     }
 }
 
-/// Whether a link leads to a place in the page: where that is, is not known when the link is written.
+/// The third row above `row`, 0 for none.
+priv fn third_row_above(d: Doc, row: u32) -> u32 {
+    let n = row
+    let left: u64 = 3
+    while left > 0 && n != 0 {
+        n = d.nodes[n.to_u64()].prev
+        if n != 0 && d.nodes[n.to_u64()].tag == TAG_TR {
+            left -= 1
+        }
+    }
+    n
+}
+
+/// Drops the rows before `begin`, but for the first ones and the one above it, with those whose cells reach into that. Returns the new number of `begin`,
+/// and counts in `skipped` what is gone.
+priv fn drop_above(mut reader: RowReader, second: u32, begin: u32, mut skipped: u32) -> u32 {
+    let up = reader.parser.doc.nodes[begin.to_u64()].prev
+    while up != 0 && reader.parser.doc.nodes[up.to_u64()].tag != TAG_TR {
+        up = reader.parser.doc.nodes[up.to_u64()].prev
+    }
+    let above = if up > second { free_row(reader.parser.doc, second, up) } else { 0 }
+    if above <= second {
+        return begin
+    }
+    let c = second
+    while c != above {
+        if reader.parser.doc.nodes[c.to_u64()].kind == .Element {
+            skipped += 1
+        }
+        c = reader.parser.doc.nodes[c.to_u64()].next
+    }
+    reader.drop_rows(second, above)
+    begin - (above - second)
+}
+
+/// Whether something names an element of the page: a link, whose place is not known when it is written, or a part of a drawing, which may be in another row.
 priv fn has_inner_links(doc: Doc) -> bool {
     for n in doc.nodes {
-        if n.kind == .Element && n.tag == TAG_A && n.b > 0 {
-            for i in n.a.to_u64()..(n.a + n.b).to_u64() {
-                let a = doc.attrs[i]
-                if a.name == ATTR_HREF && a.len > 0 && doc.text[a.from.to_u64()] <= '#' {
+        if n.kind != .Element {
+            continue
+        }
+        for i in n.a.to_u64()..(n.a + n.b).to_u64() {
+            let a = doc.attrs[i]
+            let value = doc.text.view_of()[a.from.to_u64()..(a.from + a.len).to_u64()]
+            if a.name == ATTR_HREF && n.tag == TAG_A && value.len() > 0 && value[0] <= '#' || value.len() > 1 && value[0] == '#' && n.space == .Svg && n.tag != TAG_A && !(a.name is ATTR_FILL | ATTR_STROKE | ATTR_COLOR) {
+                return true
+            }
+            for k in 0..value.len() {
+                if value[k] == '#' && k >= 4 && (value[k - 1] == '(' || k >= 5 && value[k - 2] == '(') {
                     return true
                 }
             }
@@ -477,8 +560,8 @@ priv fn RowStream.print(mut st: RowStream, text: [u8], options: PageOptions, see
         let next: u64 = 0
         if !last {
             let k = l.row_spots.len()
-            // the end of the table stands under the last row that is there, which it can move to another page
-            let end = l.sheet_at(styles, l.row_spots[k - 1].top + CLOSE * 4.0)
+            // the end of the table stands under the last row that is there, which it can move to another page, and the last two rows can look otherwise
+            let end = l.sheet_at(styles, l.row_spots[std.num.max(k, 3) - 3].top + CLOSE * 4.0)
             while k > at + 1 && next == 0 {
                 k -= 1
                 let above = l.sheet_at(styles, std.f64.max(l.row_spots[k - 1].bottom - CLOSE * 4.0, l.row_spots[k - 1].top))
@@ -497,6 +580,15 @@ priv fn RowStream.print(mut st: RowStream, text: [u8], options: PageOptions, see
             }
         }
         turn = false
+        // nothing of these rows may be on a page that is written already, nor on one that the next piece makes anew
+        for i in 0..l.out.pages.len() {
+            let page = l.out.pages[i]
+            let low = if i < from { begin } else { st.first }
+            let high = if i < from { reader.parser.doc.nodes.len().to_u32() } else { if last { 0 } else { l.row_spots[next].node } }
+            if (i < from || i >= to) && l.out.shows_nodes(page.from, page.to, low, high) {
+                return .None
+            }
+        }
         let rest = Notes {}
         st.fonts.tell_rest(mut rest)
         merge_notes(mut said, rest)
@@ -539,23 +631,7 @@ priv fn RowStream.print(mut st: RowStream, text: [u8], options: PageOptions, see
             break
         }
         // the row above the next piece stays, for the borders between the two, and what reaches into it from above
-        let k = next - 1
-        while k > 0 && !l.row_spots[k].free {
-            k -= 1
-        }
-        let above = l.row_spots[k].node
-        begin = l.row_spots[next].node
-        if above > st.second {
-            let c = st.second
-            while c != above {
-                if reader.parser.doc.nodes[c.to_u64()].kind == .Element {
-                    skipped += 1
-                }
-                c = reader.parser.doc.nodes[c.to_u64()].next
-            }
-            reader.drop_rows(st.second, above)
-            begin -= above - st.second
-        }
+        begin = drop_above(mut reader, st.second, l.row_spots[next].node, mut skipped)
         row = reader.read(text, reader.parser.doc.nodes.len() + STREAM_NODES)
     }
     for n in st.said.list {

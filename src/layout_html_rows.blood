@@ -50,8 +50,8 @@ pub fn Layout.note_rows(mut l: Layout, plan: TablePlan, strip: f64, tops: Vec<f6
 priv const MOST_WIDE: u64 = 10_000
 
 /// Reads what the rows that are there ask of the columns into `seen`. Returns why the table cannot be laid out piece by piece; empty
-/// when it can. `from` is the first node of the rows that are not kept, `body` their `<tbody>`.
-pub fn read_rows(doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, table: u32, body: u32, from: u32, last: bool, mut seen: GivenRows) -> str needs { std.sys.Fs } {
+/// when it can. Of the rows in `body` only those from `from` on and before `until` are asked; 0 for no such end.
+pub fn read_rows(doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, table: u32, body: u32, from: u32, until: u32, mut seen: GivenRows) -> str needs { std.sys.Fs } {
     let l = Layout { out: Pages {}, quirks: doc.quirks, loose: doc.quirks || doc.limited_quirks }
     let quiet = Notes {}
     let root = l.build(doc, styles, images, mut fonts, mut quiet, 0)
@@ -68,7 +68,8 @@ pub fn read_rows(doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, tab
     if b == 0 {
         return "the table is no box"
     }
-    let why = l.trouble_with_rows(doc, styles, b, body, from, last)
+    let last = until == 0
+    let why = l.trouble_with_rows(doc, styles, b, body, last)
     if why.len() > 0 {
         return why
     }
@@ -79,6 +80,10 @@ pub fn read_rows(doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, tab
     }
     for r in plan.row_from.to_u64()..plan.row_to.to_u64() {
         let row = l.rows[r]
+        let node = l.boxes[row.box.to_u64()].node
+        if doc.nodes[node.to_u64()].parent == body && (node < from || !last && node >= until) {
+            continue
+        }
         for i in row.cell_from.to_u64()..row.cell_to.to_u64() {
             let cell = l.cells[i]
             let w = l.cell_widths(styles, cell.box)
@@ -146,7 +151,7 @@ pub fn GivenRows.join(mut g: GivenRows, more: GivenRows) -> bool {
 }
 
 /// Why something of the page depends on more than the rows that are there.
-priv fn Layout.trouble_with_rows(l: Layout, doc: Doc, s: Styles, b: u32, body: u32, from: u32, last: bool) -> str {
+priv fn Layout.trouble_with_rows(l: Layout, doc: Doc, s: Styles, b: u32, body: u32, last: bool) -> str {
     if names_pages(s) {
         return "pages have names"
     }
@@ -206,6 +211,25 @@ priv fn Layout.is_faced(l: Layout, s: Styles, st: Style) -> bool {
     let g = s.ground(st)
     if g.layer_count > 0 || g.is_layer() || g.is_blended() || g.transform_count > 0 || g.opacity < 1.0 || g.shadow_count > 0 {
         return true
+    }
+    false
+}
+
+/// Whether something of the nodes from `low` on and before `high` is among the items `from..to`.
+pub fn Pages.shows_nodes(p: Pages, from: u32, to: u32, low: u32, high: u32) -> bool {
+    for i in from.to_u64()..to.to_u64() {
+        let node = match p.items[i] {
+            .Box { node, .. } => node
+            .Text { node, .. } => node
+            .Image { node, .. } => node
+            .Svg { node, .. } => node
+            .Bullet { node, .. } => node
+            .Link { node, .. } => node
+            _ => 0
+        }
+        if node >= low && node < high && node != 0 {
+            return true
+        }
     }
     false
 }
