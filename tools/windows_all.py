@@ -104,7 +104,8 @@ def main() -> int:
                 turn.notify_all()
 
     began, running = time.monotonic(), []
-    for name, command, seconds, threads, calls in sorted(chosen, key=lambda t: -t[2]):
+    # first those that take all processors, one behind the other, as they would wait until the last of the others ends
+    for name, command, seconds, threads, calls in sorted(chosen, key=lambda t: (-t[3], -t[2])):
         with turn:
             turn.wait_for(lambda: room[0] >= min(threads, a.threads))
             room[0] -= min(threads, a.threads)
