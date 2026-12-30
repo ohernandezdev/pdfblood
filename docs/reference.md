@@ -635,7 +635,7 @@ A guess that is left out and that something explains, such as a number under the
 
 <a id="beyond"></a>**A page that the rules do not reach** is named in a warning, and has `"beyond_rules"` in its entry of `look`; `redact` with `--profile` or `--types` writes the file, says the same and ends with status 6. It is one of two kinds:
 
-- `"language"`: the page is not in English, and has four numbers and names or more that are in no find. Of the words in small letters on a page in English the list of the language has nine in ten, in Spanish, French or German a third to a half; under three in five is another language. A form in capitals says nothing about its language.
+- `"language"`: the page is not in English, and has four numbers and names or more that are in no find. Of the different words in small letters on a page in English the list of the language has nine in ten, in Spanish, French or German a quarter to a half; under three in five is another language. A page with fewer than fifteen such words says nothing about its language.
 - `"many"`: a hundred numbers and names or more are in no find.
 
 What helps is a list of the names and numbers with `--text-file`, or `--strict`.

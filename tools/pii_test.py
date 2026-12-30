@@ -844,6 +844,8 @@ def beyond_the_rules() -> None:
     check("a page in English", ([x.get("beyond_rules") for x in finds(english, "--profile", "hipaa")["look"]], redact(english, "--profile", "hipaa")[0]), ([None], 0))
     roster = save("beyond-roster.pdf", pages(lines((30, 740, "STAFF ROSTER"), (30, 726, "SSN 219-09-9998"), *((30 + 180 * (i % 3), 700 - 14 * (i // 3), f"VEXMOOR{chr(65 + i)} QUILLON") for i in range(12)))))
     check("a list of strange names in English", [x.get("beyond_rules") for x in finds(roster, "--profile", "hipaa")["look"]], [None])
+    register = save("beyond-register.pdf", pages(lines((30, 755, "SSN: 219-09-9998"), *((30, 740 - 14 * i, f"VEXMOOR{chr(65 + i)} {w} QUILLON et al fka TALMOOR{chr(65 + i)}") for i, w in enumerate(["van der", "von", "de la", "ter", "bin", "van", "del", "al"] * 3)))))
+    check("a register that repeats small words of names", [x.get("beyond_rules") for x in finds(register, "--profile", "hipaa")["look"]], [None])
     many = save("beyond-many.pdf", pages(lines((30, 755, "Patient Name: Marisol Vandermeer"), (300, 755, "SSN: 219-09-9998"), (30, 742, "DOB: 03/14/1962"), *((30 + 95 * (i % 6), 720 - 14 * (i // 6), f"Q{chr(65 + i % 26)}{7731904 + 37 * i}-{i % 7}") for i in range(210)))))
     check("very many numbers", ([x.get("beyond_rules") for x in finds(many, "--profile", "court", "--sure", "high")["look"]], redact(many, "--types", "ssn")[0]), (["many"], 6))
 
