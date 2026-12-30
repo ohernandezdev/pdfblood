@@ -13,7 +13,7 @@ out=build/site
 rm -rf "$out"
 mkdir -p build
 cp -r site "$out"
-rm -f "$out/deploy.sh" "$out/wrangler.jsonc"
+rm -f "$out"/{deploy.sh,wrangler.jsonc,README.md,FONTS.md}
 mkdir -p "$out/engine"
 archive=$(mktemp)
 trap 'rm -f "$archive"' EXIT

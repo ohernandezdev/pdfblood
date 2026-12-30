@@ -282,6 +282,9 @@ pub const BREAK_CHARACTER: u8 = 8
 /// `line-break` of the styles; `nowrap` pieces have none inside. Control characters get glyphs with no width.
 pub fn Fonts.shape(mut f: Fonts, styles: Styles, mut pages: Pages, from: u32, to: u32, spans: [TextSpan], base: BaseDirection, mut breaks: Vec<u8>, mut notes: Notes) -> bool needs { std.sys.Fs } {
     if base == .LeftToRight && f.shape_ready(styles, mut pages, from, to, spans, mut breaks) {
+        if f.set.failures.len() > 0 {
+            f.report_missing(mut notes)
+        }
         return false
     }
     let first_run = pages.runs.len()
@@ -512,6 +515,10 @@ priv fn joins_before(a: u32, c: u32) -> bool {
         return a == 13 && c == 10
     }
     let info = pdfblood.char_info(c)
+    if a >= 0x900 && a < 0xd80 && pdfblood.fonts.binds_letters(a) && info.script == pdfblood.char_info(a).script && info.category == pdfblood.GC_LM + 1 {
+        // a letter that has lost its vowel makes one sign with the next
+        return true
+    }
     if pdfblood.is_mark_category(info.category) || c == 0x200c || c == 0x200d || (c >= 0x1f3fb && c <= 0x1f3ff) || c == 0xff9e || c == 0xff9f || (c >= 0xe0020 && c <= 0xe007f) {
         return true
     }
@@ -795,6 +802,7 @@ priv fn Fonts.report_missing(mut f: Fonts, mut notes: Notes) {
     if f.set.missing.len() == 0 {
         return
     }
+    notes.unwritten = true
     // a page without a font for its script would give a line for every character of it
     let scripts: Vec<u8> = []
     for c in f.set.missing {

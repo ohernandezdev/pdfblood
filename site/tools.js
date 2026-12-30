@@ -250,7 +250,7 @@ function finish({ outputs, notes }) {
   get('result').firstChild.focus({ preventScroll: true })
 }
 async function run() {
-  if (editor && get('draft').hasAttribute('aria-busy')) get('draft').replaceChildren()
+  if (editor && get('draft').hasAttribute('aria-busy')) proofs.replaceDraft()
   proofs.cancelDraft()
   clearResult()
   if (editor && !sources.length) {
@@ -422,7 +422,7 @@ async function selectFiles(list) {
     // Large source files go straight to the worker. Loading them in a text
     // area would allocate a second copy and block the browser on layout.
     sources = []
-    get('draft').replaceChildren()
+    proofs.replaceDraft()
     editor.hidden = next[0].size > 1_000_000
     if (editor.hidden) {
       sources = next
@@ -474,7 +474,7 @@ reset.onclick = () => {
   if (editor) {
     editor.hidden = false
     editor.value = editor.defaultValue
-    get('draft').replaceChildren()
+    proofs.replaceDraft()
     proofs.scheduleDraft()
   }
   get('input').hidden = false
@@ -532,7 +532,7 @@ window.addEventListener('pagehide', () => {
   if (editor) {
     editor.hidden = false
     editor.value = editor.defaultValue
-    get('draft').replaceChildren()
+    proofs.replaceDraft()
   }
   engine?.then(assets => {
     release(assets?.preview)

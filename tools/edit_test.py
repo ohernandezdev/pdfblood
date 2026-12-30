@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 import traceback
+import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from pdf_reader import Name, Pdf, Ref  # noqa: E402
@@ -1100,13 +1101,22 @@ def test_claims():
     one("ua.pdf", b"<pdfuaid:part>1</pdfuaid:part>", True)
     one("pdfa.pdf", b"<pdfaid:part>2</pdfaid:part>", False)
     r = run("pages", "ua.pdf", "--keep", "1", "-o", "claim.pdf")
-    check("PDF/UA without tags", b"PDF/UA" in r.stderr, r.stderr)
+    check("PDF/UA without tags", b"claimed PDF/UA" in r.stderr and b"pdfuaid" not in (WORK / "claim.pdf").read_bytes(), r.stderr)
     r = run("merge", "ua.pdf", "a.pdf", "-o", "claim1.pdf")
     check("PDF/UA with a file that is none", b"PDF/UA" in r.stderr, r.stderr)
     r = run("merge", "pdfa.pdf", "a.pdf", "-o", "claim2.pdf")
     check("PDF/A with a file that is none", b"PDF/A" in r.stderr, r.stderr)
     r = run("merge", "pdfa.pdf", "pdfa.pdf", "-o", "claim3.pdf")
     check("PDF/A with PDF/A", b"PDF/A" not in r.stderr, r.stderr)
+    # the profile of the first file counts for all; packed in another way it is the same one
+    for name, profile, packed in (("screen", b"RGB", False), ("screen2", b"RGB", True), ("press", b"CMYK", False), ("grey", b"", False)):
+        m = book(1, "/Metadata{meta}" + ("/OutputIntents[<</S/GTS_PDFA1/DestOutputProfile{icc}>>]" if profile else ""))
+        data = profile * 40
+        m.add("meta", "<</Type/Metadata/Subtype/XML>>", b"<x><pdfaid:part>2</pdfaid:part></x>").add("icc", "<</N 3/Filter/FlateDecode>>" if packed else "<</N 3>>", zlib.compress(data) if packed else data)
+        m.write(f"{name}.pdf")
+    for first, second, told in (("screen", "press", True), ("press", "screen", True), ("grey", "press", True), ("screen", "screen2", False), ("screen", "grey", False), ("screen", "screen", False)):
+        r = run("merge", f"{first}.pdf", f"{second}.pdf", "-o", "claim5.pdf", "--force")
+        check(f"PDF/A: profiles of {first} and {second}", (b"claims PDF/A, which may not hold" in r.stderr) == told, r.stderr)
     r = run("rotate", "ua.pdf", "--by", "90", "-o", "claim4.pdf")
     check("PDF/UA whole", b"PDF/UA" not in r.stderr, r.stderr)
 

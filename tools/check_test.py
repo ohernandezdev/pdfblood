@@ -60,6 +60,11 @@ def with_own_table() -> None:
     expect("all good", code == 0 and "all 3 checks passed" in out, out)
     expect("the last line of each is told", "two" in out, out)
 
+    # only the whole run has every test of Blood run anew
+    table(*good, ("c", "echo anew=$BLOOD_NO_VERDICT_CACHE", "build"))
+    expect("the whole run takes no kept verdicts", "anew=1" in call("--full")[1])
+    expect("a choice may", "anew=1" not in (got := call("--only", "c")[1]) and "anew=" in got, got)
+
     # each of these has to be told, and to be the status
     table(*good, ("c", "echo wrong >&2; exit 3", "build"))
     code, out = call("--full")
@@ -67,6 +72,7 @@ def with_own_table() -> None:
     table(*good, ("c", "false | cat; exit ${PIPESTATUS[0]}", ""), ("d", "echo never", "c"))
     code, out = call("--full")
     expect("what needs a step that failed has no result", code == 1 and "c: status 1" in out and "d: no result" in out, out)
+    expect("and the last line names what did not run", "of 5 steps 3 are good, and 1 have NOT RUN: d;" in out, out)
     table(*good, ("c", "kill -SEGV $$", ""))
     code, out = call("--full")
     expect("a step that dies by a signal", code == 1 and "c: status -11" in out, out)
@@ -104,6 +110,29 @@ def with_own_table() -> None:
     (last / "a.json").write_text(json.dumps(json.loads(there) | {"commit": "0" * 40}))
     code, out = call("--verdict", "last")
     expect("a result from another commit", code == 1 and "a: from other sources" in out, out)
+    # another compiler: at the start, in what is kept, and between two that share a run
+    pin, plan, real = check.ROOT / ".blood-version", (last / "plan.json").read_text(), check.compiler_now
+    noted = lambda v: json.dumps(json.loads(plan) | {"sources": json.loads(plan)["sources"] | {"compiler": v}})  # noqa: E731
+    (check.ROOT / ".git/info/exclude").write_text(".blood-version\n")
+    pin.write_text("0.0.28\n")
+    check.compiler_now = lambda: "blood 0.0.27 (#1)"
+    code, out = call("--full")
+    expect("a compiler that is not the pinned one", code == 1 and "0.0.27" in out and "ok" not in out, out)
+    for version in ("blood 0.0.27 (#1)", "blood 0.0.280 (#1)", ""):
+        (last / "plan.json").write_text(noted(version))
+        (last / "a.json").write_text(json.dumps(json.loads(there) | {"compiler": version}))
+        code, out = call("--verdict", "last")
+        expect(f"a run with {version or 'nobody knows which'} is no verdict", code == 1 and "run with" in out, out)
+    (last / "plan.json").write_text(noted("blood 0.0.28 (#2)"))
+    code, out = call("--verdict", "last")
+    expect("nor a step that was run with another", code == 1 and "a: from other sources" in out, out)
+    check.compiler_now = lambda: "blood 0.0.28 (#2)"
+    expect("the pinned one is good, and told", (got := call("--full", "--share", "pinned"))[0] == 0 and "blood 0.0.28" in got[1], got)
+    check.compiler_now = lambda: "blood 0.0.28 (#3)"
+    expect("another build of it does not go on with that run", call("--full", "--share", "pinned")[0] == 1)
+    check.compiler_now = real
+    pin.unlink()
+    (last / "plan.json").write_text(plan)
     (last / "a.json").write_text(json.dumps(json.loads(there) | {"step": "b"}))
     expect("the result of another step", call("--verdict", "last")[0] == 1)
     (last / "a.json").write_text(there)
@@ -207,6 +236,10 @@ def main() -> int:
     kept = check.STEPS[:], check.ROOT, check.RUNS
     with tempfile.TemporaryDirectory(prefix="check-") as folder:
         os.environ["PDFBLOOD_BUILD_CACHE"] = str(pathlib.Path(folder) / "cache")
+        # A whole run gives this to its steps, and this test is one of them. It is set here also when the test runs by itself, so that
+        # the next line is missed at once and not first in a whole run: the runs below begin without it
+        os.environ["BLOOD_NO_VERDICT_CACHE"] = "1"
+        del os.environ["BLOOD_NO_VERDICT_CACHE"]
         check.ROOT = pathlib.Path(folder) / "repository"
         check.RUNS = check.ROOT / "build" / "check"
         check.ROOT.mkdir()

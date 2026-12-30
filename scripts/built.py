@@ -50,7 +50,7 @@ def inputs(command: list[str]) -> dict:
     for path in [p for s in sources() for p in ([ROOT / s] if (ROOT / s).is_file() else sorted(p for p in (ROOT / s).rglob("*") if p.is_file()))]:
         h.update(f"{path.relative_to(ROOT).as_posix()}\0{digest(path)}\n".encode())
     # Blood reads its own variables, and a sysroot has the digest of what it was made of in its name
-    env = {k: v for k, v in sorted(os.environ.items()) if k.startswith(("BLOOD_", "CFLAGS", "LDFLAGS")) and k not in ("BLOOD_JOBS", "BLOOD_TOOLCHAIN")}
+    env = {k: v for k, v in sorted(os.environ.items()) if k.startswith(("BLOOD_", "CFLAGS", "LDFLAGS")) and k not in ("BLOOD_JOBS", "BLOOD_TOOLCHAIN", "BLOOD_NO_VERDICT_CACHE")}
     if "BLOOD_MUSL_SYSROOT" in env:
         env["BLOOD_MUSL_SYSROOT"] = pathlib.Path(env["BLOOD_MUSL_SYSROOT"]).name
     return {"sources": h.hexdigest(), "command": command, "compiler": said("blood", "--version"), "clang": said("clang", "--version").split("\n")[0], "lld": said("ld.lld", "--version"), "environment": env}

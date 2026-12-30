@@ -269,12 +269,33 @@ pub fn Layout.outer_widths(mut l: Layout, s: Styles, b: u32) -> Widths {
     Widths { least: std.f64.max(w.least + m.across(), 0.0), most: std.f64.max(w.most + m.across(), 0.0) }
 }
 
+/// The content widths as those around the box count them. A table grows until its columns with percentages have what they want, but not inside a cell, a
+/// caption, a flex container or a grid: tables in tables, each of which asks for more, would push all others aside (this is what browsers do).
+pub fn Layout.wished_widths(mut l: Layout, s: Styles, b: u32) -> Widths {
+    let w = l.content_widths(s, b)
+    if l.boxes[b.to_u64()].kind != .Table || l.is_fixed_table(s, b) {
+        return w
+    }
+    let plain = std.f64.max(l.tables[l.plan_of(s, b)].plain + l.frame(s, b, UNSET).across(), w.least)
+    if plain >= w.most {
+        return w
+    }
+    let i = b
+    while i != 0 && l.boxes[i.to_u64()].flags & LAY_OUT == 0 {
+        i = l.boxes[i.to_u64()].parent
+        if i != 0 && l.boxes[i.to_u64()].kind is .Cell | .Caption | .Flex | .Grid {
+            return Widths { least: w.least, most: plain }
+        }
+    }
+    w
+}
+
 /// `outer_widths` without the margins.
 pub fn Layout.limited_widths(mut l: Layout, s: Styles, b: u32) -> Widths {
     let st = l.style(s, b)
     let kind = l.boxes[b.to_u64()].kind
     if st.box == 0 && kind != .Picture {
-        return l.content_widths(s, b)
+        return l.wished_widths(s, b)
     }
     let box = s.box(st)
     let frame = l.frame(s, b, UNSET)
@@ -292,7 +313,7 @@ pub fn Layout.limited_widths(mut l: Layout, s: Styles, b: u32) -> Widths {
     if is_set(own) {
         out = Widths { least: own, most: own }
     } else {
-        out = l.content_widths(s, b)
+        out = l.wished_widths(s, b)
     }
     if shape {
         out = Widths { least: frame.across(), most: frame.across() }

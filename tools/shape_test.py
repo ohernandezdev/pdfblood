@@ -10,6 +10,7 @@ https://efele.net/udhr). Needs the Python package uharfbuzz.
 import argparse
 import collections
 import pathlib
+import random
 import subprocess
 import sys
 import tempfile
@@ -34,8 +35,12 @@ LANGUAGES = {
     "arb": ("Arab", "ar", "ARA"), "pes_1": ("Arab", "fa", "FAR"), "urd": ("Arab", "ur", "URD"),
     "jpn": ("Hira", "ja", "JAN"), "cmn_hans": ("Hani", "zh-hans", "ZHS"), "cmn_hant": ("Hani", "zh-hant", "ZHT"),
     "kor": ("Hang", "ko", "KOR"), "tha": ("Thai", "th", "THA"), "lao": ("Laoo", "lo", "LAO"),
+    "hin": ("Deva", "hi", "HIN"), "mar": ("Deva", "mr", "MAR"), "nep": ("Deva", "ne", "NEP"), "san": ("Deva", "sa", "SAN"),
+    "ben": ("Beng", "bn", "BEN"), "pan": ("Guru", "pa", "PAN"), "guj": ("Gujr", "gu", "GUJ"), "tam": ("Taml", "ta", "TAM"),
+    "tel": ("Telu", "te", "TEL"), "kan": ("Knda", "kn", "KAN"), "mal": ("Mlym", "ml", "MAL"), "mal_chillus": ("Mlym", "ml", "MAL"),
 }
 LEFTWARD = {"Hebr", "Arab"}
+BLOCKS = {"Deva": 0x900, "Beng": 0x980, "Guru": 0xA00, "Gujr": 0xA80, "Orya": 0xB00, "Taml": 0xB80, "Telu": 0xC00, "Knda": 0xC80, "Mlym": 0xD00}
 
 
 def words(path: pathlib.Path, most: int) -> list[str]:
@@ -45,6 +50,32 @@ def words(path: pathlib.Path, most: int) -> list[str]:
     for line in list(text.splitlines())[2:400:9]:
         found.setdefault(line.strip()[:60])
     return [w for w in found if w][:most]
+
+
+def made(script: str, chars: list[int], count: int) -> list[str]:
+    """Words of the scripts of India that nobody would write: letters, signs and joiners by chance, some in the order of real syllables."""
+    r = random.Random(script)
+    first = BLOCKS[script]
+    own = [c for c in chars if first <= c < first + 0x80 or 0x1CD0 <= c < 0x1D00 or c in (0x200C, 0x200D, 0x25CC, 0xA0, 0x2D, 0x964)] + [0x200C, 0x200D]
+    letters = [c for c in own if first + 0x15 <= c <= first + 0x39]
+    signs = [c for c in own if first + 0x3E <= c <= first + 0x4C or first + 0x55 <= c <= first + 0x57 or c - first in (0x62, 0x63)]
+    halant, ra = first + 0x4D, first + 0x30
+    out = []
+    for k in range(count):
+        if k % 3 == 0:
+            out.append("".join(chr(r.choice(own)) for _ in range(r.randrange(1, 8))))
+            continue
+        w = []
+        for _ in range(r.choice([1, 1, 2])):
+            if r.random() < 0.25:
+                w += [ra, halant] + ([0x200D] if r.random() < 0.1 else [])
+            for _ in range(r.choice([0, 0, 1, 1, 2, 3])):
+                w += [r.choice(letters)] + ([first + 0x3C] if r.random() < 0.1 else []) + [halant] + ([r.choice([0x200C, 0x200D])] if r.random() < 0.15 else [])
+            w += [r.choice(letters)] + ([first + 0x3C] if r.random() < 0.1 else [])
+            w += [r.choice(signs) for _ in range(r.choice([0, 1, 1, 1, 2]))] + ([halant] if r.random() < 0.1 else [])
+            w += [first + r.choice([1, 2, 3])] if r.random() < 0.3 else []
+        out.append("".join(chr(c) for c in w if c in chars or c in (0x200C, 0x200D)))
+    return [w for w in out if w]
 
 
 def ours(probe: str, lines: list[str]) -> list[str]:
@@ -71,7 +102,7 @@ def theirs(font, word: str, script: str, language: str, features: dict) -> str:
 
 
 def one_font(job):
-    probe, path, index, texts, most, features, letters, weight = job
+    probe, path, index, texts, most, features, letters, weight, chance = job
     blob = hb.Blob.from_file_path(path)
     face = hb.Face(blob, index)
     font = hb.Font(face)
@@ -83,14 +114,17 @@ def one_font(job):
         lines[0] += f"\t{weight}"
     cases = []
     lacking = 0
-    for name, (script, language, system) in LANGUAGES.items():
+    languages = {s: (s, "und", "dflt") for s in BLOCKS} if chance else LANGUAGES
+    for name, (script, language, system) in languages.items():
         file = pathlib.Path(texts) / f"udhr_{name}.txt"
         if letters and script not in letters:
             continue
-        chosen = words(file, most)
+        if chance and BLOCKS[script] + 0x15 not in known:
+            continue
+        chosen = made(script, sorted(known), chance) if chance else words(file, most)
         # a font that lacks most of a language is not used for it
         chars = {c for w in chosen for c in w if c.isalpha()}
-        if len([c for c in chars if ord(c) in known]) < 0.8 * len(chars):
+        if not chance and len([c for c in chars if ord(c) in known]) < 0.8 * len(chars):
             continue
         extra = " " + ",".join(f"{k}={int(v)}" for k, v in features.items()) if features else ""
         lines.append(f"S {script} {(system + '    ')[:4].replace(' ', '_')} {int(script in LEFTWARD)}{extra}")
@@ -118,13 +152,14 @@ def main() -> None:
     parser.add_argument("--features", default="", help="for example liga=0,smcp=1")
     parser.add_argument("--scripts", default="", help="only these, for example Latn,Arab")
     parser.add_argument("--weight", type=int, default=0, help="for variable fonts")
+    parser.add_argument("--chance", type=int, default=0, help="so many words made by chance, instead of the texts, in the scripts of India")
     parser.add_argument("--show", type=int, default=3, help="differences to print for each font")
     a = parser.parse_args()
     features = {f.split("=")[0]: int(f.split("=")[1]) for f in a.features.split(",") if f}
     jobs = []
     for name in a.fonts:
         path, _, index = name.partition("#")
-        jobs.append((a.probe, path, int(index or 0), a.texts, a.most, features, [s for s in a.scripts.split(",") if s], a.weight))
+        jobs.append((a.probe, path, int(index or 0), a.texts, a.most, features, [s for s in a.scripts.split(",") if s], a.weight, a.chance))
     total = wrong = 0
     by_language, bad_by_language = collections.Counter(), collections.Counter()
     with ThreadPoolExecutor(4) as pool:

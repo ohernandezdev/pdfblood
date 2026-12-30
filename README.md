@@ -180,6 +180,9 @@ Page 1 of 1
   (Chromium 3.5 s and 1.9 GB, WeasyPrint 18 s and 965 MB). [How it was measured](docs/benchmark.md)
 - **For screen readers:** `--pdf-ua` writes headings, lists, tables and the words of pictures into the file, and passes veraPDF's check for PDF/UA-1. A page that
   lacks a title, a language or an `alt` is refused, and told what is missing. We have not tried it with a screen reader.
+- **For archives:** `--pdf-a 3b` makes a PDF/A, the kind of PDF that many archives and public offices ask for. In our tests veraPDF passed every one. A page that cannot be one is refused, and told why.
+- **Electronic invoices:** `--invoice invoice.xml` puts your invoice as XML into the PDF, for Factur-X and ZUGFeRD, also with the XRechnung profile: people read the page, programs the XML. It says when the number, the date, the tax or a total
+  of the two do not agree. Your invoicing program makes the XML. pdfblood looks at some 90 of the rules for such invoices and never calls an invoice valid: let a validator have the last word. [How it works](docs/reference.md#from-html)
 - **What it cannot do is said**, with exit status 6 when something is missing from the PDF.
 
 What it does not do: scripts in the page do not run, so render React or a chart to HTML first. Rows of tables and headings are kept whole, where browsers cut them; CSS changes
@@ -195,6 +198,7 @@ that. Devanagari, Khmer and other scripts that need more than their letters in a
 | `rotate` | turned pages |
 | `form` | a filled form, from JSON or one value at a time; `--flatten` fixes it; alone it lists the fields |
 | `images` | the pictures of the pages, as files |
+| `attachments` | the files inside a PDF, listed or taken out |
 | `compress` | a smaller file: every page looks the same, to the pixel. `--for screen` takes detail out of photographs too |
 | `encrypt`, `decrypt` | a file that opens only with a password (AES-256), and an open one again when you have it |
 
@@ -289,7 +293,7 @@ console.log(pdf.pageCount, 'pages,', words, 'words')
 16 pages, 7240 words
 ```
 
-With types, and `merge`, `fillForm`, `compress`, `encrypt`, `fromHtml` and the rest: [Node.js](docs/node.md). In browsers and Cloudflare Workers the same import runs as WebAssembly, 3.0 MB with
+With types, and `merge`, `fillForm`, `compress`, `encrypt`, `fromHtml` and the rest: [Node.js](docs/node.md). In browsers and Cloudflare Workers the same import runs as WebAssembly, 3.7 MB with
 gzip, bytes in and bytes out: [how](docs/node.md#in-browsers-and-on-the-edge). `encrypt` and `decrypt` do not run there.
 
 The files of all examples are public: `python3 benchmark/files.py` downloads them, and a test compares every output on this
@@ -404,14 +408,14 @@ pdfimages) the start is counted; for the tools in Python, Java and JavaScript it
 
 - No OCR: it names the pages that need it.
 - It does not change the text or the pictures on a page, but for `redact`, which takes them out.
-- `pii` and `redact` are commands only: the libraries for Python and Node.js do not have them yet.
+- `pii`, `redact`, `attachments`, PDF/A and electronic invoices are in the command only: the libraries for Python and Node.js do not have them yet.
 - HTML to PDF: no scripts, no pages from the web, no filters; see [above](#html-to-pdf).
 - In browsers and Workers it works in your thread. 100 MB of memory hold files of some 14 MB, and the first request of a Worker takes longer than the 10 ms of the free plan.
 - `compress` keeps the pixels that print needs, so many scans of text get hardly smaller. `encrypt` hides what is in a file, and does not show whether somebody changed it. The cryptography has had no audit.
 - What the other commands make of a locked file is open, and they say so. Files over 1 GiB are not taken.
 - Forms: no XFA, and scripts are not run.
 - Linux (x86-64, arm64), macOS 15 or later on Apple silicon, Windows 10 or later (x86-64, tested on 10 and 11).
-- It is version 0.5.3, written in a language that is still pre-alpha.
+- It is version 0.6.0, written in a language that is still pre-alpha.
 
 Everything else is in the [reference](docs/reference.md), and what happens with damaged and hostile files in
 [robustness](docs/robustness.md).

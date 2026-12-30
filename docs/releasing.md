@@ -12,6 +12,7 @@ One version goes out in six places, all made from one commit: GitHub, npm, PyPI,
 3. **On Linux:**
 
    ```sh
+   scripts/check_wasm.sh node chromium=PATH firefox=PATH   # the module in a real page: Node.js does not show what a browser refuses there
    PDFBLOOD_DARWIN_ARM64=FILE PDFBLOOD_WINDOWS_X64=FILE scripts/package.sh
    scripts/package_test.sh                # clean Ubuntu, Debian, Alpine and Fedora; again with --arch arm64
    scripts/package_test_brew.sh           # Homebrew in its container

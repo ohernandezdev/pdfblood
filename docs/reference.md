@@ -14,6 +14,7 @@ Every command, its output, and how pdfblood decides. The [README](../README.md) 
 - [markdown](#markdown)
 - [links](#links)
 - [images](#images)
+- [attachments](#attachments)
 - [form](#form)
 - [pii](#pii)
 - [redact](#redact)
@@ -91,6 +92,7 @@ pdfblood links    FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX]
 pdfblood inspect  FILE... [--pages SPEC] [--json|--jsonl] [--look]
 pdfblood info     FILE... [--jsonl]
 pdfblood images   FILE... -o DIR [--pages SPEC] [--min-size N|WxH] [--force] [--json|--jsonl]
+pdfblood attachments FILE... [-o DIR] [--force] [--json]
 pdfblood pii      FILE... [--profile hipaa|court|all] [--types LIST] [--text WORDS]... [--text-file FILE] [--sure LEVEL] [--strict] [--show] [--pages SPEC] [--json|--jsonl]
 pdfblood form     FILE [--json]
 pdfblood form     FILE [--set NAME=VALUE]... [--fill DATA.json] [--font FILE.ttf] [--flatten] -o OUT [--force] [--json]
@@ -102,7 +104,7 @@ pdfblood pages    FILE --keep SPEC|--drop SPEC -o OUT [--force] [--json]
 pdfblood compress FILE... -o OUT|DIR [--for screen|print|archive] [--max-size SIZE] [--dry-run] [--decrypt] [--break-signatures] [--password-file FILE] [--force] [--json]
 pdfblood encrypt  FILE... -o OUT|DIR [--password-file FILE] [--owner-password-file FILE] [--allow LIST] [--break-signatures] [--force] [--json]
 pdfblood decrypt  FILE... -o OUT|DIR [--password-file FILE] [--break-signatures] [--force] [--json]
-pdfblood from-html FILE.html -o OUT.pdf [--paper SIZE] [--landscape] [--margin LENGTHS] [--scale N] [--header FILE] [--footer FILE] [--base DIR] [--allow DIR]... [--tagged] [--pdf-ua] [--force] [--json]
+pdfblood from-html FILE.html -o OUT.pdf [--paper SIZE] [--landscape] [--margin LENGTHS] [--scale N] [--header FILE] [--footer FILE] [--base DIR] [--allow DIR]... [--tagged] [--pdf-ua] [--pdf-a 2b|2u|2a|3b|3u|3a] [--invoice FILE.xml] [--attach FILE [--attach-name NAME] [--attach-type TYPE] [--attach-relation WORD]]... [--force] [--json]
 pdfblood completions bash|zsh|fish|powershell
 pdfblood --licenses | --version | --help
 ```
@@ -493,6 +495,22 @@ what a viewer shows, and `"approximate": true` says so.
 
 A picture that cannot be read is listed with its error, and the status is 6. Brotli data is not read. The pictures of a file that needs a password are written without one, with a warning.
 
+## attachments
+
+```sh
+pdfblood attachments invoice.pdf                     # factur-x.xml, 6184 bytes, invoice, EN 16931
+pdfblood attachments invoice.pdf -o files            # files/factur-x.xml
+pdfblood attachments a.pdf b.pdf -o files --json     # files/a-factur-x.xml, files/b-factur-x.xml
+```
+
+Lists the files inside a PDF: those that the document names, those that belong to it or to a page, and those pinned to a page as notes. With `-o` they are written into
+a directory. Nothing is opened or run.
+
+Outside, a file has the letters, figures, `-` and `.` of its own name, and `_` for everything else; folders in the name do not count, and a second file of the same name gets `-2`.
+Files that are there already are replaced only with `--force`. `--json` gives `name` (as the PDF has it), `type`, `relation`, `description`, `invoice` (the profile, when it is an electronic
+invoice that pdfblood reads), `path`, `page` (`null` for the whole document), `bytes` and `whole` (`false` when it is damaged, or when the PDF names it and its data is missing;
+the status is then 6). At most 100,000 files are listed; a warning says when there are more.
+
 ## form
 
 ```sh
@@ -784,7 +802,7 @@ dates that no rule knows stay, or went as guesses, and those with a scan or a pi
 - The rest of a line closes up behind the mark, so that the gap does not tell how long the text was. `--keep-places` moves nothing, and the mark then shows the width.
 - The information about the document and the tags for accessibility are always left out.
 
-Known faults of 0.5.3: status 6 comes often, also for lists of ordinary terms, whose words are read as
+Known faults of 0.6.0: status 6 comes often, also for lists of ordinary terms, whose words are read as
 names, and a short number can lead to a refusal when the file has the same figures as a measure. In some files a blank between two words of a line that was set anew is lost to the eye.
 
 To choose by hand, let `pii` make a list, take lines out of it, and give it back. The list has places, not values:
@@ -980,8 +998,11 @@ holds for the whole output; a note names the other files in which a field looks 
 metadata, language and viewer settings are those of the first file. Tags for accessibility stay when all pages of a
 document are there, in a merged file too.
 
-The metadata may claim PDF/A or PDF/UA. When the claim no longer holds, because tags are left out or a file without that claim
-is added, a note says so; the metadata is not changed.
+The metadata may claim PDF/A or PDF/UA, or say that the file is an electronic invoice. What is known to be false afterwards goes out of the metadata, with a note: PDF/UA when tags are left out, and then a PDF/A-3a
+claims 3u; PDF/A-2 when files are added that it does not allow; the invoice when its XML is left out or a second invoice is added. What may be false, because a file without that claim or with another colour profile is added, stays, and a note says so.
+Files inside that belong to the document stay so (`/AF`).
+
+An electronic invoice has to be the first file of a `merge`, as the metadata is that of the first; a note says so when it is not.
 
 Bookmarks and named destinations that lead to none of the pages taken are left out with those pages; a bookmark that stands
 over one that stays is kept.
@@ -1217,6 +1238,7 @@ transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
   counters, container queries, selectors such as `:has()` that look further, a style sheet behind the table, or a table that is not the same all the way down.
 - `subgrid` in both directions, one inside the other, with gaps and names of its own. The names of areas of the grid around are not known in it.
 - Container queries: `@container` with the width, the height and the shape of a box with `container-type`, with names, and `cqw`, `cqh` and the like. Conditions on a style (`style(...)`) hold nowhere, which is said.
+- `-webkit-text-stroke` draws a line along the edges of letters, and with clear letters the line alone; they stay text.
 - `background-clip: text` shows a background in the letters alone, with `color: transparent` or `-webkit-text-fill-color: transparent`; the words can be found and copied like any others.
 - `-webkit-line-clamp` ends a text after some lines with an ellipsis, in the form that browsers know: `display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden`.
 - Not supported: scripts, frames, filters, `background-blend-mode`, pictures as borders. The readings of
@@ -1232,15 +1254,20 @@ the same on every computer.
 Installed fonts are those of all users and those that you installed for yourself.
 
 - Ligatures, kerning, marks and text to the left work as in browsers for Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic, Chinese,
-  Japanese, Korean and a few more scripts. Thai and Lao break only at spaces. Text in another script, such as Devanagari or
-  Khmer, is set with its letters perhaps in the wrong places; a warning says so, and the exit status is then 6.
+  Japanese, Korean, the scripts of India (Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada, Malayalam) and a few more.
+  The scripts of India are compared with what HarfBuzz makes of real text, and nobody who reads them has looked at the pages yet: if you do,
+  [tell us what is wrong, or that it is right](https://github.com/ohernandezdev/pdfblood/issues/new?template=letters.yml).
+  Thai and Lao break only at spaces. Text in another script, such as Khmer or Burmese, is set with its letters perhaps in the wrong places; a
+  warning says so, and the exit status is then 6.
 - Arabic letters need a font that joins them the OpenType way. One that has only the tables of Apple, such as Geeza Pro of macOS, is passed
   over for the next font that can; where there is none, the letters stand alone and a message says so.
+  The same goes for the scripts of India. Of a font that has both kinds of tables we take those of OpenType, where Chrome takes those of Apple: its
+  letters can then have other forms.
 - Lines end where Chromium ends them. Chinese, Japanese and Korean text is justified between its signs, and full-width punctuation side by side is
   drawn together. `hyphens: auto` adds no hyphens; soft hyphens work.
 - A character that no font has is said and shown as an empty box; the exit status is then 6.
 - Underlines leave out the places where letters reach through them.
-- Not supported: emoji drawn with gradients (COLR version 1), CFF2 outlines, `text-decoration-skip-ink`.
+- Not supported: emoji drawn with gradients (COLR version 1), `text-decoration-skip-ink`.
 
 **Pictures.** PNG and JPEG go into the PDF without loss; SVG stays drawing and text, with the PNG, JPEG, GIF, WebP and SVG pictures inside it. Of a moving GIF or WebP the first frame is shown. A lossy WebP becomes larger in the PDF, which has no packing like it; a JPEG does not. A picture in SVG has to hold what it shows, in
 `data:` addresses, as in browsers. A damaged file is said, and what can be read of it is shown. Not
@@ -1256,6 +1283,42 @@ cell and not told as a table, by the rules that browsers use; `role=presentation
 numbered by their depth, as the standard has no gaps between levels; one that is not on the paper, such as a heading for screens only, does not count. The words of an `alt` and the order of the page remain for a person to judge.
 
 A tagged file is mostly 5 to 15 % larger, a long table without text around it up to five times. So tags are written only when they are asked for.
+
+**For archives.** `--pdf-a KIND` makes a PDF/A (ISO 19005-2 and -3), the kind of PDF that many archives and public offices ask for: it holds all that it needs to look the same later.
+
+| | |
+|---|---|
+| `2b`, `3b` | the page looks the same |
+| `2u`, `3u` | and all text can be read out as Unicode, which is so in every PDF that pdfblood makes from HTML |
+| `2a`, `3a` | and it has the structure of the page, as with `--tagged`. A missing language or `alt` is said, and does not stop it |
+
+The parts 2 and 3 differ in one thing: only a 3 can hold other files. `--pdf-ua` can stand beside any kind. The colours are those of sRGB, for which a profile is in the file; a JPEG in the inks of a press (CMYK) is
+brought to sRGB by formula. The same page gives the same bytes each time, so there is no date of making in it.
+
+A page that has what the standard forbids is refused with status 4, each thing with its page and line, and nothing is written: a character that no font has, a font that must not be embedded, or not in part, paper of more than
+5.08 m, an address, an `alt` or an `aria-label` of more than 32,767 bytes in the file (some 16,000 characters that are not ASCII), boxes with `overflow: hidden` or `transform` more than 28 deep in one another, and in `2a` and `3a` a sign of an icon font without `aria-hidden="true"`.
+Shadows with a blur make the file larger, for they need finer pictures there.
+
+In our tests veraPDF, a free program that checks PDF/A, passed each file that pdfblood made this way. No other program of this kind was asked, and an archive or an office can have rules of its own.
+
+The command has all this, and [attachments](#attachments). The libraries for Python and Node.js have no options for it yet, and the module for browsers and Workers refuses it.
+
+**Files inside, and electronic invoices.** `--attach FILE` puts a file into the PDF, and can be given again. `--attach-name`, `--attach-type` (`text/csv`) and `--attach-relation` belong to the `--attach` before them. The relation says what
+the file is to the page: `data` that it shows, its `source`, an `alternative` to it, a `supplement`, or `unspecified`, the default.
+
+`--invoice FILE.xml` makes an invoice for people and programs in one, for Factur-X and ZUGFeRD, also with the XRechnung profile: the page, and the same invoice as XML in the syntax CII (UN/CEFACT Cross Industry Invoice). The profile is read
+from the XML: `MINIMUM`, `BASIC WL`, `BASIC`, `EN 16931`, `EXTENDED` or `XRECHNUNG`. The name inside (`factur-x.xml`, `xrechnung.xml`), the relation and the metadata follow from it. The PDF is a PDF/A-3b, or what `--pdf-a` says.
+pdfblood does not make the XML; the program that writes your invoices does. XML in UBL, ZUGFeRD 1 and 2.0, XML that is not well-formed, and elements that are not in the name space of the standard are refused with status 4.
+
+Two things are looked at, and what is found is a warning each, before all others, with exit status 6; the PDF is written.
+
+- **The page and the XML.** The number, the date, the totals with and without tax, the tax, what is to be paid, the rates and the currency of the XML have to stand on the page, in any of the usual ways to write them
+  (`1.234,50 €`, `EUR 1,234.50`, `5. März 2026`). `the page and the invoice do not agree: the total with tax is 529.87 in the XML, and does not stand on the page`. A date with day and month exchanged is told.
+  Two things may be right, so they are notes and leave the status at 0: a date that can be read both ways, and an XML that says that nothing is left to pay when the page shows no `0.00`: such an invoice may be paid already, or the XML is wrong. When the page names an account, the IBAN of the XML has to be on it. Words in pictures and drawings are not read. A value that stands on the page by chance, in another place, counts as found.
+- **The XML and its profile.** What the profile asks for and the XML lacks, sums that do not add up, and tax numbers that a kind of tax asks for: some 90 of the rules that EN 16931, Factur-X and XRechnung publish, each with its name, such as `BR-CO-10`, and the line in the XML.
+  **This is no full check.** The order of the elements, the lists of codes, the sums of the profile EXTENDED and further rules are not looked at, so pdfblood never calls an invoice valid; it says how many rules it looked at. A validator of the network or the office that takes the invoice has the last word.
+
+`--json` has the same under `invoice`: `profile`, `file`, `number`, `date`, `currency`, `total`, `due`, `rules` (how many were looked at), `broken` (`rule`, `text`, `line`, `count`) and `differs`.
 
 **Notes and exit status.** What a page asks for and cannot have is said on standard error, once for each thing, with the file and the line. A `note`
 is about something that only looks different, such as an unknown property. A `warning` means that something is missing from the output, such as a

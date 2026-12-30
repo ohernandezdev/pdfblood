@@ -52,6 +52,10 @@ pub struct Slot {
     /// The glyph this one is attached to, counted from here; 0 for none.
     link: i32 = 0
     cursive: bool = false
+    /// In the scripts of India: what it does in its syllable, its place there, and which syllable that is; 0 elsewhere.
+    kind: u8 = 0
+    place: u8 = 0
+    syllable: u8 = 0
 }
 
 /// The longest sequence that a rule can match.
@@ -85,6 +89,8 @@ pub struct Search {
     over_zwnj: bool
     over_zwj: bool
     over_firm: bool
+    /// Glyphs of other syllables end the search; 0 for no such limit.
+    syllable: u8 = 0
 }
 
 @derive(Copy, Eq)
@@ -215,6 +221,9 @@ pub fn fits(d: [u8], glyph: u32, row: Row, k: u64) -> bool {
 /// 0 when the search ends at this glyph, 1 when it goes on past it, 2 when it has found what it wants.
 @inline
 pub fn Search.meets(q: Search, d: [u8], slot: Slot, row: Row, k: u64) -> u32 {
+    if q.syllable != 0 && slot.syllable != q.syllable {
+        return 0
+    }
     if passed_over(d, slot, q.flag, q.marks) {
         return 1
     }
@@ -366,10 +375,14 @@ pub struct Turn {
     over_zwj: bool
     positions: bool
     rtl: bool
+    /// What is replaced together lies in one syllable.
+    inside: bool
+    /// Only asked what a rule makes of the glyphs themselves, whatever stands around them.
+    alone: bool = false
 }
 
-pub fn Turn.input(t: Turn, l: Lookup, context: bool) -> Search {
-    Search { flag: l.flag, marks: l.marks, mask: t.mask, over_zwnj: t.positions, over_zwj: t.positions || context || t.over_zwj, over_firm: t.positions }
+pub fn Turn.input(t: Turn, l: Lookup, slot: Slot, context: bool) -> Search {
+    Search { syllable: if t.inside { slot.syllable } else { 0 }, flag: l.flag, marks: l.marks, mask: t.mask, over_zwnj: t.positions, over_zwj: t.positions || context || t.over_zwj, over_firm: t.positions }
 }
 
 pub fn Turn.around(t: Turn, l: Lookup) -> Search {
@@ -389,15 +402,15 @@ pub fn Shaper.apply(mut s: Shaper, d: [u8], mut y: Layout, index: u32, t: Turn, 
             if l.kind == 1 {
                 s.single_position(d, y, at)
             } else if l.kind == 2 {
-                s.pair_position(d, y, at, t.input(l, false))
+                s.pair_position(d, y, at, t.input(l, s.slot(s.left), false))
             } else if l.kind == 3 {
-                s.cursive_position(d, y, at, t.input(l, false), t.rtl)
+                s.cursive_position(d, y, at, t.input(l, s.slot(s.left), false), t.rtl)
             } else if l.kind == 4 {
                 s.mark_position(d, y, at, false)
             } else if l.kind == 5 {
                 s.mark_position(d, y, at, true)
             } else if l.kind == 6 {
-                s.mark_on_mark(d, y, at, t.input(l, false))
+                s.mark_on_mark(d, y, at, t.input(l, s.slot(s.left), false))
             } else if l.kind == 7 {
                 s.context(d, mut y, at, l, t, depth)
             } else if l.kind == 8 {
@@ -412,7 +425,7 @@ pub fn Shaper.apply(mut s: Shaper, d: [u8], mut y: Layout, index: u32, t: Turn, 
         } else if l.kind == 3 {
             s.alternate(d, y, at, t.mask)
         } else if l.kind == 4 {
-            s.ligature(d, y, at, t.input(l, false))
+            s.ligature(d, y, at, t.input(l, s.slot(s.left), false))
         } else if l.kind == 5 {
             s.context(d, mut y, at, l, t, depth)
         } else if l.kind == 6 {
@@ -433,7 +446,7 @@ pub fn Shaper.pass(mut s: Shaper, d: [u8], mut y: Layout, step: Step, positions:
     if l.count == 0 || !l.filter.meets(glyphs) {
         return
     }
-    let t = Turn { mask: step.mask, over_zwnj: step.over_zwnj, over_zwj: step.over_zwj, positions, rtl }
+    let t = Turn { mask: step.mask, over_zwnj: step.over_zwnj, over_zwj: step.over_zwj, positions, rtl, inside: step.inside }
     if !positions && l.kind == 8 {
         let p = s.len()
         while p > 0 {
@@ -538,7 +551,7 @@ pub fn Shaper.rule(mut s: Shaper, d: [u8], mut y: Layout, at: u64, kind: Sought,
     if count == 0 {
         return false
     }
-    let m = s.match_row(d, t.input(l, true), Row { kind, base, at: at + 4, count: count - 1 })
+    let m = s.match_row(d, t.input(l, s.slot(s.left), true), Row { kind, base, at: at + 4, count: count - 1 })
     if !m.ok {
         return false
     }
@@ -554,7 +567,7 @@ pub fn Shaper.context(mut s: Shaper, d: [u8], mut y: Layout, at: u64, l: Lookup,
         if count == 0 || covered(d, at + u16_at(d, at + 6).to_u64(), glyph) == NOT_COVERED {
             return false
         }
-        let m = s.match_row(d, t.input(l, true), Row { kind: .Covered, base: at, at: at + 8, count: count - 1 })
+        let m = s.match_row(d, t.input(l, s.slot(s.left), true), Row { kind: .Covered, base: at, at: at + 8, count: count - 1 })
         if !m.ok {
             return false
         }
@@ -601,8 +614,8 @@ pub fn Shaper.chained_context(mut s: Shaper, d: [u8], mut y: Layout, at: u64, l:
         let aheads = u16_at(d, aheads_at).to_u64()
         let from: u64 = 0
         let to: u64 = 0
-        let m = s.match_row(d, t.input(l, true), Row { kind: .Covered, base: at, at: inputs_at + 4, count: inputs - 1 })
-        if !m.ok || !s.match_before(d, around, Row { kind: .Covered, base: at, at: at + 4, count: backs }, mut from) || !s.match_ahead(d, around, Row { kind: .Covered, base: at, at: aheads_at + 2, count: aheads }, m.end, mut to) {
+        let m = s.match_row(d, t.input(l, s.slot(s.left), true), Row { kind: .Covered, base: at, at: inputs_at + 4, count: inputs - 1 })
+        if !m.ok || !t.alone && (!s.match_before(d, around, Row { kind: .Covered, base: at, at: at + 4, count: backs }, mut from) || !s.match_ahead(d, around, Row { kind: .Covered, base: at, at: aheads_at + 2, count: aheads }, m.end, mut to)) {
             return false
         }
         s.tie(from, to)
@@ -642,8 +655,8 @@ pub fn Shaper.chained_context(mut s: Shaper, d: [u8], mut y: Layout, at: u64, l:
         let aheads = u16_at(d, aheads_at).to_u64()
         let from: u64 = 0
         let to: u64 = 0
-        let m = s.match_row(d, t.input(l, true), Row { kind, base: classes, at: inputs_at + 2, count: inputs - 1 })
-        if !m.ok || !s.match_before(d, around, Row { kind, base: back_classes, at: backs_at + 2, count: backs }, mut from) || !s.match_ahead(d, around, Row { kind, base: ahead_classes, at: aheads_at + 2, count: aheads }, m.end, mut to) {
+        let m = s.match_row(d, t.input(l, s.slot(s.left), true), Row { kind, base: classes, at: inputs_at + 2, count: inputs - 1 })
+        if !m.ok || !t.alone && (!s.match_before(d, around, Row { kind, base: back_classes, at: backs_at + 2, count: backs }, mut from) || !s.match_ahead(d, around, Row { kind, base: ahead_classes, at: aheads_at + 2, count: aheads }, m.end, mut to)) {
             continue
         }
         s.tie(from, to)

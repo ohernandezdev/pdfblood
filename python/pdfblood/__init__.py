@@ -18,7 +18,7 @@ from ._messages import Message, OutputExistsError, PartialWarning, PasswordError
 from ._program import find_program
 from ._types import BytesByKind, Char, Compressed, CompressedData, CompressedFile, Field, FieldPlace, Form, ImageData, ImageFile, ImagePlace, Info, Inspection, LargeImage, LessDetail, Link, Links, OcrArea, PageInfo, PageInspection, PartData, PartFile, Problem, Table, TableSettings, Word
 
-__version__ = "0.5.3"
+__version__ = "0.6.0"
 
 __all__ = [
     "PDF",

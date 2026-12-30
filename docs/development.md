@@ -21,6 +21,28 @@ scripts/package_test_places.sh   # and the npm packages in Next.js, Cloudflare W
 The scripts use the compiler in `PDFBLOOD_BLOOD_HOME` when that is set, and put `PDFBLOOD_RUN_PREFIX` (a memory or CPU
 limiter) in front of heavy commands.
 
+`scripts/gen_data.py` rewrites the tables under `pdfdata/src/` from their publishers' files. The tables are a package of their own, `pdfdata`, that may do nothing: no files, no
+network, no programs. The two are the workspace that `workspace.blood` names, with the version of the compiler.
+
+## Which command when
+
+| When | Command | Takes |
+|---|---|---|
+| while you work on one thing | its test, and of that the group: `python3 tools/redact_test.py same_name`, `python3 tools/cli_test.py usage`. A name that is wrong lists those there are | seconds |
+| before each commit | `scripts/check.sh --changed` | one to three minutes for one area, six when everything is asked for |
+| to see what that would be | `scripts/check.sh --changed --plan` | nothing runs |
+| on a branch that stands on another one | `scripts/check.sh --changed OTHER` | |
+| a step failed | read `build/check/last/STEP.log`; when it is mended, `scripts/check.sh --only STEP`, and then `--changed` again | |
+| before a pull request, without the public test files | `scripts/test.sh` | a minute or two |
+| before a release, on its commit, in a clean clone after `scripts/setup.sh` | `scripts/check.sh --full` | six minutes on ten threads with nothing else running |
+
+Only `all 66 checks passed: COMMIT` is a release's answer; the number is that of the table. A choice of steps says `14 of 66 checks passed`, however good it is.
+
+Where time or threads are limited, `scripts/check.sh --full --share NAME --seconds 285 --threads 5` begins only what ends in time. The same call again, also from several terminals at once, goes on with the
+rest. Its status is 0 when all is good, 1 when something failed, and 75 while steps are missing.
+
+What you add has to be entered once, and the check fails until it is: a test in `tools/` as a row in `STEPS`, a function of a test among its groups, a source that an area uses in the row of `SOURCES`.
+
 ## The check
 
 `tools/check.py` runs the steps of `scripts/check.sh` beside each other, as many as `--threads` and `--memory` allow, each with a folder of its own for what it writes. Two tables in it say all there is to
@@ -29,9 +51,6 @@ first step compares the second table with the sources, and fails when one uses w
 
 What a step gave stands in `build/check/last`: its log, and its status with the commit. The verdict is made from those files alone. A step that failed, one without a result and one that ran on other
 sources are all failures, and a choice of steps is never called the whole; `tools/check_test.py` tries each of these. `--share NAME` lets several calls work on one run, `--verdict NAME` says what came of it.
-
-`scripts/gen_data.py` rewrites the tables under `pdfdata/src/` from their publishers' files. The tables are a package of their own, `pdfdata`, that may do nothing: no files, no
-network, no programs. The two are the workspace that `workspace.blood` names, with the version of the compiler.
 
 ## Help and completions
 
@@ -128,6 +147,7 @@ python3 tools/html_tree_test.py build/probes build/html-tree     # the parser ag
 python3 tools/style_test.py build/probes CHROMIUM PAGE...       # the style of every element beside that in Chromium
 python3 tools/html_compare.py pdfblood CHROMIUM PAGE...             # both prints: how far words are apart, and pictures side by side
 python3 tools/html_own_test.py                                      # the pages of tests/html and the messages, without a browser
+python3 tools/archive_test.py --verapdf verapdf                     # PDF/A, files inside a PDF and invoices; with veraPDF, each file is checked for the kind that it claims
 python3 tools/html_fuzz.py --cases 2000                             # hostile pages
 blood build pdfblood.probe.main -o build/type_probe
 python3 tools/encoding_test.py --indexes build/data-cache --chromium CHROMIUM    # every character of every encoding, and damaged text beside a browser
@@ -136,6 +156,15 @@ python3 tools/html_short.py build/probes --cases 100000         # very short one
 ```
 
 The names of elements, attributes, properties and words have fixed numbers in `src/html_atoms.blood`, which `scripts/gen_html_data.py` writes.
+
+## PDF/A and electronic invoices
+
+`src/archive.blood` has what PDF/A adds to a file: the profile for sRGB, which is made from the numbers of the standard, the metadata, the files inside, and the limits that a page can break.
+What the painter finds against the standard goes into `Painter.lacks` with its page and line, and then nothing is written: no file claims what it does not keep.
+`src/edit_claims.blood` sees to the same when `merge`, `pages` and `split` make a new file of such ones.
+
+`src/xml.blood` reads XML, `src/invoice.blood` an invoice with the rules that it is held to, and `src/invoice_page.blood` looks for its figures on the page. A rule goes in when it is published and sure, under its own name.
+Try a new one beside the validation files of EN 16931 that the European Commission publishes, on good invoices and on ones made wrong by chance: where only one of the two speaks, look why.
 
 ## Layout of HTML
 

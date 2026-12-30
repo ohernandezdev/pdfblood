@@ -411,6 +411,10 @@ def main():
                 done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<!DOCTYPE html><title>x</title><p>" + body.encode(codec))
                 said = done.stderr.decode()
                 check(f"no encoding named, {codec}: {text[:20]}", done.returncode == (6 if foreign else 0) and "windows-1252" in said and ("may be wrong" in said and "charset=shift_jis" in said) == foreign, (done.returncode, said))
+        # syllables whose signs stand before their letter say what they are; which font shows them is all the same
+        page = "<meta charset=utf-8><p>हिन्दी में लिखा</p>"
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page.encode())
+        check("scripts of India", b"not shaped" not in done.stderr, done.stderr.decode())
         # small capitals that the font lacks are capitals in whole pixels: 6 at a size of 9, where seven tenths would be 6.3
         wide = []
         for look, letters in (("small-caps 9px", "hello there"), ("6px", "HELLO THERE"), ("small-caps 14px", "hello there"), ("10px", "HELLO THERE")):
@@ -747,6 +751,13 @@ def main():
                 pages = json.loads(run(args.binary, "words", "--json", folder / "o.pdf").stdout)["pages"]
                 seen.append((r.returncode, [[(w["text"], w["x0"], w["top"]) for w in p["words"]] for p in pages]))
             check(f"long table: {name}", seen[0][0] == seen[1][0] == 0 and len(seen[0][1]) == len(seen[1][1]) > 100 and all(same_words(a, b) for a, b in zip(seen[0][1], seen[1][1])), (seen[0][0], seen[1][0], len(seen[0][1]), len(seen[1][1])))
+        # what is asked of the whole file is there for a long table too
+        long = ("<!DOCTYPE html><html lang=en><meta charset=utf-8><title>T</title><style>" + lined + "</style>" + head + "".join(plain) + "</table>").encode()
+        (folder / "note.txt").write_text("a note")
+        for extra, mark in ((["--pdf-a", "3b"], b"pdfaid:part"), (["--attach", folder / "note.txt"], b"/EmbeddedFile")):
+            r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", *extra, data=long)
+            data = (folder / "o.pdf").read_bytes() if r.returncode == 0 else b""
+            check(f"a long table with {extra[0]}", r.returncode == 0 and any(mark in part for part in (data, *unpacked(data))), (r.returncode, r.stderr[-200:]))
         # what is wrong far down in a long table is said, and nothing is lost
         bare = [f"<tr><td>{i}<td>{'some words of it ' * (i % 5 + 1)}<td>{i * 37 % 9973}.50" for i in range(9000)]
         for name, odd in (("a picture that is not there", "<tr><td><img src=no.png alt=gone><td>x<td>y"), ("text outside of the cells", "<tr><td>1</td>ASTRAY<td>x<td>y"), ("text in no cell", "<tr><td>1<tr>ASTRAY"), ("text in a row with a style", "<tr><td>1<td><tr style='break-after:avoid'>ASTRAY<td>x"), ("a body with a style", "<tr><td>1<td>x<td><body style='font-size:9px'>y"),
@@ -777,6 +788,48 @@ def main():
                 check(f"long table: {name}, row {at}", seen[0] == seen[1], [(x[0], x[1], len(x[2])) for x in seen])
                 if not odd:
                     break
+        # a container of a given size is as high as it is without its content, which is there to be put in its middle all the same
+        for how in ("center", "end"):
+            pair = [places(f"<style>@page{{size:600px 800px;margin:0}}body{{margin:0}}p{{margin:0}}div{{height:400px;padding:10px;align-content:{how};{kind}}}</style><div><p>one<p>two</div>after") for kind in ("container-type:size", "")]
+            check(f"align-content: {how} in a container", pair[0] == pair[1] and pair[0]["one"][1] > 150, pair)
+        # a letter of several glyphs is not cut in two at the start of a line: the same words with a break by hand stand at the same places
+        for text in ("\u0ba8\u0bbe\u0bb3\u0bcd \u0baa\u0bca\u0b99\u0bcd\u0b95\u0bb2\u0bcd \u0b95\u0bca\u0ba3\u0bcd\u0b9f\u0bbe\u0b9f\u0bcd\u0b9f\u0bae\u0bcd", "\u0e19\u0e49\u0e33 \u0e40\u0e01\u0e47\u0e1a \u0e17\u0e35\u0e48", "x\u0323\u0301 q\u0303\u0330w w\u0301"):
+            one, two, three = text.split()
+            pair = [places(f"<style>@page{{size:900px 800px;margin:0}}body{{margin:0;font:20px sans-serif}}p{{margin:0;width:190px}}</style><p>{one * 40}{gap}{two} {three}") for gap in (" ", "<br>")]
+            pair = [{w: x for w, x in found.items() if w in (two, three)} for found in pair]
+            check(f"glyphs of a letter stay together: {two}", pair[0] == pair[1], pair)
+        # what `overflow` says on the body is about the page: its margins still meet those of its content
+        pair = [places(f"<style>@page{{size:600px 800px;margin:0}}body{{margin:0;position:relative;{o}}}p{{margin:30px 0}}i{{position:absolute;top:100px}}</style><p>flow<i>placed</i>") for o in ("overflow:hidden", "")]
+        check("overflow of the body", pair[0] == pair[1], pair)
+        # letters with an outline are filled, then drawn along their edges, and are one text
+        for style, mode in (("color:#fff;-webkit-text-stroke:2px #06c", b"2 Tr"), ("color:transparent;-webkit-text-stroke:thin red", b"1 Tr"), ("-webkit-text-stroke-width:3px", b"2 Tr"), ("-webkit-text-stroke:0 red", b""), ("-webkit-text-stroke:red", b"")):
+            r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<!DOCTYPE html><title>T</title><p style='{style}'>Outline".encode())
+            data = (folder / "o.pdf").read_bytes()
+            data += b"".join(unpacked(data))
+            text = run(args.binary, "text", folder / "o.pdf").stdout
+            check(f"outlined letters: {style}", r.returncode == 0 and not r.stderr and (mode in data if mode else b" Tr" not in data) and text.count(b"Outline") == 1, (r.returncode, r.stderr, text))
+        # tables as mails have them; the places are those of Chromium
+        table = "<style>@page{size:1600px 400px;margin:0}body{margin:0}td{padding:0}table{border-spacing:0}i{display:block;height:5px}</style><table width=%s>%s</table>"
+        wide = "<i style='width:%dpx'></i>"
+        inner = f"<table><tr><td width=48%>{wide % 100}<td>{wide % 60}</table>"
+        for name, width, body, want in (
+            ("a table with percentages in a cell asks for what its columns hold", 1500, f"<tr><td>{inner}<td>{wide % 1000}next", 206.89),
+            ("also inside a float there", 1500, f"<tr><td><div style='float:left'>{inner}</div><td>{wide % 1000}next", 206.89),
+            ("a cell over columns with percentages widens them by these", 500, f"<tr><td colspan=3>{wide % 600}<tr><td width=48%>{wide % 20}<td width=48%>{wide % 20}<td width=48%>{wide % 20}next", 398.31),
+            ("and the one without gets the rest", 500, f"<tr><td colspan=3>{wide % 600}<tr><td width=20%>{wide % 20}<td width=30%>{wide % 50}<td>{wide % 20}next", 300),
+        ):
+            found = places(table % (width, body))
+            check(name, abs(found["next"][0] - want) < 0.2, (found["next"][0], want))
+        beside = "<style>@page{size:600px 400px;margin:0}body{margin:0}div{width:150px;white-space:%s}b{float:left;width:100px;height:20px}</style><div><b></b>unbreakableword</div>"
+        for how, want in (("nowrap", 100), ("pre", 100), ("normal", 0)):
+            found = places(beside % how)["unbreakableword"]
+            check(f"a line beside a float with white-space:{how}", abs(found[0] - want) < 0.2, (found, want))
+        # upright text needs the room of its lines and not of their length
+        upright = "<style>@page{size:400px 600px;margin:0}body{margin:0}div{position:absolute;right:4px;top:20px;writing-mode:%s}</style><p>word<div>as long as the page is wide and a good deal longer than that, all in one line</div>"
+        plain = places("<style>@page{size:400px 600px;margin:0}body{margin:0}</style><p>word")
+        for mode in ("vertical-rl", "vertical-lr", "sideways-lr"):
+            found = places(upright % mode)
+            check(f"a page with {mode} keeps its size", found["word"] == plain["word"], (found["word"], plain["word"]))
         # a header and a footer from HTML: on every page, over what stands there, with its number and in its size
         (folder / "h.html").write_text("<div class='q' style='font-size:10px'>H <b class=pageNumber>x</b>/<b class='z totalPages'></b> <i class=title></i> <i class=date></i> <img src=no.png></div><div>")
         (folder / "f.html").write_text("<style>.q{color:red}</style><p style='font-size:12px;width:100%;text-align:right'>F<a href='https://example.com/a'>oot</a> &amp; <span class=pageNumber></span></p>")

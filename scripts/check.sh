@@ -10,6 +10,6 @@
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
 cd "$root"
-[ -x .venv/bin/python ] && [ -d corpus ] || { echo "run scripts/setup.sh first" >&2; exit 1; }
+[ -x .venv/bin/python ] && [ -d corpus ] && [ -d build/html-tree ] || { echo "run scripts/setup.sh first" >&2; exit 1; }
 mkdir -p build
 exec $CAP python3 -I tools/check.py "$@"
