@@ -66,65 +66,65 @@ STEPS = [
     Step("after", "scripts/after_release.py --check", EVERY, 1, needs=""),
     Step("render", "benchmark/render.py --check", EVERY, 1, needs=""),
     # the compiler
-    Step("build", "scripts/built.py pdfblood blood build -o pdfblood", CODE, 30, 5, 2.5, "", "blood"),
-    Step("types", "blood check", CODE, 8, 2, 1, "build", "blood"),
+    Step("build", "scripts/built.py pdfblood blood build -o pdfblood", CODE, 20, 5, 2.5, "", "blood"),
+    Step("types", "blood check", CODE, 5, 2, 1, "build", "blood"),
     Step("lint", "blood lint", CODE, 3, 2, 1, "build", "blood"),
-    Step("test", "blood test", CODE, 18, 4, 2, "build", "blood"),
+    Step("test", "blood test", CODE, 12, 4, 2, "build", "blood"),
     # what tells the tests of the inside. Without optimizing it is built six seconds sooner, and then takes three to five times as long
-    Step("probes", "scripts/built.py build/probes blood build pdfblood.probes.main -o build/probes", "fonts html pii redact calls", 15, 4, 1.5, "build", "blood"),
+    Step("probes", "scripts/built.py build/probes blood build pdfblood.probes.main -o build/probes", "fonts html pii redact calls", 20, 4, 1.5, "build", "blood"),
     # the command line, and what is so quick that any change can have it
     Step("cases", "tools/cases.py", CODE, 3),
     # as the tests on Windows ask, many commands to one process
     Step("calls", "env PDFBLOOD_CALLS=1 python3 -I tools/cases.py", "calls redact pii", 2, 2, needs="build probes"),
     Step("completions", "tools/completions_test.py", CODE, 4),
     Step("readme", "tools/readme_test.py", CODE + " readme", 2),
-    Step("cli", "tools/cli_test.py", "cli reading", 25, 4, 2),
+    Step("cli", "tools/cli_test.py", "cli reading", 20, 4, 2),
     Step("marks", "tools/marks_test.py", "cli reading", 15, 1.5),
     Step("read", "tools/read_test.py", "reading", 2),
     Step("links", "tools/links_test.py", "reading links", 3),
     Step("emphasis", "tools/emphasis_test.py", "reading", 3),
-    Step("cmap", "tools/cmap_test.py build/probes", "fonts", 11, needs="probes"),
+    Step("cmap", "tools/cmap_test.py build/probes", "fonts", 20, 3, needs="probes"),
     Step("oracle", f"{VENV} -I tools/oracle.py --jobs 4", "reading", 60, 4, 2, ""),
     Step("parity", f"{VENV} -I tools/parity.py --expect tools/expected.json", "reading", 3, 2, 1, "build oracle"),
     # HTML
-    Step("layout", "tools/html_layout.py", "html", 8, 2, needs="build probes"),
+    Step("layout", "tools/html_layout.py", "html", 4, 2, needs="build probes"),
     Step("fromhtml", "tools/from_html_test.py", "html", 3),
-    Step("own", "tools/html_own_test.py", "html", 15, 2, 1),
+    Step("own", "tools/html_own_test.py", "html", 10, 2, 1),
     Step("tree", "tools/html_tree_test.py build/probes build/html-tree --show 3", "html", 2, 2, needs="probes"),
-    Step("hfuzz", "tools/html_fuzz.py --cases 1500", "html", 20, 4, 1),
-    Step("short", "tools/html_short.py build/probes --cases 40000", "html", 20, 4, 1, "probes"),
-    Step("made", "tools/html_made.py build/probes --cases 5000", "html", 11, 4, 1, "probes"),
+    Step("hfuzz", "tools/html_fuzz.py --cases 1500", "html", 10, 4, 1),
+    Step("short", "tools/html_short.py build/probes --cases 40000", "html", 10, 4, 1, "probes"),
+    Step("made", "tools/html_made.py build/probes --cases 5000", "html", 8, 4, 1, "probes"),
     # what writes a file
-    Step("edit", "tools/edit_test.py", "edit", 20, 4, 1.5),
+    Step("edit", "tools/edit_test.py", "edit", 12, 4, 1.5),
     Step("images", "tools/images_test.py", "images", 3),
     Step("forms", "tools/forms_test.py", "forms", 3),
     Step("imgfuzz", "tools/images_forms_fuzz.py --cases 2000", "images forms", 4, 4),
-    Step("lock", "tools/lock_test.py", "lock", 20, 4, 1),
+    Step("lock", "tools/lock_test.py", "lock", 8, 4, 1),
     Step("compress", "tools/compress_test.py", "compress", 6, 4, 1),
     # personal data
-    Step("pii", "tools/pii_test.py --jobs 4", "pii", 30, 4, 2),
+    Step("pii", "tools/pii_test.py --jobs 4", "pii", 25, 4, 2),
     Step("make", "tools/pii_make.py --documents 150 --least 0.94", "pii", 2, 2),
     Step("ledger", "tools/pii_ledger.py", "pii", 2, 2),
-    Step("pfuzz", "tools/pii_fuzz.py --cases 1500", "pii", 31, 4, 1, "build probes"),
+    Step("pfuzz", "tools/pii_fuzz.py --cases 1500", "pii", 26, 4, 1, "build probes"),
     *(Step(f"long{k}", f"tools/pii_long.py --part {k}/6 --jobs 2", "rules", 100, 2) for k in range(1, 7)),
     Step("screen", "tools/pii_long.py --screen build/probes --jobs 4", "pii", 60, 4, 1, "build probes", unless="long1"),
-    Step("redact", "tools/redact_test.py --jobs 4", "redact", 22, 4, 1),
-    Step("attacks", "tools/redact_attacks.py --people 40", "redact", 11, 2),
-    Step("rpages", "tools/redact_pages.py --cases 600", "redact", 12, 2),
-    Step("rpapers", "tools/redact_papers.py --papers 1500", "redact", 55, 2),
+    Step("redact", "tools/redact_test.py --jobs 4", "redact", 16, 4, 1),
+    Step("attacks", "tools/redact_attacks.py --people 40", "redact", 7, 3),
+    Step("rpages", "tools/redact_pages.py --cases 600", "redact", 7, 3),
+    Step("rpapers", "tools/redact_papers.py --papers 1500", "redact", 55, 3),
     Step("rfuzz", "tools/redact_fuzz.py --cases 1500", "redact", 4, 4),
     Step("proof", "tools/redact_proof_test.py build/probes --cases 4000", "redact", 5, 4, needs="build probes"),
-    Step("proof2", "tools/redact_proof_test.py build/probes --cases 1500 --redact ./pdfblood", "redact", 5, 4, needs="build"),
+    Step("proof2", "tools/redact_proof_test.py build/probes --cases 1500 --redact ./pdfblood", "redact", 5, 4, needs="build probes"),
     # the packages
-    Step("python", "scripts/check_python.sh", CODE + " python", 20, 4, 2),
+    Step("python", "scripts/check_python.sh", CODE + " python", 10, 4, 2),
     Step("node", "scripts/check_node.sh", CODE + " node", 33, 4, 2),
-    Step("wasm", "scripts/check_wasm.sh", "node wasm", 80, 4, 2.5, "build", "blood"),
+    Step("wasm", "scripts/check_wasm.sh", "node wasm", 45, 4, 2.5, "build", "blood"),
     # damaged and hostile files
-    Step("fuzz", "tools/fuzz.py --cases 8000", "reading", 25, 4, 1),
+    Step("fuzz", "tools/fuzz.py --cases 8000", "reading", 20, 4, 1),
     Step("fuzzlinks", "tools/fuzz.py --links --cases 2000", "reading links", 5, 4),
     *(Step(f"bombs{k}", f"tools/hostile.py --part bombs --share {k}/3 --jobs 3 {{commands}}", "reading pii redact", 70, 3, 2) for k in range(1, 4)),
     Step("osfuzz", "tools/hostile.py --part oss-fuzz --jobs 2 {commands}", "reading pii redact", 2, 2),
-    Step("small", "tools/hostile.py --part small", "reading", 18, 1.5, 2),
+    Step("small", "tools/hostile.py --part small", "reading", 12, 1.5, 2),
     Step("pictures", "tools/hostile.py --part pictures --mutants 2 --jobs 3", "reading", 15, 3, 1.5),
     Step("annotations", "tools/hostile.py --part annotations --mutants 2 --jobs 3", "reading", 20, 3, 1.5),
     Step("cuts", "tools/hostile.py --part cuts --mutants 2 --jobs 3", "reading", 4, 3),
@@ -248,6 +248,11 @@ def every_step() -> list[str]:
     return [s.name for s in STEPS if not s.unless or not set(s.unless.split()) <= set(names)]
 
 
+def products() -> dict[str, str]:
+    """The files that steps build for others, by the names of those steps."""
+    return {s.name: s.command.split()[1] for s in STEPS if s.command.startswith("scripts/built.py ")}
+
+
 def with_needs(steps: dict[str, str]) -> dict[str, str]:
     steps = {n: why for n, why in steps.items() if not (rest := next(s.unless for s in STEPS if s.name == n)) or not set(rest.split()) <= set(steps)}
     by_name = {s.name: s for s in STEPS}
@@ -308,6 +313,7 @@ def look() -> int:
     wrong += [f"two steps {n}" for n in {n for n in names if names.count(n) > 1}]
     wrong += [f"{s.name} is left out for {n}, which is no step" for s in STEPS for n in s.unless.split() if n not in names]
     wrong += [f"{s.name} needs {n}, which is no step before it" for s in STEPS for n in s.needs.split() if n not in names[: names.index(s.name)]]
+    wrong += [f"{s.name} uses {file} and does not say that it needs {maker}" for maker, file in products().items() for s in STEPS if s.name != maker and re.search(rf"(?<!\S)(\./)?{re.escape(file)}(?!\S)", s.command) and maker not in s.needs.split()]
     known = {a for s in STEPS for a in s.areas.split()}
     wrong += [f"no step has the area {a}" for _, areas in SOURCES for a in areas.split() if a != ALL and a not in known]
     tracked = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard"], cwd=ROOT, capture_output=True, text=True).stdout.split("\n")
@@ -402,22 +408,22 @@ class Run:
         return bool(b and (self.result(name) or alive(b["pid"])))
 
     def claim(self) -> Step | None:
-        """Takes the longest step that is free, can begin and has room. The others with this name do the same."""
+        """Takes a step that is free, can begin and has room: first those that others wait for, then the longest. The others with this name do the same."""
         with (self.folder / "lock").open("w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             begun = {n: self.begun(n) for n in self.steps}
             busy = {self.steps[n].alone for n, b in begun.items() if b and not self.result(n)}
             threads = self.threads - sum(s.threads for s, _, _ in self.running.values())
             memory = self.memory - sum(s.memory for s, _, _ in self.running.values())
-            for s in sorted(self.steps.values(), key=lambda s: s.seconds if self.stop and not self.is_needed(s) else -self.weight(s) - 1e6 * self.stop):
+            for s in sorted(self.steps.values(), key=lambda s: (not self.is_needed(s), s.seconds if self.stop else -self.weight(s))):
                 if begun[s.name] or s.alone and s.alone in busy or time.monotonic() + 1.5 * s.seconds > self.last:
                     continue
                 if not all((r := self.result(n)) and r["status"] == 0 for n in s.needs.split()):
                     continue
                 # one that asks for more than there is runs by itself
                 if self.running and (s.threads > threads or s.memory > memory):
-                    if self.stop:
-                        # it waits for room, and no longer one goes before it
+                    if self.stop or self.is_needed(s):
+                        # it waits for room, and none that is less urgent goes before it
                         break
                     continue
                 write(self.folder / f"{s.name}.begun", {"pid": os.getpid()})
@@ -622,6 +628,10 @@ def main() -> int:
             shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir(exist_ok=True)
         if (there := load(folder / "plan.json")) is None:
+            # what stands there from another time would hide that a step does not say what it needs
+            for name, file in products().items():
+                if name in steps:
+                    (ROOT / file).unlink(missing_ok=True)
             write(folder / "plan.json", plan)
         elif there != plan:
             print(f"the run {a.share} is of {told(there['sources'])}, {len(there['steps'])} steps; this is {told(sources)}, {len(steps)} steps", file=sys.stderr)

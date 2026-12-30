@@ -2,6 +2,7 @@
 result, one from another commit, and the rest that could hide a failure. Also which steps some files ask for, with the real table."""
 
 import contextlib
+import dataclasses
 import io
 import json
 import os
@@ -76,6 +77,20 @@ def with_own_table() -> None:
     table(*good, ("c", "echo other > pdfblood", "b"), ("d", "true", "build c"))
     code, out = call("--full")
     expect("a program that is built anew meanwhile", code == 1 and "built anew" in out, out)
+
+    # what another run has left does not stand in for what a step needs and does not say
+    makers, check.products = check.products, lambda: {"build": "pdfblood"}
+    table(("build", "sleep 1; echo program > pdfblood", ""), ("a", "echo fine", "build"), ("c", "test -e pdfblood", ""))
+    code, out = call("--full")
+    expect("a step that uses what it does not ask for", code == 1 and "c: status 1" in out, out)
+    check.products = makers
+    # what others wait for gets its room before the long ones that nobody waits for
+    table(("build", "true", ""), ("n", "true", "build"), ("z", "true", "n"))
+    check.STEPS[1] = check.Step("n", "true", "every", 1, 2, 0.1, "build")
+    check.STEPS += [check.Step(f"long{k}", "sleep 0.4", "every", 50, 1, 0.1, "") for k in range(4)]
+    code, out = call("--full", "--threads", "2")
+    ended = [line.split()[1] for line in out.splitlines() if line.startswith("ok ")]
+    expect("what others wait for goes before the long ones", code == 0 and ended.index("n") < ended.index("long2"), out)
 
     table(*good)
     expect("again good", call("--full")[0] == 0)
@@ -177,6 +192,12 @@ def with_the_real_table() -> None:
     tracked = subprocess.run(["git", "ls-files", "*.blood"], cwd=check.ROOT, capture_output=True, text=True).stdout.split()
     loose = [f for f in tracked if not any(f == s or f.startswith(f"{s}/") for s in built.sources())]
     expect("a build that is kept is known by every source", tracked and not loose, loose)
+    kept = check.STEPS[:]
+    check.STEPS[:] = [dataclasses.replace(s, needs="build") if s.name == "proof2" else s for s in kept]
+    with contextlib.redirect_stdout(io.StringIO()) as said:
+        code = check.look()
+    check.STEPS[:] = kept
+    expect("the look finds a need that is not said", code == 1 and "proof2 uses build/probes" in said.getvalue(), said.getvalue())
     code, out = call("--plan", "--only", "attacks")
     expect("a plan runs nothing", code == 0 and "attacks" in out and "build" in out, out)
 
