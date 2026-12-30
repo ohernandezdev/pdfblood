@@ -292,6 +292,11 @@ def main() -> None:
     write("E59-names-repeat", line(700, b"Rocket's"), {5: b"<< /Type /Font /Subtype /Type1 /BaseFont /Own /FirstChar 32 /LastChar 126 /Widths [%s] /Encoding << /Differences [%s] >> >>"
           % (spread, " ".join(f"{ord(c)} /a{ord(c)}" for c in "'" + letters).encode())})
 
+    # the numbers of glyphs as codes, and as names
+    write("E60-glyph-codes", line(700, b"".join(b"\\%03o" % (ord(c) - 29) for c in "Rocket and Spacecraft")),
+          {5: b"<< /Type /Font /Subtype /Type1 /BaseFont /Own /FirstChar 3 /LastChar 97 /Widths [%s] /Encoding << /Differences [%s] >> >>"
+           % (b" ".join(b"%d" % helvetica.get(chr(k), 0) for k in range(32, 127)), " ".join(f"{ord(c) - 29} /g{ord(c) - 29}" for c in letters).encode())})
+
     # a font that is not in the file and does not say what its glyphs are, in the usual order by its widths
     places = sorted((ord(c) - 29, w) for c, w in helvetica.items())
     outside = {5: b"<< /Type /Font /Subtype /Type0 /BaseFont /Arial /Encoding /Identity-H /DescendantFonts [7 0 R] >>",
