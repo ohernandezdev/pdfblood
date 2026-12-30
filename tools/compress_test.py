@@ -19,9 +19,9 @@ import zlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from edit_test import Maker  # noqa: E402
 from pdf_reader import Pdf, Ref, Stream  # noqa: E402
-from processes import BIN, ROOT  # noqa: E402
+from processes import BIN, MADE, ROOT  # noqa: E402
 
-WORK = ROOT / "build" / "compress"
+WORK = MADE / "compress"
 PICTURES = ROOT / "tests" / "pictures"
 failures = []
 

@@ -4,42 +4,42 @@
 A document hides a name and a number in every place that is known. After redact they are looked for in all objects, streams and
 bytes, read with the strict reader of pdf_reader.py. Its twin has another name and number, longer and with other letters,
 and has to give the same file to the last byte: then nothing in it tells anything of what was removed. Run from the root of
-the repository after building ./pdfblood; words choose groups, such as `twins places`."""
+the repository after building ./pdfblood; words choose groups, such as `twins places`, and --jobs says how many run beside each other."""
 
 import base64
 import json
-import os
 import pathlib
 import random
 import re
-import shutil
 import struct
-import subprocess
 import sys
 import time
-import traceback
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from groups import main  # noqa: E402
 from pdf_reader import Pdf, Ref  # noqa: E402
-from processes import BIN, ROOT  # noqa: E402
+from processes import MADE, ran  # noqa: E402
 
-# groups that are named can run beside others
-WORK = ROOT / "build" / "-".join(["redact", *sys.argv[1:2]])
+WORK = MADE / "redact"
 failures = []
+checks = 0
+LONG = ("test_many_covers", "test_too_many_covers", "test_exported_names", "test_covers", "test_broken_texts", "test_covers_together")
 A = ("Jane Roe", "123-45-6789")
 B = ("Maximilian Featherstonehaugh", "987-65-4321")
 LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 -.,:"
 
 
 def check(name, good, why=""):
+    global checks
+    checks += 1
     if not good:
         failures.append(name)
         print(f"FAIL {name}: {why}")
 
 
 def run(*args, stdin=None):
-    return subprocess.run([BIN, *map(str, args)], capture_output=True, cwd=WORK, input=stdin, timeout=60, env={k: v for k, v in os.environ.items() if not k.startswith("PDFBLOOD")})
+    return ran(args, stdin, folder=WORK)
 
 
 class Maker:
@@ -945,6 +945,9 @@ def test_many_covers():
     check("many covers, what is seen", all(same(x, y) for x, y in rest if not hidden(x, y)), sum(not same(x, y) for x, y in rest if not hidden(x, y)))
     under = [(x, y) for x, y in rest if hidden(x, y)]
     check("many covers, what is not", sum(same(x, y) for x, y in under) < len(under) / 20)
+
+
+def test_too_many_covers():
     page_doc(f"BT /H 12 Tf 72 700 Td ({A[0]}) Tj ET " + "70 690 m 90 690 l 95 700 l 90 720 l 70 720 l 65 700 l h W n " * 20000 + "/S sh " * 20000, resources="/Shading<</S<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 612 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[.3]/N 1>>/Extend[true true]>>>>").write("many.pdf")
     r = run("redact", "many.pdf", "--under-boxes", "-o", "many.no.pdf")
     check("too many covers", r.returncode == 4 and b"so many things" in r.stderr and not (WORK / "many.no.pdf").exists(), r.stderr)
@@ -1613,6 +1616,10 @@ def test_same_name():
     both_ways("same name, told: rows between labels", both[:1], (), ("Vexmoor", "Harold"), 6, near)
     paper([(72, 740, 11, "Seen: Harold Vexmoor."), (72, 700, 11, "Mr. Vexmoor&Talmoor Ltd")])
     both_ways("same name: a firm of two", both[:1], ("Vexmoor",), ("Talmoor Ltd",))
+    # what is joined to a name and is none of it stays, also where no word behind it says so
+    for line, stay in (("Mr. Vexmoor&Talmoor came", "&Talmoor came"), ("Harold Vexmoor+Talmoor came", "+Talmoor came"), ("Harold Vexmoor-Term Residents", "-Term Residents")):
+        paper([(72, 740, 11, "Seen: Harold Vexmoor."), (72, 700, 11, line)])
+        both_ways(f"same name, joined: {line}", both[:1], ("Vexmoor",), (stay,))
     # somebody else, and words of the language
     for given, line in ((both[:1], "Brisa Vexmoor came"), (both[:1], "Vexmoor, Brisa came"), (both[:1], "B. Vexmoor came"), (["Will Grant"], "the clinic does grant this, and a grant is paid"), (["Jan Smith"], "Jane Smith came"), (both[1:], "Harold and Ann Talmoor")):
         paper([(72, 740, 11, f"1 {given[0]} 2"), (72, 700, 11, line)])
@@ -2771,20 +2778,12 @@ def test_finds():
     check("court keeps four figures", "6789" in text and "45-6789" not in text, text)
 
 
-def main():
-    shutil.rmtree(WORK, ignore_errors=True)
-    WORK.mkdir(parents=True)
+def prepare():
     plain_lines(*A).write("o.pdf")
-    wanted = sys.argv[1:]
-    for name, test in list(globals().items()):
-        if name.startswith("test_") and (not wanted or name[5:] in wanted):
-            try:
-                test()
-            except Exception:
-                check(name, False, traceback.format_exc())
-    print("redact:", f"{len(failures)} failures" if failures else "all good")
-    return bool(failures)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    groups = [name for name in globals() if name.startswith("test_")]
+    # the longest first
+    groups.sort(key=lambda g: g not in LONG)
+    sys.exit(main("redact_test", "redact", groups, "test_"))

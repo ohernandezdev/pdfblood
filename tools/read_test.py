@@ -8,6 +8,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import cli_test
+from processes import ROOT
 from cli_test import BIN, GRID, WINDOWS, WORK, check, document, locked_document, pdf, run, stream, text_page, write
 
 LIMIT = 25_000
@@ -119,7 +120,7 @@ def main() -> None:
     check("find only separators", run("read", long, "--find", " | ")[0] == 2, "separators")
 
     # scans are named at the top and in place, with what to do; a picture without writing is not one
-    fax = (cli_test.ROOT / "tests" / "cases" / "S4-look-fax.pdf").read_bytes()
+    fax = (ROOT / "tests" / "cases" / "S4-look-fax.pdf").read_bytes()
     image = fax[fax.rindex(b"<< /Length", 0, fax.index(b"/CCITTFaxDecode")) :]
     image = image[: image.index(b"endstream") + 9]
     pattern = b"<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 1 /Length 8 >>\nstream\n\xaa\x55\xaa\x55\xaa\x55\xaa\x55\nendstream"
@@ -138,11 +139,11 @@ def main() -> None:
     check("find names pages not searched", re.search(r"pages? 2\b.* needs? OCR", run("read", scan, "--find", "words")[1].replace("2-3", "2 to 3")), out)
 
     # what a filled form shows is read, and what was laid out for a field without an appearance is said
-    code, out, err = run("read", str(cli_test.ROOT / "tests" / "cases" / "N1-filled-form.pdf"))
-    values = run("text", str(cli_test.ROOT / "tests" / "cases" / "N1-filled-form.pdf"))[1].split()
-    bare = run("text", "--compat", "annotations", str(cli_test.ROOT / "tests" / "cases" / "N1-filled-form.pdf"))[1].split()
+    code, out, err = run("read", str(ROOT / "tests" / "cases" / "N1-filled-form.pdf"))
+    values = run("text", str(ROOT / "tests" / "cases" / "N1-filled-form.pdf"))[1].split()
+    bare = run("text", "--compat", "annotations", str(ROOT / "tests" / "cases" / "N1-filled-form.pdf"))[1].split()
     check("form values", code == 0 and len(values) > len(bare) and all(w in out for w in values), (values, bare, out))
-    code, out, err = run("read", str(cli_test.ROOT / "tests" / "cases" / "N6-no-appearance.pdf"))
+    code, out, err = run("read", str(ROOT / "tests" / "cases" / "N6-no-appearance.pdf"))
     check("values without an appearance are said", "were laid out by pdfblood" in err, (code, out, err))
 
     # text in the file cannot pass for a page mark, a note or a terminal command
@@ -232,7 +233,7 @@ def main() -> None:
     p = subprocess.run([BIN, "read", long], capture_output=True, text=True, timeout=30, env={"PDFBLOOD_COMMAND": "npx -y pdfblood"})
     check("command name of a launcher", "<!-- next: npx -y pdfblood read " in p.stdout, p.stdout[-300:])
 
-    print(f"read tests: {cli_test.passed} passed")
+    print(f"read tests: {cli_test.checks} passed")
 
 
 if __name__ == "__main__":

@@ -775,7 +775,7 @@ def main() -> None:
         for name in sys.argv[1:] or parts:
             began = time.time()
             parts[name](home)
-            print(f"{name}: {cli_test.passed} passed so far, {time.time() - began:.1f} s", flush=True)
+            print(f"{name}: {cli_test.checks} passed so far, {time.time() - began:.1f} s", flush=True)
     finally:
         shutil.rmtree(long(home), ignore_errors=True)
 

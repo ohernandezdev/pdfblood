@@ -32,7 +32,7 @@ from PIL import Image
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 LIST = ROOT / "tests" / "html_layout" / "wpt.txt"
-DUMP = os.environ.get("PDFBLOOD_LAYOUT_DUMP", str(ROOT / "build" / "layout_dump"))
+DUMP = [os.environ.get("PDFBLOOD_PROBES", str(ROOT / "build" / "probes")), "layout"]
 
 # Where the parts that layout has are tested.
 FOLDERS = [
@@ -499,7 +499,7 @@ def draw(page: dict, pictures: dict) -> np.ndarray:
 def pages(html: str, printing: bool) -> list[np.ndarray] | str:
     args = ["items", "0", "0"] + [str(v) for v in SHEET] if printing else ["items", "800", "600"]
     try:
-        p = subprocess.run([DUMP, *args], input=html.encode(), capture_output=True, timeout=10)
+        p = subprocess.run([*DUMP, *args], input=html.encode(), capture_output=True, timeout=10)
     except subprocess.TimeoutExpired:
         return "no answer in 10 s"
     if p.returncode != 0:

@@ -1,7 +1,7 @@
 // The command line: commands, options, page selections and `--set`.
 namespace pdfblood
 
-pub const VERSION: str = "0.5.3"
+pub const VERSION: str = "0.6.0"
 
 pub const COMMAND_TEXT: u8 = 0
 pub const COMMAND_WORDS: u8 = 1
@@ -14,6 +14,7 @@ pub const COMMAND_READ: u8 = 7
 pub const COMMAND_IMAGES: u8 = 8
 pub const COMMAND_PII: u8 = 10
 pub const COMMAND_LINKS: u8 = 9
+pub const COMMAND_ATTACHMENTS: u8 = 11
 
 pub const FORMAT_PLAIN: u8 = 0
 pub const FORMAT_JSON: u8 = 1
@@ -99,6 +100,7 @@ pub const USAGE: str = """
       inspect    what each page holds: text, scan, mixed or empty; whether it needs OCR
       info       encryption, page count and page sizes, as JSON
       images     writes the pictures of the pages into a directory: images FILE -o DIR
+      attachments  lists the files inside a PDF, such as the XML of an invoice; -o DIR writes them
       pii        personal data: what kind, where, and how sure; values half hidden
 
     commands that write a new PDF, and never change the ones they read:
@@ -140,9 +142,9 @@ pub const USAGE: str = """
       --no-emphasis          bold and italic without stars; also for markdown {read markdown}
 
     options:
-      --pages SPEC           pages to read: 1,3-5,8- (z or end is the last page) {not read info}
+      --pages SPEC           pages to read: 1,3-5,8- (z or end is the last page) {not read info attachments}
       --json                 one JSON object per file {not read}
-      --jsonl                one JSON object per page: file, page, result, error {not read}
+      --jsonl                one JSON object per page: file, page, result, error {not read attachments}
       --csv                  tables as CSV, one line for each row; with --compat csv-lines the line breaks {tables}
                              inside cells stay
       --layout               text laid out as on the page {text}
@@ -150,13 +152,13 @@ pub const USAGE: str = """
       --set name=value       a pdfplumber setting, for example x_tolerance=1.5 {text words tables markdown}
       --strategy NAME        auto, lines, lines_strict, text or explicit {tables markdown = auto lines lines_strict text explicit}
       --compat pdfplumber    behave as pdfplumber 0.11.11 (or name rules, comma separated) {,= pdfplumber RULES}
-      --jobs N               files read at the same time (default: the CPU count, at most 8) {not read images}
+      --jobs N               files read at the same time (default: the CPU count, at most 8) {not read images attachments}
       --max-memory SIZE      the most memory to use, such as 512M or 4G (default: 2G, more for files over
                              340 MB, never over three quarters of the machine's); 0 for no limit
       --look                 inspect: look for writing in the pictures too (slower) {inspect}
-      -o, --output DIR       images: where the pictures go {images}
+      -o, --output DIR       images: where the pictures go; attachments: where the files go {images attachments}
       --min-size N or WxH    images: leave out pictures with fewer pixels across or down {images}
-      --force                replace files that are there {images}
+      --force                replace files that are there {images attachments}
       --profile NAME         pii: hipaa, court or all (default); for papers of the United States in English, {pii = all hipaa court}
                              for others use --text-file or --strict
       --types LIST           pii: only these kinds, such as ssn,phone,name {pii ,= KINDS}
@@ -562,8 +564,8 @@ priv fn parse_compat(value: str) -> Rules fails { PdfError } {
 }
 
 priv fn command_of(name: str) -> Option<u8> {
-    let names: [str; 11] = ["text", "words", "tables", "chars", "info", "inspect", "markdown", "read", "images", "links", "pii"]
-    for i in 0u64..11 {
+    let names: [str; 12] = ["text", "words", "tables", "chars", "info", "inspect", "markdown", "read", "images", "links", "pii", "attachments"]
+    for i in 0u64..12 {
         if names[i] == name {
             return .Some(i.to_u8())
         }
@@ -822,8 +824,15 @@ pub fn parse_options(args: Vec<std.bytes.Bytes>) -> Options fails { PdfError } {
         if csv || layout || strategy.len() > 0 || set_names.len() > 0 || o.crop is .Some(_) || o.look {
             fail usage_form("images takes only -o, --pages, --min-size, --force, --json and --jsonl", "pdfblood images FILE -o DIR")
         }
+    } else if o.command == COMMAND_ATTACHMENTS {
+        if csv || jsonl || layout || strategy.len() > 0 || set_names.len() > 0 || o.crop is .Some(_) || o.look || o.least_width > 0 || o.pages.len() > 0 {
+            fail usage_form("attachments takes only -o, --force and --json", "pdfblood attachments FILE -o DIR")
+        }
+        if o.force && o.output.len() == 0 {
+            fail usage_form("--force needs a directory to write to", "pdfblood attachments FILE -o DIR --force")
+        }
     } else if o.output.len() > 0 || o.force || o.least_width > 0 {
-        fail usage_error("-o, --force and --min-size are for images")
+        fail usage_error("-o and --force are for images and attachments, --min-size is for images")
     }
     if o.show && o.command != COMMAND_PII {
         fail usage_error("--show is for pii")

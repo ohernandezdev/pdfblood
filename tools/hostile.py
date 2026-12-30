@@ -12,12 +12,16 @@ which must stay under 1 GB together and give the same output as one job.
   hostile.py --mutants 40    more mutations per file
   hostile.py --part bombs    one part: oss-fuzz, bombs, small, pictures, annotations, smaller, cuts
   hostile.py --part bombs --share 1/4   the first of four shares of the bombs, which take the longest
+  hostile.py --part bombs --commands pii,redact   only with these commands
   hostile.py --files 100     cut and mutate a seeded sample of that many files
 """
 
 import argparse
+import collections
+import concurrent.futures
 import hashlib
 import itertools
+import multiprocessing
 import os
 import pathlib
 import random
@@ -30,7 +34,7 @@ import time
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from processes import BIN, ROOT, WINDOWS, measured
+from processes import BIN, MADE, ROOT, WINDOWS, measured
 
 if not WINDOWS:
     import resource
@@ -655,7 +659,8 @@ def run(binary: str, args: list[str], path: str, slower: float = 1.0) -> tuple[i
     """Exit status (negative for a signal), seconds of work, peak RSS in KiB and stderr. On a busy machine a run waits
     long for its turn, so what counts is the time it was given; one that never ends or only sleeps is stopped all the same."""
     if WINDOWS:
-        said = pathlib.Path(path).with_suffix(".err")
+        # others may try the same file
+        said = pathlib.Path(f"{path}.{os.getpid()}.err")
         with said.open("wb") as f:
             code, _, seconds, peak = measured([binary, *args, path], 20 * SECONDS * slower, subprocess.DEVNULL, f)
         err = said.read_bytes()[:2000]
@@ -688,13 +693,19 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", default=BIN)
     parser.add_argument("--corpus", default=str(ROOT / "corpus"))
-    parser.add_argument("--work", default=str(ROOT / "build" / "hostile"))
+    parser.add_argument("--work", default=str(MADE / "hostile"))
     parser.add_argument("--mutants", type=int, default=8)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--files", type=int, default=0, help="how many corpus files to cut and mutate; 0 is all")
     parser.add_argument("--part", choices=["oss-fuzz", "bombs", "small", "pictures", "annotations", "smaller", "cuts"], help="only this part")
-    parser.add_argument("--share", default="1/1", help="K/N: with --part bombs, only the K-th of N shares; all at once with the last")
+    parser.add_argument("--share", default="1/1", help="K/N: with --part bombs or smaller, only the K-th of N shares; all at once with the last")
+    parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1), help="how many runs beside each other; all have the same limits")
+    parser.add_argument("--commands", help="with --part bombs or oss-fuzz, only these commands, with commas between")
     args = parser.parse_args()
+    if args.commands:
+        unknown = set(args.commands.split(",")) - {c[0] for c in COMMANDS}
+        if unknown or args.part not in ("bombs", "oss-fuzz"):
+            parser.error(f"no command {', '.join(sorted(unknown))}" if unknown else "--commands goes with --part bombs or oss-fuzz")
     share, shares = map(int, args.share.split("/"))
 
     corpus = pathlib.Path(args.corpus)
@@ -707,10 +718,46 @@ def main() -> None:
     slower = slowdown()
     print(f"this computer takes {slower:.1f} times as long as the one of the limits: {SECONDS * slower:.0f} s for each run", flush=True)
 
+    # processes of their own, as `run` copies the one that it is called in
+    way = multiprocessing.get_context("forkserver" if "forkserver" in multiprocessing.get_all_start_methods() else "spawn")
+
     def check(name: str, path: pathlib.Path, commands=COMMANDS, most_rss=RSS_KB) -> None:
+        judge(name, path, commands, most_rss, [run(args.binary, command, str(path), slower) for command in commands])
+
+    def check_all(cases, commands_for, most_rss=RSS_KB) -> None:
+        """The same for many files, some at a time. Each is a name with a path, or with what the file has to hold."""
+        waiting: collections.deque = collections.deque()
+        # only as long as it is needed: other tests copy this process, which goes badly together with threads
+        pool = concurrent.futures.ProcessPoolExecutor(args.jobs, way) if args.jobs > 1 else None
+
+        def next_one() -> None:
+            name, path, commands, given, results = waiting.popleft()
+            judge(name, path, commands, most_rss, [r.result() for r in results])
+            if not given:
+                path.unlink()
+
+        for number, (name, data) in enumerate(cases):
+            given = isinstance(data, pathlib.Path)
+            path = data if given else work / f"input-{number}.pdf"
+            if not given:
+                path.write_bytes(data)
+            commands = commands_for(name)
+            if pool is None:
+                check(name, path, commands, most_rss)
+                if not given:
+                    path.unlink()
+                continue
+            waiting.append((name, path, commands, given, [pool.submit(run, args.binary, command, str(path), slower) for command in commands]))
+            if len(waiting) > 2 * args.jobs:
+                next_one()
+        while waiting:
+            next_one()
+        if pool:
+            pool.shutdown()
+
+    def judge(name: str, path: pathlib.Path, commands, most_rss: int, results) -> None:
         nonlocal count, worst_time, worst_rss, slower
-        for command in commands:
-            code, seconds, rss, err = run(args.binary, command, str(path), slower)
+        for command, (code, seconds, rss, err) in zip(commands, results, strict=True):
             for _ in range(2):
                 if code not in ALLOWED or seconds <= SECONDS * slower:
                     break
@@ -732,9 +779,11 @@ def main() -> None:
     def wanted(part: str) -> bool:
         return args.part in (None, part)
 
+    def asked(commands: list[list[str]]) -> list[list[str]]:
+        return [c for c in commands if not args.commands or c[0] in args.commands.split(",")]
+
     if wanted("oss-fuzz"):
-        for p in sorted(p for p in corpus.rglob("*.pdf") if "from-oss-fuzz" in p.parts):
-            check(str(p.relative_to(corpus)), p)
+        check_all([(str(p.relative_to(corpus)), p) for p in sorted(corpus.rglob("*.pdf")) if "from-oss-fuzz" in p.parts], lambda name: asked(COMMANDS))
         print(f"oss-fuzz done: {count} runs, {len(fails)} failures", flush=True)
 
     scratch = work / "input.pdf"
@@ -744,9 +793,9 @@ def main() -> None:
             paths.append(work / f"{name}.pdf")
             paths[-1].write_bytes(data)
         del data
-        for path in paths[share - 1 :: shares]:
-            # the ones that take the whole budget of work need not take it ten times
-            check(f"bomb:{path.stem}", path, COMMANDS[:1] + COMMANDS[2:3] if path.stem.startswith("pages-share") else COMMANDS[:2] + COMMANDS[3:4] if path.stem.startswith("crowded") else COMMANDS)
+        # the ones that take the whole budget of work need not take it ten times
+        tried = lambda name: COMMANDS[:1] + COMMANDS[2:3] if name.startswith("bomb:pages-share") else COMMANDS[:2] + COMMANDS[3:4] if name.startswith("bomb:crowded") else COMMANDS
+        check_all([(f"bomb:{path.stem}", path) for path in paths[share - 1 :: shares]], lambda name: asked(tried(name)))
         print(f"bombs done: {count} runs, {len(fails)} failures", flush=True)
         whole = [p for p in paths if p.stem != "pages-share-many-chars"]
         last = share == shares
@@ -768,9 +817,7 @@ def main() -> None:
                 count += 1
                 if code != (0 if name.startswith("good") else 6):
                     fails.append(f"loss:{name} [{' '.join(command)}]: exit {code}: {err[:200]!r}")
-        for name, data in encrypt_fuzz().items():
-            scratch.write_bytes(data)
-            check(f"encrypt:{name}", scratch, [["text"]])
+        check_all(((f"encrypt:{name}", data) for name, data in encrypt_fuzz().items()), lambda name: [["text"]])
         truncated_while_read(args.binary, work, lambda name, path: check(name, path, [["text"]]))
         grows_while_read(work, lambda name, path: check(name, path, [["text"]]))
         for name, path, status in near_the_limit(work):
@@ -782,9 +829,8 @@ def main() -> None:
         print(f"losses, encryption entries, sizes and changes while reading done: {count} runs, {len(fails)} failures", flush=True)
 
     if wanted("pictures"):
-        for name, data in {**picture_fuzz(random.Random(args.seed), 5 * args.mutants), **picture_bombs()}.items():
-            scratch.write_bytes(data)
-            check(f"picture:{name}", scratch, [["inspect", "--look", "--json"], ["read"]])
+        made = {**picture_fuzz(random.Random(args.seed), 5 * args.mutants), **picture_bombs()}
+        check_all(((f"picture:{name}", data) for name, data in made.items()), lambda name: [["inspect", "--look", "--json"], ["read"]])
         # pictures too large for a share of the memory: one job or several, the answer is the same
         paths = sorted((ROOT / "tests" / "cases").glob("S*.pdf"))
         for name, data in large_pictures().items():
@@ -801,32 +847,31 @@ def main() -> None:
         print(f"pictures done: {count} runs, {len(fails)} failures", flush=True)
 
     if wanted("annotations"):
-        for name, data in annotation_bombs(random.Random(args.seed), 5 * args.mutants).items():
-            scratch.write_bytes(data)
-            check(f"annotations:{name}", scratch, [["text"], ["markdown"], ["inspect", "--json"], ["read"]])
+        made = annotation_bombs(random.Random(args.seed), 5 * args.mutants)
+        check_all(((f"annotations:{name}", data) for name, data in made.items()), lambda name: [["text"], ["markdown"], ["inspect", "--json"], ["read"]])
         print(f"annotations done: {count} runs, {len(fails)} failures", flush=True)
 
     if wanted("smaller"):
         rng = random.Random(args.seed)
-        for name, data in {**bombs(), **repeated_work(), **picture_bombs(), **large_pictures(), **picture_fuzz(rng, args.mutants), **annotation_bombs(rng, args.mutants)}.items():
-            scratch.write_bytes(data)
-            check(f"smaller:{name}", scratch, SMALLER_COMMANDS, SMALLER_RSS_KB)
+        made = {**bombs(), **repeated_work(), **picture_bombs(), **large_pictures(), **picture_fuzz(rng, args.mutants), **annotation_bombs(rng, args.mutants)}
+        check_all(((f"smaller:{name}", data) for name, data in list(made.items())[share - 1 :: shares]), lambda name: SMALLER_COMMANDS, SMALLER_RSS_KB)
         print(f"made smaller done: {count} runs, {len(fails)} failures", flush=True)
 
     chosen = sorted(corpus.rglob("*.pdf")) if wanted("cuts") else []
     if args.files and args.files < len(chosen):
         chosen = sorted(random.Random(args.seed).sample(chosen, args.files))
-    for p in chosen:
-        data = p.read_bytes()
-        rng = random.Random(f"{args.seed}:{p.name}")
-        rel = str(p.relative_to(corpus))
-        for cut in [len(data) // 100, len(data) // 10, len(data) // 3, len(data) // 2, len(data) * 9 // 10, max(0, len(data) - 20)]:
-            scratch.write_bytes(data[:cut])
-            check(f"cut:{rel}:{cut}", scratch, [["words", "--json"], ["tables", "--json"]])
-        for i in range(args.mutants):
-            scratch.write_bytes(mutate(data, rng))
-            check(f"mutant:{rel}:{i}", scratch, [["markdown"], ["words", "--json"], ["tables", "--json"]])
 
+    def damaged():
+        for p in chosen:
+            data = p.read_bytes()
+            rng = random.Random(f"{args.seed}:{p.name}")
+            rel = str(p.relative_to(corpus))
+            for cut in [len(data) // 100, len(data) // 10, len(data) // 3, len(data) // 2, len(data) * 9 // 10, max(0, len(data) - 20)]:
+                yield f"cut:{rel}:{cut}", data[:cut]
+            for i in range(args.mutants):
+                yield f"mutant:{rel}:{i}", mutate(data, rng)
+
+    check_all(damaged(), lambda name: [["words", "--json"], ["tables", "--json"]] if name.startswith("cut:") else [["markdown"], ["words", "--json"], ["tables", "--json"]])
     print(f"{count} runs, {len(fails)} failures")
     print(f"worst time {worst_time[0]:.2f} s ({worst_time[1]})")
     print(f"worst peak RSS {worst_rss[0] // 1024} MB ({worst_rss[1]})")
