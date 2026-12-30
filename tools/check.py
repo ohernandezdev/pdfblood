@@ -123,7 +123,7 @@ STEPS = [
     # damaged and hostile files
     Step("fuzz", "tools/fuzz.py --cases 8000", "reading", 20, 4, 1),
     Step("fuzzlinks", "tools/fuzz.py --links --cases 2000", "reading links", 5, 4),
-    *(Step(f"bombs{k}", f"tools/hostile.py --part bombs --share {k}/3 --jobs 3 {{commands}}", "reading pii redact", 70, 3, 2) for k in range(1, 4)),
+    *(Step(f"bombs{k}", f"tools/hostile.py --part bombs --share {k}/3 --jobs 3 {{commands}}", "reading pii redact", 62, 3, 2) for k in range(1, 4)),
     Step("osfuzz", "tools/hostile.py --part oss-fuzz --jobs 2 {commands}", "reading pii redact", 2, 2),
     Step("small", "tools/hostile.py --part small", "reading", 12, 1.5, 2),
     Step("pictures", "tools/hostile.py --part pictures --mutants 2 --jobs 3", "reading", 15, 3, 1.5),
