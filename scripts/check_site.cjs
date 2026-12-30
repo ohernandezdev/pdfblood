@@ -149,6 +149,7 @@ async function exercise(context, width, cases) {
     }
     const tool = await page.locator('body').getAttribute('data-tool')
     const label = width + '-' + route.split('/').at(-2)
+    assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(234, 230, 220)')
     const { hint, touch } = await page.evaluate(() => ({ hint: navigator.deviceMemory, touch: matchMedia('(pointer: coarse)').matches }))
     const expectedMB = browserName === 'webkit' ? 25
       : browserName === 'firefox' && tool === 'markdown' ? 50
@@ -158,6 +159,7 @@ async function exercise(context, width, cases) {
     assert.equal(await page.getByRole('heading', { level: 1 }).count(), 1)
     assert(await page.locator('#choose').innerText())
     if (browserName === 'chromium') {
+      if (tool === 'html') await page.waitForSelector('#draft canvas')
       await page.screenshot({ path: path.join(out, label + '.png'), fullPage: true })
       fs.writeFileSync(path.join(out, label + '.txt'), await page.locator('body').ariaSnapshot())
     }
@@ -166,6 +168,7 @@ async function exercise(context, width, cases) {
     requests.length = 0
     const file = page.locator('#file')
     const run = page.locator('#run')
+    let cover
     if (tool === 'html') {
       await file.setInputFiles(path.join(out, 'a.html'))
       await page.waitForFunction(source => document.querySelector('#html').value === source, html)
@@ -181,6 +184,8 @@ async function exercise(context, width, cases) {
     } else if (tool === 'merge') {
       await file.setInputFiles([{ name: 'b.pdf', mimeType: 'application/pdf', buffer: fs.readFileSync(b) }, { name: '<img src=x>.pdf', mimeType: 'application/pdf', buffer: fs.readFileSync(a) }])
       assert.equal(await page.locator('#queue img').count(), 0)
+      await page.waitForFunction(() => document.querySelectorAll('#queue canvas[data-printed]').length === 2)
+      cover = await page.locator('#queue canvas').last().elementHandle()
       await page.locator('#queue button:not(.grip)').first().press('Enter')
       await run.press('Enter')
     } else {
@@ -203,6 +208,11 @@ async function exercise(context, width, cases) {
     const status = await page.locator('#status').innerText()
     const result = page.locator('#result a').first()
     assert(await result.isVisible(), label + ' ' + status)
+    if (tool === 'merge') {
+      assert.equal(await page.locator('#binding canvas').count(), 2)
+      assert(await cover.evaluate(node => node === document.querySelector('#binding canvas:last-child')))
+      assert.equal(await page.locator('#binding').evaluate(book => book.getAnimations({ subtree: true }).length), 0)
+    }
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, label)
     const [download] = await Promise.all([page.waitForEvent('download'), result.press('Enter')])
     const target = path.join(out, label + '-' + download.suggestedFilename())
@@ -250,7 +260,15 @@ async function exercise(context, width, cases) {
       qpdf('--check', target)
       const reference = tool === 'split' ? path.join('parts', fs.readdirSync(path.join(out, 'parts')).sort()[0])
         : tool === 'html' ? a : tool + '.pdf'
-      if (tool === 'split') assert.equal(await page.locator('#result a').count(), 2)
+      if (tool === 'split') {
+        assert.equal(await page.locator('#result a').count(), 2)
+        const [second] = await Promise.all([page.waitForEvent('download'), page.locator('#result a').last().press('Enter')])
+        const part = path.join(out, label + '-' + second.suggestedFilename())
+        await second.saveAs(part)
+        qpdf('--check', part)
+        const parts = path.join(out, 'parts')
+        assert.deepEqual(fs.readFileSync(part), fs.readFileSync(path.join(parts, fs.readdirSync(parts).sort()[1])))
+      }
       assert.deepEqual(fs.readFileSync(target), fs.readFileSync(path.resolve(out, reference)))
       assert.deepEqual(pdfblood('text', target), pdfblood('text', reference))
       assert.deepEqual(qpdf('--show-npages', target), qpdf('--show-npages', reference))

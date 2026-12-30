@@ -63,6 +63,79 @@ const proofs = (() => {
     }
   }
 
+  // Each file keeps its first page when the queue is reordered. Render
+  // serially so a long queue never opens dozens of PDFs simultaneously.
+  const covers = new WeakMap()
+  let painting = false
+  window.addEventListener('pagehide', () => { painting = false })
+  function cover(file) {
+    if (!covers.has(file)) {
+      const canvas = document.createElement('canvas')
+      canvas.setAttribute('aria-hidden', 'true')
+      covers.set(file, canvas)
+    }
+    return covers.get(file)
+  }
+  async function nextCover() {
+    if (painting || !sources.length) return
+    const ready = await prepare()
+    const renderer = ready?.preview
+    // The visitor may already have pressed Join. Finish painting the
+    // visible cover, leaving the hidden remainder of a long queue alone.
+    const file = sources.find(item => {
+      const sheet = covers.get(item)
+      return sheet?.isConnected && !sheet.dataset.tried && !sheet.closest('[hidden]')
+    })
+    if (painting || !renderer || !file) return
+    const canvas = covers.get(file)
+    painting = true
+    canvas.dataset.tried = 'true'
+    renderer.onmessage = ({ data }) => {
+      if (data.step) return
+      renderer.onmessage = null
+      if (data.image) {
+        canvas.width = data.image.width
+        canvas.height = data.image.height
+        canvas.getContext('2d').drawImage(data.image, 0, 0)
+        data.image.close()
+        canvas.dataset.printed = ''
+      }
+      painting = false
+      nextCover()
+    }
+    renderer.postMessage({ sources: [file], preview: 'cover' })
+  }
+
+  // Move the actual canvases into the finished volume. The first file
+  // becomes the cover even if it is scrolled out of view.
+  function gather() {
+    const bounds = stack.getBoundingClientRect()
+    const sheets = [...stack.querySelectorAll('canvas')].map(canvas =>
+      ({ canvas, box: canvas.getBoundingClientRect() })).filter(({ box }, i) =>
+      i === 0 || (box.bottom > bounds.top && box.top < bounds.bottom)).slice(0, 6)
+    return () => {
+      const book = document.createElement('div')
+      book.id = 'binding'
+      get('input').after(book)
+      for (const [i, { canvas }] of sheets.entries()) {
+        canvas.style.left = i * 1.5 + 'px'
+        canvas.style.top = i * 2 + 'px'
+        book.prepend(canvas)
+      }
+      if (calm.matches) return
+      for (const [i, { canvas, box }] of sheets.entries()) {
+        const to = canvas.getBoundingClientRect()
+        const x = box.left - to.left
+        const y = Math.max(bounds.top, Math.min(box.top, bounds.bottom)) - to.top
+        canvas.animate([
+          { transform: 'translate(' + x + 'px,' + y + 'px) scale(' + box.width / to.width + ')' },
+          { transform: 'translate(' + (-6 * i) + 'px,0) rotate(' + (i * 3 - 3) + 'deg)', offset: .62 },
+          { transform: 'none' }
+        ], { duration: 410, easing: 'cubic-bezier(.22,.7,.25,1)' })
+      }
+    }
+  }
+
   // Detached previews run in the same local renderer used for JPEG export.
   // No input document becomes an iframe or executable browser content.
   let revision = 0
@@ -153,6 +226,10 @@ const proofs = (() => {
       undo.disabled = !history.length
       pages.value = current.join(',')
       const order = tool === 'keep' ? current : original
+      const before = new Map()
+      if (tool === 'keep' && !calm.matches) {
+        for (const card of strip.children) before.set(card, card.getBoundingClientRect())
+      }
       for (const id of order) {
         const card = get('page-' + id)
         if (!card) continue
@@ -162,6 +239,12 @@ const proofs = (() => {
         } else card.setAttribute('aria-pressed', String(current.includes(id)))
         if (tool === 'rotate') card.querySelector('canvas').style.transform =
           'rotate(' + (!current.length || current.includes(id) ? parseInt(get('angle').value, 10) : 0) + 'deg)'
+      }
+      for (const [card, old] of before) {
+        const box = card.getBoundingClientRect()
+        const x = old.left - box.left, y = old.top - box.top
+        if (x || y) card.animate([{ transform: 'translate(' + x + 'px,' + y + 'px)' }, { transform: 'none' }],
+          { duration: 180, easing: 'ease-out' })
       }
     }
     undo.onclick = () => {
@@ -256,5 +339,5 @@ const proofs = (() => {
     }
     renderer.postMessage({ sources, preview: 'pages', token })
   }
-  return { showProof, scheduleDraft, cancelDraft, thumbnails }
+  return { showProof, scheduleDraft, cancelDraft, thumbnails, cover, nextCover, gather }
 })()

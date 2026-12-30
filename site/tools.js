@@ -88,7 +88,7 @@ async function loadEngine() {
   // A browser may disable persistent storage or reject installation.
   const cached = await Promise.race([offlinePages(), new Promise(resolve => setTimeout(() => resolve(false), 10000))])
   const prepared = tool === 'render' ? await prepareRenderer() : await prepareWasm()
-  if (editor || pageTool) {
+  if (editor || pageTool || merge) {
     // Preload the same local renderer used for JPEG export. If the browser
     // lacks OffscreenCanvas, keep the command and page ranges usable.
     try { prepared.preview = (await prepareRenderer()).renderer } catch {}
@@ -179,6 +179,7 @@ function settings() {
 }
 
 function clearResult() {
+  get('binding')?.remove()
   for (const url of downloads.splice(0)) URL.revokeObjectURL(url)
   get('proof').replaceChildren()
   get('result').replaceChildren()
@@ -202,6 +203,7 @@ function end(keepRenderer = false) {
 }
 function error(code) {
   end()
+  if (get('binding')) queue()
   statusLine.textContent = messages[code] || messages.invalid
   if (start.hidden) choose.focus({ preventScroll: true })
   else start.focus({ preventScroll: true })
@@ -240,28 +242,7 @@ async function run() {
     if (new Blob([editor.value]).size > maxBytes) return error('large')
   } else if (sources.length < (merge ? 2 : 1)) return error('count')
   const config = settings()
-  if (merge && !calm.matches) {
-    // Animate the visible edges only. Start work immediately.
-    const rect = stack.getBoundingClientRect()
-    const rows = [...stack.children].filter(row => {
-      const box = row.getBoundingClientRect()
-      return box.bottom > rect.top && box.top < rect.bottom
-    })
-    for (const [index, row] of rows.entries()) {
-      const box = row.getBoundingClientRect()
-      const edge = document.createElement('div')
-      edge.className = 'edge'
-      edge.setAttribute('aria-hidden', 'true')
-      get('sheet').append(edge)
-      const y = box.top + box.height / 2 - rect.top - rect.height / 2
-      const anim = edge.animate([
-        { transform: 'translateY(' + y + 'px)', opacity: 1 },
-        { transform: 'translateY(' + index * 3 + 'px) scale(.8)', opacity: .8, offset: .7 },
-        { transform: 'scale(.65)', opacity: 0 }
-      ], { duration: 360, easing: 'ease-out' })
-      anim.onfinish = () => edge.remove()
-    }
-  }
+  const bind = merge ? proofs.gather() : null
   if (config.values && !Object.keys(config.values).length) return error('badField')
   const id = ++job
   get('input').hidden = reset.hidden = true
@@ -269,6 +250,7 @@ async function run() {
   stopButton.hidden = false
   stopButton.focus({ preventScroll: true })
   statusLine.textContent = messages.loading
+  bind?.()
   timer = setTimeout(() => error('timeout'), 30000)
   const ready = await prepare()
   if (id !== job) return
@@ -378,6 +360,7 @@ function queue() {
     name.textContent = file.name
     row.append(name)
     if (merge) {
+      row.prepend(proofs.cover(file))
       function control(text, label, action) {
         const button = document.createElement('button')
         button.textContent = text
@@ -404,6 +387,7 @@ function queue() {
   start.hidden = !editor && sources.length < (merge ? 2 : 1)
   reset.hidden = !sources.length && !editor
   if (merge) {
+    proofs.nextCover()
     if (sources.length === 1) statusLine.textContent = tr('Add another PDF to join them.', 'Añade otro PDF para unirlos.')
     if (sources.length > 1) statusLine.textContent = tr('Drag by the handle or use the arrows.', 'Arrastra por el asa o usa las flechas.')
   }
@@ -514,6 +498,8 @@ if (window.opener) {
     window.removeEventListener('message', receive)
     window.opener = null
     selectFiles([event.data])
+    if (!calm.matches) get('sheet').animate([{ transform: 'translateY(16px) scale(.93)' }, { transform: 'none' }],
+      { duration: 300, easing: 'ease-out' })
   }
   window.addEventListener('message', receive)
   window.opener.postMessage('ready-for-pdf', location.origin)

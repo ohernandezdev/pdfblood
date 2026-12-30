@@ -27,8 +27,8 @@ self.onmessage = async ({ data: { sources, preview, token } }) => {
       CanvasFactory, stopAtErrors: true, enableXfa: false
     })
     const pdf = await task.promise
-    const count = preview === 'html' ? 1 : pdf.numPages
-    const resolution = preview === 'html' ? 560 : preview ? 160 : 1800
+    const count = preview === 'html' || preview === 'cover' ? 1 : pdf.numPages
+    const resolution = preview === 'html' ? 560 : preview === 'cover' ? 256 : preview ? 160 : 1800
     if (count > 20) return postMessage({ error: 'tooMany' })
     const outputs = []
     for (let i = 1; i <= count; i++) {
