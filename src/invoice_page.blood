@@ -26,9 +26,10 @@ priv const FILLERS: str = " de del di do of the den der le du dell er st nd rd t
 priv const PAID: str = "paid bezahlt beglichen erhalten payé acquitt pagad pagat pagament saldat betaald voldaan zapłacon opłacon uhrazen zaplacen fizetve kiegyenl betalt betald plaćen maksettu achitat"
 
 /// Signs for money beside the codes. Several countries call theirs by the same sign.
-priv const MONEY: [(str, str); 16] = [
+priv const MONEY: [(str, str); 23] = [
     ("EUR", "€ euro"), ("GBP", "£"), ("USD", "$ us$"), ("CHF", "fr. sfr"), ("PLN", "zł zl"), ("CZK", "kč kc"), ("HUF", "ft"), ("SEK", "kr"), ("NOK", "kr"),
     ("DKK", "kr"), ("RON", "lei leu"), ("BGN", "лв"), ("JPY", "¥ 円"), ("CNY", "¥ 元"), ("TRY", "₺ tl"), ("INR", "₹ rs"),
+    ("CAD", "$"), ("AUD", "$"), ("BRL", "$"), ("NZD", "$"), ("SGD", "$"), ("HKD", "$"), ("MXN", "$"),
 ]
 
 /// The page as it is searched: small letters, and every kind of blank as one.
@@ -310,7 +311,7 @@ priv fn says_paid(d: [u8]) -> bool {
 
 /// Whether the page names an account: by the word, or by a number that is one.
 priv fn names_account(d: [u8]) -> bool {
-    if std.bytes.find(d, 0, d.len(), "iban") < d.len() {
+    if stands_alone(d, b"iban") {
         return true
     }
     for i in 0..d.len() {
@@ -320,8 +321,8 @@ priv fn names_account(d: [u8]) -> bool {
         let length = iban_length(d[i] & 0xdf, d[i + 1] & 0xdf)
         let own: Vec<u8> = []
         let k = i
-        while k < d.len() && own.len() < length && (is_word_byte(d[k]) || d[k] == ' ') {
-            if d[k] != ' ' {
+        while k < d.len() && own.len() < length && (is_word_byte(d[k]) || d[k] is ' ' | '-' | '.') {
+            if is_word_byte(d[k]) {
                 own.push(if is_digit(d[k]) { d[k] } else { d[k] & 0xdf })
             }
             k += 1
@@ -370,9 +371,16 @@ pub fn Invoice.unlike(v: Invoice, text: [u8], mut hint: str) -> Vec<str> {
         }
     }
     let named = v.accounts.len() > 0 && names_account(d)
+    // the groups of an account may have signs between them
+    let bare: Vec<u8> = []
+    for c in close {
+        if c != '-' && c != '.' {
+            bare.push(c)
+        }
+    }
     for a in v.accounts {
         let low = std.text.lower(a)
-        if named && std.bytes.find(close, 0, close.len(), low) >= close.len() {
+        if named && std.bytes.find(bare, 0, bare.len(), low) >= bare.len() {
             out.push("the account to pay to is ${quoted(a)} in the XML, and does not stand on the page, which names an account")
         }
     }
@@ -431,14 +439,17 @@ test "money on a page" {
         assert shows_money(plain_words(std.bytes.of_str(good)), "EUR")
     }
     assert shows_money(plain_words("£1,416.00"), "GBP") && shows_money(plain_words("1416kr."), "SEK") && shows_money(plain_words("416,00zł"), "PLN") && shows_money(plain_words("US$5"), "USD")
+    assert shows_money("$5", "CAD") && shows_money("a$5", "AUD") && shows_money("r$ 5", "BRL") && !shows_money("5 €", "BRL")
     assert !shows_money(plain_words("kraft"), "SEK") && !shows_money(plain_words("neurology"), "EUR") && !shows_money(plain_words("zlin 5"), "PLN")
 }
 
 test "paid, and the account to pay to" {
     assert says_paid(plain_words("Bereits bezahlt am 3.")) && says_paid(plain_words("PAID IN FULL")) && !says_paid(plain_words("Amount to be paid: 5")) && !says_paid("unpaid")
     assert names_account(plain_words("Konto DE89 3704 0044 0532 0130 00 bei")) && names_account("iban:") && !names_account(plain_words("DE89 3704 0044 0532 0130 01")) && !names_account("rechnung 2026")
+    assert !names_account("versand nach libanon") && !names_account("liban") && names_account("iban-nr. 5") && names_account(plain_words("DE89-3704-0044-0532-0130-00")) && names_account(plain_words("de89.3704.0044.0532.0130.00"))
     let v = Invoice { accounts: ["DE89370400440532013000"] }
     let hint: str = ""
     assert v.unlike("IBAN DE89 3704 0044\n0532 0130 00", mut hint).len() == 0 && v.unlike("no account here", mut hint).len() == 0
+    assert v.unlike("IBAN DE89-3704-0044-0532-0130-00", mut hint).len() == 0 && v.unlike("IBAN DE89.3704.0044.0532.0130.00", mut hint).len() == 0 && v.unlike("IBAN DE89-3704-0044-0532-0130-01", mut hint).len() == 1
     assert v.unlike("IBAN GB82 WEST 1234 5698 7654 32", mut hint).len() == 1
 }

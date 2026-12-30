@@ -132,6 +132,9 @@ ALIKE = [
     ("1.416,00 €", "1.416,00€"),
     ("1.416,00 €", "€1,416.00"),
     ("1.416,00 €", "EUR1,416.00"),
+    ("<h1>", "<p>Versand nach Libanon<h1>"),
+    ("<h1>", "<p>IBAN DE89-3704-0044-0532-0130-00<h1>"),
+    ("<h1>", "<p>IBAN DE89.3704.0044.0532.0130.00<h1>"),
 ]
 UNLIKE += [
     ("5. März 2026", "03.05.2026", "day and month exchanged"),
@@ -316,6 +319,9 @@ def main() -> None:
         # what the page says and what the XML says, more closely
         code, seen, said = bill(INVOICE, SHEET.replace("5. März 2026", "03/05/2026"))
         check("a date with the month first", code == 0 and seen["differs"] == [] and "the month first" in said, (code, said))
+        for currency, sign in (("CAD", "$"), ("AUD", "A$"), ("BRL", "R$ ")):
+            code, seen, said = bill(INVOICE.replace(">EUR<", f">{currency}<").replace('"EUR"', f'"{currency}"'), SHEET.replace("€", sign))
+            check(f"{sign} for {currency}", code == 0, said)
         code, seen, said = bill(INVOICE, SHEET.replace("R-2026/0042", "x"))
         check("the number as it is", "'R-2026/0042'" in said, said)
         paid = INVOICE.replace("<r:TotalPrepaidAmount>16.00", "<r:TotalPrepaidAmount>1416.00").replace("<r:DuePayableAmount>1400.00", "<r:DuePayableAmount>0.00")
