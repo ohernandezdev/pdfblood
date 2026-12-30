@@ -3,8 +3,8 @@
 Makes random pages and selectors, and looks at each page twice, with such boxes and without: the same elements have to be chosen.
 A third time every element has an attribute of its own, so that none can share the rules found for another: all styles have to be the same.
 
-  blood build pdfblood.htmlstyle.main -o build/style_dump
-  python3 -I tools/html_made.py build/style_dump [--first 0] [--cases 2000] [--jobs 4]
+  blood build pdfblood.probes.main -o build/probes
+  python3 -I tools/html_made.py build/probes [--first 0] [--cases 2000] [--jobs 4]
 """
 import argparse
 import concurrent.futures
@@ -64,7 +64,7 @@ def chosen(binary, page):
     with tempfile.NamedTemporaryFile(suffix=".html") as file:
         file.write(page.encode())
         file.flush()
-        done = subprocess.run([binary, file.name], capture_output=True, timeout=60)
+        done = subprocess.run([binary, "style", file.name], capture_output=True, timeout=60)
     if done.returncode:
         return done.stderr.decode(errors="replace").strip().splitlines()[0][:200]
     return [json.loads(line) for line in done.stdout.splitlines()]

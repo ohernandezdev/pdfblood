@@ -13,9 +13,10 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from cli_test import BIN, ROOT  # noqa: E402
+from cli_test import BIN  # noqa: E402
+from processes import MADE  # noqa: E402
 
-WORK = ROOT / "build" / "pii-ledger"
+WORK = MADE / "pii-ledger"
 PERSON = "<p>Patient Harlan Pettibone, DOB 03/14/1961, MRN 5518204, SSN 219-09-9999.</p>"
 VALUES = {
     "ssn": "219-09-9998", "nine figures": "219099998", "telephone": "312-555-0188", "day": "07/29/1999", "day in words": "July 29, 1999", "card": "4111 1111 1111 1111",

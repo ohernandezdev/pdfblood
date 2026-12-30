@@ -9,18 +9,6 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 CAP=${PDFBLOOD_RUN_PREFIX:-}
 export PDFBLOOD_BINARY=${PDFBLOOD_BINARY:-$PWD/pdfblood}
-# outside the repository: the compiler refuses a package directory that holds links
-tools=${PDFBLOOD_BUILD_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/pdfblood-build}/node
-# without their install scripts; the lock is that of the exact versions in the file
-if ! cmp -s npm/tests/packages.json "$tools/installed.json"; then
-  rm -rf "$tools"
-  mkdir -p "$tools"
-  cp npm/tests/packages.json "$tools/package.json"
-  (cd "$tools" && $CAP npm install --silent --no-audit --no-fund --no-package-lock --ignore-scripts)
-  cp npm/tests/packages.json "$tools/installed.json"
-fi
-# this checkout, whichever used the folder last
-ln -sfn "$PWD/npm" "$tools/node_modules/pdfblood"
 work=$(mktemp -d "${TMPDIR:-/tmp}/pdfblood-node.XXXXXX")
 # each part in a group of its own, so that none goes on without this script
 set -m
@@ -31,6 +19,8 @@ end() {
 trap end EXIT
 trap 'exit 143' TERM INT
 
+source scripts/node_tools.sh
+
 running=()
 start() { # NAME COMMAND...
   local name=$1
@@ -39,7 +29,6 @@ start() { # NAME COMMAND...
   running+=("$name:$!")
 }
 
-tsc() { "$tools/node_modules/.bin/tsc" --typeRoots "$tools/node_modules/@types" "$@"; }
 types() {
   tsc -p npm/tests/tsconfig.json
   # as somebody who uses it: the package is found where the others are
@@ -73,7 +62,7 @@ installed() { # COMMAND...: the tests with the packages that are published
 }
 
 export -f tsc types
-export tools
+export tools installed
 start types bash -euo pipefail -c types
 start tests $CAP node --expose-gc npm/tests/test.mjs
 start docs $CAP node npm/tests/docs.mjs "$tools"

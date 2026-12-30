@@ -78,7 +78,7 @@ build_target() {
   sysroot $machine
   mkdir -p "npm/native/linux-$target"
   BLOOD_CPU=generic BLOOD_MUSL_SYSROOT=$cache/$sysroot-$machine \
-    $CAP blood build --target "$machine-unknown-linux-musl" -o "npm/native/linux-$target/pdfblood"
+    python3 -I scripts/built.py "npm/native/linux-$target/pdfblood" blood build --target "$machine-unknown-linux-musl" -o "npm/native/linux-$target/pdfblood"
 }
 
 [ -f "$cache/$musl.tar.gz" ] || curl --fail --silent --show-error --output "$cache/$musl.tar.gz" "https://musl.libc.org/releases/$musl.tar.gz"

@@ -15,9 +15,10 @@ import time
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from processes import BIN, ROOT, WINDOWS, end, end_softly, go_on, may_link, pause, processes, second_process
+from groups import main
+from processes import BIN, MADE, WINDOWS, end, end_softly, go_on, may_link, pause, processes, second_process
 
-WORK = ROOT / "build" / "cli"
+WORK = MADE / "cli"
 
 
 def pdf(objects: list[bytes], trailer: bytes = b"") -> bytes:
@@ -62,14 +63,16 @@ GRID = stream(
     b'BT /F1 10 Tf 25 75 Td (a, "b") Tj 80 0 Td (c) Tj -80 -40 Td (d) Tj ET'
 )
 
-passed = 0
+checks = 0
+failures: list[str] = []
 
 
 def check(name: str, condition: bool, detail: object = "") -> None:
-    global passed
+    """The first that fails ends its group: what comes behind it often stands on it."""
+    global checks
+    checks += 1
     if not condition:
-        sys.exit(f"cli test failed: {name}: {detail!r}")
-    passed += 1
+        sys.exit(f"{name}: {detail!r}")
 
 
 def rc4(key: bytes, data: bytes) -> bytes:
@@ -460,10 +463,13 @@ def unreadable(folder: pathlib.Path) -> None:
         check("closed directory", code == 3 and "shut: no permission to read the directory" in err, (code, err))
 
 
-def main() -> None:
-    WORK.mkdir(parents=True, exist_ok=True)
-    two = write("two.pdf", document([text_page(b"first page"), text_page(b"second page")]))
+def two_pages() -> str:
+    return write("two.pdf", document([text_page(b"first page"), text_page(b"second page")]))
 
+
+def commands() -> None:
+    """What each command prints, and its settings."""
+    two = two_pages()
     check("text", run("text", two) == (0, "first page\n\x0csecond page\n", ""), run("text", two))
     code, out, _ = run("text", two, "--pages", "2", "--json")
     check("text json", code == 0 and json.loads(out) == {"pages": [{"page": 2, "text": "second page"}]}, out)
@@ -514,6 +520,10 @@ def main() -> None:
         code, out, err = run("tables", grid, *args)
         check(f"usage {args}", code == 2 and out == "" and "error[usage]" in err, (code, err))
 
+
+def usage() -> None:
+    """Wrong calls, help, licences, and files that cannot be read."""
+    two = two_pages()
     code, _, err = run()
     check("no arguments", code == 2, code)
     code, out, _ = run("--help")
@@ -535,6 +545,10 @@ def main() -> None:
         finally:
             if WINDOWS:
                 subprocess.run(["icacls", folder, "/reset", "/t", "/c"], capture_output=True)
+
+
+def damage() -> None:
+    """Files that are damaged, locked or no PDF at all: what is said, and what is printed all the same."""
     # bytes before the header, which the offsets do not count: that is what is said, unless more is wrong
     for kind in ("a table", "a stream", "a table after blanks"):
         whole = document([text_page(b"moved")])
@@ -616,6 +630,10 @@ def main() -> None:
     code, out, err = run("text", broken)
     check("rebuilt xref warns", (code, out) == (0, "still here\n") and "warning" in err, (code, out, err))
 
+
+def several() -> None:
+    """Several files, standard input, a closed pipe and a full disk."""
+    two = two_pages()
     # several inputs: output in input order whatever the number of jobs, one bad file among them
     folder = WORK / "folder"
     folder.mkdir(exist_ok=True)
@@ -655,6 +673,9 @@ def main() -> None:
     code, out, _ = run("markdown", two)
     check("markdown", code == 0 and "first page" in out and "<!-- page 2 -->" in out, out)
 
+
+def directories() -> None:
+    """Directories with odd things in them, standard input given twice, and an empty password."""
     # a directory holding a pipe, names that are not UTF-8 or carry escapes, and a link to a directory
     # outside the package directory: the compiler refuses a package that holds links or pipes
     odd = pathlib.Path(tempfile.mkdtemp(prefix="pdfblood-cli-"))
@@ -690,6 +711,9 @@ def main() -> None:
     code, _, err = run("text", locked, password="")
     check("empty password variable", code == 5 and "needs a password" in err, (code, err))
 
+
+def repeated() -> None:
+    """What many pages share, and what is wrong with all of them."""
     # many pages sharing content that unpacks to 60 MB: a work limit ends it, page by page
     shared = stream(zlib.compress(b" " * 60_000_000 + b"BT /F1 10 Tf 20 100 Td (again) Tj ET"), b"/Filter /FlateDecode ")
     pages = 80
@@ -715,22 +739,34 @@ def main() -> None:
     check("a font that is not there", code == 6 and err.count("is not in the page resources") == 1 and "pages 1-30: font 'Arial?was?" in err and "was replaced" not in out + err, (out[:500], err))
     record = json.loads(run("text", missing, "--jsonl")[1].splitlines()[0])
     check("nor in JSON", "was replaced" not in record["error"]["message"] and "'Arial?was?" in record["error"]["message"], record)
-    ceiling()
-    if hasattr(os, "sched_setaffinity"):
-        # on one processor, where the thread that watches the memory gets no turn
-        all_of_them = os.sched_getaffinity(0)
-        os.sched_setaffinity(0, {max(all_of_them)})
-        try:
-            ceiling()
-        finally:
-            os.sched_setaffinity(0, all_of_them)
-    chart()
-    faults()
-    halves()
-    blame()
-    abandoned()
-    print(f"cli tests: {passed} passed")
+
+
+def idlest(processors: set[int]) -> int:
+    """The one that others use least at the moment: there this takes a tenth of the time that it takes on one that is busy."""
+    def rest() -> dict[int, int]:
+        lines = [line.split() for line in pathlib.Path("/proc/stat").read_text().splitlines() if re.match(r"cpu\d", line)]
+        return {int(line[0][3:]): int(line[4]) for line in lines}
+
+    before = rest()
+    time.sleep(0.2)
+    after = rest()
+    return max(processors, key=lambda n: after.get(n, 0) - before.get(n, 0))
+
+
+def ceiling_on_one() -> None:
+    """The same on one processor, where the thread that watches the memory gets no turn."""
+    if not hasattr(os, "sched_setaffinity"):
+        check("this system lets no program choose its processors", True)
+        return
+    all_of_them = os.sched_getaffinity(0)
+    os.sched_setaffinity(0, {idlest(all_of_them)})
+    try:
+        ceiling()
+    finally:
+        os.sched_setaffinity(0, all_of_them)
 
 
 if __name__ == "__main__":
-    main()
+    # the longest first
+    groups = (abandoned, halves, faults, ceiling, ceiling_on_one, blame, chart, repeated, commands, usage, damage, several, directories)
+    sys.exit(main("cli_test", "cli tests", [g.__name__ for g in groups]))

@@ -3,7 +3,7 @@
 
   python3 -I tools/html_tree_test.py DUMP DIRECTORY [--show N]
 
-DUMP is the program of `blood build pdfblood.htmltree.main`. Tests that need a script to run are left out and counted.
+DUMP is the program of `blood build pdfblood.probes.main`. Tests that need a script to run are left out and counted.
 """
 import argparse
 import collections
@@ -33,7 +33,7 @@ def cases(path):
 
 
 def run(dump, data, parts, script):
-    args = [dump, script]
+    args = [dump, "tree", script]
     if "document-fragment" in parts:
         args.append(parts["document-fragment"][0].replace(" ", ":"))
     done = subprocess.run(args, input=data.encode("utf-8", "surrogateescape"), capture_output=True, timeout=20)

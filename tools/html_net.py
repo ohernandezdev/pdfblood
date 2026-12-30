@@ -1,6 +1,6 @@
 """Random pages for the net under page breaking: text that is seen without pages has to be on some page.
 
-    blood build pdfblood.layoutdump.main -o build/layout_dump
+    blood build pdfblood.probes.main -o build/probes
     python3 tools/html_net.py --cases 10000 --first 0
 
 No browser is needed: the program lays out each page a second time without page breaks and compares. Prints the pages that lose text
@@ -12,7 +12,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-DUMP = Path(__file__).resolve().parent.parent / "build" / "layout_dump"
+PROBES = Path(__file__).resolve().parent.parent / "build" / "probes"
 AT_ONCE = 100
 
 
@@ -129,7 +129,7 @@ def page(number: int, odd: bool = False) -> str:
 def run(first: int, count: int, odd: bool) -> list[str]:
     pages = [page(n, odd) for n in range(first, first + count)]
     try:
-        p = subprocess.run([str(DUMP), "net"], input="\0".join(pages).encode(), capture_output=True, timeout=30 + count)
+        p = subprocess.run([str(PROBES), "layout", "net"], input="\0".join(pages).encode(), capture_output=True, timeout=30 + count)
     except subprocess.TimeoutExpired:
         return [f"{first} to {first + count - 1}: no answer"]
     if p.returncode not in (0, 1):

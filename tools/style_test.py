@@ -3,7 +3,7 @@
 
   python3 -I tools/style_test.py DUMP CHROMIUM PAGE.html... [--show N]
 
-DUMP is the program of `blood build pdfblood.htmlstyle.main`, CHROMIUM a headless shell.
+DUMP is the program of `blood build pdfblood.probes.main`, CHROMIUM a headless shell.
 """
 import argparse
 import collections
@@ -79,7 +79,7 @@ def same(name, ours, theirs, element):
 
 def one(dump, browser, path):
     path = pathlib.Path(path).resolve()
-    done = subprocess.run([dump, path], capture_output=True, timeout=60)
+    done = subprocess.run([dump, "style", path], capture_output=True, timeout=60)
     if done.returncode:
         return path, None, done.stderr.decode(errors="replace")
     ours = [json.loads(line) for line in done.stdout.decode("utf-8", "replace").splitlines()]

@@ -10,9 +10,9 @@ import time
 import unicodedata
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from processes import BIN, ROOT
+from processes import BIN, MADE
 
-WORK = ROOT / "build" / "links"
+WORK = MADE / "links"
 # Helvetica, from the space to the tilde, in thousandths
 WIDTHS = [
     278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, *[556] * 10, 278, 278, 584, 584, 584, 556, 1015,
