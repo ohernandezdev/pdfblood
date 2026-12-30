@@ -38,6 +38,69 @@ TOOLS = {
         ('html-a-pdf', 'HTML a PDF', 'Imprime una página de HTML y CSS en PDF. Edita el ejemplo, pega tu código o arrastra un archivo HTML.', 'Crear PDF',
          '¿Puedo imprimir una URL?', 'Guarda primero el HTML. Los scripts no se ejecutan y los enlaces externos no se descargan. Incluye el CSS en una etiqueta style y las imágenes como URL de datos.',
          '¿Cómo ajusto los márgenes?', 'Escribe @page { size: A4; margin: 20mm } en una etiqueta style. Usa break-before: page en un título para empezar otra hoja.')),
+    'photo': ('''printf '%s' '<img src="photo.jpg" style="max-width:100%;max-height:250mm">' | pdfblood from-html - -o photo.pdf''', 5,
+        ('jpg-to-pdf', 'JPG to PDF', 'Put a JPEG photograph on an A4 sheet. Fit the full picture inside the margins and save it as a PDF.', 'Make PDF',
+         'Will my picture be cropped?', 'The image keeps its proportions. A wide photo leaves more blank paper below it.',
+         'Can I put several photos together?', 'Make a PDF from each photo, then join them with Merge PDFs. You can decide the order before saving.'),
+        ('jpg-a-pdf', 'JPG a PDF', 'Coloca una foto JPEG en una hoja A4. Encaja la imagen completa entre los márgenes y guárdala en PDF.', 'Crear PDF',
+         '¿Se recorta la foto?', 'La imagen conserva sus proporciones. Una foto horizontal deja más papel en blanco debajo.',
+         '¿Puedo juntar varias fotos?', 'Crea un PDF de cada foto y usa Unir PDF. Puedes decidir el orden antes de guardar.')),
+    'render': ('pdftoppm -jpeg -scale-to 1800 input.pdf page', 10,
+        ('pdf-to-jpg', 'PDF to JPG', 'Turn each page into a JPEG picture, including its text and drawings. Choose the pages you want to download.', 'Make JPGs',
+         'How big is the picture?', 'The long side is 1,800 pixels. The tool draws up to 20 pages at a time. Split a longer document first.',
+         'Can I save the original photos?', 'Use Extract images for the actual pictures. A JPG of the page includes everything around them. The desktop command uses Poppler.'),
+        ('pdf-a-jpg', 'PDF a JPG', 'Convierte cada página en una imagen JPEG con sus textos y dibujos. Elige las páginas que quieres descargar.', 'Crear JPG',
+         '¿Qué tamaño tiene la imagen?', 'El lado largo mide 1800 píxeles. La herramienta dibuja hasta 20 páginas. Divide primero los documentos más largos.',
+         '¿Puedo guardar las fotos originales?', 'Usa Extraer imágenes para sacar las fotos. El JPG de la página incluye todo lo que las rodea. El comando de escritorio usa Poppler.')),
+    'split': ('split input.pdf -o pages', 10,
+        ('split-pdf', 'Split PDF', 'Separate a PDF into individual pages. Download just the sheets you need as independent PDFs.', 'Split PDF',
+         'Can I keep a few pages together?', 'Use Reorder pages and enter a range such as 2-4 to save those three pages in a single document.',
+         'What happens to my original?', 'It stays intact. Each link downloads a new PDF. For more than 100 pages, use the desktop command.'),
+        ('dividir-pdf', 'Dividir PDF', 'Separa un PDF en páginas individuales. Descarga solo las hojas que necesites como PDF independientes.', 'Dividir PDF',
+         '¿Puedo conservar varias páginas juntas?', 'Usa Reordenar páginas y escribe un intervalo como 2-4 para guardar las tres páginas en un documento.',
+         '¿Qué pasa con el original?', 'Se conserva intacto. Cada enlace descarga un nuevo PDF. Para más de 100 páginas usa el comando de escritorio.')),
+    'rotate': ('rotate input.pdf --by 90 -o turned.pdf', 10,
+        ('rotate-pdf', 'Rotate PDF', 'Turn a sideways scan upright. Choose a clockwise angle for the whole document or only the pages that need it.', 'Rotate PDF',
+         'How do I turn a page left?', 'Choose 270° clockwise for a quarter turn to the left. Choose 180° for an upside-down page.',
+         'Where do I start counting?', 'Count the cover as page 1. Leave the page box empty to turn every sheet.'),
+        ('girar-pdf', 'Girar PDF', 'Endereza un escaneo. Elige un ángulo en sentido horario para todo el documento o solo las páginas que necesites.', 'Girar PDF',
+         '¿Cómo giro una hoja a la izquierda?', 'Elige 270° en sentido horario para girar un cuarto de vuelta a la izquierda. Usa 180° si la hoja está boca abajo.',
+         '¿Desde dónde cuento?', 'La portada es la página 1. Deja en blanco la casilla de páginas para girar todas las hojas.')),
+    'keep': ('pages input.pdf --keep 3,1-2 -o ordered.pdf', 10,
+        ('reorder-pdf', 'Reorder pages', 'Move the last sheet to the front or keep just one chapter. List the pages in the order you want.', 'Save pages',
+         'What does 3,1-2 mean?', 'The new file starts with page 3, then pages 1 and 2. Every page you leave out is omitted.',
+         'Do the printed page numbers change?', 'Numbers on the paper stay where they were. Count sheets from 1, including covers and blanks.'),
+        ('reordenar-pdf', 'Reordenar páginas', 'Pon la última hoja delante o conserva solo un capítulo. Indica las páginas en el orden que prefieras.', 'Guardar páginas',
+         '¿Qué significa 3,1-2?', 'El archivo empieza por la página 3, seguida de la 1 y la 2. Se omiten las páginas que no indiques.',
+         '¿Cambian los números impresos?', 'Se quedan donde estaban. Cuenta las hojas desde la 1, incluidas las portadas y las páginas en blanco.')),
+    'drop': ('pages input.pdf --drop 2 -o shorter.pdf', 10,
+        ('remove-pdf-pages', 'Remove pages', 'Leave out a blank sheet or a whole appendix. Keep the remaining pages in their original order.', 'Remove pages',
+         'How do I remove several pages?', 'Enter 2,5-7 to omit the second, fifth, sixth and seventh sheets. Keep at least one page.',
+         'Is this a way to hide private data?', 'Other pages, attachments or metadata may still contain it. Review the entire file before sharing.'),
+        ('eliminar-paginas-pdf', 'Eliminar páginas', 'Quita una hoja en blanco o un anexo entero. Conserva las demás páginas en su orden original.', 'Eliminar páginas',
+         '¿Cómo quito varias páginas?', 'Escribe 2,5-7 para omitir la segunda, quinta, sexta y séptima hoja. Conserva al menos una página.',
+         '¿Sirve para ocultar datos privados?', 'Pueden quedar en otras páginas, adjuntos o metadatos. Revisa todo el documento antes de compartirlo.')),
+    'images': ('images input.pdf -o pictures', 10,
+        ('extract-pdf-images', 'Extract images', 'Take the pictures out of a PDF. Save individual images without the text or margins around them.', 'Extract images',
+         'Why are some drawings missing?', 'Lines and shapes drawn by the PDF are not embedded pictures. Use PDF to JPG for the whole page.',
+         'What format will I get?', 'The engine can keep a JPEG or JPEG 2000, or write a PNG. A repeated picture may appear just once.'),
+        ('extraer-imagenes-pdf', 'Extraer imágenes', 'Saca las imágenes de un PDF. Guarda cada una sin el texto ni los márgenes que la rodean.', 'Extraer imágenes',
+         '¿Por qué faltan algunos dibujos?', 'Las líneas y formas dibujadas por el PDF no son imágenes incrustadas. Usa PDF a JPG para ver la página completa.',
+         '¿En qué formato se guardan?', 'El programa puede conservar un JPEG o JPEG 2000 o crear un PNG. Una imagen repetida puede aparecer una sola vez.')),
+    'tables': ('tables --csv input.pdf > tables.csv', 14,
+        ('pdf-to-csv', 'PDF to CSV', 'Copy tables from a PDF into a spreadsheet. Each row becomes a line in a CSV file.', 'Extract tables',
+         'What if there is more than one table?', 'A blank line separates tables. Check the columns against the PDF before you add up the figures.',
+         'How should I open the CSV?', 'Import it as UTF-8 with commas as separators. Treat cells as text. Formula-like values get an apostrophe to keep them as text.'),
+        ('pdf-a-csv', 'PDF a CSV', 'Lleva las tablas de un PDF a una hoja de cálculo. Cada fila ocupa una línea en el archivo CSV.', 'Extraer tablas',
+         '¿Y si hay varias tablas?', 'Una línea en blanco separa las tablas. Compara las columnas con el PDF antes de sumar las cifras.',
+         '¿Cómo abro el CSV?', 'Importa como UTF-8 y separa por comas. Lee las celdas como texto. Se añade un apóstrofo a los valores que parecen fórmulas.')),
+    'forms': ('form input.pdf --fill values.json -o filled.pdf', 10,
+        ('fill-pdf', 'Fill a PDF form', 'Read the fields in a PDF form, type your answers and save a filled copy. Keep the original for next time.', 'Save filled PDF',
+         'Why are there no fields?', 'A printed box or a scan may have no interactive field. Ask for the fillable PDF version.',
+         'Are the fields still editable?', 'Yes. Check the saved file before sending it. Calculations and form scripts do not run. The desktop command reads field names and values from JSON.'),
+        ('rellenar-pdf', 'Rellenar PDF', 'Lee los campos del formulario, escribe tus respuestas y guarda una copia. Conserva el original para la próxima vez.', 'Guardar PDF',
+         '¿Por qué no hay campos?', 'Una casilla dibujada o escaneada puede no ser interactiva. Pide la versión rellenable del PDF.',
+         '¿Puedo volver a editarlo?', 'Sí. Revisa el archivo antes de enviarlo. Los cálculos y scripts no se ejecutan. El comando de escritorio lee nombres y valores desde un archivo JSON.')),
 }
 
 
@@ -50,7 +113,7 @@ def page(tool, es, template):
         return spanish if es else en
 
     cmd, limit, en, spanish = TOOLS[tool]
-    slug, title, lead, action, q1, a1, q2, a2 = tr(en, spanish)
+    _, title, lead, action, q1, a1, q2, a2 = tr(en, spanish)
     base = '../../' if es else '../'
     url = ROOT + path(tool, es)
     other = path(tool, not es)
@@ -67,6 +130,10 @@ def page(tool, es, template):
     if tool == 'merge':
         choose = tr('Choose PDFs', 'Elegir archivos PDF')
         drop = tr('or drop two or more here', 'o arrastra dos o más aquí')
+    if tool == 'photo':
+        choose = tr('Choose JPG', 'Elegir JPG')
+        drop = tr('or drop a JPEG here', 'o arrastra aquí una imagen JPEG')
+        accept = '.jpg,.jpeg,image/jpeg'
     if tool == 'html':
         choose = tr('Open HTML file', 'Abrir archivo HTML')
         drop = tr('or drop it here', 'o arrástralo aquí')
@@ -75,11 +142,13 @@ def page(tool, es, template):
                   + tr('<h1>Print order 17</h1>\n<p>40 copies on cream paper.</p>',
                        '<h1>Pedido 17</h1>\n<p>40 copias en papel crema.</p>'))
         editor = f'<textarea id="html" aria-label="HTML" spellcheck="false" autocorrect="off" autocomplete="off">{escape(sample)}</textarea>'
+    desktop = 'Poppler' if tool == 'render' else 'pdfblood'
+    command = cmd if tool in ('render', 'photo') else 'pdfblood ' + cmd
     return template.substitute(
         lang=tr('en', 'es'), title=title, lead=escape(lead), tool=tool, base=base, url=url,
         en=ROOT + path(tool, False), es=ROOT + path(tool, True), schema=json.dumps(schema, ensure_ascii=False),
         other=base + other, language=tr('Español', 'English'), alternate=tr('es', 'en'),
-        more=tr('More tools', 'Más herramientas'), free=tr('Free PDF tools', 'Herramientas PDF gratis'),
+        more=tr('All tools', 'Herramientas'), free=tr('Free PDF tools', 'Herramientas PDF gratis'),
         number=f'{list(TOOLS).index(tool)+1:02}', limit=limit, links=links,
         promise=tr('Free. No account. No watermark.', 'Gratis. Sin cuenta. Sin marca de agua.'),
         privacy=tr('Your files stay on this device.', 'Tus archivos se quedan en este dispositivo.'),
@@ -87,9 +156,9 @@ def page(tool, es, template):
         total=tr(' total', ' en total') if tool == 'merge' else '',
         choose=choose, drop=drop, accept=accept, multiple='multiple' if tool == 'merge' else '',
         editor=editor, action=action, stop=tr('Stop', 'Detener'), reset=tr('Start over', 'Empezar de nuevo'),
-        batch=tr('Many files? Run pdfblood on your computer.', '¿Muchos archivos? Usa pdfblood en tu ordenador.'),
-        command=escape('pdfblood ' + cmd), copy=tr('Copy', 'Copiar'), q1=q1, a1=a1, q2=q2, a2=a2,
-        install=tr('Install', 'Instalar'), ready='' if editor else 'hidden')
+        batch=tr(f'Many files? Run {desktop} on your computer.', f'¿Muchos archivos? Usa {desktop} en tu ordenador.'),
+        command=escape(command), copy=tr('Copy', 'Copiar'), q1=q1, a1=a1, q2=q2, a2=a2,
+        install=tr('Install pdfblood', 'Instalar pdfblood') if tool != 'render' else '', ready='' if editor else 'hidden')
 
 
 def build():
@@ -101,6 +170,12 @@ def build():
             folder.mkdir(parents=True, exist_ok=True)
             (folder / 'index.html').write_text(page(tool, es, template))
             urls.append(ROOT + path(tool, es))
+    links = ''.join(f'<a href="{path(tool, False)}">{entry[2][1]}</a>' for tool, entry in TOOLS.items())
+    index = ('<section id="tools"><h2>Free PDF tools.</h2>'
+             '<p>Small enough to run in your browser. Your files stay on your device.</p>'
+             f'<nav aria-label="PDF tools">{links}</nav></section>')
+    home = OUT / 'index.html'
+    home.write_text(home.read_text().replace('<!-- tool index -->', index))
     sitemap = (OUT / 'sitemap.xml').read_text()
     if re.findall(r'<loc>(.*?)</loc>', sitemap) != urls:
         raise ValueError('Update site/sitemap.xml for the current tool list')
@@ -123,14 +198,17 @@ def build():
     static = ['style.css', 'tools.css', 'tools.js', 'bleed.svg', 'mark.svg', 'b.svg',
               'page.js', 'ink.js', 'press.js', 'motion.js', 'invoice.png',
               'engine/tools.js', 'engine/pdfblood.wasm']
+    # Only the JPG renderer needs the viewer. Keep it out of other tool downloads.
+    optional = ['/render.mjs', '/viewer/pdf.min.mjs', '/viewer/pdf.worker.min.mjs']
     static.extend('fonts/' + f.name for f in sorted((OUT / 'fonts').glob('*.woff2')))
     paths = [url[len(ROOT)-1:] for url in urls] + ['/' + f for f in static]
     sw = Path('scripts/site_sw.js').read_text()
     digest = hashlib.sha256((sw + json.dumps(paths)).encode())
-    for name in paths + ['/_headers']:
+    for name in paths + optional + ['/_headers']:
         file = OUT / name.lstrip('/')
         digest.update((file / 'index.html' if file.is_dir() else file).read_bytes())
-    (OUT / 'sw.js').write_text(f'const version = "{digest.hexdigest()}"\nconst paths = {json.dumps(paths)}\n' + sw)
+    (OUT / 'sw.js').write_text(f'const version = "{digest.hexdigest()}"\nconst paths = {json.dumps(paths)}\n'
+                               f'const optional = {json.dumps(optional)}\n' + sw)
 
 
 if __name__ == '__main__':

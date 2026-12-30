@@ -29,6 +29,13 @@ const messages = {
   ocr: tr('Scanned pages need OCR to recover their text.', 'Las páginas escaneadas necesitan OCR para recuperar el texto.'),
   partial: tr('Some content is missing. Compare with the original and run the command below for details.', 'Falta contenido. Compara con el original y ejecuta el comando de abajo para ver los detalles.'),
   note: tr('Check the result against the original. The command below gives details.', 'Revisa el resultado con el original. El comando de abajo da más detalles.'),
+  tooMany: tr('Too many pages, pictures or fields for this tool. Try a smaller document or use the command below.', 'Hay demasiadas páginas, imágenes o campos. Prueba con un documento más pequeño o usa el comando de abajo.'),
+  noTables: tr('No tables found. Check for selectable text and aligned columns.', 'No se encontraron tablas. Comprueba que el texto se pueda seleccionar y las columnas estén alineadas.'),
+  noImages: tr('No separate pictures found. Use PDF to JPG for a whole page.', 'No se encontraron imágenes independientes. Usa PDF a JPG para obtener una página completa.'),
+  noFields: tr('No editable fields found. Ask for the fillable PDF.', 'No hay campos editables. Pide la versión rellenable.'),
+  badField: tr('Check the values and try again. No fields were changed.', 'Revisa los valores e inténtalo de nuevo. No se ha modificado ningún campo.'),
+  bad_page_range: tr('Check the page numbers. Count from 1 and keep at least one page.', 'Revisa los números. Cuenta desde 1 y conserva al menos una página.'),
+  escaped: tr('An apostrophe protects formula-like cells. Import as text.', 'Se añadió un apóstrofo a las posibles fórmulas. Importa como texto.'),
   done: tr('Ready.', 'Listo.')
 }
 let engine, worker, timer, job = 0
@@ -52,18 +59,31 @@ async function offlinePages() {
     return true
   } catch { return false }
 }
+function prepareRenderer() {
+  return new Promise((resolve, reject) => {
+    const renderer = new Worker(new URL('../render.mjs', root), { type: 'module' })
+    renderer.onerror = () => { renderer.terminate(); reject(Error()) }
+    renderer.onmessage = event => {
+      if (event.data.ready) resolve({ renderer })
+    }
+  })
+}
 async function loadEngine() {
   // A browser may disable persistent storage or reject installation.
   const cached = await Promise.race([offlinePages(), new Promise(resolve => setTimeout(() => resolve(false), 10000))])
+  const prepared = tool === 'render' ? await prepareRenderer() : await prepareWasm()
+  get('offline').textContent = cached
+    ? tr('Ready offline. Turn off your network and try it.', 'Listo sin conexión. Desconecta la red y pruébalo.')
+    : tr('Keep this tab open. Turn off your network and try it.', 'Mantén la pestaña abierta. Desconecta la red y pruébalo.')
+  get('offline').dataset.ready = 'true'
+  return prepared
+}
+async function prepareWasm() {
   const [script, module] = await Promise.all([
     asset('tools.js').then(r => r.blob()),
     asset('pdfblood.wasm').then(async r => WebAssembly.compile(await r.arrayBuffer()))
   ])
   const url = URL.createObjectURL(new Blob([script], { type: 'text/javascript' }))
-  get('offline').textContent = cached
-    ? tr('Ready offline. Turn off your network and try it.', 'Listo sin conexión. Desconecta la red y pruébalo.')
-    : tr('Keep this tab open. Turn off your network and try it.', 'Mantén la pestaña abierta. Desconecta la red y pruébalo.')
-  get('offline').dataset.ready = 'true'
   return { url, module }
 }
 function prepare() {
@@ -76,16 +96,73 @@ function prepare() {
 if (window.requestIdleCallback) requestIdleCallback(prepare, { timeout: 1200 })
 else setTimeout(prepare, 0)
 
+const options = get('options')
+const pageTool = ['rotate', 'keep', 'drop'].includes(tool)
+let formInputs = []
+function field(label, values, multiline) {
+  const wrapper = document.createElement('label')
+  const control = document.createElement(values ? 'select' : multiline ? 'textarea' : 'input')
+  control.autocomplete = 'off'
+  control.spellcheck = false
+  control.setAttribute('autocorrect', 'off')
+  wrapper.textContent = label
+  if (values) for (const v of values) control.add(new Option(v, v))
+  wrapper.append(control)
+  options.append(wrapper)
+  return control
+}
+function pageControls() {
+  const angle = tool === 'rotate'
+  if (angle) field(tr('Clockwise', 'Sentido horario'), ['90°', '180°', '270°']).id = 'angle'
+  const label = angle ? tr('Pages (blank for all)', 'Páginas (en blanco para todas)')
+    : tool === 'keep' ? tr('Pages to keep, in order', 'Páginas que conservar, en orden') : tr('Pages to remove', 'Páginas que quitar')
+  const pages = field(label)
+  pages.id = 'pages'
+  pages.placeholder = tool === 'keep' ? '3,1-2' : '2,5-7'
+  pages.maxLength = 500
+  options.querySelector('input,select').focus()
+}
+function showFields({ fields, notes }) {
+  end()
+  get('terminal').hidden = true
+  statusLine.textContent = notes.map(k => messages[k]).join(' ')
+  formInputs = fields.map(f => {
+    const choices = f.otherValues ? null : f.allowed
+    const input = field(f.label && f.label !== f.name ? f.name + ' · ' + f.label : f.name,
+      choices ? ['', ...choices] : null, f.multiline)
+    if (f.maxLength > 0) input.maxLength = f.maxLength
+    if (Array.isArray(f.value)) {
+      input.multiple = true
+      for (const option of input.options) option.selected = f.value.includes(option.value)
+    } else input.value = f.value ?? ''
+    const read = () => input.multiple ? [...input.selectedOptions].map(o => o.value).filter(Boolean) : input.value
+    return { name: f.name, input, read, initial: JSON.stringify(read()) }
+  })
+  start.hidden = false
+  formInputs[0].input.focus()
+}
+function settings() {
+  if (pageTool) return { pages: get('pages').value.replace(/\s/g, ''), angle: parseInt(get('angle')?.value, 10) }
+  if (formInputs.length) {
+    const changed = formInputs.filter(f => JSON.stringify(f.read()) !== f.initial)
+    return { values: Object.fromEntries(changed.map(f => [f.name, f.read()])) }
+  }
+  return {}
+}
+
 function clearResult() {
   for (const url of downloads.splice(0)) URL.revokeObjectURL(url)
   get('result').replaceChildren()
   get('terminal').hidden = true
   statusLine.textContent = ''
 }
-function end() {
+function end(keepRenderer = false) {
   job++
   clearTimeout(timer)
-  worker?.terminate()
+  if (worker && !(tool === 'render' && keepRenderer)) {
+    worker.terminate()
+    if (tool === 'render') engine = null
+  }
   worker = null
   stopButton.hidden = true
   get('input').hidden = false
@@ -100,7 +177,7 @@ function error(code) {
   else start.focus({ preventScroll: true })
 }
 function finish({ outputs, notes }) {
-  end()
+  end(true)
   const report = [messages.done]
   if (tool === 'compress') {
     const before = sources[0].size
@@ -128,6 +205,8 @@ async function run() {
     if (!editor.value.trim()) return error('empty')
     if (new Blob([editor.value]).size > maxBytes) return error('large')
   } else if (sources.length < (merge ? 2 : 1)) return error('count')
+  const config = settings()
+  if (config.values && !Object.keys(config.values).length) return error('badField')
   const id = ++job
   get('input').hidden = reset.hidden = true
   get('sheet').classList.add('busy')
@@ -139,21 +218,24 @@ async function run() {
   if (id !== job) return
   if (!ready) return error('network')
   try {
-    worker = new Worker(ready.url)
+    worker = ready.renderer || new Worker(ready.url)
     worker.onerror = () => { if (id === job) error('invalid') }
     worker.onmessage = ({ data }) => {
       if (id !== job) return
-      if (data.step) statusLine.textContent = messages[data.step]
+      if (data.step) statusLine.textContent = messages[data.step] + (data.total ? ' ' + data.current + ' / ' + data.total : '')
+      else if (data.fields) showFields(data)
       else if (data.error) error(data.error)
       else finish(data)
     }
-    worker.postMessage({ module: ready.module, sources, tool, html: editor?.value })
+    worker.postMessage({ module: ready.module, sources, tool, settings: config, html: editor?.value })
   } catch { error('network') }
 }
 
 function queue() {
   clearResult()
   get('queue').replaceChildren()
+  options.replaceChildren()
+  formInputs = []
   for (const [i, file] of sources.entries()) {
     const row = document.createElement('li')
     const name = document.createElement('bdi')
@@ -209,7 +291,11 @@ async function selectFiles(list) {
   } else {
     sources = next
     queue()
-    if (!merge) run()
+    if (pageTool) pageControls()
+    else if (!merge) {
+      start.hidden = tool === 'forms'
+      run()
+    }
   }
 }
 start.onclick = run

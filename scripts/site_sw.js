@@ -1,5 +1,5 @@
 // The build prefixes a content version and an explicit list of public assets.
-// There is no runtime cache. Never store a request, a query or a local document.
+// Only fixed paths can be cached. Never store a visitor request or query.
 const prefix = 'pdfblood-static-'
 const cacheName = prefix + version
 const allowed = new Set(paths)
@@ -20,6 +20,15 @@ self.addEventListener('fetch', event => {
   if (request.method !== 'GET' || url.origin !== self.location.origin || url.search) return
   if (allowed.has(url.pathname)) {
     event.respondWith(caches.open(cacheName).then(cache => cache.match(url.pathname)).then(hit => hit || fetch(request)))
+  } else if (optional.includes(url.pathname)) {
+    event.respondWith((async () => {
+      const cache = await caches.open(cacheName)
+      const hit = await cache.match(url.pathname)
+      if (hit) return hit
+      const response = await fetch(url.pathname, { credentials: 'omit', redirect: 'error' })
+      if (response.ok) await cache.put(url.pathname, response.clone())
+      return response
+    })())
   } else if (allowed.has(url.pathname + '/')) {
     event.respondWith(Response.redirect(url.href + '/', 308))
   }

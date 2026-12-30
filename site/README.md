@@ -43,7 +43,8 @@ worker can be terminated and recreated after going offline.
 
 The tool pages install a service worker on idle or file selection. Its version
 covers the public asset manifest, its contents and headers. Only the manifest
-is cached at install, never a request made by a visitor. An open tab can still
+is cached at install. Three fixed viewer assets are cached when PDF to JPG
+first requests them. No visitor-supplied path, query or document is saved. An open tab can still
 work without persistent storage. The optional landing demo has its own lazy
 download. Use the root origin on localhost for testing, not a subdirectory.
 
@@ -53,6 +54,20 @@ The HTML input cap is 1 MiB to avoid large synchronous editor updates. Merge
 limits the queue to 50 files to keep it manageable with a keyboard. A file's
 structure can cost more memory than its size suggests. Stop terminates the
 worker, as does a 30 second timeout matching the landing demo.
+
+Run `python3 scripts/check_site.py` against the built tree. For a live check
+serve it at the root on 127.0.0.1 and run `node scripts/check_site.cjs chromium`
+(or firefox or webkit). Use playwright-core and its browser builds, qpdf,
+pdftoppm and the same pdfblood version as the page. PORT defaults to 8000.
+BROWSER_PATH and OUTPUT override the executable and evidence directory.
+The test generates the documents and compares offline downloads with native
+output. HTML uses the built-in font on both sides. PDF to JPG uses the
+bundled PDF.js in an isolated worker, and its JPEG dimensions are checked.
+The 1,800 pixel long edge keeps the output canvas below 13 MB. Up to 20
+JPGs or 100 page or picture links keep the download list manageable.
+The table exporter limits the accumulated text to 8 million code units
+and escapes formula prefixes for spreadsheet import. Form controls are
+limited to 100 fields with 500 choices in total to bound the DOM.
 
 ## Motion and measurements
 
