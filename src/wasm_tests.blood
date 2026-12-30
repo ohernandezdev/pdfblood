@@ -1,0 +1,93 @@
+// What the module for WebAssembly refuses: whatever its list does not name.
+namespace pdfblood
+
+/// Runs a command as the module does, over a file in memory: its status, what it said, and the names of the files it made.
+priv fn asked_here(words: Vec<str>) -> (u8, str, u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Env, std.sys.Tty, std.sys.Random, std.tasks.Tasks, Processes } {
+    let _ = try std.sys.Fs.make_dir_all("/out")
+    let _ = try std.sys.Fs.write("a.pdf", std.bytes.of_str("%PDF-1.4\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n3 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 99 99]>>\nendobj\ntrailer\n<</Size 4/Root 1 0 R>>\n%%EOF\n"))
+    let args: Vec<std.bytes.Bytes> = []
+    for w in words {
+        args.push(std.bytes.Bytes.from_vec(std.bytes.of_str(w)))
+    }
+    let status = run_here(args, .None)
+    let made = std.sys.Fs.list("/out") ?? []
+    (status, std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()), made.len())
+}
+
+priv fn is_known_here(name: str) -> bool {
+    KNOWN_HERE.any { row => row.0 == name }
+}
+
+test "the module runs no command that its list does not name" {
+    let refused: Vec<str> = []
+    for c in help_table() {
+        if c.name == NO_COMMAND || is_known_here(c.name) {
+            continue
+        }
+        refused.push(c.name.clone())
+        provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, NoRandom, NoTerminal, std.tasks.PoolTasks, Processes } {
+            let got = asked_here([c.name.clone(), "a.pdf", "-o", "/out/b.pdf"])
+            assert got.0 == exit_status(.UnsupportedFeature)
+            assert got.1.contains("${c.name} is not part of the WebAssembly version")
+            assert got.2 == 0
+            assert std.sys.Stdio.Capture.stdout_bytes().len() == 0
+        }
+    }
+    // whoever adds one of these to the list has to take it away here, and to say how it is tested
+    refused.sort()
+    assert std.text.join(refused, " ") == "completions decrypt encrypt pii redact"
+}
+
+test "the module runs what its list names, and refuses other options" {
+    let runs: [Vec<str>; 2] = [["rotate", "a.pdf", "--by", "90"], ["merge", "a.pdf", "a.pdf", "--force"]]
+    for words in runs {
+        provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, NoRandom, NoTerminal, std.tasks.PoolTasks, Processes } {
+            let whole = words.clone()
+            whole.push("-o")
+            whole.push("/out/b.pdf")
+            let got = asked_here(whole)
+            assert got.0 == 0 && got.2 == 1
+        }
+    }
+    let others: [Vec<str>; 4] = [["rotate", "a.pdf", "--by", "90", "--new-one"], ["merge", "a.pdf", "a.pdf", "--by-hand=secret"], ["compress", "a.pdf", "--password-file", "a.pdf"], ["text", "a.pdf", "--jobs", "2"]]
+    for words in others {
+        provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, NoRandom, NoTerminal, std.tasks.PoolTasks, Processes } {
+            let whole = words.clone()
+            if words[0] != "text" {
+                whole.push("-o")
+                whole.push("/out/b.pdf")
+            }
+            let got = asked_here(whole)
+            assert got.0 == exit_status(.UnsupportedFeature) && got.2 == 0
+            assert got.1.contains("not part of the WebAssembly version") && !got.1.contains("secret")
+        }
+    }
+}
+
+test "the options in the list of the module take values where those of the program do" {
+    let wrong: Vec<str> = []
+    for row in KNOWN_HERE {
+        for c in help_table() {
+            if c.name != row.0 {
+                continue
+            }
+            for o in c.options {
+                for name in o.names {
+                    let valued = row.1.split(" ").contains("$name=")
+                    let plain = row.1.split(" ").contains(name)
+                    if valued && o.value.len() == 0 || plain && o.value.len() > 0 {
+                        wrong.push("${c.name} $name")
+                    }
+                }
+            }
+            for word in row.1.split(" ") {
+                let name = word.replace("=", "")
+                if !(c.options.any { o => o.names.contains(name) }) {
+                    wrong.push("${c.name} has no $name")
+                }
+            }
+        }
+    }
+    // the library asks for the size of one page with it; the help does not say so
+    assert std.text.join(wrong, ", ") == "info has no --pages"
+}

@@ -47,8 +47,71 @@ priv layer NoTerminal: std.sys.Tty {
     }
 }
 
+/// What there is here: each command with its options, `=` behind those that take a value. Nothing else runs. A command that this function
+/// does not know could otherwise do something else than it says and call that a success, as `redact` once gave back a copy of the file.
+priv const KNOWN_HERE: [(str, str); 18] = [
+    ("read", "--pages= --find= --max-bytes= --links= --max-memory="),
+    ("text", "--pages= --json --jsonl --layout --crop= --set= --compat= --max-memory="),
+    ("words", "--pages= --json --jsonl --crop= --set= --compat= --max-memory="),
+    ("tables", "--pages= --json --jsonl --csv --crop= --set= --strategy= --compat= --max-memory="),
+    ("chars", "--pages= --json --jsonl --crop= --compat= --max-memory="),
+    ("markdown", "--pages= --json --jsonl --crop= --set= --strategy= --compat= --links= --max-memory="),
+    ("links", "--pages= --json --jsonl --crop= --compat= --max-memory="),
+    ("inspect", "--pages= --json --jsonl --compat= --look --max-memory="),
+    ("info", "--pages= --json --jsonl --compat= --max-memory="),
+    ("images", "--pages= --json -o= --output= --min-size= --force --compat= --max-memory="),
+    ("merge", "--pages= -o= --output= --force --json --max-memory="),
+    ("split", "--every= --ranges= --bookmarks --pages= -o= --output= --force --json --max-memory="),
+    ("rotate", "--by= --pages= -o= --output= --force --json --max-memory="),
+    ("pages", "--keep= --drop= -o= --output= --force --json --max-memory="),
+    ("form", "--set= --fill= --flatten --font= -o= --output= --force --json --max-memory="),
+    ("compress", "--for= --max-size= --decrypt --break-signatures --dry-run -o= --output= --force --json --max-memory="),
+    ("from-html", "--paper= --landscape --margin= --tagged --pdf-ua --base= --allow= -o= --output= --force --json --max-memory="),
+    ("--version", ""),
+]
+
+/// The first command or option that is not in that list, or nothing.
+priv fn unknown_here(args: Vec<std.bytes.Bytes>) -> Option<PdfError> {
+    let first: str = if args.len() > 0 { std.text.from_utf8_lossy(args[0].view_of()) } else { "a call without a command" }
+    let known: Option<Vec<str>> = .None
+    for row in KNOWN_HERE {
+        if row.0 == first {
+            known = .Some(row.1.split(" "))
+        }
+    }
+    let .Some(options) = known else { return .Some(PdfError.new(.UnsupportedFeature, "$first is not part of the WebAssembly version")) }
+    let i: u64 = 1
+    while i < args.len() {
+        let raw: [u8] = args[i].view_of()
+        i += 1
+        if same_bytes(raw, "--") {
+            return .None
+        }
+        if raw.len() < 2 || raw[0] != '-' {
+            continue
+        }
+        // without its value, which can be a secret
+        let word = std.text.from_utf8_lossy(raw)
+        let end = word.find("=") ?? word.len()
+        let name = word[..end].clone()
+        if options.contains("$name=") {
+            // the value is the next one, whatever it looks like
+            if end == word.len() {
+                i += 1
+            }
+        } else if !options.contains(name) {
+            return .Some(PdfError.new(.UnsupportedFeature, "$name of $first is not part of the WebAssembly version"))
+        }
+    }
+    .None
+}
+
 /// Runs one command over files that are in memory already; the exit status.
 priv fn run_here(args: Vec<std.bytes.Bytes>, password: Option<Vec<u8>>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Tty, std.sys.Random, std.tasks.Tasks, Processes } {
+    if unknown_here(args) is .Some(e) {
+        say_failure(e, "pdfblood")
+        return exit_status(e.code)
+    }
     let first = std.text.from_utf8_lossy(args[0].view_of())
     let status: u8 = 0
     if first == "--version" {
@@ -73,13 +136,20 @@ priv fn run_here(args: Vec<std.bytes.Bytes>, password: Option<Vec<u8>>) -> u8 ne
         }
     }
     if edit_command(first) is .Some(command) {
-        // a password needs random numbers of the system, which are not there, and a memory that nobody else looks into
-        if command == EDIT_ENCRYPT || command == EDIT_DECRYPT {
-            say_failure(PdfError.new(.UnsupportedFeature, "$first is not part of the WebAssembly version"), "pdfblood")
-            return exit_status(.UnsupportedFeature)
-        }
         let .Some(plan) = plan_edit(command, args, "pdfblood", 0, .None, mut status) else { return status }
-        return if command == EDIT_FORM { plan.run_form(plan.o, password) } else if command == EDIT_COMPRESS { plan.run_anew(plan.o, .None) } else { plan.work(plan.o, password, "pdfblood") }
+        if command == EDIT_FORM {
+            return plan.run_form(plan.o, password)
+        }
+        if command == EDIT_COMPRESS {
+            return plan.run_anew(plan.o, .None)
+        }
+        if command == EDIT_MERGE || command == EDIT_SPLIT || command == EDIT_ROTATE || command == EDIT_PAGES {
+            return plan.work(plan.o, password, "pdfblood")
+        }
+        // Not one of those that `work` knows, though the list above has it. `encrypt` and `decrypt` need random numbers of the system,
+        // which are not there, and a memory that nobody else looks into; `redact` is not tried here
+        say_failure(PdfError.new(.UnsupportedFeature, "$first is not part of the WebAssembly version"), "pdfblood")
+        return exit_status(.UnsupportedFeature)
     }
     match (try parse_options(args)) {
         .Ok(o) => {
