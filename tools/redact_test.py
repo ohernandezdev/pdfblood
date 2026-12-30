@@ -1616,6 +1616,10 @@ def test_same_name():
     both_ways("same name, told: rows between labels", both[:1], (), ("Vexmoor", "Harold"), 6, near)
     paper([(72, 740, 11, "Seen: Harold Vexmoor."), (72, 700, 11, "Mr. Vexmoor&Talmoor Ltd")])
     both_ways("same name: a firm of two", both[:1], ("Vexmoor",), ("Talmoor Ltd",))
+    # what is joined to a name and is none of it stays, also where no word behind it says so
+    for line, stay in (("Mr. Vexmoor&Talmoor came", "&Talmoor came"), ("Harold Vexmoor+Talmoor came", "+Talmoor came"), ("Harold Vexmoor-Term Residents", "-Term Residents")):
+        paper([(72, 740, 11, "Seen: Harold Vexmoor."), (72, 700, 11, line)])
+        both_ways(f"same name, joined: {line}", both[:1], ("Vexmoor",), (stay,))
     # somebody else, and words of the language
     for given, line in ((both[:1], "Brisa Vexmoor came"), (both[:1], "Vexmoor, Brisa came"), (both[:1], "B. Vexmoor came"), (["Will Grant"], "the clinic does grant this, and a grant is paid"), (["Jan Smith"], "Jane Smith came"), (both[1:], "Harold and Ann Talmoor")):
         paper([(72, 740, 11, f"1 {given[0]} 2"), (72, 700, 11, line)])
