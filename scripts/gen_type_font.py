@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes src/data/type_font.blood: the font inside the program, for computers without any.
+"""Writes pdfdata/src/type_font.blood: the font inside the program, for computers without any.
 
 Arimo Regular (the widths of Arial) with Latin, Greek and Cyrillic, without instructions, and a few signs of Noto Sans Symbols 2 put
 in. Both are under the SIL Open Font License; the result has a name of its own. Needs the Python package fonttools.
@@ -94,9 +94,9 @@ def main() -> None:
     font.save(out, reorderTables=True)
     data = out.getvalue()
     packed = zlib.compress(data, 9)
-    source = HEADER + f"namespace pdfblood\n\n/// The length of the font when it is unpacked.\npub const TYPE_FONT_SIZE: u64 = {len(data)}\n"
+    source = HEADER + f"namespace pdfdata\n\n/// The length of the font when it is unpacked.\npub const TYPE_FONT_SIZE: u64 = {len(data)}\n"
     source += byte_const("TYPE_FONT", packed).replace("const ", "pub const ", 1)
-    (ROOT / "src" / "data" / "type_font.blood").write_text(source)
+    (ROOT / "pdfdata" / "src" / "type_font.blood").write_text(source)
     print(f"{len(order)} glyphs, {len(data)} bytes, {len(packed)} packed; signs added: {len(added)}")
 
 
