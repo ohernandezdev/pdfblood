@@ -311,6 +311,11 @@ pub fn take_finds(mut doc: Document, tree: PageTree, list: Vec<Finding>, doubtfu
         } else if text is .Some(t) {
             what.strings.push(StringSpot { text: t.clone(), spans: f.spans.clone(), label: label.clone() })
         }
+        if f.kind == PII_MRZ && name_of_passport(value) is .Some(name) && !more.contains(letters_key(name)) {
+            for one in read_list([name.clone()], 1) {
+                names.push(RuleName { listed: one.clone(), label: if word.len() > 0 { "[$word]" } else { "[${kind_mark(PII_NAME)}]" }, keep: 0, kind: kind_name(PII_NAME) })
+            }
+        }
         if value.len() > 0 && goes_everywhere(f.kind, value, all) && !stays.contains(letters_key(value)) && !more.contains(letters_key(value)) {
             let keep: u64 = 0
             if f.rest.len() > 0 && !initials && value.ends_with(f.rest) {
@@ -332,6 +337,33 @@ pub fn take_finds(mut doc: Document, tree: PageTree, list: Vec<Finding>, doubtfu
             }
         }
     }
+}
+
+/// `VEXMOOR, QUILLON ANSELM` of `P<USAVEXMOOR<<QUILLON<ANSELM<<<`, or of the last line of an identity card.
+@inline(never)
+priv fn name_of_passport(value: str) -> Option<str> {
+    for line in value.split(" ") {
+        let sides = line.trim().split("<<")
+        if sides.len() < 2 {
+            continue
+        }
+        let last = sides[0].clone()
+        if last.starts_with("P") && last.len() > 5 && (last.byte(1) == '<' || line.len() == 44) {
+            last = last[5..].clone()
+        }
+        let given = sides[1].replace("<", " ").trim().clone()
+        let letters = for b in std.bytes.of_str("$last$given") {
+            if !(b >= 'A' && b <= 'Z' || b == '<' || b == ' ') {
+                break false
+            }
+        } else {
+            true
+        }
+        if letters && last.len() >= 2 && given.len() >= 2 {
+            return .Some("${last.replace("<", " ").trim()}, $given")
+        }
+    }
+    .None
 }
 
 /// `text` without the characters of `spans`, and `label` in the place of each.

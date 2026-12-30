@@ -44,6 +44,8 @@ pub const SIGN_TURN: u16 = 256
 pub const SIGN_LINE: u16 = 512
 /// A `<`, with which the lines for machines in passports fill the room between words.
 pub const SIGN_FILLER: u16 = 1024
+/// A hyphen or a low line: it parts words as a blank does, and holds them together in the name of a file.
+pub const SIGN_HYPHEN: u16 = 2048
 /// How long a line has to be for that, and how far the next one may be, in sizes of its letters.
 const LONG_LINE: f64 = 15.0
 const NEXT_LINE: f64 = 2.3
@@ -60,7 +62,9 @@ priv fn sign_kind(c: u32) -> u16 {
         SIGN_COLON
     } else if c == '\n' || c == '\r' || c == '\t' {
         if c == '\t' { SIGN_WIDE } else { SIGN_WIDE | SIGN_LINE }
-    } else if c == '\'' || c == 0x2019 || c == 0x2018 || c == '-' || c == 0xad || c == 0x2010 || c == 0x2011 || c <= 32 || c == 0xa0 || c >= 0x2000 && c <= 0x200f || c == 0x202f {
+    } else if c == '-' || c == '_' || c == 0x2010 || c == 0x2011 {
+        SIGN_HYPHEN
+    } else if c == '\'' || c == 0x2019 || c == 0x2018 || c == 0xad || c <= 32 || c == 0xa0 || c >= 0x2000 && c <= 0x200f || c == 0x202f {
         0
     } else {
         SIGN_ELSE
@@ -939,7 +943,7 @@ pub fn Wanted.is_in(w: Wanted, text: [u8]) -> bool {
     l.add(text, 0)
     let found = false
     w.each(l) { _a, _b, _which => found = true }
-    if !found && (w.addresses.len() > 0 && is_address(text) || w.alike.len() > 0 && has_alike(text)) {
+    if !found && (w.addresses.len() > 0 && (is_address(text) || is_file_name(text)) || w.alike.len() > 0 && has_alike(text)) {
         found = w.cleaned(std.text.from_utf8_lossy(text)) is .Some(_)
     }
     found
@@ -983,7 +987,7 @@ pub fn Wanted.taken_in(w: Wanted, text: str) -> Vec<u32> {
         }
     }
     let bytes = std.bytes.of_str(text)
-    if w.addresses.len() > 0 && is_address(bytes.view_of()) {
+    if w.addresses.len() > 0 && (is_address(bytes.view_of()) || is_file_name(bytes.view_of())) {
         w.addresses[0].each(l) { from, to, which =>
             let a = l.owners[from].to_u64()
             let b = l.owners[to - 1].to_u64() + 1
@@ -993,7 +997,7 @@ pub fn Wanted.taken_in(w: Wanted, text: str) -> Vec<u32> {
             while b + 1 < at.len() && text[at[b]..at[b + 1]].trim().len() > 0 {
                 b += 1
             }
-            if is_address(bytes.view_of()[at[a]..at[b]]) {
+            if is_address(bytes.view_of()[at[a]..at[b]]) || is_file_name(bytes.view_of()[at[a]..at[b]]) {
                 any = true
                 for k in a..b {
                     gone[k] = w.addresses[0].origin[which] + 1
@@ -2076,7 +2080,7 @@ pub fn Wanted.on_part(w: Wanted, page: PageContent, orders: PageOrders, cuts: bo
                     whole.push_bytes(char_text(page, order[k].to_u64()))
                 }
             }
-            if is_address(whole.view_of()) {
+            if is_address(whole.view_of()) || is_file_name(whole.view_of()) {
                 let origin = w.addresses[0].origin[text]
                 for k in a..b {
                     if order[k] < MARK_PIECE {
