@@ -144,6 +144,17 @@ UNLIKE += [
 MEANS = "<r:SpecifiedTradeSettlementPaymentMeans><r:TypeCode>58</r:TypeCode><r:PayeePartyCreditorFinancialAccount><r:IBANID>DE89370400440532013000</r:IBANID></r:PayeePartyCreditorFinancialAccount></r:SpecifiedTradeSettlementPaymentMeans>"
 INVOICE = INVOICE.replace("</r:InvoiceCurrencyCode>\n", f"</r:InvoiceCurrencyCode>{MEANS}\n", 1)
 
+# what pages of settled invoices say, as real firms could write it: whoever has a list of such words stops the next one
+SETTLED = [
+    "Bitte nicht überweisen, die Rechnung ist bereits bezahlt.", "Der Betrag wurde von Ihrem Konto abgebucht.", "Facture réglée par carte.", "Montant prélevé le 10/03/2026.", "Pagamento con carta di credito, addebitato il 05/03/2026.",
+    "Importo rimborsato sulla carta.", "Cobrado con tarjeta.", "Charged to Visa ending in 4242.", "Collected by Direct Debit. No payment is due.", "Balance due: nil", "Zahlbetrag: 0,00 €", "Paid in full",
+]
+# with an allowance that leaves nothing
+FREE = (INVOICE.replace("<r:ActualAmount>100.00", "<r:ActualAmount>1200.00").replace("</r:SpecifiedTradeAllowanceCharge>\n", "</r:SpecifiedTradeAllowanceCharge><r:SpecifiedTradeAllowanceCharge><r:ChargeIndicator><u:Indicator>false</u:Indicator></r:ChargeIndicator><r:ActualAmount>100.00</r:ActualAmount><r:Reason>Friends</r:Reason><r:CategoryTradeTax><r:TypeCode>VAT</r:TypeCode><r:CategoryCode>S</r:CategoryCode><r:RateApplicablePercent>7</r:RateApplicablePercent></r:CategoryTradeTax></r:SpecifiedTradeAllowanceCharge>\n")
+    .replace("<r:CalculatedAmount>7.00", "<r:CalculatedAmount>0.00").replace("<r:CalculatedAmount>209.00", "<r:CalculatedAmount>0.00").replace("<r:BasisAmount>100.00", "<r:BasisAmount>0.00").replace("<r:BasisAmount>1100.00", "<r:BasisAmount>0.00")
+    .replace("<r:AllowanceTotalAmount>100.00", "<r:AllowanceTotalAmount>1300.00").replace("<r:TaxBasisTotalAmount>1200.00", "<r:TaxBasisTotalAmount>0.00").replace(">216.00<", ">0.00<").replace("<r:GrandTotalAmount>1416.00", "<r:GrandTotalAmount>0.00")
+    .replace("<r:TotalPrepaidAmount>16.00", "<r:TotalPrepaidAmount>0.00").replace("<r:DuePayableAmount>1400.00", "<r:DuePayableAmount>0.00"))
+
 # XML that no other program reads, each with what is changed
 NOT_XML = [
     ("an empty line first", "<?xml", "\n<?xml"),
@@ -326,10 +337,18 @@ def main() -> None:
         check("the number as it is", "'R-2026/0042'" in said, said)
         paid = INVOICE.replace("<r:TotalPrepaidAmount>16.00", "<r:TotalPrepaidAmount>1416.00").replace("<r:DuePayableAmount>1400.00", "<r:DuePayableAmount>0.00")
         code, seen, said = bill(paid)
-        check("nothing to pay, and the page wants money", code == 6 and "to be paid is 0.00" in said, said)
-        for words in ("0,00 €", "bereits bezahlt"):
-            code, seen, said = bill(paid, SHEET.replace("1.400,00 €", words))
-            check(f"nothing to pay: {words}", code == 0, said)
+        # the page may be settled or the XML wrong: nobody can tell, so it is a note and stops nobody
+        note = "note: the XML says that nothing is left to pay, and the page shows 1416.00 and no 0.00: see that both are meant"
+        check("nothing to pay, and the page wants money", code == 0 and seen["differs"] == [] and note in said and "warning" not in said, (code, said))
+        for words in SETTLED:
+            code, seen, said = bill(paid, SHEET.replace("<tr><td>Zu zahlen<td><td>1.400,00 €", "").replace("</table>", f"</table><p>{words}"))
+            check(f"settled: {words}", code == 0 and seen["differs"] == [] and (note in said) == ("0,00" not in words) and "warning" not in said, (code, said))
+        code, seen, said = bill(paid, SHEET.replace("1.416,00", "1.461,00"))
+        check("settled, with another total", code == 6 and len(seen["differs"]) == 1 and "total with tax is 1416.00" in seen["differs"][0] and "the page shows no 0.00" in said, (code, said))
+        code, seen, said = bill(FREE, "<h1>Rechnung R-2026/0042</h1><p>5. März 2026<p>Tee 7 % 100,00 €, Arbeit 19 % 1.200,00 €, Rabatt -1.300,00 €<p>Diese Rechnung ist für Sie kostenlos.")
+        check("nothing at all to pay", code == 0 and seen["differs"] == [] and "nothing is left to pay, and the page shows no 0.00" in said, (code, seen, said))
+        code, seen, said = bill(paid, SHEET.replace("5. März 2026", "03/05/2026"))
+        check("two notes", code == 0 and note in said and "the month first" in said, said)
         code, seen, said = bill(INVOICE.replace("<r:BasisAmount>1100.00", "<r:BasisAmount>1105.00"))
         check("the amount under a rate", code == 6 and "BR-S-08" in said and "make 1100.00" in said, said)
         code, seen, said = bill(INVOICE.replace("urn:cen.eu:en16931:2017", "urn:cen.eu:en16931:2017#conformant#urn:factur-x.eu:1p0:extended").replace("<r:LineTotalAmount>1300.00", "<r:LineTotalAmount>9300.00"))

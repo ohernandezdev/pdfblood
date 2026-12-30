@@ -22,9 +22,6 @@ priv const MONTHS: [str; 12] = [
 /// Words between the parts of a date.
 priv const FILLERS: str = " de del di do of the den der le du dell er st nd rd th am r º ª . 年 月 日 "
 
-/// Words for an invoice that has been paid already, or how they begin.
-priv const PAID: str = "paid bezahlt beglichen erhalten payé acquitt pagad pagat pagament saldat betaald voldaan zapłacon opłacon uhrazen zaplacen fizetve kiegyenl betalt betald plaćen maksettu achitat"
-
 /// Signs for money beside the codes. Several countries call theirs by the same sign.
 priv const MONEY: [(str, str); 23] = [
     ("EUR", "€ euro"), ("GBP", "£"), ("USD", "$ us$"), ("CHF", "fr. sfr"), ("PLN", "zł zl"), ("CZK", "kč kc"), ("HUF", "ft"), ("SEK", "kr"), ("NOK", "kr"),
@@ -290,25 +287,6 @@ priv fn is_page_letter(d: [u8], i: u64) -> bool {
     d[i] >= 'a' && d[i] <= 'z' || d[i] >= 0xc3 && d[i] != 0xe2 || d[i] >= 0x80 && d[i] < 0xc0 && i > 0 && (d[i - 1] >= 0xc3 && d[i - 1] < 0xe0)
 }
 
-/// Whether the page says that it has been paid.
-priv fn says_paid(d: [u8]) -> bool {
-    for w in PAID.split(" ") {
-        let from: u64 = 0
-        loop {
-            let i = std.bytes.find(d, from, d.len(), w)
-            if i >= d.len() {
-                break
-            }
-            // what is to be paid is not
-            if (i == 0 || !is_word_byte(d[i - 1])) && !(i >= 3 && d[i - 3..i].eq("be ")) {
-                return true
-            }
-            from = i + 1
-        }
-    }
-    false
-}
-
 /// Whether the page names an account: by the word, or by a number that is one.
 priv fn names_account(d: [u8]) -> bool {
     if stands_alone(d, b"iban") {
@@ -335,8 +313,8 @@ priv fn names_account(d: [u8]) -> bool {
 }
 
 /// What the XML says and the page does not show, a line for each. `text` holds what is painted, with a line end between pieces that do
-/// not touch. `hint` gets what may be right and may be misread.
-pub fn Invoice.unlike(v: Invoice, text: [u8], mut hint: str) -> Vec<str> {
+/// not touch. `hints` gets what may be right and is worth a look.
+pub fn Invoice.unlike(v: Invoice, text: [u8], mut hints: Vec<str>) -> Vec<str> {
     let out: Vec<str> = []
     let page = plain_words(text)
     let d: [u8] = page.view_of()
@@ -355,15 +333,20 @@ pub fn Invoice.unlike(v: Invoice, text: [u8], mut hint: str) -> Vec<str> {
             .Yes => {}
             .No => out.push("the date is $day in the XML, and does not stand on the page")
             .Exchanged => out.push("the date is $day in the XML, and stands on the page with day and month exchanged, which is ${v.date.year}-${two_figures(v.date.day)}-${two_figures(v.date.month)}")
-            .MonthFirst => hint = "the date of the invoice is $day in the XML, and the page writes the month first: most countries read that as ${v.date.year}-${two_figures(v.date.day)}-${two_figures(v.date.month)}"
+            .MonthFirst => hints.push("the date of the invoice is $day in the XML, and the page writes the month first: most countries read that as ${v.date.year}-${two_figures(v.date.day)}-${two_figures(v.date.month)}")
         }
     }
     let amounts: [(str, Option<i64>); 4] = [("total with tax", v.total), ("total without tax", v.net), ("tax", v.tax), ("amount to be paid", v.due)]
     for i in 0u64..4 {
-        // an invoice without tax has no line for it, and one that has been paid may say so in words
-        if amounts[i].1 is .Some(a) && !(a == 0 && (i is 1 | 2 || i == 3 && says_paid(d))) && !(i == 3 && v.total is .Some(t) && t == a) && !shows_amount(d, a) {
+        // a page need not have a line for what is nothing
+        if amounts[i].1 is .Some(a) && a != 0 && !(i == 3 && v.total is .Some(t) && t == a) && !shows_amount(d, a) {
             out.push("the ${amounts[i].0} is ${amount_words(a)} in the XML, and does not stand on the page")
         }
+    }
+    if v.due is .Some(a) && a == 0 && !shows_amount(d, 0) {
+        // it may be settled, which there are too many ways to say, or the program that made the XML is wrong
+        let seen = if v.total is .Some(t) && t != 0 && shows_amount(d, t) { "shows ${amount_words(t)} and no 0.00" } else { "shows no 0.00" }
+        hints.push("the XML says that nothing is left to pay, and the page $seen: see that both are meant")
     }
     for r in v.rates {
         if r != 0 && !shows_amount(d, r) {
@@ -443,13 +426,12 @@ test "money on a page" {
     assert !shows_money(plain_words("kraft"), "SEK") && !shows_money(plain_words("neurology"), "EUR") && !shows_money(plain_words("zlin 5"), "PLN")
 }
 
-test "paid, and the account to pay to" {
-    assert says_paid(plain_words("Bereits bezahlt am 3.")) && says_paid(plain_words("PAID IN FULL")) && !says_paid(plain_words("Amount to be paid: 5")) && !says_paid("unpaid")
+test "the account to pay to" {
     assert names_account(plain_words("Konto DE89 3704 0044 0532 0130 00 bei")) && names_account("iban:") && !names_account(plain_words("DE89 3704 0044 0532 0130 01")) && !names_account("rechnung 2026")
     assert !names_account("versand nach libanon") && !names_account("liban") && names_account("iban-nr. 5") && names_account(plain_words("DE89-3704-0044-0532-0130-00")) && names_account(plain_words("de89.3704.0044.0532.0130.00"))
     let v = Invoice { accounts: ["DE89370400440532013000"] }
-    let hint: str = ""
-    assert v.unlike("IBAN DE89 3704 0044\n0532 0130 00", mut hint).len() == 0 && v.unlike("no account here", mut hint).len() == 0
-    assert v.unlike("IBAN DE89-3704-0044-0532-0130-00", mut hint).len() == 0 && v.unlike("IBAN DE89.3704.0044.0532.0130.00", mut hint).len() == 0 && v.unlike("IBAN DE89-3704-0044-0532-0130-01", mut hint).len() == 1
-    assert v.unlike("IBAN GB82 WEST 1234 5698 7654 32", mut hint).len() == 1
+    let hints: Vec<str> = []
+    assert v.unlike("IBAN DE89 3704 0044\n0532 0130 00", mut hints).len() == 0 && v.unlike("no account here", mut hints).len() == 0
+    assert v.unlike("IBAN DE89-3704-0044-0532-0130-00", mut hints).len() == 0 && v.unlike("IBAN DE89.3704.0044.0532.0130.00", mut hints).len() == 0 && v.unlike("IBAN DE89-3704-0044-0532-0130-01", mut hints).len() == 1
+    assert v.unlike("IBAN GB82 WEST 1234 5698 7654 32", mut hints).len() == 1
 }
