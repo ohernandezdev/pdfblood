@@ -50,7 +50,10 @@ pub const SIGN_HYPHEN: u16 = 2048
 pub const SIGN_PIECE: u16 = 4096
 /// How long a line has to be for that, and how far the next one may be, in sizes of its letters.
 const LONG_LINE: f64 = 15.0
-const NEXT_LINE: f64 = 2.3
+/// Or how many words it has to have, and how long it has to be then: a line of a narrow column.
+const LINE_WORDS: u64 = 4
+const SHORT_LINE: f64 = 8.0
+const NEXT_LINE: f64 = 2.7
 
 /// What a sign or a blank between two letters says.
 priv fn sign_kind(c: u32) -> u16 {
@@ -1423,8 +1426,10 @@ priv fn with_gutters(cells: LineRuns) -> LineRuns {
                 same += 1
             }
         }
-        // a wide gap with nothing like it near is a place that something was taken from, or a form's: its line is one
-        if same >= (if wide && !marked { 1 } else { GUTTER_LINES }) {
+        // a wide gap with nothing like it near is a place that something was taken from, or a form's: its line is one. But the last line of a column can
+        // stand by itself beside a long one
+        let p = cells.runs[i - 1]
+        if same >= (if wide && !marked { 1 } else { GUTTER_LINES }) || wide && !marked && p.end - out.runs[last - 1].start > SHORT_LINE * r.size && ends_columns(cells, firsts, line, r) {
             out.runs.push(r)
         } else {
             let q = out.runs[last - 1]
@@ -1438,6 +1443,27 @@ priv fn with_gutters(cells: LineRuns) -> LineRuns {
         }
     }
     out
+}
+
+/// Whether no line near goes on over the place before `r`, and at least three end before it.
+@inline(never)
+priv fn ends_columns(cells: LineRuns, firsts: Vec<u64>, line: u64, r: LineRun) -> bool {
+    let before: u64 = 0
+    for other in (if line > GUTTER_REACH { line - GUTTER_REACH } else { 0 })..std.num.min(firsts.len(), line + GUTTER_REACH + 1) {
+        let end = if other + 1 < firsts.len() { firsts[other + 1] } else { cells.runs.len() }
+        let left = false
+        for k in firsts[other]..(if other == line { firsts[other] } else { end }) {
+            let q = cells.runs[k]
+            if q.direction == r.direction && q.start < r.start - 0.6 * r.size {
+                if q.end > r.start - 0.1 * r.size {
+                    return false
+                }
+                left = left || q.end - q.start > SHORT_LINE * r.size
+            }
+        }
+        before += if left { 1 } else { 0 }
+    }
+    before >= GUTTER_LINES
 }
 
 /// Whether a raised number fills the gap between `start` and `r`: the mark of a note, which has a line of its own.
@@ -1702,6 +1728,11 @@ const NARROW_BLANK: f64 = 0.09
 /// A gap from here on, in sizes, is one between cells, and not a blank.
 const WIDE_SPACE: f64 = 0.7
 
+/// Whether a line goes on in the next one: a cell of a table is shorter.
+priv fn is_full_line(long: f64, size: f64, words: u64) -> bool {
+    long > LONG_LINE * size || words >= LINE_WORDS && long > SHORT_LINE * size
+}
+
 /// The letters of a page in one of its orders. A gap of a sixth of the size parts words, as nobody spaces letters so far
 /// but in titles and boxes, whose letters are found all the same. The owners are places in `order`.
 @inline(never)
@@ -1719,11 +1750,12 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
     let usual = 0.0
     let before: u64 = 0
     let last: Char = if page.chars.len() > 0 { page.chars[0] } else { return }
-    // where the line at hand begins
+    // where the line at hand begins, and how many words it has so far
     let begins = 0.0
+    let words: u64 = 0
     for k in 0..order.len() {
         let i = order[k]
-        if l.flows && i == NEXT_PIECE && have && line_place(last).1 - begins > LONG_LINE * em_of(last) {
+        if l.flows && i == NEXT_PIECE && have && is_full_line(line_place(last).1 - begins, em_of(last), words) {
             l.signs |= SIGN_TURN
         }
         if i >= MARK_PIECE {
@@ -1758,10 +1790,11 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
                 let far = c.direction != last.direction || std.f64.abs(b.2 - a.2) > SAME_LINE * em_of(c) || b.0 - a.1 > WIDE_SPACE * em_of(c) || a.1 - b.0 > OVERLAP * em_of(c)
                 l.signs |= if far { SIGN_WIDE } else { 0 }
                 let down = (b.2 - a.2) / std.f64.max(em_of(c), 0.1)
-                l.signs |= if c.direction == last.direction && down > SAME_LINE && down < NEXT_LINE && a.1 - begins > LONG_LINE * em_of(c) { SIGN_TURN } else { 0 }
+                l.signs |= if c.direction == last.direction && down > SAME_LINE && down < NEXT_LINE && is_full_line(a.1 - begins, em_of(c), words) { SIGN_TURN } else { 0 }
                 if c.direction != last.direction || std.f64.abs(b.2 - a.2) > SAME_LINE * em_of(c) {
                     l.signs |= SIGN_LINE
                     begins = b.0
+                    words = 0
                 }
             } else {
                 // a narrow blank counts where the letters before it stand close
@@ -1781,11 +1814,13 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
             // `(cid:3)`: its font does not say what it is, and between two words it is a blank
             l.apart = true
         } else {
+            words += if l.apart && !is_blank(text) { 1 } else { 0 }
             l.add(text, k.to_u32())
         }
         if !have && !(l.flows && l.codes.len() > 0 && last.direction == c.direction && std.f64.abs(line_place(last).2 - line_place(c).2) < SAME_LINE * em_of(c) && line_place(c).0 > begins) {
             // a line with wide gaps is still one line
             begins = line_place(c).0
+            words = 1
         }
         last = c
         before = i.to_u64()
@@ -1794,6 +1829,43 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
     if l.fillers {
         l.part_passport_lines()
     }
+}
+
+/// Whether some long line of a page begins behind the end of another: in one column the head comes first and the foot last by themselves.
+priv fn has_columns(lines: LineRuns) -> bool {
+    let start = 0.0 - 1000000000.0f64
+    let end = 1000000000.0f64
+    for r in lines.runs {
+        if r.direction == 0 && r.end - r.start > SHORT_LINE * r.size {
+            start = std.f64.max(start, r.start)
+            end = std.f64.min(end, r.end)
+        }
+    }
+    start > end
+}
+
+/// The first line of the page and the last one, as far as they stand apart from the text: further from it than the next two lines from each other.
+@inline(never)
+priv fn edge_lines(lines: LineRuns, letters: Vec<u64>) -> Vec<u32> {
+    // the lines with letters, by their number, from the top
+    let list: Vec<LineRun> = []
+    for r in lines.runs {
+        if r.direction == 0 && letters[r.line.to_u64()] > 0 && (list.len() == 0 || list[list.len() - 1].line != r.line) {
+            list.push(r)
+        }
+    }
+    let out: Vec<u32> = []
+    let n = list.len()
+    if n < 5 {
+        return out
+    }
+    for (a, b, c) in [(0u64, 1u64, 2u64), (n - 1, n - 2, n - 3)] {
+        let gap = std.f64.abs(list[a].base - list[b].base)
+        if gap > 1.5 * std.f64.max(list[a].size, list[b].size) && gap > 1.3 * std.f64.abs(list[b].base - list[c].base) {
+            out.push(list[a].line)
+        }
+    }
+    out
 }
 
 /// The lines of a page as its text goes on, for each of the sizes in which most of it is set: without notes at the foot, heads and captions of another size,
@@ -1828,19 +1900,35 @@ priv fn flowing_orders(page: PageContent, lines: LineRuns, most: u64) -> Vec<Vec
             sizes.push((r.size, n))
         }
     }
+    let edges = if has_columns(lines) { edge_lines(lines, all) } else { [] }
     let order = sorted_order(sizes.len()) { a, b => sizes[a].1 < sizes[b].1 }
     for k in 0..std.num.min(order.len(), most) {
         let size = sizes[order[k]].0
         let part = LineRuns { members: lines.members.clone() }
+        let apart: Vec<u64> = []
         for i in 0..lines.runs.len() {
             if all[lines.runs[i].line.to_u64()] > 0 && std.f64.abs(lines.runs[i].size - size) < 0.06 * lines.runs[i].size {
-                part.runs.push(lines.runs[i])
+                if edges.contains(lines.runs[i].line) {
+                    apart.push(i)
+                } else {
+                    part.runs.push(lines.runs[i])
+                }
             }
         }
-        if part.runs.len() == 0 {
+        if part.runs.len() + apart.len() == 0 {
             continue
         }
-        out.push(in_columns(page, down_columns(part)))
+        // a head or a foot is no part of the text between two columns: it comes behind all, and no text goes on into it
+        let list = in_columns(page, down_columns(part))
+        for i in apart {
+            if list.len() > 0 {
+                list.push(MARK_PIECE)
+            }
+            for k in lines.runs[i].from.to_u64()..lines.runs[i].to.to_u64() {
+                list.push(lines.members[k])
+            }
+        }
+        out.push(list)
     }
     out
 }
@@ -2504,6 +2592,40 @@ pub fn Wanted.over_pages(w: Wanted, a: PageEnds, b: PageEnds, each: (u64, [u32],
             }
         }
     }
+}
+
+/// Whether a first letter ends one page and a surname of the list begins the next, for a name that was not found whole yet.
+@inline(never)
+pub fn Wanted.has_short_over(w: Wanted, a: PageEnds, b: PageEnds) -> bool {
+    let waits = for p in w.people {
+        if !p.present {
+            break true
+        }
+    } else {
+        false
+    }
+    if !waits {
+        return false
+    }
+    for f in a.flows {
+        for g in b.flows {
+            let feet = a.text_ends(f.last, b)
+            let heads = b.text_ends(g.first, a)
+            if std.f64.abs(f.size - g.size) > 0.06 * f.size || feet.len() == 0 || heads.len() == 0 {
+                continue
+            }
+            let l = TextLetters {}
+            l.append(f.last[feet[0]].1)
+            let n = l.codes.len()
+            l.append(g.first[heads[0]].1)
+            let any = false
+            w.each_name(l) { kind, who, from, to => any = any || kind == DOUBT_INITIAL && !w.people[who].present && from < n && to > n }
+            if any {
+                return true
+            }
+        }
+    }
+    false
 }
 
 @inline(never)
