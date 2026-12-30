@@ -265,6 +265,12 @@ def main() -> None:
         font = small[5].replace(b"/ToUnicode", b"/FontDescriptor 7 0 R /ToUnicode")
         write(name, line(700, b"ABBA"), small | {5: font, 7: b"<< /Type /FontDescriptor /FontName /Arial /Flags 32 /FontFile2 8 0 R >>", 8: stream(program, b"/Length1 %d" % len(program))})
 
+    # a stray brace before text that has the other one
+    write("E61-stray-brace", line(700, b"kept") + b"{" + line(680, b"read on") + line(660, b"a } in it") + line(640, b"end"))
+
+    write("E62-open-dictionary", line(700, b"kept") + b"/P <</MCID 1 BDC " + line(680, b"gone"))
+    write("E63-open-array", line(700, b"kept") + b"BT /F1 12 Tf 72 680 Td [(gone) TJ ET ")
+
     # the codes of a composite font are not the numbers of its glyphs, and its map of characters goes by the codes; and one that a writer
     # made by the numbers all the same
     def composite(table: bytes) -> dict[int, bytes]:

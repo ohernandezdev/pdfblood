@@ -243,6 +243,7 @@ where pdfplumber differs from what a reader of the page would expect. `--compat 
 | `cmap-resync` | a byte that breaks a multibyte code starts the next one instead of being dropped with it |
 | `one-byte-maps` | character maps that write one byte for a character, or the ends of a range in different lengths, are read |
 | `inline-images` | an image inside the content ends where its size or its filter says, so what follows is not lost |
+| `braces` | a stray `{` in the content of a page is skipped by itself, and reported; pdfplumber leaves out all up to the next `}` |
 | `broken-flate` | of a page whose compressed content breaks off, the part before the break is read; it is still reported |
 | `state-font` | a font set through a graphics state (`gs`) counts |
 | `layers` | what is on a layer that is switched off when the file is opened is left out, and standard error says how much |

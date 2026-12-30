@@ -759,6 +759,10 @@ def engine_cases() -> None:
     text("E56-glyph-names", "Rocket and Spacecraft")
     check("E57 a guess is not made", "ocket" not in run("E57-names-unproved", "text")[1], run("E57-names-unproved", "text"))
     text("E59-names-repeat", "Rocket\u2019s")
+    text("E61-stray-brace", "kept\nread on\na } in it\nend", "kept", status=6, error="damaged_stream")
+    for name in ("E62-open-dictionary", "E63-open-array"):
+        code, out, err = run(name, "text")
+        check(f"{name} says that something is missing", code == 6 and "kept" in out and "damaged_stream" in err, (code, out, err))
     text("E60-glyph-codes", "Rocket and Spacecraft")
     text("E58-font-outside", "Rocket and Spacecraft")
     text("E35-no-content", "", "")
