@@ -1193,6 +1193,23 @@ def test_same_instant():
         check(f"a directory made in the same instant, {command}", r.returncode == 0 and (command == "images" or len(os.listdir(WORK / "made")) == 2), r.stderr)
 
 
+def test_removal_that_fails():
+    """The system refuses for a moment to take away the name under which a part was written; strace has it do so, three times in a row."""
+    tracer = shutil.which("strace")
+    book(6).write("held.pdf")
+
+    def held(times, *args):
+        return subprocess.run([tracer, "-f", "-o", os.devnull, "-e", "trace=unlink,unlinkat", "-e", f"inject=unlink,unlinkat:error=EBUSY:when={times}", BIN, *args],
+                              cwd=WORK, capture_output=True, timeout=60)
+
+    if not tracer or held(1000, "info", "held.pdf").returncode != 0:
+        print("NOT TRIED: a removal that the system refuses, which needs strace")
+        return
+    r = held("2..4", "split", "held.pdf", "-o", "held")
+    names = sorted(os.listdir(WORK / "held"))
+    check("a split goes on when a removal fails for a moment", r.returncode == 0 and len(names) == 6 and not any(n.startswith(".pdfblood") for n in names), (r.returncode, r.stderr, names))
+
+
 def test_stopped_split():
     """A split that is stopped leaves complete parts and nothing else."""
     book(1500).write("stop.pdf")
