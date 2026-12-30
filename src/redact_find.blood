@@ -1068,8 +1068,6 @@ pub struct PageOrders {
     texts: PageTexts = PageTexts {}
     /// The characters that are in one of the lists from `flows` on: of the others nobody else says what goes on behind them.
     known: Vec<bool> = []
-    /// For each of those the next one with a letter.
-    follow: Vec<u32> = []
     /// The letters of each, once they are read.
     letters: Vec<TextLetters> = []
 }
@@ -1117,12 +1115,6 @@ priv fn PageOrders.join_unknown(o: PageOrders, which: u64, mut l: TextLetters) {
             let i = list[l.owners[k].to_u64()]
             if i >= MARK_PIECE || i.to_u64() >= o.known.len() || !o.known[i.to_u64()] {
                 l.marks[k] = l.marks[k] & ~SIGN_PIECE
-            }
-        } else if k > 0 && l.marks[k] & SIGN_TURN != 0 {
-            // running text ends its line here, and its own order says that it goes on in another place
-            let (p, i) = (list[l.owners[k - 1].to_u64()], list[l.owners[k].to_u64()])
-            if p < MARK_PIECE && i < MARK_PIECE && p.to_u64() < o.known.len() && o.known[p.to_u64()] && i.to_u64() < o.known.len() && o.known[i.to_u64()] && o.follow[p.to_u64()] != i {
-                l.marks[k] = l.marks[k] & ~SIGN_TURN | SIGN_PIECE
             }
         }
     }
@@ -1459,22 +1451,13 @@ pub fn marked_orders(page: PageContent, lines: LineRuns, marks: Vec<Box4>) -> Pa
     out.flows = out.lists.len()
     out.turned = turns
     out.known = Vec.filled(chars.len(), false)
-    out.follow = Vec.filled(chars.len(), NEXT_PIECE)
     out.texts = texts_of_page(page, with_gutters(cells, false, marks))
     for k in 0..std.num.min(out.texts.list.len(), MOST_FLOWS) {
         // also where it is the order across the page: that one parts what stands behind a wide gap, and this one knows that the text goes on
         let list = out.texts.list[k].1
-        let before: Option<u32> = .None
         for i in list {
-            if i >= MARK_PIECE {
-                continue
-            }
-            out.known[i.to_u64()] = true
-            if !is_blank(char_text(page, i.to_u64())) && !is_only_sign(char_text(page, i.to_u64())) {
-                if before is .Some(b) {
-                    out.follow[b.to_u64()] = i
-                }
-                before = .Some(i)
+            if i < MARK_PIECE {
+                out.known[i.to_u64()] = true
             }
         }
         out.lists.push(if turns { from_the_right(page, list) } else { list.clone() })
@@ -1518,18 +1501,23 @@ priv fn with_gutters(cells: LineRuns, wide_too: bool, marks: Vec<Box4>) -> LineR
         }
         let wide = r.start - cells.runs[i - 1].end > COLUMN_GAP * r.size && !gone
         let marked = line > 0 && has_mark(cells, firsts[line - 1], firsts[line], cells.runs[i - 1].end, r) || line + 1 < firsts.len() && has_mark(cells, firsts[line + 1], if line + 2 < firsts.len() { firsts[line + 2] } else { cells.runs.len() }, cells.runs[i - 1].end, r)
+        // as far up and down as no line goes on over the gap: in stretched lines gaps stand over each other by chance, and a heading or the words under a
+        // figure end the columns
         let same: u64 = 0
-        let crossed: u64 = 0
-        for other in (if line > GUTTER_REACH { line - GUTTER_REACH } else { 0 })..std.num.min(firsts.len(), line + GUTTER_REACH + 1) {
-            let end = if other + 1 < firsts.len() { firsts[other + 1] } else { cells.runs.len() }
-            if other != line && has_gap(cells, firsts[other], end, cells.runs[i - 1].end, r) {
-                same += 1
-            } else if other != line && !wide && goes_over(cells, firsts[other], end, (cells.runs[i - 1].end + r.start) * 0.5, r) {
-                crossed += 1
+        for down in [false, true] {
+            for step in 1..GUTTER_REACH + 1 {
+                if !down && step > line || down && line + step >= firsts.len() {
+                    break
+                }
+                let other = if down { line + step } else { line - step }
+                let end = if other + 1 < firsts.len() { firsts[other + 1] } else { cells.runs.len() }
+                if has_gap(cells, firsts[other], end, cells.runs[i - 1].end, r) {
+                    same += 1
+                } else if !wide && goes_over(cells, firsts[other], end, (cells.runs[i - 1].end + r.start) * 0.5, r) {
+                    break
+                }
             }
         }
-        // in stretched lines gaps stand over each other by chance, and other lines go on over them; a heading over both columns is one line
-        same = if crossed > 1 && 2 * crossed > same { 0 } else { same }
         // a wide gap with nothing like it near is a place that something was taken from, or a form's: its line is one. But the last line of a column can
         // stand by itself beside a long one
         let p = cells.runs[i - 1]
@@ -1913,8 +1901,10 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
     // the same of the part of it behind the last wide gap
     let part = 0.0
     let before_part: u64 = 0
-    // what was taken away parts no line
+    // what was taken away parts no line, but of such a line nobody knows where its parts began; and where the letters begin that follow each other
     let marked = false
+    let cut = false
+    let run = 0.0
     for k in 0..order.len() {
         let i = order[k]
         if l.flows && i == NEXT_PIECE && have && is_full_line(line_place(last).1 - begins, em_of(last), words) {
@@ -1954,7 +1944,7 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
                 l.signs |= if far { SIGN_WIDE } else { 0 }
                 let down = (b.2 - a.2) / std.f64.max(em_of(c), 0.1)
                 // the next line of the same column, and not one of a column beside it
-                let below = l.flows || std.f64.abs(b.0 - part) < INDENT * em_of(c) || stands_under(page, order, k, part, a.1)
+                let below = l.flows || !cut && std.f64.abs(b.0 - part) < INDENT * em_of(c) || stands_under(page, order, k, run, a.1)
                 l.signs |= if c.direction == last.direction && down > SAME_LINE && down < NEXT_LINE && below && is_full_line(a.1 - begins, em_of(c), words) { SIGN_TURN } else { 0 }
                 l.signs |= if !below && std.f64.abs(b.2 - a.2) > SAME_LINE * em_of(c) && is_full_line(a.1 - part, em_of(c), words - before_part) { SIGN_PIECE } else { 0 }
                 if c.direction != last.direction || std.f64.abs(b.2 - a.2) > SAME_LINE * em_of(c) {
@@ -1970,7 +1960,9 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
                 if l.signs & SIGN_LINE != 0 {
                     part = b.0
                     before_part = 0
+                    cut = false
                 }
+                run = if far { b.0 } else { run }
             } else {
                 // a narrow blank counts where the letters before it stand close
                 let gap = (b.0 - a.1) / std.f64.max(em_of(c), 0.1)
@@ -1998,6 +1990,10 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
             words = if marked { 3 } else { 1 }
             part = begins
             before_part = 0
+        }
+        if !have {
+            run = line_place(c).0
+            cut = marked
         }
         last = c
         before = i.to_u64()
