@@ -388,39 +388,13 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     let bytes: Vec<u8> = []
     let proof = ProofResult {}
     if !what.dry_run {
-        outcomes.clear()
-        maker.settle_fonts(mut doc, store)
-        maker.begin_writing()
-        maker.go_through(mut doc, mut store, tree, removal, mut outcomes)
-        maker.check_work(doc)
-        if maker.problem is .Some(e) {
-            fail e.clone()
-        }
-        let _ = maker.w.hand_on() { part, _from, _len, _digest =>
-            bytes.push_bytes(part)
-            true
-        }
         let looked_for = proof_texts(move same, removed)
         looked_for.spelled = move spelled
-        proof = prove(mut bytes, looked_for, count, maker.bare, maker.marked, what.under_boxes)?
-        for _ in 0u64..MOST_AGAIN {
-            let held = false
-            if proof.place is .Some(p) && proof.found.len() > 0 && !maker.held.contains(p.1) && !what.fixed {
-                // words of other people came to stand beside each other when a line was set anew, and read like a text that went: there nothing moves
-                maker.held.push(p.1)
-                held = true
-            }
-            if !held && !(proof.loose.len() > 0 && proof.found.len() == 0) {
-                break
-            }
+        for round in 0..MOST_TAKEN_MORE {
             outcomes.clear()
             bytes.clear()
+            maker.settle_fonts(mut doc, store)
             maker.begin_writing()
-            let unused: Vec<u32> = if held { [] } else { proof.loose.clone() }
-            for number in unused {
-                // a drawing under an area was made, and then nothing drew with it: once more without what nothing leads to
-                maker.w.left_out.insert(number, true)
-            }
             maker.go_through(mut doc, mut store, tree, removal, mut outcomes)
             maker.check_work(doc)
             if maker.problem is .Some(e) {
@@ -431,6 +405,62 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
                 true
             }
             proof = prove(mut bytes, looked_for, count, maker.bare, maker.marked, what.under_boxes)?
+            for _ in 0u64..MOST_AGAIN {
+                let held = false
+                if proof.place is .Some(p) && proof.found.len() > 0 && !maker.held.contains(p.1) && !what.fixed {
+                    // words of other people came to stand beside each other when a line was set anew, and read like a text that went: there nothing moves
+                    maker.held.push(p.1)
+                    held = true
+                }
+                if !held && !(proof.loose.len() > 0 && proof.found.len() == 0) {
+                    break
+                }
+                outcomes.clear()
+                bytes.clear()
+                maker.begin_writing()
+                let unused: Vec<u32> = if held { [] } else { proof.loose.clone() }
+                for number in unused {
+                    // a drawing under an area was made, and then nothing drew with it: once more without what nothing leads to
+                    maker.w.left_out.insert(number, true)
+                }
+                maker.go_through(mut doc, mut store, tree, removal, mut outcomes)
+                maker.check_work(doc)
+                if maker.problem is .Some(e) {
+                    fail e.clone()
+                }
+                let _ = maker.w.hand_on() { part, _from, _len, _digest =>
+                    bytes.push_bytes(part)
+                    true
+                }
+                proof = prove(mut bytes, looked_for, count, maker.bare, maker.marked, what.under_boxes)?
+            }
+            // where nothing moved and a text can still be read, it stands there in an order that was not thought of: those letters go as well
+            let more = false
+            for s in if proof.found.len() > 0 && round + 1 < MOST_TAKEN_MORE { proof.left.clone() } else { [] } {
+                let key = (s.page, (s.box.x0 * 1000.0).to_i64(), (s.box.y0 * 1000.0).to_i64())
+                if maker.held.contains(s.page) && !over_known.contains(key) {
+                    more = true
+                    over_known.insert(key, true)
+                    removal.spots.push(PageSpot { page: s.page, box: s.box, label: word.clone() })
+                }
+            }
+            if !more {
+                break
+            }
+            let held = maker.held.clone()
+            maker = Redactor.new(wanted.clone(), look, removal.strings)
+            maker.under_boxes = what.under_boxes
+            maker.no_labels = no_labels
+            maker.laid = removal.covers.clone()
+            maker.held = held
+            maker.tags = tag_texts(mut doc)
+            store = FontStore.new()
+            outcomes.clear()
+            maker.go_through(mut doc, mut store, tree, removal, mut outcomes)
+            maker.check_work(doc)
+            if maker.problem is .Some(e) {
+                fail e.clone()
+            }
         }
         if proof.found.len() > 0 {
             fail PdfError.new(.UnsupportedFeature, refusal(proof, looked_for.whole))
@@ -766,6 +796,8 @@ priv fn RedactOutcome.tell_widths(mut r: RedactOutcome, m: Redactor) {
 
 /// How often a file is written again before it is refused.
 const MOST_AGAIN: u64 = 6
+/// And how often with more taken out, because a text could still be read.
+const MOST_TAKEN_MORE: u64 = 3
 
 /// Why nothing was written: what still stands where, by its kind or its number and never by what it says, and what a person can do.
 @inline(never)
