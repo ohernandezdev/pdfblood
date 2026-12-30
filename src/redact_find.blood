@@ -1057,7 +1057,7 @@ pub struct PageOrders {
     /// Something on the page is written from the right, and some of the lists read it so.
     turned: bool = false
     /// The text of each size in the order in which it is read, for the ends of the page.
-    texts: Vec<Vec<u32>> = []
+    texts: Vec<(f64, Vec<u32>)> = []
     /// The letters of each, once they are read.
     letters: Vec<TextLetters> = []
 }
@@ -1382,7 +1382,7 @@ pub fn page_orders(page: PageContent, lines: LineRuns) -> PageOrders {
     out.turned = turns
     out.texts = flowing_orders(page, with_gutters(cells), MOST_END_FLOWS)
     for k in 0..std.num.min(out.texts.len(), MOST_FLOWS) {
-        let list = out.texts[k]
+        let list = out.texts[k].1
         if turns || list.len() < lines.members.len() || list.contains(NEXT_PIECE) {
             out.lists.push(if turns { from_the_right(page, list) } else { list.clone() })
         }
@@ -1847,11 +1847,18 @@ priv fn has_columns(lines: LineRuns) -> bool {
 /// The first line of the page and the last one, as far as they stand apart from the text: further from it than the next two lines from each other.
 @inline(never)
 priv fn edge_lines(lines: LineRuns, letters: Vec<u64>) -> Vec<u32> {
-    // the lines with letters, by their number, from the top
-    let list: Vec<LineRun> = []
+    // the lines with letters from the top: number, highest and lowest base of their parts, and size
+    let list: Vec<(u32, f64, f64, f64)> = []
     for r in lines.runs {
-        if r.direction == 0 && letters[r.line.to_u64()] > 0 && (list.len() == 0 || list[list.len() - 1].line != r.line) {
-            list.push(r)
+        if r.direction != 0 || letters[r.line.to_u64()] == 0 {
+            continue
+        }
+        let last = list.len()
+        if last > 0 && list[last - 1].0 == r.line {
+            let q = list[last - 1]
+            list[last - 1] = (q.0, std.f64.min(q.1, r.base), std.f64.max(q.2, r.base), std.f64.max(q.3, r.size))
+        } else {
+            list.push((r.line, r.base, r.base, r.size))
         }
     }
     let out: Vec<u32> = []
@@ -1859,11 +1866,11 @@ priv fn edge_lines(lines: LineRuns, letters: Vec<u64>) -> Vec<u32> {
     if n < 5 {
         return out
     }
-    for (a, b, c) in [(0u64, 1u64, 2u64), (n - 1, n - 2, n - 3)] {
-        let gap = std.f64.abs(list[a].base - list[b].base)
-        if gap > 1.5 * std.f64.max(list[a].size, list[b].size) && gap > 1.3 * std.f64.abs(list[b].base - list[c].base) {
-            out.push(list[a].line)
-        }
+    if list[1].1 - list[0].2 > std.f64.max(1.5 * std.f64.max(list[0].3, list[1].3), 1.3 * (list[2].1 - list[1].2)) {
+        out.push(list[0].0)
+    }
+    if list[n - 1].1 - list[n - 2].2 > std.f64.max(1.5 * std.f64.max(list[n - 1].3, list[n - 2].3), 1.3 * (list[n - 2].1 - list[n - 3].2)) {
+        out.push(list[n - 1].0)
     }
     out
 }
@@ -1871,8 +1878,8 @@ priv fn edge_lines(lines: LineRuns, letters: Vec<u64>) -> Vec<u32> {
 /// The lines of a page as its text goes on, for each of the sizes in which most of it is set: without notes at the foot, heads and captions of another size,
 /// and without lines that have no letters.
 @inline(never)
-priv fn flowing_orders(page: PageContent, lines: LineRuns, most: u64) -> Vec<Vec<u32>> {
-    let out: Vec<Vec<u32>> = []
+priv fn flowing_orders(page: PageContent, lines: LineRuns, most: u64) -> Vec<(f64, Vec<u32>)> {
+    let out: Vec<(f64, Vec<u32>)> = []
     let sizes: Vec<(f64, u64)> = []
     let letters: Vec<u64> = []
     // by line: a cell with a number belongs to its row, and only a line without any letters is none of the text
@@ -1928,7 +1935,7 @@ priv fn flowing_orders(page: PageContent, lines: LineRuns, most: u64) -> Vec<Vec
                 list.push(lines.members[k])
             }
         }
-        out.push(list)
+        out.push((size, list))
     }
     out
 }
@@ -2442,7 +2449,7 @@ pub fn PageEnds.add_reading(mut e: PageEnds, r: OtherReading) {
 }
 
 @inline(never)
-pub fn page_ends(page: PageContent, lines: LineRuns, texts: Vec<Vec<u32>>) -> PageEnds {
+pub fn page_ends(page: PageContent, lines: LineRuns, texts: Vec<(f64, Vec<u32>)>) -> PageEnds {
     let ends = PageEnds { lines: page_lines(page, lines) }
     for c in page.chars {
         // the middle of it, so that it means no other
@@ -2453,12 +2460,11 @@ pub fn page_ends(page: PageContent, lines: LineRuns, texts: Vec<Vec<u32>>) -> Pa
         ends.boxes.push(Box4 { x0: x - w, y0: y - h, x1: x + w, y1: y + h })
     }
     ends.flows.push(FlowEnds { size: 0.0, first: end_lines(page, lines, false), last: end_lines(page, lines, true) })
-    for list in texts {
+    for (size, list) in texts {
         let first = ends.flow_lines(page, list, false)
         let last = ends.flow_lines(page, list, true)
         if first.len() > 0 {
-            // a head can be a little larger than the text
-            ends.flows.push(FlowEnds { size: ends.lines.lines[first[first.len() / 2].0.to_u64()].size, first, last })
+            ends.flows.push(FlowEnds { size, first, last })
         }
     }
     ends

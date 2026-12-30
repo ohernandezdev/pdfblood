@@ -330,6 +330,25 @@ priv fn begins_with_any(l: TextLetters, a: u64, list: Vec<Vec<u32>>) -> bool {
 
 pub const GONE_WHOLE: u32 = 0xffffffff
 
+/// Marks the characters of names that go whole in one of the orders.
+@inline(never)
+priv fn Wanted.note_whole(w: Wanted, l: TextLetters, list: Vec<u32>, mut whole: Vec<bool>) {
+    w.each_name(l) { kind, who, from, to =>
+        let p = w.people[who]
+        let (first, last) = (false, false)
+        for k in from..to {
+            first = first || l.has_at(k, p.given)
+            last = last || l.has_at(k, p.last) || p.cores.len() > 0 && l.has_at(k, p.cores[0])
+        }
+        for k in from..(if kind == NAME_TAKEN && first && last { to } else { from }) {
+            let i = list[l.owners[k].to_u64()]
+            if i < MARK_PIECE {
+                whole[i.to_u64()] = true
+            }
+        }
+    }
+}
+
 /// Whose words stay beside one that goes: the surname of a line goes by a rule and the first name before it does not. Where a whole name goes, a word of it
 /// that stands near is one of the next sentence. `gone` has for each character whether it goes, and `GONE_WHOLE` for one of a name over the end of a page.
 @inline(never)
@@ -339,27 +358,11 @@ pub fn Wanted.near_taken(w: Wanted, page: PageContent, orders: PageOrders, gone:
         return out
     }
     let l = TextLetters {}
-    let whole: Vec<bool> = Vec.filled(gone.len(), false)
-    for i in 0..gone.len() {
-        whole[i] = gone[i] == GONE_WHOLE
-    }
+    let ends: Vec<bool> = gone.map { v => v == GONE_WHOLE }
+    let whole = ends.clone()
     for which in 1..orders.lists.len() {
         orders.letters_of(page, which, mut l)
-        let list = orders.lists[which]
-        w.each_name(l) { kind, who, from, to =>
-            let p = w.people[who]
-            let (first, last) = (false, false)
-            for k in from..to {
-                first = first || l.has_at(k, p.given)
-                last = last || l.has_at(k, p.last) || p.cores.len() > 0 && l.has_at(k, p.cores[0])
-            }
-            for k in from..(if kind == NAME_TAKEN && first && last { to } else { from }) {
-                let i = list[l.owners[k].to_u64()]
-                if i < MARK_PIECE {
-                    whole[i.to_u64()] = true
-                }
-            }
-        }
+        w.note_whole(l, orders.lists[which], mut whole)
     }
     for which in 1..orders.lists.len() {
         if which > 2 && which < orders.flows && !orders.turned {
@@ -367,6 +370,11 @@ pub fn Wanted.near_taken(w: Wanted, page: PageContent, orders: PageOrders, gone:
         }
         orders.letters_of(page, which, mut l)
         let list = orders.lists[which]
+        if which >= orders.flows {
+            // where the text goes on, a surname that goes with a first name of another line leaves its own beside it
+            whole = ends.clone()
+            w.note_whole(l, list, mut whole)
+        }
         w.each_near(l) { who, a, _b, i =>
             let (one, other) = (list[l.owners[a].to_u64()], list[l.owners[i].to_u64()])
             let source = w.people[who].source
