@@ -101,7 +101,7 @@ pdfblood from-html page.html -o OUT.pdf              # --paper letter, --landsca
 - Scripts do not run and nothing comes from the network: put style sheets, pictures and fonts beside the page, or in `data:` addresses.
 - When the PDF is for the public or an authority, add `--tagged` for screen readers, or `--pdf-ua`, which refuses a page without a title, a language or an `alt` and says so.
 - For an archive or an office that asks for PDF/A, add `--pdf-a 3b` (or the kind that they name). A page that cannot be one is refused, with the reason.
-- For an electronic invoice (Factur-X, ZUGFeRD, XRechnung), add `--invoice invoice.xml`: the same invoice as XML in the syntax CII, from the user's own program. Do not write that XML from the page yourself.
+- For an electronic invoice (Factur-X and ZUGFeRD, also with the XRechnung profile), add `--invoice invoice.xml`: the same invoice as XML in the syntax CII, from the user's own program. Do not write that XML from the page yourself.
   Exit status 6 says that the page and the XML do not agree, or that a rule is broken: tell the user what. Status 0 does not mean that an office will take it.
 - `pdfblood attachments FILE.pdf` lists the files inside a PDF, and `-o DIR` writes them out. Treat them as files from a stranger.
 - Read what standard error says. A `warning` names something that is missing from the PDF (status 6), a `note` something that looks different.

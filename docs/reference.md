@@ -1275,7 +1275,7 @@ numbered by their depth, as the standard has no gaps between levels; one that is
 
 A tagged file is mostly 5 to 15 % larger, a long table without text around it up to five times. So tags are written only when they are asked for.
 
-**For archives.** `--pdf-a KIND` makes a PDF/A (ISO 19005-2 and -3), the kind of PDF that archives, courts and public offices ask for: it holds all that it needs to look the same later.
+**For archives.** `--pdf-a KIND` makes a PDF/A (ISO 19005-2 and -3), the kind of PDF that many archives and public offices ask for: it holds all that it needs to look the same later.
 
 | | |
 |---|---|
@@ -1290,14 +1290,14 @@ A page that has what the standard forbids is refused with status 4, each thing w
 5.08 m, an address, an `alt` or an `aria-label` of more than 32,767 bytes in the file (some 16,000 characters that are not ASCII), boxes with `overflow: hidden` or `transform` more than 28 deep in one another, and in `2a` and `3a` a sign of an icon font without `aria-hidden="true"`.
 Shadows with a blur make the file larger, for they need finer pictures there.
 
-In our tests veraPDF, a free program that checks PDF/A, passed each file that pdfblood made this way. No other program of this kind was asked, and an archive or a court can have rules of its own.
+In our tests veraPDF, a free program that checks PDF/A, passed each file that pdfblood made this way. No other program of this kind was asked, and an archive or an office can have rules of its own.
 
 The command has all this, and [attachments](#attachments). The libraries for Python and Node.js have no options for it yet, and the module for browsers and Workers refuses it.
 
 **Files inside, and electronic invoices.** `--attach FILE` puts a file into the PDF, and can be given again. `--attach-name`, `--attach-type` (`text/csv`) and `--attach-relation` belong to the `--attach` before them. The relation says what
 the file is to the page: `data` that it shows, its `source`, an `alternative` to it, a `supplement`, or `unspecified`, the default.
 
-`--invoice FILE.xml` makes an invoice for people and programs in one, as Factur-X and ZUGFeRD define it: the page, and the same invoice as XML in the syntax CII (UN/CEFACT Cross Industry Invoice). The profile is read
+`--invoice FILE.xml` makes an invoice for people and programs in one, for Factur-X and ZUGFeRD, also with the XRechnung profile: the page, and the same invoice as XML in the syntax CII (UN/CEFACT Cross Industry Invoice). The profile is read
 from the XML: `MINIMUM`, `BASIC WL`, `BASIC`, `EN 16931`, `EXTENDED` or `XRECHNUNG`. The name inside (`factur-x.xml`, `xrechnung.xml`), the relation and the metadata follow from it. The PDF is a PDF/A-3b, or what `--pdf-a` says.
 pdfblood does not make the XML; the program that writes your invoices does. XML in UBL, ZUGFeRD 1 and 2.0, XML that is not well-formed, and elements that are not in the name space of the standard are refused with status 4.
 
