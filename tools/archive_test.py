@@ -261,7 +261,7 @@ def main() -> None:
         for name, data, words in (
             ("no XML", "hello", "no XML"), ("cut off", INVOICE[:3000], "no XML"), ("another encoding", INVOICE.replace("UTF-8", "ISO-8859-1"), "encoding"), ("a DOCTYPE", INVOICE.replace("?>", "?><!DOCTYPE x>", 1), "DOCTYPE"),
             ("UBL", '<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"/>', "UBL"), ("some other XML", "<a/>", "Cross Industry Invoice"),
-            ("no profile", INVOICE.replace("urn:cen.eu:en16931:2017", ""), "BT-24"), ("a profile that nobody knows", INVOICE.replace("urn:cen.eu:en16931:2017", "x\nerror: y"), "not known here"),
+            ("no profile", INVOICE.replace("urn:cen.eu:en16931:2017", ""), "BT-24"), ("a profile of a draft", INVOICE.replace("urn:cen.eu:en16931:2017", "urn:cen.eu:en16931:2017:compliant:factur-x.eu:1p0:basic"), "'urn:cen.eu:en16931:2017#compliant#urn:factur-x.eu:1p0:basic'"), ("a profile that nobody knows", INVOICE.replace("urn:cen.eu:en16931:2017", "x\nerror: y"), "not known here"),
         ):
             code, seen, said = bill(data)
             check(f"no invoice: {name}", code == 4 and not out.exists() and words in said and "nothing was written" in said and said.count("\n") == 1, (code, said))

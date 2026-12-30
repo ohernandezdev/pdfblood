@@ -216,7 +216,7 @@ pub fn read_invoice(d: [u8], mut why: str) -> Option<Invoice> {
     let v = Invoice {}
     let guide = x.text(1, "ExchangedDocumentContext/GuidelineSpecifiedDocumentContextParameter/ID").to_owned()
     let .Some(profile) = profile_of(guide, mut v) else {
-        why = if guide.len() == 0 { "it does not name its profile (BT-24)" } else { if guide.contains("zugferd.de:2p0") { "it is a ZUGFeRD 2.0 invoice, which later versions replaced" } else { "it names a profile that is not known here: ${quoted(guide)}" } }
+        why = strange_profile(guide)
         return .None
     }
     v.profile = profile
@@ -230,15 +230,34 @@ pub fn read_invoice(d: [u8], mut why: str) -> Option<Invoice> {
     .Some(v)
 }
 
+/// What to say of a profile that is none. Many files write the names of older drafts.
+priv fn strange_profile(guide: str) -> str {
+    if guide.len() == 0 {
+        return "it does not name its profile (BT-24)"
+    }
+    if guide.contains("zugferd.de:2p0") {
+        return "it is a ZUGFeRD 2.0 invoice, which later versions replaced"
+    }
+    if guide.starts_with("urn:ferd:") {
+        return "it is a ZUGFeRD 1 invoice, which later versions replaced"
+    }
+    let forms: [(str, str); 4] = [("minimum", "urn:factur-x.eu:1p0:minimum"), ("basicwl", "urn:factur-x.eu:1p0:basicwl"), ("basic", "urn:cen.eu:en16931:2017#compliant#urn:factur-x.eu:1p0:basic"), ("extended", "urn:cen.eu:en16931:2017#conformant#urn:factur-x.eu:1p0:extended")]
+    for f in forms {
+        if guide.contains("factur-x") && guide.ends_with(":${f.0}") {
+            return "its profile (BT-24) is not written as Factur-X has it: '${f.1}'"
+        }
+    }
+    "it names a profile that is not known here: ${quoted(guide)}"
+}
+
 /// The profile by what the invoice names as its rules (BT-24).
 priv fn profile_of(guide: str, mut v: Invoice) -> Option<InvoiceProfile> {
     match guide {
         "urn:factur-x.eu:1p0:minimum" => return .Some(.Minimum)
         "urn:factur-x.eu:1p0:basicwl" => return .Some(.BasicWl)
-        // the second as the specification has it in one of its own examples, and files that are about
-        "urn:cen.eu:en16931:2017#compliant#urn:factur-x.eu:1p0:basic" | "urn:cen.eu:en16931:2017#compliant#factur-x.eu:1p0:basic" => return .Some(.Basic)
+        "urn:cen.eu:en16931:2017#compliant#urn:factur-x.eu:1p0:basic" => return .Some(.Basic)
         "urn:cen.eu:en16931:2017" => return .Some(.Full)
-        "urn:cen.eu:en16931:2017#conformant#urn:factur-x.eu:1p0:extended" | "urn:cen.eu:en16931:2017#conformant#factur-x.eu:1p0:extended" => return .Some(.Extended)
+        "urn:cen.eu:en16931:2017#conformant#urn:factur-x.eu:1p0:extended" => return .Some(.Extended)
         _ => {}
     }
     if !guide.starts_with("urn:cen.eu:en16931:2017#") {
