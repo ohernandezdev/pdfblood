@@ -52,6 +52,7 @@ $CAP python3 -I tools/redact_proof_test.py build/redact_proof --cases 4000
 $CAP python3 -I tools/redact_proof_test.py build/redact_proof --cases 1500 --redact ./pdfblood
 $CAP python3 -I tools/lock_test.py
 $CAP python3 -I tools/compress_test.py
+$CAP python3 -I tools/tag_test.py
 $CAP python3 -I tools/readme_test.py
 scripts/check_python.sh
 scripts/check_node.sh
@@ -60,6 +61,7 @@ $CAP python3 -I tools/hostile.py --mutants 2
 $CAP python3 -I tools/fuzz.py --cases 8000
 $CAP python3 -I tools/fuzz.py --links --cases 2000
 $CAP python3 -I tools/images_forms_fuzz.py --cases 2000
+$CAP python3 -I tools/edit_fuzz.py --only tag --cases 2000
 $CAP .venv/bin/python -I tools/oracle.py --jobs 4 | { grep -v ' ok$' || true; }
 $CAP .venv/bin/python -I tools/parity.py --expect tools/expected.json > build/parity.log
 sed -n '3,12p' build/parity.log

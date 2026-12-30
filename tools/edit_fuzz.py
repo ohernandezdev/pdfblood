@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Edits of damaged files: no crash, no hang, and never a broken file.
 
-    python3 -I tools/edit_fuzz.py --cases 50000 [--seed 1] [--jobs 4] [--keep DIR] [FILE...]
+    python3 -I tools/edit_fuzz.py --cases 50000 [--only tag] [--seed 1] [--jobs 4] [--keep DIR] [FILE...]
 
 Small PDFs (tests/cases, or the files given) are damaged: bytes changed, cut out, doubled or moved, numbers and references
 exchanged, keys swapped, object streams and cross-reference data included. Each case runs one editing command on one or two
@@ -11,6 +11,7 @@ leaving a file. Every run has 1 GB of address space beyond what the program rese
 
 import argparse
 import concurrent.futures
+import json
 import os
 import pathlib
 import random
@@ -20,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -92,7 +94,9 @@ def limits():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
-def command(rng, first, second):
+def command(rng, first, second, only=None):
+    if only == "tag":
+        return ["tag", first, "--json", *rng.choice(([], ["--replace"], ["--replace", "--alt", "1=words"], ["--replace", "--alt", "1=", "--title", "t", "--lang", "en"]))]
     pick = lambda: rng.choice(("1", "1-", "z", "z-1", "1,1", "2-", "1,z,1"))
     return rng.choice((
         lambda: ["merge", first, second], lambda: ["merge", first, first], lambda: ["merge", second, "--pages", pick(), first],
@@ -100,8 +104,27 @@ def command(rng, first, second):
         lambda: ["rotate", first, "--by", "90"], lambda: ["pages", first, "--keep", pick()], lambda: ["pages", first, "--drop", "1"]))()
 
 
-def verify(path):
+def verify(path, only=None, source=None, said=b""):
     data = path.read_bytes()
+    if only == "tag":
+        if data == source.read_bytes():
+            # it had tags already
+            return 0
+        from tag_test import Tagged
+        try:
+            Pdf(data)
+        except (AssertionError, KeyError) as e:
+            # a list of pages that is damaged stays as it was: nothing else of the file can be looked at then
+            if traceback.extract_tb(e.__traceback__)[-1].name == "walk":
+                return 0
+            raise
+        try:
+            Tagged(data, {p for x in json.loads(said)["refused"] if x["rule"] == "7.1" for p in x["pages"]})
+        except AssertionError as e:
+            # a filter that the reader of the tests does not have, and what was broken before
+            if str(e) not in ("LZWDecode", "a text object has no end"):
+                raise
+        return 0
     pdf = Pdf(data)
     assert pdf.pages, "no pages"
     seen = pdf.reachable()
@@ -110,7 +133,7 @@ def verify(path):
 
 
 def batch(job):
-    seed, count, files, keep = job
+    seed, count, files, keep, only = job
     rng, out = random.Random(seed), {"cases": 0, "written": 0, "refused": 0, "reported": 0, "faults": [], "slowest": 0.0}
     sources = [pathlib.Path(f).read_bytes() for f in files]
     with tempfile.TemporaryDirectory(dir=ROOT / "build") as d:
@@ -120,7 +143,7 @@ def batch(job):
                 (d / name).write_bytes(damage(rng.choice(sources), rng))
             if rng.random() < 0.5:
                 (d / "b.pdf").write_bytes(rng.choice(sources))
-            args = command(rng, "a.pdf", "b.pdf")
+            args = command(rng, "a.pdf", "b.pdf", only)
             target = "o" if args[0] == "split" else "o.pdf"
             begun = time.monotonic()
             fault = None
@@ -135,7 +158,7 @@ def batch(job):
                         fault = "nothing was written"
                     for f in made[:40]:
                         try:
-                            spare = verify(f)
+                            spare = verify(f, only, d / "a.pdf", r.stdout)
                             if spare:
                                 fault = f"{f.name}: {spare} superfluous objects"
                         except Exception as e:
@@ -167,6 +190,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("files", nargs="*")
     p.add_argument("--cases", type=int, default=2000)
+    p.add_argument("--only", choices=["tag"], help="this command alone")
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--jobs", type=int, default=4)
     p.add_argument("--keep", default=str(ROOT / "build" / "edit-faults"))
@@ -175,7 +199,7 @@ def main():
     files = o.files or sorted(map(str, (ROOT / "tests" / "cases").glob("*.pdf"))) + sorted(map(str, (ROOT / "build" / "edit").glob("[a-z]*.pdf")))
     files = [f for f in files if os.path.isfile(f) and 0 < os.path.getsize(f) < 60_000]
     size = 100
-    jobs = [(o.seed * 1_000_000 + i, min(size, o.cases - i * size), files, o.keep) for i in range((o.cases + size - 1) // size)]
+    jobs = [(o.seed * 1_000_000 + i, min(size, o.cases - i * size), files, o.keep, o.only) for i in range((o.cases + size - 1) // size)]
     total, faults = {"cases": 0, "written": 0, "refused": 0, "reported": 0}, []
     slowest = 0.0
     with concurrent.futures.ProcessPoolExecutor(o.jobs) as pool:

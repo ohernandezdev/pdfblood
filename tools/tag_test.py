@@ -1,0 +1,527 @@
+"""End-to-end tests of tag on PDFs built here: the structure that comes out, the marks in the content, the questions and the answers. What
+comes out is read with the strict reader of the tests for editing."""
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+import edit_test  # noqa: E402
+from edit_test import Maker  # noqa: E402
+from pdf_reader import Pdf, Ref, Stream  # noqa: E402
+from processes import BIN, ROOT  # noqa: E402
+
+WORK = ROOT / "build" / "tag"
+failures = []
+
+
+def check(name, good, why=""):
+    if not good:
+        failures.append(name)
+        print(f"FAIL {name}: {str(why)[:1500]}")
+
+
+def run(*args, stdin=None, **env):
+    return subprocess.run([BIN, *map(str, args)], capture_output=True, cwd=WORK, input=stdin, timeout=60,
+                          env={k: v for k, v in os.environ.items() if not k.startswith("PDFBLOOD")} | env)
+
+
+# ---- Content ----
+
+PIECE = re.compile(rb"%[^\r\n]*|\((?:[^()\\]|\\.)*\)|<<|>>|<[0-9A-Fa-f\s]*>|\[|\]|/[^\s\0()<>\[\]{}/%]*|[^\s\0()<>\[\]{}/%]+")
+DRAWS = {b"Tj", b"TJ", b"'", b'"', b"S", b"s", b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*", b"Do", b"sh", b"EI"}
+
+
+def operators(data):
+    """The operators of a content stream with their operands."""
+    out, held = [], []
+    for m in PIECE.finditer(data):
+        t = m[0]
+        if t[:1] == b"%":
+            continue
+        held.append(t)
+        if t[:1] not in b"(<[/])>" and not re.fullmatch(rb"[-+.\d]+", t) and t not in (b"true", b"false"):
+            out.append((t, held[:-1]))
+            held = []
+    assert not held, held
+    return out
+
+
+def is_mark(op):
+    return op[0] in (b"BDC", b"BMC", b"EMC")
+
+
+def marked(data):
+    """What each marked part draws: (tag, number or None, operators in it). Everything that draws has to stand in exactly one."""
+    parts, stack, texts = [], [], 0
+    for op in operators(data):
+        if op[0] in (b"BDC", b"BMC"):
+            tag = op[1][0].decode()
+            number = None
+            if b"/MCID" in op[1]:
+                number = int(op[1][op[1].index(b"/MCID") + 1])
+            if tag == "/Artifact" or number is not None:
+                assert not any(s for s in stack if s[0] is not None), "a mark in a mark"
+                parts.append((tag, number, []))
+                stack.append((parts[-1], texts))
+            else:
+                stack.append((None, texts))
+        elif op[0] == b"EMC":
+            _, inside = stack.pop()
+            assert inside == texts, "a mark crosses a text object"
+        else:
+            texts += (op[0] == b"BT") - (op[0] == b"ET")
+            open_ = [s[0] for s in stack if s[0] is not None]
+            if op[0] in DRAWS:
+                assert open_ or op[0] == b"Do", f"{op} stands in no mark"
+            if open_:
+                open_[0][2].append(op)
+    assert not stack, "a mark has no end"
+    assert texts == 0, "a text object has no end"
+    return parts
+
+
+def words(ops):
+    out = ""
+    for op, operands in ops:
+        if op in (b"Tj", b"TJ", b"'", b'"'):
+            out += "".join(re.sub(rb"\\(.)", rb"\1", t[1:-1]).decode("latin1") for t in operands if t[:1] == b"(")
+        elif op in (b"Do", b"EI", b"sh"):
+            out += "#"
+        elif op in DRAWS and not out.endswith("~"):
+            out += "~"
+    return out
+
+
+# ---- Structure ----
+
+class Tagged:
+    """A file with its structure: checks what every one has to keep to, and gives it as a line of text."""
+
+    def __init__(self, data, untagged=()):
+        """`untagged` are the pages, from 1, that `tag` says to have left without tags."""
+        self.pdf = d = Pdf(data)
+        d.reachable()
+        root = d.root
+        assert d[root["MarkInfo"]]["Marked"] is True
+        self.tree = d[root["StructTreeRoot"]]
+        self.parents = d.tree(self.tree["ParentTree"], "Nums")
+        assert self.tree["ParentTreeNextKey"] > max(self.parents, default=-1)
+        self.parts, self.decoration, self.keys = {}, [], {}
+        for i, page in enumerate(d.pages):
+            node = d[page]
+            if page in d.pages[:i]:
+                # listed twice
+                continue
+            if i + 1 in untagged:
+                assert "StructParents" not in node, "a page without tags has a place among them"
+                continue
+            stream = d[node["Contents"]] if "Contents" in node else None
+            # nothing is drawn there, so the content is as it was
+            assert hasattr(stream, "data") or "StructParents" not in node or not stream, "content in parts has no numbers"
+            content = stream.data() if hasattr(stream, "data") else b""
+            self.stream(page, None, node, content, set())
+            for note in d.get(page, "Annots") or []:
+                if isinstance(d[note], dict) and "StructParent" in d[note]:
+                    self.keys[d[note]["StructParent"]] = note
+        self.used = set()
+        kids = self.tree["K"]
+        self.line = self.element(kids, Ref(d.root["StructTreeRoot"]), None)
+        assert self.used == set(self.parts), f"no element has {set(self.parts) - self.used}"
+
+    def stream(self, page, form, node, content, seen):
+        found = marked(content)
+        numbers = [n for _, n, _ in found if n is not None]
+        assert sorted(numbers) == list(range(len(numbers))), numbers
+        where = form or page
+        if numbers:
+            key = node["StructParents"]
+            assert key not in self.keys
+            self.keys[key] = where
+            assert len(self.pdf[self.parents[key]]) == len(numbers)
+        for tag, n, ops in found:
+            if n is None:
+                self.decoration.append(words(ops))
+            else:
+                self.parts[(where, n)] = (page, words(ops))
+        forms = self.pdf.get(node, "Resources", "XObject") or {}
+        for ref in forms.values():
+            one = self.pdf[ref]
+            if one.get("Subtype") == "Form" and ref not in seen and any(op == b"BDC" or op == b"BMC" for op, _ in operators(one.data())):
+                self.stream(page, ref, one, one.data(), seen | {ref})
+
+    def element(self, ref, parent, page):
+        d, e = self.pdf, self.pdf[ref]
+        assert e["P"] == parent, (e, parent)
+        page = e.get("Pg", page)
+        out, text = [], ""
+        kids = e.get("K", [])
+        kids = d[kids] if isinstance(d[kids], list) else kids
+        for k in kids if isinstance(kids, list) else [kids]:
+            one = d[k]
+            if isinstance(k, Ref) and "S" in one:
+                if text:
+                    out.append(repr(text))
+                    text = ""
+                out.append(self.element(k, ref, page))
+                continue
+            if isinstance(one, dict) and one.get("Type") == "OBJR":
+                assert self.parents[d[one["Obj"]]["StructParent"]] == ref
+                assert self.keys[d[one["Obj"]]["StructParent"]] == one["Obj"]
+                if text:
+                    out.append(repr(text))
+                    text = ""
+                out.append("@")
+                continue
+            where, n = (one.get("Stm", one.get("Pg", page)), one["MCID"]) if isinstance(one, dict) else (page, one)
+            of, said = self.parts[(where, n)]
+            assert of == (one.get("Pg", page) if isinstance(one, dict) else page)
+            assert (where, n) not in self.used
+            self.used.add((where, n))
+            key = d[where]["StructParents"]
+            assert d[self.parents[key]][n] == ref
+            text += ("|" if text else "") + said
+        if text:
+            out.append(repr(text))
+        name = e["S"]
+        for a in [d[e["A"]]] if "A" in e else []:
+            name += "".join(f":{a[k]}" for k in ("Scope", "ColSpan", "RowSpan", "ListNumbering") if k in a)
+        if "Alt" in e:
+            name += f"[{e['Alt'].decode('latin1')}]"
+        return name + (f"({' '.join(out)})" if out else "")
+
+
+def tagged(name, *args, status=0):
+    """The file with tags, its structure, and what the program said. The operators that draw have to be the same as before."""
+    r = run("tag", name, "-o", "out.pdf", "--force", "--json", *args)
+    check(f"{name} {args}: status {status}", r.returncode == status, r)
+    j = json.loads(r.stdout)
+    t = Tagged((WORK / "out.pdf").read_bytes())
+    for command in ("text", "chars", "words"):
+        a, b = run(command, name), run(command, "out.pdf")
+        check(f"{name}: the same {command}", a.stdout == b.stdout and a.returncode == b.returncode, (a.stdout[:300], b.stdout[:300]))
+    return t, j
+
+
+def operators_kept(before, after):
+    return [op for op in operators(before) if not is_mark(op)] == [op for op in operators(after) if not is_mark(op)]
+
+
+# ---- Files ----
+
+def file(name, *contents, page="", root="", more=None, resources="", info=None, box=(0, 0, 612, 792), fonts=""):
+    """A PDF with these contents, each a page, set in Helvetica and its bold face."""
+    edit_test.WORK = WORK
+    m = Maker()
+    m.add("root", "<</Type/Catalog/Pages{pages}%s>>" % root)
+    m.add("pages", "<</Type/Pages/Kids[%s]/Count %d>>" % ("".join("{p%d}" % i for i in range(len(contents))), len(contents)))
+    m.add("f", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>")
+    m.add("b", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold/Encoding/WinAnsiEncoding>>")
+    m.add("m", "<</Type/Font/Subtype/Type1/BaseFont/Courier/Encoding/WinAnsiEncoding>>")
+    for i, content in enumerate(contents):
+        m.add(f"p{i}", "<</Type/Page/Parent{pages}/MediaBox[%d %d %d %d]/Contents{c%d}/Resources<</Font<</F{f}/B{b}/C{m}%s>>%s>>%s>>" % (*box, i, fonts, resources, page.replace("#", str(i))))
+        m.add(f"c{i}", "<<>>", content.encode("latin1"))
+    for k, v in (more or {}).items():
+        m.add(k, *v)
+    if info:
+        m.add("info", info)
+    m.write(name, trailer="/Info{info}" if info else "")
+    return m
+
+
+def line(x, y, text, size=11, font="F"):
+    return f"BT /{font} {size} Tf {x} {y} Td ({text}) Tj ET\n"
+
+
+PROSE = [
+    "The house by the river was built in the year of the flood and it is not to be",
+    "sold. The owner has said that this is for the people of the town, and with that",
+    "the matter is closed for now. What follows is what was said about it on the day.",
+]
+
+
+def prose(y, lines=PROSE, x=72):
+    return "".join(line(x, y - 14 * i, t) for i, t in enumerate(lines)), y - 14 * len(lines) - 12
+
+
+def article():
+    """A title, prose, a heading, a list and prose."""
+    out = line(72, 720, "The House by the River", 22, "B")
+    text, y = prose(680)
+    out += text + line(72, y - 6, "What Was Said", 15, "B")
+    text, y = prose(y - 32)
+    out += text
+    for i, t in enumerate(["the first thing that was said about the house", "the second thing that was said about it", "the third and last thing"]):
+        out += f"BT /F 11 Tf 90 {y - 16 * i} Td (\x95) Tj 14 0 Td ({t}) Tj ET\n"
+    text, y = prose(y - 60)
+    return out + text
+
+
+def plain_text():
+    file("article.pdf", article(), info="<</Title(The House)>>")
+    t, j = tagged("article.pdf", status=6)
+    p = "|".join(PROSE)
+    items = " ".join(f"LI(Lbl({chr(149)!r}) LBody({s!r}))" for s in ["the first thing that was said about the house", "the second thing that was said about it", "the third and last thing"])
+    want = f"Document(H1('The House by the River') P({p!r}) H2('What Was Said') P({p!r}) L:Disc({items}) P({p!r}))"
+    check("headings, paragraphs and a list", t.line.replace("|", "") == want.replace("|", ""), t.line)
+    check("the language is told from the words", j["lang"] == "en" and j["lang_from"] == "text" and t.pdf.root["Lang"] == b"en", j)
+    check("the title is that of the file", j["title"] == "The House" and j["title_from"] == "file" and j["open"] == [], j)
+    check("fonts that are not in the file are named", [f["rule"] for f in j["refused"]] == ["7.21.4.1"] * 2 and j["checker"] == "refused", j["refused"])
+    about = t.pdf[t.pdf.root["Metadata"]].data()
+    check("no claim while something is refused", b"pdfuaid" not in about and b">The House<" in about, about)
+    check("the title is shown", t.pdf.get(t.pdf.trailer["Root"], "ViewerPreferences", "DisplayDocTitle") is True)
+    before = (WORK / "article.pdf").read_bytes()
+    first = t.pdf.get(t.pdf.pages[0], "Contents").data()
+    check("no operator is changed", operators_kept(article().encode("latin1"), first))
+    check("the file that was read is as it was", (WORK / "article.pdf").read_bytes() == before)
+    r = run("tag", "article.pdf")
+    check("without -o it only lists", r.returncode == 6 and b"2 headings" in r.stdout and b"out.pdf" not in r.stdout, r)
+    r = run("tag", "article.pdf", "-o", "out.pdf")
+    check("a file that is there is not replaced", r.returncode != 0 and b"--force" in r.stderr, r)
+
+
+def questions():
+    """What is open, how it is answered, and that numbers stay."""
+    picture = ("<</Type/XObject/Subtype/Image/Width 2/Height 2/BitsPerComponent 8/ColorSpace/DeviceGray>>", b"\0\x80\xc0\xff")
+    text, y = prose(700)
+    content = text + "q 100 0 0 80 72 500 cm /I Do Q\n" + "q 60 0 0 60 300 500 cm /J Do Q\n" + prose(460)[0]
+    file("pictures.pdf", content, resources="/XObject<</I{i}/J{j}>>", more={"i": picture, "j": picture})
+    t, j = tagged("pictures.pdf", status=6)
+    asks = j["open"]
+    check("a title and two pictures are open", [a["kind"] for a in asks] == ["title", "picture", "picture"], asks)
+    check("with number, page and box", [(a["number"], a["page"], a["box"]) for a in asks[1:]] == [(1, 1, [72, 212, 172, 292]), (2, 1, [300, 232, 360, 292])], asks)
+    check("figures without words", t.line.count("Figure('#')") == 2, t.line)
+    t, j = tagged("pictures.pdf", "--alt", "1=A grey square", "--alt", "2=", "--title", "Squares", status=6)
+    check("answers from the command line", "Figure[A grey square]('#')" in t.line and t.line.count("Figure") == 1 and "#" in t.decoration and j["open"] == [], (t.line, j))
+    check("the title is taken", j["title_from"] == "answer" and t.pdf[t.pdf.trailer["Info"]]["Title"] == b"Squares" if "Info" in t.pdf.trailer else j["title"] == "Squares", j)
+    t, j = tagged("pictures.pdf", "--alt", "2=The second", status=6)
+    check("numbers stay whatever is answered", [a.get("number") for a in j["open"]] == [None, 1], j["open"])
+    listed = json.loads(run("tag", "pictures.pdf", "--json").stdout)
+    for a in listed["open"]:
+        a["answer"] = {"title": "From a file", "picture": f"picture {a.get('number')}"}[a["kind"]]
+    (WORK / "answers.json").write_text(json.dumps(listed))
+    t, j = tagged("pictures.pdf", "--answers", "answers.json", status=6)
+    check("what --json printed comes back in", "Figure[picture 1]" in t.line and "Figure[picture 2]" in t.line and j["title"] == "From a file" and j["open"] == [], (t.line, j))
+    r = run("tag", "pictures.pdf", "-o", "out.pdf", "--force", "--json", "--answers", "-", stdin=b'{"title": "T", "lang": "en-GB", "alt": {"1": "a", "2": ""}}')
+    j = json.loads(r.stdout)
+    check("answers from standard input", j["title"] == "T" and j["lang"] == "en-GB" and j["open"] == [], j)
+    for bad in (b"[]", b"{", b'{"alt": {"x": "y"}}', b'{"lang": "not a language"}'):
+        r = run("tag", "pictures.pdf", "-o", "bad.pdf", "--answers", "-", stdin=bad)
+        check(f"answers {bad} are refused", r.returncode == 2 and not (WORK / "bad.pdf").exists(), r)
+
+
+def ruled(x, y, widths, rows, height=20, bold=1, one_go=False):
+    """A table with rules, its first `bold` rows in the bold face; with `one_go` each row is one array of strings."""
+    out, right, low = "0.5 w\n", x + sum(widths), y - height * len(rows)
+    for r in range(len(rows) + 1):
+        out += f"{x} {y - r * height} m {right} {y - r * height} l S\n"
+    at = x
+    for w in [*widths, 0]:
+        out += f"{at} {y} m {at} {low} l S\n"
+        at += w
+    for r, row in enumerate(rows):
+        font, base = "B" if r < bold else "F", y - (r + 1) * height + 6
+        if one_go:
+            # every letter of Courier is 600 wide, so the gaps are known
+            parts, at = [], 0
+            for w, t in zip(widths, row):
+                parts.append(f"({t})")
+                parts.append(str(-round((w - len(t) * 6) * 100)))
+            out += f"BT /C 10 Tf {x + 4} {base} Td [{''.join(parts[:-1])}] TJ ET\n"
+            continue
+        at = x
+        for w, t in zip(widths, row):
+            if t:
+                out += line(at + 4, base, t, 10, font)
+            at += w
+    return out
+
+
+ROWS = [["Region", "Sales", "Costs"], ["North", "120", "80"], ["South", "95", "60"], ["West", "210", "150"]]
+
+
+def tables():
+    text, y = prose(720)
+    file("table.pdf", text + ruled(72, y, [120, 80, 80], ROWS) + prose(y - 120)[0], info="<</Title(Sales)>>")
+    t, j = tagged("table.pdf", status=6)
+    rows = " ".join("TR(" + " ".join(f"{'TH:Column' if r == 0 else 'TD'}({x!r})" for c, x in enumerate(row)) + ")" for r, row in enumerate(ROWS))
+    # the parent of each mark is that of its number, also where a page is not drawn in the order of reading: every file here is checked for that
+    file("upside.pdf", line(72, 600, "The second paragraph is drawn first of all.") + line(72, 700, "And this one stands at the top of the page."), info="<</Title(Order)>>")
+    u, j = tagged("upside.pdf", status=6)
+    check("the order of reading", u.line.index("And this one") < u.line.index("The second"), u.line)
+    check("a table with its head cells", f"Table({rows})" in t.line, t.line)
+    # the first column is one of heads where nothing stands over it
+    cross = [[""] + ROWS[0][1:], *ROWS[1:]]
+    file("cross.pdf", prose(720)[0] + ruled(72, y, [120, 80, 80], cross), info="<</Title(Sales)>>")
+    u, j = tagged("cross.pdf", status=6)
+    check("a table with heads at its side", "TH:Row('North') TD('120')" in u.line and "TH:Column('Sales')" in u.line, u.line)
+    check("its rules are decoration", t.decoration and all(d == "~" for d in t.decoration), t.decoration)
+    # a title over two columns, and a gap
+    wide = [["", "First half", "", "Second half", ""], ["Region", "Sales", "Costs", "Sales", "Costs"], ["North", "1", "2", "3", "4"], ["South", "5", "6", "7", "8"]]
+    text = ruled(72, 700, [100, 60, 60, 60, 60], wide, bold=2).replace("232 700 m 232 620 l S", "232 680 m 232 620 l S").replace("352 700 m 352 620 l S", "352 680 m 352 620 l S")
+    file("wide.pdf", text, info="<</Title(Sales)>>")
+    t, j = tagged("wide.pdf", status=6)
+    check("cells over two columns", "TH:Column:2('First half')" in t.line and "TH:Column:2('Second half')" in t.line and "TH:Column('Region')" in t.line, t.line)
+    # a row that is drawn by one array of strings cannot be parted into cells
+    text = ruled(72, 700, [120, 80, 80], ROWS, one_go=True) + prose(560)[0]
+    file("onego.pdf", text, info="<</Title(Sales)>>")
+    t, j = tagged("onego.pdf", status=6)
+    check("each row is a paragraph", "Table" not in t.line and [f"P({''.join(r)!r})" in t.line for r in ROWS] == [True] * 4 and any("row by row" in x for x in j["look_at"]), (t.line, j["look_at"]))
+    check("no array is cut", operators_kept(text.encode(), t.pdf.get(t.pdf.pages[0], "Contents").data()))
+    for args in (["read", "onego.pdf"], ["read", "onego.pdf", "--find", "North"], ["words", "onego.pdf"], ["tables", "onego.pdf"]):
+        a, b = run(*args), run(*["out.pdf" if x == "onego.pdf" else x for x in args])
+        check(f"{args[0]} gives the same", a.stdout.replace(b"onego.pdf", b"") == b.stdout.replace(b"out.pdf", b""), (a.stdout, b.stdout))
+
+
+def links():
+    text, y = prose(700)
+    y = 600
+    content = text + f"BT /F 11 Tf 72 {y} Td (See the ) Tj (page of the town) Tj ( for more of the same, which is long.) Tj ET\n"
+    notes = "/Annots[{l}<</Type/Annot/Subtype/Link/Rect[72 690 200 712]/A<</S/URI/URI(https://example.org/a)>>>>]"
+    file("links.pdf", content, page=notes, info="<</Title(Links)>>", more={"l": ("<</Type/Annot/Subtype/Link/Rect[113 597 199 612]/A<</S/URI/URI(https://example.org/town)>>/StructParent 77>>",)})
+    t, j = tagged("links.pdf", status=6)
+    check("a link in its sentence", "'See the ' Link('page of the town' @) ' for more of the same, which is long.'" in t.line, t.line)
+    page = t.pdf[t.pdf.pages[0]]
+    check("links say where they lead", [t.pdf[a]["Contents"] for a in page["Annots"]] == [b"https://example.org/town", b"https://example.org/a"], page)
+    check("the keyboard follows the tags", page["Tabs"] == "S")
+    check("both are counted", j["tags"]["links"] == 2, j["tags"])
+
+
+def heads_and_feet():
+    pages = [line(72, 760, "Report of the Town", 9) + prose(650)[0] + prose(450)[0] + line(300, 30, f"{n + 1}", 9) for n in range(4)]
+    file("pages.pdf", *pages, info="<</Title(Report)>>")
+    t, j = tagged("pages.pdf", status=6)
+    check("running heads and feet are decoration", t.decoration == [x for n in range(4) for x in ("Report of the Town", f"{n + 1}")] and "Report" not in t.line, (t.decoration, t.line))
+    check("paragraphs of all pages", j["tags"]["paragraphs"] == 8, j["tags"])
+    # a paragraph that goes on over the page
+    open_ = PROSE[:2] + ["the matter is closed for now. What follows is what was said about the owner and by"]
+    file("over.pdf", prose(200, open_)[0], prose(720, ["the people of the town, who had seen the house in the year of the flood."] + PROSE)[0], info="<</Title(Over)>>")
+    t, _ = tagged("over.pdf", status=6)
+    check("a paragraph over two pages is one", t.line.startswith("Document(P(") and "said about the owner and by" in t.line.split("P(")[1] and "the people of the town" in t.line.split("P(")[1], t.line)
+
+
+def forms():
+    """Fields of a form, and content in form XObjects."""
+    text = line(72, 700, "Your name:") + line(72, 660, "Your town:") + line(72, 560, "Nothing is beside the last one")
+    widget = "<</Type/Annot/Subtype/Widget/FT/Tx/T(%s)/Rect[%s]/F 4%s>>"
+    more = {"n": (widget % ("name", "140 695 300 712", ""),), "t": (widget % ("town", "140 655 300 672", "/TU(The town you live in)"),), "x": (widget % ("extra", "400 300 500 320", ""),)}
+    file("form.pdf", text, page="/Annots[{n}{t}{x}]", root="/AcroForm<</Fields[{n}{t}{x}]/DA(/F 10 Tf)/DR<</Font<</F{f}>>>>>>", more=more, info="<</Title(A form)>>")
+    t, j = tagged("form.pdf", "--lang", "en", status=6)
+    check("fields stand behind their words", "'Your name:' Form(@)" in t.line and "'Your town:' Form(@)" in t.line, t.line)
+    names = [t.pdf[a].get("TU") for a in t.pdf[t.pdf.pages[0]]["Annots"]]
+    # one that is seen on paper only is asked for, one that is hidden is not
+    for flag, count in ((36, 1), (6, 0)):
+        file("unseen.pdf", prose(700)[0], page="/Annots[{x}]", root="/AcroForm<</Fields[{x}]>>", more={"x": ((widget % ("extra", "400 300 500 320", "")).replace("/F 4", f"/F {flag}"),)}, info="<</Title(A form)>>")
+        check(f"a field with the flags {flag}", sum(a["kind"] == "field" for a in json.loads(run("tag", "unseen.pdf", "--json").stdout)["open"]) == count)
+    clip = "<</Type/Annot/Subtype/Screen/Contents(A film)/F 4/Rect[72 640 84 652]/P{p0}/A<</S/Rendition/OP 0/R<</S/MR/C<</S/MCD/CT(video/mpeg)>>>>>>>>"
+    file("film.pdf", prose(700)[0], page="/Annots[{x}]", more={"x": (clip,)}, info="<</Title(A film)>>")
+    check("a film without words is told", any(x["rule"] == "7.18.6.2" for x in json.loads(run("tag", "film.pdf", "--json").stdout)["refused"]))
+    check("what was taken is told", [(a["number"], a["name"]) for a in j["taken"]] == [(1, "name")], j["taken"])
+    check("a field takes the words beside it", names[0] == b"Your name:" or names[0] == b"Your name", names)
+    check("one that says something keeps it, one without words is open", names[1] == b"The town you live in" and [a["kind"] for a in j["open"]] == ["field"] and j["open"][0]["name"] == "extra", (names, j["open"]))
+    t, j = tagged("form.pdf", "--lang", "en", "--alt", "2=Anything else", status=6)
+    check("the answer for a field", t.pdf[t.pdf[t.pdf.pages[0]]["Annots"][2]]["TU"] == b"Anything else" and j["open"] == [], j)
+    # the tick of a box that is not ticked is looked at by checkers too
+    box = "<</Type/Annot/Subtype/Widget/FT/Btn/T(b)/TU(Yes)/AS/Off/F 4/Rect[72 640 84 652]/AP<</N<</Off{u}/On{v}>>>>>>"
+    look = "<</Type/XObject/Subtype/Form/BBox[0 0 12 12]/Resources<</Font<</Z<</Type/Font/Subtype/Type1/BaseFont/ZapfDingbats>>>>>>>>"
+    file("box.pdf", text, page="/Annots[{b}]", root="/AcroForm<</Fields[{b}]>>", more={"b": (box,), "u": (look, b"q Q"), "v": (look, b"BT /Z 10 Tf (4) Tj ET")}, info="<</Title(A box)>>")
+    t, j = tagged("box.pdf", status=6)
+    check("the font of a state that is not shown is told", any("ZapfDingbats" in x["reason"] for x in j["refused"]), j["refused"])
+    # a file in a note, and metadata with a sign that is none
+    note = "<</Type/Annot/Subtype/FileAttachment/Contents(A list)/F 4/Rect[72 640 84 652]/FS{s}>>"
+    about = b'<?xpacket begin=""?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator><rdf:Seq><rdf:li>A &amp; B&C</rdf:li></rdf:Seq></dc:creator></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>'
+    file("note.pdf", text, page="/Annots[{n}]", root="/Metadata{m}", more={"n": (note,), "s": ("<</Type/Filespec/UF(list.txt)/EF<</F{e}>>>>",), "e": ("<</Type/EmbeddedFile>>", b"a list"), "m": ("<</Type/Metadata/Subtype/XML>>", about)}, info="<</Title(A note)>>")
+    t, j = tagged("note.pdf", status=6)
+    spec = t.pdf[t.pdf[t.pdf[t.pdf.pages[0]]["Annots"][0]]["FS"]]
+    check("a file in a note has its name for old programs too", spec["F"] == b"list.txt", spec)
+    said = t.pdf[t.pdf.root["Metadata"]].data()
+    check("metadata is XML again", b"A &amp; B&amp;C" in said and b"A note" in said, said)
+    # a page that is drawn by a form, and one that comes on every page
+    inner = article()
+    form = ("<</Type/XObject/Subtype/Form/BBox[0 0 612 792]/Resources<</Font<</F{f}/B{b}>>>>>>", inner.encode("latin1"))
+    file("inside.pdf", "/X Do\n", "1 0 0 1 0 -30 cm /X Do\n", resources="/XObject<</X{x}>>", more={"x": form}, info="<</Title(Inside)>>")
+    t, j = tagged("inside.pdf", status=6)
+    check("what a form draws has its tags, on each page its own", t.line.count("H1('The House by the River')") == 2 and t.line.count("L:Disc(") == 2, t.line)
+    head = ("<</Type/XObject/Subtype/Form/BBox[0 0 612 792]/Resources<</Font<</F{f}>>>>>>", line(72, 760, "Report of the Town", 9).encode())
+    file("head.pdf", *[f"/X Do\n{prose(650)[0]}" for _ in range(3)], resources="/XObject<</X{x}>>", more={"x": head}, info="<</Title(Head)>>")
+    t, j = tagged("head.pdf", status=6)
+    check("a form that is decoration is marked from outside", t.decoration == ["#"] * 3, t.decoration)
+    # two drawings that call each other: each is read once, and a copy of one would call the other again
+    font, call = "/Resources<</Font<</F{f}>>/XObject<</X{%s}>>>>", "\nq .5 0 0 .5 0 0 cm /X Do Q\n"
+    more = {k: ("<</Type/XObject/Subtype/Form/BBox[0 0 612 792]" + font % other + ">>", (line(72, y, text) + "0 0 m\n" + line(72, y - 60, text + " again") + call).encode()) for k, other, y, text in (("x", "y", 700, "First"), ("y", "x", 500, "Second"))}
+    file("ring.pdf", "/X Do\n", resources="/XObject<</X{x}>>", more=more, info="<</Title(Ring)>>")
+    before = run("text", "ring.pdf").stdout
+    t, j = tagged("ring.pdf", status=6)
+    check("drawings that call each other are no longer than before", before.count(b"First") == 2 and run("text", "out.pdf").stdout == before, (before, run("text", "out.pdf").stdout))
+
+
+def marks_there():
+    """Marks that are in the content already."""
+    text = "/OC /L BDC " + line(72, 700, PROSE[0]) + "EMC\n/P <</MCID 7>>BDC\n" + line(72, 686, PROSE[1]) + "EMC\n/Span<</ActualText(third)/MCID 9>>BDC " + line(72, 672, PROSE[2]) + "EMC\n"
+    text += "BT /F 11 Tf 72 600 Td /Artifact BMC (Behind) Tj EMC ET\n"
+    file("marks.pdf", text, resources="/Properties<</L{o}>>", root="/OCProperties<</OCGs[{o}]/D<<>>>>", more={"o": ("<</Type/OCG/Name(Layer)>>",)}, info="<</Title(Marks)>>")
+    t, _ = tagged("marks.pdf", status=6)
+    data = t.pdf.get(t.pdf.pages[0], "Contents").data()
+    check("layers and what is said instead stay, numbers of lost tags go", b"/OC /L BDC" in data and b"/ActualText(third)" in data and b"/MCID 7" not in data and b"/MCID 9" not in data, data)
+    check("one paragraph", t.line.startswith("Document(P(") and t.line.count("P(") == 1 or "Behind" in t.line, t.line)
+
+
+def tags_there():
+    """A file with tags is left as it is, unless new ones are asked for."""
+    (WORK / "page.html").write_text("<!DOCTYPE html><html lang=en><title>Page</title><style>td,th{border:1px solid;padding:4px 20px}</style><h1>Title of it</h1><p>Some text for the page, which is as long as a line of it or longer, so that it is taken for a paragraph and not for anything else.</p><table><tr><th>Region<th>Sales<th>Costs<tr><td>North<td>120<td>80<tr><td>South<td>95<td>70</table><ul><li>the first of the things<li>the second of them</ul><p>Some text for the page, which is as long as a line of it or longer, so that it is taken for a paragraph.</p>")
+    check("from-html", run("from-html", "page.html", "-o", "page.pdf", "--pdf-ua").returncode == 0)
+    r = run("tag", "page.pdf", "-o", "same.pdf", "--json")
+    j = json.loads(r.stdout)
+    check("a sound file is copied", r.returncode == 0 and (WORK / "same.pdf").read_bytes() == (WORK / "page.pdf").read_bytes() and j["tagged"] and j["wrong"] == [] and j["tags"]["tables"] == 1, (r, j))
+    t, j = tagged("page.pdf", "--replace")
+    check("--replace makes new ones", j["checker"] == "passes" and [j["tags"][k] for k in ("headings", "paragraphs", "lists", "tables")] == [1, 2, 1, 1], (t.line, j))
+    check("the claim is there", b"<pdfuaid:part>1</pdfuaid:part>" in t.pdf[t.pdf.root["Metadata"]].data())
+    text = prose(700)[0]
+    file("empty.pdf", text, root="/MarkInfo<</Marked true>>/StructTreeRoot{s}", more={"s": ("<</Type/StructTreeRoot>>",)})
+    r = run("tag", "empty.pdf", "--json")
+    j = json.loads(r.stdout)
+    check("an empty structure is told", r.returncode == 6 and any("empty" in w for w in j["wrong"]), j)
+
+
+def refused():
+    file("signed.pdf", prose(700)[0], root="/AcroForm<</SigFlags 3/Fields[{s}]>>", more={"s": ("<</FT/Sig/T(s)/V{v}/Type/Annot/Subtype/Widget/Rect[0 0 0 0]/P{p0}>>",), "v": ("<</Type/Sig/Filter/Adobe.PPKLite/ByteRange[0 10 20 10]/Contents<00>>>",)})
+    r = run("tag", "signed.pdf", "-o", "no.pdf")
+    check("a signed file is refused", r.returncode == 2 and b"--break-signatures" in r.stderr and not (WORK / "no.pdf").exists(), r)
+    check("but its questions are listed", run("tag", "signed.pdf").returncode == 6)
+    (WORK / "word.txt").write_text("open sesame\n")
+    file("open.pdf", prose(700)[0], info="<</Title(Locked)>>")
+    check("encrypt", run("encrypt", "open.pdf", "-o", "locked.pdf", "--password-file", "word.txt").returncode == 0)
+    r = run("tag", "locked.pdf", "-o", "no.pdf")
+    check("a locked file needs its password", r.returncode == 5 and not (WORK / "no.pdf").exists(), r)
+    r = run("tag", "locked.pdf", "-o", "still.pdf", "--password-file", "word.txt", "--json")
+    check("and keeps it", r.returncode == 6 and json.loads(r.stdout)["encrypted"] and run("text", "still.pdf").returncode == 5 and run("text", "still.pdf", PDFBLOOD_PASSWORD="open sesame").returncode == 0, r)
+    for args in (["--alt", "x"], ["--alt", "0=a"], ["--lang", "no language"], ["--title", ""], ["open.pdf", "--title", "a"]):
+        r = run("tag", "open.pdf", "-o", "no.pdf", *args)
+        check(f"{args} is a mistake", r.returncode == 2, r)
+    # letters without names
+    text = "BT /T 11 Tf 72 700 Td <000100020003000400050006> Tj ET\n"
+    font = {"t": ("<</Type/Font/Subtype/Type0/BaseFont/Odd/Encoding/Identity-H/DescendantFonts[{d}]>>",), "d": ("<</Type/Font/Subtype/CIDFontType2/BaseFont/Odd/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 500/FontDescriptor{e}>>",), "e": ("<</Type/FontDescriptor/FontName/Odd/Flags 4/FontBBox[0 0 1 1]/ItalicAngle 0/Ascent 1/Descent 0/CapHeight 1/StemV 1>>",)}
+    file("odd.pdf", text, fonts="/T{t}", more=font)
+    r = run("tag", "odd.pdf", "--json")
+    j = json.loads(r.stdout)
+    check("a font without letters is named", r.returncode == 6 and any(f["rule"] == "7.21.7" and "Odd" in f["reason"] for f in j["refused"]), j)
+
+
+def main():
+    WORK.mkdir(parents=True, exist_ok=True)
+    for f in WORK.iterdir():
+        f.unlink()
+    for test in (plain_text, questions, tables, links, heads_and_feet, forms, marks_there, tags_there, refused):
+        try:
+            test()
+        except Exception as e:  # noqa: BLE001
+            check(test.__name__, False, f"{type(e).__name__}: {e} at line {e.__traceback__.tb_next.tb_lineno if e.__traceback__.tb_next else 0}")
+    print(f"tag tests: {len(failures)} failed" if failures else "tag tests: all good")
+    sys.exit(bool(failures))
+
+
+if __name__ == "__main__":
+    main()
