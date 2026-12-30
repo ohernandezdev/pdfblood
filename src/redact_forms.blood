@@ -348,7 +348,7 @@ pub fn Wanted.is_name_like(w: Wanted, l: TextLetters, a: u64, e: u64) -> bool {
 }
 
 /// Who somebody is, before the surname, in small letters too: `the witness Miller`, `patient: miller`.
-const ROLE_WORDS: str = "patient patients tenant landlord lessor lessee witness plaintiff defendant petitioner respondent appellant appellee claimant debtor creditor client nurse doctor physician attorney counsel employee applicant borrower decedent deceased victim suspect inmate deponent juror guardian paciente inquilino inquilina arrendador arrendadora arrendatario arrendataria testigo demandante demandado demandada cliente enfermero enfermera acusado acusada denunciante trabajador trabajadora empleado empleada solicitante alumno alumna abogado abogada procurador procuradora deudor deudora acreedor propietario propietaria doctora patientin zeuge zeugin mieter mieterin mandant mandantin patiente temoin locataire"
+const ROLE_WORDS: str = "patient patients tenant landlord lessor lessee witness plaintiff defendant petitioner respondent appellant appellee claimant debtor creditor client nurse doctor physician attorney counsel employee applicant borrower decedent deceased victim suspect inmate deponent juror guardian paciente inquilino inquilina arrendador arrendadora arrendatario arrendataria notario notaria juez jueza fiador fiadora avalista comprador compradora vendedor vendedora medico medica perito perita foreman bailiff grandma grandpa kaufer kauferin kaeufer verkaufer verkaeufer vermieter vermieterin notar richter richterin burge klager klagerin beklagter beklagte arzt arztin notaire juge acheteur vendeur bailleur testigo demandante demandado demandada cliente enfermero enfermera acusado acusada denunciante trabajador trabajadora empleado empleada solicitante alumno alumna abogado abogada procurador procuradora deudor deudora acreedor propietario propietaria doctora patientin zeuge zeugin mieter mieterin mandant mandantin patiente temoin locataire"
 /// What a letter begins with, and what somebody is called.
 const GREETING_WORDS: str = "lady lord sister brother father mother uncle aunt dear hi hello hey estimado estimada estimados querido querida hola cher chere liebe lieber geehrte geehrter geehrten hallo attn attention atte cc bcc"
 
@@ -367,6 +367,9 @@ pub fn Wanted.is_surely_given(w: Wanted, l: TextLetters, a: u64, e: u64) -> bool
     e - a > 1 && !is_figure(l.codes[a]) && l.codes[a] < 0x370 && (l.is_known_word(a, false) || e - a > 2) && !w.is_our_word(l, a, e)
 }
 
+/// Words that a letter counts: `Exhibit B`, `Room C`, `Hepatitis B`.
+const LETTERED_WORDS: str = "exhibit exhibits appendix annex schedule attachment room unit ward wing building block bay bed floor gate door section part chapter article item option class grade group type category form table figure plan phase level zone lot step version volume vitamin hepatitis influenza apartment apt suite ste box anexo sala planta bloque piso puerta grupo tipo clase letra apartado zimmer haus anlage teil gruppe klasse"
+
 /// Whether a letter by itself can be the initial of somebody: not the number of a paragraph or of an answer at the beginning of a line, and not the `V.` between the
 /// two sides of a case.
 @inline(never)
@@ -374,7 +377,25 @@ priv fn TextLetters.is_initial_of_other(l: TextLetters, a: u64) -> bool {
     if l.codes[a] == 'v' && (a > 0 && l.codes[a - 1] != 0 && l.is_large_at(l.word_before(a)) && l.signs_at(a) & (SIGN_COMMA | SIGN_COLON | SIGN_LINE) == 0) {
         return false
     }
+    if a > 0 && l.codes[a - 1] != 0 && l.is_only_blank(a) && l.word_in(l.word_before(a), a, LETTERED_WORDS) {
+        // `Exhibit B Vexmoor`
+        return false
+    }
     a > 0 && l.codes[a - 1] != 0 && l.signs_at(a) & (SIGN_LINE | SIGN_WIDE) == 0
+}
+
+/// Whether a word is the first one of a sentence, a line or a cell, which has a capital whatever it is.
+priv fn TextLetters.is_head(l: TextLetters, a: u64) -> bool {
+    if a == 0 || l.codes[a - 1] == 0 {
+        return true
+    }
+    let m = l.signs_at(a)
+    if m & (SIGN_COLUMN | SIGN_PIECE) != 0 || m & (SIGN_LINE | SIGN_WIDE) != 0 && m & SIGN_TURN == 0 {
+        return true
+    }
+    // the point of `Dr.` and of an initial ends none
+    let c = l.word_before(a)
+    m & SIGN_STOP != 0 && a - c > 1 && !l.word_in(c, a, SURNAME_TITLES)
 }
 
 /// Whether a title, a role, a greeting or a word for a family stands right before a word: then it is a name, however it is written and whatever stands behind it.
@@ -475,7 +496,7 @@ pub fn Wanted.each_alone(w: Wanted, l: TextLetters, each: (u64, u64, u64, bool) 
             }
         }
         let large = l.is_large_at(at) || p.particle
-        if !(part == PART_WHOLE || part >= PART_CORE) || p.source.to_u64() >= FOUND_BY_RULE || known.contains(i) {
+        if p.unsure || !(part == PART_WHOLE || part >= PART_CORE) || p.source.to_u64() >= FOUND_BY_RULE || known.contains(i) {
             continue
         }
         let called = l.is_called(i)
@@ -497,7 +518,7 @@ pub fn Wanted.each_alone(w: Wanted, l: TextLetters, each: (u64, u64, u64, bool) 
         if large && before && !called && l.is_large_at(a) && !l.word_in(a, i, SURNAME_TITLES) {
             // `Ann Vexmoor` and `B. Vexmoor` are other people; `Q. Vexmoor` was told of before
             // of other scripts nobody can say which words are names
-            let other = i - a > 1 && !l.word_in(a, i, FAMILY_WORDS) && w.is_surely_given(l, a, i) && p.first_start(l, i) is .None || i - a == 1 && l.codes[a] != p.initials[0] && l.is_initial_of_other(a)
+            let other = i - a > 1 && !l.word_in(a, i, FAMILY_WORDS) && w.is_surely_given(l, a, i) && (l.is_known_word(a, false) || !l.is_head(a)) && p.first_start(l, i) is .None || i - a == 1 && l.codes[a] != p.initials[0] && l.is_initial_of_other(a)
             if other && (l.signs_at(i) & SIGN_STOP == 0 || i - a == 1) {
                 each(who, i, b, false)
                 continue

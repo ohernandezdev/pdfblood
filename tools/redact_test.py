@@ -1561,7 +1561,7 @@ def test_days_in_all_writings():
     others = ["03/15/1961", "14/03/1962", "March 14, 1962", "March 4, 1961", "3/14/61/7", "13/14/1961", "14 March", "03/1961", "v3.14.6"]
     lines = [f"Line {k:02} has {t} here" for k, t in enumerate(ways + others)]
     paper([(72, 760 - 20 * k, 10, t) for k, t in enumerate(lines)])
-    for given in ("03/14/1961", "March 14, 1961", "1961-03-14", "14 de marzo de 1961", "Quillon Vexmoor (DOB 03/14/1961)", "Vexmoor, Quillon, 3/14/61", "DOB: 14.03.1961"):
+    for given in ("03/14/1961", "March 14, 1961", "1961-03-14", "14 de marzo de 1961", "Quillon Vexmoor (DOB 03/14/1961)", "Vexmoor, Quillon, 03/14/1961", "the 14th day of March, 1961", "DOB: 14.03.1961"):
         (WORK / "one.txt").write_text(given + "\n")
         (WORK / "one.json").write_bytes(run("pii", "one.pdf", "--text-file", "one.txt", "--types", "iban", "--json").stdout)
         for way in ("--text-file", "one.txt"), ("--from", "one.json"):
@@ -1575,7 +1575,86 @@ def test_days_in_all_writings():
     for given, lines, gone, told in (("03/04/1961", ["3/4/61", "03-04-1961", "March 4, 1961", "3 April 1961", "04/03/1961", "1961-03-04"], 2, True), ("March 4, 1961", ["4 March 1961", "1961-03-04", "Mar 4 1961", "03/04/1961", "04/03/1961"], 3, True),
                                      ("04/04/1961", ["April 4, 1961", "4.4.61", "1961-04-04"], 3, False), ("03/14/1961", ["03141961", "19610314"], 1, True)):
         paper([(72, 700 - 20 * k, 11, f"Seen {t} there") for k, t in enumerate(lines)])
-        both_ways(f"days that can be exchanged: {given}", [given], [f"Seen {t} there" for t in lines[:gone]], [f"Seen {t} there" for t in lines[gone:]], 6 if told else 0, b"the day and the month can be exchanged" if told else b"")
+        both_ways(f"days that can be exchanged: {given}", [given], [f"Seen {t} there" for t in lines[:gone]], [f"Seen {t} there" for t in lines[gone:]], 6 if told else 0, b"as a date that can be another day" if told else b"")
+
+
+def test_days_in_doubt():
+    """The sentence of a contract is a day; figures of a section are none, and a year of two figures in the list can be another one."""
+    for line in ("on the 14th day of March, 1961 it began", "a los 14 días del mes de marzo de 1961 se firma", "el 14 de marzo del año 1961 se firma", "in the year on the 14th of March in the year 1961", "on 14/Mar/1961 it began", "DOB 3-14-61 there", "dated 3-14-61 there", "see 3.14.61 there", "see Section 3/14/61 there"):
+        paper([(72, 700, 11, line), (72, 660, 11, "The 15th day of March, 1961 is another one.")])
+        both_ways(f"days: {line}", ["03/14/1961"], (" 14", "14th", "3.14", "3-14", "3/14"), ("The 15th day of March, 1961",))
+    told = b"as a date that can be another day, or as figures that can be something else"
+    for line in ("see Section 14.3.61 there", "see Chapter 3.14.61 there", "see version 3.14.61 there", "see v3.14.61 there", "see P/N 03-14-61 there", "see A-03-14-61 there", "the Sort code 14-03-61 there"):
+        paper([(72, 700, 11, line)])
+        both_ways(f"no days: {line}", ["03/14/1961"], (), (line,), 6, told)
+    for given, line, there, status in (("3/14/26", "The visit of March 14, 2026 was good", True, 6), ("3/14/61", "In March 14, 1861 it began", True, 6), ("3/14/61", "Born on March 14, 1961 there", False, 0), ("3/14/61", "Date of birth: 03/14/1961 there", False, 0), ("3/14/61", "On 03/14/61 there", False, 0)):
+        paper([(72, 700, 11, line)])
+        both_ways(f"a short year: {line}", [given], () if there else ("14",), (line,) if there else (), status, told if there else b"")
+
+
+def test_first_words():
+    """At the head of a sentence, a line or a cell every word has a capital: only a first name that a list has is somebody else there."""
+    for line, status in (("Hoy Vexmoor firma aquí", 6), ("Se acaba. Según Vexmoor es así", 6), ("Wenn Vexmoor kommt, gehen wir", 6), ("Tbe Vexmoor lease ends", 6), ("Brisa Vexmoor came", 6), ("ante el Notario Vexmoor se firma", 6), ("dass der Käufer Vexmoor zahlt", 6),
+                         ("See Exhibit B Vexmoor there", 6), ("He is in Room C Vexmoor said", 6), ("Maren Vexmoor came", 0), ("It ended. Maren Vexmoor came", 0), ("We asked Brisa Vexmoor about it", 0), ("They met B. Vexmoor there", 0)):
+        paper([(72, 700, 11, "The lease ends soon."), (72, 670, 11, line)])
+        both_ways(f"a first word: {line}", ["Quillon Vexmoor"], (), ("Vexmoor",), status, b"alone in 1 place" if status else b"")
+
+
+def test_two_entries():
+    """A semicolon between two names with the surname first parts them: the surname of the next one stays."""
+    for given, line, left in (("Laura Vexmoor", "Vexmoor, Laura; Vexmoor, Peter; Talmoor, Ann", "Vexmoor, Peter; Talmoor, Ann"), ("Laura Vexmoor", "Vexmoor, Peter; Vexmoor, Laura; Talmoor, Ann", "Vexmoor, Peter;"), ("Luis Thomas", "Brown, Luis; Thomas, Luis; Harbor, Ann", "Brown, Luis;")):
+        paper([(72, 700, 11, line)])
+        redact(f"two entries: {line}", "one.pdf", "one.out.pdf", "--text", given)
+        text = run("text", "one.out.pdf").stdout.decode()
+        check(f"two entries: {line}, text", left in text and text.count(given.split()[0]) == left.count(given.split()[0]) and text.count(given.split()[1]) == left.count(given.split()[1]), text)
+    for line in ("Vexmoor; Laura; 1961", "Laura; Vexmoor; Boston, MA"):
+        paper([(72, 700, 11, line)])
+        both_ways(f"one entry: {line}", ["Laura Vexmoor"], ("Laura", "Vexmoor"))
+
+
+def test_pictures_in_patterns():
+    """A page that a pattern paints with one picture is told as one that has it directly; a small tile and a figure are none."""
+    image = "<</Type/XObject/Subtype/Image/Width 200/Height 200/ColorSpace/DeviceGray/BitsPerComponent 8>>"
+    for name, inside, content, status in (("a page", "q 612 0 0 792 0 0 cm /P Do Q", "/Pattern cs /A scn 0 0 612 792 re f", 6), ("a form", "/F Do", "/Pattern cs /A scn 0 0 612 792 re f", 6), ("a figure", "q 612 0 0 792 0 0 cm /P Do Q", "/Pattern cs /A scn 72 72 60 60 re f", 0), ("beside text", "q 612 0 0 792 0 0 cm /P Do Q", "/Pattern cs /A scn 72 72 60 60 re f BT /H 11 Tf 72 700 Td (Nothing is said) Tj ET", 0)):
+        m = page_doc(content, resources="/Pattern<</A {pattern}>>")
+        m.add("picture", image, b"\x80" * 40000)
+        m.add("form", "<</Type/XObject/Subtype/Form/BBox[0 0 612 792]/Resources<</XObject<</P {picture}>>>>>>", b"q 612 0 0 792 0 0 cm /P Do Q")
+        m.add("pattern", "<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 612 792]/XStep 612/YStep 792/Resources<</XObject<</P {picture}/F {form}>>>>>>", inside.encode())
+        m.write("tiles.pdf")
+        r = redact(f"a pattern: {name}", "tiles.pdf", "tiles.out.pdf", "--text", "Quillon Vexmoor", status=status)
+        check(f"a pattern: {name}, what is said", (b"is a picture without text" in r.stderr) == (status == 6), r.stderr)
+
+
+def test_pasted_lines():
+    """A line of a list as people paste it: the name, and the number, the day or the address of mail beside it, each go by themselves, whatever stands between them."""
+    n = "Quillon Vexmoor"
+    shapes = ("{n} {x}", "{x} {n}", "1. {n} {x}", "{n}\u00a0{x}", "{n}\u2003{x}", "{n}\x07{x}", "{n} ........ {x}", "{n} = {x}", "{n} / {x}", "{n} -> {x}", "{n}-{x}", "{n}:{x}", "{n} [{x}]", "{n} #{x}", "{n} No. {x}", "{n} ID {x}", "{n} {x} 62", "12 {n} {x}", "{x} | {n}", "a) {n} {x}", "[x] {n} {x}", "Row 12 {n} {x}",
+              "\u201c{n}\u201d {x}", "**{n}** {x}", "<tr><td>{n}</td><td>{x}</td></tr>", "name={n} id={x}", "{n} // {x}", "Patient {n} {x}", "{x}/{n}")
+    for x in ("219-09-9999", "44172209", "555-010-0142", "03/14/1961"):
+        paper([(72, 700, 11, f"{n} came."), (72, 660, 11, "Then Vexmoor, Quillon left."), (72, 620, 11, f"The number {x} is here."), (72, 580, 11, "Quay Street is wet.")])
+        for shape in (*shapes, "{u} {x}"):
+            line = shape.format(n=n, x=x, u=n.upper())
+            (WORK / "line.txt").write_text(line + "\n")
+            r = redact(f"a pasted line: {line!a}", "one.pdf", "one.out.pdf", "--text-file", "line.txt")
+            left = run("text", "one.out.pdf").stdout.decode()
+            check(f"a pasted line: {line!a}, text", "moor" not in left and "Quillon" not in left and x not in left and "Quay Street" in left, left)
+    paper([(72, 700, 11, f"{n} came."), (72, 660, 11, "Then Vexmoor, Quillon left."), (72, 620, 11, "Quay Street is wet.")])
+    for line in (f"To: {n} <qv@example.org>", f"From: {n} [mailto:qv@example.org]", f"{n} qv@example.org", f"a) {n}", f"#1 {n}", f"No. 1 {n}", f"Mr. & Mrs. {n}", f"{n} // comment", f"name={n}", f"{n}, CEO", f"{n}, Tenant", f"{n}, Vexcorp Inc.", f"{n}, Boston, MA 02134", f"{n} 12 Quay Street", f"{n} et al.", f"Patient {n}", f"Estate of {n}",
+                 f"the late {n}", f"D.\u00aa {n}, DNI 43768122F", f"D. {n}", f"{n} n\u00e9e Talmoor", f"Patient 1: {n}", f"{n} 62", f"Dear {n},", f"Sincerely, {n}"):
+        (WORK / "line.txt").write_text(line + "\n")
+        redact(f"a pasted line: {line!a}", "one.pdf", "one.out.pdf", "--text-file", "line.txt")
+        left = run("text", "one.out.pdf").stdout.decode()
+        check(f"a pasted line: {line!a}, text", "moor" not in left and "Quillon" not in left and "Quay Street" in left, left)
+    # two people: the line is about the first one
+    paper([(72, 700, 11, f"{n} came."), (72, 660, 11, "Otto Wendmark left.")])
+    r = redact("a pasted line: two people", "one.pdf", "one.out.pdf", "--text", f"{n}, wife of Otto Wendmark", status=6)
+    check("a pasted line: two people, text", b"1 name to remove can still stand" in r.stderr and run("text", "one.out.pdf").stdout.decode().split() == ["came.", "Otto", "Wendmark", "left."], r.stderr)
+    # firms and terms with a figure are one text
+    for line, text in (("Studio 54", "The Studio was full."), ("Boeing 747", "The Boeing landed."), ("Windows Server 2019", "A Windows Server crashed."), ("Form 1040 Schedule C", "See Schedule C there."), ("General Electric 441722", "We asked General Electric."), ("Quay Street 12", "We met on Quay Street there."),
+                       ("Boston Medical Center 441722", "At Boston Medical Center we met."), ("Lease Agreement 44172209", "The Lease Agreement ends.")):
+        paper([(72, 700, 11, text)])
+        redact(f"no name: {line}", "one.pdf", "one.out.pdf", "--text", line)
+        check(f"no name: {line}, text", run("text", "one.out.pdf").stdout.decode().strip() == text, run("text", "one.out.pdf").stdout)
 
 
 def test_telephones_with_a_country():
@@ -1772,7 +1851,7 @@ def test_same_name():
         paper([(72, 740, 11, "Seen: Harold Vexmoor."), (72, 700, 11, line)])
         both_ways(f"same name, joined: {line}", both[:1], ("Vexmoor",), (stay,))
     # somebody else, and words of the language
-    for given, line in ((both[:1], "Ann Vexmoor came"), (both[:1], "Brisa Vexmoor came"), (both[:1], "Vexmoor, Ann came"), (both[:1], "Vexmoor, Brisa came"), (both[:1], "Vexcorp Vexmoor came"), (both[:1], "They saw B. Vexmoor"), (["Will Grant"], "the clinic does grant this, and a grant is paid"), (["Jan Smith"], "Jane Smith came"), (both[1:], "Harold and Ann Talmoor")):
+    for given, line in ((both[:1], "Ann Vexmoor came"), (both[:1], "We saw Brisa Vexmoor there"), (both[:1], "Vexmoor, Ann came"), (both[:1], "Vexmoor, Brisa came"), (both[:1], "It was Vexcorp Vexmoor there"), (both[:1], "They saw B. Vexmoor"), (["Will Grant"], "the clinic does grant this, and a grant is paid"), (["Jan Smith"], "Jane Smith came"), (both[1:], "Harold and Ann Talmoor")):
         paper([(72, 740, 11, f"1 {given[0]} 2"), (72, 700, 11, line)])
         both_ways(f"same name, others: {line}", given, (f"1 {given[0]}",), (line,))
 

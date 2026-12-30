@@ -1,0 +1,437 @@
+// Lines of a list as people paste them: `Quillon Vexmoor 44172209`, `To: Quillon Vexmoor <q@example.org>`, `Row 12 Quillon Vexmoor, CEO`. Whatever signs a line
+// has, a row of two to four words in it that reads as a name is a name, and a number, a day, a telephone or an address of mail in it is looked for by itself. What
+// is not certain is only told. An address, a firm and words of the language are no name.
+namespace pdfblood
+
+/// Words that stand before a name on its line and are none of it.
+const RUN_LEADS: str = "attorney hello hi sincerely regards signed tenant landlord lessee lessor buyer seller debtor creditor borrower lender owner agent contact member user driver passenger guest visitor to from cc bcc re attn attention for by no nr nº num number id ref row line case page item file record records entry estate heirs heir late dear and or y e und et don doña d dª dña sig herrn familie family senor senora the of about regarding subject betreff an von asunto para"
+/// Words behind a name that are none of it, before a number or at the end of the line.
+const RUN_TAILS: str = "no nr nº num number id ref mrn ssn dob dod dni nif nie nss acct account tel phone mobile cell fax email mail e-mail age room rm unit ward bed born geb nac ext pin case file code ceo cfo coo cto cio vp svp evp hr esq jr sr md phd rn et al aka and y und de"
+/// Words of a street, a building or a place, which make an address of those beside them.
+const RUN_STREETS: str = "street st avenue ave road rd boulevard blvd drive dr lane ln court ct place pl square sq highway hwy parkway pkwy way circle cir terrace ter trail trl suite ste apartment apt floor building bldg calle avenida avda plaza paseo carretera camino straße strasse str allee platz weg rue via viale box"
+/// Words of firms and offices.
+const RUN_FIRMS: str = "inc llc llp lp ltd limited plc corp corporation company co gmbh ag kg mbh sa sl slu srl sarl bv nv pty bank hospital clinic university college school institute department dept agency association foundation group insurance court church church's county city state office services center centre studio hotel airlines partners holdings trust fund committee council ministry museum society club systems solutions technologies industries pharmacy laboratories labs press project program programme version windows schedule form section chapter article exhibit appendix table figure part volume model series type"
+const RUN_STATES: str = "al ak az ar ca co ct de fl ga hi id il in ia ks ky la me md ma mi mn ms mo mt ne nv nh nj nm ny nc nd oh ok or pa ri sc sd tn tx ut vt va wa wv wi wy dc"
+const RUN_MONTHS: str = "january february march april may june july august september october november december jan feb mar apr jun jul aug sep sept oct nov dec monday tuesday wednesday thursday friday saturday sunday enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre"
+const RUN_TOWNS: str = "new los las san santa saint st fort north south east west mount el la port palm long salt great little"
+/// A line with more words is a sentence.
+const MOST_RUN_WORDS: u64 = 24
+
+/// A row of words, and what stands around it.
+priv struct WordRun {
+    words: Vec<str>
+    /// Which part of the line it is in, from 0, and how many figures the numbers right before and behind it have in that part.
+    part: u64
+    before: u64 = 0
+    behind: u64 = 0
+    number: str = ""
+    /// Small words stand between it and the row before, such as `wife of`.
+    related: bool = false
+    /// Such a word asks for the surname before a marriage.
+    maiden: bool = false
+    /// The first or the only words of its part.
+    first: bool = false
+}
+
+/// What a line is made of.
+priv struct LineParts {
+    runs: Vec<WordRun> = []
+    numbers: Vec<str> = []
+    mails: Vec<str> = []
+    /// The words and numbers of each part.
+    texts: Vec<Vec<str>> = []
+    words: u64 = 0
+}
+
+priv fn is_mail_letter(b: u8) -> bool {
+    is_letter(b) || is_digit(b) || b == '.' || b == '_' || b == '%' || b == '+' || b == '-' || b >= 0x80
+}
+
+/// A line without tags and addresses of mail, with a tab for every sign that parts and a blank for every kind of blank.
+@inline(never)
+priv fn parted_line(given: str, mut mails: Vec<str>) -> str {
+    let line: str = given.replace("&nbsp;", " ").replace("&amp;", "&").replace("&#160;", " ").replace("&lt;", "<").replace("&gt;", ">").replace("//", "\t")
+    let bytes = std.bytes.of_str(line)
+    // addresses of mail, and tags such as `<td>`
+    let gone: Vec<bool> = Vec.filled(bytes.len(), false)
+    for i in 0..bytes.len() {
+        if bytes[i] == '@' && !gone[i] {
+            let (a, b) = (i, i + 1)
+            while a > 0 && is_mail_letter(bytes[a - 1]) {
+                a -= 1
+            }
+            while b < bytes.len() && is_mail_letter(bytes[b]) {
+                b += 1
+            }
+            while b > i + 1 && bytes[b - 1] == '.' {
+                b -= 1
+            }
+            if a < i && b > i + 3 {
+                mails.push(line[a..b].clone())
+                for k in a..b {
+                    gone[k] = true
+                }
+            }
+        } else if bytes[i] == '<' && i + 1 < bytes.len() && (is_letter(bytes[i + 1]) || bytes[i + 1] == '/') {
+            let e = i + 1
+            while e < bytes.len() && bytes[e] != '>' && bytes[e] != '@' && bytes[e] != '<' {
+                e += 1
+            }
+            if e < bytes.len() && bytes[e] == '>' {
+                for k in i..e + 1 {
+                    gone[k] = true
+                }
+            }
+        }
+    }
+    let kept: Vec<u8> = []
+    for i in 0..bytes.len() {
+        if gone[i] {
+            if i == 0 || !gone[i - 1] {
+                kept.push(9)
+            }
+        } else {
+            kept.push(bytes[i])
+        }
+    }
+    let text = std.text.from_utf8_lossy(kept.view_of())
+    let all: Vec<u32> = []
+    for c in text.chars() {
+        let v: u32 = c
+        all.push(v)
+    }
+    let out: str = ""
+    let blanks: u64 = 0
+    let n = all.len()
+    for i in 0..n {
+        let v = all[i]
+        let before: u32 = if i > 0 { all[i - 1] } else { 32 }
+        let after: u32 = if i + 1 < n { all[i + 1] } else { 32 }
+        let figures = is_figure(before) && is_figure(after)
+        let parts = if v == 0xa0 || v >= 0x2000 && v <= 0x200a || v == 0x202f || v == 0x3000 {
+            out.push(" ")
+            continue
+        } else if v == '(' && (is_figure(after) || after == '+') || v == ')' && is_figure(before) {
+            // `(555) 010-0142`
+            out.push(" ")
+            continue
+        } else if v < 32 || v == 0x7f {
+            true
+        } else if v == '-' || v == '/' || v == ',' || v == ':' {
+            // `Vexmoor-44172209`, but not `Ann-Marie` and `03/14/1961`
+            !(figures || v == '-' && before != 32 && after != 32 && !is_figure(after) && !is_figure(before) && before != '-' && after != '-' && after != '>')
+        } else if v == '.' {
+            before == '.' || after == '.'
+        } else if v == '+' {
+            !is_figure(after)
+        } else {
+            v < 128 && !(is_figure(v) || v >= 'a' && v <= 'z' || v >= 'A' && v <= 'Z' || v == 32 || v == '\'') || v == 0xab || v == 0xbb || v == 0xb7 || v >= 0x2012 && v <= 0x2015 || v == 0x2018 || v >= 0x201a && v <= 0x201f || v >= 0x2020 && v <= 0x2026 || v >= 0x2030 && v <= 0x206f || v >= 0x2190 && v <= 0x2bff || v >= 0x3001 && v <= 0x3020 || v >= 0xe000 && v <= 0xf8ff || v == 0xff0c || v == 0xfffd
+        }
+        // figures behind the letters of a word: `Vexmoor44172209`
+        if is_figure(v) && i >= 4 && !is_figure(before) && before > 64 && all[i - 2] > 64 && all[i - 3] > 64 && all[i - 4] > 64 {
+            out.push(" ")
+        }
+        blanks = if v == 32 { blanks + 1 } else { 0 }
+        if parts || blanks == 3 {
+            out.push("\t")
+        } else {
+            out.push_char(std.text.Char.check(v) ?? ' ')
+        }
+    }
+    out
+}
+
+/// Whether a word can be one of a name: letters, with a capital first unless the whole line is small.
+priv fn is_run_word(word: str, small: bool) -> bool {
+    if !are_name_words([word.clone()]) && !(word.char_count() == 2 && word.ends_with(".") && std.text.lower(word) != word) {
+        return false
+    }
+    let first: str = ""
+    for c in word.chars() {
+        first.push_char(c)
+        break
+    }
+    small || std.text.lower(first) != first || std.text.upper(first) == first
+}
+
+@inline(never)
+priv fn parts_of_run_line(line: str) -> LineParts {
+    let out = LineParts {}
+    let text = parted_line(line, mut out.mails)
+    let small = std.text.lower(text) == text && std.text.upper(text) != text
+    let part: u64 = 0
+    let related = false
+    let maiden = false
+    for field in text.split("\t") {
+        let words: Vec<str> = []
+        for w in field.split(" ") {
+            if w.trim().len() > 0 {
+                words.push(w.trim().clone())
+            }
+        }
+        if words.len() == 0 {
+            continue
+        }
+        out.texts.push(words.clone())
+        out.words += words.len()
+        let run: Vec<str> = []
+        let before: str = ""
+        let row: str = ""
+        let from: u64 = 0
+        for k in 0..words.len() + 1 {
+            let end = k == words.len()
+            let figures: u64 = if end { 0 } else { figures_in(words[k]) }
+            if figures > 0 {
+                // the groups of one number, and each by itself
+                row.push(if row.len() > 0 { " " } else { "" })
+                row.push(words[k])
+                if figures >= 6 {
+                    out.numbers.push(words[k].clone())
+                }
+            }
+            let named = !end && figures == 0 && (is_run_word(words[k], small) || run.len() > 0 && is_in_list(words[k], PARTICLES) && k + 1 < words.len() && figures_in(words[k + 1]) == 0)
+            if named {
+                if run.len() == 0 {
+                    from = k
+                }
+                run.push(words[k].clone())
+            } else if run.len() > 0 {
+                let is_first = from == 0
+                out.runs.push(WordRun { words: std.mem.take(mut run), part, before: figures_in(before), behind: figures, number: before.clone(), related, maiden, first: is_first })
+                related = false
+                maiden = false
+                before = ""
+            }
+            if figures == 0 {
+                if row.len() > 0 {
+                    if figures_in(row) >= 6 && row.contains(" ") && figures_in(row) <= 24 {
+                        out.numbers.push(row.clone())
+                    }
+                    before = std.mem.replace(mut row, "")
+                } else if !named {
+                    before = ""
+                }
+            }
+            if !end && figures == 0 && !named && out.runs.len() > 0 {
+                // `wife of Otto Wendmark`
+                related = related || std.text.lower(words[k]) == words[k] && !is_in_list(words[k], "and y und et al &")
+                maiden = is_in_list(words[k], MAIDEN) || maiden
+            }
+        }
+        part += 1
+    }
+    out
+}
+
+/// Takes from both ends of a row what is no word of a name, as long as two words stay.
+priv fn without_run_ends(mut words: Vec<str>) {
+    while words.len() > 2 && (is_in_list(words[0], RUN_LEADS) || is_in_list(words[0], LIST_TITLES) || is_in_list(words[0], LIST_HEADINGS) || is_in_list(words[0], LIST_PARTS)) {
+        words = words.view_of()[1..].to_vec()
+    }
+    while words.len() > 2 && (is_in_list(words[words.len() - 1], RUN_TAILS) || is_in_list(words[words.len() - 1], LIST_DEGREES) && is_capitals(words[words.len() - 1]) || is_in_list(words[words.len() - 1], LIST_PARTS)) {
+        words.truncate(words.len() - 1)
+    }
+}
+
+const RUN_NONE: u8 = 0
+const RUN_MAYBE: u8 = 1
+const RUN_NAME: u8 = 2
+
+/// Whether a row of words reads as a name.
+@inline(never)
+priv fn WordRun.kind(r: WordRun, lexicon: PiiLexicon) -> u8 {
+    let words = r.words
+    let n = words.len()
+    if n < 2 || n > 5 {
+        return RUN_NONE
+    }
+    if n == 2 && is_in_list(words[1], LIST_DEGREES) {
+        return RUN_NONE
+    }
+    let long: u64 = 0
+    let ordinary: u64 = 0
+    for k in 0..n {
+        let low = std.text.lower(plain_word(words[k]))
+        if is_in_list(low, RUN_FIRMS) || is_in_list(low, RUN_MONTHS) && !is_known_first(low) {
+            return RUN_NONE
+        }
+        if low.char_count() < 2 || is_in_list(low, PARTICLES) {
+            continue
+        }
+        long += 1
+        ordinary += if is_word_of_ours(low, lexicon) { 1 } else { 0 }
+    }
+    let first = std.text.lower(plain_word(words[0]))
+    let last = std.text.lower(plain_word(words[n - 1]))
+    if long < 1 || long == 1 && first.char_count() > 1 && last.char_count() > 1 {
+        return RUN_NONE
+    }
+    let given = is_known_first(first)
+    // `12 Quay Street`, `Quay Street 12`, `Quay Street`
+    let house = r.before > 0 && r.before <= 5 || r.behind > 0 && r.behind <= 4
+    if is_in_list(last, RUN_STREETS) && (house || !given) || is_in_list(first, "calle avenida avda plaza paseo carretera camino rue via viale c po p.o") || last.ends_with("straße") || last.ends_with("strasse") {
+        return RUN_NONE
+    }
+    if ordinary == long && !given {
+        return if is_surname(word_hash(last)) && !is_in_list(first, RUN_LEADS) && r.before + r.behind >= 6 { RUN_MAYBE } else { RUN_NONE }
+    }
+    if is_in_list(first, RUN_TOWNS) && !given {
+        return RUN_MAYBE
+    }
+    // `Grace Period 2015`: words of the language, and a number that says nothing
+    if ordinary == long && r.before + r.behind < 6 || ordinary > 1 && ordinary + 1 >= long && !given {
+        return RUN_MAYBE
+    }
+    RUN_NAME
+}
+
+/// Whether a part has nothing but words that lead to a name, such as `Patient 1` and `Sincerely`, or that say who somebody is.
+priv fn is_lead(words: Vec<str>) -> bool {
+    for w in words {
+        let low = plain_word(w)
+        if figures_in(w) == 0 && low.char_count() > 1 && !is_in_list(low, RUN_LEADS) && !is_in_list(low, LIST_PARTS) && !is_in_list(low, LIST_HEADINGS) && !is_in_list(low, LIST_TITLES) {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether the part behind a name says what that is and is none itself: `CEO`, `Vexcorp Inc.`, `MA 02134`.
+priv fn is_about(words: Vec<str>, lexicon: PiiLexicon) -> bool {
+    for w in words {
+        let low = plain_word(w)
+        if figures_in(w) > 0 || is_in_list(low, RUN_FIRMS) || is_in_list(low, RUN_STREETS) || is_in_list(low, RUN_TAILS) || low.len() == 2 && is_in_list(low, RUN_STATES) && is_capitals(w) {
+            return true
+        }
+    }
+    let first = plain_word(words[0])
+    is_lead(words) || is_word_of_ours(first, lexicon) && !is_known_first(first)
+}
+
+/// Reads the names, numbers and addresses in a line, whatever stands between them. What was read already stays, and what is not certain is looked for only to be
+/// told.
+@inline(never)
+pub fn ListedText.read_runs(mut l: ListedText, line: str, turned: bool, mut lexicon: Vec<PiiLexicon>) {
+    if line.len() > 600 || is_whole_date(line) {
+        return
+    }
+    let parts = parts_of_run_line(line)
+    if parts.runs.len() == 0 || parts.words > MOST_RUN_WORDS {
+        return
+    }
+    if l.people.len() > 0 && parts.runs.len() == 1 && parts.words == parts.runs[0].words.len() && parts.mails.len() == 0 && parts.runs[0].words[0] != "D." {
+        // a name and nothing else, or with a word before it that the first reader does not know
+        let bare = parts.runs[0].words.clone()
+        without_run_ends(mut bare)
+        if bare.len() == parts.runs[0].words.len() {
+            return
+        }
+    }
+    // `Client: Quillon Vexmoor, Tenant`
+    let main: u64 = 0
+    while main + 1 < parts.texts.len() && is_lead(parts.texts[main]) {
+        main += 1
+    }
+    if lexicon.len() == 0 {
+        lexicon.push(PiiLexicon.new())
+    }
+    let known = l.people.len()
+    let names: u64 = 0
+    let addresses: Vec<str> = []
+    for k in 0..parts.runs.len() {
+        let r = parts.runs[k].clone()
+        let whole = r.words.clone()
+        without_run_ends(mut r.words)
+        if r.maiden && names > 0 && r.words.len() == 1 && known == 0 {
+            // `Quillon Vexmoor née Talmoor`
+            let one = l.people[0].clone()
+            l.people.push(ListedName { given: one.given.clone(), middles: one.middles.clone(), last: r.words[0].clone(), parts: [], unsure: one.unsure })
+            continue
+        }
+        let kind = r.kind(lexicon[0])
+        if kind == RUN_NONE {
+            let last = std.text.lower(plain_word(whole[whole.len() - 1]))
+            if r.before > 0 && r.before <= 5 && whole.len() >= 2 && is_in_list(last, RUN_STREETS) && names > 0 {
+                addresses.push("${r.number} ${one_name(whole)}")
+            }
+            continue
+        }
+        if known > 0 {
+            // `Vexmoor Hale, Quillon` was read well, and `Quillon Vexmoor, Boston` was not
+            if r.words.len() > 2 && r.words[0] == "D." {
+                // Don, as in Spain
+                r.words = r.words.view_of()[1..].to_vec()
+            }
+            if r.part > main || l.has_person(r.words) {
+                continue
+            }
+            if r.part == main && main + 1 < parts.texts.len() {
+                let next = parts.texts[main + 1].clone()
+                let about = for k in main + 1..parts.texts.len() { if is_about(parts.texts[k], lexicon[0]) { break true } } else { false }
+                if !about {
+                    if is_known_first(next[0]) && !is_known_first(r.words[0]) || plain_word(next[0]).char_count() == 1 {
+                        continue
+                    }
+                    kind = if is_known_first(r.words[0]) { kind } else { RUN_MAYBE }
+                }
+            }
+        }
+        if names > 0 && (r.related || !r.first) {
+            // `Quillon Vexmoor, wife of Otto Wendmark`: the line is about the first one
+            kind = RUN_MAYBE
+        }
+        let one = ListedText {}
+        names_in_words(r.words, turned, mut one)
+        if r.words.len() > 2 && plain_word(r.words[0]).char_count() == 1 {
+            // `D. Quillon Vexmoor`: a title, or an initial
+            names_in_words(r.words.view_of()[1..].to_vec(), turned, mut one)
+        }
+        if one.people.len() == 0 {
+            continue
+        }
+        names += if kind == RUN_NAME { 1 } else { 0 }
+        for p in one.people {
+            let own = p.clone()
+            own.unsure = kind != RUN_NAME
+            l.people.push(own)
+        }
+        if kind == RUN_NAME {
+            for t in one.turned {
+                l.turned.push(t.clone())
+            }
+        }
+    }
+    if l.people.len() == known {
+        return
+    }
+    let many = names
+    for t in parts.numbers {
+        l.add_part(t)
+        many += 1
+    }
+    for t in parts.mails {
+        l.add_part(t)
+        many += 1
+    }
+    for t in addresses {
+        l.add_part(t)
+    }
+    l.pasted = true
+}
+
+priv fn ListedText.add_part(mut l: ListedText, text: str) {
+    if !l.numbers.contains(text.clone()) {
+        l.numbers.push(text.clone())
+    }
+}
+
+/// Whether a row of words is a person that was read already.
+priv fn ListedText.has_person(l: ListedText, words: Vec<str>) -> bool {
+    let whole = std.text.lower(one_name(words))
+    for p in l.people {
+        if std.text.lower(p.as_written(false)) == whole || std.text.lower(p.as_written(true)) == whole {
+            return true
+        }
+    }
+    false
+}

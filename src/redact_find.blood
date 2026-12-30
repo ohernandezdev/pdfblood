@@ -19,6 +19,9 @@ pub struct TextLetters {
     overs: Vec<u32> = []
     over: bool = false
     linked: bool = false
+    /// Those before which a semicolon stands.
+    semis: Vec<u32> = []
+    semi: bool = false
     /// What stood there since the last letter, and how many blanks in a row.
     signs: u16 = 0
     blanks: u64 = 0
@@ -316,6 +319,7 @@ priv fn TextLetters.one(mut l: TextLetters, given: u32, owner: u32) {
         l.linked = l.linked && !blank
         l.signs |= sign_kind(c) | (if c == '<' { SIGN_FILLER } else { 0 })
         l.fillers = l.fillers || c == '<'
+        l.semi = l.semi || c == ';' || c == 0xff1b
         l.blanks = if c == 32 || c == 0xa0 { l.blanks + 1 } else { 0 }
         l.signs |= if l.blanks >= 3 { SIGN_WIDE } else { 0 }
         return
@@ -353,6 +357,10 @@ priv fn TextLetters.push(mut l: TextLetters, c: u32, owner: u32, begins: bool) {
     if l.over && l.linked && l.codes.len() > 1 {
         l.overs.push((l.codes.len() - 1).to_u32())
     }
+    if l.semi {
+        l.semis.push((l.codes.len() - 1).to_u32())
+    }
+    l.semi = false
     l.signs = 0
     l.near = true
     l.linked = true
@@ -367,6 +375,8 @@ pub fn TextLetters.clear(mut l: TextLetters) {
     l.marks.clear()
     l.nears.clear()
     l.overs.clear()
+    l.semis.clear()
+    l.semi = false
     l.near = false
     l.linked = false
     l.over = false
@@ -971,6 +981,21 @@ pub fn TextLetters.is_joined_at(l: TextLetters, i: u64) -> bool {
     commas < 2 || thousands && since == 3
 }
 
+/// Whether a semicolon between two words parts two entries of a list, each with a comma of its own: `Vexmoor, Laura; Vexmoor, Peter` has one Laura Vexmoor and no
+/// second one.
+@inline(never)
+pub fn TextLetters.is_of_two_entries(l: TextLetters, i: u64, to: u64) -> bool {
+    if l.semis.len() == 0 || i == 0 || to >= l.codes.len() || l.codes[i - 1] == 0 || !(for k in l.semis { if k.to_u64() > i && k.to_u64() < to { break true } } else { false }) {
+        return false
+    }
+    for k in [i, to] {
+        if l.signs_at(k) & SIGN_COMMA == 0 || l.semis.contains(k.to_u32()) {
+            return false
+        }
+    }
+    l.is_large_at(l.word_before(i)) && l.is_large_at(to) && !is_figure(l.codes[to]) && !is_figure(l.codes[i - 1])
+}
+
 priv fn same_figures(codes: Vec<u32>, i: u64, letters: Vec<u32>) -> bool {
     for k in 0..letters.len() {
         if codes[i + k] != letters[k] {
@@ -1104,7 +1129,7 @@ priv fn Wanted.each_given(w: Wanted, l: TextLetters, inside: bool, each: (u64, u
                 if same && !plain && t.strict && !(for w in t.ways { if l.is_parted_as(i, w) { break true } } else { false }) {
                     continue
                 }
-                if same && whole && !inside && w.name_forms.contains(index) && (!t.turned && (l.is_of_another(i, to) || l.has_comma_and_line(i, to)) || l.is_over_piece(i, to)) {
+                if same && whole && !inside && w.name_forms.contains(index) && (!t.turned && (l.is_of_another(i, to) || l.has_comma_and_line(i, to)) || l.is_over_piece(i, to) || l.is_of_two_entries(i, to)) {
                     continue
                 }
                 if same && whole && !inside && t.turned && w.is_end_of_other(l, i, index) {
@@ -3104,7 +3129,7 @@ const END_LINES: u64 = 9
 const MOST_SKIPPED: u64 = 3
 
 pub fn TextLetters.again(l: TextLetters) -> TextLetters {
-    TextLetters { codes: l.codes.clone(), owners: l.owners.clone(), starts: l.starts.clone(), marks: l.marks.clone(), nears: l.nears.clone(), overs: l.overs.clone() }
+    TextLetters { codes: l.codes.clone(), owners: l.owners.clone(), starts: l.starts.clone(), marks: l.marks.clone(), nears: l.nears.clone(), overs: l.overs.clone(), semis: l.semis.clone(), semi: l.semi }
 }
 
 /// Adds another reading of the same page.
@@ -3358,9 +3383,11 @@ pub fn TextLetters.append(mut l: TextLetters, line: TextLetters) {
         // with what stood behind the last letter, such as the comma of `Vexmoor,`
         l.signs = own | (if k == 0 && l.codes.len() > 0 { l.signs | SIGN_APART | SIGN_WIDE | SIGN_TURN | SIGN_LINE } else { 0 })
         l.near = k > 0 && line.is_near(k)
+        l.semi = l.semi && k == 0 || line.semis.contains(k.to_u32())
         l.push(line.codes[k], line.owners[k], line.starts[k] || k == 0)
     }
     l.signs = line.signs
+    l.semi = line.semi
 }
 
 /// Whether two lines are of different sizes, or further from each other than the lines of one text.

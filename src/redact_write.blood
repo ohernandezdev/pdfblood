@@ -43,6 +43,9 @@ pub struct Redactor {
     /// Tables of scans that hold drawings of letters of a page that lost some.
     lost_tables: Map<u32, bool> = []
     patterns: Map<u32, u32> = []
+    /// The pictures that a pattern paints, each as the matrix of its unit square; and where such a one is seen on the page.
+    pattern_pictures: Map<u32, Vec<Matrix>> = []
+    painted_pictures: Vec<Box4> = []
     states: Map<u64, StateUse> = []
     /// Masks in which nothing goes wherever they lie, by their group.
     clean_masks: Map<u32, u32> = []
@@ -674,6 +677,9 @@ pub fn Redactor.pattern_name(mut r: Redactor, mut doc: Document, mut store: Font
     if number == 0 {
         return false
     }
+    if r.dry && r.depth == 0 && tiling {
+        r.note_painted(object, place, s.page)
+    }
     let value: Vec<u8> = []
     put_ref(mut value, number)
     names.put(NAME_PATTERN, number.to_u64(), value.view_of(), mut line)
@@ -1167,6 +1173,23 @@ pub fn Redactor.form(mut r: Redactor, mut doc: Document, mut store: FontStore, m
     number
 }
 
+/// Notes where a page shows the pictures of a pattern: within the shapes that no plain colour fills.
+@inline(never)
+priv fn Redactor.note_painted(mut r: Redactor, object: u32, place: Matrix, page: PageContent) {
+    let g = page.geometry
+    for m in r.pattern_pictures.lookup(object) ?? [] {
+        let to = m.then(place)
+        let b = g.output(min4(to.e, to.e + to.a, to.e + to.c, to.e + to.a + to.c), min4(to.f, to.f + to.b, to.f + to.d, to.f + to.b + to.d), max4(to.e, to.e + to.a, to.e + to.c, to.e + to.a + to.c), max4(to.f, to.f + to.b, to.f + to.d, to.f + to.b + to.d))
+        for k in 0..std.num.min(page.shapes.len(), 2000) {
+            let s = page.shapes[k]
+            let one = Box4 { x0: std.f64.max(b.x0, s.x0), y0: std.f64.max(b.y0, s.top), x1: std.f64.min(b.x1, s.x1), y1: std.f64.min(b.y1, s.bottom) }
+            if (k >= page.painted.len() || !page.painted[k].tinted) && one.x1 > one.x0 && one.y1 > one.y0 && r.painted_pictures.len() < 2000 {
+                r.painted_pictures.push(one)
+            }
+        }
+    }
+}
+
 /// Reads a stream by itself: a pattern, a mask, a glyph or an appearance.
 @inline(never)
 pub fn read_scene(mut doc: Document, mut store: FontStore, object: u32, resources: u32, ctm: Matrix, geometry: PageGeometry) -> Scene {
@@ -1199,6 +1222,15 @@ priv fn Redactor.aside(mut r: Redactor, mut doc: Document, mut store: FontStore,
         areas = p.2.clone()
     }
     let s = read_scene(mut doc, mut store, object, resources, ctm, geometry)
+    if r.dry && place is .None && s.page.drawn.len() > 0 {
+        let list: Vec<Matrix> = []
+        for d in s.page.drawn {
+            if d.seen.x1 > d.seen.x0 && list.len() < 100 {
+                list.push(d.matrix)
+            }
+        }
+        r.pattern_pictures.insert(object, list)
+    }
     r.unify_fonts(mut doc, store, mut s.page)
     let number: u32 = 0
     if s.visits.len() > 0 {

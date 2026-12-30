@@ -113,7 +113,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     if query.text_file.len() > 0 {
         query.add_lines(read_whole(query.text_file)?.view_of())?
     }
-    let listed = read_list(query.texts, typed)
+    let listed = read_list(query.texts, typed, true)
     let given: Option<GivenFindings> = .None
     if what.from.len() > 0 {
         given = .Some(read_findings(read_whole(what.from)?.view_of())?)
@@ -516,6 +516,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         r.tell_given(g, proof)
     }
     r.tell_list(maker, listed, numbers, spread)
+    r.tell_scattered(maker, proof, listed, numbers, spread)
     for text in notes {
         r.tell("note", "", text)
     }
@@ -766,6 +767,7 @@ priv fn RedactOutcome.tell_list(mut r: RedactOutcome, m: Redactor, listed: Vec<L
     let trimmed: u64 = 0
     let headings: Vec<u64> = []
     let rest: Vec<u64> = []
+    let pasted: Vec<u64> = []
     for k in 0..listed.len() {
         let l = listed[k]
         if l.heading {
@@ -773,7 +775,9 @@ priv fn RedactOutcome.tell_list(mut r: RedactOutcome, m: Redactor, listed: Vec<L
         }
         reversed += if l.reversed { 1 } else { 0 }
         trimmed += if l.trimmed { 1 } else { 0 }
-        if l.rest {
+        if l.pasted {
+            pasted.push(k)
+        } else if l.rest {
             rest.push(k)
         }
     }
@@ -786,8 +790,37 @@ priv fn RedactOutcome.tell_list(mut r: RedactOutcome, m: Redactor, listed: Vec<L
     if trimmed > 0 {
         r.tell_count("note", "", trimmed, "text was", "texts were", " looked for without the title, the degree or the number in front too")
     }
+    if pasted.len() > 0 {
+        r.tell("note", "", "of the texts number ${numbers_text(pasted)} was read as a name with something beside it: the name and each number of six figures or more, day and address were looked for by themselves")
+    }
     if rest.len() > 0 {
         r.tell("warning", "", "of the texts number ${numbers_text(rest)} has more than a name: its other parts were not looked for by themselves; give each a line of its own if it has to go")
+    }
+}
+
+/// A line that says more than a name, or that was read in pieces, and was found nowhere, while single words of the name stand in the file: it can have been read in a wrong way, or the paper has the name in
+/// one that nobody thought of.
+@inline(never)
+priv fn RedactOutcome.tell_scattered(mut r: RedactOutcome, m: Redactor, proof: ProofResult, listed: Vec<ListedText>, numbers: Vec<u64>, spread: Vec<bool>) {
+    let which: Vec<u64> = []
+    for i in 0..numbers.len() {
+        let k = numbers[i]
+        if k >= listed.len() || listed[k].people.len() == 0 || !listed[k].pasted && !listed[k].rest || i < m.hits.len() && m.hits[i] > 0 || i < spread.len() && spread[i] || (for d in proof.doubts { if d.1.to_u64() == i { break true } } else { false }) {
+            continue
+        }
+        let stands = false
+        for p in listed[k].people {
+            for word in words_in(p.as_written(true)) {
+                stands = stands || proof.words_found.contains(word) || proof.outside.words_found.contains(word)
+            }
+        }
+        if stands {
+            which.push(k)
+        }
+    }
+    if which.len() > 0 {
+        r.status = 6
+        r.tell_count("error", code_name(.UnsupportedFeature), which.len(), "text with a name was", "texts with a name were", " found nowhere, and single words of ${if which.len() == 1 { "it" } else { "them" }} stand in the file: number ${numbers_text(which)} in the order given; look whether it stands there in another way")
     }
 }
 

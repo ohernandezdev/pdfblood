@@ -13,6 +13,8 @@ pub struct ListedName {
     double: bool = false
     /// All words of a name with a hyphen, for the readings that have its halves: beside another word a half is of somebody else.
     halves: Vec<str> = []
+    /// It is not certain that the words of the line are a name: where they stand is told, and nothing goes.
+    unsure: bool = false
 }
 
 /// What a line of a list says beside its own words: other forms to look for, and how it was understood.
@@ -28,6 +30,8 @@ pub struct ListedText {
     trimmed: bool = false
     /// It has parts that are neither: they are looked for only as the line has them, all in a row.
     rest: bool = false
+    /// It was read in pieces: a name, and numbers and addresses beside it.
+    pasted: bool = false
     /// The days that it names, in their own words.
     dates: Vec<(str, WrittenDate)> = []
     /// It is the heading of a column.
@@ -46,7 +50,7 @@ pub const PARTICLES: str = "de del della di da dos das do du la le las los van v
 const MAIDEN: str = "née nee geb geborene born formerly fka"
 
 /// A word in small letters without its dots.
-priv fn plain_word(word: str) -> str {
+pub fn plain_word(word: str) -> str {
     let out: str = ""
     for c in std.text.lower(word).chars() {
         let v: u32 = c
@@ -71,7 +75,7 @@ pub fn is_in_list(word: str, list: str) -> bool {
 }
 
 /// Whether a word is written in capitals, or with dots between them, as degrees are.
-priv fn is_capitals(word: str) -> bool {
+pub fn is_capitals(word: str) -> bool {
     std.text.lower(word) != word && std.text.upper(word) == word
 }
 
@@ -104,7 +108,7 @@ priv fn figures_in(text: str) -> u64 {
 }
 
 /// Whether words can be those of a name: letters, and the signs that stand in names.
-priv fn are_name_words(words: Vec<str>) -> bool {
+pub fn are_name_words(words: Vec<str>) -> bool {
     if words.len() == 0 || words.len() > 7 {
         return false
     }
@@ -131,7 +135,7 @@ priv fn is_degree_part(words: Vec<str>) -> bool {
     words.len() > 0
 }
 
-priv fn one_name(words: Vec<str>) -> str {
+pub fn one_name(words: Vec<str>) -> str {
     let out: str = ""
     for w in words {
         out.push(if out.len() > 0 { " " } else { "" })
@@ -430,7 +434,7 @@ priv fn is_father_name(word: str) -> bool {
 }
 
 /// Whether a word is a first name of the census, as the second one of `Harold James Vexmoor`.
-priv fn is_known_first(word: str) -> bool {
+pub fn is_known_first(word: str) -> bool {
     let letters: Vec<u8> = []
     for c in folded_letters(std.bytes.of_str(word).view_of()) {
         letters.push(if c < 128 { c.to_u8() } else { 63 })
@@ -440,7 +444,7 @@ priv fn is_known_first(word: str) -> bool {
 
 /// The names that a row of words without a comma can be.
 @inline(never)
-priv fn names_in_words(given: Vec<str>, turned: bool, mut out: ListedText) {
+pub fn names_in_words(given: Vec<str>, turned: bool, mut out: ListedText) {
     let words = given.clone()
     out.trimmed = without_titles(mut words, 2) || out.trimmed
     let n = words.len()
@@ -952,22 +956,24 @@ priv fn ListedText.add_unhyphened(mut l: ListedText, from: u64) {
         for word in last {
             own.push(word.clone())
         }
-        let whole = ListedName { halves: own.clone(), given: first[0].clone(), middles: first.view_of()[1..].to_vec(), last: one_name(last), parts: p.parts.clone(), double: p.last.contains("-") && last[0].char_count() >= 3 && !is_in_list(last[0], PARTICLES) }
+        let whole = ListedName { unsure: p.unsure, halves: own.clone(), given: first[0].clone(), middles: first.view_of()[1..].to_vec(), last: one_name(last), parts: p.parts.clone(), double: p.last.contains("-") && last[0].char_count() >= 3 && !is_in_list(last[0], PARTICLES) }
         l.people.push(whole)
         let end = last[last.len() - 1]
         if p.last.contains("-") && last.len() > 1 && end.char_count() >= 3 {
             for word in last.view_of()[..last.len() - 1] {
                 first.push(word.clone())
             }
-            l.people.push(ListedName { halves: own, given: first[0].clone(), middles: first.view_of()[1..].to_vec(), last: end.clone(), parts: [] })
+            l.people.push(ListedName { unsure: p.unsure, halves: own, given: first[0].clone(), middles: first.view_of()[1..].to_vec(), last: end.clone(), parts: [] })
         }
     }
 }
 
-/// Reads texts that are to be removed. Those from `typed` on are the lines of a list, whose first ones can be headings.
+/// Reads texts that are to be removed. Those from `typed` on are the lines of a list, whose first ones can be headings. With `pasted` they are what somebody gave,
+/// which can have more than a name in any form, and not names that were found.
 @inline(never)
-pub fn read_list(texts: Vec<str>, typed: u64) -> Vec<ListedText> {
+pub fn read_list(texts: Vec<str>, typed: u64, pasted: bool) -> Vec<ListedText> {
     let out: Vec<ListedText> = []
+    let lexicon: Vec<PiiLexicon> = []
     let roles: Vec<u8> = []
     let heading: Option<u64> = .None
     for k in typed..std.num.min(texts.len(), typed + 2) {
@@ -1032,8 +1038,11 @@ pub fn read_list(texts: Vec<str>, typed: u64) -> Vec<ListedText> {
                     read_piece(name, own, k >= typed, turned, mut other)
                 }
             }
-            other.add_unhyphened(0)
             if other.people.len() > 0 {
+                if pasted {
+                    other.read_runs(texts[k], turned, mut lexicon)
+                }
+                other.add_unhyphened(0)
                 other.dates = dates_of_line(texts[k], true)
                 out.push(other)
                 continue
@@ -1045,6 +1054,9 @@ pub fn read_list(texts: Vec<str>, typed: u64) -> Vec<ListedText> {
             for name in names {
                 read_piece(name, own, k >= typed, turned, mut one)
             }
+        }
+        if pasted && own.len() < 2 {
+            one.read_runs(texts[k], turned, mut lexicon)
         }
         one.add_unhyphened(0)
         one.dates = dates_of_line(texts[k], one.people.len() > 0)
