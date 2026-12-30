@@ -648,6 +648,21 @@ def refused() -> None:
     check("numbers under a head for a thing", [i for i in range(3) if f"id:48219{i}7" not in got], [])
 
 
+def small_letters() -> None:
+    """A name that the paper has in small letters too stays a name behind a label or a title, and the small one goes with it; a word by itself speaks against it."""
+    def names(*texts, args: tuple[str, ...] = ()):
+        found = finds(save("small.pdf", pages(lines(*((30, 740 - 20 * k, t) for k, t in enumerate(texts))))), *args)["findings"]
+        return [f["value"] for f in found if f["type"] == "name"]
+    patient = "Patient: Quillon Vexmoor  DOB: 03/14/1961  SSN: 536-22-8147"
+    hipaa = ("--profile", "hipaa")
+    for args in ((), hipaa):
+        check(f"the sender of a mail {args}", names(patient, "quillon vexmoor <qv@example.org>", args=args), ["Quillon Vexmoor", "quillon vexmoor"])
+        check(f"small letters alone, behind a label {args}", names(patient, "please ask quillon, and then ask vexmoor again", args=args), ["Quillon Vexmoor"])
+        check(f"behind a title {args}", names("Dear Mr. Vexmoor,", "please ask vexmoor.", "Quillon Vexmoor", args=args), ["Vexmoor", "Quillon Vexmoor"])
+    check("a name of two words of the language", names("Patient: Will Grant  DOB: 03/14/1961  SSN: 536-22-8147", "the clinic will grant this"), ["Will Grant"])
+    check("what is no name", names("Name: Previous Page", "see the previous page, and the page after the previous one"), [])
+
+
 def strict() -> None:
     """--strict takes all guesses and what nothing explains, on every page, in pii and in redact, and leaves what something explains."""
     def taken(*rows, args: tuple[str, ...] = ()):
@@ -812,7 +827,7 @@ def documents() -> None:
     check("a number over three fields", [b["type"] + ":" + b["value"] for b in finds(path)["findings"] if b["in"] == "field"], ["ssn:219", "ssn:09", "ssn:9998", "name:Marisol Vandermeer"])
 
 
-for part in (layouts, profiles, elsewhere, names, documents, tables, looks, columns, halves, sentences, again, output, guesses, dumps, rows_and_boxes, exports_and_heads, types, refused, strict, long_words, long_lists, speakers, nothing_lost):
+for part in (layouts, profiles, elsewhere, names, documents, tables, looks, columns, halves, sentences, again, output, guesses, dumps, rows_and_boxes, exports_and_heads, types, refused, small_letters, strict, long_words, long_lists, speakers, nothing_lost):
     part()
 print("\n".join("FAILED " + f for f in failures))
 print(f"{checks} checks, {len(failures)} failed")
