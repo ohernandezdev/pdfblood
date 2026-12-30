@@ -437,19 +437,15 @@ priv fn Findings.drop_texts(mut f: Findings) {
     f.list = list
 }
 
-/// Puts finds among those that are there, by their pages, but for those that lie in one of the same kind.
+/// Puts finds among those that are there, by their pages; pages that were read twice give each of them twice.
 @inline(never)
 priv fn Findings.add_listed_finds(mut f: Findings, more: Vec<Finding>) {
     let by_page: Map<u64, Vec<u64>> = []
+    let known: Map<u64, bool> = []
     for k in 0..more.len() {
-        let known = for old in f.list {
-            if old.kind == PII_TEXT && !old.partly && old.place == more[k].place && old.page == more[k].page && old.object == more[k].object && old.path == more[k].path && old.holds(more[k]) {
-                break true
-            }
-        } else {
-            false
-        }
-        if !known {
+        let key = place_key(more[k])
+        if !known.contains(key) {
+            known.insert(key, true)
             let list = by_page.remove(more[k].page) ?? []
             list.push(k)
             by_page.insert(more[k].page, list)
@@ -487,36 +483,16 @@ priv fn Findings.add_listed_finds(mut f: Findings, more: Vec<Finding>) {
     f.list = list
 }
 
-/// Whether another find in the same place says nothing more.
-priv fn Finding.holds(f: Finding, other: Finding) -> bool {
-    if f.place == IN_PAGE {
-        for b in other.boxes {
-            let within = for a in f.boxes {
-                if box_holds(grown_box(a, 1.0), b) {
-                    break true
-                }
-            } else {
-                false
-            }
-            if !within {
-                return false
-            }
-        }
-        return other.boxes.len() > 0
+/// A number for the place of a find.
+priv fn place_key(f: Finding) -> u64 {
+    let text = "${f.place} ${f.page} ${f.object} ${f.path}"
+    for b in f.boxes {
+        text.push(" ${b.x0} ${b.y0} ${b.x1} ${b.y1}")
     }
-    for b in other.spans {
-        let within = for a in f.spans {
-            if a.0 <= b.0 && a.1 >= b.1 {
-                break true
-            }
-        } else {
-            false
-        }
-        if !within {
-            return false
-        }
+    for one in f.spans {
+        text.push(" ${one.0}-${one.1}")
     }
-    true
+    std.hash.xxh64(std.bytes.of_str(text).view_of(), 0)
 }
 
 /// The same kinds as a list of finds names them.
