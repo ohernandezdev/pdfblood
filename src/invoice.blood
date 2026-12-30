@@ -75,6 +75,7 @@ pub fn InvoiceProfile.relation(p: InvoiceProfile) -> str {
 }
 
 /// An amount as XML writes decimals. None when it is none, or has more than four decimals or fourteen figures before them.
+@inline(never)
 pub fn read_amount(text: str) -> Option<i64> {
     let i: u64 = 0
     let minus = text.starts_with("-")
@@ -130,6 +131,7 @@ priv fn in_cents(text: str) -> bool {
 }
 
 /// `1234.5` as `1234.50`: at least two decimals, and those that count.
+@inline(never)
 pub fn amount_words(v: i64) -> str {
     let size = v.abs()
     let rest = size % AMOUNT_UNIT
@@ -146,6 +148,7 @@ pub fn amount_words(v: i64) -> str {
 }
 
 /// To two decimals, halves up as the rules round.
+@inline(never)
 priv fn to_cents(v: i64) -> i64 {
     // the largest whole number that is not above it
     let low = (v + 50) / 100
@@ -183,11 +186,13 @@ priv const MOST_FAULTS: u64 = 300
 priv const MOST_RATES: u64 = 100
 
 /// The rule that an element is there.
+@inline(never)
 priv fn Invoice.asks(mut v: Invoice, x: Xml, n: u32, name: str, rule: str, line: u32, text: str) {
     v.rule(rule, x.child(n, name) != 0, line, text)
 }
 
 /// Notes a rule, and what is wrong when it is not kept. Lines of an invoice that break the same rule are counted.
+@inline(never)
 priv fn Invoice.rule(mut v: Invoice, name: str, kept: bool, line: u32, text: str) {
     if !v.looked.contains(name) {
         v.looked.push(name.clone())
@@ -338,6 +343,7 @@ pub fn is_capital_code(text: str, length: u64) -> bool {
     text.len() == length
 }
 
+@inline(never)
 priv fn Xml.line(x: Xml, n: u32) -> u32 {
     x.nodes[n.to_u64()].line
 }
@@ -404,6 +410,7 @@ priv fn Invoice.read_parties(mut v: Invoice, x: Xml) {
 }
 
 /// Whether a party has a tax number of the kind `scheme`: `VA` for VAT, `FC` for a local one.
+@inline(never)
 priv fn tax_number(x: Xml, party: u32, scheme: str) -> bool {
     let at = x.child(party, "SpecifiedTaxRegistration")
     while at != 0 {
@@ -417,6 +424,7 @@ priv fn tax_number(x: Xml, party: u32, scheme: str) -> bool {
 }
 
 /// An amount below `n`. One that is there has at most two decimals, which `rule` says.
+@inline(never)
 priv fn Invoice.amount(mut v: Invoice, x: Xml, n: u32, path: str, rule: str, term: str) -> Option<i64> {
     let at = x.at(n, path)
     if at == 0 {
@@ -440,6 +448,7 @@ priv struct Sum {
 /// The largest sum that is added up: a thousand billions of billions of cents is no invoice.
 priv const MOST_SUM: i64 = 1_000_000_000_000_000_000
 
+@inline(never)
 priv fn Sum.add(mut s: Sum, v: Option<i64>, sign: i64) {
     s.parts += 1
     if v is .Some(a) && s.known && s.value.abs() < MOST_SUM {
@@ -481,6 +490,7 @@ priv struct TaxGroups {
 }
 
 /// The group that a tax belongs to. None when it has no category or no rate that can be read.
+@inline(never)
 priv fn TaxGroups.find(mut g: TaxGroups, x: Xml, tax: u32) -> Option<u64> {
     if tax == 0 {
         return .None
@@ -621,11 +631,13 @@ priv fn Invoice.read_sums(mut v: Invoice, x: Xml) {
     }
 }
 
+@inline(never)
 priv fn Invoice.adds_up(mut v: Invoice, rule: str, there: i64, wanted: i64, line: u32, what: str) {
     v.rule(rule, there == wanted, line, "$what is ${amount_words(there)}, and its parts make ${amount_words(wanted)}")
 }
 
 /// One line of the invoice; its amount.
+@inline(never)
 priv fn Invoice.read_line(mut v: Invoice, x: Xml, n: u32, mut groups: TaxGroups) -> Option<i64> {
     let line = x.line(n)
     v.rule("BR-21", x.text(n, "AssociatedDocumentLineDocument/LineID").len() > 0, line, "a line has no number (BT-126)")
@@ -662,11 +674,13 @@ priv fn Invoice.read_line(mut v: Invoice, x: Xml, n: u32, mut groups: TaxGroups)
 }
 
 /// Whether a tax is called VAT and has a category.
+@inline(never)
 priv fn has_category(x: Xml, n: u32) -> bool {
     n != 0 && std.text.upper(x.text(n, "TypeCode")) == "VAT" && x.text(n, "CategoryCode").len() > 0
 }
 
 /// One rate of the tax; its amount.
+@inline(never)
 priv fn Invoice.read_tax(mut v: Invoice, x: Xml, n: u32, exact: bool, way: (bool, bool), mut groups: TaxGroups) -> Option<i64> {
     let line = x.line(n)
     let basis = v.amount(x, n, "BasisAmount", "BR-DEC-19", "BT-116")
@@ -697,23 +711,22 @@ priv fn Invoice.read_tax(mut v: Invoice, x: Xml, n: u32, exact: bool, way: (bool
         if category != k.0 {
             continue
         }
+        let name = "BR-${k.1}-"
+        let who = "the VAT category ${k.0}"
         if own is .Some(g) && basis is .Some(b) {
             let (lines, more, less) = (groups.list[g].parts[0], groups.list[g].parts[1], groups.list[g].parts[2])
             if lines.known && more.known && less.known {
                 let wanted = to_cents(lines.value) + to_cents(more.value) - to_cents(less.value)
                 // the published test allows less than one unit of money but for these two
                 let off = (b - wanted).abs()
-                v.rule("BR-${k.1}-08", off == 0 || off < AMOUNT_UNIT && !(k.0 is "S" | "O"), line, "the VAT category ${k.0}${if k.0 == "S" { " at ${rate_words(rate ?? 0)} %" } else { "" }} is taken from ${amount_words(b)}, and its lines, charges and allowances make ${amount_words(wanted)} (BT-116)")
+                v.rule("${name}08", off == 0 || off < AMOUNT_UNIT && !(k.0 is "S" | "O"), line, "$who${if k.0 == "S" { " at ${rate_words(rate ?? 0)} %" } else { "" }} is taken from ${amount_words(b)}, and its lines, charges and allowances make ${amount_words(wanted)} (BT-116)")
             }
         }
         if k.0 != "S" && tax is .Some(t) {
-            v.rule("BR-${k.1}-09", t == 0, line, "there is VAT in the category ${k.0}, which has none (BT-117)")
+            v.rule("${name}09", t == 0, line, "$who has VAT, and must have none (BT-117)")
         }
-        if k.0 == "S" || k.0 == "Z" {
-            v.rule("BR-${k.1}-10", !reason, line, "the VAT category ${k.0} has a reason for having no tax (BT-120, BT-121)")
-        } else {
-            v.rule("BR-${k.1}-10", reason, line, "the VAT category ${k.0} has no reason for having no tax (BT-120, BT-121)")
-        }
+        let free = k.0 == "S" || k.0 == "Z"
+        v.rule("${name}10", reason != free, line, "$who has ${if free { "a" } else { "no" }} reason for having no tax (BT-120, BT-121)")
     }
     tax
 }
