@@ -37,6 +37,7 @@ TESTS = [
     ("links", "links_test.py", 21, 1, False),
     ("compress", "compress_test.py", 15, 2, False),
     ("fromhtml", "from_html_test.py", 15, 1, False),
+    ("archive", "archive_test.py", 30, 1, False),
     ("emphasis", "emphasis_test.py", 14, 1, False),
     ("prompt", "windows_test.py prompt", 13, 1, False),
     ("writing", "windows_test.py writing", 10, 1, False),
