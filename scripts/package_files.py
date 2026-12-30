@@ -7,6 +7,7 @@
                                                  version, and on standard error the rest
   package_files.py unpack OUT                    puts the packages in OUT/github/registry-packages.tar where `make` had them
   package_files.py npm OUT                       the packages that npm does not have, `pdfblood` last; an error when it has others
+  package_files.py wait OUT SECONDS              until npm shows all packages with the programs, but `pdfblood`
   package_files.py pypi OUT                      the same for the files of PyPI, the source package last
 
 The folders of PROGRAMS have npm's names for the kinds of computers. What is made of the same programs and the same commit is
@@ -35,6 +36,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -44,10 +46,11 @@ CHECKOUT = pathlib.Path(__file__).resolve().parent.parent
 # where the texts are taken from; `check` sets it to those of the release's commit
 ROOT = CHECKOUT
 REPOSITORY = "https://github.com/ohernandezdev/pdfblood"
+HOMEPAGE = "https://pdfblood.com"
 NOTICES = ["LICENSE", "THIRD_PARTY.md"]
 WASM = "pdfblood-wasm"
 PACKAGES = "registry-packages.tar"
-NPM = "https://registry.npmjs.org"
+NPM = os.environ.get("PDFBLOOD_NPM", "https://registry.npmjs.org")  # another one only in scripts/package_test_trusted.sh
 PYPI = "https://pypi.org/pypi/pdfblood"
 
 
@@ -169,7 +172,8 @@ def metadata(number: str) -> bytes:
         f"Author: {about['author']['name']}",
         "License-Expression: MIT",
         *(f"License-File: {name}" for name in NOTICES),
-        f"Project-URL: Homepage, {REPOSITORY}",
+        f"Project-URL: Homepage, {HOMEPAGE}",
+        f"Project-URL: Source, {REPOSITORY}",
         f"Project-URL: Documentation, {REPOSITORY}/blob/v{number}/docs/python.md",
         f"Project-URL: Issues, {REPOSITORY}/issues",
         "Keywords: pdf,markdown,tables,extract,text",
@@ -456,10 +460,10 @@ def check(out: pathlib.Path, given: "pathlib.Path | None") -> str:
     return number
 
 
-def published(address: str) -> dict:
+def published(address: str, headers: Dict[str, str] = {}) -> dict:
     """What a registry says of one version; nothing when it does not have it. Any other trouble is an error."""
     try:
-        with urllib.request.urlopen(urllib.request.Request(address, headers={"Cache-Control": "no-cache"}), timeout=30) as answer:
+        with urllib.request.urlopen(urllib.request.Request(address, headers={"Cache-Control": "no-cache", **headers}), timeout=30) as answer:
             return json.load(answer)
     except urllib.error.HTTPError as error:
         if error.code != 404:
@@ -479,6 +483,26 @@ def not_on_npm(out: pathlib.Path) -> List[pathlib.Path]:
         elif there["dist"]["integrity"] != "sha512-" + base64.b64encode(hashlib.sha512(path.read_bytes()).digest()).decode():
             sys.exit(f"npm has another {name} {number} than this release: do not go on")
     return missing
+
+
+def wait_for_npm(out: pathlib.Path, limit: float) -> None:
+    """Until an installation finds all packages with the programs. npm takes a package and shows it minutes later, each by itself; `pdfblood`
+    has to come last there as well, for without the others it is installed and does not run."""
+    number = json.loads(unpacked(next((out / "npm").glob("pdfblood-[0-9]*.tgz")))["package/package.json"][0])["version"]
+    began, missing = time.monotonic(), [kind.package for kind in KINDS]
+    while True:
+        # what `npm install` reads: the list of all versions. It comes to be there after the version itself
+        for name in list(missing):
+            there = published(f"{NPM}/{name.replace('/', '%2f')}", {"Accept": "application/vnd.npm.install-v1+json"})
+            if number in there.get("versions", {}):
+                missing.remove(name)
+                print(f"npm shows {name} {number} after {time.monotonic() - began:.0f} s", flush=True)
+        if not missing:
+            return
+        if time.monotonic() - began > limit:
+            sys.exit(f"npm has taken these packages and does not show them after {limit / 60:.0f} minutes: {', '.join(missing)}\n"
+                     "pdfblood itself was not sent, so everybody still gets the last version. Look at npm's status page, and start this again when they are there")
+        time.sleep(min(10, limit / 10))
 
 
 def not_on_pypi(out: pathlib.Path) -> List[pathlib.Path]:
@@ -505,5 +529,7 @@ if __name__ == "__main__":
     elif len(sys.argv) == 3 and sys.argv[1] in ("npm", "pypi"):
         missing = {"npm": not_on_npm, "pypi": not_on_pypi}[sys.argv[1]](pathlib.Path(sys.argv[2]).resolve())
         print("".join(f"{path}\n" for path in missing), end="")
+    elif len(sys.argv) == 4 and sys.argv[1] == "wait":
+        wait_for_npm(pathlib.Path(sys.argv[2]).resolve(), float(sys.argv[3]))
     else:
         sys.exit(__doc__)

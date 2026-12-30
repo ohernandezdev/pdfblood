@@ -3,7 +3,7 @@
 # trust that workflow. It builds nothing. It takes the files of the GitHub release that scripts/publish.sh made, and runs at the tag.
 #
 #   scripts/trusted.sh check         compares the release with the commit of the tag and with what npm and PyPI have; changes nothing
-#   scripts/trusted.sh npm SUMS      publishes what npm does not have, the packages with the programs first
+#   scripts/trusted.sh npm SUMS      publishes what npm does not have: the packages with the programs, and pdfblood once npm shows them
 #   scripts/trusted.sh pypi SUMS     uploads what PyPI does not have
 #
 # SUMS is the checksum of the release's SHA256SUMS that `check` gave, so that what goes out is what was checked, also
@@ -89,6 +89,7 @@ npm)
   # Provenance would say that GitHub built these files. It did not.
   # npm says why it was not trusted at this level of its log only. It stops at the first that fails: `pdfblood` is the last, and asks for the others
   for file in ${files[@]+"${files[@]}"}; do
+    [[ $file != */npm/pdfblood-[0-9]* ]] || python3 -I scripts/package_files.py wait "$release" "${PDFBLOOD_NPM_LIMIT:-1200}"
     npm publish "$file" --access public --provenance=false --loglevel verbose || stop "npm did not take ${file##*/}. Run this job again to go on from here"
   done
   echo "published on npm: ${#files[@]}" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"

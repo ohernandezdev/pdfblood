@@ -540,8 +540,15 @@ def found_table_cases() -> None:
     last = [[form.format(a) for a in amounts] for form in ("USD {}", "(CHF {})", "US${}", "Rs. {}", "{} kr")] + [["Harbour road", "Old mill", "Bridge", "Long lane", "Everywhere"]]
     bare = [[["Code", "Product", "Region", "Units", "Revenue"], *([*g, a] for g, a in zip(goods, column))] for column in last]
     found("A28-bare", *bare)
-    code, out, _ = run("A28-bare", "tables", "--json", "--strategy", "text", "--pages", "9")
-    check("A28 text strategy, prose in two columns", not json.loads(out)["pages"][0]["tables"], out)
+    close = [["German", "Ae:", "A"], ["German", "Oe:", "O"], ["German", "Ue:", "U"], ["French", "Ce:", "C"], ["Danish", "Aa:", "E"]]
+    for n, want in [*enumerate(bare, 1), (10, close)]:
+        code, out, _ = run("A28-bare", "tables", "--json", "--strategy", "text", "--pages", str(n))
+        got = [[row for row in t if any(row)] for t in json.loads(out)["pages"][0]["tables"]]
+        check(f"A28 text strategy, page {n}", got == [want], got)
+    for n, what in ((9, "prose in two columns"), (11, "numbered lines")):
+        code, out, _ = run("A28-bare", "tables", "--json", "--strategy", "text", "--pages", str(n))
+        check(f"A28 text strategy, {what}", not json.loads(out)["pages"][0]["tables"], out)
+    found("A29-notes", [["White ale 33 cl", "45,00 kr."], ["Dry beer 33 cl", "45,00 kr."], ["Light, a classic of its kind", ""], ["Rice beer 33 cl", "45,00 kr."], ["Rice beer brewed with green the", ""], ["Malt beer 33 cl", "45,00 kr."], ["Cold beer after an old recipe, on malt", ""], ["Red ale 33 cl", "45,00 kr."], ["Japanese beer with a fresh and most obliging scent of hop and lime", ""], ["Black beer 65 cl", "65,00 kr."]])
     # code in a frame, numbered titles, the boxes of a diagram, a grid of marks, the values over bars, prose and lists in frames, and a title that runs down beside lines
     found("A25-no-tables")
     found("A17-side-bar")

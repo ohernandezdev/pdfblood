@@ -7,19 +7,19 @@
     { self, nixpkgs }:
     let
       # The programs of the newest release. scripts/after_release.py writes the version and the checksums.
-      version = "0.4.0";
+      version = "0.5.0";
       archives = {
         x86_64-linux = {
           name = "pdfblood-linux-x64";
-          sha256 = "61c328bcd4ada5cf8d97ed1ce58feedabc41639488ab7f2c9d638db9656d7f14";
+          sha256 = "a6044473198ddcd0968c0e2e91f9836d18183bec42abaaf3282eecccd69c8c25";
         };
         aarch64-linux = {
           name = "pdfblood-linux-arm64";
-          sha256 = "4aa6c17d52be69359562b26fd6316e52a7febb28c125c6c1f5a548c3dbd524a4";
+          sha256 = "9c8275af81cc979771eb7ded4baca6491f27c8b2edc359e341c3f4391a323805";
         };
         aarch64-darwin = {
           name = "pdfblood-macos-arm64";
-          sha256 = "8ae470916ff61f482c82956178c6f2a800e216e46b2afa8631487674a5cfa550";
+          sha256 = "08a7b924848d911da1f04f05f4993218dbaf8efe8ef176e96eb0186b321bfb7d";
         };
       };
       package =
@@ -56,7 +56,7 @@
           '';
           meta = {
             description = "Read, edit and make PDFs: text, tables, Markdown, forms, HTML to PDF";
-            homepage = "https://github.com/ohernandezdev/pdfblood";
+            homepage = "https://pdfblood.com";
             license = pkgs.lib.licenses.mit;
             sourceProvenance = [ pkgs.lib.sourceTypes.binaryNativeCode ];
             platforms = builtins.attrNames archives;
