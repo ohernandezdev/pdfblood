@@ -73,6 +73,24 @@ SMALLER_RSS_KB = 1536 << 10
 SAY_COMMANDS = [["text"], ["words", "--json"], ["markdown"], ["inspect"], ["read"]]
 
 
+# Seconds that the slowest bombs take with all commands, one run after the other, so that shares end together; the others take one or two.
+# Only the times come from here: a bomb that is not named has its place all the same.
+SLOW = {"layers-that-share-a-list": 55, "covers-on-covers": 50, "covers-in-nested-clips": 47, "crowded-pages": 37, "fonts-share-long-text": 21, "crowded-curves": 13, "inline-ends-jpeg": 12, "inline-ends-hex": 10, "shared-content-pages": 10, "simple-fonts-shared-tounicode": 9, "fonts-share-tounicode": 9, "crowded-figures": 9, "inline-ends-runs": 9, "pages-share-many-chars": 9, "many-pages-one-object": 8, "bold-and-links-by-turns": 7, "long-font-names": 7, "covers-of-many-corners": 7, "one-string-of-long-texts": 6, "fonts-share-font-program": 5, "resource-lookups": 5}
+# And all of them at once, which comes with the last share and has no other run beside it.
+AT_ONCE = 45
+
+
+def shared_out(paths: list[pathlib.Path], share: int, shares: int, jobs: int) -> list[pathlib.Path]:
+    """The bombs of one share, the slowest first: each goes to the share that has least to do."""
+    parts: list[list[pathlib.Path]] = [[] for _ in range(shares)]
+    loads = [0.0] * (shares - 1) + [float(AT_ONCE * jobs)]
+    for path in sorted(paths, key=lambda p: (-SLOW.get(p.stem, 1), p.stem)):
+        k = loads.index(min(loads))
+        parts[k].append(path)
+        loads[k] += SLOW.get(path.stem, 1)
+    return parts[share - 1]
+
+
 def pdf(objects: list[bytes], root: int = 1, xref: bool = True) -> bytes:
     out = bytearray(b"%PDF-1.7\n")
     offsets = []
@@ -795,7 +813,7 @@ def main() -> None:
         del data
         # the ones that take the whole budget of work need not take it ten times
         tried = lambda name: COMMANDS[:1] + COMMANDS[2:3] if name.startswith("bomb:pages-share") else COMMANDS[:2] + COMMANDS[3:4] if name.startswith("bomb:crowded") else COMMANDS
-        check_all([(f"bomb:{path.stem}", path) for path in paths[share - 1 :: shares]], lambda name: asked(tried(name)))
+        check_all([(f"bomb:{path.stem}", path) for path in shared_out(paths, share, shares, args.jobs)], lambda name: asked(tried(name)))
         print(f"bombs done: {count} runs, {len(fails)} failures", flush=True)
         whole = [p for p in paths if p.stem != "pages-share-many-chars"]
         last = share == shares

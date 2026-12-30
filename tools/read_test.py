@@ -8,9 +8,11 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import cli_test
-from processes import ROOT
-from cli_test import BIN, GRID, WINDOWS, WORK, check, document, locked_document, pdf, run, stream, text_page, write
+from processes import MADE, ROOT
+from cli_test import BIN, GRID, WINDOWS, check, document, locked_document, pdf, run, stream, text_page, write
 
+# a folder of its own, also for `write` of the other module
+WORK = cli_test.WORK = MADE / "read"
 LIMIT = 25_000
 CASES = pathlib.Path(__file__).resolve().parent.parent / "tests" / "cases"
 

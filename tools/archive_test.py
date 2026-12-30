@@ -275,7 +275,7 @@ def main() -> None:
         xml, out = folder / "invoice.xml", folder / "invoice.pdf"
 
         def bill(data: str, sheet: str = SHEET, *more: object) -> "tuple[int, dict, str]":
-            xml.write_text(data, "utf-8")
+            xml.write_bytes(data.encode())  # as text it would get the line ends of Windows there
             out.unlink(missing_ok=True)
             done = run("from-html", "-", "-o", out, "--invoice", xml, "--json", *more, data=page(sheet))
             return done.returncode, json.loads(done.stdout)["invoice"] if done.stdout else {}, done.stderr.decode()
@@ -288,6 +288,10 @@ def main() -> None:
         claims.append(("3b", folder / "kept.pdf"))
         run("attachments", out, "-o", folder / "bill")
         check("the XML comes out as it went in", (folder / "bill" / "factur-x.xml").read_bytes() == INVOICE.encode())
+        ends = INVOICE.replace("\n", "\r\n")
+        code, _, said = bill(ends)
+        run("attachments", out, "-o", folder / "ends")
+        check("and one with the line ends of Windows", code == 0 and (folder / "ends" / "factur-x.xml").read_bytes() == ends.encode() != INVOICE.encode(), said)
         check("it is known for an invoice", json.loads(run("attachments", out, "--json").stdout)["attachments"][0]["invoice"] == "EN 16931")
         for old, new, rules in BROKEN:
             assert INVOICE.count(old) >= 1, old

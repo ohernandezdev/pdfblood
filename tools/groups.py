@@ -21,13 +21,17 @@ import traceback
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 
-def one(job: tuple[str, str, str]) -> tuple[str, int, int, str, float]:
-    """The name of a group, how much it checked and how much of that failed, what it printed, and its seconds."""
+class NotHere(Exception):
+    """What a group raises that is not for this system, with the reason: it is no failure, and is told as NOT TRIED."""
+
+
+def one(job: tuple[str, str, str]) -> tuple[str, int, int, str, float, bool]:
+    """The name of a group, how much it checked and how much of that failed, what it printed, its seconds, and whether it is for this system."""
     module, group, folder = job
     test = importlib.import_module(module)
     test.WORK = pathlib.Path(folder) / group
     test.WORK.mkdir(parents=True)
-    printed, began, failed = io.StringIO(), time.monotonic(), 0
+    printed, began, failed, here = io.StringIO(), time.monotonic(), 0, True
     with contextlib.redirect_stdout(printed):
         try:
             if hasattr(test, "prepare"):
@@ -35,11 +39,15 @@ def one(job: tuple[str, str, str]) -> tuple[str, int, int, str, float]:
             getattr(test, group)()
             if hasattr(test, "finish"):
                 test.finish()
+        except NotHere as e:
+            here = False
+            print(f"NOT TRIED: {group.removeprefix('group_')}: {e}")
         except (Exception, SystemExit) as e:
             failed = 1
             print(f"FAIL {group}: " + (str(e) if isinstance(e, SystemExit) else traceback.format_exc()))
     failed += len(test.failures)
-    if not test.checks and not failed:
+    if not test.checks and not failed and here:
+        # it may have nothing to do on this system, but then it has to say so
         failed = 1
         print(f"FAIL {group}: it checked nothing")
     if not failed:
@@ -48,7 +56,7 @@ def one(job: tuple[str, str, str]) -> tuple[str, int, int, str, float]:
     for f in list(test.WORK.rglob("*")):
         if f.is_symlink() or f.is_fifo():
             f.unlink()
-    return group, test.checks, failed, printed.getvalue(), time.monotonic() - began
+    return group, test.checks, failed, printed.getvalue(), time.monotonic() - began, here
 
 
 def forgotten(source: str, groups: list[str]) -> list[str]:
@@ -73,15 +81,16 @@ def main(module: str, title: str, groups: list[str], prefix: str = "") -> int:
     # two calls with other groups can run beside each other
     folder = test.WORK.with_name("-".join([test.WORK.name, *a.groups[:1]]))
     shutil.rmtree(folder, ignore_errors=True)
-    checks, failed, took = 0, 0, []
+    checks, failed, took, elsewhere = 0, 0, [], []
     # a process that dies ends all of it here, where a Pool would wait for its answer
     way = multiprocessing.get_context("forkserver" if "forkserver" in multiprocessing.get_all_start_methods() else "spawn")
     with concurrent.futures.ProcessPoolExecutor(min(a.jobs, len(chosen)), way, max_tasks_per_child=1) as pool:
         for done in concurrent.futures.as_completed([pool.submit(one, (module, g, str(folder))) for g in chosen]):
-            group, n, bad, lines, seconds = done.result()
+            group, n, bad, lines, seconds, here = done.result()
             print(lines, end="", flush=True)
             checks, failed = checks + n, failed + bad
             took.append((seconds, n, group))
+            elsewhere += [] if here else [group.removeprefix(prefix)]
     if a.slowest:
         for seconds, n, group in sorted(took, reverse=True):
             print(f"{seconds:6.2f} s {n:5} checks  {group.removeprefix(prefix)}")
@@ -91,5 +100,5 @@ def main(module: str, title: str, groups: list[str], prefix: str = "") -> int:
     if len(took) != len(chosen):
         failed += 1
         print(f"FAIL {len(chosen) - len(took)} groups gave no answer")
-    print(f"{title}: {checks} checks in {len(took)} groups, {failed} failed")
+    print(f"{title}: {checks} checks in {len(took)} groups, {failed} failed" + (f"; NOT TRIED here: {', '.join(sorted(elsewhere))}" if elsewhere else ""))
     return 1 if failed else 0

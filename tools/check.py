@@ -4,6 +4,7 @@ changed file asks for.
     scripts/check.sh [--full]                  every step: what a release needs
     scripts/check.sh --changed [BASE]          the steps for what differs from BASE (origin/main), with what is not committed yet
     scripts/check.sh --only redact,attacks     these, and what they need
+    scripts/check.sh --packages                what is published, made, installed and tried; --release: this and every step, as one run
     scripts/check.sh --plan [--changed ...]    says what would run, and why; runs nothing
     scripts/check.sh --share NAME [...]        several of these with one NAME part the steps among them
     scripts/check.sh --verdict NAME            what came of all of them
@@ -16,6 +17,8 @@ Each step has a folder of its own for what it writes, outside the repository, an
 from those files alone: a step that failed, one that left none, and one that ran on other sources all count as failed."""
 
 import argparse
+import ast
+import dataclasses
 import fcntl
 import fnmatch
 import hashlib
@@ -30,6 +33,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 from dataclasses import dataclass
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -58,7 +62,7 @@ class Step:
         return ["python3", "-I", *words] if words[0].endswith(".py") else words
 
 
-EVERY, CODE = "every", "code"
+EVERY, CODE, PACKAGES = "every", "code", "packages"
 STEPS = [
     Step("table", "tools/check.py --look", EVERY, 2, needs=""),
     Step("runner", "tools/check_test.py", EVERY, 8, needs=""),
@@ -123,13 +127,24 @@ STEPS = [
     # damaged and hostile files
     Step("fuzz", "tools/fuzz.py --cases 8000", "reading", 20, 4, 1),
     Step("fuzzlinks", "tools/fuzz.py --links --cases 2000", "reading links", 5, 4),
-    *(Step(f"bombs{k}", f"tools/hostile.py --part bombs --share {k}/3 --jobs 3 {{commands}}", "reading pii redact", 70, 3, 2) for k in range(1, 4)),
+    *(Step(f"bombs{k}", f"tools/hostile.py --part bombs --share {k}/3 --jobs 3 {{commands}}", "reading pii redact", 60, 3, 2) for k in range(1, 4)),
     Step("osfuzz", "tools/hostile.py --part oss-fuzz --jobs 2 {commands}", "reading pii redact", 2, 2),
     Step("small", "tools/hostile.py --part small", "reading", 12, 1.5, 2),
     Step("pictures", "tools/hostile.py --part pictures --mutants 2 --jobs 3", "reading", 15, 3, 1.5),
     Step("annotations", "tools/hostile.py --part annotations --mutants 2 --jobs 3", "reading", 20, 3, 1.5),
     Step("cuts", "tools/hostile.py --part cuts --mutants 2 --jobs 3", "reading", 4, 3),
     Step("smaller", "tools/hostile.py --part smaller --mutants 2 --jobs 3", "compress", 30, 3, 2),
+    # what is published, and only when asked for with --packages or --release: made in build/release, installed and tried in containers. PDFBLOOD_DARWIN_ARM64,
+    # PDFBLOOD_WINDOWS_X64, CHROMIUM, FIREFOX, BUN, DENO and WORKERD go through. It comes after the steps that use npm/, where it puts the programs
+    # in real pages: a browser refuses what Node.js takes
+    Step("pages", "scripts/check_wasm.sh --given", PACKAGES, 45, 3, 3, "wasm", "blood"),
+    Step("package", "scripts/package.sh", PACKAGES, 60, 5, 3, "build python node pages", "blood"),
+    *(Step(f"on-{name}", f"scripts/package_test.sh {name} --keep", PACKAGES, 25, 2, 0.5, "package", name) for name in ("ubuntu", "debian", "alpine", "fedora")),
+    *(Step(f"arm-{name}", f"scripts/package_test.sh {name} --arch arm64 --keep", PACKAGES, 75, 2, 0.5, "package", name) for name in ("ubuntu", "debian", "alpine", "fedora")),
+    *(Step(f"in-{name}", f"scripts/package_test_places.sh {name}", PACKAGES, 12, 2, 1, "package") for name in ("bundles", "jest", "next", "workers", "browser", "deno", "electron", "alpine", "lambda")),
+    Step("brew", "scripts/package_test_brew.sh", PACKAGES, 20, 2, 0.5, "package"),
+    Step("stand-in", "scripts/package_test_windows.sh", PACKAGES, 15, 2, 1, "package"),
+    Step("trusted", "scripts/package_test_trusted.sh", PACKAGES, 25, 2, 1, "package"),
 ]
 
 # Everything: what all commands share, and any file that is not named below.
@@ -221,15 +236,40 @@ def tools_of(step: Step) -> set[str]:
     return seen
 
 
-def chosen(files: list[str]) -> tuple[dict[str, str], str]:
-    """The steps for these files, each with the first file that asks for it, and the commands for the bombs."""
+def of_tables(old: str, new: str, files: list[str]) -> list[str] | None:
+    """The steps that are new or others in the second text of this file, when nothing but its tables differs, no step is gone and none of `files` asks
+    for less; None otherwise."""
+    def rest(text: str) -> list[str]:
+        tree = ast.parse(text)
+        about = ast.get_docstring(tree) is not None
+        return [ast.dump(n) for n in tree.body[about:] if not (isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) and n.targets[0].id in ("STEPS", "SOURCES", "BY_HAND"))]
+
+    if rest(old) != rest(new):
+        return None
+    tables = []
+    for n, text in enumerate((old, new)):
+        module = types.ModuleType(f"check_{n}")
+        module.__file__ = __file__
+        sys.modules[module.__name__] = module
+        exec(compile(text, module.__name__, "exec"), module.__dict__)
+        tables.append(module)
+    before, now = ({s.name: dataclasses.astuple(s) for s in m.STEPS} for m in tables)
+    less = any(ALL not in (have := tables[1].areas_of(f).split()) and not set(tables[0].areas_of(f).split()) <= set(have) for f in files)
+    return None if less or set(before) - set(now) else [n for n in now if now[n] != before.get(n)]
+
+
+def chosen(files: list[str], since: str = "") -> tuple[dict[str, str], str]:
+    """The steps for these files, each with the first file that asks for it, and the commands for the bombs. `since` is the commit that they differ from."""
     steps: dict[str, str] = {s.name: "always" for s in STEPS if EVERY in s.areas.split()}
     commands: dict[str, None] = {}
     for file in files:
         if m := re.fullmatch(r"tools/(\w+)\.py", file):
             # the runner itself, and one that is gone or new to every step
             asked = [s for s in STEPS if m[1] in tools_of(s)]
-            if m[1] == "check":
+            there = git("ls-tree", "-r", "--name-only", since).split("\n") if m[1] == "check" and since else []
+            if file in there and (ROOT / file).is_file() and (own := of_tables(git("show", f"{since}:{file}"), (ROOT / file).read_text(encoding="utf-8"), there)) is not None:
+                asked = [s for s in STEPS if s.name in own]
+            elif m[1] == "check":
                 return dict.fromkeys(every_step(), file), ""
         elif file in ("tools/expected.json", "tools/corpus.sha256", "tools/html_tree.sha256"):
             asked = [s for s in STEPS if "reading" in s.areas.split() or s.name == "tree"]
@@ -247,9 +287,14 @@ def chosen(files: list[str]) -> tuple[dict[str, str], str]:
     return with_needs(steps), ",".join(commands)
 
 
-def every_step() -> list[str]:
+def every_step(kind: str = "full") -> list[str]:
+    """The steps of a whole run: of the program and its libraries (full), of what is published (packages, with what they need), or both (release).
+    A choice of steps is one of those of the first."""
+    kind = kind if kind in WHOLE else "full"
     names = [s.name for s in STEPS]
-    return [s.name for s in STEPS if not s.unless or not set(s.unless.split()) <= set(names)]
+    full = [s.name for s in STEPS if s.areas != PACKAGES and (not s.unless or not set(s.unless.split()) <= set(names))]
+    packed = {} if kind == "full" else with_needs({s.name: "" for s in STEPS if s.areas == PACKAGES})
+    return full if kind == "full" else [s.name for s in STEPS if s.name in packed or kind == "release" and s.name in full]
 
 
 def products() -> dict[str, str]:
@@ -318,7 +363,7 @@ def look() -> int:
     wrong += [f"{s.name} is left out for {n}, which is no step" for s in STEPS for n in s.unless.split() if n not in names]
     wrong += [f"{s.name} needs {n}, which is no step before it" for s in STEPS for n in s.needs.split() if n not in names[: names.index(s.name)]]
     wrong += [f"{s.name} uses {file} and does not say that it needs {maker}" for maker, file in products().items() for s in STEPS if s.name != maker and re.search(rf"(?<!\S)(\./)?{re.escape(file)}(?!\S)", s.command) and maker not in s.needs.split()]
-    known = {a for s in STEPS for a in s.areas.split()}
+    known = {a for s in STEPS for a in s.areas.split() if a != PACKAGES}
     wrong += [f"no step has the area {a}" for _, areas in SOURCES for a in areas.split() if a != ALL and a not in known]
     tracked = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard"], cwd=ROOT, capture_output=True, text=True).stdout.split("\n")
     wrong += [f"no file is {p}" for patterns, _ in SOURCES for p in patterns.split() if not any(fnmatch.fnmatchcase(f, p) for f in tracked)]
@@ -336,12 +381,12 @@ def git(*args: str) -> str:
     return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=True).stdout
 
 
-def changed(base: str) -> list[str]:
-    """What differs from where this branch left BASE, committed or not."""
+def changed(base: str) -> tuple[list[str], str]:
+    """What differs from where this branch left BASE, committed or not, and that commit."""
     since = git("merge-base", base, "HEAD").strip()
     # both names of a file that was given another
     files = git("diff", "--name-only", "--no-renames", "-z", since).split("\0") + git("ls-files", "--others", "--exclude-standard", "-z").split("\0")
-    return sorted(set(filter(None, files)))
+    return sorted(set(filter(None, files))), since
 
 
 def sources_now() -> dict[str, str]:
@@ -475,7 +520,7 @@ class Run:
         (own / "tmp").mkdir(parents=True)
         env = {k: v for k, v in os.environ.items() if k not in ("PDFBLOOD_BIN", "PDFBLOOD_BINARY", "PDFBLOOD_RUN_PREFIX", "PDFBLOOD_PASSWORD")}
         env |= {"TMPDIR": str(own / "tmp"), "PDFBLOOD_TEST_WORK": str(own), "BLOOD_JOBS": str(max(1, int(s.threads)))}
-        if self.plan["kind"] == "full":
+        if self.plan["kind"] in WHOLE:
             # `blood test` keeps verdicts of tests whose code is the same; the whole run asks for all of them anew
             env |= {"BLOOD_NO_VERDICT_CACHE": "1"}
         with (self.folder / f"{s.name}.log").open("wb") as log:
@@ -497,7 +542,9 @@ class Run:
         lines = [line for line in log.read_text(errors="replace").splitlines() if line.strip() and "advice" not in line]
         said = why or (lines[-1][:150] if lines else "")
         took = time.monotonic() - began
-        write(self.folder / f"{s.name}.json", {"step": s.name, "status": status, "seconds": round(took, 1), "work": round(used.ru_utime + used.ru_stime, 1), "said": said,
+        # what a test says that it could not do here: no failure, and nothing to keep quiet about
+        untried = [line.strip()[:200] for line in lines if line.startswith("--  ") or "NOT TRIED" in line][:9]
+        write(self.folder / f"{s.name}.json", {"step": s.name, "status": status, "untried": untried, "seconds": round(took, 1), "work": round(used.ru_utime + used.ru_stime, 1), "said": said,
                                               "program": program_now() if "build" in [s.name, *s.needs.split()] else "", **self.plan["sources"]})
         if status == 0:
             shutil.rmtree(own, ignore_errors=True)
@@ -560,7 +607,7 @@ def verdict(folder: pathlib.Path, others: bool = False) -> int:
         wrong.append(f"the sources are others than when the plan was made: {told(made)} then, {told(now)} now")
     if not is_pinned(made.get("compiler", "")):
         wrong.append(f"run with {made.get('compiler') or 'a compiler that nobody noted'}, and not with the one that .blood-version names")
-    if plan["kind"] == "full" and plan["steps"] != every_step():
+    if plan["kind"] in WHOLE and plan["steps"] != every_step(plan["kind"]):
         wrong.append("the plan is not that of the table")
     programs, good = {}, 0
     for name in plan["steps"]:
@@ -590,11 +637,18 @@ def verdict(folder: pathlib.Path, others: bool = False) -> int:
     if waits:
         print(f"NOT FINISHED: {len(plan['steps']) - len(waits)} of {len(plan['steps'])} steps are good, and these have no result yet: {', '.join(waits)}. Go on with --share {folder.name}, or ask with --verdict {folder.name}")
         return 75
-    if plan["kind"] == "full":
-        print(f"all {len(plan['steps'])} checks passed: {told(made)}" + ("" if not now["loose"] else ". A release needs them on a commit"))
+    for name in plan["steps"]:
+        for line in load(folder / f"{name}.json").get("untried", []):
+            print(f"note  {name}: {line}")
+    if plan["kind"] in WHOLE:
+        print(f"all {len(plan['steps'])} checks{WHOLE[plan['kind']]} passed: {told(made)}" + ("" if not now["loose"] else ". A release needs them on a commit"))
     else:
         print(f"{len(plan['steps'])} of {len(every_step())} checks passed, chosen by {plan['why']}: {told(made)}. A release needs --full")
     return 0
+
+
+# The whole runs, and what their verdict says of them
+WHOLE = {"full": "", "packages": " of the packages", "release": " of the program and the packages"}
 
 
 def told(sources: dict) -> str:
@@ -604,6 +658,8 @@ def told(sources: dict) -> str:
 def main() -> int:
     p = argparse.ArgumentParser(prog="scripts/check.sh", description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--full", action="store_true", help="every step; the same as nothing")
+    p.add_argument("--packages", action="store_true", help="what is published: made, installed and tried in containers; needs Docker and the network")
+    p.add_argument("--release", action="store_true", help="--full and --packages as one run")
     p.add_argument("--changed", nargs="?", const="origin/main", metavar="BASE", help="the steps for what differs from BASE")
     p.add_argument("--only", help="these steps, with commas between, and what they need")
     p.add_argument("--plan", action="store_true", help="only say what would run")
@@ -619,12 +675,12 @@ def main() -> int:
         return look()
     if a.verdict:
         return verdict(RUNS / a.verdict)
-    if sum((a.full, a.changed is not None, a.only is not None)) > 1:
-        p.error("one of --full, --changed and --only")
+    if sum((a.full, a.packages, a.release, a.changed is not None, a.only is not None)) > 1:
+        p.error("one of --full, --packages, --release, --changed and --only")
     commands, kind, why = "", "full", "nobody"
     if a.changed is not None:
-        files = changed(a.changed)
-        steps, commands = chosen(files)
+        files, since = changed(a.changed)
+        steps, commands = chosen(files, since)
         kind, why = "changed", f"{len(files)} files changed since {a.changed}"
     elif a.only:
         unknown = set(a.only.split(",")) - {s.name for s in STEPS}
@@ -633,11 +689,12 @@ def main() -> int:
         steps = with_needs(dict.fromkeys(a.only.split(","), "asked for"))
         kind, why = "only", "hand"
     else:
-        steps = dict.fromkeys(every_step(), "every step")
+        kind = "release" if a.release else "packages" if a.packages else "full"
+        steps = dict.fromkeys(every_step(kind), "every step")
     if a.plan:
         for name, reason in steps.items():
             print(f"{name:12} {next(s.seconds for s in STEPS if s.name == name):4.0f} s  {reason}")
-        print(f"{len(steps)} of {len(every_step())} steps" + (f"; hostile files with {commands}" if commands else ""))
+        print(f"{len(steps)} of {len(every_step(kind))} steps" + (f"; hostile files with {commands}" if commands else ""))
         return 0
     sources = sources_now() | {"compiler": compiler_now()}
     if not is_pinned(sources["compiler"]):
@@ -666,7 +723,7 @@ def main() -> int:
         elif there != plan:
             print(f"the run {a.share} is of {told(there['sources'])}, {len(there['steps'])} steps; this is {told(sources)}, {len(steps)} steps", file=sys.stderr)
             return 1
-    print(f"{len(steps)} of {len(every_step())} steps, {a.threads:g} threads, {a.memory:g} GB: {told(sources)}", flush=True)
+    print(f"{len(steps)} of {len(every_step(kind))} steps, {a.threads:g} threads, {a.memory:g} GB: {told(sources)}", flush=True)
     began = time.monotonic()
     Run(folder, plan, a.threads, a.memory, a.seconds, a.stop).go()
     code = verdict(folder, others=bool(a.share))
