@@ -13,3 +13,13 @@ $CAP blood build pdfblood.pdfblood_run --target wasm32-unknown-unknown --emit cd
 mkdir -p npm/native/wasm
 cp build/pdfblood.wasm npm/native/wasm/pdfblood.wasm
 python3 -I scripts/wasm_files.py build/pdfblood.wasm npm/lib npm/wasm
+
+# In the thread of a page Chromium makes no instance at once, by `new WebAssembly.Instance`, of a module with more bytes than this: every
+# function of the package would fail there. Made by and by, by `WebAssembly.instantiate`, it may be larger.
+most=$((8 << 20))
+size=$(wc -c < npm/wasm/pdfblood.wasm)
+echo "pdfblood.wasm: $size bytes, $((most - size)) below the $most that Chromium takes at once in a page"
+if [ "$size" -gt "$most" ] && grep -rq 'new WebAssembly\.Instance(' npm/lib/wasm; then
+  echo "pdfblood.wasm is too large for npm/lib/wasm, which makes its instance at once: use WebAssembly.instantiate, or make the module smaller" >&2
+  exit 1
+fi
