@@ -101,20 +101,20 @@ pub fn is_plain_face(name: [u8]) -> bool {
 /// Names that forms give their fonts, which programs write by themselves.
 const STYLE_NAMES: str = "Helv HeBo HeOb HeBO Helvetica Helvetica-Bold Cour CoBo CoOb CoBO Courier TiRo TiBo TiIt TiBI Times-Roman ZaDb ZapfDingbats Symb Symbol Arial ArialMT"
 
+const STYLE_SEED: u64 = 77
+
 /// The name in the new file of a font that the style of a field names.
 @inline(never)
 pub fn Redactor.style_name(mut r: Redactor, name: [u8]) -> Vec<u8> {
     if is_listed(name, STYLE_NAMES) {
         return name.to_vec()
     }
-    let k = for i in 0..r.style_fonts.len() {
-        if std.bytes.eq(r.style_fonts[i].view_of(), name) {
-            break i
-        }
+    let key = std.hash.xxh64(name, STYLE_SEED)
+    let k = r.style_fonts.len()
+    if r.style_places.lookup(key) is .Some(known) && std.bytes.eq(r.style_fonts[known.to_u64()].view_of(), name) {
+        k = known.to_u64()
     } else {
-        r.style_fonts.len()
-    }
-    if k == r.style_fonts.len() {
+        r.style_places.insert(key, k.to_u32())
         r.style_fonts.push(name.to_vec())
     }
     let out: Vec<u8> = []
@@ -125,15 +125,15 @@ pub fn Redactor.style_name(mut r: Redactor, name: [u8]) -> Vec<u8> {
 
 /// The name in the source of a font that has this one in the new file.
 pub fn Redactor.style_source(r: Redactor, name: [u8]) -> Vec<u8> {
-    for i in 0..r.style_fonts.len() {
-        let own: Vec<u8> = []
-        put(mut own, "Ft")
-        put_digits(mut own, i + 1)
-        if std.bytes.eq(own.view_of(), name) {
-            return r.style_fonts[i].clone()
+    // `Ft12` is the twelfth of them
+    let k: u64 = 0
+    for i in 2..name.len() {
+        if !is_digit(name[i]) || name.len() > 12 || name[2] == '0' {
+            return name.to_vec()
         }
+        k = 10 * k + (name[i] - '0').to_u64()
     }
-    name.to_vec()
+    if name.len() > 2 && name[0] == 'F' && name[1] == 't' && k <= r.style_fonts.len() { r.style_fonts[k - 1].clone() } else { name.to_vec() }
 }
 
 /// The names of the standard that the new file can have, whatever it was made from. A name that is one of these to the letter

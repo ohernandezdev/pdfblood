@@ -68,7 +68,7 @@ pub fn plain_jpeg(d: [u8]) -> Vec<u8> {
 pub fn plain_jpeg2000(d: [u8]) -> Vec<u8> {
     let out: Vec<u8> = []
     if d.len() < 12 || !std.bytes.eq(d[4..8], b"jP  ") {
-        return d.to_vec()
+        return plain_codes(d)
     }
     let i: u64 = 0
     while i + 8 <= d.len() {
@@ -84,11 +84,89 @@ pub fn plain_jpeg2000(d: [u8]) -> Vec<u8> {
         }
         let end = if len == 0 || len > d.len() - i { d.len() } else { i + std.num.max(len, 8) }
         let kind = d[i + 4..i + 8]
-        if std.bytes.eq(kind, b"jP  ") || std.bytes.eq(kind, b"ftyp") || std.bytes.eq(kind, b"jp2h") || std.bytes.eq(kind, b"jp2c") {
+        if std.bytes.eq(kind, b"jp2c") {
+            // the first picture is the one that is shown; behind it nothing is
+            let head: u64 = if d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 0 && d[i + 3] == 1 { 16 } else { 8 }
+            let code = plain_codes(d[std.num.min(i + head, end)..end])
+            if code.len() == 0 {
+                return []
+            }
+            // a length of zero says that the box goes on to the end
+            out.push_bytes(b"\0\0\0\0jp2c")
+            out.push_bytes(code.view_of())
+            return out
+        }
+        if std.bytes.eq(kind, b"jP  ") || std.bytes.eq(kind, b"ftyp") || std.bytes.eq(kind, b"jp2h") {
             out.push_bytes(d[i..end])
         }
         i = end
     }
+    []
+}
+
+/// The codes of a JPEG 2000 picture up to their end, without remarks; empty when they are not built as they should be.
+@inline(never)
+priv fn plain_codes(d: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if d.len() < 4 || d[0] != 0xff || d[1] != 0x4f {
+        return out
+    }
+    out.push_bytes(d[0..2])
+    let i: u64 = 2
+    let tile: u64 = 0
+    // where the length of the part of a tile stands in `out`
+    let place: u64 = 0
+    while i + 4 <= d.len() && d[i] == 0xff {
+        let marker = d[i + 1]
+        if marker == 0xd9 {
+            break
+        }
+        if marker == 0x93 {
+            // the data of a tile goes on until the part ends, or until the mark for the end of all, which no data holds
+            let end = tile
+            if end == 0 {
+                end = i + 2
+                while end + 1 < d.len() && !(d[end] == 0xff && d[end + 1] == 0xd9) {
+                    end += 1
+                }
+            }
+            if end > d.len() || end < i + 2 {
+                return []
+            }
+            out.push_bytes(d[i..end])
+            if tile != 0 {
+                let long = out.len() - place
+                for k in 0u64..4 {
+                    out[place + 6 + k] = (long >> (24 - 8 * k).to_u32() & 255).to_u8()
+                }
+            }
+            i = end
+            continue
+        }
+        let end = i + 2 + (d[i + 2].to_u64() << 8 | d[i + 3].to_u64())
+        if end > d.len() || end < i + 4 {
+            return []
+        }
+        if marker == 0x90 {
+            if end < i + 12 {
+                return []
+            }
+            let long: u64 = 0
+            for k in 6u64..10 {
+                long = long << 8 | d[i + k].to_u64()
+            }
+            tile = if long == 0 { 0 } else { i + long }
+            place = out.len()
+        }
+        if marker != 0x64 {
+            out.push_bytes(d[i..end])
+        }
+        i = end
+    }
+    if place == 0 {
+        return []
+    }
+    out.push_bytes(b"\xff\xd9")
     out
 }
 
@@ -242,7 +320,10 @@ priv fn Redactor.picture_parts(mut r: Redactor, mut doc: Document, dict: u32, ra
     }
     // the letters of all pages of a scan can be in one table: when a page loses some, none can keep it
     let table_goes = has_table && r.lost_tables.contains(shared)
-    if coded && !table_goes && (whole || name == "DCTDecode") || whole && n == 1 && name == "FlateDecode" && r.is_exact(mut doc, dict, raw.view_of(), resources) {
+    // rows and columns beyond those of the dictionary: some viewers show them, and most do not
+    let larger = (name == "DCTDecode" || name == "JPXDecode") && has_more_rows(mut doc, dict, raw.view_of(), steps, name)
+    let hides = larger || whole && (name == "CCITTFaxDecode" || name == "JBIG2Decode") && !r.coded_is_exact(mut doc, dict, raw, resources)
+    if coded && !table_goes && !hides && (whole || name == "DCTDecode") || whole && n == 1 && name == "FlateDecode" && r.is_exact(mut doc, dict, raw.view_of(), resources) {
         // the data stays packed as it is
         data = if n == 1 { raw.clone() } else { decode_chain(raw.view_of(), steps.view_of()[0..n - 1], MAX_MADE, mut status) }
         let good = true
@@ -290,6 +371,9 @@ priv fn Redactor.picture_parts(mut r: Redactor, mut doc: Document, dict: u32, ra
                     let samples = s
                     if samples.cut && holes.len() > 0 && samples.data.len() == 0 {
                         return false
+                    }
+                    if larger {
+                        samples.cut_to(recipe.width, recipe.height)
                     }
                     samples.blank(holes)
                     if samples.alpha.len() == samples.width * samples.height && samples.alpha.len() > 0 && alpha is .None {
@@ -350,6 +434,72 @@ priv fn Redactor.is_exact(mut r: Redactor, mut doc: Document, dict: u32, raw: [u
         end -= 1
     }
     samples.len() == row * recipe.height && ends_with_sum(raw[..end], samples.view_of())
+}
+
+/// Whether a JPEG or JPEG 2000 file has more rows or columns than the dictionary of the picture says.
+@inline(never)
+priv fn has_more_rows(mut doc: Document, dict: u32, raw: [u8], steps: Vec<FilterStep>, name: str) -> bool {
+    let width = doc.get_int(dict, "Width") ?? (doc.get_int(dict, "W") ?? return false)
+    let height = doc.get_int(dict, "Height") ?? (doc.get_int(dict, "H") ?? return false)
+    if width < 1 || height < 1 {
+        return false
+    }
+    let status: u32 = 0
+    let data = if steps.len() == 1 { raw.to_vec() } else { decode_chain(raw, steps.view_of()[0..steps.len() - 1], MAX_MADE, mut status) }
+    if name == "DCTDecode" {
+        let .Some(h) = jpeg_head(data.view_of()) else { return false }
+        return h.width > width.to_u64() || h.height > height.to_u64()
+    }
+    let .Some((_, w, h, _)) = jpeg2000_shows(data.view_of(), .None, false) else { return false }
+    w > width.to_u64() || h > height.to_u64()
+}
+
+/// Leaves the first rows and columns.
+priv fn Samples.cut_to(mut s: Samples, width: u64, height: u64) {
+    let old = (s.width * s.parts * s.bits + 7) / 8
+    let across = std.num.min(s.width, width)
+    let down = std.num.min(s.height, height)
+    let stride = (across * s.parts * s.bits + 7) / 8
+    let opaque = s.alpha.len() == s.width * s.height && s.alpha.len() > 0
+    let data: Vec<u8> = Vec.with_capacity(stride * down)
+    let alpha: Vec<u8> = []
+    for y in 0..down {
+        data.push_bytes(s.data.view_of()[y * old..y * old + stride])
+        if opaque {
+            alpha.push_bytes(s.alpha.view_of()[y * s.width..y * s.width + across])
+        }
+        // the last byte can have bits of the next column
+        let own = across * s.parts * s.bits % 8
+        if own > 0 && stride > 0 {
+            let at = data.len() - 1
+            data[at] = data[at] & 0xffu8 << (8 - own).to_u8()
+        }
+    }
+    s.data = data
+    s.alpha = alpha
+    s.width = across
+    s.height = down
+}
+
+/// The same for a fax and for JBIG2, which are kept as they are when nothing stands behind what they show.
+@inline(never)
+priv fn Redactor.coded_is_exact(mut r: Redactor, mut doc: Document, dict: u32, raw: Vec<u8>, resources: u32) -> bool {
+    let made = try recipe_of(mut doc, dict, raw.clone(), resources, 1)
+    let .Ok(recipe) = made else { return false }
+    let status: u32 = 0
+    let data = if recipe.steps.len() == 0 || recipe.steps[0].filter == FILTER_IMAGE { raw.clone() } else { decode_chain(raw.view_of(), recipe.steps.view_of(), MAX_MADE, mut status) }
+    if status & (DECODE_LIMIT | DECODE_DAMAGED) != 0 {
+        return false
+    }
+    if recipe.codec == CODEC_FAX {
+        let s = Shrink.packing(recipe.fax.columns)
+        let left = MAX_MADE * 4
+        let options = recipe.fax
+        options.rows = recipe.height
+        let end = fax_rows(data.view_of(), options, mut left, mut s)
+        return recipe.fax.columns <= recipe.width && !s.flawed && fax_ends_at(data.view_of(), end, options.k)
+    }
+    jbig2_is_exact(data.view_of(), recipe.height)
 }
 
 /// Whether packed data ends with the checksum of what it holds.

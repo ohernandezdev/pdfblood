@@ -542,6 +542,8 @@ pub fn GlyphLooks.readings(mut l: GlyphLooks, page: PageContent, mut doc: Docume
 @inline(never)
 pub fn GlyphLooks.unnamed(mut l: GlyphLooks, page: PageContent, mut doc: Document, store: FontStore, note: Option<u64>) -> u64 {
     let n: u64 = 0
+    // those that stand by themselves: font, line, size and which one
+    let lone: Vec<(u32, f64, f64, u32)> = []
     let before: Option<(u64, u32)> = .None
     for i in 0..std.num.min(page.cids.len(), page.chars.len()) {
         let c = page.chars[i]
@@ -557,7 +559,12 @@ pub fn GlyphLooks.unnamed(mut l: GlyphLooks, page: PageContent, mut doc: Documen
             if note is .Some(index) {
                 let f = store.fonts[c.font.to_u64()]
                 let known = is_of_signs(f.name, page.cids[i])
-                l.note_unread(f.dict, index, !known && stands_beside(page, i), known)
+                // more than are compared are taken for letters
+                let beside = !known && (lone.len() >= MOST_ALONE_SIGNS || stands_beside(page, i))
+                l.note_unread(f.dict, index, beside, known)
+                if !known && !beside {
+                    lone.push((f.dict, line_place(c).2, em_of(c), page.cids[i]))
+                }
             }
             continue
         }
@@ -573,7 +580,35 @@ pub fn GlyphLooks.unnamed(mut l: GlyphLooks, page: PageContent, mut doc: Documen
         }
         before = .Some((i, page.cids[i]))
     }
+    l.join_lone(lone)
     n
+}
+
+/// So many different signs of a font in one line are no bullets, however far apart they stand: the figures of a number in the boxes of a form.
+const LONE_KINDS: u64 = 3
+const MOST_ALONE_SIGNS: u64 = 100_000
+
+@inline(never)
+priv fn GlyphLooks.join_lone(mut l: GlyphLooks, lone: Vec<(u32, f64, f64, u32)>) {
+    let order = sorted_order(lone.len()) { a, b => lone[a].0 > lone[b].0 || lone[a].0 == lone[b].0 && lone[a].1 > lone[b].1 }
+    let kinds: Vec<u32> = []
+    for k in 0..order.len() {
+        let one = lone[order[k]]
+        if k > 0 {
+            let last = lone[order[k - 1]]
+            if last.0 != one.0 || one.1 - last.1 > 0.45 * one.2 {
+                kinds.clear()
+            }
+        }
+        if kinds.len() < LONE_KINDS && !kinds.contains(one.3) {
+            kinds.push(one.3)
+        }
+        if kinds.len() == LONE_KINDS {
+            for i in 0..l.unread.len() {
+                l.unread[i].beside = l.unread[i].beside || l.unread[i].dict == one.0
+            }
+        }
+    }
 }
 
 @inline(never)

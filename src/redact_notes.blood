@@ -8,6 +8,7 @@ pub struct FormUse {
     roots: Vec<u32> = []
     /// Names of the fonts that styles use.
     fonts: Vec<Vec<u8>> = []
+    known_fonts: Map<u64, bool> = []
     written: Map<u32, bool> = []
 }
 
@@ -774,22 +775,50 @@ priv fn Redactor.field(mut r: Redactor, mut doc: Document, mut store: FontStore,
         num = 0
     }
     let number = if num != 0 { r.field_number(num, mut form) } else { r.w.reserve() }
+    let button = doc.objs.is_name(inherited_entry(mut doc, note, "FT"), "Btn")
+    // a field is written once, for all the pages that show it: an area on any of them counts
+    if r.dry && num != 0 && (for a in what.areas { if a.page == index && overlaps(a.box, shown_box(s.page.geometry, rect)) { break true } } else { false }) {
+        r.covered_fields.insert(num, true)
+        if form.written.contains(num) {
+            let holder = value_holder(mut doc, h)
+            let list = r.lost.remove(holder) ?? []
+            if !button || doc.objs.kind(doc.get(note, "AS")) == .Name && !doc.objs.is_name(doc.get(note, "AS"), "Off") {
+                list.push(TextPiece { text: "", label: if button { "Off" } else { "" } })
+            }
+            r.lost.insert(holder, list)
+        }
+    }
     if num != 0 && form.written.contains(num) {
         return number
     }
     let hits: u64 = 0
     let before = r.before.letters
-    let looks = r.looks(mut doc, mut store, note, rect, info, index, what, mut hits)
+    let here = for a in what.areas {
+        if a.page == index && overlaps(a.box, shown_box(s.page.geometry, rect)) {
+            break true
+        }
+    } else {
+        false
+    }
+    let elsewhere = !r.dry && !here && num != 0 && r.covered_fields.contains(num)
     let box = shown_box(s.page.geometry, rect)
-    if doc.objs.is_name(inherited_entry(mut doc, note, "FT"), "Btn") {
+    let own = Removal {}
+    if elsewhere {
+        // all of it, as the area lies on another page, which can be cropped or turned
+        own.areas.push(PageArea { page: index, box: grown_box(box, 1.0) })
+    }
+    let looks = r.looks(mut doc, mut store, note, rect, info, index, if elsewhere { own } else { what }, mut hits)
+    // a caption is not drawn by the file but by the program that shows it
+    let captioned = button && (here || elsewhere) && !r.shows_text
+    if button {
         // which boxes are ticked says as much as words do
-        let covered = for a in s.plan.areas {
+        let covered = elsewhere || (for a in s.plan.areas {
             if overlaps(a, box) {
                 break true
             }
         } else {
             false
-        }
+        })
         let state = doc.get(note, "AS")
         if covered && doc.objs.kind(state) == .Name && !doc.objs.is_name(state, "Off") {
             r.pieces.clear()
@@ -797,7 +826,7 @@ priv fn Redactor.field(mut r: Redactor, mut doc: Document, mut store: FontStore,
             looks = without_state(looks)
         }
     } else {
-        r.note_unseen(box, index, what)
+        r.note_unseen(box, index, if elsewhere { own } else { what })
         if hides_letters_of(what.covers, index, before, r.before.letters) || is_under_cover(what.covers, index, before, box) {
             r.pieces.push(TextPiece { text: "", label: "" })
         }
@@ -835,6 +864,9 @@ priv fn Redactor.field(mut r: Redactor, mut doc: Document, mut store: FontStore,
             }
         }
         for key in ["CA", "RC", "AC"] {
+            if captioned {
+                continue
+            }
             r.text_without(mut doc, how, key, pieces, false, mut body)
         }
         put(mut body, ">>")
@@ -1007,7 +1039,9 @@ priv fn FormUse.note_fonts(mut form: FormUse, style: [u8]) {
         if style[i] == '/' {
             let name: Vec<u8> = []
             i = read_name(style, i + 1, mut name)
-            if !form.fonts.contains(name) {
+            let key = std.hash.xxh64(name.view_of(), STYLE_SEED)
+            if !form.known_fonts.contains(key) {
+                form.known_fonts.insert(key, true)
                 form.fonts.push(name)
             }
         } else {
@@ -1133,13 +1167,15 @@ pub fn Redactor.form_entry(mut r: Redactor, mut doc: Document, mut form: FormUse
     // the fonts that values are written in, without their outlines
     let shared = doc.get(doc.get(dict, "DR"), "Font")
     put(mut out, "/DR<</Font<<")
+    let places: Map<u64, u64> = []
+    for i in 0..doc.objs.dict_len(shared) {
+        places.insert(std.hash.xxh64(doc.objs.dict_key(shared, i), STYLE_SEED), i)
+    }
     for name in form.fonts {
         let font: u32 = 0
         let own = r.style_source(name.view_of())
-        for i in 0..doc.objs.dict_len(shared) {
-            if std.bytes.eq(doc.objs.dict_key(shared, i), own.view_of()) {
-                font = doc.resolve(doc.objs.dict_value(shared, i))
-            }
+        if places.lookup(std.hash.xxh64(own.view_of(), STYLE_SEED)) is .Some(i) && std.bytes.eq(doc.objs.dict_key(shared, i), own.view_of()) {
+            font = doc.resolve(doc.objs.dict_value(shared, i))
         }
         let base = plain_font_name(doc.objs.bytes(doc.get(font, "BaseFont"))).to_vec()
         put_name(mut out, name.view_of())

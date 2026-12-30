@@ -1286,6 +1286,142 @@ def test_broken_texts():
     check("broken: running text between, said", b"nowhere" not in redact("broken: said", "one.pdf", "one.out.pdf", "--text", "Quillon Vexmoor", status=6).stderr, "found nowhere")
 
 
+# small pictures of bars: the whole one and its upper half, as fax (T.6), and the same half as large as JPEG and JPEG 2000
+BARS = {
+    "fax": "JqB4b/8vy/L8vy///////////////////////////xERH//80eXH5cf5cf+XH/5cf/5cf/+XH//5cf//////////////////////////iIiIiI/ABABA",
+    "fax_top": "JqB4b/8vy/L8vy///////////////////////////xERH/gAgAg=",
+    "jpeg": "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDACgcHiMeGSgjISMtKygwPGRBPDc3PHtYXUlkkYCZlo+AjIqgtObDoKrarYqMyP/L2u71////m8H////6/+b9//j/wAALCAAYACABAREA/8QAFwABAQEBAAAAAAAAAAAAAAAAAwQBAv/EACoQAAIBAwMBBwUBAAAAAAAAAAECAwAEERITITEUFSMyUVKBBSJhcZHR/9oACAEBAAA/AGku51vryMP9kcJdBgcHA/2pu8Lruve3fE3tGdI6ac+lU9rn787Nr8L24Htz1/dL9IuJbm1Z5m1MHIzgDjA9KZWtZJGIVC7MYmOjkkDkH4Fakdo8YREhZGJYAAEHHBNJsxbu7tpue/SM/wBrY444l0xoqDOcKMVHb28qSEsuB2p5Oo8pUgGihtJ1sVjZMOIZUIyOpIxXT29yLNliBWXZiQYYA5BOefmnkF0HzFnBnUnkeTSM9fzmv//Z",
+    "jpx": "AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAAGAAAACAAAQcHAAAAAAAPY29scgEAAAAAABEAAAKqanAyY/9P/1EAKQAAAAAAIAAAABgAAAAAAAAAAAAAACAAAAAYAAAAAAAAAAAAAQcBAf9SAAwAAAABAAQEBAAB/1wAEEBASEhQSEhQSEhQSEhQ/2QAJQABQ3JlYXRlZCBieSBPcGVuSlBFRyB2ZXJzaW9uIDIuNS40/5AACgAAAAACLAAB/5PPtBQE8/StqcfaCx9oJD7QMAZ3k5qfDC7/fwgmX8/AOn4B8fgHAB55zFkxDYzFN4JG5noxD+W86ZgwFBH4wpiKlorjHAcFqDs/PaeQHpQ1zL/fmbz8DKPwNhai9JxDxfeKWYYi161Ww9ZKtRv8lbZGEKA2/v36b9G0pMEySJC6a3z151dzCONHFER3w68L4Useda0daYneQwLHnWfyE4DZ+fHqpcSTmr2jfuIU/tqJxcjhNt+qH7mK8DjpSIGm4smq4xifBhBUys1TN9MJHOiwBEK8Uf2jyh9jylN9BfoSfBkzSTKQ+1c1HomOuTXsa7ShXeizwl95tt+dKT8EePwQgI7iz4Tbf2C/qykBKv0npcQryCjymSNEQU9VvDc5+Caq39KGsT3EL9LwZi/7iA4YXTmkxkgg+BFfO274NS5nfIY7GhITbtK4cXF6t/SpS70XX0dPnVwKDNEyLSj7eh9DjI6Fk02R+z+BEXWsn0mumn05OB3/B+Nw/wERdayfSa6afTk4JTGTh7P4ERdayfSa6afTk38nXkDZITvaeihGwvcGU61VrpJJU8R/O9kqdd26Mb5v2/jJ3hBVfsMHOOcLGyUS1Tu+6GwGbJBqilBT25lte4GntzIhyP8TsnCEcZEQzPawQJ1ZtG039Ghq3pIP8u7rxyQqs7O+2M01JzAn51xqZ66uAGLXHuRKnQYUrBYkrjw0z5/jA8Ms58lcX//Z",
+    "jpx_top": "AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAADAAAACAAAQcHAAAAAAAPY29scgEAAAAAABEAAAGDanAyY/9P/1EAKQAAAAAAIAAAAAwAAAAAAAAAAAAAACAAAAAMAAAAAAAAAAAAAQcBAf9SAAwAAAABAAMEBAAB/1wADUBASEhQSEhQSEhQ/2QAJQABQ3JlYXRlZCBieSBPcGVuSlBFRyB2ZXJzaW9uIDIuNS40/5AACgAAAAABCAAB/5PPtCgCCnjQeEZP9ZJ/z8AqfgDR+AKAF77xWFDW0zfjkwvxlEtR8w66oyEr35jU/AYn5jwR38xT/OcWU6cPxljhVzRxFpGXmR35xnftPxMKe2OZfGs8zi7m9LUtGQJuzQt85tFpFSA56eIGBhFbB8YvPoIBGO4Sf/TbAJCkne4wFWSwv8/BAn4DUPtFAAj6gMTWBILURCk8tB+MeGheB/8ijCxW4E2ut+cn4MOwGvmU28da9n8QslJ4Gk//FdSLyj8n/0rqRc6Gp/9K6kMnXkDcbLBKnjPuLWo1ik/jIJahtqBxekw27xJckzw5itnlqIqUFkDmP/8EWf9//9k=",
+}
+
+
+def test_picture_tails():
+    """Rows of a picture that no page shows, and what stands behind its end, are not in the new file: of a fax, JBIG2, JPEG and JPEG 2000."""
+    bars = {k: base64.b64decode(v) for k, v in BARS.items()}
+    secret = b"412-55-7093 behind the end"
+    def picture(name, data, head, height, width=64):
+        m = page_doc("BT /H 12 Tf 60 700 Td (Patient Jane Roe) Tj ET q 200 0 0 75 60 500 cm /Im Do Q", resources="/XObject<</Im {im}>>")
+        m.add("im", f"<</Type/XObject/Subtype/Image/Width {width}/Height {height}/ColorSpace/DeviceGray{head}>>", data).write("tail.pdf")
+        redact(f"picture tails: {name}", "tail.pdf", "tail.out.pdf", "--text", "Jane Roe")
+        got = [(v, v.raw if hasattr(v, "raw") else b"") for _, v in objects(Pdf((WORK / "tail.out.pdf").read_bytes())) if hasattr(v, "data") and str(v.get("Subtype", "")).endswith("Image")]
+        out = (WORK / "tail.out.pdf").read_bytes()
+        # one that has another page is no picture that a PDF can show, and goes whole
+        check(f"picture tails: {name}, one picture", len(got) == (0 if "second page" in name else 1), len(got))
+        return out
+    g4 = "/BitsPerComponent 1/Filter/CCITTFaxDecode/DecodeParms<</K -1/Columns 64>>"
+    # as it is, when it holds no more than it shows
+    check("picture tails: a fax by itself stays packed", bars["fax_top"] in picture("a fax by itself", bars["fax_top"], g4, 24), "written anew")
+    out = picture("a fax with more rows", bars["fax"], g4, 24)
+    check("picture tails: a fax with more rows, gone", bars["fax"][-30:] not in out and b"FlateDecode" in out, "still there")
+    for what, tail in (("a second fax", bars["fax"]), ("a text", secret)):
+        out = picture(f"{what} behind a fax", bars["fax_top"] + tail, g4, 24)
+        check(f"picture tails: {what} behind a fax, gone", tail[-20:] not in out, "still there")
+    # JBIG2: a page, a region coded as a fax, and what can stand beside them
+    word = lambda *v: struct.pack(f">{len(v)}I", *v)
+    segment = lambda number, kind, body, page=1: word(number) + bytes((kind, 0, page)) + word(len(body)) + body
+    page = lambda h: segment(0, 48, word(64, h, 0, 0) + b"\0\0\0")
+    region = lambda h, fax: segment(1, 38, word(64, h, 0, 0) + b"\0\1" + fax)
+    jbig2 = "/BitsPerComponent 1/Filter/JBIG2Decode"
+    good = page(24) + region(24, bars["fax_top"])
+    check("picture tails: JBIG2 by itself stays packed", good in picture("JBIG2 by itself", good, jbig2, 24), "written anew")
+    for what, data, tail in (("more rows", page(48) + region(48, bars["fax"]), bars["fax"][-30:]), ("a remark", good + segment(2, 62, word(0x20000000) + secret), secret), ("a second page", good + segment(2, 49, b"") + segment(3, 48, word(64, 48, 0, 0) + b"\0\0\0", 2) + segment(4, 38, word(64, 48, 0, 0) + b"\0\1" + bars["fax"], 2), bars["fax"][-30:]), ("a text behind it", good + secret, secret)):
+        check(f"picture tails: JBIG2 with {what}, gone", tail not in picture(f"JBIG2 with {what}", data, jbig2, 24), "still there")
+    # the others say their size themselves: what the dictionary does not show some viewers show all the same
+    for what, head, whole, top in (("JPEG", "/BitsPerComponent 8/Filter/DCTDecode", bars["jpeg"], None), ("JPEG 2000", "/Filter/JPXDecode", bars["jpx"], bars["jpx_top"])):
+        out = picture(f"{what} with more rows", whole, head, 12, 32)
+        check(f"picture tails: {what} with more rows, gone", whole[-40:-4] not in out and b"FlateDecode" in out, "still there")
+        first = top or whole
+        out = picture(f"a text behind {what}", first + secret, head, 12 if top else 24, 32)
+        check(f"picture tails: a text behind {what}, gone", secret not in out, "still there")
+    out = picture("a second JPEG 2000", bars["jpx_top"] + bars["jpx"], "/Filter/JPXDecode", 12, 32)
+    check("picture tails: a second JPEG 2000, gone", bars["jpx"][-40:-4] not in out and b"JPXDecode" in out, "still there")
+
+
+def test_pages_of_shapes():
+    """A page whose letters are drawn as shapes was not searched: status 6 whenever something was looked for. A figure beside text is no such page."""
+    # six letters of different width and height, by themselves and in words of five
+    letter = lambda w, h: f"0 0 m 0 {h} l {w / 3:.2f} {h + 1} {w} {h + 1} {w} {h * .7:.2f} c {w} {h * .4:.2f} {w * .6:.2f} {h * .4:.2f} 1 {h * .4:.2f} c {w * .8:.2f} {h * .4:.2f} {w} {h * .2:.2f} {w} 0 c {w - 1} 0 l h f"
+    kinds = [letter(w, h) for w, h in ((5, 5), (4, 8), (6, 5), (3, 5), (5, 8), (4.5, 5))]
+    shapes = lambda x0, y0, rows, n: " ".join(f"q 1 0 0 1 {x0 + 7 * k} {y0 - 14 * r} cm {kinds[(5 * k + 3 * r + k * k) % 6]} Q" for r in range(rows) for k in range(n) if k % 6 != 5)
+    def two(second):
+        m = Maker().add("root", "<</Type/Catalog/Pages {tree}>>").add("tree", "<</Type/Pages/Count 2/Kids[{a}{b}]>>").add("helv", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>")
+        for k, c in (("a", "BT /H 12 Tf 60 700 Td (Patient Jane Roe, SSN 412-55-7093) Tj ET"), ("b", second)):
+            m.add(k, f"<</Type/Page/Parent {{tree}}/MediaBox[0 0 612 792]/Contents {{c{k}}}/Resources<</Font<</H {{helv}}>>>>>>").add(f"c{k}", "<<>>", c.encode())
+        m.write("shapes.pdf")
+    two(shapes(60, 720, 40, 60))
+    for args, status in ((("--text", "Jane Roe"), 6), (("--types", "ssn"), 6), (("--area", "1:0,0,100,100"), 0)):
+        r = redact(f"shapes: {args[0]}", "shapes.pdf", "shapes.out.pdf", *args, status=status)
+        check(f"shapes: {args[0]}, said", b"the letters on page 2 are drawn as shapes" in r.stderr, r.stderr)
+    r = run("pii", "shapes.pdf")
+    check("shapes: pii", r.returncode == 6 and b"the letters on page 2 are drawn as shapes" in r.stderr, (r.returncode, r.stderr))
+    text = " ".join(f"BT /H 11 Tf 60 {380 - 14 * k} Td ({RUNNING[k % 3]}) Tj ET" for k in range(20))
+    two(shapes(60, 720, 6, 60) + " " + text)
+    r = redact("shapes: a figure beside text", "shapes.pdf", "shapes.out.pdf", "--text", "Jane Roe")
+    check("shapes: a figure beside text, said", b"some letters on page 2 are drawn as shapes" in r.stderr, r.stderr)
+
+
+def test_fields_on_two_pages():
+    """A field object that two pages show is written once: an area on either page counts. And the caption of a button that no drawing shows goes under an area."""
+    first, second, number = "1:55,165,300,195", "2:55,165,300,195", "412-55-7093"
+    tick = '<</Type/Annot/Subtype/Widget/FT/Btn/T(t)/V/Positive/AS/Positive/Rect[60 600 260 620]/AP<</N<</Positive {on}/Off {off}>>>>>>'
+    value = f"<</Type/Annot/Subtype/Widget/FT/Tx/T(t)/V({number})/DV({number})/Rect[60 600 260 620]/DA(/H 12 Tf 0 g)>>"
+    button = f"<</Type/Annot/Subtype/Widget/FT/Btn/Ff 65536/T(b)/Rect[60 600 260 620]/MK<</CA({number})/RC({number})/AC({number})>>>>"
+    def two(field, both):
+        m = Maker().add("root", "<</Type/Catalog/Pages {tree}/AcroForm<</Fields[{f}]/DA(/H 12 Tf 0 g)/DR<</Font<</H {helv}>>>>>>>>").add("tree", "<</Type/Pages/Count 2/Kids[{a}{b}]>>").add("helv", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>")
+        for k in "ab":
+            m.add(k, f"<</Type/Page/Parent {{tree}}/MediaBox[0 0 612 792]/Contents {{c}}/Resources<</Font<</H {{helv}}>>>>{'/Annots[{f}]' if both or k == 'a' else ''}>>")
+        m.add("c", "<<>>", b"BT /H 12 Tf 60 740 Td (A form) Tj ET").add("f", field)
+        form = "<</Type/XObject/Subtype/Form/BBox[0 0 200 20]>>"
+        m.add("on", form, b"0 0 m 10 10 l S").add("off", form, b"").write("twice.pdf")
+    for area in (first, second):
+        two(tick, True)
+        redact(f"two pages: a tick, {area[0]}", "twice.pdf", "twice.out.pdf", "--area", area)
+        check(f"two pages: a tick, {area[0]}, gone", b"/v/positive" not in bytes_of("twice.out.pdf") and b"/as/positive" not in bytes_of("twice.out.pdf"))
+        two(value, True)
+        redact(f"two pages: a text, {area[0]}", "twice.pdf", "twice.out.pdf", "--area", area)
+        check(f"two pages: a text, {area[0]}, gone", number.encode() not in bytes_of("twice.out.pdf"))
+        two(button, True)
+        redact(f"two pages: a button, {area[0]}", "twice.pdf", "twice.out.pdf", "--area", area)
+        check(f"two pages: a button, {area[0]}, gone", number.encode() not in bytes_of("twice.out.pdf"))
+    two(tick, True)
+    redact("two pages: an area beside it", "twice.pdf", "twice.out.pdf", "--area", "2:300,300,400,400")
+    check("two pages: an area beside it, it stays", b"positive" in bytes_of("twice.out.pdf"))
+    two(button, False)
+    redact("two pages: a caption stays without an area", "twice.pdf", "twice.out.pdf", "--area", "1:300,300,400,400")
+    check("two pages: a caption stays without an area, text", number.encode() in bytes_of("twice.out.pdf"))
+
+
+def test_figures_far_apart():
+    """Several different letters without names in one line are no bullets, however far apart they stand; one that comes again is one."""
+    for gap, signs, status in ((40, "412557093", 6), (90, "412557093", 6), (40, "111111", 0)):
+        m = page_doc("BT /H 12 Tf 60 740 Td (Patient Jane Roe) Tj ET " + " ".join(f"BT /T3 12 Tf {60 + gap * k} 700 Td (\\{1 + int(c):03o}) Tj ET" for k, c in enumerate(signs) if 60 + gap * k < 600), fonts="/T3 {t3}")
+        m.add("t3", "<</Type/Font/Subtype/Type3/FontBBox[0 0 600 700]/FontMatrix[.001 0 0 .001 0 0]/FirstChar 1/LastChar 10/Widths[" + "600 " * 10 + "]/Encoding<</Type/Encoding/Differences[1 " + "".join(f"/g{k}" for k in range(10)) + "]>>/CharProcs<<" + "".join(f"/g{k} {{g{k}}}" for k in range(10)) + ">>>>")
+        for k in range(10):
+            m.add(f"g{k}", "<<>>", f"600 0 0 0 600 700 d1 {50 * k} 0 m 500 {60 * k + 50} l {40 * k + 20} 700 l 80 {30 * k + 10} l h f".encode())
+        m.write("comb.pdf")
+        r = redact(f"far apart: {signs}, {gap}", "comb.pdf", "comb.out.pdf", "--text", "Jane Roe", status=status)
+        check(f"far apart: {signs}, {gap}, said", (b"characters cannot be told" in r.stderr) == (status == 6), r.stderr)
+
+
+def test_limits():
+    """A limit of the search is said, with the status 6; and forty thousand names of fonts take no longer than other fields."""
+    count = 340
+    m = page_doc("BT /H 12 Tf 60 740 Td (A form) Tj ET", catalog="/AcroForm<</Fields[" + "".join(f"{{f{k}}}" for k in range(2 * count)) + "]>>")
+    for k in range(2 * count):
+        m.add(f"f{k}", f"<</FT/Tx/T(a{k})/V({('Roe', 'Jane')[k % 2]})>>")
+    m.write("limit.pdf")
+    r = redact("limits: pairs of fields", "limit.pdf", "limit.out.pdf", "--text", "Jane Roe", status=6)
+    check("limits: pairs of fields, said", b"than are compared" in r.stderr, r.stderr)
+    m = page_doc("BT /H 12 Tf 60 740 Td (Patient Jane Roe) Tj ET", catalog="/AcroForm<</Fields[" + "".join(f"{{f{k}}}" for k in range(20_000)) + "]/DR<</Font<<" + "".join(f"/A{k} {{helv}}" for k in range(20_000)) + ">>>>>>")
+    for k in range(20_000):
+        m.add(f"f{k}", f"<</FT/Tx/T(a{k})/DA(/A{k} 1 Tf)>>")
+    m.write("limit.pdf")
+    began = time.monotonic()
+    redact("limits: names of fonts", "limit.pdf", "limit.out.pdf", "--text", "Jane Roe")
+    check("limits: names of fonts, time", time.monotonic() - began < 5, time.monotonic() - began)
+
+
 def test_same_name():
     """When two names are the same name: what goes, what is told, and what is somebody else. Each by a list and by finds."""
     both, sisters = ["Harold Vexmoor", "Ann Vexmoor"], ["Lucía Vexal Quiñones", "Ana Vexal Quiñones"]
