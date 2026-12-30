@@ -1,0 +1,227 @@
+// Container queries (CSS Conditional Rules 5): rules that hold, and units that count, by the size of a box around an element.
+//
+// Styles are worked out before layout, and sizes are known after it. So a page that asks for them goes round: styles without any answer,
+// layout, the sizes of the containers, styles again. The content of a container does not change its width, so each round settles at least
+// one more level of containers inside one another, and the first two that give the same sizes are the last.
+namespace pdfblood.html
+
+/// `container-type`: queries about the width alone, or about both sides.
+pub const ROOM_WIDTH: u8 = 1
+pub const ROOM_BOTH: u8 = 2
+
+/// Rounds at most: containers in containers in containers. Hardly a page has three.
+pub const MOST_ROUNDS: u64 = 8
+
+/// What stands before the block of an `@container`.
+@derive(Copy)
+pub struct BoxQuery {
+    /// The name that is asked for, 0 for none, and the condition, which may be empty then.
+    name: u32 = 0
+    condition: Span = Span {}
+    /// The one around it, 0 for none: both have to hold.
+    outer: u32 = 0
+    /// It asks for a height, so only a container that has one will do.
+    tall: bool = false
+    /// It asks for what no container here can answer: the values of properties, or how far it is scrolled.
+    odd: bool = false
+}
+
+/// A container as the last layout left it.
+pub struct Container {
+    node: u32
+    kind: u8
+    names: Vec<str> = []
+    /// Its content box, and the size of its font.
+    width: f32
+    height: f32
+    font: f32
+}
+
+pub fn same_containers(a: Vec<Container>, b: Vec<Container>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i].node != b[i].node || a[i].kind != b[i].kind || a[i].width != b[i].width || a[i].height != b[i].height || a[i].font != b[i].font || a[i].names.len() != b[i].names.len() {
+            return false
+        }
+        for k in 0..a[i].names.len() {
+            if a[i].names[k] != b[i].names[k] {
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// Reads what stands before the block, and notes it as the query inside of `outer`. None when it is no query: then the rules count nowhere.
+pub fn Rules.box_query(mut r: Rules, css: Css, head: Span, outer: u32) -> Option<u32> {
+    let q = BoxQuery { outer }
+    let at = head
+    let t = css.token(at.from)
+    if at.len() > 0 && t.kind == .Ident && t.word != W_NOT {
+        if t.word == W_NONE || t.word == W_AND || t.word == W_OR {
+            return .None
+        }
+        q.name = t.word
+        at.from = css.solid(at.from + 1, at.to)
+    }
+    if at.len() == 0 && q.name == 0 {
+        return .None
+    }
+    q.condition = at
+    for i in at.from..at.to {
+        let k = css.token(i)
+        q.odd = q.odd || k.kind == .Function && css.name(k).len() > 0 && !(k.word is W_CALC | W_MIN | W_MAX | W_CLAMP)
+        q.tall = q.tall || k.kind == .Ident && k.word is W_HEIGHT | W_MIN_HEIGHT | W_MAX_HEIGHT | W_BLOCK_SIZE | W_MIN_BLOCK_SIZE | W_MAX_BLOCK_SIZE | W_ASPECT_RATIO | W_MIN_ASPECT_RATIO | W_MAX_ASPECT_RATIO | W_ORIENTATION
+    }
+    if r.queries.len() == 0 {
+        r.queries.push(BoxQuery {})
+    }
+    r.queries.push(q)
+    .Some((r.queries.len() - 1).to_u32())
+}
+
+/// The innermost container around the element in hand that a query is about: an index in `Rules.containers`. `own` is the element itself
+/// for what stands inside of it, such as `::before`, else none.
+priv fn Cascade.container_for(c: Cascade, atoms: Atoms, q: BoxQuery, own: Option<u32>) -> Option<u32> {
+    let i = c.inside.len()
+    let first = own
+    loop {
+        let at: u32 = 0
+        if first is .Some(k) {
+            at = k
+            first = .None
+        } else if i > 0 {
+            i -= 1
+            at = c.inside[i]
+        } else {
+            return .None
+        }
+        let x = c.rules.containers[at.to_u64()]
+        let named = q.name == 0
+        for n in x.names {
+            named = named || atoms.name(q.name).eq(n)
+        }
+        if named && (x.kind == ROOM_BOTH || !q.tall) {
+            return .Some(at)
+        }
+    }
+}
+
+priv fn Cascade.query_holds(c: Cascade, css: Css, atoms: Atoms, query: u32, own: Option<u32>) -> bool {
+    let k = query
+    while k != 0 {
+        let q = c.rules.queries[k.to_u64()]
+        let .Some(at) = c.container_for(atoms, q, own) else { return false }
+        if q.odd {
+            return false
+        }
+        let x = c.rules.containers[at.to_u64()]
+        let seen = Seen { width: x.width, height: x.height, box: true, font: x.font, root: c.root_size }
+        if q.condition.len() > 0 && !(condition_holds(seen, css, q.condition, 0) ?? false) {
+            return false
+        }
+        k = q.outer
+    }
+    true
+}
+
+/// The place of an element in `Rules.containers`.
+pub fn Cascade.as_container(c: Cascade, n: u32) -> Option<u32> {
+    // they stand in the order of the document
+    let low: u64 = 0
+    let high = c.rules.containers.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if c.rules.containers[mid].node < n {
+            low = mid + 1
+        } else {
+            high = mid
+        }
+    }
+    if low < c.rules.containers.len() && c.rules.containers[low].node == n { .Some(low.to_u32()) } else { .None }
+}
+
+/// Takes out the rules whose container has another size.
+pub fn Cascade.ask_containers(mut c: Cascade, css: Css, atoms: Atoms, n: u32) {
+    let own = c.as_container(n)
+    let kept: Vec<Match> = []
+    for m in c.matches {
+        let query = c.rules.rules[m.rule.to_u64()].query
+        if query == 0 || c.query_holds(css, atoms, query, if m.aspect == .Itself { .None } else { own }) {
+            kept.push(m)
+        }
+    }
+    c.matches = kept
+}
+
+/// The room that `cqw` and `cqh` are parts of for the element `n`, or for what stands inside of it: the content of the nearest container
+/// that has this side, else the page.
+pub fn Cascade.room_around(mut c: Cascade, n: u32, itself: bool) {
+    let list = c.inside.clone()
+    if !itself && c.as_container(n) is .Some(k) {
+        list.push(k)
+    }
+    // without one it is the page in whole pixels, as browsers have it for these units
+    c.room_width = std.f32.floor(c.rules.width)
+    c.room_height = std.f32.floor(c.rules.height)
+    let wide = false
+    let i = list.len()
+    while i > 0 {
+        i -= 1
+        let x = c.rules.containers[list[i].to_u64()]
+        if !wide {
+            wide = true
+            c.room_width = x.width
+        }
+        if x.kind == ROOM_BOTH {
+            c.room_height = x.height
+            break
+        }
+    }
+}
+
+/// Notes the containers of a page that is laid out, in the order of the document.
+pub fn Layout.find_containers(l: Layout, styles: Styles) -> Vec<Container> {
+    let out: Vec<Container> = []
+    l.look_for_containers(styles, l.root, l.sheets[0].width, mut out)
+    for p in l.placed {
+        l.look_for_containers(styles, p.frag, l.sheets[0].width, mut out)
+    }
+    out.sort_by { a, b => a.node.cmp(b.node) }
+    // one that goes over a break has several pieces, of one width
+    let kept: Vec<Container> = []
+    for x in out {
+        if kept.len() == 0 || kept[kept.len() - 1].node != x.node {
+            kept.push(x.clone())
+        }
+    }
+    kept
+}
+
+priv fn Layout.look_for_containers(l: Layout, styles: Styles, f: u32, room: f64, mut out: Vec<Container>) {
+    let frag = l.frags[f.to_u64()]
+    if frag.kind is .Text | .Again | .Rule | .Out | .Inline {
+        return
+    }
+    let inner = room
+    if frag.kind == .Box {
+        let b = frag.of
+        let box = l.boxes[b.to_u64()]
+        let st = styles.list[box.style.to_u64()]
+        let frame = l.frame(styles, b, room)
+        inner = std.f64.max(frag.w.to_f64() - frame.across(), 0.0)
+        let own = styles.box(st)
+        if own.room != 0 && box.node != 0 && !(box.kind is .Table | .Row | .Group | .Picture) {
+            let names: Vec<str> = []
+            for name in styles.room_names.view_of()[own.names.to_u64()..(own.names + own.name_count).to_u64()] {
+                names.push(name.clone())
+            }
+            out.push(Container { node: box.node, kind: own.room, names, width: inner.to_f32(), height: std.f64.max(frag.h - frame.down(), 0.0).to_f32(), font: styles.text(st).size })
+        }
+    }
+    for k in frag.first.to_u64()..(frag.first + frag.count).to_u64() {
+        l.look_for_containers(styles, l.kids[k].frag, inner, mut out)
+    }
+}

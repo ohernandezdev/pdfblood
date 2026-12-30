@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes src/data/person_names.blood: first names of the 1990 census and surnames of the 2010 census of the United States, works of
+"""Writes pdfdata/src/person_names.blood: first names of the 1990 census and surnames of the 2010 census of the United States, works of
 the federal government and free of copyright, and first names of children born in New York City since 2011, which the city gives without
 restrictions on their use (Administrative Code, section 23-502).
 
@@ -30,7 +30,7 @@ first |= newborn
 rows = list(csv.reader((folder / "Names_2010Census.csv").open(encoding="latin-1")))[1:]
 last = {row[0].lower() for row in rows[:most] if row[0] != "ALL OTHER NAMES"}
 out = f'''// Written by scripts/gen_name_data.py from files of the census (census.gov) and of New York City (data.cityofnewyork.us). Do not edit.
-namespace pdfblood
+namespace pdfdata
 
 /// {len(first)} first names, and {len(last)} surnames.
 '''
@@ -39,4 +39,4 @@ for name, names, blocks, size, low in (("FIRST", {n for n in first if len(n) > 2
     out += f'pub const {name}_STARTS: [u8; {len(starts)}] = b"{literal(starts)}"\n'
     out += f'pub const {name}_STEPS: [u8; {len(rests)}] = b"{literal(rests)}"\n'
     print(name, len(names), "names,", len(starts) + len(rests), "bytes")
-pathlib.Path("src/data/person_names.blood").write_text(out)
+pathlib.Path("pdfdata/src/person_names.blood").write_text(out)

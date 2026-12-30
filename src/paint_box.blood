@@ -107,7 +107,7 @@ pub fn Rect.outset(r: Rect, by: [f32; 4]) -> Rect {
     Rect { x: r.x - by[LEFT], y: r.y - by[TOP], w: r.w + by[LEFT] + by[RIGHT], h: r.h + by[TOP] + by[BOTTOM] }
 }
 
-pub fn Painter.box(mut p: Painter, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, rect: Rect, style: u32, open: u8, whole: f32, before: f32, mut notes: Notes) needs { std.sys.Fs } {
+pub fn Painter.box(mut p: Painter, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, rect: Rect, style: u32, open: u8, whole: f32, before: f32, letters: Letters, mut notes: Notes) needs { std.sys.Fs } {
     let s = styles.list[style.to_u64()]
     if styles.text(s).hidden {
         return
@@ -134,9 +134,13 @@ pub fn Painter.box(mut p: Painter, styles: Styles, images: Images, loader: Loade
         padding[i] = widths[i] + (styles.resolve(sizes[i], rect.w) ?? 0.0)
     }
     if ground.color & 255 != 0 {
-        p.fill_color(ground.color)
-        p.ink.rounded(p.part_shape(outer, widths, padding, ground.color_clip, edge))
-        p.ink.word("f")
+        for way in letters.ways(ground.color_clip == .Text) {
+            p.begin_way(letters, way)
+            p.fill_color(ground.color)
+            p.ink.rounded(p.part_shape(outer, widths, padding, ground.color_clip, edge))
+            p.ink.word("f")
+            p.end_way(way)
+        }
     }
     // the first layer lies on top
     k = ground.layer_count.to_u64()
@@ -155,7 +159,11 @@ pub fn Painter.box(mut p: Painter, styles: Styles, images: Images, loader: Loade
         }
         // what lies under a border that hides it does not count as seen
         let seen = if hides(edge, widths) { outer.inside(widths).rect } else { outer.rect }
-        p.ground_layer(styles, images, loader, mut fonts, layer, clip, origin, seen, mut notes)
+        for way in letters.ways(layer.clip == .Text) {
+            p.begin_way(letters, way)
+            p.ground_layer(styles, images, loader, mut fonts, layer, clip, origin, seen, mut notes)
+            p.end_way(way)
+        }
     }
     k = ground.shadow_count.to_u64()
     while k > 0 {
@@ -1143,7 +1151,7 @@ pub fn Painter.gradient(mut p: Painter, shape: GradientShape, given: Vec<ColorSt
         p.ink.name(.Shading, gray)
         p.ink.word("sh")
         let content = std.mem.take(mut p.ink.out)
-        let state = p.soft_mask(content, true)
+        let state = p.soft_mask(content, true, false)
         p.ink = outer
         p.ink.name(.State, state)
         p.ink.word("gs")
@@ -1156,8 +1164,8 @@ pub fn Painter.gradient(mut p: Painter, shape: GradientShape, given: Vec<ColorSt
     p.ink.restore()
 }
 
-/// A graphics state that lets through as much as `content` is bright. The content names what `p.ink` has named.
-pub fn Painter.soft_mask(mut p: Painter, content: Vec<u8>, gray: bool) -> u32 {
+/// A graphics state that lets through as much as `content` is bright, or with `alpha` as much as it covers. The content names what `p.ink` has named.
+pub fn Painter.soft_mask(mut p: Painter, content: Vec<u8>, gray: bool, alpha: bool) -> u32 {
     let entries: Vec<u8> = []
     pdfblood.put(mut entries, "/Type/XObject/Subtype/Form/BBox[-20000 -20000 20000 20000]/Group<</S/Transparency/CS/${if gray { "DeviceGray" } else { "DeviceRGB" }}>>/Resources")
     p.ink.resources(mut entries)
@@ -1165,7 +1173,7 @@ pub fn Painter.soft_mask(mut p: Painter, content: Vec<u8>, gray: bool) -> u32 {
     let form = p.w.reserve()
     p.w.add_stream(form, entries, content)
     let state = p.w.reserve()
-    p.w.add(state, std.bytes.of_str("<</SMask<</S/Luminosity/G $form 0 R>>>>").view_of())
+    p.w.add(state, std.bytes.of_str("<</SMask<</S/${if alpha { "Alpha" } else { "Luminosity" }}/G $form 0 R>>>>").view_of())
     state
 }
 

@@ -26,6 +26,8 @@ pub struct Fragment {
     size: f64
     bold: bool
     mono: bool
+    /// In such a face, and set a whole number of its letters from the word before, as a typewriter does.
+    gridded: bool = false
     at: u64
     len: u64
     /// Written right to left.
@@ -61,6 +63,7 @@ pub struct Row {
     tail: f64
     bold: bool
     mono: bool
+    gridded: bool = false
     italic: bool = false
     /// Mostly from annotations or form fields.
     note: bool = false
@@ -422,6 +425,7 @@ priv fn make_row(sheet: Sheet, line: [u32], mut order: Vec<u32>) -> Row {
     let row = Row { first, count: line.len(), x0: head.x0, x1: head.x1, top: head.top, bottom: head.bottom, size: head.size, tail: head.size, bold: false, mono: false, letters: 0, stands: head.stands, index: head.at }
     let bold: u64 = 0
     let mono: u64 = 0
+    let gridded: u64 = 0
     let italic: u64 = 0
     let note: u64 = 0
     let tinted: u64 = 0
@@ -441,6 +445,9 @@ priv fn make_row(sheet: Sheet, line: [u32], mut order: Vec<u32>) -> Row {
             }
             if p.bold {
                 bold += p.len
+            }
+            if p.gridded {
+                gridded += p.len
             }
             if p.mono {
                 mono += p.len
@@ -471,6 +478,7 @@ priv fn make_row(sheet: Sheet, line: [u32], mut order: Vec<u32>) -> Row {
     }
     row.bold = row.letters > 0 && bold * 10 >= row.letters * 8
     row.mono = row.letters > 0 && mono * 10 >= row.letters * 8
+    row.gridded = row.letters > 0 && gridded * 10 >= row.letters * 8
     row.italic = row.letters > 0 && italic * 10 >= row.letters * 8
     row.note = note * 2 > row.letters
     row.tinted = row.letters > 0 && tinted * 10 >= row.letters * 8
@@ -573,7 +581,7 @@ priv fn common_edges(sheet: Sheet, order: [u32], rows: [Row]) -> Vec<f64> {
     let starts: Vec<f64> = []
     for row in rows {
         // words set in cells of one width line up anywhere
-        if row.mono {
+        if row.gridded {
             continue
         }
         let reach = sheet.pieces[order[row.first].to_u64()].x1
@@ -603,6 +611,58 @@ priv fn common_edges(sheet: Sheet, order: [u32], rows: [Row]) -> Vec<f64> {
     out
 }
 
+/// The places that most rows leave free between two words, as the gutter between columns whose edges are not straight. Only for the
+/// text under a scan, whose words stand where the picture has them: elsewhere wide gaps in one place are also those of words that
+/// are set under notes.
+///
+/// The gaps of running text cover a fifth of it, those of scans a quarter. That ten rows, and six in ten of those that run past a
+/// place, have one there by chance happens on a few pages in a hundred, and then the two sides still have to look like columns.
+priv fn common_gaps(sheet: Sheet, order: [u32], rows: [Row]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    if rows.len() < 10 {
+        return out
+    }
+    // where a gap or a row starts and ends
+    let turns: Vec<(f64, i64, i64)> = []
+    for row in rows {
+        if !row.mono || row.gridded || row.stands != STANDS_WORD || turns.len() > 400_000 {
+            continue
+        }
+        turns.push((row.x0, 0i64, 1i64))
+        turns.push((row.x1, 0i64, -1i64))
+        let reach = sheet.pieces[order[row.first].to_u64()].x1
+        for k in row.first + 1..row.first + row.count {
+            let p = sheet.pieces[order[k].to_u64()]
+            if p.x0 - reach >= NARROW * sheet.body_size {
+                turns.push((reach, 1i64, 0i64))
+                turns.push((p.x0, -1i64, 0i64))
+            }
+            reach = std.f64.max(reach, p.x1)
+        }
+    }
+    turns.sort_by { a, b => order_of_values(a.0, b.0) }
+    let (gaps, across) = (0i64, 0i64)
+    let (most, place) = (0i64, 0.0f64)
+    for i in 0..turns.len() {
+        gaps += turns[i].1
+        across += turns[i].2
+        if i + 1 < turns.len() && turns[i + 1].0 <= turns[i].0 {
+            continue
+        }
+        if gaps >= 10 && gaps * 10 >= across * 6 && i + 1 < turns.len() {
+            if gaps > most {
+                most = gaps
+                place = (turns[i].0 + turns[i + 1].0) * 0.5
+            }
+        } else if most > 0 {
+            out.push(place)
+            most = 0
+        }
+    }
+    // no page has a hundred columns, and each gap is compared with all of them
+    if out.len() > 100 { [] } else { out }
+}
+
 /// The narrowest gap between two columns: a word space is a quarter of an em.
 pub const NARROW: f64 = 0.42
 
@@ -612,6 +672,7 @@ priv fn spans_of(sheet: Sheet, order: [u32], rows: [Row]) -> Vec<RowSpan> {
     let spans: Vec<RowSpan> = []
     let gaps: Vec<f64> = []
     let edges = common_edges(sheet, order, rows)
+    let gutters = common_gaps(sheet, order, rows)
     for r in 0..rows.len() {
         let row = rows[r]
         gaps.clear()
@@ -635,9 +696,8 @@ priv fn spans_of(sheet: Sheet, order: [u32], rows: [Row]) -> Vec<RowSpan> {
             usual = ordered[ordered.len() / 2]
         }
         let em = std.f64.max(row.size, 0.5 * sheet.body_size)
-        // a blank of a typewriter face is 0.6 em wide, and two follow a sentence; the text layer of a scan can name such a
-        // face for words set in another
-        let typed = row.mono && (gaps.len() < 4 || usual >= 0.45 * em)
+        // a blank of a typewriter face is 0.6 em wide, and two follow a sentence
+        let typed = row.gridded && (gaps.len() < 4 || usual >= 0.45 * em)
         let least = if typed { 1.6 * em } else { std.f64.min(std.f64.max(0.65 * em, 2.2 * usual), 1.8 * em) }
         let k = row.first
         while k < row.first + row.count {
@@ -680,7 +740,16 @@ priv fn spans_of(sheet: Sheet, order: [u32], rows: [Row]) -> Vec<RowSpan> {
                     } else {
                         false
                     }
-                    if on_edge {
+                    // wide enough for a boundary, were the word spaces of its line not wide too; a line across the whole page
+                    // has only one of those there
+                    let free = row.mono && !typed && gap >= 0.65 * em && gap >= 1.4 * usual && for g in gutters {
+                        if g > span.x1 && g < q.x0 {
+                            break true
+                        }
+                    } else {
+                        false
+                    }
+                    if on_edge || free {
                         break
                     }
                 }

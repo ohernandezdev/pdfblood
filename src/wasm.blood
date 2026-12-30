@@ -1,12 +1,6 @@
 // The commands as a function, for WebAssembly: what a command reads comes as bytes, and what it writes goes back as bytes. There are no
-// files, processes, threads or clocks here. `blood build pdfblood.wasm --target wasm32-unknown-unknown --emit cdylib`.
+// files, processes, threads or clocks here. scripts/wasm.sh builds it.
 namespace pdfblood
-
-/// Memory that the caller reads and gives back.
-shareable extern service Heap {
-    @target(os: "wasm")
-    fn alloc(size: u32, align: u32) -> Option<std.ffi.MutPtr<u8>> = "blood_alloc"
-}
 
 /// Reads what the caller has put together: lists of byte strings, each behind its length in four bytes.
 priv struct Request {
@@ -53,8 +47,71 @@ priv layer NoTerminal: std.sys.Tty {
     }
 }
 
+/// What there is here: each command with its options, `=` behind those that take a value. Nothing else runs. A command that this function
+/// does not know could otherwise do something else than it says and call that a success, as `redact` once gave back a copy of the file.
+priv const KNOWN_HERE: [(str, str); 18] = [
+    ("read", "--pages= --find= --max-bytes= --links= --no-emphasis --max-memory="),
+    ("text", "--pages= --json --jsonl --layout --crop= --set= --compat= --max-memory="),
+    ("words", "--pages= --json --jsonl --crop= --set= --compat= --max-memory="),
+    ("tables", "--pages= --json --jsonl --csv --crop= --set= --strategy= --compat= --max-memory="),
+    ("chars", "--pages= --json --jsonl --crop= --compat= --max-memory="),
+    ("markdown", "--pages= --json --jsonl --crop= --set= --strategy= --compat= --links= --no-emphasis --max-memory="),
+    ("links", "--pages= --json --jsonl --crop= --compat= --max-memory="),
+    ("inspect", "--pages= --json --jsonl --compat= --look --max-memory="),
+    ("info", "--pages= --json --jsonl --compat= --max-memory="),
+    ("images", "--pages= --json -o= --output= --min-size= --force --compat= --max-memory="),
+    ("merge", "--pages= -o= --output= --force --json --max-memory="),
+    ("split", "--every= --ranges= --bookmarks --pages= -o= --output= --force --json --max-memory="),
+    ("rotate", "--by= --pages= -o= --output= --force --json --max-memory="),
+    ("pages", "--keep= --drop= -o= --output= --force --json --max-memory="),
+    ("form", "--set= --fill= --flatten --font= -o= --output= --force --json --max-memory="),
+    ("compress", "--for= --max-size= --decrypt --break-signatures --dry-run -o= --output= --force --json --max-memory="),
+    ("from-html", "--paper= --landscape --margin= --scale= --header= --footer= --tagged --pdf-ua --base= --allow= -o= --output= --force --json --max-memory="),
+    ("--version", ""),
+]
+
+/// The first command or option that is not in that list, or nothing.
+priv fn unknown_here(args: Vec<std.bytes.Bytes>) -> Option<PdfError> {
+    let first: str = if args.len() > 0 { std.text.from_utf8_lossy(args[0].view_of()) } else { "a call without a command" }
+    let known: Option<Vec<str>> = .None
+    for row in KNOWN_HERE {
+        if row.0 == first {
+            known = .Some(row.1.split(" "))
+        }
+    }
+    let .Some(options) = known else { return .Some(PdfError.new(.UnsupportedFeature, "$first is not part of the WebAssembly version")) }
+    let i: u64 = 1
+    while i < args.len() {
+        let raw: [u8] = args[i].view_of()
+        i += 1
+        if same_bytes(raw, "--") {
+            return .None
+        }
+        if raw.len() < 2 || raw[0] != '-' {
+            continue
+        }
+        // without its value, which can be a secret
+        let word = std.text.from_utf8_lossy(raw)
+        let end = word.find("=") ?? word.len()
+        let name = word[..end].clone()
+        if options.contains("$name=") {
+            // the value is the next one, whatever it looks like
+            if end == word.len() {
+                i += 1
+            }
+        } else if !options.contains(name) {
+            return .Some(PdfError.new(.UnsupportedFeature, "$name of $first is not part of the WebAssembly version"))
+        }
+    }
+    .None
+}
+
 /// Runs one command over files that are in memory already; the exit status.
 priv fn run_here(args: Vec<std.bytes.Bytes>, password: Option<Vec<u8>>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Tty, std.sys.Random, std.tasks.Tasks, Processes } {
+    if unknown_here(args) is .Some(e) {
+        say_failure(e, "pdfblood")
+        return exit_status(e.code)
+    }
     let first = std.text.from_utf8_lossy(args[0].view_of())
     let status: u8 = 0
     if first == "--version" {
@@ -64,7 +121,7 @@ priv fn run_here(args: Vec<std.bytes.Bytes>, password: Option<Vec<u8>>) -> u8 ne
         match (try parse_html_options(args)) {
             .Ok(o) => {
                 let .Some(guard) = plan_html(o, "pdfblood", 0, .None, mut status) else { return status }
-                match (try make_html(o, guard)) {
+                match (try make_html(o, guard, "")) {
                     .Ok(s) => return s
                     .Err(e) => {
                         say_failure(e, "pdfblood")
@@ -79,13 +136,20 @@ priv fn run_here(args: Vec<std.bytes.Bytes>, password: Option<Vec<u8>>) -> u8 ne
         }
     }
     if edit_command(first) is .Some(command) {
-        // a password needs random numbers of the system, which are not there, and a memory that nobody else looks into
-        if command == EDIT_ENCRYPT || command == EDIT_DECRYPT {
-            say_failure(PdfError.new(.UnsupportedFeature, "$first is not part of the WebAssembly version"), "pdfblood")
-            return exit_status(.UnsupportedFeature)
-        }
         let .Some(plan) = plan_edit(command, args, "pdfblood", 0, .None, mut status) else { return status }
-        return if command == EDIT_FORM { plan.run_form(plan.o, password) } else if command == EDIT_COMPRESS { plan.run_anew(plan.o, .None) } else { plan.work(plan.o, password, "pdfblood") }
+        if command == EDIT_FORM {
+            return plan.run_form(plan.o, password)
+        }
+        if command == EDIT_COMPRESS {
+            return plan.run_anew(plan.o, .None)
+        }
+        if command == EDIT_MERGE || command == EDIT_SPLIT || command == EDIT_ROTATE || command == EDIT_PAGES {
+            return plan.work(plan.o, password, "pdfblood")
+        }
+        // Not one of those that `work` knows, though the list above has it. `encrypt` and `decrypt` need random numbers of the system,
+        // which are not there, and a memory that nobody else looks into; `redact` is not tried here
+        say_failure(PdfError.new(.UnsupportedFeature, "$first is not part of the WebAssembly version"), "pdfblood")
+        return exit_status(.UnsupportedFeature)
     }
     match (try parse_options(args)) {
         .Ok(o) => {
@@ -108,15 +172,13 @@ priv fn run_here(args: Vec<std.bytes.Bytes>, password: Option<Vec<u8>>) -> u8 ne
     }
 }
 
-/// `request`: the arguments, the password (empty for none), and names with their bytes; each list behind its length. The answer, behind its
-/// own length: the status, standard output, standard error, and the files that were written.
-// not in the programs: a linker that looks at what is never called, as that of Windows does, would miss `blood_alloc` there
+/// `request`: the arguments, the password (empty for none), and names with their bytes; each list behind its length. The answer holds the
+/// status, standard output, standard error, and the files that were written. It stays here, under the number that is given back, until
+/// `pdfblood_take` puts it where the caller has made room for it: so no address is ever made up or handed out.
 @export("pdfblood_run")
 @target(os: "wasm")
-pub fn pdfblood_run(request: [u8]) -> Option<std.ffi.MutPtr<u8>> {
+pub fn pdfblood_run(request: [u8]) -> u64 {
     let out = std.bytes.Bytes.new()
-    // for the length of the rest
-    out.push_u32_le(0)
     provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, NoRandom, NoTerminal, std.tasks.PoolTasks, Processes } {
         let r = Request {}
         let args: Vec<std.bytes.Bytes> = []
@@ -151,19 +213,24 @@ pub fn pdfblood_run(request: [u8]) -> Option<std.ffi.MutPtr<u8>> {
             answer(mut out, std.sys.Fs.read("/out/${e.name}") ?? [])
         }
     }
-    out.put_u32_le(0, (out.len() - 4).to_u32())
-    provide { Heap, std.Unsafe } {
-        let .Some(p) = Heap.alloc(out.len().to_u32(), 16) else { return .None }
-        // eight bytes at a time: that saves a millisecond for each megabyte
-        let words = std.ffi.MutPtr.from_raw<u64>(p.raw())
-        let all = out.view_of()
-        let whole = all.len() / 8
-        for i in 0..whole {
-            words.write_at(i, std.bytes.load_u64_le(all, i * 8))
-        }
-        for i in whole * 8..all.len() {
-            p.write_at(i, all[i])
-        }
-        .Some(p)
+    std.hot.box_new(std.bytes.Bytes.into_vec(move out))
+}
+
+/// How many bytes an answer has.
+@export("pdfblood_size")
+@target(os: "wasm")
+pub fn pdfblood_size(answer: u64) -> u32 {
+    std.hot.try_with_box<Vec<u8>, u32>(answer) { data => data.len().to_u32() } ?? 0
+}
+
+/// Writes an answer into `to`, which has its size, and lets it go. False when there is none.
+@export("pdfblood_take")
+@target(os: "wasm")
+pub fn pdfblood_take(answer: u64, mut to: [u8]) -> bool {
+    let .Some(data) = std.hot.try_box_into_inner<Vec<u8>>(answer) else { return false }
+    let fits = data.len() == to.len()
+    if fits {
+        let _ = std.slice.copy_bytes(mut to, data.view_of())
     }
+    fits
 }

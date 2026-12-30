@@ -22,6 +22,10 @@ pub struct LayoutOptions {
     square: bool = false
     /// The area of the pages is larger than on paper by this: for the second time, when the content was too wide.
     zoom: f64 = 1.0
+    /// The zoom that the user asked for, by printing smaller (above 1) or larger (below). Content that is too wide is printed smaller than that.
+    base: f64 = 1.0
+    /// Ends once everything has its place, and leaves the containers in `Layout.containers`.
+    measures: bool = false
     /// When the content is too wide, ends at once and leaves the zoom that it needs in `Layout.wanted_zoom`.
     stops: bool = false
     /// Only this element, in a box as large as the screen: HTML inside a drawing.
@@ -62,7 +66,7 @@ pub fn lay_out_with(doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, 
     }
     // what there is to say about the text was said the first time
     let said = Notes {}
-    let root = if options.zoom == 1.0 { l.build(doc, styles, images, mut fonts, mut notes, options.part) } else { l.build(doc, styles, images, mut fonts, mut said, options.part) }
+    let root = if options.zoom == options.base { l.build(doc, styles, images, mut fonts, mut notes, options.part) } else { l.build(doc, styles, images, mut fonts, mut said, options.part) }
     if root == 0 {
         let page = styles.page_style(0, 1, false)
         l.out.pages.push(Page { width: page.width, height: page.height, from: 0, to: 0 })
@@ -116,6 +120,10 @@ pub fn lay_out_with(doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, 
     l.survey(styles, top, 0.0, 0.0)
     l.place_out(styles)
     l.placed_at = std.perf.now_ns()
+    if options.measures {
+        l.containers = l.find_containers(styles)
+        return l
+    }
     if l.endless && !options.paint {
         return l
     }
@@ -130,15 +138,15 @@ pub fn lay_out_with(doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, 
             first = std.f64.max(first, sheet.width)
         }
         let wide = l.widest(styles, false)
-        if l.zoom == 1.0 && wide > first + CLOSE * 4.0 {
-            let zoom = std.f64.min(wide / first, MOST_SHRINK)
+        if l.zoom == options.base && wide > first + CLOSE * 4.0 {
+            let zoom = options.base * std.f64.min(wide / first, MOST_SHRINK)
             if options.stops {
                 l.wanted_zoom = zoom
                 return l
             }
             return lay_out_with(doc, styles, images, mut fonts, mut notes, LayoutOptions { zoom, ..options })
         }
-        if l.zoom > 1.0 && l.widest(styles, true) > first + 1.5 {
+        if l.zoom > options.base && l.widest(styles, true) > first + 1.5 {
             notes.add(.Lost, "the content is wider than the page even at two thirds of its size; what lies beside the page is not shown", "", 0)
         }
     }

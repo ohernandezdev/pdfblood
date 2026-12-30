@@ -94,6 +94,7 @@ KNOWN = {
     "paged/floats/negative-margin": "a float that goes to the next page: the browser pulls it off that page by its negative margin, we do not",
     "inline/text-overflow": "the browser gives the room of the whole text, although an ellipsis stands for the end of it",
     "columns/ellipsis": "the browser gives the room of the whole text, although an ellipsis stands for the end of it",
+    "inline/clamp-blocks": "blocks after the last line that `-webkit-line-clamp` leaves, which nobody sees: the browser gives them one line at most",
     "paged/breaks/forced-right": "the browser takes left and right for a plain page break; we leave a page empty, as the standard says",
     "paged/breaks/break-left": "the browser takes left and right for a plain page break; we leave a page empty, as the standard says",
     "paged/breaks/lower-edge-flex": "a row of a fixed height with its lower padding over the end of the page: the browser moves all of it, we only the padding",

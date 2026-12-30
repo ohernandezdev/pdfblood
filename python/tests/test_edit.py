@@ -601,6 +601,12 @@ class Test(unittest.TestCase):
         self.assertEqual(pdfblood.from_html(page.encode(), str(made), overwrite=True), made)
         with pdfblood.open(pdfblood.from_html(page.encode(), paper="A5", landscape=True, margin="10mm 20mm")) as pdf:
             self.assertEqual([round(x) for x in (pdf.pages[0].width, pdf.pages[0].height)], [595, 420])
+        # pieces of HTML at the top and the foot of each page, and everything half as large
+        foot = "<p style='font-size:9px'>é <i class=pageNumber></i>/<i class=totalPages></i></p>"
+        framed = pdfblood.from_html(page.encode(), margin="50pt", scale=0.5, header="<b style='font-size:9px' class=title></b>", footer=foot)
+        self.assertEqual([one.split() for one in texts(framed)], [["t", "Zoë", "€", "17", "é", "1/2"], ["t", "two", "é", "2/2"]])
+        with self.assertRaises(pdfblood.UsageError):
+            pdfblood.from_html(page.encode(), scale=3)
         # for screen readers; a page that lacks what the standard asks for is refused, with the reasons in the exception
         self.assertEqual([holds(one, b"/StructTreeRoot") for one in (made.read_bytes(), pdfblood.from_html(page.encode(), tagged=True))], [False, True])
         self.assertIn(b"pdfuaid", pdfblood.from_html(page.replace("<!doctype html>", "<!doctype html><html lang=en>").encode(), pdf_ua=True))

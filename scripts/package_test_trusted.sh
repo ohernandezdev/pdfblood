@@ -17,7 +17,7 @@ same() { # HAVE WANT WHAT
 # ---- A repository of its own with that version, its tag and its release ----
 repo=$work/repo
 mkdir -p "$repo" "$work/bin"
-git ls-files -co --exclude-standard -z -- scripts npm python packaging src/cli.blood package.blood .blood-version README.md LICENSE THIRD_PARTY.md | xargs -0 cp --parents -t "$repo"
+git ls-files -co --exclude-standard -z -- scripts npm python packaging src/cli.blood package.blood workspace.blood .blood-version README.md LICENSE THIRD_PARTY.md | xargs -0 cp --parents -t "$repo"
 now=$(python3 -I scripts/package_files.py versions)
 (cd "$repo" && sed -i "s/${now//./\\.}/9.9.9/" src/cli.blood package.blood npm/package.json python/pdfblood/__init__.py README.md)
 git() { command git -C "$repo" -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false "$@"; }

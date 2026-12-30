@@ -19,6 +19,7 @@ $CAP python3 -I tools/completions_test.py
 $CAP python3 -I tools/read_test.py
 $CAP python3 -I tools/marks_test.py
 $CAP python3 -I tools/links_test.py
+$CAP python3 -I tools/emphasis_test.py
 $CAP blood build pdfblood.cmapdump.main -o build/cmap_dump
 $CAP python3 -I tools/cmap_test.py build/cmap_dump
 $CAP blood build pdfblood.layoutdump.main -o build/layout_dump

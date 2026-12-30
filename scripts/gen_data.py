@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes the data tables under src/data/ from the files of their original publishers.
+"""Writes the data tables under pdfdata/src/ from the files of their original publishers.
 
 Run it only to refresh the tables; the generated sources are committed, so a build needs no
 network. Downloads are pinned: each file that is read must have the recorded digest.
@@ -20,7 +20,7 @@ import zipfile
 import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-OUT = ROOT / "src" / "data"
+OUT = ROOT / "pdfdata" / "src"
 # A Blood byte-array constant holds at most 1 MiB.
 CHUNK = 1_000_000
 
@@ -111,7 +111,7 @@ def accessor(prefix: str, names: list[str]) -> str:
 def single(path: str, const: str, fn: str, data: bytes, note: str = "") -> None:
     """One constant with its accessors; `note` is a notice the file itself has to carry."""
     comment = "".join(f"// {line}".rstrip() + "\n" for line in note.splitlines())
-    text = HEADER + comment + "namespace pdfblood\n\n" + byte_const(const, data)
+    text = HEADER + comment + "namespace pdfdata\n\n" + byte_const(const, data)
     text += f"""
 pub fn {fn}_len() -> u64 {{ {len(data)} }}
 
@@ -131,7 +131,7 @@ def chunked(path: str, fn: str, blobs: list[bytes]) -> list[tuple[int, int, int]
         current += blob
     chunks.append(bytes(current))
     names = [f"{fn.upper()}_{i}" for i in range(len(chunks))]
-    text = HEADER + "namespace pdfblood\n\n"
+    text = HEADER + "namespace pdfdata\n\n"
     text += "".join(byte_const(n, c) for n, c in zip(names, chunks))
     text += "\n" + accessor(fn, names)
     (OUT / path).write_text(text)
@@ -267,7 +267,7 @@ def pdf_doc_encoding() -> dict[int, str]:
 
 
 def encodings(agl: dict[bytes, list[int]]) -> None:
-    text = HEADER + "// Code to Unicode for the base encodings of ISO 32000-1 Annex D; 0 means undefined.\nnamespace pdfblood\n\n"
+    text = HEADER + "// Code to Unicode for the base encodings of ISO 32000-1 Annex D; 0 means undefined.\nnamespace pdfdata\n\n"
     tables = [
         ("STANDARD_ENCODING", standard_encoding()),
         ("WIN_ANSI_ENCODING", win_ansi_encoding()),
@@ -627,7 +627,7 @@ def cid_maps(cmap_files: dict[str, bytes]) -> None:
         # all of them lie in one constant
         blobs += [cid_table(horizontal), vertical_table(vertical, horizontal, sum(map(len, blobs)))]
     places = chunked("cid_blobs.blood", "cid_blob", blobs)
-    text = HEADER + "namespace pdfblood\n\n"
+    text = HEADER + "namespace pdfdata\n\n"
     text += "/// Where a CID to Unicode map lies: two per collection (horizontal, vertical), in the order\n"
     text += "/// GB1, CNS1, Japan1, Korea1.\n"
     text += "pub fn cid_map_place(map: u64) -> (u64, u64, u64) {\n"
@@ -719,7 +719,7 @@ def ideographs(unihan: zipfile.ZipFile) -> bytes:
 
 
 def licences(texts: list[tuple[str, str]]) -> None:
-    out = HEADER + "namespace pdfblood\n\n/// Every licence and notice that travels with the binary.\n"
+    out = HEADER + "namespace pdfdata\n\n/// Every licence and notice that travels with the binary.\n"
     out += "pub fn licence_text() -> str {\n    let out: str = \"\"\n"
     for title, body in texts:
         section = "=" * 78 + "\n" + title + "\n" + "=" * 78 + "\n\n" + body.strip("\n") + "\n\n"

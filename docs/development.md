@@ -20,7 +20,8 @@ scripts/package_test_places.sh   # and the npm packages in Next.js, Cloudflare W
 The scripts use the compiler in `PDFBLOOD_BLOOD_HOME` when that is set, and put `PDFBLOOD_RUN_PREFIX` (a memory or CPU
 limiter) in front of heavy commands.
 
-`scripts/gen_data.py` rewrites the tables under `src/data/` from their publishers' files.
+`scripts/gen_data.py` rewrites the tables under `pdfdata/src/` from their publishers' files. The tables are a package of their own, `pdfdata`, that may do nothing: no files, no
+network, no programs. The two are the workspace that `workspace.blood` names, with the version of the compiler.
 
 ## Help and completions
 
@@ -31,7 +32,7 @@ command and option, and fails when one of them is behind.
 ## WebAssembly
 
 `src/wasm.blood` is the entry: one function that takes the arguments and files of a command as bytes, and gives back its status, output, messages and new files. Files, output and
-environment are services in Blood, and have a form in memory. The second process, the watch on memory, threads and signals of the program are not in it.
+environment are services in Blood, and have a form in memory. The answer stays in the module until `pdfblood_take` copies it to where the caller has made room. The second process, the watch on memory, threads and signals of the program are not in it.
 
 `scripts/wasm.sh` builds the module for size and writes `npm/wasm`. `scripts/wasm_files.py` gives it `env.memory` as its only import, so that the caller sets the limit, and
 puts `npm/lib` into one file for places without `require`. `npm/lib/wasm/run.js` stands where `npm/lib/run.js` starts programs; all else of the library is
@@ -75,7 +76,7 @@ check fails until the README says what the program prints.
 ## Personal data
 
 `src/pii.blood` names the files of the search for personal data and what each does. New labels go into `src/pii_labels.blood`, words that are no names into
-`src/pii_words.blood`; the first names and surnames of `src/data/person_names.blood` are written by `scripts/gen_name_data.py` from files of the US census. No real person's data goes into tests or messages: every name and number is made up.
+`src/pii_words.blood`; the first names and surnames of `pdfdata/src/person_names.blood` are written by `scripts/gen_name_data.py` from files of the US census. No real person's data goes into tests or messages: every name and number is made up.
 
 ```sh
 python3 tools/pii_test.py                            # files built for each case, with exact places

@@ -1,12 +1,14 @@
 # Static site
 
-From the repository root, run `python3 -m http.server 8000 --bind 127.0.0.1 --directory site`
+From the repository root, run `scripts/site.sh`, then
+`python3 -m http.server 8000 --bind 127.0.0.1 --directory build/site`,
 and open http://127.0.0.1:8000/. Serve .mjs as JavaScript and .wasm as
-application/wasm. No build step or custom response headers are needed.
+application/wasm. No custom response headers are needed.
 
 The engine is the browser export of pdfblood/wasm from pdfblood@0.3.0.
-From the npm tarball copy wasm/{browser.mjs,core.mjs,pdfblood.wasm},
-LICENSE and THIRD_PARTY.md into engine/. Keep these five files together.
+It is compiled code, so it is not kept here: `scripts/site.sh` takes it
+from npm, compares it with its checksum and puts it into engine/ with
+its licence. To publish, make the branch gh-pages the content of build/site.
 
 To check the reader, start with an empty browser cache and watch Network.
 No worker, sample, viewer or engine should load until a PDF is selected

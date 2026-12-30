@@ -1,0 +1,426 @@
+// Bold and italic in Markdown: which letters of a page are set so, where that says something, and where the stars for it can stand.
+//
+// What a letter is set in is known for each character, and goes with the text through rows and blocks as links do
+// (`LinkSpan`). Here the parts of a text become runs, and runs become stars that a reader of CommonMark takes for what they are.
+namespace pdfblood
+
+pub const FACE_BOLD: u8 = 1
+pub const FACE_ITALIC: u8 = 2
+
+/// A weight that is not bold but only a little heavier than the text: fonts of this name are as often the text itself.
+priv fn is_medium(name: str) -> bool {
+    name.contains("Medium")
+}
+
+/// Fonts for formulas. Their letters are slanted because they stand for something, and nobody means to stress them.
+priv fn is_for_formulas(name: str) -> bool {
+    let marks: [str; 9] = ["CMMI", "CMBSY", "CMSY", "CMEX", "MSBM", "MSAM", "MTMI", "Math", "MTSY"]
+    for m in marks {
+        if name.contains(m) {
+            return true
+        }
+    }
+    false
+}
+
+/// The way of setting that letters of a font have.
+pub fn stressing_face(f: Font) -> u8 {
+    let bold = f.bold || names_bold(f.name) && !is_medium(f.name)
+    let italic = (f.italic || names_italic(f.name)) && !is_for_formulas(f.name)
+    (if bold { FACE_BOLD } else { 0 }) | if italic { FACE_ITALIC } else { 0 }
+}
+
+/// Whether something on the page is bold or italic and says something by that. A way of setting that two thirds of the page have
+/// is that of its text: it stresses nothing and is taken off the characters. Up to there a reader still sees it as the other one.
+pub fn PageContent.keep_faces(mut page: PageContent) -> bool {
+    if page.bold + page.italic == 0 {
+        return false
+    }
+    if page.recount || page.left_out.len() > 0 {
+        // some were taken back, or taken out because nobody sees them
+        page.bold = 0
+        page.italic = 0
+        for c in page.chars {
+            page.bold += (c.face & FACE_BOLD).to_u64()
+            page.italic += (c.face & FACE_ITALIC).to_u64() / 2
+        }
+    }
+    let most = 2 * page.chars.len()
+    let dropped = (if page.bold * 3 > most { FACE_BOLD } else { 0 }) | if page.italic * 3 > most { FACE_ITALIC } else { 0 }
+    if dropped != 0 {
+        for c in mut page.chars {
+            c.face = c.face & ~dropped
+        }
+    }
+    page.bold > 0 && dropped & FACE_BOLD == 0 || page.italic > 0 && dropped & FACE_ITALIC == 0
+}
+
+// ---- Words ----
+
+/// One way of setting in the letters of a word, made even: a sign that joins two letters comes from another font at times.
+/// So one or two letters between others of the word that are not like them are taken as those are.
+priv fn even_out(mut faces: Vec<u8>, from: u64, end: u64, bit: u8) {
+    let i = from
+    while i < end {
+        let to = i + 1
+        while to < end && faces[to] & bit == faces[i] & bit {
+            to += 1
+        }
+        if i > from && to < end && to - i <= 2 {
+            for k in i..to {
+                faces[k] = faces[k] ^ bit
+            }
+            // it is one with what stands before it and after it now
+            while to < end && faces[to] & bit == faces[i] & bit {
+                to += 1
+            }
+        }
+        i = to
+    }
+}
+
+/// Adds the parts of a word that are bold or italic. `faces` has what each of its characters, `members`, is set in, and `text`
+/// is the word as it is written, which goes to `at`.
+priv fn faced_parts(chars: [Char], members: [u32], pool: [u8], mut faces: Vec<u8>, text: [u8], at: u64, mut out: Vec<LinkSpan>) {
+    let n = faces.len()
+    let starts = letter_starts(chars, members, pool, text)
+    if starts.len() == 0 {
+        // written in another order, or with letters joined: the word goes with most of it
+        let bold: u64 = 0
+        let italic: u64 = 0
+        for f in faces {
+            bold += if f & FACE_BOLD != 0 { 1 } else { 0 }
+            italic += if f & FACE_ITALIC != 0 { 1 } else { 0 }
+        }
+        let face = (if bold * 2 > n { FACE_BOLD } else { 0 }) | if italic * 2 > n { FACE_ITALIC } else { 0 }
+        if face != 0 && text.len() > 0 {
+            out.push(LinkSpan { at, len: text.len(), link: 0, face })
+        }
+        return
+    }
+    let k: u64 = 0
+    while k < n {
+        let end = k
+        while end < n && spells(text[starts[end]..starts[end + 1]]) {
+            end += 1
+        }
+        if end > k + 2 {
+            even_out(mut faces, k, end, FACE_BOLD)
+            even_out(mut faces, k, end, FACE_ITALIC)
+        }
+        k = end + 1
+    }
+    k = 0
+    while k < n {
+        let end = k + 1
+        while end < n && faces[end] == faces[k] {
+            end += 1
+        }
+        if faces[k] != 0 && starts[end] > starts[k] {
+            out.push(LinkSpan { at: at + starts[k], len: starts[end] - starts[k], link: 0, face: faces[k] })
+        }
+        k = end
+    }
+}
+
+/// Two lists of spans of one text as one, cut where either has an edge.
+priv fn merge_spans(links: Vec<LinkSpan>, faces: Vec<LinkSpan>, mut out: Vec<LinkSpan>) {
+    let (i, k): (u64, u64) = (0, 0)
+    let at: u64 = 0
+    while i < links.len() || k < faces.len() {
+        let l = if i < links.len() { links[i] } else { LinkSpan { at: std.u64.MAX, len: 0, link: 0 } }
+        let f = if k < faces.len() { faces[k] } else { LinkSpan { at: std.u64.MAX, len: 0, link: 0 } }
+        let from = std.num.max(at, std.num.min(l.at, f.at))
+        // the next edge after that
+        let end = std.u64.MAX
+        for s in [l, f] {
+            if s.at != std.u64.MAX {
+                end = std.num.min(end, if s.at > from { s.at } else { s.at + s.len })
+            }
+        }
+        let link = if l.at <= from { l.link } else { 0 }
+        let face = if f.at <= from { f.face } else { 0 }
+        if end > from && (link != 0 || face != 0) {
+            out.push(LinkSpan { at: from, len: end - from, link, face })
+        }
+        at = end
+        if l.at != std.u64.MAX && l.at + l.len <= at {
+            i += 1
+        }
+        if f.at != std.u64.MAX && f.at + f.len <= at {
+            k += 1
+        }
+    }
+}
+
+/// The parts of word `w` of a list that are linked, bold or italic. `more` is what the whole word is besides.
+pub fn word_spans(chars: [Char], pool: [u8], words: WordList, w: Word, at: u64, more: u8, mut out: Vec<LinkSpan>) {
+    let faces: Vec<u8> = []
+    let any: u8 = 0
+    for m in w.first..w.first + w.count {
+        any = any | chars[words.members[m].to_u64()].face
+    }
+    any = (any | more) & (FACE_BOLD | FACE_ITALIC)
+    if any == 0 {
+        linked_word(chars, pool, words, w, at, mut out)
+        return
+    }
+    for m in w.first..w.first + w.count {
+        faces.push((chars[words.members[m].to_u64()].face | more) & (FACE_BOLD | FACE_ITALIC))
+    }
+    let links: Vec<LinkSpan> = []
+    linked_word(chars, pool, words, w, at, mut links)
+    let set: Vec<LinkSpan> = []
+    faced_parts(chars, words.members.view_of()[w.first..w.first + w.count], pool, mut faces, words.text.view_of()[w.at..w.at + w.len], at, mut set)
+    merge_spans(links, set, mut out)
+}
+
+// ---- Runs ----
+
+const BESIDE_BLANK: u8 = 0
+const BESIDE_LETTER: u8 = 1
+const BESIDE_MARK: u8 = 2
+/// Letter or mark: only a table of all characters could tell.
+const BESIDE_UNSURE: u8 = 3
+
+/// What CommonMark takes a character for beside stars. Letters of the scripts that text is mostly in, and figures, are sure;
+/// for the rest the stars are put where they hold either way.
+priv fn beside_stars(c: u32) -> u8 {
+    if c < 0x80 {
+        return if c <= 32 { BESIDE_BLANK } else if c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' { BESIDE_LETTER } else if c == 127 { BESIDE_UNSURE } else { BESIDE_MARK }
+    }
+    if c == 0xa0 || c == 0x1680 || c >= 0x2000 && c <= 0x200a || c == 0x202f || c == 0x205f || c == 0x3000 {
+        return BESIDE_BLANK
+    }
+    let letter = c >= 0xc0 && c <= 0x24f && c != 0xd7 && c != 0xf7 || c >= 0x388 && c <= 0x3ce || c >= 0x400 && c <= 0x481 || c >= 0x48a && c <= 0x52f || c >= 0x5d0 && c <= 0x5ea
+        || c >= 0x620 && c <= 0x64a || c >= 0x904 && c <= 0x939 || c >= 0xe01 && c <= 0xe2e || c >= 0x1e00 && c <= 0x1eff || c >= 0x3041 && c <= 0x3096 || c >= 0x30a1 && c <= 0x30fa
+        || c >= 0x4e00 && c <= 0x9fff || c >= 0xac00 && c <= 0xd7a3
+    // dashes, quotes, bullets and dots; the marks of Chinese and Japanese
+    let mark = c >= 0x2010 && c <= 0x2027 || c >= 0x2030 && c <= 0x205e || c >= 0x3001 && c <= 0x3003 || c >= 0x3008 && c <= 0x3011
+    if letter { BESIDE_LETTER } else if mark { BESIDE_MARK } else { BESIDE_UNSURE }
+}
+
+/// The character that starts at `i`, and its length.
+priv fn char_at(t: [u8], i: u64) -> (u32, u64) {
+    let b = t[i].to_u32()
+    let n: u64 = if b < 0xc0 { 1 } else if b < 0xe0 { 2 } else if b < 0xf0 { 3 } else { 4 }
+    if n == 1 || i + n > t.len() {
+        return (if b < 0x80 { b } else { 0xfffd }, 1)
+    }
+    let c = b & (if n == 2 { 0x1f } else if n == 3 { 0x0f } else { 0x07 })
+    for k in 1..n {
+        c = (c << 6) | (t[i + k].to_u32() & 0x3f)
+    }
+    (c, n)
+}
+
+/// The place where the character before `i` starts.
+priv fn back_one(t: [u8], i: u64) -> u64 {
+    let k = i - 1
+    while k > 0 && i - k < 4 && t[k] & 0xc0 == 0x80 {
+        k -= 1
+    }
+    k
+}
+
+/// Letters and figures of a text, the first `most` of them.
+priv fn letters_upto(t: [u8], most: u64) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < t.len() && n < most {
+        let c = char_at(t, i)
+        let s = beside_stars(c.0)
+        n += if s == BESIDE_LETTER || s == BESIDE_UNSURE { 1 } else { 0 }
+        i += c.1
+    }
+    n
+}
+
+/// Whether stars can open right before the character at `from`, with `low` the start of the text, and close right after the one
+/// that ends at `to`, with `high` its end (CommonMark, 6.2). A run that starts or ends with a link does so with a bracket.
+priv fn can_open(t: [u8], low: u64, from: u64, bracket: bool) -> bool {
+    let first = if bracket { BESIDE_MARK } else { beside_stars(char_at(t, from).0) }
+    let before = if from == low { BESIDE_BLANK } else { beside_stars(char_at(t, back_one(t, from)).0) }
+    first == BESIDE_LETTER || first != BESIDE_BLANK && (before == BESIDE_BLANK || before == BESIDE_MARK)
+}
+
+priv fn can_close(t: [u8], to: u64, high: u64, bracket: bool) -> bool {
+    let last = if bracket { BESIDE_MARK } else { beside_stars(char_at(t, back_one(t, to)).0) }
+    let after = if to == high { BESIDE_BLANK } else { beside_stars(char_at(t, to).0) }
+    last == BESIDE_LETTER || last != BESIDE_BLANK && (after == BESIDE_BLANK || after == BESIDE_MARK)
+}
+
+/// The first of the links in `parts`, which stand in the order of the text, that ends after `at`; one that is nowhere when there is none.
+priv fn part_after(parts: Vec<LinkPart>, at: u64) -> LinkPart {
+    let (low, high): (u64, u64) = (0, parts.len())
+    while low < high {
+        let mid = (low + high) / 2
+        if parts[mid].end <= at {
+            low = mid + 1
+        } else {
+            high = mid
+        }
+    }
+    if low < parts.len() { parts[low] } else { LinkPart { from: std.u64.MAX, end: std.u64.MAX, link: 0 } }
+}
+
+/// Whether the place lies inside a link, and not at its edge.
+priv fn is_within(parts: Vec<LinkPart>, at: u64) -> bool {
+    part_after(parts, at).from < at
+}
+
+/// A run made to fit: without blanks at its ends, and without signs there where stars could not stand beside them. None when
+/// no letter is left, or only one that is italic: that is a name in a formula.
+priv fn fit_run(t: [u8], low: u64, high: u64, run: (u64, u64), parts: Vec<LinkPart>, italic: bool) -> Option<(u64, u64)> {
+    let (from, to) = run
+    while from < to && !can_open(t, low, from, part_after(parts, from).from == from) {
+        from += char_at(t, from).1
+    }
+    while to > from && !can_close(t, to, high, part_after(parts, to - 1).end == to) {
+        to = back_one(t, to)
+    }
+    if from >= to {
+        return .None
+    }
+    if letters_upto(t[from..to], 2) < (if italic { 2 } else { 1 }) { .None } else { .Some((from, to)) }
+}
+
+/// Whether what lies between two parts that are set alike is nothing to part them for: blanks, also the end of a line, or a
+/// sign of the sentence.
+priv fn is_seam(gap: [u8]) -> bool {
+    let signs: u64 = 0
+    for b in gap {
+        if b == ' ' || b == '\n' {
+            continue
+        }
+        if b >= 0x80 || is_letter(b) || is_digit(b) {
+            return false
+        }
+        signs += 1
+    }
+    signs <= 1
+}
+
+/// The runs of `bit` between `at` and `stop`, in the order of the text.
+priv fn face_runs(t: [u8], at: u64, stop: u64, spans: Vec<LinkSpan>, bit: u8) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let i = first_span(spans, at)
+    while i < spans.len() && spans[i].at < stop {
+        let s = spans[i]
+        i += 1
+        if s.face & bit == 0 {
+            continue
+        }
+        let (from, to) = (std.num.max(s.at, at), std.num.min(s.at + s.len, stop))
+        let n = out.len()
+        if n > 0 && is_seam(t[out[n - 1].1..from]) {
+            out[n - 1] = (out[n - 1].0, to)
+        } else {
+            out.push((from, to))
+        }
+    }
+    out
+}
+
+/// What all letters of a text are set in. A sign or a word in forty may differ.
+pub fn whole_face(t: [u8], at: u64, len: u64, spans: Vec<LinkSpan>) -> u8 {
+    let i = first_span(spans, at)
+    if i >= spans.len() || spans[i].at >= at + len {
+        return 0
+    }
+    let all = letters_upto(t[at..at + len], std.u64.MAX)
+    let face: u8 = 0
+    for bit in [FACE_BOLD, FACE_ITALIC] {
+        let n: u64 = 0
+        for r in face_runs(t, at, at + len, spans, bit) {
+            n += letters_upto(t[r.0..r.1], std.u64.MAX)
+        }
+        face = face | if n > 0 && (all - std.num.min(all, n)) * 40 <= all { bit } else { 0 }
+    }
+    face
+}
+
+/// Stars at a place of a text: how many.
+@derive(Copy)
+pub struct Stars {
+    at: u64
+    count: u64
+}
+
+/// The stars of a text: those outside its links, and those inside their brackets.
+pub struct Emphasis {
+    outer: Vec<Stars> = []
+    inner: Vec<Stars> = []
+}
+
+/// Adds a run that lies inside, around or beside the links in `parts`, but does not cross the edge of one.
+priv fn Emphasis.add(mut e: Emphasis, t: [u8], low: u64, high: u64, run: (u64, u64), parts: Vec<LinkPart>, bit: u8) {
+    let count: u64 = if bit == FACE_BOLD { 2 } else { 1 }
+    let p = part_after(parts, run.0)
+    // all of a link is stressed around its brackets, a part of it between them
+    if run.0 >= p.from && run.1 <= p.end && (run.0 > p.from || run.1 < p.end) {
+        if fit_run(t, p.from, p.end, run, [], bit == FACE_ITALIC) is .Some(r) {
+            e.inner.push(Stars { at: r.0, count })
+            e.inner.push(Stars { at: r.1, count })
+        }
+        return
+    }
+    if fit_run(t, low, high, run, parts, bit == FACE_ITALIC) is .Some(r) {
+        // a sign that had to go can have been that of a link
+        if !is_within(parts, r.0) && !is_within(parts, r.1) {
+            e.outer.push(Stars { at: r.0, count })
+            e.outer.push(Stars { at: r.1, count })
+        }
+    }
+}
+
+/// Cuts the runs where an edge of `edges` lies inside them. Both stand in the order of the text, and none reaches into the next.
+priv fn cut_runs(runs: Vec<(u64, u64)>, edges: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let first: u64 = 0
+    for r in runs {
+        let from = r.0
+        while first < edges.len() && edges[first].1 <= r.0 {
+            first += 1
+        }
+        for k in first..edges.len() {
+            let e = edges[k]
+            if e.0 >= r.1 {
+                break
+            }
+            // one that lies in the other whole is no crossing
+            if e.0 >= r.0 && e.1 <= r.1 || e.0 <= r.0 && e.1 >= r.1 {
+                continue
+            }
+            for x in [e.0, e.1] {
+                if x > from && x < r.1 {
+                    out.push((from, x))
+                    from = x
+                }
+            }
+        }
+        out.push((from, r.1))
+    }
+    out
+}
+
+/// The stars for the text between `at` and `at + len`. `faces` are the ways of setting that say something there, and `parts` its links.
+pub fn emphasis_of(t: [u8], at: u64, len: u64, spans: Vec<LinkSpan>, faces: u8, parts: Vec<LinkPart>) -> Emphasis {
+    let e = Emphasis {}
+    let stop = at + len
+    let edges: Vec<(u64, u64)> = []
+    for p in parts {
+        edges.push((p.from, p.end))
+    }
+    let bold = if faces & FACE_BOLD != 0 { cut_runs(face_runs(t, at, stop, spans, FACE_BOLD), edges) } else { [] }
+    let italic = if faces & FACE_ITALIC != 0 { cut_runs(cut_runs(face_runs(t, at, stop, spans, FACE_ITALIC), edges), bold) } else { [] }
+    for r in bold {
+        e.add(t, at, stop, r, parts, FACE_BOLD)
+    }
+    for r in italic {
+        e.add(t, at, stop, r, parts, FACE_ITALIC)
+    }
+    e.outer.sort_by { a, b => a.at.cmp(b.at) }
+    e.inner.sort_by { a, b => a.at.cmp(b.at) }
+    e
+}
