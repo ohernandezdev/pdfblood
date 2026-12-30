@@ -1,0 +1,601 @@
+// Electronic invoices as Factur-X, ZUGFeRD and XRechnung put them into a PDF: XML of UN/CEFACT (Cross Industry Invoice). What is read here
+// is what the file says about itself, its profile and its main figures, and whether it keeps to rules that the standard publishes:
+// EN 16931-1 with its business rules (BR-...), the specification of Factur-X 1.07.2 (BR-HYBRID-...), and XRechnung 3.0 (BR-DE-...).
+// These are not all rules: no list of codes is looked at but in form, and nothing is said of the order of the elements.
+namespace pdfblood
+
+/// Something that a rule asks for and the invoice does not have.
+pub struct InvoiceFault {
+    rule: str
+    text: str
+    /// In the XML; 0 when it is about the whole.
+    line: u32 = 0
+    count: u64 = 1
+}
+
+@derive(Copy, Eq)
+pub enum InvoiceProfile { Minimum, BasicWl, Basic, Full, Extended, XRechnung }
+
+@derive(Copy, Eq)
+pub struct InvoiceDay {
+    year: u32 = 0
+    month: u32 = 0
+    day: u32 = 0
+}
+
+/// An amount in ten-thousandths: the standard has two decimals for all amounts that are added up here.
+pub const AMOUNT_UNIT: i64 = 10_000
+
+pub struct Invoice {
+    profile: InvoiceProfile = InvoiceProfile.Full
+    /// It names a set of rules of its own within EN 16931, which are not known here.
+    narrowed: bool = false
+    /// Of an XRechnung, as `3.0`.
+    version: str = "1.0"
+    number: str = ""
+    /// Zeros when it has none that can be read.
+    date: InvoiceDay = InvoiceDay {}
+    currency: str = ""
+    /// Without tax, the tax, with tax, and what is to be paid.
+    net: Option<i64> = Option.None
+    tax: Option<i64> = Option.None
+    total: Option<i64> = Option.None
+    due: Option<i64> = Option.None
+    /// The rates of the tax, in ten-thousandths of a per cent.
+    rates: Vec<i64> = []
+    faults: Vec<InvoiceFault> = []
+    /// The rules that were looked at.
+    looked: Vec<str> = []
+}
+
+/// The name of the profile in the metadata of the PDF.
+pub fn InvoiceProfile.name(p: InvoiceProfile) -> str {
+    match p {
+        .Minimum => "MINIMUM"
+        .BasicWl => "BASIC WL"
+        .Basic => "BASIC"
+        .Full => "EN 16931"
+        .Extended => "EXTENDED"
+        .XRechnung => "XRECHNUNG"
+    }
+}
+
+/// The name that the file must have in the PDF.
+pub fn InvoiceProfile.file(p: InvoiceProfile) -> str {
+    if p == .XRechnung { "xrechnung.xml" } else { "factur-x.xml" }
+}
+
+/// What it is to the page (chapter 6.2.2): the two small profiles hold less than the page says.
+pub fn InvoiceProfile.relation(p: InvoiceProfile) -> str {
+    if p is .Minimum | .BasicWl { "Data" } else { "Alternative" }
+}
+
+/// An amount as XML writes decimals. None when it is none, or has more than four decimals or fourteen figures before them.
+pub fn read_amount(text: str) -> Option<i64> {
+    let i: u64 = 0
+    let minus = text.starts_with("-")
+    if minus || text.starts_with("+") {
+        i = 1
+    }
+    let v: i64 = 0
+    let figures: u64 = 0
+    let places: u64 = 0
+    let point = false
+    while i < text.len() {
+        let c = text.byte(i)
+        i += 1
+        if c == '.' && !point {
+            point = true
+            continue
+        }
+        if !is_digit(c) {
+            return .None
+        }
+        figures += 1
+        if point {
+            // zeros behind say nothing
+            places += 1
+            if places > 4 {
+                if c != '0' {
+                    return .None
+                }
+                continue
+            }
+        }
+        if v > 9_999_999_999_999_999 {
+            return .None
+        }
+        v = 10 * v + (c - '0').to_i64()
+    }
+    if figures == 0 {
+        return .None
+    }
+    while places < 4 {
+        if v > 99_999_999_999_999_999 {
+            return .None
+        }
+        v *= 10
+        places += 1
+    }
+    .Some(if minus { 0 - v } else { v })
+}
+
+/// No more than two figures behind the point, zeros too: that is how the rules count.
+priv fn in_cents(text: str) -> bool {
+    text.len() - (text.find(".") ?? text.len()) <= 3
+}
+
+/// `1234.5` as `1234.50`: at least two decimals, and those that count.
+pub fn amount_words(v: i64) -> str {
+    let size = v.abs()
+    let rest = size % AMOUNT_UNIT
+    let out = "${if v < 0 { "-" } else { "" }}${size / AMOUNT_UNIT}."
+    let unit: i64 = 1000
+    let places: u64 = 0
+    while places < 2 || rest > 0 {
+        out.push_byte('0' + (rest / unit).to_u8())
+        rest %= unit
+        unit = std.num.max(unit / 10, 1)
+        places += 1
+    }
+    out
+}
+
+/// To two decimals, halves up as the rules round.
+priv fn to_cents(v: i64) -> i64 {
+    // the largest whole number that is not above it
+    let low = (v + 50) / 100
+    if (v + 50) % 100 < 0 { (low - 1) * 100 } else { low * 100 }
+}
+
+priv fn is_leap(y: u32) -> bool {
+    y % 4 == 0 && y % 100 != 0 || y % 400 == 0
+}
+
+/// `20180305`, if there is such a day.
+priv fn read_day(text: str) -> Option<InvoiceDay> {
+    if text.len() != 8 {
+        return .None
+    }
+    let v: u32 = 0
+    for i in 0u64..8 {
+        if !is_digit(text.byte(i)) {
+            return .None
+        }
+        v = 10 * v + (text.byte(i) - '0').to_u32()
+    }
+    let y = v / 10000
+    let m = v / 100 % 100
+    let d = v % 100
+    let days: [u32; 12] = [31u32, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    if y < 1000 || m < 1 || m > 12 || d < 1 || d > days[(m - 1).to_u64()] + (if m == 2 && is_leap(y) { 1u32 } else { 0 }) {
+        return .None
+    }
+    .Some(InvoiceDay { year: y, month: m, day: d })
+}
+
+/// Notes a rule, and what is wrong when it is not kept. Lines of an invoice that break the same rule are counted.
+priv fn Invoice.rule(mut v: Invoice, name: str, kept: bool, line: u32, text: str) {
+    if !v.looked.contains(name) {
+        v.looked.push(name.clone())
+    }
+    if kept {
+        return
+    }
+    for i in 0..v.faults.len() {
+        if v.faults[i].rule == name && v.faults[i].text == text {
+            v.faults[i].count += 1
+            return
+        }
+    }
+    v.faults.push(InvoiceFault { rule: name.clone(), text: text.clone(), line })
+}
+
+/// Reads an invoice. None when it is none that can be embedded, with the reason in `why`.
+pub fn read_invoice(d: [u8], mut why: str) -> Option<Invoice> {
+    let fault = XmlFault {}
+    let .Some(x) = read_xml(d, mut fault) else {
+        why = "it is no XML that can be read: ${fault.text}${if fault.line > 0 { " (line ${fault.line})" } else { "" }}"
+        return .None
+    }
+    let space: view str = x.spaces[x.nodes[1].space.to_u64()]
+    if space.starts_with("urn:oasis:names:specification:ubl:schema:xsd:") {
+        why = "it is written in UBL; a PDF takes invoices in CII, the other syntax of EN 16931"
+        return .None
+    }
+    if space.starts_with("urn:ferd:") {
+        why = "it is a ZUGFeRD 1 invoice, which later versions replaced"
+        return .None
+    }
+    if x.nodes[1].name != "CrossIndustryInvoice" || space != "urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100" {
+        why = "it is no Cross Industry Invoice of UN/CEFACT"
+        return .None
+    }
+    let v = Invoice {}
+    let guide = x.text(1, "ExchangedDocumentContext/GuidelineSpecifiedDocumentContextParameter/ID").to_owned()
+    let .Some(profile) = profile_of(guide, mut v) else {
+        why = if guide.len() == 0 { "it does not name its profile (BT-24)" } else { if guide.contains("zugferd.de:2p0") { "it is a ZUGFeRD 2.0 invoice, which later versions replaced" } else { "it names a profile that is not known here: ${quoted(guide)}" } }
+        return .None
+    }
+    v.profile = profile
+    v.read_head(x)
+    v.read_parties(x)
+    v.read_sums(x)
+    if v.profile == .XRechnung {
+        v.read_german(x)
+    }
+    .Some(v)
+}
+
+/// The profile by what the invoice names as its rules (BT-24).
+priv fn profile_of(guide: str, mut v: Invoice) -> Option<InvoiceProfile> {
+    match guide {
+        "urn:factur-x.eu:1p0:minimum" => return .Some(.Minimum)
+        "urn:factur-x.eu:1p0:basicwl" => return .Some(.BasicWl)
+        // the second as the specification has it in one of its own examples, and files that are about
+        "urn:cen.eu:en16931:2017#compliant#urn:factur-x.eu:1p0:basic" | "urn:cen.eu:en16931:2017#compliant#factur-x.eu:1p0:basic" => return .Some(.Basic)
+        "urn:cen.eu:en16931:2017" => return .Some(.Full)
+        "urn:cen.eu:en16931:2017#conformant#urn:factur-x.eu:1p0:extended" | "urn:cen.eu:en16931:2017#conformant#factur-x.eu:1p0:extended" => return .Some(.Extended)
+        _ => {}
+    }
+    if !guide.starts_with("urn:cen.eu:en16931:2017#") {
+        return .None
+    }
+    // #compliant#urn:xeinkauf.de:kosit:xrechnung_3.0, and older names
+    let at = guide.find("xrechnung_") ?? guide.len()
+    if at < guide.len() && (guide.contains("#urn:xeinkauf.de:kosit:") || guide.contains("#urn:xoev-de:kosit:")) {
+        let end = at + 10
+        while end < guide.len() && (is_digit(guide.byte(end)) || guide.byte(end) == '.') {
+            end += 1
+        }
+        if end > at + 10 && end < at + 18 {
+            v.version = guide[at + 10..end].clone()
+            return .Some(.XRechnung)
+        }
+    }
+    // a country or a trade may allow less than the standard does; then all rules of the standard hold
+    if guide.starts_with("urn:cen.eu:en16931:2017#compliant#") && !guide.contains("factur-x") && !guide.contains("zugferd") {
+        v.narrowed = true
+        return .Some(.Full)
+    }
+    .None
+}
+
+priv const TRADE: str = "SupplyChainTradeTransaction"
+priv const AGREEMENT: str = "SupplyChainTradeTransaction/ApplicableHeaderTradeAgreement"
+priv const SETTLEMENT: str = "SupplyChainTradeTransaction/ApplicableHeaderTradeSettlement"
+
+pub fn is_capital_code(text: str, length: u64) -> bool {
+    for i in 0..text.len() {
+        if text.byte(i) < 'A' || text.byte(i) > 'Z' {
+            return false
+        }
+    }
+    text.len() == length
+}
+
+priv fn Xml.line(x: Xml, n: u32) -> u32 {
+    x.nodes[n.to_u64()].line
+}
+
+/// Number, date, kind and currency.
+priv fn Invoice.read_head(mut v: Invoice, x: Xml) {
+    let doc = x.child(1, "ExchangedDocument")
+    v.number = x.text(doc, "ID").to_owned()
+    v.rule("BR-02", v.number.len() > 0, x.line(doc), "it has no number (BT-1)")
+    let when = x.at(doc, "IssueDateTime/DateTimeString")
+    let day = if when != 0 && x.attribute(when, "format") == "102" { read_day(x.nodes[when.to_u64()].text) } else { Option<InvoiceDay>.None }
+    if day is .Some(t) {
+        v.date = t
+    }
+    v.rule("BR-03", day is .Some(_), x.line(if when != 0 { when } else { doc }), if when == 0 { "it has no date (BT-2)" } else { "its date is no day written as 20261230 with the format 102 (BT-2)" })
+    v.rule("BR-04", x.text(doc, "TypeCode").len() > 0, x.line(doc), "it does not say what kind of invoice it is (BT-3)")
+    let settle = x.at(1, SETTLEMENT)
+    v.currency = x.text(settle, "InvoiceCurrencyCode").to_owned()
+    v.rule("BR-05", v.currency.len() > 0, x.line(settle), "it does not name its currency (BT-5)")
+    if v.currency.len() > 0 {
+        v.rule("BR-CL-04", is_capital_code(v.currency, 3), x.line(x.child(settle, "InvoiceCurrencyCode")), "its currency is no code of three capital letters (BT-5)")
+    }
+}
+
+/// The address of a party, with its country.
+priv fn Invoice.address(mut v: Invoice, x: Xml, party: u32, rules: (str, str), who: str, terms: (str, str)) {
+    let place = x.child(party, "PostalTradeAddress")
+    v.rule(rules.0, place != 0, x.line(party), "$who has no address (${terms.0})")
+    if place != 0 {
+        let country = x.text(place, "CountryID").to_owned()
+        v.rule(rules.1, country.len() > 0, x.line(place), "the address of $who has no country (${terms.1})")
+        if country.len() > 0 {
+            v.rule("BR-CL-14", is_capital_code(country, 2), x.line(place), "the country of $who is no code of two capital letters (${terms.1})")
+        }
+    }
+}
+
+priv fn Invoice.read_parties(mut v: Invoice, x: Xml) {
+    let deal = x.at(1, AGREEMENT)
+    let seller = x.child(deal, "SellerTradeParty")
+    let buyer = x.child(deal, "BuyerTradeParty")
+    v.rule("BR-06", x.text(seller, "Name").len() > 0 && seller != 0, x.line(if seller != 0 { seller } else { deal }), "the seller has no name (BT-27)")
+    v.rule("BR-07", x.text(buyer, "Name").len() > 0 && buyer != 0, x.line(if buyer != 0 { buyer } else { deal }), "the buyer has no name (BT-44)")
+    if seller != 0 {
+        v.address(x, seller, ("BR-08", "BR-09"), "the seller", ("BG-5", "BT-40"))
+    }
+    // the smallest profile does not ask where the buyer is
+    if buyer != 0 && v.profile != .Minimum {
+        v.address(x, buyer, ("BR-10", "BR-11"), "the buyer", ("BG-8", "BT-55"))
+    }
+    if seller != 0 && v.profile != .Minimum {
+        let known = x.child(seller, "ID") != 0 || x.child(seller, "GlobalID") != 0 || x.at(seller, "SpecifiedLegalOrganization/ID") != 0 || tax_number(x, seller, "VA")
+        v.rule("BR-CO-26", known, x.line(seller), "nothing tells who the seller is but the name: a number, a registration or a VAT number (BT-29, BT-30, BT-31)")
+    }
+    let from = x.text(seller, "PostalTradeAddress/CountryID")
+    let to = x.text(buyer, "PostalTradeAddress/CountryID")
+    if from == "DE" && to == "DE" {
+        v.rule("BR-HYBRID-DE-01", v.profile != .Minimum, 0, "between two firms in Germany the profile MINIMUM is no invoice")
+        v.rule("BR-HYBRID-DE-02", v.profile != .BasicWl, 0, "between two firms in Germany the profile BASIC WL is no invoice")
+    }
+    if from == "FR" && to == "FR" {
+        v.rule("BR-HYBRID-FR-01", v.profile != .XRechnung, 0, "between two firms in France the profile XRECHNUNG must not be used")
+    }
+}
+
+/// Whether a party has a tax number of the kind `scheme`: `VA` for VAT, `FC` for a local one.
+priv fn tax_number(x: Xml, party: u32, scheme: str) -> bool {
+    let at = x.child(party, "SpecifiedTaxRegistration")
+    while at != 0 {
+        let id = x.child(at, "ID")
+        if id != 0 && x.attribute(id, "schemeID") == scheme && x.nodes[id.to_u64()].text.len() > 0 {
+            return true
+        }
+        at = x.again(at)
+    }
+    false
+}
+
+/// An amount below `n`. One that is there has at most two decimals, which `rule` says.
+priv fn Invoice.amount(mut v: Invoice, x: Xml, n: u32, path: str, rule: str, term: str) -> Option<i64> {
+    let at = x.at(n, path)
+    if at == 0 {
+        return .None
+    }
+    let a = read_amount(x.nodes[at.to_u64()].text)
+    if rule.len() > 0 {
+        v.rule(rule, a is .Some(_) && in_cents(x.nodes[at.to_u64()].text), x.line(at), "an amount is no number with at most two decimals ($term)")
+    }
+    a
+}
+
+/// A sum that stays unknown once a part of it is.
+@derive(Copy)
+priv struct Sum {
+    value: i64 = 0
+    known: bool = true
+    parts: u64 = 0
+}
+
+/// The largest sum that is added up: a thousand billions of billions of cents is no invoice.
+priv const MOST_SUM: i64 = 1_000_000_000_000_000_000
+
+priv fn Sum.add(mut s: Sum, v: Option<i64>, sign: i64) {
+    s.parts += 1
+    if v is .Some(a) && s.known && s.value.abs() < MOST_SUM {
+        s.value += sign * a
+    } else {
+        s.known = false
+    }
+}
+
+/// Lines, taxes and totals.
+priv fn Invoice.read_sums(mut v: Invoice, x: Xml) {
+    let trade = x.at(1, TRADE)
+    let settle = x.at(1, SETTLEMENT)
+    let sums = x.child(settle, "SpecifiedTradeSettlementHeaderMonetarySummation")
+    let here = x.line(if sums != 0 { sums } else { settle })
+    let small = v.profile == .Minimum
+    let lined = !(v.profile is .Minimum | .BasicWl)
+    // the largest profile allows cents to be lost in rounding, and lines inside lines
+    let exact = v.profile != .Extended
+
+    let of_lines = Sum {}
+    if lined {
+        let line = x.child(trade, "IncludedSupplyChainTradeLineItem")
+        v.rule("BR-16", line != 0, x.line(trade), "it has no line (BG-25)")
+        while line != 0 {
+            of_lines.add(v.read_line(x, line), 1)
+            line = x.again(line)
+        }
+    }
+
+    let allowed = Sum {}
+    let charged = Sum {}
+    let c = x.child(settle, "SpecifiedTradeAllowanceCharge")
+    while c != 0 {
+        let charge = x.text(c, "ChargeIndicator/Indicator") is "true" | "1"
+        let a = v.amount(x, c, "ActualAmount", if charge { "BR-DEC-05" } else { "BR-DEC-01" }, if charge { "BT-99" } else { "BT-92" })
+        v.rule(if charge { "BR-36" } else { "BR-31" }, x.child(c, "ActualAmount") != 0, x.line(c), if charge { "a charge has no amount (BT-99)" } else { "an allowance has no amount (BT-92)" })
+        v.rule(if charge { "BR-38" } else { "BR-33" }, x.child(c, "Reason") != 0 || x.child(c, "ReasonCode") != 0, x.line(c), if charge { "a charge has no reason (BT-104, BT-105)" } else { "an allowance has no reason (BT-97, BT-98)" })
+        v.rule(if charge { "BR-37" } else { "BR-32" }, has_category(x, x.child(c, "CategoryTradeTax")), x.line(c), if charge { "a charge does not say how it is taxed (BT-102)" } else { "an allowance does not say how it is taxed (BT-95)" })
+        if charge {
+            charged.add(a, 1)
+        } else {
+            allowed.add(a, 1)
+        }
+        c = x.again(c)
+    }
+
+    let taxes = Sum {}
+    let t = x.child(settle, "ApplicableTradeTax")
+    if !small {
+        v.rule("BR-CO-18", t != 0, x.line(settle), "it has no breakdown of the VAT (BG-23)")
+    }
+    while t != 0 {
+        taxes.add(v.read_tax(x, t, exact), 1)
+        t = x.again(t)
+    }
+
+    let lines = v.amount(x, sums, "LineTotalAmount", "BR-DEC-09", "BT-106")
+    let less = v.amount(x, sums, "AllowanceTotalAmount", "BR-DEC-10", "BT-107")
+    let more = v.amount(x, sums, "ChargeTotalAmount", "BR-DEC-11", "BT-108")
+    v.net = v.amount(x, sums, "TaxBasisTotalAmount", "BR-DEC-12", "BT-109")
+    v.total = v.amount(x, sums, "GrandTotalAmount", "BR-DEC-14", "BT-112")
+    let paid = v.amount(x, sums, "TotalPrepaidAmount", "BR-DEC-16", "BT-113")
+    let rounded = v.amount(x, sums, "RoundingAmount", "BR-DEC-17", "BT-114")
+    v.due = v.amount(x, sums, "DuePayableAmount", "BR-DEC-18", "BT-115")
+    // the tax may be there twice, the second time in the currency of the tax office
+    let tax_at = x.child(sums, "TaxTotalAmount")
+    let own: u32 = 0
+    while tax_at != 0 {
+        if x.attribute(tax_at, "currencyID") == v.currency && own == 0 {
+            own = tax_at
+        }
+        tax_at = x.again(tax_at)
+    }
+    if own != 0 {
+        v.tax = read_amount(x.nodes[own.to_u64()].text)
+        v.rule("BR-DEC-13", v.tax is .Some(_) && in_cents(x.nodes[own.to_u64()].text), x.line(own), "an amount is no number with at most two decimals (BT-110)")
+    }
+
+    if !small {
+        v.rule("BR-12", x.child(sums, "LineTotalAmount") != 0, here, "it has no sum of its lines (BT-106)")
+    }
+    v.rule("BR-13", x.child(sums, "TaxBasisTotalAmount") != 0, here, "it has no total without tax (BT-109)")
+    v.rule("BR-14", x.child(sums, "GrandTotalAmount") != 0, here, "it has no total with tax (BT-112)")
+    v.rule("BR-15", x.child(sums, "DuePayableAmount") != 0, here, "it does not say how much is to be paid (BT-115)")
+
+    if exact && lined && lines is .Some(a) && of_lines.known && of_lines.parts > 0 {
+        v.adds_up("BR-CO-10", a, to_cents(of_lines.value), here, "the sum of the lines (BT-106)")
+    }
+    if exact && !small {
+        if less is .Some(a) && allowed.known {
+            v.adds_up("BR-CO-11", a, to_cents(allowed.value), here, "the sum of the allowances (BT-107)")
+        }
+        if more is .Some(a) && charged.known {
+            v.adds_up("BR-CO-12", a, to_cents(charged.value), here, "the sum of the charges (BT-108)")
+        }
+        v.rule("BR-CO-11", sums == 0 || less is .Some(_) || allowed.parts == 0 || x.child(sums, "AllowanceTotalAmount") != 0, here, "it has allowances, and no sum of them (BT-107)")
+        v.rule("BR-CO-12", sums == 0 || more is .Some(_) || charged.parts == 0 || x.child(sums, "ChargeTotalAmount") != 0, here, "it has charges, and no sum of them (BT-108)")
+        let unread = less is .None && x.child(sums, "AllowanceTotalAmount") != 0 || more is .None && x.child(sums, "ChargeTotalAmount") != 0
+        if lines is .Some(a) && v.net is .Some(b) && !unread {
+            v.adds_up("BR-CO-13", b, a - (less ?? 0) + (more ?? 0), here, "the total without tax (BT-109)")
+        }
+    }
+    if !small && v.tax is .Some(a) && taxes.known && taxes.parts > 0 {
+        v.adds_up("BR-CO-14", a, to_cents(taxes.value), x.line(own), "the total of the tax (BT-110)")
+    }
+    if v.net is .Some(a) && v.total is .Some(b) && (own == 0 || v.tax is .Some(_)) {
+        v.adds_up("BR-CO-15", b, to_cents(a + (v.tax ?? 0)), here, "the total with tax (BT-112)")
+    }
+    // the smallest profile has no place for what was paid before
+    if !small && v.total is .Some(a) && v.due is .Some(b) && (paid is .Some(_) || x.child(sums, "TotalPrepaidAmount") == 0) && (rounded is .Some(_) || x.child(sums, "RoundingAmount") == 0) {
+        v.adds_up("BR-CO-16", b, a - (paid ?? 0) + (rounded ?? 0), here, "what is to be paid (BT-115)")
+    }
+}
+
+priv fn Invoice.adds_up(mut v: Invoice, rule: str, there: i64, wanted: i64, line: u32, what: str) {
+    v.rule(rule, there == wanted, line, "$what is ${amount_words(there)}, and its parts make ${amount_words(wanted)}")
+}
+
+/// One line of the invoice; its amount.
+priv fn Invoice.read_line(mut v: Invoice, x: Xml, n: u32) -> Option<i64> {
+    let line = x.line(n)
+    v.rule("BR-21", x.text(n, "AssociatedDocumentLineDocument/LineID").len() > 0, line, "a line has no number (BT-126)")
+    // lines that only group others, or tell something, have less
+    if v.profile != .Extended || x.child(x.child(n, "AssociatedDocumentLineDocument"), "LineStatusReasonCode") == 0 {
+        let quantity = x.at(n, "SpecifiedLineTradeDelivery/BilledQuantity")
+        v.rule("BR-22", quantity != 0, line, "a line has no quantity (BT-129)")
+        if quantity != 0 {
+            v.rule("BR-23", x.attribute(quantity, "unitCode").len() > 0, line, "the quantity of a line has no unit (BT-130)")
+        }
+        v.rule("BR-25", x.text(n, "SpecifiedTradeProduct/Name").len() > 0, line, "a line does not name what is sold (BT-153)")
+        v.rule("BR-26", x.at(n, "SpecifiedLineTradeAgreement/NetPriceProductTradePrice/ChargeAmount") != 0, line, "a line has no price (BT-146)")
+        v.rule("BR-CO-04", has_category(x, x.at(n, "SpecifiedLineTradeSettlement/ApplicableTradeTax")), line, "a line does not say how it is taxed (BT-151)")
+        if read_amount(x.text(n, "SpecifiedLineTradeAgreement/NetPriceProductTradePrice/ChargeAmount")) is .Some(p) {
+            v.rule("BR-27", p >= 0, line, "the price of a line is below zero (BT-146)")
+        }
+    }
+    let path = "SpecifiedLineTradeSettlement/SpecifiedTradeSettlementLineMonetarySummation/LineTotalAmount"
+    v.rule("BR-24", x.at(n, path) != 0, line, "a line has no amount (BT-131)")
+    v.amount(x, n, path, "BR-DEC-23", "BT-131")
+}
+
+/// Whether a tax is called VAT and has a category.
+priv fn has_category(x: Xml, n: u32) -> bool {
+    n != 0 && std.text.upper(x.text(n, "TypeCode")) == "VAT" && x.text(n, "CategoryCode").len() > 0
+}
+
+/// One rate of the tax; its amount.
+priv fn Invoice.read_tax(mut v: Invoice, x: Xml, n: u32, exact: bool) -> Option<i64> {
+    let line = x.line(n)
+    let basis = v.amount(x, n, "BasisAmount", "BR-DEC-19", "BT-116")
+    let tax = v.amount(x, n, "CalculatedAmount", "BR-DEC-20", "BT-117")
+    let category = x.text(n, "CategoryCode").to_owned()
+    let rate_at = x.child(n, "RateApplicablePercent")
+    let rate = if rate_at != 0 { read_amount(x.nodes[rate_at.to_u64()].text) } else { Option<i64>.None }
+    v.rule("BR-45", x.child(n, "BasisAmount") != 0, line, "a rate of the VAT has no amount that it is taken from (BT-116)")
+    v.rule("BR-46", x.child(n, "CalculatedAmount") != 0, line, "a rate of the VAT has no amount of tax (BT-117)")
+    let named = std.text.upper(x.text(n, "TypeCode")) == "VAT"
+    v.rule("BR-47", named && category.len() > 0, line, if named { "a rate of the VAT has no category (BT-118)" } else { "the breakdown of the VAT has a tax that is not called VAT" })
+    v.rule("BR-48", rate_at != 0 || category == "O", line, "the breakdown of the VAT has no rate (BT-119)")
+    if rate is .Some(r) && !v.rates.contains(r) {
+        v.rates.push(r)
+    }
+    if exact && basis is .Some(b) && tax is .Some(t) && rate is .Some(r) {
+        // the published test allows a difference of one, whatever the currency
+        let wanted = b.to_f64() * r.to_f64() / 1_000_000.0
+        v.rule("BR-CO-17", std.f64.abs(std.f64.abs(wanted) - std.f64.abs(t.to_f64())) <= AMOUNT_UNIT.to_f64() + 51.0, line, "the VAT at a rate is not that rate of its amount (BT-117)")
+    }
+    let reason = x.child(n, "ExemptionReason") != 0 || x.child(n, "ExemptionReasonCode") != 0
+    let kinds: [(str, str); 7] = [("S", "S"), ("Z", "Z"), ("E", "E"), ("AE", "AE"), ("K", "IC"), ("G", "G"), ("O", "O")]
+    for k in kinds {
+        if category != k.0 {
+            continue
+        }
+        if k.0 != "S" && tax is .Some(t) {
+            v.rule("BR-${k.1}-09", t == 0, line, "there is VAT in the category ${k.0}, which has none (BT-117)")
+        }
+        if k.0 == "S" || k.0 == "Z" {
+            v.rule("BR-${k.1}-10", !reason, line, "the VAT category ${k.0} has a reason for having no tax (BT-120, BT-121)")
+        } else {
+            v.rule("BR-${k.1}-10", reason, line, "the VAT category ${k.0} has no reason for having no tax (BT-120, BT-121)")
+        }
+    }
+    tax
+}
+
+/// What Germany's public offices ask for beyond the standard.
+priv fn Invoice.read_german(mut v: Invoice, x: Xml) {
+    let deal = x.at(1, AGREEMENT)
+    let settle = x.at(1, SETTLEMENT)
+    v.rule("BR-DE-1", x.child(settle, "SpecifiedTradeSettlementPaymentMeans") != 0, x.line(settle), "it does not say how to pay (BG-16)")
+    v.rule("BR-DE-15", x.text(deal, "BuyerReference").len() > 0, x.line(deal), "it has no reference of the buyer, the 'Leitweg-ID' (BT-10)")
+    let seller = x.child(deal, "SellerTradeParty")
+    let contact = x.child(seller, "DefinedTradeContact")
+    v.rule("BR-DE-2", contact != 0, x.line(seller), "the seller names nobody to ask (BG-6)")
+    if contact != 0 {
+        v.rule("BR-DE-5", x.text(contact, "PersonName").len() > 0 || x.text(contact, "DepartmentName").len() > 0, x.line(contact), "whom to ask has no name (BT-41)")
+        v.rule("BR-DE-6", x.text(contact, "TelephoneUniversalCommunication/CompleteNumber").len() > 0, x.line(contact), "whom to ask has no telephone number (BT-42)")
+        v.rule("BR-DE-7", x.text(contact, "EmailURIUniversalCommunication/URIID").len() > 0, x.line(contact), "whom to ask has no mail address (BT-43)")
+    }
+    for (party, who, rules) in [("SellerTradeParty", "the seller", ("BR-DE-3", "BR-DE-4")), ("BuyerTradeParty", "the buyer", ("BR-DE-8", "BR-DE-9"))] {
+        let place = x.child(x.child(deal, party), "PostalTradeAddress")
+        if place != 0 {
+            v.rule(rules.0, x.text(place, "CityName").len() > 0, x.line(place), "the address of $who has no town")
+            v.rule(rules.1, x.text(place, "PostcodeCode").len() > 0, x.line(place), "the address of $who has no postcode")
+        }
+    }
+    let t = x.child(settle, "ApplicableTradeTax")
+    while t != 0 {
+        v.rule("BR-DE-14", x.text(t, "RateApplicablePercent").len() > 0, x.line(t), "the breakdown of the VAT has no rate (BT-119)")
+        t = x.again(t)
+    }
+}
+
+test "amounts of an invoice" {
+    assert read_amount("1234.5") is .Some(a) && a == 12_345_000 && amount_words(a) == "1234.50"
+    assert read_amount("-0.0500") is .Some(b) && b == -500 && amount_words(b) == "-0.05"
+    assert read_amount("9.12345") is .None && read_amount("9.123400") is .Some(_)
+    assert read_amount("") is .None && read_amount("1,5") is .None && read_amount(".") is .None && read_amount("1.2.3") is .None
+    assert amount_words(12_345) == "1.2345"
+    assert to_cents(12_350) == 12_400 && to_cents(12_349) == 12_300 && to_cents(-12_350) == -12_300 && to_cents(-12_351) == -12_400
+    assert read_day("20240229") is .Some(_) && read_day("20230229") is .None && read_day("2023-1-1") is .None
+}
