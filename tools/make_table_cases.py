@@ -531,5 +531,39 @@ def bills() -> None:
     write("A27-bills", *pages, part, bare, second)
 
 
-for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills):
+def bare() -> None:
+    """Tables without a rule, whose amounts have a currency or whose only figures are one column under a row of names, one a page."""
+    goods = [("W-01", "Alpha", "North", "42"), ("W-02", "Beta one", "South", "65"), ("W-03", "Sensor", "East", "19"), ("W-04", "Power", "West", "11"), ("TOTAL", "All of it", "Global", "137")]
+    amounts = ("27,300.00", "39,000.00", "26,600.00", "15,400.00", "108,300.00")
+    names = ("Code", "Product", "Region", "Units", "Revenue")
+    pages = []
+    for form in ("USD {}", "(CHF {})", "US${}", "Rs. {}", "{} kr", ""):
+        p = Page()
+        words = ("Harbour road", "Old mill", "Bridge", "Long lane", "Everywhere")
+        last = [form.format(a) for a in amounts] if form else list(words)
+        for i, row in enumerate([names, *(g + (a,) for g, a in zip(goods, last))]):
+            y = 700 - 24 * i
+            for x, t in zip((72, 132, 222), row):
+                p.text(x, y, t)
+            p.right(330, y, row[3])
+            if form:
+                p.right(500, y, row[4])
+            else:
+                p.text(400, y, row[4])
+        pages.append(p)
+    # numbers of sections and their pages, and a list: none is a table
+    contents = Page()
+    rows(contents, (72, 440), 700, 20, [("9- 2 Stocks of makers", "98"), ("9- 3 Capacity of makers", ""), ("and its use", "99"), ("10- 7 Orders of public", ""), ("bodies by kind", "115"), ("10- 8 Orders by purpose", "116")])
+    points = Page()
+    rows(points, (72, 110), 700, 20, [("\u2022", "6 700 births"), ("\u2022", "240 000 visits"), ("\u2022", "4 400 workers"), ("\u2022", "17 clinics")])
+    # prose in two columns: the text strategy finds none in it either
+    prose = Page()
+    line = ("The harbour was built when the", "town had grown beyond its walls", "and the old quay could no more", "hold the ships that came in with")
+    for i in range(24):
+        prose.text(60, 720 - 12 * i, line[i % 4])
+        prose.text(320, 720 - 12 * i, line[(i + 1) % 4])
+    write("A28-bare", *pages, contents, points, prose)
+
+
+for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills, bare):
     case()
