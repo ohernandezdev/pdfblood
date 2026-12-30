@@ -28,6 +28,8 @@ pub struct Person {
     double: bool = false
     /// The first name or the surname is a word of the language too, such as Will Grant.
     is_wordy: bool = false
+    /// It was given in small letters.
+    is_small: bool = false
     /// All the texts that are forms of this name.
     forms: Vec<u32> = []
     /// The whole name stands in the paper, so its first letter with the surname means the same person there.
@@ -35,8 +37,10 @@ pub struct Person {
 }
 
 /// Words with which forms ask for the parts of a name; one of the first ones has to be there.
-const PART_LABELS: str = "last first given family surname forename maiden lastname firstname nombre nombres apellido apellidos nachname vorname familienname nom prenom cognome nome"
-const OTHER_LABELS: str = "name names middle mi initial initials suffix legal full preferred print printed patient patients client student employee member applicant insured of the del de la el primer segundo paterno materno inicial paciente and y"
+const PART_LABELS: str = "last first given family surname forename maiden lastname firstname nombre nombres apellido apellidos nachname vorname familienname nom prenom cognome nome nazwisko imie prijmeni jmeno apelido sobrenome achternaam voornaam prenoms soyadi vezeteknev keresztnev sukunimi etunimi efternamn fornamn etternavn fornavn efternavn"
+/// The same in other alphabets, and of names whose languages have short words for it: only as labels of a form.
+const FOREIGN_LABELS: str = "ho ten adi ad фамилия имя прізвище ім'я ім’я επώνυμο όνομα اللقب الاسم اسم العائلة פרטי משפחה"
+const OTHER_LABELS: str = "name names middle mi initial initials suffix legal full preferred print printed patient patients client student employee member applicant insured of the del de la el primer segundo paterno materno inicial paciente and y er ro do nd st dem middlename naissance de birth отчество שם الاسم"
 /// Words between two capitals that are no middle name.
 const NO_MIDDLE: str = "and or und et of the an vs for to by with from in on at is was as not aka nee born geb mr mrs ms miss dr prof he she her his they who that which said told de la del van von der den di da dos du le al bin ibn re per via"
 const PERSON_ENDINGS: str = "jr sr ii iii iv md do phd rn np pa dds dmd esq cpa jd mba msw bsn"
@@ -166,10 +170,10 @@ pub fn Wanted.each_surname(w: Wanted, l: TextLetters, each: (u64, u64, u64, u64)
                 let p = w.people[(one & 0xffffff).to_u64()]
                 let part = (one >> 24).to_u64()
                 let letters = if part == PART_WHOLE { p.last } else if part >= PART_CORE { p.cores[part - PART_CORE] } else { p.parts[part - 1] }
-                if l.has_at(i, letters) {
-                    each(i, i + letters.len(), (one & 0xffffff).to_u64(), part)
-                } else if (part == PART_WHOLE || part >= PART_CORE) && l.genitive_end(i, letters) is .Some(e) {
+                if (part == PART_WHOLE || part >= PART_CORE) && l.genitive_end(i, letters) is .Some(e) {
                     each(i, e, (one & 0xffffff).to_u64(), part)
+                } else if l.has_at(i, letters) {
+                    each(i, i + letters.len(), (one & 0xffffff).to_u64(), part)
                 }
             }
         }
@@ -248,7 +252,8 @@ pub fn Wanted.each_near(w: Wanted, l: TextLetters, each: (u64, u64, u64, u64) ->
             continue
         }
         let e = l.word_end(i)
-        if l.word_in(i, e, PART_LABELS) || l.word_in(i, e, OTHER_LABELS) && !l.is_large_at(i) {
+        let label = w.labels.lookup(letters_number(l.codes.view_of()[i..e])) ?? 0
+        if label == 2 || label == 1 && !l.is_large_at(i) {
             i = e
             continue
         }
@@ -269,8 +274,8 @@ pub fn Wanted.each_near(w: Wanted, l: TextLetters, each: (u64, u64, u64, u64) ->
                                 continue
                             }
                             let p = w.people[(x & 0xffffff).to_u64()]
-                            let large = l.is_large_at(i) && l.is_large_at(one.0)
-                            if large || !p.is_wordy && !l.is_large_at(i) && !l.is_large_at(one.0) || p.particle && (l.is_large_at(i) || l.is_large_at(one.0)) {
+                            let large = l.is_large_at(i) && l.is_large_at(one.0) && !(p.is_wordy && p.is_small)
+                            if large || p.is_small && !p.is_wordy || !p.is_wordy && !l.is_large_at(i) && !l.is_large_at(one.0) || p.particle && (l.is_large_at(i) || l.is_large_at(one.0)) {
                                 each((x & 0xffffff).to_u64(), one.0, one.1, i)
                             }
                         }
@@ -355,7 +360,7 @@ pub fn Wanted.add_person(mut w: Wanted, one: ListedName, source: u32, text: u32,
         }
     }
     let who = w.people.len().to_u32()
-    let person = Person { source, text, given, last, middles: [], parts: [], particle: is_in_list(one.last.split(" ")[0], PARTICLES), as_asked, forms: forms.clone() }
+    let person = Person { source, text, given, last, middles: [], parts: [], particle: begins_small(std.bytes.of_str(one.last).view_of()) && !begins_small(std.bytes.of_str(one.given).view_of()) || is_in_list(one.last.split(" ")[0], PARTICLES), as_asked, forms: forms.clone() }
     for m in one.middles {
         let letters = folded_letters(std.bytes.of_str(m).view_of())
         if letters.len() > 0 {
@@ -409,12 +414,24 @@ pub fn Wanted.add_person(mut w: Wanted, one: ListedName, source: u32, text: u32,
         }
     }
     person.double = one.double && words.len() > 1
+    person.is_small = begins_small(std.bytes.of_str(one.given).view_of()) && begins_small(std.bytes.of_str(one.last).view_of())
+    if w.lexicon.len() == 0 {
+        w.lexicon = [PiiLexicon.new()]
+    }
+    person.is_wordy = w.lexicon[0].is_word(word_hash(std.text.lower(one.given))) || w.lexicon[0].is_word(word_hash(std.text.lower(one.last)))
     w.add_surname(person.last, who)
     for k in 0..person.cores.len() {
         w.add_surname(person.cores[k], who | (PART_CORE + k).to_u32() << 24)
     }
     for k in 0..person.parts.len() {
         w.add_surname(person.parts[k], who | (k + 1).to_u32() << 24)
+    }
+    if w.labels.len() == 0 {
+        for (list, kind) in [(OTHER_LABELS, 1u8), (PART_LABELS, 2u8), (FOREIGN_LABELS, 2u8)] {
+            for word in list.split(" ") {
+                w.labels.insert(letters_number(folded_letters(std.bytes.of_str(word).view_of()).view_of()), kind)
+            }
+        }
     }
     w.add_words(person, who)
     w.plain_names.insert(text, true)
@@ -432,7 +449,7 @@ priv fn Wanted.add_words(mut w: Wanted, p: Person, who: u32) {
     for m in p.middles {
         words.push(m.clone())
     }
-    if p.last_words.len() < 2 {
+    if p.last_words.len() != 1 {
         words.push(p.last.clone())
     }
     for one in p.last_words {

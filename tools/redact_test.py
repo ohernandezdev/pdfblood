@@ -1480,7 +1480,7 @@ def test_joined():
         for i, x in enumerate(t):
             m.add(f"b{i}", f"<</Title({x})/Parent {{o}}{f'/Next {{b{i + 1}}}' if i + 1 < len(t) else ''}{f'/Prev {{b{i - 1}}}' if i else ''}>>")
         return m
-    r = go("told", marks(A[0], f"{first} M. {last}", f"The {first} {last}s"), A[0])
+    r = go("told", marks(A[0], f"{first} M. {last}", f"The {first}s {last}"), A[0])
     check("joined: told", b"single word" in r.stderr and b"longer word" in r.stderr and b"bookmarks" in r.stderr, r.stderr)
     r = go("halves", marks(f"File of {first}", f"{last} and others"), A[0], status=6)
     check("joined: halves", b"two halves" in r.stderr and b"bookmarks" in r.stderr, r.stderr)

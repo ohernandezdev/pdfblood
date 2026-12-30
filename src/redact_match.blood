@@ -139,7 +139,7 @@ priv fn Person.side_before(p: Person, l: TextLetters, i: u64) -> Option<NameSide
             continue
         }
         if ends_with_one(l, e, p.middles) is .Some(from) {
-            known += 1
+            known += if l.word_in(from, e, NO_MIDDLE) { 0 } else { 1 }
             e = from
             continue
         }
@@ -208,10 +208,15 @@ priv fn Person.side_behind(p: Person, l: TextLetters, b: u64) -> Option<NameSide
             return .None
         }
         comma = comma || m & SIGN_COMMA != 0
-        turned = turned || m & SIGN_TURN != 0 || m & SIGN_WIDE != 0 && !is_cell(m)
+        turned = turned || m & SIGN_LINE != 0
         let to = l.word_end(e)
         if l.word_in(e, to, PERSON_ENDINGS) || l.word_in(e, to, PERSON_TITLES) || begins_with_one(l, e, p.last_words) is .Some(_) && !l.has_at(e, p.given) {
             e = begins_with_one(l, e, p.last_words) ?? to
+            continue
+        }
+        if to == e + 1 && l.is_large_at(e) && !is_figure(l.codes[e]) && l.has_at(to, p.given) && l.signs_at(to) & (SIGN_COLON | SIGN_ELSE | SIGN_COMMA) == 0 {
+            // `Vexmoor J Harold`, as in columns with the initial before the first name
+            e = to
             continue
         }
         break
@@ -280,7 +285,7 @@ priv fn Person.side_behind(p: Person, l: TextLetters, b: u64) -> Option<NameSide
             break
         }
         if begins_with_one(l, e, p.middles) is .Some(t) {
-            known += 1
+            known += if l.word_in(e, t, NO_MIDDLE) { 0 } else { 1 }
             e = t
             end = e
             continue
@@ -323,7 +328,7 @@ priv fn Person.side_behind(p: Person, l: TextLetters, b: u64) -> Option<NameSide
 /// The parts of a name with labels between them, whichever comes first: `Last name: Vexmoor  First name: Quillon`. Its own words count as labels do, so that
 /// two surnames can each have one. Empty when it is none.
 @inline(never)
-priv fn Person.with_labels(p: Person, l: TextLetters, i: u64, b: u64) -> Vec<(u64, u64)> {
+priv fn Person.with_labels(p: Person, l: TextLetters, i: u64, b: u64, labels: Map<u64, u8>) -> Vec<(u64, u64)> {
     for back in [false, true] {
         let out: Vec<(u64, u64)> = [(i, b)]
         let e = if back { i } else { b }
@@ -357,9 +362,10 @@ priv fn Person.with_labels(p: Person, l: TextLetters, i: u64, b: u64) -> Vec<(u6
                 // what stands behind the first name is no matter of it
                 break
             }
-            if l.word_in(a, to, PART_LABELS) {
+            let kind = labels.lookup(letters_number(l.codes.view_of()[a..to])) ?? 0
+            if kind == 2 {
                 asked = true
-            } else if !l.word_in(a, to, OTHER_LABELS) {
+            } else if kind == 0 {
                 others += 1
                 // one initial has a label of its own
                 if to - a > 1 && !(to - a <= 3 && is_figure(l.codes[a])) || others > 1 {
@@ -447,7 +453,7 @@ pub fn Wanted.each_name(w: Wanted, l: TextLetters, each: (u8, u64, u64, u64) -> 
             each(NAME_TAKEN, who, i, b)
         }
         let large = l.is_large_at(i) || p.particle || l.is_small_text(i)
-        let labels = if part == PART_WHOLE || part >= PART_CORE || p.double { p.with_labels(l, i, b) } else { [] }
+        let labels = if part == PART_WHOLE || part >= PART_CORE || p.double { p.with_labels(l, i, b, w.labels) } else { [] }
         if labels.len() > 0 {
             for one in labels {
                 each(NAME_TAKEN, who, one.0, one.1)

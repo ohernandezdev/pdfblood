@@ -38,6 +38,8 @@ pub const SIGN_WIDE: u16 = 64
 pub const SIGN_APART: u16 = 128
 /// A long line ends there, and the next one of the same text begins.
 pub const SIGN_TURN: u16 = 256
+/// The next letter stands on another line.
+pub const SIGN_LINE: u16 = 512
 /// How long a line has to be for that, and how far the next one may be, in sizes of its letters.
 const LONG_LINE: f64 = 15.0
 const NEXT_LINE: f64 = 2.3
@@ -46,14 +48,14 @@ const NEXT_LINE: f64 = 2.3
 priv fn sign_kind(c: u32) -> u16 {
     if c == ',' || c == ';' || c == 0x3001 || c == 0xff0c || c == 0x60c {
         SIGN_COMMA
-    } else if c == '.' || c == '!' || c == '?' || c == 0x3002 {
+    } else if c == 0xaa || c == 0xba || c == '.' || c == '!' || c == '?' || c == 0x3002 {
         SIGN_STOP
     } else if c == '"' || c == '(' || c == ')' || c == '[' || c == ']' || c >= 0x201c && c <= 0x201f || c == 0xab || c == 0xbb {
         SIGN_QUOTE
     } else if c == ':' {
         SIGN_COLON
     } else if c == '\n' || c == '\r' || c == '\t' {
-        SIGN_WIDE
+        if c == '\t' { SIGN_WIDE } else { SIGN_WIDE | SIGN_LINE }
     } else if c == '\'' || c == 0x2019 || c == 0x2018 || c == '-' || c == 0xad || c == 0x2010 || c == 0x2011 || c <= 32 || c == 0xa0 || c >= 0x2000 && c <= 0x200f || c == 0x202f {
         0
     } else {
@@ -380,6 +382,10 @@ pub struct Wanted {
     /// Every word of their names, with whose it is and which one.
     name_words: Map<u64, Vec<u32>> = []
     surnames: Map<u64, Vec<u32>> = []
+    /// Words with which forms ask for the parts of a name (2), and those beside them (1).
+    labels: Map<u64, u8> = []
+    /// Which words mean something else as well.
+    lexicon: Vec<PiiLexicon> = []
     /// For a text the names that it is of, with the surname first; and the text that counts a name found in an address or the name of a file.
     people_of: Map<u32, Vec<u32>> = []
     /// The texts that are a name with the first name before the surname.
@@ -1530,7 +1536,7 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
                 l.push(0, k.to_u32(), true)
             }
             l.apart = true
-            l.signs |= SIGN_WIDE
+            l.signs |= SIGN_WIDE | SIGN_LINE
             have = false
             continue
         }
@@ -1557,7 +1563,10 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
                 l.signs |= if far { SIGN_WIDE } else { 0 }
                 let down = (b.2 - a.2) / std.f64.max(em_of(c), 0.1)
                 l.signs |= if c.direction == last.direction && down > SAME_LINE && down < NEXT_LINE && a.1 - begins > LONG_LINE * em_of(c) { SIGN_TURN } else { 0 }
-                begins = if far && std.f64.abs(b.2 - a.2) > SAME_LINE * em_of(c) { b.0 } else { begins }
+                if c.direction != last.direction || std.f64.abs(b.2 - a.2) > SAME_LINE * em_of(c) {
+                    l.signs |= SIGN_LINE
+                    begins = b.0
+                }
             } else {
                 // a narrow blank counts where the letters before it stand close
                 let gap = (b.0 - a.1) / std.f64.max(em_of(c), 0.1)
@@ -1578,7 +1587,10 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
         } else {
             l.add(text, k.to_u32())
         }
-        begins = if have { begins } else { line_place(c).0 }
+        if !have && !(l.flows && l.codes.len() > 0 && last.direction == c.direction && std.f64.abs(line_place(last).2 - line_place(c).2) < SAME_LINE * em_of(c) && line_place(c).0 > begins) {
+            // a line with wide gaps is still one line
+            begins = line_place(c).0
+        }
         last = c
         before = i.to_u64()
         have = true
@@ -1591,6 +1603,8 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
 priv fn flowing_orders(page: PageContent, lines: LineRuns, mut out: Vec<Vec<u32>>) {
     let sizes: Vec<(f64, u64)> = []
     let letters: Vec<u64> = []
+    // by line: a cell with a number belongs to its row, and only a line without any letters is none of the text
+    let all: Vec<u64> = []
     for r in lines.runs {
         let n: u64 = 0
         for k in r.from.to_u64()..r.to.to_u64() {
@@ -1598,6 +1612,10 @@ priv fn flowing_orders(page: PageContent, lines: LineRuns, mut out: Vec<Vec<u32>
             n += if is_blank(text) || text.len() == 1 && !is_letter(text[0]) { 0 } else { 1 }
         }
         letters.push(n)
+        while all.len() <= r.line.to_u64() {
+            all.push(0)
+        }
+        all[r.line.to_u64()] += n
         let known = for s in 0..sizes.len() {
             if std.f64.abs(sizes[s].0 - r.size) < 0.06 * r.size {
                 sizes[s].1 += n
@@ -1615,18 +1633,86 @@ priv fn flowing_orders(page: PageContent, lines: LineRuns, mut out: Vec<Vec<u32>
         let size = sizes[order[k]].0
         let part = LineRuns { members: lines.members.clone() }
         for i in 0..lines.runs.len() {
-            if letters[i] > 0 && std.f64.abs(lines.runs[i].size - size) < 0.06 * lines.runs[i].size {
+            if all[lines.runs[i].line.to_u64()] > 0 && std.f64.abs(lines.runs[i].size - size) < 0.06 * lines.runs[i].size {
                 part.runs.push(lines.runs[i])
             }
         }
         if part.runs.len() < 2 {
             continue
         }
-        let list = down_columns(part)
+        let list = in_columns(page, down_columns(part))
         if part.runs.len() < lines.runs.len() || list.contains(NEXT_PIECE) {
             out.push(list)
         }
     }
+}
+
+/// The pieces of a page with those that stand over each other put together: a column that a blank line parts is one column, and the next one comes behind all
+/// of it. What lies over two columns ends both.
+@inline(never)
+priv fn in_columns(page: PageContent, list: Vec<u32>) -> Vec<u32> {
+    let pieces: Vec<Vec<u32>> = [[]]
+    for i in list {
+        if i == NEXT_PIECE {
+            pieces.push([])
+        } else {
+            pieces[pieces.len() - 1].push(i)
+        }
+    }
+    if pieces.len() < 3 {
+        return list.clone()
+    }
+    // from, to and top of each
+    let boxes: Vec<(f64, f64, f64)> = []
+    for p in pieces {
+        let b = (1000000000.0f64, 0.0 - 1000000000.0f64, 1000000000.0f64)
+        for i in p {
+            let (from, to, base) = line_place(page.chars[i.to_u64()])
+            b = (std.f64.min(b.0, from), std.f64.max(b.1, to), std.f64.min(b.2, base))
+        }
+        boxes.push(b)
+    }
+    let order = sorted_order(pieces.len()) { a, b => boxes[a].2 > boxes[b].2 }
+    let columns: Vec<(f64, f64, Vec<u64>)> = []
+    let out: Vec<u32> = []
+    for n in 0..order.len() + 1 {
+        let over: Vec<u64> = []
+        if n < order.len() {
+            let b = boxes[order[n]]
+            for k in 0..columns.len() {
+                let shared = std.f64.min(b.1, columns[k].1) - std.f64.max(b.0, columns[k].0)
+                if shared > 0.2 * std.f64.min(b.1 - b.0, columns[k].1 - columns[k].0) {
+                    over.push(k)
+                }
+            }
+        }
+        if n == order.len() || over.len() > 1 {
+            let across = sorted_order(columns.len()) { a, b => columns[a].0 > columns[b].0 }
+            for k in across {
+                for i in columns[k].2 {
+                    if out.len() > 0 {
+                        out.push(NEXT_PIECE)
+                    }
+                    out.append_copy(pieces[i])
+                }
+            }
+            columns.clear()
+            over.clear()
+        }
+        if n < order.len() {
+            let b = boxes[order[n]]
+            if over.len() == 1 {
+                let c = columns[over[0]].clone()
+                c.0 = std.f64.min(c.0, b.0)
+                c.1 = std.f64.max(c.1, b.1)
+                c.2.push(order[n])
+                columns[over[0]] = c
+            } else {
+                columns.push((b.0, b.1, [order[n]]))
+            }
+        }
+    }
+    out
 }
 
 /// Sizes of text on one page that are followed by themselves: that of the text and that of its notes.
@@ -2187,7 +2273,7 @@ priv fn Wanted.over_ends(w: Wanted, a: PageEnds, b: PageEnds, each: (u64, [u32],
 priv fn TextLetters.append(mut l: TextLetters, line: TextLetters) {
     for k in 0..line.codes.len() {
         let own: u16 = if k < line.marks.len() { line.marks[k] } else { 0 }
-        l.signs = own | (if k == 0 && l.codes.len() > 0 { SIGN_APART | SIGN_WIDE | SIGN_TURN } else { 0 })
+        l.signs = own | (if k == 0 && l.codes.len() > 0 { SIGN_APART | SIGN_WIDE | SIGN_TURN | SIGN_LINE } else { 0 })
         l.push(line.codes[k], line.owners[k], line.starts[k] || k == 0)
     }
 }

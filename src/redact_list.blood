@@ -412,6 +412,26 @@ priv fn some_words(words: Vec<str>, from: u64, to: u64) -> Vec<str> {
     words.view_of()[from..to].to_vec()
 }
 
+/// `Петрович`, `Ивановна`.
+priv fn is_father_name(word: str) -> bool {
+    let low = std.text.lower(word)
+    for end in ["ович", "евич", "ьич", "овна", "евна", "ична", "івна", "ївна"] {
+        if low.ends_with(end) && low.char_count() > 6 {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether a word is a first name of the census, as the second one of `Harold James Vexmoor`.
+priv fn is_known_first(word: str) -> bool {
+    let letters: Vec<u8> = []
+    for c in folded_letters(std.bytes.of_str(word).view_of()) {
+        letters.push(if c < 128 { c.to_u8() } else { 63 })
+    }
+    is_given(word_hash(std.text.from_utf8_lossy(letters.view_of())))
+}
+
 /// The names that a row of words without a comma can be.
 @inline(never)
 priv fn names_in_words(given: Vec<str>, turned: bool, mut out: ListedText) {
@@ -441,12 +461,23 @@ priv fn names_in_words(given: Vec<str>, turned: bool, mut out: ListedText) {
         }
         if k + 1 < n {
             list.push((some_words(words, k, n), some_words(words, 0, k)))
+            // `María del Carmen Quiñones Etxevexia`, `João Pedro da Conceição Vexoeira`: the particle is one of the first name, or the last word enough
+            if n - k >= 3 {
+                list.push((some_words(words, n - 1, n), some_words(words, 0, n - 1)))
+            }
+            if n - k >= 4 {
+                list.push((some_words(words, n - 2, n), some_words(words, 0, n - 2)))
+            }
         } else {
             list.push((some_words(words, n - 1, n), some_words(words, 0, n - 1)))
             if n >= 3 && plain_word(words[n - 2]).char_count() >= 3 {
                 // two surnames: `José García López`
                 list.push((some_words(words, n - 2, n), some_words(words, 0, n - 2)))
             }
+        }
+        if n >= 3 && is_father_name(words[n - 1]) {
+            // `Вексмуров Иван Петрович`: the surname first, the name of the father last
+            list.push((some_words(words, 0, 1), some_words(words, 1, n)))
         }
         if n == 2 && is_capitals(words[0]) && is_capitals(words[1]) || turned && n <= 4 {
             // `VEXMOOR QUILLON`
@@ -455,6 +486,8 @@ priv fn names_in_words(given: Vec<str>, turned: bool, mut out: ListedText) {
     }
     for one in list {
         if made_name(one.0, one.1, mut trimmed) is .Some(name) {
+            // two surnames, where the first of them is no first name that everybody knows
+            name.double = one.0.len() == 2 && !is_in_list(one.0[0], PARTICLES) && one.1.len() > 0 && !is_known_first(one.0[0])
             out.people.push(name)
         }
     }
@@ -597,7 +630,9 @@ priv fn read_piece(given: str, roles: Vec<u8>, listed: bool, turned: bool, mut o
         for m in middles {
             first.push(m.clone())
         }
+        let two = last.len() >= 2
         if made_name(last, first, mut out.trimmed) is .Some(name) {
+            name.double = two
             out.people.push(name)
         }
         add_other_names(notes, mut out)
@@ -669,6 +704,7 @@ priv fn read_piece(given: str, roles: Vec<u8>, listed: bool, turned: bool, mut o
             out.rest = plain_word(names[1][0]).char_count() > 1
         }
         if made_name(names[0], first, mut out.trimmed) is .Some(name) {
+            name.double = names[0].len() >= 2
             out.people.push(name)
         }
         out.rest = out.rest || names.len() > 3
