@@ -447,6 +447,9 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     }
     r.tell_rest(proof)
     r.tell_doubts(proof, numbers)
+    if given is .Some(g) {
+        r.tell_given(g, proof)
+    }
     r.tell_list(maker, listed, numbers, spread)
     for text in notes {
         r.tell("note", "", text)
@@ -563,13 +566,6 @@ priv fn in_the_order(which: Vec<u64>) -> str {
 /// Says which names can be somebody of the list and stayed: nobody but a person can tell.
 @inline(never)
 priv fn RedactOutcome.tell_doubts(mut r: RedactOutcome, proof: ProofResult, numbers: Vec<u64>) {
-    let ways: [str; 5] = [
-        "with another middle name or initial than was given",
-        "with the first letter of one of its names only",
-        "with one of its two surnames only",
-        "in two words near each other",
-        "with another ending, as many languages have for it in a sentence,"
-    ]
     for kind in 0u64..5 {
         let which: Vec<u64> = []
         let pages: Vec<u64> = []
@@ -584,7 +580,7 @@ priv fn RedactOutcome.tell_doubts(mut r: RedactOutcome, proof: ProofResult, numb
             continue
         }
         r.status = 6
-        r.tell_count("error", code_name(.UnsupportedFeature), which.len() + found.len(), "name to remove can still stand", "names to remove can still stand", " ${ways[kind]} on ${page_words(pages.view_of())}${in_the_order(which)}; a person has to look, and to give what has to go as a text too")
+        r.tell_count("error", code_name(.UnsupportedFeature), which.len() + found.len(), "name to remove can still stand", "names to remove can still stand", " ${DOUBT_WAYS[kind]} on ${page_words(pages.view_of())}${in_the_order(which)}; a person has to look, and to give what has to go as a text too")
     }
     let which: Vec<u64> = []
     let found: Vec<u64> = []
@@ -594,6 +590,38 @@ priv fn RedactOutcome.tell_doubts(mut r: RedactOutcome, proof: ProofResult, numb
     if which.len() + found.len() > 0 {
         r.status = 6
         r.tell_count("error", code_name(.UnsupportedFeature), which.len() + found.len(), "name to remove can still stand", "names to remove can still stand", " in another form in ${proof.outside.where_it_is()}${in_the_order(which)}; a person has to look")
+    }
+}
+
+/// Says what the search that made a list of finds could not decide or did not find, as `redact` says it of texts.
+@inline(never)
+priv fn RedactOutcome.tell_given(mut r: RedactOutcome, g: GivenFindings, proof: ProofResult) {
+    for kind in 0..DOUBT_WAYS.len() {
+        let which: Vec<u64> = []
+        let pages: Vec<u64> = []
+        let outside = false
+        for d in g.doubts {
+            // what this search told of the same page is that
+            if d.0.to_u64() != kind || (for own in proof.doubts { if own.0 == d.0 && own.2 == d.2 + 1 { break true } } else { false }) {
+                continue
+            }
+            if !which.contains(d.1) {
+                which.push(d.1)
+            }
+            if d.2 == NO_PAGE {
+                outside = true
+            } else {
+                note_page(mut pages, d.2)
+            }
+        }
+        if which.len() > 0 {
+            r.status = 6
+            let places: str = if pages.len() == 0 { "outside the pages" } else if outside { "on ${page_words(pages.view_of())} and outside the pages" } else { "on ${page_words(pages.view_of())}" }
+            r.tell_count("error", code_name(.UnsupportedFeature), which.len(), "name of the list can still stand", "names of the list can still stand", " ${DOUBT_WAYS[kind]} $places: number ${numbers_text(which)} of the texts that pii was given; a person has to look, and to give what has to go as a text too")
+        }
+    }
+    if g.missing.len() > 0 {
+        r.tell_count("warning", "", g.missing.len(), "text that pii was given was", "texts that pii was given were", " found nowhere: number ${numbers_text(g.missing)} in the order given")
     }
 }
 

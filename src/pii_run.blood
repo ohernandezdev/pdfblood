@@ -79,9 +79,80 @@ priv fn hex_text(bytes: [u8]) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
+/// What a list of texts says beside its finds: which were found nowhere, and which names can be meant.
+@inline(never)
+priv fn push_listed(mut out: std.bytes.Bytes, texts: ListedFinds) {
+    if texts.missing.len() > 0 {
+        say(mut out, ",\"not_found\":[")
+        for i in 0..texts.missing.len() {
+            say(mut out, if i > 0 { "," } else { "" })
+            say_number(mut out, texts.missing[i] + 1)
+        }
+        say(mut out, "]")
+    }
+    if texts.doubts.len() > 0 {
+        say(mut out, ",\"doubts\":[")
+        for i in 0..texts.doubts.len() {
+            let (kind, number, page) = texts.doubts[i]
+            say(mut out, if i > 0 { ",{\"text\":" } else { "{\"text\":" })
+            say_number(mut out, number + 1)
+            say(mut out, ",\"page\":")
+            push_page_number(mut out, page)
+            say(mut out, ",\"kind\":\"")
+            say(mut out, DOUBT_NAMES[kind.to_u64()])
+            say(mut out, "\"}")
+        }
+        say(mut out, "]")
+    }
+}
+
+/// The same in words.
+@inline(never)
+priv fn tell_listed(mut err: std.bytes.Bytes, job: Job, texts: ListedFinds) {
+    for k in texts.headings {
+        message_line(mut err, job, "warning", "", "number ${k + 1} of the texts was taken for the heading of the list, and was not looked for: give it with --text if it is one to find")
+    }
+    if texts.missing.len() > 0 {
+        message_line(mut err, job, "warning", "", "${counted(texts.missing.len(), "of the given texts was", "of the given texts were")} found nowhere: number ${numbers_text(texts.missing)} in the order given")
+    }
+    for kind in 0..DOUBT_WAYS.len() {
+        let which: Vec<u64> = []
+        let pages: Vec<u64> = []
+        let outside = false
+        for d in texts.doubts {
+            if d.0.to_u64() != kind {
+                continue
+            }
+            if !which.contains(d.1) {
+                which.push(d.1)
+            }
+            if d.2 == NO_PAGE {
+                outside = true
+            } else {
+                note_page(mut pages, d.2)
+            }
+        }
+        if which.len() > 0 {
+            let places: str = if pages.len() == 0 { "outside the pages" } else if outside { "on ${page_words(pages.view_of())} and outside the pages" } else { "on ${page_words(pages.view_of())}" }
+            message_line(mut err, job, "warning", "", "${counted(which.len(), "of the given names", "of the given names")} can stand ${DOUBT_WAYS[kind]} $places: number ${numbers_text(which)} in the order given; that is no find, and a person has to look")
+        }
+    }
+}
+
 /// Searches an open document and says what there is.
 pub fn run_pii(mut doc: Document, tree: PageTree, pages: Vec<u64>, o: Options, job: Job, emit: (move Chunk) -> bool) -> FileResult {
+    let work = doc.work_left
     let found = find_personal(mut doc, tree, pages, o.pii)
+    let texts = ListedFinds {}
+    if o.pii.texts.len() > 0 && !doc.wants_more() {
+        // a second search with as much work as the first
+        doc.work_left = work
+        doc.searched = 0
+        match try find_listed(mut doc, tree, pages, o.pii, mut found) {
+            .Ok(all) => texts = all
+            .Err(e) => found.problems.push(e)
+        }
+    }
     if doc.wants_more() {
         return FileResult { status: 0, produced: false, again: true }
     }
@@ -107,6 +178,7 @@ pub fn run_pii(mut doc: Document, tree: PageTree, pages: Vec<u64>, o: Options, j
         push_part(mut chunk.out, found, .None, o.show)
         say(mut chunk.out, ",\"less_sure\":")
         say_number(mut chunk.out, found.unsure)
+        push_listed(mut chunk.out, texts)
         if problems.len() > 0 {
             say(mut chunk.out, ",\"error\":")
             json_error(mut chunk.out, problems[0])
@@ -148,6 +220,7 @@ pub fn run_pii(mut doc: Document, tree: PageTree, pages: Vec<u64>, o: Options, j
     for e in problems {
         error_line(mut chunk.err, job, e)
     }
+    tell_listed(mut chunk.err, job, texts)
     if found.unsure > 0 {
         let n = found.unsure
         message_line(mut chunk.err, job, "note", "", if n == 1 { "1 less sure find was left out; --sure low shows it" } else { "$n less sure finds were left out; --sure low shows them" })

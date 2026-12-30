@@ -130,6 +130,33 @@ pub struct GivenFindings {
     cut: bool = false
     /// `value` is empty: hidden values are not values.
     list: Vec<Finding> = []
+    /// Texts of a list that were found nowhere, by their numbers from 0, and names that can be meant: how, the number, and the page.
+    missing: Vec<u64> = []
+    doubts: Vec<(u8, u64, u64)> = []
+}
+
+/// What `pii --text-file` says beside its finds.
+@inline(never)
+priv fn GivenFindings.read_listed(mut g: GivenFindings, top: Vec<(str, Json)>) {
+    if json_entry(top, "not_found") is .Some(.List(list)) {
+        for one in list {
+            if given_number(one) is .Some(n) && n >= 1.0 && n < 1e9 && g.missing.len() < MOST_TEXTS {
+                g.missing.push(n.to_u64() - 1)
+            }
+        }
+    }
+    let .Some(.List(list)) = json_entry(top, "doubts") else { return }
+    for one in list {
+        let .Object(entry) = one else { continue }
+        let .Some(.Text(name)) = json_entry(entry, "kind") else { continue }
+        let number = if json_entry(entry, "text") is .Some(v) { given_number(v) ?? 0.0 } else { 0.0 }
+        let page = if json_entry(entry, "page") is .Some(v) { given_number(v) ?? 0.0 } else { 0.0 }
+        for k in 0u64..DOUBT_NAMES.len() {
+            if DOUBT_NAMES[k] == name && number >= 1.0 && number < 1e9 && page < 1e9 && g.doubts.len() < MOST_GIVEN {
+                g.doubts.push((k.to_u8(), number.to_u64() - 1, if page >= 1.0 { page.to_u64() - 1 } else { NO_PAGE }))
+            }
+        }
+    }
 }
 
 priv fn given_error(message: str) -> PdfError {
@@ -188,6 +215,7 @@ pub fn read_findings(text: [u8]) -> GivenFindings fails { PdfError } {
     if json_entry(top, "error") is .Some(.Object(_)) {
         out.cut = true
     }
+    out.read_listed(top)
     if json_entry(top, "profile") is .Some(.Text(name)) {
         for i in 0u64..3 {
             if PROFILE_NAMES[i] == name {

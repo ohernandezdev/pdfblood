@@ -1,0 +1,451 @@
+// The texts that somebody gave, looked for in a whole file as `redact` looks for them: every form of a name, in every order of reading, over the ends of pages
+// and in what is outside the pages. `pii --text-file` with this and `redact --from` behind it take what the list by itself takes, and tell what it tells.
+namespace pdfblood
+
+/// What a list says beside its finds.
+pub struct ListedFinds {
+    /// Numbers of the texts that were found nowhere, from 0.
+    missing: Vec<u64> = []
+    /// Names that can be meant and that only a person can judge: in which way, the number of the text, and the page, or `NO_PAGE`.
+    doubts: Vec<(u8, u64, u64)> = []
+    /// Texts that were taken for the heading of the list.
+    headings: Vec<u64> = []
+}
+
+/// How a name that stays can be somebody of the list, by the kinds of doubt.
+pub const DOUBT_WAYS: [str; 5] = [
+    "with another middle name or initial than was given",
+    "with the first letter of one of its names only",
+    "with one of its two surnames only",
+    "in two words near each other",
+    "with another ending, as many languages have for it in a sentence,"
+]
+
+priv struct ListedSearch {
+    wanted: Wanted
+    /// For each of its texts the given one that it is a form of.
+    source: Map<u64, u64>
+    numbers: Vec<u64>
+    hits: Vec<u64>
+    looks: GlyphLooks
+    tags: TagTexts
+}
+
+/// Adds the finds that `found` does not have yet, each under its page.
+pub fn find_listed(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQuery, mut found: Findings) -> ListedFinds fails { PdfError } {
+    let out = ListedFinds {}
+    let listed = read_list(q.texts, q.typed)
+    let order: Vec<u64> = []
+    for k in 0..q.texts.len() {
+        order.push(k)
+        if listed[k].heading {
+            out.headings.push(k)
+        }
+    }
+    let asked = asked_texts(q.texts, listed, order, "", q.keep_last ?? 0, false)?
+    let source: Map<u64, u64> = []
+    for k in 0..asked.numbers.len() {
+        source.insert(k, k)
+    }
+    for one in asked.turned {
+        source.insert(one.1, one.0)
+    }
+    let forms = asked.removed.clone()
+    for t in asked.turned_forms {
+        forms.push(t.clone())
+    }
+    let wanted = std.mem.replace(mut asked.wanted, Wanted {})
+    wanted.complete(forms)
+    for k in 0..wanted.texts.len() {
+        if wanted.places_of.lookup(k.to_u32()) is .Some(other) && source.lookup(k) is .Some(own) {
+            source.insert(other.to_u64(), own)
+        }
+    }
+    let s = ListedSearch { hits: Vec.filled(wanted.texts.len(), 0u64), wanted: move wanted, source, numbers: asked.numbers.clone(), looks: GlyphLooks {}, tags: tag_texts(mut doc) }
+    let more: Vec<Finding> = []
+    let doubts: Map<u64, Vec<(u8, u32)>> = []
+    let spoken: Vec<FileText> = []
+    // pages with a first letter and a surname, which mean the person when the whole name is found on another page
+    let shorts: Vec<u64> = []
+    s.read_pages(mut doc, tree, pages, true, mut more, mut doubts, mut shorts, mut spoken)
+    if doc.wants_more() {
+        return out
+    }
+    let texts = file_texts(mut doc, tree, pages)
+    for t in texts.list {
+        spoken.push(t.clone())
+    }
+    let all = pages.len() >= tree.pages.len()
+    for t in spoken {
+        if all || t.page != NO_PAGE {
+            s.read_text(t, mut more, mut doubts)
+        }
+    }
+    let spread: Vec<bool> = Vec.filled(s.hits.len(), false)
+    if s.wanted.note_present(s.hits, spread) && shorts.len() > 0 {
+        let unused: Vec<u64> = []
+        let nothing: Vec<FileText> = []
+        s.read_pages(mut doc, tree, shorts, false, mut more, mut doubts, mut unused, mut nothing)
+    }
+    if doc.work_left == 0 {
+        fail PdfError.new(.LimitExceeded, "looking for the given texts takes more work than is spent on it; some places may be missing")
+    }
+    found.add_listed_finds(more)
+    let seen: Vec<bool> = Vec.filled(s.numbers.len(), false)
+    for k in 0..s.hits.len() {
+        if s.hits[k] > 0 && s.source.lookup(k) is .Some(own) {
+            seen[own] = true
+        }
+    }
+    for k in 0..seen.len() {
+        if !seen[k] {
+            out.missing.push(s.numbers[k])
+        }
+    }
+    let places = pages.clone()
+    places.push(NO_PAGE)
+    for page in places {
+        for d in doubts.lookup(page) ?? [] {
+            if d.1.to_u64() < s.numbers.len() {
+                out.doubts.push((d.0, s.numbers[d.1.to_u64()], page))
+            }
+        }
+    }
+    out
+}
+
+@inline(never)
+priv fn ListedSearch.read_pages(mut s: ListedSearch, mut doc: Document, tree: PageTree, pages: Vec<u64>, first: bool, mut more: Vec<Finding>, mut doubts: Map<u64, Vec<(u8, u32)>>, mut shorts: Vec<u64>, mut spoken: Vec<FileText>) {
+    let store = FontStore.new()
+    let ends: Option<(u64, PageEnds)> = .None
+    for index in pages {
+        let said = doc.says
+        doc.says = true
+        let page = read_page(mut doc, mut store, tree.pages[index])
+        doc.says = said
+        if doc.wants_more() || doc.work_left == 0 {
+            return
+        }
+        charge_crowd(mut doc, page)
+        if first {
+            spoken_texts(page, tree.pages[index], index, mut spoken)
+        }
+        let lines = line_runs(page.chars.view_of())
+        let orders = page_orders(page, lines)
+        orders.read(page)
+        let spans = said_spans(page, s.tags, tree.pages[index].dict)
+        let whole = true
+        let readings = readings_of(page, spans, mut s.looks, mut doc, store, mut whole)
+        let told: Vec<u32> = []
+        let which = s.wanted.on_readings(page, orders, spans, readings, mut told)
+        for t in told {
+            if t != 0 {
+                s.hits[t.to_u64() - 1] += 1
+            }
+        }
+        let new = page_ends(page, lines)
+        for one in readings {
+            new.add_reading(one)
+        }
+        if first && ends is .Some(old) && old.0 + 1 == index {
+            let halves: Vec<Finding> = []
+            let hits: Vec<u64> = []
+            s.wanted.over_pages(old.1, new) { text, a, b =>
+                hits.push(text)
+                halves.push(half_find(old.1, a, old.0))
+                halves.push(half_find(new, b, index))
+            }
+            for t in hits {
+                s.hits[t] += 1
+            }
+            more.append_move(move halves)
+        }
+        ends = .Some((index, new))
+        s.note_finds(page, orders, which, index, mut more)
+        if first && s.wanted.has_short(page, orders) {
+            shorts.push(index)
+        }
+        doubts.insert(index, s.wanted.doubts_on(page, without_taken(page, orders, which)))
+    }
+}
+
+/// The half of a text that ends one page or begins the next.
+priv fn half_find(ends: PageEnds, owners: [u32], page: u64) -> Finding {
+    let boxes: Vec<Box4> = []
+    for i in owners {
+        if i != NO_CHAR {
+            boxes.push(ends.boxes[i.to_u64()])
+        }
+    }
+    given_find("", boxes, page, true)
+}
+
+priv fn given_find(value: str, boxes: Vec<Box4>, page: u64, partly: bool) -> Finding {
+    Finding { kind: PII_TEXT, value: value.clone(), sure: SURE_HIGH, why: "as given", place: IN_PAGE, page, boxes: boxes.clone(), cut: boxes.clone(), partly }
+}
+
+/// The orders of a page without what is taken: what is left of a name shows only then.
+@inline(never)
+priv fn without_taken(page: PageContent, orders: PageOrders, which: Vec<u32>) -> PageOrders {
+    let out = PageOrders { flows: orders.flows }
+    for list in orders.lists {
+        let left: Vec<u32> = []
+        for i in list {
+            if i < MARK_PIECE && which[i.to_u64()] != 0 {
+                if left.len() == 0 || left[left.len() - 1] != MARK_PIECE {
+                    left.push(MARK_PIECE)
+                }
+            } else {
+                left.push(i)
+            }
+        }
+        out.lists.push(left)
+    }
+    out.read(page)
+    out
+}
+
+/// The finds on a page: each place of a whole name or text, the longest first, and then what is left of those that no order has whole.
+@inline(never)
+priv fn ListedSearch.note_finds(mut s: ListedSearch, page: PageContent, orders: PageOrders, which: Vec<u32>, index: u64, mut more: Vec<Finding>) {
+    let any = false
+    for v in which {
+        any = any || v != 0
+    }
+    if !any {
+        return
+    }
+    let covered: Vec<bool> = Vec.filled(page.chars.len(), false)
+    let l = TextLetters {}
+    for k in 0..orders.lists.len() {
+        let list = orders.lists[k]
+        orders.letters_of(page, k, mut l)
+        // from, to, and whether it is all of a text
+        let places: Vec<(u64, u64, bool)> = []
+        s.wanted.each(l) { from, to, text => places.push((from, to, s.wanted.is_whole_find(l, from, to, text))) }
+        let longest = sorted_order(places.len()) { a, b => places[a].1 - places[a].0 < places[b].1 - places[b].0 }
+        for p in longest {
+            let (from, to, whole) = places[p]
+            let own: Vec<u32> = []
+            let new = false
+            let taken = true
+            for j in l.owners[from].to_u64()..l.owners[to - 1].to_u64() + 1 {
+                let i = list[j]
+                if i < MARK_PIECE && !is_blank(char_text(page, i.to_u64())) {
+                    own.push(i)
+                    new = new || which[i.to_u64()] != 0 && !covered[i.to_u64()]
+                }
+            }
+            for i in own {
+                taken = taken && which[i.to_u64()] != 0
+            }
+            if !new || !taken || !whole {
+                continue
+            }
+            for i in own {
+                covered[i.to_u64()] = true
+            }
+            more.push(given_find(std.text.from_utf8_lossy(text_of_chars(page, own).view_of()), boxes_of(page, own), index, false))
+        }
+    }
+    let part: Vec<u32> = []
+    for j in 0..orders.lists[1].len() + 1 {
+        let i = if j < orders.lists[1].len() { orders.lists[1][j] } else { MARK_PIECE }
+        let goes = i < MARK_PIECE && which[i.to_u64()] != 0 && !covered[i.to_u64()]
+        if goes && !is_blank(char_text(page, i.to_u64())) {
+            part.push(i)
+        } else if !goes && part.len() > 0 {
+            more.push(given_find(std.text.from_utf8_lossy(text_of_chars(page, part).view_of()), boxes_of(page, part), index, true))
+            part.clear()
+        }
+    }
+    let before: u32 = 0
+    for v in which {
+        if v != 0 && v != before {
+            s.hits[v.to_u64() - 1] += 1
+        }
+        before = v
+    }
+}
+
+/// Whether a find says by itself who or what is meant: a surname or a first name alone, as beside the labels of a form, does not.
+@inline(never)
+priv fn Wanted.is_whole_find(w: Wanted, l: TextLetters, from: u64, to: u64, text: u64) -> bool {
+    if !w.plain_names.contains(text.to_u32()) && !w.people_of.contains(text.to_u32()) {
+        return true
+    }
+    for k in from + 1..to {
+        if l.begins_word(k) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn text_of_chars(page: PageContent, list: Vec<u32>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for k in 0..list.len() {
+        let c = page.chars[list[k].to_u64()]
+        if k > 0 {
+            let d = page.chars[list[k - 1].to_u64()]
+            let near = gap_along(d, c) is .Some(gap) && std.f64.abs(gap) < 0.15 * em_of(c)
+            if !near {
+                out.push(' ')
+            }
+        }
+        out.push_bytes(char_text(page, list[k].to_u64()))
+    }
+    out
+}
+
+/// One box for each line of some characters, or for each character of slanted text.
+@inline(never)
+priv fn boxes_of(page: PageContent, list: Vec<u32>) -> Vec<Box4> {
+    let out: Vec<Box4> = []
+    for k in 0..list.len() {
+        let c = page.chars[list[k].to_u64()]
+        let box = letter_box(c)
+        let same = k > 0 && c.direction != 4 && gap_along(page.chars[list[k - 1].to_u64()], c) is .Some(gap) && std.f64.abs(gap) < 1.5 * em_of(c)
+        if same {
+            out[out.len() - 1] = union_of(out[out.len() - 1], box)
+        } else {
+            out.push(box)
+        }
+    }
+    out
+}
+
+/// The same in a text outside the letters of the pages.
+@inline(never)
+priv fn ListedSearch.read_text(mut s: ListedSearch, t: FileText, mut more: Vec<Finding>, mut doubts: Map<u64, Vec<(u8, u32)>>) {
+    let gone = s.wanted.taken_in(t.text)
+    let l = TextLetters {}
+    let value: str = ""
+    let from: u64 = 0
+    let n: u64 = 0
+    for c in t.text.chars() {
+        let v = if n < gone.len() { gone[n] } else { 0 }
+        let one: str = ""
+        one.push_char(c)
+        if v != 0 {
+            if value.len() == 0 {
+                from = n
+                s.hits[v.to_u64() - 1] += 1
+                l.part_here(n.to_u32())
+            }
+            value.push(one)
+        } else {
+            if value.len() > 0 {
+                s.string_find(t, from, n, value, mut more)
+                value = ""
+            }
+            l.add(std.bytes.of_str(one).view_of(), n.to_u32())
+        }
+        n += 1
+    }
+    if value.len() > 0 {
+        s.string_find(t, from, n, value, mut more)
+    }
+    if s.wanted.people.len() > 0 {
+        let page = if t.page < NO_PAGE { t.page } else { NO_PAGE }
+        let list = doubts.lookup(page) ?? []
+        for d in s.wanted.doubts_in(l) {
+            if !(for o in list { if o.0 == d.0 && o.1 == d.1 { break true } } else { false }) {
+                list.push(d)
+            }
+        }
+        doubts.insert(page, list)
+    }
+}
+
+priv fn ListedSearch.string_find(s: ListedSearch, t: FileText, from: u64, to: u64, value: str, mut more: Vec<Finding>) {
+    let l = TextLetters {}
+    l.add(std.bytes.of_str(value).view_of(), 0)
+    let partly = s.wanted.people.len() > 0 && !(for k in 1..l.codes.len() { if l.begins_word(k) { break true } } else { false })
+    more.push(Finding { kind: PII_TEXT, value: value.clone(), sure: SURE_HIGH, why: "as given", place: t.place, page: t.page, object: t.object, path: t.path.clone(), spans: [(from + t.before, to + t.before)], partly })
+}
+
+/// Puts finds among those that are there, by their pages, but for those that lie in one of the same kind.
+@inline(never)
+priv fn Findings.add_listed_finds(mut f: Findings, more: Vec<Finding>) {
+    let by_page: Map<u64, Vec<u64>> = []
+    for k in 0..more.len() {
+        let known = for old in f.list {
+            if old.kind == PII_TEXT && !old.partly && old.place == more[k].place && old.page == more[k].page && old.object == more[k].object && old.path == more[k].path && old.holds(more[k]) {
+                break true
+            }
+        } else {
+            false
+        }
+        if !known {
+            let list = by_page.remove(more[k].page) ?? []
+            list.push(k)
+            by_page.insert(more[k].page, list)
+        }
+    }
+    if by_page.len() == 0 {
+        return
+    }
+    let list: Vec<Finding> = []
+    let number: Vec<u64> = [0]
+    let old: Vec<bool> = []
+    let at: u64 = 0
+    let pages: Vec<u64> = []
+    for (page, _list) in by_page.entries() {
+        pages.push(page)
+    }
+    // the last round is for what is behind them all
+    let sorted = sorted_order(pages.len()) { a, b => pages[a] > pages[b] }
+    for k in 0..pages.len() + 1 {
+        let page = if k < pages.len() { pages[sorted[k]] } else { NO_PAGE }
+        while at < f.list.len() && f.list[at].page <= page {
+            list.push(f.list[at].clone())
+            old.push(true)
+            number.push(list.len())
+            at += 1
+        }
+        for k in by_page.remove(page) ?? [] {
+            list.push(more[k].clone())
+            old.push(false)
+        }
+    }
+    for k in 0..list.len() {
+        list[k].follows = if old[k] { number[list[k].follows] } else { 0 }
+    }
+    f.list = list
+}
+
+/// Whether another find in the same place says nothing more.
+priv fn Finding.holds(f: Finding, other: Finding) -> bool {
+    if f.place == IN_PAGE {
+        for b in other.boxes {
+            let within = for a in f.boxes {
+                if box_holds(grown_box(a, 1.0), b) {
+                    break true
+                }
+            } else {
+                false
+            }
+            if !within {
+                return false
+            }
+        }
+        return other.boxes.len() > 0
+    }
+    for b in other.spans {
+        let within = for a in f.spans {
+            if a.0 <= b.0 && a.1 >= b.1 {
+                break true
+            }
+        } else {
+            false
+        }
+        if !within {
+            return false
+        }
+    }
+    true
+}
+
+/// The same kinds as a list of finds names them.
+pub const DOUBT_NAMES: [str; 5] = ["middle", "initial", "surname", "near", "ending"]
