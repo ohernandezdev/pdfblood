@@ -438,10 +438,14 @@ pub fn Guard.run_html(g: Guard, o: HtmlOptions) -> u8 needs { std.sys.Clock, std
     widen_stack()
     let requests = if g.first is .Some(_) { heed_requests() } else { Option<std.sys.SignalWatcher>.None }
     let done: std.sync.Channel<u64> = std.sync.Channel.new(0)
+    let folders = pdfblood.fonts.font_folders()
+    let listed: std.sync.Channel<Vec<pdfblood.fonts.FontFile>> = std.sync.Channel.new(1)
     let status: u8 = 0
     scope {
         let watch = fork { g.watch(done) }
-        let made = try make_html(o, g, if o.header is .None && o.footer is .None { "" } else { today_here() })
+        // most pages need them, and by then most of the folders are read
+        let finder = fork { let _ = listed.send(pdfblood.fonts.list_fonts(folders)) }
+        let made = try make_html(o, g, listed, if o.header is .None && o.footer is .None { "" } else { today_here() })
         match made {
             .Ok(s) => status = s
             .Err(e) => {
@@ -451,8 +455,10 @@ pub fn Guard.run_html(g: Guard, o: HtmlOptions) -> u8 needs { std.sys.Clock, std
         }
         done.close()
         std.tasks.Task.join_ok(move watch)
+        std.tasks.Task.join_ok(move finder)
     }
     done.close_drain { move _n => () }
+    listed.close_drain { move _files => () }
     heed_no_more(move requests)
     end_in_order(if g.first is .Some(first) { .Some(first.0) } else { .None })
     status
@@ -560,7 +566,7 @@ test "days of the calendar" {
 }
 
 /// `today` is empty where there is no clock.
-priv fn make_html(o: HtmlOptions, g: Guard, today: str) -> u8 needs { Processes, std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { PdfError } {
+priv fn make_html(o: HtmlOptions, g: Guard, listed: std.sync.Channel<Vec<pdfblood.fonts.FontFile>>, today: str) -> u8 needs { Processes, std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { PdfError } {
     let input = o.input()
     let data = std.bytes.Bytes.new()
     if read_input(input, false, mut data) is .Some(e) {
@@ -593,6 +599,10 @@ priv fn make_html(o: HtmlOptions, g: Guard, today: str) -> u8 needs { Processes,
     }
     g.spare_inputs(used, o)?
     ready.fonts.prepare(ready.doc, ready.styles)
+    match move (try listed.recv()) {
+        .Ok(files) => ready.fonts.set.store.take_list(move files)
+        .Err(_) => {}
+    }
     let pages = html.lay_out_ready(data.view_of(), o.page, mut ready, mut notes)
     if pages.too_long {
         fail PdfError.new(.LimitExceeded, "this page would make more than 100000 pages of paper; nothing was written")
