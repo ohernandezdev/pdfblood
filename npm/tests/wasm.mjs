@@ -4,7 +4,7 @@
 //
 // PLACE is node, bun=PATH, deno=PATH, workerd=PATH, chromium=PATH or firefox=PATH; node alone without any. The browsers are started
 // without a window and with a profile of their own.
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
@@ -210,6 +210,47 @@ let failed = 0
   for (const [what, right] of Object.entries({ 'the files count too': counted, 'the names of the library': same, 'a module that cannot be had': first === 'missing_program: pdfblood.wasm cannot be loaded: no network', 'one module for all': compiled === 4 && counts.every((n) => n === 1), 'no memory at all': none?.code === 'limit_exceeded' })) {
     if (!right) { failed++; console.log(`FAIL ${what}: ${first}, ${compiled}, ${counts}, ${none}, ${held}, ${sizes}`) }
   }
+}
+{
+  // Every command that the program has, asked of the module itself: it does what the program does, or it refuses and gives nothing. A
+  // command that is new in the program is refused until the list in src/wasm.blood has it, and then it belongs into RUNS.
+  const RUNS = 'read text words tables chars markdown links inspect info images merge split rotate pages form compress from-html'.split(' ')
+  const OPTIONS = { merge: ['-o', '/out/b.pdf'], split: ['-o', '/out'], images: ['-o', '/out'], rotate: ['--by', '90', '-o', '/out/b.pdf'], pages: ['--keep', '1', '-o', '/out/b.pdf'], compress: ['-o', '/out/b.pdf'], 'from-html': ['-o', '/out/b.pdf'] }
+  const refused = { redact: ['--text', 'Invoice', '-o', '/out/b.pdf'], pii: ['--json'], encrypt: ['-o', '/out/b.pdf'], decrypt: ['-o', '/out/b.pdf'] }
+  const script = execFileSync(process.env.PDFBLOOD_BINARY, ['completions', 'bash'], { encoding: 'utf8' })
+  const commands = /words='(read [^']*)'/.exec(script)?.[1].split(' ') ?? []
+  const module = await WebAssembly.compile(fs.readFileSync(path.join(wasm, 'pdfblood.wasm')))
+  const text = (bytes) => Buffer.from(bytes).toString()
+  const ask = (args, name, data) => {
+    const memory = new WebAssembly.Memory({ initial: 200, maximum: 16384 })
+    const engine = new WebAssembly.Instance(module, { env: { memory } }).exports
+    engine.__wasm_call_ctors?.()
+    const number = (n) => { const four = Buffer.alloc(4); four.writeUInt32LE(n); return four }
+    const part = (bytes) => { const all = Buffer.from(bytes); return Buffer.concat([number(all.length), all]) }
+    const request = Buffer.concat([number(args.length), ...args.map(part), part(''), number(1), part(name), part(data)])
+    const start = engine.blood_alloc(request.length, 16) >>> 0
+    new Uint8Array(memory.buffer).set(request, start)
+    const given = engine.pdfblood_run(start, request.length)
+    const size = engine.pdfblood_size(given) >>> 0
+    const room = engine.blood_alloc(size, 16) >>> 0
+    if (room === 0 || engine.pdfblood_take(given, room, size) === 0) throw new Error('the module gives no answer')
+    const answer = Buffer.from(memory.buffer, room, size)
+    const parts = []
+    for (let from = 0; from < answer.length;) { const n = answer.readUInt32LE(from); parts.push(answer.subarray(from + 4, from + 4 + n)); from += 4 + n }
+    return { status: parts[0][0], out: text(parts[1]), said: text(parts[2]), made: parts.length - 3 }
+  }
+  const wrong = []
+  if (commands.length < RUNS.length + 4 || !Object.keys(refused).every((c) => commands.includes(c))) wrong.push(`the commands of the program are ${commands}`)
+  for (const command of new Set([...commands, 'a-new-one', ''])) {
+    const html = command === 'from-html'
+    const got = ask([command, html ? '/in/a.html' : '/in/a.pdf', ...(OPTIONS[command] ?? refused[command] ?? [])], html ? '/in/a.html' : '/in/a.pdf', html ? '<p>x' : files['A3-invoice.pdf'])
+    if (RUNS.includes(command) ? got.status !== 0 : got.status === 0 || got.out !== '' || got.made !== 0 || !got.said.includes(`${command} is not part of the WebAssembly version`)) wrong.push(`${command}: status ${got.status}, ${got.made / 2} files, ${got.said}`)
+  }
+  const option = ask(['rotate', '/in/a.pdf', '--by', '90', '--new-one', '-o', '/out/b.pdf'], '/in/a.pdf', files['A3-invoice.pdf'])
+  if (option.status === 0 || option.made !== 0 || !option.said.includes('--new-one of rotate is not part')) wrong.push(`an option that it does not know: ${option.status}, ${option.said}`)
+  for (const one of wrong) console.log(`FAIL a command of the module: ${one}`)
+  if (wrong.length === 0) console.log(`ok   commands: ${RUNS.length} run, the ${commands.length - RUNS.length} others are refused`)
+  failed += wrong.length
 }
 try {
   for (const one of process.argv.length > 2 ? process.argv.slice(2) : ['node']) {

@@ -1,0 +1,251 @@
+// Backgrounds that show only through the letters of a box: `background-clip: text`.
+//
+// The outlines of the letters are the clip for the background, and the letters themselves are written into the file unseen where
+// their own colour is clear, so that they can be found and copied like any others.
+namespace pdfblood.html
+
+/// Letters of a whole document whose outlines may become clips: each takes a hundred times the room of a letter in a text.
+const MOST_CUT_LETTERS: u64 = 200_000
+/// Items that may be looked at for them: a page of boxes inside one another would ask for each again and again.
+const MOST_CUT_STEPS: u64 = 5_000_000
+
+/// Adds the outlines of glyphs `from..to` of a run to a path, the left end of the first at `x` and the baseline at `y`.
+pub fn SvgPath.add_letters(mut s: SvgPath, mut fonts: Fonts, pages: Pages, x: f32, y: f32, run: Run, from: u32, to: u32) needs { std.sys.Fs } {
+    let k = run.font.to_u64()
+    let scale = run.size.to_f64() / std.f64.max(fonts.set.open[k].layout.face.units.to_f64(), 1.0)
+    let pen = x.to_f64()
+    for i in 0..to - from {
+        let g = pages.glyphs[(if run.level & 1 == 1 { to - 1 - i } else { from + i }).to_u64()]
+        let gx = pen + g.dx.to_f64()
+        let gy = y.to_f64() + g.dy.to_f64()
+        pen += g.advance.to_f64()
+        if g.flags & GLYPH_BLANK != 0 {
+            continue
+        }
+        let layers = if fonts.set.open[k].coloured { fonts.set.open[k].glyph_layers(g.id.to_u32()) } else { [] }
+        if layers.len() == 0 {
+            s.add_outline(fonts.set.open[k].drawn(g.id.to_u32()), gx, gy, scale, run.slant)
+        }
+        // of a sign in several colours all of them count
+        for (glyph, _) in layers {
+            s.add_outline(fonts.set.open[k].drawn(glyph), gx, gy, scale, run.slant)
+        }
+    }
+}
+
+priv fn SvgPath.add_outline(mut s: SvgPath, steps: Vec<f64>, x: f64, y: f64, scale: f64, slant: bool) {
+    let j: u64 = 0
+    while j < steps.len() {
+        let kind = steps[j].to_u64()
+        let n: u64 = if kind == 2 { 3 } else if kind == 3 { 0 } else { 1 }
+        s.ops.push(if kind == 0 { 'm' } else if kind == 1 { 'l' } else if kind == 2 { 'c' } else { 'z' })
+        for q in 0..n {
+            let up = steps[j + 2 + 2 * q] * scale
+            s.points.push((x + steps[j + 1 + 2 * q] * scale + if slant { up * 0.25 } else { 0.0 }).to_f32())
+            s.points.push((y - up).to_f32())
+        }
+        j += 1 + 2 * n
+    }
+}
+
+/// Whether some background of a style shows only through letters.
+pub fn Styles.shows_in_letters(styles: Styles, style: u32) -> bool {
+    let g = styles.ground(styles.list[style.to_u64()])
+    if g.color & 255 != 0 && g.color_clip == .Text {
+        return true
+    }
+    for k in g.layers.to_u64()..(g.layers + g.layer_count).to_u64() {
+        if styles.layers[k].clip == .Text && styles.layers[k].kind != .None {
+            return true
+        }
+    }
+    false
+}
+
+/// What a background shows through: outlines, and emoji that a font has as pictures.
+pub struct Letters {
+    path: SvgPath = SvgPath {}
+    pictures: Vec<(u32, Rect)> = []
+}
+
+/// The ways in which a background is painted: once plainly (0), or once inside of the outlines (1) and once where the pictures are (2).
+pub fn Letters.ways(letters: Letters, cut: bool) -> Vec<u8> {
+    let ways: Vec<u8> = []
+    if !cut {
+        ways.push(0)
+        return ways
+    }
+    if letters.path.ops.len() > 0 {
+        ways.push(1)
+    }
+    if letters.pictures.len() > 0 {
+        ways.push(2)
+    }
+    ways
+}
+
+pub fn Painter.begin_way(mut p: Painter, letters: Letters, way: u8) {
+    if way == 0 {
+        return
+    }
+    p.ink.save()
+    if way == 1 {
+        p.ink.path(letters.path)
+        p.ink.clip(false)
+        return
+    }
+    let outer = std.mem.replace(mut p.ink, Ink {})
+    for (num, rect) in letters.pictures {
+        p.draw(num, rect, 1)
+    }
+    let content = std.mem.take(mut p.ink.out)
+    let state = p.soft_mask(content, false, true)
+    p.ink = outer
+    p.ink.name(.State, state)
+    p.ink.word("gs")
+}
+
+pub fn Painter.end_way(mut p: Painter, way: u8) {
+    if way != 0 {
+        p.ink.restore()
+    }
+}
+
+/// All letters in the box of item `at` that stand on this page and do not cover their background. Those that are clear are remembered in
+/// `Painter.unseen`: they are still to be written. As in browsers, what is moved or turned by itself does not count.
+pub fn Painter.letters_of(mut p: Painter, doc: Doc, styles: Styles, mut fonts: Fonts, pages: Pages, at: u64, mut notes: Notes) -> Letters needs { std.sys.Fs } {
+    let s = Letters {}
+    let .Box { node, .. } = pages.items[at] else { return s }
+    // how many clips and layers are open inside of the box, and at which of them something is moved
+    let depth: u64 = 0
+    let moved: u64 = 0
+    // where the last text began that counted; the lines above, below and through a text stand beside it in the list
+    let last: Option<f32> = .None
+    let lines: Vec<u64> = []
+    let k = at + 1
+    while k < p.items_end {
+        if p.cut_steps == 0 || p.cut_letters == 0 {
+            p.say(mut notes, "too many letters show the background of their box; the rest is without it")
+            break
+        }
+        p.cut_steps -= 1
+        match pages.items[k] {
+            .Layer { style, words, .. } => {
+                depth += 1
+                if moved == 0 && !words && styles.ground(styles.list[style.to_u64()]).transform_count > 0 {
+                    moved = depth
+                }
+            }
+            .Clip { .. } | .Scale { .. } => depth += 1
+            .End => {
+                if depth == 0 {
+                    // the box itself ends here
+                    break
+                }
+                if moved == depth {
+                    moved = 0
+                }
+                depth -= 1
+            }
+            .Line { x0, .. } => {
+                if last is .Some(x) && x == x0 {
+                    s.path.add_line(pages.items[k])
+                } else {
+                    lines.push(k)
+                }
+            }
+            .Text { x, y, run: number, from, to, node: of } => {
+                let run = pages.runs[number.to_u64()]
+                let text = styles.texts[run.text.to_u64()]
+                let color = text.letters()
+                last = .None
+                if moved == 0 && to > from && run.size > 0.0 && !text.hidden && is_below(doc, of, node) {
+                    last = .Some(x)
+                    for i in lines {
+                        if pages.items[i] is .Line { x0, .. } && x0 == x {
+                            s.path.add_line(pages.items[i])
+                        }
+                    }
+                    if color & 255 != 255 {
+                        p.cut_letters -= std.num.min((to - from).to_u64(), p.cut_letters)
+                        s.path.add_letters(mut fonts, pages, x, y, run, from, to)
+                        if fonts.set.open[run.font.to_u64()].coloured {
+                            p.add_pictures(mut s, mut fonts, pages, x, y, run, from, to)
+                        }
+                    }
+                    if color & 255 == 0 {
+                        p.unseen.insert(k, true)
+                    }
+                }
+                lines.clear()
+            }
+            _ => {}
+        }
+        k += 1
+    }
+    s
+}
+
+/// A line under, over or through text that does not cover what is behind it. The gaps for letters that reach through it do not show here.
+priv fn SvgPath.add_line(mut s: SvgPath, item: Item) {
+    let .Line { x0, y0, x1, width, color, .. } = item else { return }
+    if color & 255 == 255 {
+        return
+    }
+    s.move_to(x0, y0 - width / 2.0)
+    s.line_to(x1, y0 - width / 2.0)
+    s.line_to(x1, y0 + width / 2.0)
+    s.line_to(x0, y0 + width / 2.0)
+    s.close()
+}
+
+/// Letters that the font has as pictures.
+priv fn Painter.add_pictures(mut p: Painter, mut s: Letters, mut fonts: Fonts, pages: Pages, x: f32, y: f32, run: Run, from: u32, to: u32) needs { std.sys.Fs } {
+    let k = run.font.to_u64()
+    let pen = x
+    for n in 0..to - from {
+        let g = pages.glyphs[(if run.level & 1 == 1 { to - 1 - n } else { from + n }).to_u64()]
+        let at = pen + g.dx
+        pen += g.advance
+        if g.flags & GLYPH_BLANK != 0 || fonts.set.open[k].glyph_layers(g.id.to_u32()).len() > 0 {
+            continue
+        }
+        if fonts.set.open[k].glyph_picture(g.id.to_u32()) is .Some(q) {
+            let num = p.glyph_image(fonts, run.font, g.id.to_u32(), q)
+            if num != 0 {
+                s.pictures.push((num, Rect { x: at + q.x * run.size, y: y + g.dy - q.top * run.size, w: q.width * run.size, h: q.height * run.size }))
+            }
+        }
+    }
+}
+
+priv fn is_below(doc: Doc, node: u32, above: u32) -> bool {
+    let at = node
+    while at != 0 {
+        if at == above {
+            return true
+        }
+        at = doc.nodes[at.to_u64()].parent
+    }
+    false
+}
+
+/// Writes glyphs that are not painted, for readers to find.
+pub fn Painter.unseen_glyphs(mut p: Painter, mut fonts: Fonts, pages: Pages, x: f32, y: f32, run: Run, from: u32, to: u32) needs { std.sys.Fs } {
+    if fonts.set.open[run.font.to_u64()].coloured {
+        p.end_text()
+        let pen = x
+        for n in 0..to - from {
+            let i = if run.level & 1 == 1 { to - 1 - n } else { from + n }
+            let g = pages.glyphs[i.to_u64()]
+            if g.flags & GLYPH_BLANK == 0 {
+                p.unseen_text(mut fonts, pages, pen + g.dx, y + g.dy, run, i, from, to, g.advance)
+            }
+            pen += g.advance
+        }
+        return
+    }
+    p.ghostly = true
+    p.plain_glyphs(fonts, pages, x, y, Run { embolden: false, ..run }, from, to, BLACK)
+    p.ghostly = false
+}

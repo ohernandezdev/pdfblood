@@ -7,7 +7,7 @@ const { PdfbloodError, UsageError, PartialError, parse, errorOf, sizeOf, viewOf 
 /** @typedef {import('../index').Message} Message */
 /** @typedef {import('../index').RunOptions} RunOptions */
 /** @typedef {{ memory: WebAssembly.Memory, blood_alloc: (size: number, align: number) => number, blood_free: (at: number, size: number) => void,
- *   pdfblood_run: (at: number, size: number) => number, __blood_last_trap_ptr?: () => number, __wasm_call_ctors?: () => void }} Engine */
+ *   pdfblood_run: (at: number, size: number) => bigint, pdfblood_size: (answer: bigint) => number, pdfblood_take: (answer: bigint, at: number, size: number) => number, __blood_last_trap_ptr?: () => number, __wasm_call_ctors?: () => void }} Engine */
 /** @typedef {{ compile: () => Promise<WebAssembly.Module> | WebAssembly.Module, pages: number, most: number, whole?: number }} Place `pages`: what the module
  *   begins with, of 64 KiB; `most`: how many bytes it may grow to when the caller does not say; `whole`: how many it and the files that go in may
  *   take together, where the place ends a program that takes more */
@@ -166,18 +166,19 @@ module.exports = (place) => {
         memory.set(part, end)
         end += part.length
       }
-      const answer = engine.pdfblood_run(start, request.size) >>> 0
-      if (answer === 0) throw new NoMemory()
+      const answer = engine.pdfblood_run(start, request.size)
+      engine.blood_free(start, request.size)
+      const size = engine.pdfblood_size(answer) >>> 0
+      const room = engine.blood_alloc(size, 16) >>> 0
+      if (room === 0 || engine.pdfblood_take(answer, room, size) === 0) throw new NoMemory()
       const view = new DataView(engine.memory.buffer)
-      const size = view.getUint32(answer, true)
-      for (let from = answer + 4; from < answer + 4 + size;) {
+      for (let from = room; from < room + size;) {
         const length = view.getUint32(from, true)
         // a piece of memory of its own: that of the engine goes on to the next call
         answers.push(new Uint8Array(engine.memory.buffer, from + 4, length).slice())
         from += 4 + length
       }
-      engine.blood_free(answer, size + 4)
-      engine.blood_free(start, request.size)
+      engine.blood_free(room, size)
     } catch (cause) {
       // Whatever went wrong inside, this instance is not used again: the next call gets one that is as new.
       ready = null

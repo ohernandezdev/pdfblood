@@ -987,7 +987,11 @@ priv fn Painter.svg_html(mut p: Painter, doc: Doc, styles: Styles, images: Image
     let on = std.mem.replace(mut p.hits_on, false)
     let links: Vec<u8> = []
     let layers: Vec<LayerKept> = []
+    let end = p.items_end
+    // the items here have numbers of their own
+    let unseen = std.mem.replace(mut p.unseen, Map.new())
     for page in pages.pages {
+        p.items_end = page.to.to_u64()
         for k in page.from.to_u64()..page.to.to_u64() {
             if pages.items[k] is .Layer { style: whose, .. } && whose == styles.of_node[n.to_u64()] {
                 // its opacity and its transforms are those of the element, which are there already
@@ -1008,6 +1012,8 @@ priv fn Painter.svg_html(mut p: Painter, doc: Doc, styles: Styles, images: Image
         p.end_layer(mut layers)
     }
     p.end_text()
+    p.items_end = end
+    p.unseen = unseen
     p.hits_on = on
     p.parts -= 1
     p.area = area
@@ -1017,7 +1023,7 @@ priv fn Painter.svg_html(mut p: Painter, doc: Doc, styles: Styles, images: Image
 }
 
 @inline
-priv fn is_identity(m: pdfblood.Matrix) -> bool {
+pub fn is_identity(m: pdfblood.Matrix) -> bool {
     m.a == 1.0 && m.b == 0.0 && m.c == 0.0 && m.d == 1.0 && m.e == 0.0 && m.f == 0.0
 }
 
@@ -1616,7 +1622,7 @@ priv fn Painter.svg_mask(mut p: Painter, doc: Doc, styles: Styles, images: Image
     p.svg_children(doc, styles, images, loader, mut fonts, node, SvgSpace { used: false, depth: z.depth + 8, ..z }, mut notes)
     p.end_text()
     let content = std.mem.take(mut p.ink.out)
-    let state = p.soft_mask(content, false)
+    let state = p.soft_mask(content, false, false)
     p.ink = outer
     p.page_matrix = outside
     p.ink.name(.State, state)
@@ -1843,31 +1849,8 @@ priv fn Painter.rich_glyphs(mut p: Painter, doc: Doc, styles: Styles, images: Im
         return
     }
     p.svg_left -= cost
-    let scale = run.size.to_f64() / std.f64.max(fonts.set.open[k].layout.face.units.to_f64(), 1.0)
     let s = SvgPath {}
-    let pen = x.to_f64()
-    for i in 0..to - from {
-        let g = pages.glyphs[(if run.level & 1 == 1 { to - 1 - i } else { from + i }).to_u64()]
-        let gx = pen + g.dx.to_f64()
-        let gy = y.to_f64() + g.dy.to_f64()
-        pen += g.advance.to_f64()
-        if g.flags & GLYPH_BLANK != 0 {
-            continue
-        }
-        let steps = fonts.set.open[k].drawn(g.id.to_u32())
-        let j: u64 = 0
-        while j < steps.len() {
-            let kind = steps[j].to_u64()
-            let n: u64 = if kind == 2 { 3 } else if kind == 3 { 0 } else { 1 }
-            s.ops.push(if kind == 0 { 'm' } else if kind == 1 { 'l' } else if kind == 2 { 'c' } else { 'z' })
-            for q in 0..n {
-                let up = steps[j + 2 + 2 * q] * scale
-                s.points.push((gx + steps[j + 1 + 2 * q] * scale + if run.slant { up * 0.25 } else { 0.0 }).to_f32())
-                s.points.push((gy - up).to_f32())
-            }
-            j += 1 + 2 * n
-        }
-    }
+    s.add_letters(mut fonts, pages, x, y, run, from, to)
     let how = SvgStyle { fill_evenodd: false, marker_start: 0, marker_mid: 0, marker_end: 0, ..paint }
     let on = std.mem.replace(mut p.hits_on, false)
     if s.ops.len() > 0 {

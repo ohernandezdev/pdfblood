@@ -16,7 +16,7 @@ import urllib.request
 import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-OUT = ROOT / "src" / "data"
+OUT = ROOT / "pdfdata" / "src"
 HTML = "https://html.spec.whatwg.org/entities.json"
 ENCODING = "https://encoding.spec.whatwg.org/"
 DIGESTS = {
@@ -109,7 +109,7 @@ def wide_encodings(cache: pathlib.Path) -> str:
     """The indexes of the encodings with several bytes for a character. In each, a number (the pointer) leads to a character. Kept is how far
     each character lies from the one before it, NO_STEP for none: first the high bytes of all, then the low ones, packed. Only those of Big5
     go beyond 16 bits; there a third part says so."""
-    text = HEADER + f"namespace pdfblood.html\n\npub const NO_STEP: u16 = {NO_STEP}\n"
+    text = HEADER + f"namespace pdfdata\n\npub const NO_STEP: u16 = {NO_STEP}\n"
     for name in ("jis0208", "jis0212", "gb18030", "big5", "euc-kr"):
         rows = {}
         for line in fetch(cache, f"index-{name}.txt", ENCODING + f"index-{name}.txt").decode().splitlines():
@@ -194,7 +194,7 @@ accent-color appearance letter-spacing word-spacing text-align text-align-last t
 text-transform word-break word-wrap overflow-wrap line-break hyphens tab-size widows orphans border-collapse border-spacing caption-side
 empty-cells list-style list-style-type list-style-position list-style-image quotes text-shadow text-overflow
 text-decoration text-decoration-line text-decoration-style text-decoration-color text-decoration-thickness text-underline-offset
-text-underline-position 
+text-underline-position text-fill-color line-clamp box-orient container container-type container-name
 background-color background-image background-position background-position-x background-position-y background-size background-repeat
 background-attachment background-origin background-clip background-blend-mode box-shadow transform transform-origin transform-box vector-effect rotate scale translate
 transform-style perspective object-fit object-position aspect-ratio box-decoration-break
@@ -213,8 +213,8 @@ animation-play-state pointer-events user-select will-change scroll-behavior scro
 scroll-padding-top scroll-snap-type scroll-snap-align overscroll-behavior overscroll-behavior-x overscroll-behavior-y touch-action resize
 caret-color color-scheme print-color-adjust color-adjust forced-color-adjust text-size-adjust tap-highlight-color
 overflow-scrolling font-smoothing osx-font-smoothing backface-visibility image-rendering shape-rendering color-interpolation
-interpolation-mode speak content-visibility container container-type container-name scrollbar-width scrollbar-color
-scrollbar-gutter overflow-anchor zoom behavior line-clamp box-orient supported-color-schemes field-sizing enable-background
+interpolation-mode speak content-visibility scrollbar-width scrollbar-color
+scrollbar-gutter overflow-anchor zoom behavior supported-color-schemes field-sizing enable-background
 high-contrast-adjust -webkit-progress-inner-element -webkit-progress-bar -webkit-progress-value -webkit-meter-inner-element -webkit-meter-bar -webkit-meter-optimum-value
 -webkit-meter-suboptimum-value -webkit-meter-even-less-good-value text-rendering overflow-style text-stroke animation-timeline view-transition-name nav-index ime-mode math-style text-decoration-skip-ink text-decoration-skip font-smooth font-synthesis-weight font-optical-sizing-settings page-policy -webkit-input-placeholder"""
 WORDS = """non-scaling-stroke fill-box stroke-box view-box markers inherit initial unset revert revert-layer none auto normal contents block inline inline-block flow-root flow list-item inline-flex
@@ -252,7 +252,7 @@ root first-child last-child only-child nth-child nth-last-child first-of-type la
 nth-last-of-type empty is where has matches any lang any-link visited active focus focus-visible focus-within enabled
 read-only read-write scope optional defined before after first-line first-letter backdrop selection placeholder-shown indeterminate
 default valid invalid in-range out-of-range user-valid user-invalid host fullscreen of even odd n blank
-import media-rule supports layer font-face keyframes namespace counter-style container-rule property starting-style initial-value inherits syntax
+import media-rule supports layer font-face keyframes namespace counter-style scroll-state property starting-style initial-value inherits syntax
 top-left-corner top-left top-center top-right top-right-corner right-top right-middle right-bottom bottom-right-corner bottom-right
 bottom-center bottom-left bottom-left-corner left-bottom left-middle left-top pages marks bleed crop cross page-orientation
 px pt pc in cm mm q em rem ex rex ch rch cap ic lh rlh vw vh vmin vmax vi vb svw svh lvw lvh dvw dvh cqw cqh cqi cqb cqmin cqmax deg
@@ -263,7 +263,7 @@ inverted-colors max-device-height min-device-height max-device-pixel-ratio min-d
 prefers-reduced-transparency selector view-transition -webkit-keyframes auto-flow -webkit-any -webkit-any-link context-fill context-stroke flat horizontal-tb inline-start inline-end justify-all legacy ltr rtl masonry on off overlay slice
 -webkit-baseline-middle -webkit-box -webkit-inline-box -webkit-center -webkit-left -webkit-right -webkit-fill-available
 -webkit-fit-content -webkit-min-content -webkit-max-content -webkit-flex -webkit-inline-flex -webkit-isolate -webkit-sticky
--webkit-xxx-large -webkit-match-parent hanging-punctuation each-line full-width manual-break strict loose use-script static-position center-word edge-only pi e infinity nan"""
+-webkit-xxx-large -webkit-match-parent hanging-punctuation each-line full-width manual-break strict loose use-script static-position center-word edge-only pi e infinity nan vertical horizontal block-axis inline-axis"""
 COLORS = """aliceblue f0f8ff antiquewhite faebd7 aqua 00ffff aquamarine 7fffd4 azure f0ffff beige f5f5dc bisque ffe4c4 black 000000
 blanchedalmond ffebcd blue 0000ff blueviolet 8a2be2 brown a52a2a burlywood deb887 cadetblue 5f9ea0 chartreuse 7fff00
 chocolate d2691e coral ff7f50 cornflowerblue 6495ed cornsilk fff8dc crimson dc143c cyan 00ffff darkblue 00008b darkcyan 008b8b
@@ -321,7 +321,7 @@ def atoms() -> str:
     constants["COLOR_FIRST"], constants["COLOR_LAST"] = first, len(names)
     values = ", ".join(f"0x{v}ff" for v in pairs[1::2])
     text = "// Generated by scripts/gen_html_data.py; do not edit. Names with a fixed atom, in the order of their numbers.\n"
-    text += "namespace pdfblood.html\n\n"
+    text += "namespace pdfdata\n\n"
     text += "".join(f"pub const {name}: u32 = {number}\n" for name, number in constants.items())
     text += f"\npub const FIXED_ATOMS: [str; {len(names)}] = [\n"
     line = "   "
@@ -340,7 +340,7 @@ def main() -> None:
     parser.add_argument("--cache", type=pathlib.Path, default=ROOT / "build" / "data-cache")
     args = parser.parse_args()
     args.cache.mkdir(parents=True, exist_ok=True)
-    text = HEADER + "namespace pdfblood.html\n\n"
+    text = HEADER + "namespace pdfdata\n\n"
     text += entities(fetch(args.cache, "entities.json", HTML)) + "\n" + encodings(args.cache)
     (OUT / "html_tables.blood").write_text(text)
     (OUT / "html_encodings.blood").write_text(wide_encodings(args.cache))

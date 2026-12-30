@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes src/data/webp.blood: the probabilities and quantizer steps of VP8, the lossy half of WebP, from the text of RFC 6386.
+"""Writes pdfdata/src/webp.blood: the probabilities and quantizer steps of VP8, the lossy half of WebP, from the text of RFC 6386.
 
   python3 -I scripts/gen_webp_data.py [--cache DIR]
 """
@@ -53,13 +53,13 @@ def main() -> None:
     if hashlib.sha256(data).hexdigest() != DIGEST:
         sys.exit("rfc6386.txt: unexpected digest")
     text = data.decode("latin-1")
-    source = HEADER.replace("gen_data", "gen_webp_data") + "namespace pdfblood.webp\n"
+    source = HEADER.replace("gen_data", "gen_webp_data") + "namespace pdfdata\n"
     for name, ours, count, about in TABLES:
         source += f"\n/// {about}\n" + byte_const(ours, bytes(numbers(text, name, count))).replace("const ", "pub const ", 1)
     for name, ours, about in STEPS:
         steps = b"".join(n.to_bytes(2, "big") for n in numbers(text, f"{name}", 128))
         source += f"\n/// {about}\n" + byte_const(ours, steps).replace("const ", "pub const ", 1)
-    (ROOT / "src" / "data" / "webp.blood").write_text(source)
+    (ROOT / "pdfdata" / "src" / "webp.blood").write_text(source)
     print(f"{len(source)} characters")
 
 

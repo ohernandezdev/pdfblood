@@ -281,6 +281,20 @@ def blame() -> None:
         check(f"and those files, after {len(before)}", p.returncode == 0 and err == b"" and [r["file"] for r in records[len(before) + 1 :]] == [medium] * 8 and not any(r["error"] for r in records), (p.returncode, err))
 
 
+def chart() -> None:
+    """A chart draws its mark once for each point, and there can be tens of thousands: all are read, and so is what follows them."""
+    mark = stream(b"0 0 m 1 0 1 1 0 1 c h f", b"/Type /XObject /Subtype /Form /BBox [0 0 1 1] ")
+    for points, status in ((25_000, 0), (700_000, 6)):
+        body = zlib.compress(b"q " + b".01 0 0 .01 0 0 cm /M Do " + b"/M Do " * (points - 1) + b"Q BT /F1 9 Tf 20 100 Td (after the chart) Tj ET")
+        path = write("chart.pdf", pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [4 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+                                       b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+                                       b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> /XObject << /M 6 0 R >> >> >>",
+                                       stream(body, b"/Filter /FlateDecode "), mark]))
+        for command in ("text", "markdown"):
+            code, out, err = run(command, path)
+            check(f"{command} of a chart of {points} marks", code == status and "after the chart" in out and ("a limit was reached" in err) == (status == 6), (code, out[:200], err))
+
+
 def faults() -> None:
     """A process that dies while it reads takes nothing of the other files with it, and what is out is not written twice."""
     crowd = stream(zlib.compress(b"BT /F1 2 Tf " + b"".join(b"1 0 0 1 %d %d Tm (%d) Tj " % (i * 7 % 200, i * 13 % 199, i % 97) for i in range(120_000)) + b"ET"), b"/Filter /FlateDecode ")
@@ -710,6 +724,7 @@ def main() -> None:
             ceiling()
         finally:
             os.sched_setaffinity(0, all_of_them)
+    chart()
     faults()
     halves()
     blame()

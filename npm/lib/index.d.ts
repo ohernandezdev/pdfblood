@@ -111,6 +111,8 @@ export type LinkMode = 'web' | 'all' | 'none'
 export interface MarkdownOptions extends TableSettings {
   /** `'web'` unless something else is given. */
   links?: LinkMode | undefined
+  /** `false` leaves out the stars of bold and italic text. */
+  emphasis?: boolean | undefined
 }
 
 export interface InspectOptions {
@@ -469,6 +471,8 @@ export interface ReadOptions extends RunOptions {
   maxBytes?: number | undefined
   /** `'web'` unless something else is given. */
   links?: LinkMode | undefined
+  /** `false` leaves out the stars of bold and italic text. */
+  emphasis?: boolean | undefined
 }
 
 /** A file as Markdown for a reader with little room, such as a coding agent: as much as fits, an outline of the rest, and the
@@ -623,6 +627,13 @@ export interface HtmlOptions {
   landscape?: boolean | undefined
   /** One to four lengths as in CSS: `'20mm 15mm'`. */
   margin?: string | undefined
+  /** Prints the content larger or smaller, from 0.1 to 2; the margins stay. */
+  scale?: number | undefined
+  /** A piece of HTML for the top of every page, over its margin. Elements with the class `pageNumber`, `totalPages`, `title` or `date` are
+   * filled in. Each text needs a `font-size`: without one it has a single pixel, as in Puppeteer. */
+  header?: string | undefined
+  /** The same for the foot of every page. */
+  footer?: string | undefined
   /** Writes the structure of the page into the PDF, for screen readers: headings, lists, tables, links, words of pictures. */
   tagged?: boolean | undefined
   /** The same, and the file keeps to the standard PDF/UA-1. A page that lacks what this needs, such as a title, is refused, and the error says why. */

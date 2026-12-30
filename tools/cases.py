@@ -8,6 +8,7 @@ differs, with `--compat pdfplumber`.
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import unicodedata
@@ -386,7 +387,7 @@ def layout_model_cases() -> None:
     for r in range(6):
         for word in (f"name{r}", f"{r}1", f"{r}2", f"last{r}"):
             check(f"M3 {word} kept", "\n".join(out).count(word) == 1, out)
-    in_order("M4", blocks("M4-headings"), ["# Manual", "## 1. First part", "One ", "### 1.1 Details", "Two ", "Run-in title of a paragraph that is long enough to fill the whole of the first line and more. The text",
+    in_order("M4", blocks("M4-headings"), ["# Manual", "## 1. First part", "One ", "### 1.1 Details", "Two ", "**Run-in title of a paragraph that is long enough to fill the whole of the first line and more.** The text",
                                            "## 2. Second part", "```\nint f(int x) {        // one\n    return x + 1;     // two\n}                     // end\n```", "Three ", "\\* a note"])
     in_order("M5", blocks("M5-initial"), ["This ", "Name of the firm", "12 Street of the long address line", "City", "Country"])
     in_order("M6", blocks("M6-turned"), ["# Table on its side", "| r0c0 | r0c1 | r0c2 |\n| --- | --- | --- |\n| r1c0 ", "Under "])
@@ -413,6 +414,11 @@ def layout_model_cases() -> None:
     in_order("M13", [b.lstrip("# ") for b in blocks("M13-named-sections")], ["7.1 ", "Text1 ", "Photo A", "7.2 ", "Text2 ", "Photo B", "7.3 ", "Text3 ", "Photo C"])
     out = "".join(blocks("M15-tiers"))
     check("M15 order", "".join(c for c in out if c in "一二三四五六七八") == "一二三四五六七八", out)
+    out = blocks("M19-scan-face")
+    check("M19 one column after the other", [b.split()[0] for b in out if b.startswith(("Left", "Right"))] == ["Left", "Right"] and not any("Left" in b and "Right" in b for b in out), out)
+    check("M19 no listing", not any("```" in b for b in out), out)
+    out = "\n".join(blocks("M20-typed-columns"))
+    check("M20 a remark stays beside its line", all(re.search(rf"load r{i}, .*; remark{i} says", out) for i in range(12)), out)
     in_order("M16", blocks("M16-shadow"), ["# Spring Newsletter", "Once "])
     check("M16 once", "".join(blocks("M16-shadow")).count("Newsletter") == 1, "")
     in_order("M14", blocks("M14-numbered-notes"), [f"{n} Note{n} " for n in range(1, 16)])

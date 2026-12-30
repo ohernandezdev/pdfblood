@@ -1,0 +1,247 @@
+// The header and the footer that the user gives as pieces of HTML, as in Puppeteer: a small page of its own that is laid out for every
+// page of paper, with its number in it, and painted over what stands there.
+namespace pdfblood.html
+
+/// Where the two stand, and how. The names and measures are those of Chromium, whose templates people bring along: they set the padding of
+/// `#header` to 0, and give each piece of text its size, as without one it has a single pixel.
+const RUNNING_PAGE: str = """
+    <!DOCTYPE html><head><style>
+    html, body { height: 100%; margin: 0 }
+    body { display: flex; flex-direction: column; font: 1px system-ui }
+    #header, #footer { display: flex; flex: none }
+    #header { align-items: flex-start; padding-top: 15pt }
+    #footer { align-items: flex-end; padding-bottom: 15pt }
+    #content { flex: auto }
+    </style></head><body><div id="header"></div><div id="content"></div><div id="footer"></div></body>
+    """
+
+pub struct Running {
+    doc: Doc
+    styles: Styles
+    images: Images
+    loader: Loader
+    /// The texts that show the number of the page, and how long `doc.text` is without them.
+    numbers: Vec<u32> = []
+    plain: u64 = 0
+    /// What `Fonts` knows of its styles while it works on the page itself.
+    known: KnownStyles
+    /// As it was laid out last, for a page of this size.
+    pages: Pages = Pages {}
+    width: f32 = 0.0
+    height: f32 = 0.0
+    /// `Painter.pictures` for its pictures.
+    pictures: Vec<Pictured> = []
+}
+
+/// Copies what stands in `from` of another tree to the end of `to`.
+priv fn Doc.graft(mut d: Doc, to: u32, other: Doc, from: u32) {
+    // pairs of a node there and its parent here
+    let waiting: Vec<(u32, u32)> = []
+    let c = other.nodes[from.to_u64()].last
+    while c != 0 {
+        waiting.push((c, to))
+        c = other.nodes[c.to_u64()].prev
+    }
+    while waiting.len() > 0 {
+        let (n, parent) = waiting[waiting.len() - 1]
+        waiting.truncate(waiting.len() - 1)
+        let node = other.nodes[n.to_u64()]
+        if node.kind == .Text {
+            let at = d.text.len().to_u32()
+            d.text.push_bytes(other.text_of(n))
+            let _ = d.append(parent, Node { kind: .Text, space: node.space, a: at, b: node.b, line: node.line })
+            continue
+        }
+        if node.kind != .Element {
+            continue
+        }
+        let first = d.attrs.len().to_u32()
+        for i in node.a.to_u64()..(node.a + node.b).to_u64() {
+            let a = other.attrs[i]
+            let at = d.text.len().to_u32()
+            d.text.push_bytes(other.text.view_of()[a.from.to_u64()..(a.from + a.len).to_u64()])
+            let name = d.atoms.add(other.atoms.name(a.name))
+            d.attrs.push(Attr { name, from: at, len: a.len })
+        }
+        let tag = d.atoms.add(other.atoms.name(node.tag))
+        let made = d.append(parent, Node { kind: .Element, space: node.space, tag, a: first, b: node.b, line: node.line })
+        let k = node.last
+        while k != 0 {
+            waiting.push((k, made))
+            k = other.nodes[k.to_u64()].prev
+        }
+    }
+}
+
+/// Whether `name` is one of the classes of an element; in capitals and small letters as it is written.
+priv fn Doc.has_class(d: Doc, n: u32, name: str) -> bool {
+    let value = d.attr(n, ATTR_CLASS)
+    let from: u64 = 0
+    while from < value.len() {
+        let to = from
+        while to < value.len() && !is_blank(value[to]) {
+            to += 1
+        }
+        if value[from..to].eq(name) {
+            return true
+        }
+        from = to + 1
+    }
+    false
+}
+
+/// Puts the date, the title and the numbers into the elements with these classes.
+priv fn Running.fill(mut r: Running, date: str, title: str, total: u64, mut notes: Notes) {
+    let count = r.doc.nodes.len()
+    for n in 1..count {
+        if r.doc.nodes[n].kind != .Element || r.doc.nodes[n].b == 0 {
+            continue
+        }
+        let node = n.to_u32()
+        let number = r.doc.has_class(node, "pageNumber")
+        let text: str = ""
+        if number {
+            text = "0"
+        } else if r.doc.has_class(node, "totalPages") {
+            text = "$total"
+        } else if r.doc.has_class(node, "title") {
+            text = title.clone()
+        } else if r.doc.has_class(node, "date") {
+            text = date.clone()
+            if date.len() == 0 {
+                notes.add(.Unsupported, "the date of today is not known here, so class 'date' stays empty", "", r.doc.nodes[n].line)
+            }
+        } else if r.doc.has_class(node, "url") {
+            notes.add(.Unsupported, "class 'url' stays empty: a page that is a file has no address that is of use to a reader", "", r.doc.nodes[n].line)
+        } else {
+            continue
+        }
+        r.doc.nodes[n].first = 0
+        r.doc.nodes[n].last = 0
+        let made = r.doc.append_text(node, text)
+        if number {
+            r.numbers.push(made)
+        }
+    }
+    r.plain = r.doc.text.len()
+}
+
+/// Reads the two pieces and works out their styles. `first` is the first page of the document, `total` how many there are.
+pub fn make_running(header: [u8], footer: [u8], options: PageOptions, info: DocInfo, first: Page, total: u64, mut fonts: Fonts, mut notes: Notes) -> Running needs { std.sys.Fs, std.sys.Env } {
+    let said = Notes {}
+    let doc = parse_html_seeded(RUNNING_PAGE, false, std.sys.Fs.temp_seed("pdfblood").1)
+    let loader = Loader.new(options.folder, options.nameless, options.allowed)
+    let body: u32 = 0
+    for n in 1..doc.nodes.len() {
+        if doc.nodes[n].tag == TAG_BODY {
+            body = n.to_u32()
+        }
+    }
+    let places: [u32; 2] = [doc.nodes[body.to_u64()].first, doc.nodes[body.to_u64()].last]
+    let pieces: [[u8]; 2] = [header, footer]
+    for i in 0u64..2 {
+        let read = read_text(pieces[i], .Page, .None, .None)
+        loader.page_kind = read.kind
+        read.tell(if i == 0 { "the header" } else { "the footer" }, "", read.bad > 0, mut said)
+        let part = parse_fragment(read.text, "div", .Html, false)
+        doc.graft(places[i], part, part.nodes[0].first)
+    }
+    let r = Running { doc, styles: Styles.new(), images: Images {}, loader, known: fonts.set_aside() }
+    r.fill(options.date, info.title, total, mut said)
+    let css = Css.new()
+    let own = PageOptions { width: first.width, height: first.height, fixed_paper: true, margin: [0.0, 0.0, 0.0, 0.0], fixed_margin: true, scale: 1.0, zoom: 0.0, ..options.clone() }
+    let nothing = DocInfo {}
+    let rules = read_sheets(mut r.doc, own, mut css, mut r.loader, mut nothing, mut said)
+    let problems: Vec<(str, Notes)> = []
+    let faces = load_faces(rules, mut r.loader, mut problems)
+    fonts.add_faces(faces, r.loader, mut said)
+    r.styles = cascade(mut r.doc, mut css, move rules, mut r.loader, mut r.images, mut fonts, mut said)
+    let mine = fonts.set_aside()
+    style_drawings(mut r.images, mut r.loader, mut fonts, mut said)
+    fonts.take_back(move mine)
+    fonts.prepare(r.doc, r.styles)
+    r.swap(mut fonts)
+    r.tell(said, mut notes)
+    r
+}
+
+/// What `Fonts` knows of the page and what it knows of these pieces change places.
+priv fn Running.swap(mut r: Running, mut fonts: Fonts) {
+    let now = fonts.set_aside()
+    fonts.take_back(std.mem.replace(mut r.known, now))
+}
+
+/// Hands on what there is to say, with the place where it is.
+priv fn Running.tell(r: Running, said: Notes, mut notes: Notes) {
+    for n in said.list {
+        for _ in 0..n.count {
+            notes.add(n.kind, if n.file.len() == 0 { "in the header or footer: ${n.text}" } else { n.text }, n.file, n.line)
+        }
+    }
+}
+
+/// Lays both out for page `number`, from 1. Without its number in them, pages of one size share theirs.
+pub fn Running.lay(mut r: Running, number: u64, width: f32, height: f32, mut fonts: Fonts, mut notes: Notes) needs { std.sys.Fs } {
+    let known = r.pages.pages.len() > 0
+    if known && r.numbers.len() == 0 && r.width == width && r.height == height {
+        return
+    }
+    r.doc.text.truncate(r.plain)
+    let at = r.doc.text.len().to_u32()
+    r.doc.text.push_str("$number")
+    for n in r.numbers {
+        r.doc.nodes[n.to_u64()].a = at
+        r.doc.nodes[n.to_u64()].b = r.doc.text.len().to_u32() - at
+    }
+    r.swap(mut fonts)
+    let said = Notes {}
+    let l = lay_out_with(r.doc, r.styles, r.images, mut fonts, mut said, LayoutOptions { screen_width: width.to_f64(), screen_height: height.to_f64(), paint: true })
+    r.swap(mut fonts)
+    if !known {
+        r.tell(said, mut notes)
+    }
+    r.pages = std.mem.replace(mut l.out, Pages {})
+    let count = r.pages.items.len().to_u32()
+    r.pages.pages = [Page { width, height, from: 0, to: count, area: Rect { x: 0.0, y: 0.0, w: width, h: height } }]
+    r.width = width
+    r.height = height
+}
+
+/// Paints both over the page that is open. In a tagged PDF they are marked as what comes again on every page, and their links are left out,
+/// as those need a place among the tags.
+pub fn Painter.running(mut p: Painter, mut r: Running, mut fonts: Fonts, tagged: bool, mut links: Vec<u8>, mut notes: Notes) needs { std.sys.Fs } {
+    if tagged {
+        p.begin_mark(MARK_PAGE, false)
+    }
+    p.end_text()
+    p.ink.save()
+    r.swap(mut fonts)
+    // whatever goes by numbers of nodes, pictures and items is of the page itself
+    let pictures = std.mem.replace(mut p.pictures, std.mem.take(mut r.pictures))
+    let ids = std.mem.take(mut p.ids)
+    let ready = std.mem.replace(mut p.ids_ready, false)
+    let unseen = std.mem.replace(mut p.unseen, Map.new())
+    let area = std.mem.replace(mut p.area, r.pages.pages[0].area)
+    p.parts += 1
+    let layers: Vec<LayerKept> = []
+    p.items_end = r.pages.items.len()
+    for k in 0..r.pages.items.len() {
+        if r.pages.items[k] is .Link { target, .. } && (tagged || r.pages.targets[target.to_u64()].url.len() == 0) {
+            continue
+        }
+        p.item(r.doc, r.styles, r.images, r.loader, mut fonts, r.pages, k, [], mut links, mut layers, mut notes)
+    }
+    while layers.len() > 0 {
+        p.end_layer(mut layers)
+    }
+    p.end_text()
+    p.parts -= 1
+    p.area = area
+    p.unseen = unseen
+    p.ids_ready = ready
+    p.ids = ids
+    r.pictures = std.mem.replace(mut p.pictures, pictures)
+    r.swap(mut fonts)
+    p.ink.restore()
+    p.end_mark()
+}
