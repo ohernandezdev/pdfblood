@@ -725,6 +725,13 @@ def main():
         # what `overflow` says on the body is about the page: its margins still meet those of its content
         pair = [places(f"<style>@page{{size:600px 800px;margin:0}}body{{margin:0;position:relative;{o}}}p{{margin:30px 0}}i{{position:absolute;top:100px}}</style><p>flow<i>placed</i>") for o in ("overflow:hidden", "")]
         check("overflow of the body", pair[0] == pair[1], pair)
+        # letters with an outline are filled, then drawn along their edges, and are one text
+        for style, mode in (("color:#fff;-webkit-text-stroke:2px #06c", b"2 Tr"), ("color:transparent;-webkit-text-stroke:thin red", b"1 Tr"), ("-webkit-text-stroke-width:3px", b"2 Tr"), ("-webkit-text-stroke:0 red", b""), ("-webkit-text-stroke:red", b"")):
+            r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<!DOCTYPE html><title>T</title><p style='{style}'>Outline".encode())
+            data = (folder / "o.pdf").read_bytes()
+            data += b"".join(unpacked(data))
+            text = run(args.binary, "text", folder / "o.pdf").stdout
+            check(f"outlined letters: {style}", r.returncode == 0 and not r.stderr and (mode in data if mode else b" Tr" not in data) and text.count(b"Outline") == 1, (r.returncode, r.stderr, text))
         # upright text needs the room of its lines and not of their length
         upright = "<style>@page{size:400px 600px;margin:0}body{margin:0}div{position:absolute;right:4px;top:20px;writing-mode:%s}</style><p>word<div>as long as the page is wide and a good deal longer than that, all in one line</div>"
         plain = places("<style>@page{size:400px 600px;margin:0}body{margin:0}</style><p>word")

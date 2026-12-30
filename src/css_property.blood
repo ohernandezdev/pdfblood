@@ -120,7 +120,7 @@ priv fn side_of(prop: u32) -> u64 {
 pub fn is_inherited(prop: u32) -> bool {
     match prop {
         W_COLOR | W_FONT_FAMILY | W_FONT_SIZE | W_FONT_WEIGHT | W_FONT_STYLE | W_FONT_STRETCH | W_FONT_VARIANT_CAPS | W_FONT_VARIANT_NUMERIC | W_FONT_VARIANT_LIGATURES | W_FONT_FEATURE_SETTINGS | W_FONT_KERNING | W_LINE_HEIGHT => true
-        W_LETTER_SPACING | W_WORD_SPACING | W_TEXT_ALIGN | W_TEXT_ALIGN_LAST | W_TEXT_INDENT | W_WHITE_SPACE | W_WHITE_SPACE_COLLAPSE | W_TEXT_WRAP_MODE | W_TEXT_WRAP_STYLE | W_TEXT_TRANSFORM | W_WORD_BREAK | W_OVERFLOW_WRAP | W_LINE_BREAK | W_HYPHENS | W_ACCENT_COLOR | W_TAB_SIZE | W_WRITING_MODE | W_TEXT_FILL_COLOR => true
+        W_LETTER_SPACING | W_WORD_SPACING | W_TEXT_ALIGN | W_TEXT_ALIGN_LAST | W_TEXT_INDENT | W_WHITE_SPACE | W_WHITE_SPACE_COLLAPSE | W_TEXT_WRAP_MODE | W_TEXT_WRAP_STYLE | W_TEXT_TRANSFORM | W_WORD_BREAK | W_OVERFLOW_WRAP | W_LINE_BREAK | W_HYPHENS | W_ACCENT_COLOR | W_TAB_SIZE | W_WRITING_MODE | W_TEXT_FILL_COLOR | W_TEXT_STROKE | W_TEXT_STROKE_WIDTH | W_TEXT_STROKE_COLOR => true
         W_DIRECTION | W_VISIBILITY | W_WIDOWS | W_ORPHANS | W_BORDER_COLLAPSE | W_BORDER_SPACING | W_CAPTION_SIDE | W_EMPTY_CELLS | W_LIST_STYLE_TYPE | W_LIST_STYLE_POSITION | W_LIST_STYLE_IMAGE | W_QUOTES | W_TEXT_SHADOW | W_TEXT_UNDERLINE_OFFSET => true
         W_FILL | W_STROKE | W_FILL_OPACITY | W_STROKE_OPACITY | W_FILL_RULE | W_CLIP_RULE | W_STROKE_WIDTH | W_STROKE_LINECAP | W_STROKE_LINEJOIN | W_STROKE_MITERLIMIT | W_STROKE_DASHARRAY | W_STROKE_DASHOFFSET | W_TEXT_ANCHOR | W_MARKER_START | W_MARKER_MID | W_MARKER_END | W_PAINT_ORDER => true
         _ => false
@@ -161,6 +161,27 @@ priv fn line_style(word: u32) -> Option<LineStyle> {
 
 pub fn is_line_style(word: u32) -> bool {
     line_style(word).is_some()
+}
+
+/// The width of the line around letters: a length, which can be a part of a pixel, or a word for some 48ths of their size, as browsers have it.
+/// Nothing is read when something else stands there.
+priv fn read_letter_line(css: Css, mut r: Span, z: Sizing) -> Option<f32> {
+    let t = css.token(r.from)
+    if t.kind == .Ident {
+        let part: f32 = match t.word {
+            W_THIN => 1.0
+            W_MEDIUM => 3.0
+            W_THICK => 5.0
+            _ => return .None
+        }
+        r.from = css.solid(r.from + 1, r.to)
+        return .Some(z.font * part / 48.0)
+    }
+    if !(t.kind is .Number | .Dimension || t.kind == .Function && t.word == W_CALC) {
+        return .None
+    }
+    let v = read_length(css, mut r, z, false)?
+    if v < 0.0 { .None } else { .Some(v) }
 }
 
 /// The width of a border: a length or a word. Whole pixels, at least one, as browsers draw them.
@@ -1056,6 +1077,27 @@ priv fn Draft.set_one(mut d: Draft, prop: u32, css: Css, mut r: Span, z: Sizing,
         W_COLOR => {
             d.text.color = read_color(css, mut r, Sizing { color: parent.color, ..z })?
             d.touched |= TOUCHED_TEXT
+        }
+        W_TEXT_STROKE | W_TEXT_STROKE_WIDTH | W_TEXT_STROKE_COLOR => {
+            d.touched |= TOUCHED_TEXT
+            let width: Option<f32> = .None
+            let color: Option<Option<u32>> = .None
+            while r.from < r.to {
+                if prop != W_TEXT_STROKE_COLOR && width.is_none() && read_letter_line(css, mut r, z) is .Some(w) {
+                    width = .Some(w)
+                } else if prop != W_TEXT_STROKE_WIDTH && color.is_none() {
+                    // as a word it is the colour of whoever inherits it
+                    color = .Some(if read_word_if(css, mut r, W_CURRENTCOLOR) { .None } else { .Some(read_color(css, mut r, z)?) })
+                } else {
+                    return .None
+                }
+            }
+            if prop != W_TEXT_STROKE_COLOR {
+                d.text.stroke = width ?? 0.0
+            }
+            if prop != W_TEXT_STROKE_WIDTH {
+                d.text.stroke_color = color ?? Option<u32>.None
+            }
         }
         W_TEXT_FILL_COLOR => {
             // as a word it stays the colour of whoever inherits it
