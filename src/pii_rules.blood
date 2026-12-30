@@ -751,6 +751,25 @@ pub struct IdForm {
     digits: u64
 }
 
+/// Whether a number is written in groups of the same length, three figures or more, and what follows is one more or the rest of one:
+/// "5527 1090" and "34" in the next line of a sentence.
+priv fn PiiText.has_even_groups(t: PiiText, from: u64, to: u64, rest: u64) -> bool {
+    let long: u64 = 0
+    let own: u64 = 0
+    for i in from..to + 1 {
+        if i < to && is_digit(t.norm[i]) {
+            own += 1
+            continue
+        }
+        if i < to && t.norm[i] != ' ' || long > 0 && own != long {
+            return false
+        }
+        long = own
+        own = 0
+    }
+    long >= 3 && rest <= long
+}
+
 /// Whether a number in a cell goes on in the next line: it has several pieces, and the line under it is a shorter rest of it.
 priv fn PiiText.goes_on(t: PiiText, from: u64, line_end: u64) -> bool {
     if t.home.len() == 0 || !is_digit(t.byte_at(line_end + 1)) {
@@ -764,7 +783,12 @@ priv fn PiiText.goes_on(t: PiiText, from: u64, line_end: u64) -> bool {
     while is_letter_or_digit(t.byte_at(end)) || t.byte_at(end) == '-' {
         end += 1
     }
-    pieces && end - line_end - 1 < line_end - from && (t.byte_at(end) == CELL_END || t.byte_at(end) == '\n')
+    let sign = t.byte_at(end)
+    // "508. Medicaid" is the next point of a list, "34." the end of a sentence
+    let next = t.byte_at(end + 1)
+    let ends = sign == CELL_END || sign == '\n' || (sign == ',' || sign == ';' || sign == ')') && next <= ' ' || sign == '.' && next < ' '
+    let goes = sign == '.' && next == ' ' || sign == ' ' && next >= 'a' && next <= 'z'
+    pieces && end - line_end - 1 < line_end - from && (ends || goes && t.has_even_groups(from, line_end, end - line_end - 1))
 }
 
 /// The end of a number that begins at a place: pieces with digits, joined by single signs. A piece of a few capitals counts

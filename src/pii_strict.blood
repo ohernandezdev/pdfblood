@@ -890,6 +890,44 @@ priv fn PiiSheet.is_month_or_state(s: PiiSheet, x: PiiLexicon, first: u64, last:
     known > 1 || known == 1 && short
 }
 
+/// Words in small letters from which on they tell the language of a page, and of one that is about nobody.
+pub const FEW_SMALL: u64 = 12
+pub const MANY_SMALL: u64 = 40
+
+/// Whether a word has no sign of an address or of a name of a field at its sides.
+priv fn PiiSheet.stands_free(s: PiiSheet, w: PiiToken) -> bool {
+    let from = w.from.to_u64()
+    let before = if from > 0 { s.t.norm[from - 1] } else { ' ' }
+    let after = s.t.byte_at(w.to.to_u64())
+    let joins = before == '.' || before == '@' || before == '/' || before == '_' || before == '-' || before == '=' || before == '&'
+    !joins && after != '@' && after != '_' && after != '/' && after != '-' && after != '=' && !(after == '.' && s.t.byte_at(w.to.to_u64() + 1) > ' ')
+}
+
+/// Whether a page is not in English. Of the words in small letters the federal list has nine in ten there, and in other languages a third
+/// to a half; under three in five is another one. A form in capitals says nothing: the names on it are in no list either. `least` is how
+/// many such words it has to have. A page of which most words are in another script is not in English whatever their number.
+pub fn PiiPage.is_foreign(p: PiiPage, least: u64) -> bool {
+    let s: PiiSheet = p.sheets[0]
+    let small: u64 = 0
+    let known: u64 = 0
+    let words: u64 = 0
+    let others: u64 = 0
+    for k in 0..s.own {
+        let w = s.tok(k)
+        if w.form & TOKEN_DIGITS != 0 || w.to - w.from < 2 {
+            continue
+        }
+        words += 1
+        others += if s.is_other_script(w) { 1 } else { 0 }
+        // not "mvandermeer" and "example" of an address on the net
+        if w.form & TOKEN_CAPITAL == 0 && s.stands_free(w) {
+            small += 1
+            known += if is_safe_word(w.hash) { 1 } else { 0 }
+        }
+    }
+    small >= least && 5 * known < 3 * small || words >= least && 2 * others > words
+}
+
 /// Whether the words of a row are a first name and a surname by the census, either way round.
 pub fn PiiSheet.is_pair_of_names(s: PiiSheet, first: u64, last: u64) -> bool {
     let given = false
@@ -918,17 +956,18 @@ pub fn Carried.learn_firms(mut c: Carried, x: PiiLexicon, s: PiiSheet) {
         }
         if firm && k > first + 1 && k - first <= 8 {
             for j in first..k {
-                if s.tok(j).to - s.tok(j).from > 2 && c.firms.len() < MOST_FIRMS {
-                    c.firms.insert(s.tok(j).hash, 1)
+                if s.tok(j).to - s.tok(j).from > 2 && !c.firms.contains(s.tok(j).hash) {
+                    if c.firms.len() < MOST_CARRIED {
+                        c.firms.insert(s.tok(j).hash, 1)
+                    } else {
+                        c.full = true
+                    }
                 }
             }
         }
         k = std.num.max(k, first + 1)
     }
 }
-
-/// Words of organisations that a file has at most.
-const MOST_FIRMS: u64 = 100_000
 
 priv fn Carried.is_of_firm(c: Carried, h: u64) -> bool {
     c.firms.contains(h)

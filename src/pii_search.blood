@@ -148,9 +148,12 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, asked: 
     }
     // what the fields of a form say of themselves
     let labels: Map<u32, str> = Map.new()
-    let values = filled_values(mut doc, tree, x, mut labels)
+    let crowded_form = false
+    let values = filled_values(mut doc, tree, x, mut labels, mut crowded_form)
     let spoken: Vec<FileText> = []
-    let limited = false
+    // pages that have more than is compared, and the first at which the memory for the whole file was full
+    let crowded: Vec<u64> = []
+    let full_at: Option<u64> = if crowded_form { .Some(NO_PAGE) } else { .None }
     let open: [Vec<OpenColumn>; 2] = [[], []]
     let years = PiiYears { made: made_year(mut doc) }
     // whether the file has numbers of persons, and is no report
@@ -178,7 +181,7 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, asked: 
         let others = readings_of(page, said_spans(page, tags, tree.pages[index].dict), mut looks, mut doc, store, mut whole)
         others_left = doc.work_left
         doc.work_left = own_left
-        limited = limited || !whole
+        let limited = !whole
         weigh_page(mut doc, mut page)
         charge_crowd(mut doc, page)
         spoken_texts(page, tree.pages[index], index, mut spoken)
@@ -206,6 +209,9 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, asked: 
             let _ = doc.spend(STEP_WORK * (steps - s.steps))
             limited = limited || s.steps == 0 && steps > 0 || s.t.cut
         }
+        if limited || sheet.is_beyond_limits() {
+            crowded.push(index)
+        }
         sheet.fill(values, index, mut hits)
         sheet.births_in_columns(x, years, mut hits)
         // here, so that whoever speaks or bears a passport is looked for in the rest of the file
@@ -218,6 +224,9 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, asked: 
         sheet.tell_minors(x, years, mut hits)
         carried.read_words(sheet.sheets[0])
         carried.learn_firms(x, sheet.sheets[0])
+        if carried.full && full_at is .None {
+            full_at = .Some(index)
+        }
         persons = persons || is_of_persons(x, sheet, hits)
         kept += sheet.size()
         // what is followed is chosen when all words of the file are known; only a page that is not kept has to say it now
@@ -299,6 +308,9 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, asked: 
             carried.doubt(x, s, report && !s.stands_out(x, hits), mut hits)
             carried.learn(x, s, hits, i.to_u32())
             carried.learn_ssns(s, hits)
+            if carried.full && full_at is .None {
+                full_at = .Some(parts[i].page)
+            }
         } else {
             wholes.push(parts[i].hits.clone())
         }
@@ -330,6 +342,9 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, asked: 
             limit = parts[i].finish(x, mut carried, years, s, q, persons, report, dates, mut hits, mut origins, mut about, mut columns, mut seen, mut out)
         } else if read is .Some(s) {
             limit = parts[i].finish(x, mut carried, years, s, q, persons, report, dates, mut hits, mut origins, mut about, mut columns, mut seen, mut out)
+        }
+        if carried.steps == 0 && full_at is .None {
+            full_at = .Some(parts[i].page)
         }
         for h in hits {
             if h.from.to_u64() < parts[i].skip {
@@ -381,9 +396,8 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, asked: 
         out.quiet_heads(q.least)
     }
     out.order_looks()
-    out.short = limited || carried.steps == 0 || texts.limited || doc.work_left == 0
-    if limited || carried.steps == 0 {
-        add_to(mut out.problems, PdfError.new(.LimitExceeded, "a page has more text or cells, or the file more names, than are compared; some places may be missing"))
+    if limit_words(crowded, full_at) is .Some(words) {
+        add_to(mut out.problems, PdfError.new(.LimitExceeded, words))
     }
     for e in file_problems(doc, tree) {
         add_to(mut out.problems, e.clone())
@@ -515,7 +529,7 @@ priv fn has_somebody(hits: Vec<PiiHit>) -> bool {
         if maybe >= 3 {
             return true
         }
-        if h.sure >= SURE_MEDIUM && (h.kind == PII_NAME || h.kind == PII_MINOR || h.kind == PII_BIRTH || h.kind == PII_SSN || h.kind == PII_MRN || h.kind == PII_DRIVER) {
+        if h.sure >= SURE_MEDIUM && (h.kind == PII_NAME || h.kind == PII_MINOR || h.kind == PII_BIRTH || h.kind == PII_SSN || h.kind == PII_NATIONAL || h.kind == PII_MRN || h.kind == PII_DRIVER) {
             return true
         }
     }
@@ -566,6 +580,8 @@ priv fn PiiPart.finish(part: PiiPart, x: PiiLexicon, mut carried: Carried, years
         }
         // in doubt it is one about persons
         doubtful = people || persons || is_about_people(hits) || s.asks_for_somebody() || has_somebody(hits) || s.lists_people(x, years, hits, limit, mut columns)
+        // and so is one in another language, whose names and labels the rules do not know
+        doubtful = doubtful || !q.strict && s.is_foreign(MANY_SMALL)
         if people {
             let rest = s.open_finds(x, hits, limit, carried, mut columns)
             if rest.len() >= MOST_OPEN {
@@ -605,6 +621,7 @@ priv fn PiiPart.finish(part: PiiPart, x: PiiLexicon, mut carried: Carried, years
                 add_to(mut out.kept, k)
             }
         } else if s.look_at(x, ledger.left, counted, limit, part.page, mut seen) is .Some(l) {
+            l.beyond = if l.numbers + l.words < FEW_PLACES { BEYOND_NOT } else if s.is_foreign(FEW_SMALL) { BEYOND_LANGUAGE } else if l.numbers + l.words >= MANY_PLACES { BEYOND_MANY } else { BEYOND_NOT }
             add_to(mut out.look, l)
         }
         // numbers, days and names of two words are guesses in the ordinary way too; single words are only counted there
@@ -691,7 +708,7 @@ priv fn PiiPart.complete(part: PiiPart, x: PiiLexicon, carried: Carried, years: 
     }
     // where births are asked for, any day can be one
     if (dates || births) && (part.place == IN_PAGE || part.place == IN_FIELD) && about.contains(part.page) {
-        s.dates_of_person(x, mut hits)
+        s.dates_of_person(x, every, mut hits)
     } else if every && part.place == IN_PAGE && !report && s.days_beside_names(x, mut hits) {
         s.settle(mut hits)
     }

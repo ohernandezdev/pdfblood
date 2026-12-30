@@ -537,7 +537,7 @@ pdfblood pii filing.pdf --profile court --types ssn,birth_date
 pdfblood pii filing.pdf --text-file names.txt        # one name on each line; - is standard input
 ```
 
-Lists the personal data in a file, for documents of the United States. Everything happens on this computer: no network, no log, no
+Lists the personal data in a file. The rules and the profiles are made for papers of the United States in English; for papers of other countries or in other languages [give a list of the names and numbers](#text-names), or use [`--strict`](#strict). Everything happens on this computer: no network, no log, no
 temporary file. Values are shown half hidden (`***-**-6789`); `--show` shows them as they are. It helps a person who checks a file and does not
 take that person's place: it misses things, and takes some for what they are not. Nothing it says means that a file meets a law.
 
@@ -546,7 +546,7 @@ take that person's place: it misses things, and takes some for what they are not
 | | |
 |---|---|
 | `--profile NAME` | `all` (default), `hipaa` or `court`: which types, and what of them may stay; see below |
-| `--types LIST` | only these, and what was found under another type and may be one of them: a number in the form of a Social Security number under any label, the name of a minor for `name`, numbers of offices for one another. They keep the type that they were found as, are `low` and have `"may_be_asked_for": true`; `redact` takes the first two and those of type `id`, and leaves the rest: `ssn`, `itin`, `atin`, `ein`, `card`, `account`, `routing`, `iban`, `medicare`, `medicaid`, `health_plan`, `mrn`, `npi`, `dea`, `license`, `driver_license`, `passport`, `green_card`, `visa`, `mrz`, `vin`, `plate`, `device`, `birth_date`, `date`, `age`, `name`, `minor`, `address`, `phone`, `fax`, `email`, `url`, `ip`, `mac`, `id`. Other usual names, such as `dob` or `credit_card`, work too |
+| `--types LIST` | only these, and what was found under another type and may be one of them: a number in the form of a Social Security number under any label, the name of a minor for `name`, numbers of offices for one another. They keep the type that they were found as, are `low` and have `"may_be_asked_for": true`; `redact` takes the first two and those of type `id`, and leaves the rest: `ssn`, `itin`, `atin`, `ein`, `card`, `account`, `routing`, `iban`, `medicare`, `medicaid`, `health_plan`, `mrn`, `npi`, `dea`, `license`, `driver_license`, `passport`, `green_card`, `visa`, `mrz`, `vin`, `plate`, `device`, `birth_date`, `date`, `age`, `name`, `minor`, `address`, `phone`, `fax`, `email`, `url`, `ip`, `mac`, `id`. Other usual names, such as `dob` or `credit_card`, work too, `national_id` (or `dni`, `nie`, `nif`) |
 | `--text WORDS` | a name or other words to find as well, in all the forms in which [redact](#redact) takes them; can be given again. What is given so stays in the history of the shell: `--text-file FILE`, with one on each line, or `-` for standard input, does not |
 | `--sure LEVEL` | the least that is listed: `low`, `medium` (default) or `high`. The rest is counted. With `--profile hipaa` and without this option guesses are taken too on pages that are clearly about people, see [below](#guesses) |
 | `--strict` | all that `--sure low` lists, and on every page also everything that [nothing explains](#strict), a word by itself as well: for whoever gives a paper away and would rather lose a number too many |
@@ -589,6 +589,9 @@ take that person's place: it misses things, and takes some for what they are not
 - *Other forms of names*: `Roe, Jane, Ann` under a head for the last, first and middle name, `ROE/JANE` on a paper about flights, a second name in brackets or after `fmly`, `fka` or `nee`, and `ROE,BOY` for a child without a name yet.
 - *Names that the form of a line tells*: whoever speaks, before a colon and behind a day or a time in line after line (`[11/02/26, 10:19] Quillon Vexmoor: hi`), or a first name and surname of the census before a colon in three lines; a surname in capitals over a first name before a birth date; the words of the lines at the foot of a passport elsewhere on its page.
   A number behind a label for a person changes nothing (`Parent/Guardian 2`).
+- *Names in small letters*: behind a label that asks for a name (`Name: john smith`, `First name:`, `Patient:`, `Nombre:`) the name can be written small, also when no list has it. Ordinary words there (`Name: previous page`) are none.
+- *Days without a year*, with `hipaa` only: `On September 14 he walked`, `September 24 at 2:15 pm`, `14 de septiembre`, on pages about a person. That rule counts all parts of a date but the year. A month alone is not taken.
+- *Papers of Spain*, a closed list: DNI, NIE and NIF, `high` where the letter belongs to the number, and the number of the Seguridad Social with its two check digits, all of type `national_id`; telephones of nine figures behind `Teléfono`, `Tel.` or `Móvil` (`phone`); what stands behind `historia clínica` (`mrn`), `tarjeta sanitaria` (`health_plan`) and `póliza` (`account`); and names behind `D.` and `D.ª`. The profiles take them as they take a Social Security number and the rest.
 - *Short signs before a number*: `S/N`, a state with `DL` (`NVDL 5671928938`), a word for a vehicle with a state (`VEH NV 745-DGE`).
 - Values are put together again over the end of a line, over cells and tabs, from the boxes of a form, from letters drawn one by one, and with any kind of blank or dash.
 
@@ -603,7 +606,7 @@ Where a table has a column for surnames and one for first names, both are taken 
 
 A file of 20 pages and more without a number of a person is read as a report: a value that stands at the same place of page after page is its running head there, and is listed once.
 
-**A name in a sentence is found only when lists of names know it**: a first name and a surname that are no other words, with nothing beside them that makes a street, a firm or a place of them; on a page about
+<a id="text-names"></a>**A name in a sentence is found only when lists of names know it**: a first name and a surname that are no other words, with nothing beside them that makes a street, a firm or a place of them; on a page about
 a person one of the two is enough. `my neighbour Hiroshi, who called` and names that the lists do not have are missed. Whoever knows the names, a person or an agent that has read the file, gives
 them, one on each line, and they are found in all the forms in which `redact` takes them. Given texts that are nowhere are told by their numbers, and so are names that may be meant and that only a person can judge:
 
@@ -627,6 +630,13 @@ page 3	look			41 numbers and 12 words that may be personal data and are in no fi
 ```
 
 A guess that is left out and that something explains, such as a number under the head `Model`, is not among them: the note on less sure finds counts it. A row of words is one place, and with two commas or more each piece is one. With `--json` each entry of `look` has `page`, `numbers`, `words` and the `boxes` of their places. The words of the language are those that the [Code of Federal Regulations](https://www.govinfo.gov/bulkdata/CFR/2025/) writes in small letters.
+
+<a id="beyond"></a>**A page that the rules do not reach** is named in a warning, and has `"beyond_rules"` in its entry of `look`; `redact` with `--profile` or `--types` writes the file, says the same and ends with status 6. It is one of two kinds:
+
+- `"language"`: the page is not in English, and has four numbers and names or more that are in no find. Of the words in small letters on a page in English the list of the language has nine in ten, in Spanish, French or German a third to a half; under three in five is another language. A form in capitals says nothing about its language.
+- `"many"`: a hundred numbers and names or more are in no find.
+
+What helps is a list of the names and numbers with `--text-file`, or `--strict`.
 
 A column of numbers of type `id` is named by its head, so that a person can tell what it is:
 
@@ -656,18 +666,19 @@ Counted are numbers and codes of three signs and more, and words with a capital 
 
 What stays: numbers of fewer than five figures, codes of fewer than five letters and figures, names of three or four letters that no list knows (`Ulv`), names in small letters by themselves, and names that are words of the language and stand where no name is expected (`Then Baker left`). With `--profile court` words by themselves stay, since that rule asks for the names of minors only.
 
-**Profiles**, after the official texts as read on 28 December 2026:
+**Profiles**, after the official texts as read on 28 December 2026. They are made for papers of the United States in English. For others give a list with `--text-file`, or use `--strict`: a page in another language is [named](#beyond), and `redact` ends with status 6.
 
 - `hipaa`: the identifiers of [45 CFR 164.514(b)(2)(i)](https://www.ecfr.gov/current/title-45/subtitle-A/subchapter-C/part-164/subpart-E/section-164.514) (eCFR, up to date as of
   22 December 2026). All types, since the list ends with "any other unique identifying number, characteristic, or code". Of dates the year may stay, but for birth dates, whose year
   can tell an age over 89. The rule lets states and some three-digit ZIP codes stay; here the whole address is listed. Fingerprints, voices and photographs of faces are not recognised: pictures are listed as `unread`.
   The rule also asks that nobody knows of another way to tell who is meant (164.514(b)(2)(ii)); no program can say that.
-- `court`: [Rule 5.2(a) of the Federal Rules of Civil Procedure](https://www.law.cornell.edu/rules/frcp/rule_5.2). Social Security and other taxpayer numbers, cards, accounts and IBAN, and numbers of type `id`, which can be any of these; the last four digits stay;
+- `court`: [Rule 5.2(a) of the Federal Rules of Civil Procedure](https://www.law.cornell.edu/rules/frcp/rule_5.2). Social Security and other taxpayer numbers, a `national_id`, cards, accounts and IBAN, and numbers of type `id`, which can be any of these; the last four digits stay;
   birth dates, of which the year stays; names of minors, of which the initials stay; and the lines at the foot of passports, which hold a birth date. The exemptions of 5.2(b) and what a court orders are not known to the program.
 - `all`: all types, and nothing stays.
 
 **`--json`** gives one object, `{"profile", "sha256", "values", "findings", "unread", "look", "look_few", "columns", "less_sure"}`, with `--strict` also `kept`, and with given texts, where there are such, `not_found` (their numbers) and `doubts` (`text`, `page` and `kind`: `middle`, `initial`, `surname`, `near`, `ending`, `title`, `halves`, `alone`, `part` or `second`, as [redact](#redact) explains them); with several files one line for each, with `file`.
 `sha256` is that of the file. Where more than one thing is wrong, `errors` has all of them and `error` the first. With `--jsonl` the record of no page has `sha256`, `profile`, `less_sure` and `errors`.
+No limit ends the search in silence: where a page has more than 400,000 letters or 500 pieces in a row, or a file more than 400,000 names or values, one sentence says so with the page, and the status is 6, in `pii` and in `redact`. A table of five thousand patients on one page is far below that.
 In a file of 20 pages and more without a sure number of a person, a page is searched for guesses only when it is about persons by itself; a note says so, and `--sure low` and `--strict` search all.
 
 A find has:
@@ -758,7 +769,7 @@ pdfblood redact chart.pdf --from finds.json -o clean.pdf
 |---|---|
 | `--text-file FILE` | texts to remove, one on each line, in UTF-8 or UTF-16. Lists with the surname first are understood, see below |
 | `--text WORDS` | one text; can be given again. It stays in the history of the shell and other users of the computer can see it while the command runs: a file or `-` does neither |
-| `--profile NAME`, `--types LIST`, `--sure LEVEL` | personal data as [pii](#pii) finds it, from `medium` on, with `hipaa` also [guesses](#guesses) on pages about people; what is less sure is counted and stays |
+| `--profile NAME`, `--types LIST`, `--sure LEVEL` | personal data as [pii](#pii) finds it, from `medium` on, with `hipaa` also [guesses](#guesses) on pages about people; what is less sure is counted and stays. For papers of the United States in English; [other pages](#beyond) end with status 6 |
 | `--strict` | all guesses and what [nothing explains](#strict), the same list as `pii --strict` |
 | `--from FINDS.json` | the finds of `pii --json`, or what you left of them. A list of another file is refused. What has the type `text` goes wherever it stands, as with `--text-file`: a place alone is for `--area` |
 | `--everywhere` | also the places where a value that was found may mean something else, and longer words that hold a given text, see below |
