@@ -1,9 +1,9 @@
 // The build supplies make and initialPages from the pinned browser adapter.
 // Only data crosses the boundary. Never send engine diagnostics or HTML to the UI.
 const fail = code => { throw { code } }
-const stage = (step, current, total) => postMessage({ step, current, total })
+const stage = step => postMessage({ step })
 
-async function convert({ module, tool, sources, html, settings }) {
+async function convert({ module, tool, sources, html }) {
   const api = make({ pages: initialPages, most: 100 << 20, compile: () => module })
   const notes = new Set()
   const options = {
