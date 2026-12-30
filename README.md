@@ -1,4 +1,4 @@
-![Red ink drips from the page in the pdfblood logo. A PDF invoice turns into Markdown with its table intact. In the benchmark, pdfblood markdown reads 364 pages in 0.44 s. pdfblood from-html prints the same invoice from HTML in 8 ms, compared with 69 ms for Chromium. One 8.1 MB program. No Python, no Java, no browser.](https://raw.githubusercontent.com/ohernandezdev/pdfblood/main/docs/demo.gif)
+![Red ink drips from the page in the pdfblood logo. A PDF invoice turns into Markdown with its table intact. In the benchmark, pdfblood markdown reads 364 pages in 0.44 s. pdfblood from-html prints the same invoice from HTML in 8 ms, compared with 69 ms for Chromium. One 11 MB program. No Python, no Java, no browser.](https://raw.githubusercontent.com/ohernandezdev/pdfblood/main/docs/demo.gif)
 
 # pdfblood
 
@@ -7,7 +7,7 @@
 [![npm version](https://img.shields.io/npm/v/pdfblood?style=for-the-badge&labelColor=1a1a1a&color=8a0303&logo=npm&logoColor=white)](https://www.npmjs.com/package/pdfblood)
 [![Written in Blood](https://img.shields.io/badge/written_in-Blood-8a0303?style=for-the-badge&labelColor=1a1a1a&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iI2U1MzgzYiI%2BPHBhdGggZD0iTTEyIDEuNVM0LjUgMTAgNC41IDE1LjJhNy41IDcuNSAwIDAgMCAxNSAwQzE5LjUwMCAxMCAxMiAxLjUwMCAxMiAxLjUwMHoiLz48L3N2Zz4%3D)](https://github.com/anomalyco/blood)
 [![830 pages a second to Markdown](https://img.shields.io/badge/speed-830_pages%2Fs-c1121f?style=for-the-badge&labelColor=1a1a1a)](docs/benchmark.md)
-[![One 8.1 MB binary](https://img.shields.io/badge/binary-8.1_MB-c1121f?style=for-the-badge&labelColor=1a1a1a)](docs/benchmark.md#speed-memory-and-size)
+[![One 11 MB binary](https://img.shields.io/badge/binary-11_MB-c1121f?style=for-the-badge&labelColor=1a1a1a)](docs/benchmark.md#speed-memory-and-size)
 [![Linux, macOS and Windows](https://img.shields.io/badge/runs_on-Linux_%7C_macOS_%7C_Windows-444?style=for-the-badge&labelColor=1a1a1a)](#limits)
 [![Agent skill](https://img.shields.io/badge/AI_agents-skill_included-444?style=for-the-badge&labelColor=1a1a1a)](skills/pdfblood/SKILL.md)
 [![MIT licence](https://img.shields.io/badge/licence-MIT-444?style=for-the-badge&labelColor=1a1a1a)](LICENSE)
@@ -20,7 +20,7 @@ For people, pipelines and AI agents. Written in [Blood](https://github.com/anoma
 <!-- numbers: top -->
 - **Better.** Every table is exact on 59 % of the business pages; the next tool measured gets 41 %.
 - **Faster.** 364 pages to Markdown in 0.44 s, 22 times as fast as the next one. Merges, splits and turns pages 2 to 5 times as fast.
-- **Lighter.** One binary of 8.1 MB: no Python, no Java, no models. That Markdown takes 19 MB of memory; the next lightest takes 192 MB.
+- **Lighter.** One binary of 11 MB: no Python, no Java, no models. That Markdown takes 19 MB of memory; the next lightest takes 192 MB.
 <!-- end -->
 
 ## Install
@@ -321,9 +321,10 @@ Ms. [REDACTED] has a cough. [REDACTED] will call.
 
 - **Give it a list when you know what has to go**, one name or number on each line. Each is found in the ways that papers write it: `Roe, Jane`, `J. Roe`, over the end of a line, in form fields, notes, links and hidden text.
   Then the new file is read again and searched. If anything of the list can still be read, nothing is written.
-- **Without a list**, `--profile hipaa` and `--profile court` take what `pii` finds. These rules are made for papers of the United States in English, and they miss things:
-  [... of 100 values stayed with `hipaa`, and ... with `--strict`, in papers that nobody of the project had seen]. In other languages use a list.
-- **Look at every page before you send it.** Pictures and scans are not read, and no program knows what else tells who is meant. Exit status 6 says that there is something to look at; 0 does not say that nothing is left.
+- **Without a list**, `--profile hipaa` and `--profile court` take what `pii` finds. These rules are made for papers of the United States in English, and they miss things. In our test with 40 made-up
+  papers in English, `--profile hipaa` left 13.6 of 100 values in the file: 6.5 in papers with headings and sentences, 22.4 in papers full of codes. With `--strict`, which takes all that nothing explains, it left
+  0.49 of 100, and 87 % of the harmless words stood. For papers that leave the house use a list or `--strict`; in other languages a list.
+- **Look at every page before you send it.** Pictures and scans are not read, and no program knows what else tells who is meant. `pii` names pages to look at first: 27 of the 39 on which it had missed something, so a page that is not named can still hold something. Exit status 6 says that there is something to look at; 0 does not say that nothing is left.
   It does not make a file meet a law.
 
 Everything happens on your computer. [What is found, what goes, and what cannot be done](docs/reference.md#redact)
@@ -360,13 +361,13 @@ pdfimages) the start is counted; for the tools in Python, Java and JavaScript it
 <!-- numbers: speed -->
 | | | 364 pages | Peak memory | On disk |
 |---|---|---|---|---|
-| Plain text | pdfblood | **0.25 s** | **16 MB** | **8.1 MB** |
+| Plain text | pdfblood | **0.25 s** | **16 MB** | **11 MB** |
 |  | PyMuPDF | 0.61 s | 64 MB | 257 MB |
 |  | pdftotext | 0.78 s | 22 MB | part of Poppler |
 |  | pdfplumber | 13 s | 124 MB | 56 MB |
-| Tables | pdfblood | **0.31 s** | **17 MB** | **8.1 MB** |
+| Tables | pdfblood | **0.31 s** | **17 MB** | **11 MB** |
 |  | pdfplumber | 14 s | 140 MB | 56 MB |
-| Markdown with tables | pdfblood | **0.44 s** | **19 MB** | **8.1 MB** |
+| Markdown with tables | pdfblood | **0.44 s** | **19 MB** | **11 MB** |
 |  | opendataloader | 9.6 s | 1298 MB | 25 MB and Java |
 |  | MarkItDown | 15 s | 192 MB | 192 MB |
 |  | PyMuPDF4LLM | 51 s | 431 MB | 257 MB |
