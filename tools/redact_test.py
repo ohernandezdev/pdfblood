@@ -1629,7 +1629,7 @@ def test_pasted_lines():
     """A line of a list as people paste it: the name, and the number, the day or the address of mail beside it, each go by themselves, whatever stands between them."""
     n = "Quillon Vexmoor"
     shapes = ("{n} {x}", "{x} {n}", "1. {n} {x}", "{n}\u00a0{x}", "{n}\u2003{x}", "{n}\x07{x}", "{n} ........ {x}", "{n} = {x}", "{n} / {x}", "{n} -> {x}", "{n}-{x}", "{n}:{x}", "{n} [{x}]", "{n} #{x}", "{n} No. {x}", "{n} ID {x}", "{n} {x} 62", "12 {n} {x}", "{x} | {n}", "a) {n} {x}", "[x] {n} {x}", "Row 12 {n} {x}",
-              "\u201c{n}\u201d {x}", "**{n}** {x}", "<tr><td>{n}</td><td>{x}</td></tr>", "name={n} id={x}", "{n} // {x}", "Patient {n} {x}", "{x}/{n}")
+              "\u201c{n}\u201d {x}", "**{n}** {x}", "<tr><td>{n}</td><td>{x}</td></tr>", "name={n} id={x}", "{n} // {x}", "Patient {n} {x}", "{x}/{n}", "{n}, ID no. {x}")
     for x in ("219-09-9999", "44172209", "555-010-0142", "03/14/1961"):
         paper([(72, 700, 11, f"{n} came."), (72, 660, 11, "Then Vexmoor, Quillon left."), (72, 620, 11, f"The number {x} is here."), (72, 580, 11, "Quay Street is wet.")])
         for shape in (*shapes, "{u} {x}"):
@@ -1645,13 +1645,17 @@ def test_pasted_lines():
         redact(f"a pasted line: {line!a}", "one.pdf", "one.out.pdf", "--text-file", "line.txt")
         left = run("text", "one.out.pdf").stdout.decode()
         check(f"a pasted line: {line!a}, text", "moor" not in left and "Quillon" not in left and "Quay Street" in left, left)
+    for line, given in (("Ana Mar\u00eda de la Cruz 44172209", "Ana de la Cruz"), ("J. R. Vexmoor 4417", "J. R. Vexmoor"), ("Mary-Ann Smith-Jones 44172209", "Mary Ann Smith"), ("quillon vexmoor 44172209", n), ("Carlos Garc\u00eda L\u00f3pez 44172209 03/14/1961", "Carlos Garc\u00eda"), (f"Cc: {n}; Brisa Talmoor", n), (f"Cc: {n}; Brisa Talmoor", "Brisa Talmoor"), (f"{n} / Brisa Talmoor", "Brisa Talmoor"), ("Mark Price 44172209", "Mark Price")):
+        paper([(72, 700, 11, f"Then {given} came.")])
+        redact(f"a pasted line: {line!a}, {given!a}", "one.pdf", "one.out.pdf", "--text", line)
+        check(f"a pasted line: {line!a}, {given!a}, text", given.split()[-1] not in run("text", "one.out.pdf").stdout.decode())
     # two people: the line is about the first one
     paper([(72, 700, 11, f"{n} came."), (72, 660, 11, "Otto Wendmark left.")])
     r = redact("a pasted line: two people", "one.pdf", "one.out.pdf", "--text", f"{n}, wife of Otto Wendmark", status=6)
     check("a pasted line: two people, text", b"1 name to remove can still stand" in r.stderr and run("text", "one.out.pdf").stdout.decode().split() == ["came.", "Otto", "Wendmark", "left."], r.stderr)
     # firms and terms with a figure are one text
     for line, text in (("Studio 54", "The Studio was full."), ("Boeing 747", "The Boeing landed."), ("Windows Server 2019", "A Windows Server crashed."), ("Form 1040 Schedule C", "See Schedule C there."), ("General Electric 441722", "We asked General Electric."), ("Quay Street 12", "We met on Quay Street there."),
-                       ("Boston Medical Center 441722", "At Boston Medical Center we met."), ("Lease Agreement 44172209", "The Lease Agreement ends.")):
+                       ("Boston Medical Center 441722", "At Boston Medical Center we met."), ("Lease Agreement 44172209", "The Lease Agreement ends."), ("Wells Fargo 44172209", "He went to Wells Fargo there."), ("Telefon Nummer 555-010-0142", "Die Telefon Nummer steht da.")):
         paper([(72, 700, 11, text)])
         redact(f"no name: {line}", "one.pdf", "one.out.pdf", "--text", line)
         check(f"no name: {line}, text", run("text", "one.out.pdf").stdout.decode().strip() == text, run("text", "one.out.pdf").stdout)
