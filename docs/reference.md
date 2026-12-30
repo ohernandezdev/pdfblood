@@ -1264,7 +1264,7 @@ Installed fonts are those of all users and those that you installed for yourself
   drawn together. `hyphens: auto` adds no hyphens; soft hyphens work.
 - A character that no font has is said and shown as an empty box; the exit status is then 6.
 - Underlines leave out the places where letters reach through them.
-- Not supported: emoji drawn with gradients (COLR version 1), `text-decoration-skip-ink`, and fonts whose outlines are of the kind CFF2: the next font is taken, and for one that the page brings a warning says so.
+- Not supported: emoji drawn with gradients (COLR version 1), `text-decoration-skip-ink`.
 
 **Pictures.** PNG and JPEG go into the PDF without loss; SVG stays drawing and text, with the PNG, JPEG, GIF, WebP and SVG pictures inside it. Of a moving GIF or WebP the first frame is shown. A lossy WebP becomes larger in the PDF, which has no packing like it; a JPEG does not. A picture in SVG has to hold what it shows, in
 `data:` addresses, as in browsers. A damaged file is said, and what can be read of it is shown. Not
