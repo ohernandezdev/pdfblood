@@ -16,6 +16,8 @@ Each step has a folder of its own for what it writes, outside the repository, an
 from those files alone: a step that failed, one that left none, and one that ran on other sources all count as failed."""
 
 import argparse
+import ast
+import dataclasses
 import fcntl
 import fnmatch
 import hashlib
@@ -30,6 +32,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 from dataclasses import dataclass
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -221,15 +224,40 @@ def tools_of(step: Step) -> set[str]:
     return seen
 
 
-def chosen(files: list[str]) -> tuple[dict[str, str], str]:
-    """The steps for these files, each with the first file that asks for it, and the commands for the bombs."""
+def of_tables(old: str, new: str, files: list[str]) -> list[str] | None:
+    """The steps that are new or others in the second text of this file, when nothing but its tables differs, no step is gone and none of `files` asks
+    for less; None otherwise."""
+    def rest(text: str) -> list[str]:
+        tree = ast.parse(text)
+        about = ast.get_docstring(tree) is not None
+        return [ast.dump(n) for n in tree.body[about:] if not (isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) and n.targets[0].id in ("STEPS", "SOURCES", "BY_HAND"))]
+
+    if rest(old) != rest(new):
+        return None
+    tables = []
+    for n, text in enumerate((old, new)):
+        module = types.ModuleType(f"check_{n}")
+        module.__file__ = __file__
+        sys.modules[module.__name__] = module
+        exec(compile(text, module.__name__, "exec"), module.__dict__)
+        tables.append(module)
+    before, now = ({s.name: dataclasses.astuple(s) for s in m.STEPS} for m in tables)
+    less = any(ALL not in (have := tables[1].areas_of(f).split()) and not set(tables[0].areas_of(f).split()) <= set(have) for f in files)
+    return None if less or set(before) - set(now) else [n for n in now if now[n] != before.get(n)]
+
+
+def chosen(files: list[str], since: str = "") -> tuple[dict[str, str], str]:
+    """The steps for these files, each with the first file that asks for it, and the commands for the bombs. `since` is the commit that they differ from."""
     steps: dict[str, str] = {s.name: "always" for s in STEPS if EVERY in s.areas.split()}
     commands: dict[str, None] = {}
     for file in files:
         if m := re.fullmatch(r"tools/(\w+)\.py", file):
             # the runner itself, and one that is gone or new to every step
             asked = [s for s in STEPS if m[1] in tools_of(s)]
-            if m[1] == "check":
+            there = git("ls-tree", "-r", "--name-only", since).split("\n") if m[1] == "check" and since else []
+            if file in there and (ROOT / file).is_file() and (own := of_tables(git("show", f"{since}:{file}"), (ROOT / file).read_text(encoding="utf-8"), there)) is not None:
+                asked = [s for s in STEPS if s.name in own]
+            elif m[1] == "check":
                 return dict.fromkeys(every_step(), file), ""
         elif file in ("tools/expected.json", "tools/corpus.sha256", "tools/html_tree.sha256"):
             asked = [s for s in STEPS if "reading" in s.areas.split() or s.name == "tree"]
@@ -336,12 +364,12 @@ def git(*args: str) -> str:
     return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=True).stdout
 
 
-def changed(base: str) -> list[str]:
-    """What differs from where this branch left BASE, committed or not."""
+def changed(base: str) -> tuple[list[str], str]:
+    """What differs from where this branch left BASE, committed or not, and that commit."""
     since = git("merge-base", base, "HEAD").strip()
     # both names of a file that was given another
     files = git("diff", "--name-only", "--no-renames", "-z", since).split("\0") + git("ls-files", "--others", "--exclude-standard", "-z").split("\0")
-    return sorted(set(filter(None, files)))
+    return sorted(set(filter(None, files))), since
 
 
 def sources_now() -> dict[str, str]:
@@ -623,8 +651,8 @@ def main() -> int:
         p.error("one of --full, --changed and --only")
     commands, kind, why = "", "full", "nobody"
     if a.changed is not None:
-        files = changed(a.changed)
-        steps, commands = chosen(files)
+        files, since = changed(a.changed)
+        steps, commands = chosen(files, since)
         kind, why = "changed", f"{len(files)} files changed since {a.changed}"
     elif a.only:
         unknown = set(a.only.split(",")) - {s.name for s in STEPS}

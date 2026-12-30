@@ -221,6 +221,18 @@ def with_the_real_table() -> None:
     tracked = subprocess.run(["git", "ls-files", "*.blood"], cwd=check.ROOT, capture_output=True, text=True).stdout.split()
     loose = [f for f in tracked if not any(f == s or f.startswith(f"{s}/") for s in built.sources())]
     expect("a build that is kept is known by every source", tracked and not loose, loose)
+    # a change of the tables alone asks for the steps that are new or others, and for all when anything else differs or a file asks for less
+    text = pathlib.Path(check.__file__).read_text(encoding="utf-8")
+    row, forms = '    Step("read", "tools/read_test.py", "reading", 2),\n', '    ("src/forms*.blood", "forms edit pii redact images links"),\n'
+    alter = lambda a, b: check.of_tables(text, text.replace(a, b, 1), tracked) if text.count(a) else "not in the table"  # noqa: E731
+    tracked = subprocess.run(["git", "ls-files"], cwd=check.ROOT, capture_output=True, text=True).stdout.split("\n")
+    for name, got, wanted in (
+        ("a new step", alter(row, row + row.replace('"read"', '"new"', 1)), ["new"]), ("a step with another command", alter(row, row.replace("read_test.py", "read_test.py --more")), ["read"]), ("nothing", alter(row, row), []),
+        ("a step that is gone", alter(row, ""), None), ("a row for a new source", alter(forms, forms + '    ("src/brand_new.blood", "forms"),\n'), []), ("a source that asks for more", alter(forms, forms.replace("links", "links html")), []),
+        ("a source that asks for less", alter(forms, forms.replace(" links", "")), None), ("a row that hides another", alter(forms, '    ("src/forms_*.blood", "forms"),\n' + forms), None), ("one that no longer asks for all", alter('"cli *"', '"cli"'), None),
+        ("the runner itself", alter("time.sleep(0.05)", "time.sleep(0.06)"), None), ("another table", alter('"pii": "pii"', '"pii": "text"'), None), ("a comment", alter("# ---- running ----", "# ---- at work ----"), []),
+    ):
+        expect(f"tables: {name}", got == wanted, got)
     kept = check.STEPS[:]
     check.STEPS[:] = [dataclasses.replace(s, needs="build") if s.name == "proof2" else s for s in kept]
     with contextlib.redirect_stdout(io.StringIO()) as said:
