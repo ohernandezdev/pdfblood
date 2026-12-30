@@ -642,5 +642,34 @@ def drawn() -> None:
     write("A31-drawn", p)
 
 
-for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills, bare, notes, words, drawn):
+def parts_in_grid() -> None:
+    """The headings come again in a grid: one table where its sides run on, two where a title stands between two boxes."""
+    pages = []
+    for apart in (0, 24):
+        p = Page()
+        y = 700
+        for title, lines in (("Usual work", (("Closets", "1,505", "1,580"), ("Rooms", "1,512", "1,586"))), ("Best practice", (("Closets", "1,456", "1,439"), ("Rooms", "1,465", "1,472")))):
+            if apart:
+                p.text(72, y - 11, title)
+                y -= apart
+            else:
+                p.rule(72, y, 372, y)
+                p.text(180, y - 11, title)
+                for x in (72, 372):
+                    p.rule(x, y, x, y - 15)
+                y -= 15
+            for line in (("Servers in", "2007", "2008"), *lines):
+                p.rule(72, y, 372, y)
+                for x in (72, 192, 282, 372):
+                    p.rule(x, y, x, y - 15)
+                for x, t in zip((76, 200, 290), line):
+                    p.text(x, y - 11, t)
+                y -= 15
+            p.rule(72, y, 372, y)
+            y -= apart
+        pages.append(p)
+    write("A32-parts-in-grid", *pages)
+
+
+for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills, bare, notes, words, drawn, parts_in_grid):
     case()
