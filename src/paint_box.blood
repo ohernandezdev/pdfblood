@@ -660,14 +660,20 @@ priv fn bell_sum(x: f32, sigma: f32) -> f32 {
 
 /// The most samples on a side of the picture of a blurred shape. A blur is smooth, so a coarse picture shows no steps.
 priv const MOST_BLUR: f32 = 160.0
+/// PDF/A forbids to ask readers for the steps between the samples. Four times as many of them make steps of at most a twentieth of the
+/// shadow's strength.
+priv const MOST_BLUR_BARE: f32 = 800.0
 
 /// Paints a shape with blurred edges, as a small picture of its opacity. `hollow` paints everything but the shape.
 pub fn Painter.blurred(mut p: Painter, shape: Rounded, blur: f32, color: u32, hollow: bool) {
     let sigma = blur / 2.0
     let reach = 1.5 * blur
     let r = Rect { x: shape.rect.x - reach, y: shape.rect.y - reach, w: shape.rect.w + 2.0 * reach, h: shape.rect.h + 2.0 * reach }
-    let nx = std.f32.clamp(std.f32.ceil(r.w / std.f32.max(0.5, sigma / 2.0)), 4.0, MOST_BLUR).to_u64()
-    let ny = std.f32.clamp(std.f32.ceil(r.h / std.f32.max(0.5, sigma / 2.0)), 4.0, MOST_BLUR).to_u64()
+    let bare = p.archive.is_on()
+    let step = std.f32.max(0.5, if bare { sigma / 8.0 } else { sigma / 2.0 })
+    let most = if bare { MOST_BLUR_BARE } else { MOST_BLUR }
+    let nx = std.f32.clamp(std.f32.ceil(r.w / step), 4.0, most).to_u64()
+    let ny = std.f32.clamp(std.f32.ceil(r.h / step), 4.0, most).to_u64()
     let key = std.hash.mix64((color >> 8).to_u64() | (if hollow { 1u64 << 32 } else { 1u64 << 33 }))
     for v in [shape.rect.w, shape.rect.h, blur, shape.rx[0], shape.rx[1], shape.rx[2], shape.rx[3], shape.ry[0], shape.ry[1], shape.ry[2], shape.ry[3]] {
         key = std.hash.mix64(key ^ v.to_bits().to_u64())
@@ -676,7 +682,7 @@ pub fn Painter.blurred(mut p: Painter, shape: Rounded, blur: f32, color: u32, ho
     if picture == 0 {
         let samples = blurred_samples(shape, r, sigma, nx, ny, hollow)
         let mask = p.w.reserve()
-        p.w.add_stream(mask, std.bytes.of_str("/Type/XObject/Subtype/Image/Width $nx/Height $ny/ColorSpace/DeviceGray/BitsPerComponent 8/Interpolate true").view_of(), samples.view_of())
+        p.w.add_stream(mask, std.bytes.of_str("/Type/XObject/Subtype/Image/Width $nx/Height $ny/ColorSpace/DeviceGray/BitsPerComponent 8${if bare { "" } else { "/Interpolate true" }}").view_of(), samples.view_of())
         picture = p.w.reserve()
         // one pixel of the colour; all the shape is in the mask
         p.w.add_stream(picture, std.bytes.of_str("/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/SMask $mask 0 R").view_of(), [(color >> 24).to_u8(), ((color >> 16) & 255).to_u8(), ((color >> 8) & 255).to_u8()])
@@ -1155,6 +1161,7 @@ pub fn Painter.soft_mask(mut p: Painter, content: Vec<u8>, gray: bool) -> u32 {
     let entries: Vec<u8> = []
     pdfblood.put(mut entries, "/Type/XObject/Subtype/Form/BBox[-20000 -20000 20000 20000]/Group<</S/Transparency/CS/${if gray { "DeviceGray" } else { "DeviceRGB" }}>>/Resources")
     p.ink.resources(mut entries)
+    p.measure(content)
     let form = p.w.reserve()
     p.w.add_stream(form, entries, content)
     let state = p.w.reserve()
@@ -1361,6 +1368,7 @@ pub fn Painter.ground_layer(mut p: Painter, styles: Styles, images: Images, load
         pdfblood.put(mut entries, "]/Resources")
         p.ink.resources(mut entries)
         let num = p.w.reserve()
+        p.measure(p.ink.out)
         p.w.add_stream(num, entries, p.ink.out.view_of())
         p.ink = outer
         p.ink.word("/Pattern cs")

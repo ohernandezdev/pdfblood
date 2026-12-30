@@ -1,0 +1,382 @@
+// PDF/A, the kind of PDF that archives keep (ISO 19005-2 and -3): the profile that says what its colours mean, what it says about itself,
+// the files inside it, and the limits that a page can break.
+namespace pdfblood.html
+
+/// A kind of PDF/A: its part, 2 or 3, and its level, `B`, `U` or `A`. Part 0 is no PDF/A.
+@derive(Copy, Eq)
+pub struct Archive {
+    part: u8 = 0
+    level: u8 = 'B'
+}
+
+pub const ARCHIVE_KINDS: [str; 6] = ["2b", "2u", "2a", "3b", "3u", "3a"]
+
+/// `3b`, as the standard and other programs write it.
+pub fn Archive.read(text: str) -> Option<Archive> {
+    let small = std.text.ascii_lower_str(text)
+    for k in ARCHIVE_KINDS {
+        if small == k {
+            return .Some(Archive { part: k.byte(0) - '0', level: k.byte(1) - 32 })
+        }
+    }
+    .None
+}
+
+pub fn Archive.is_on(a: Archive) -> bool {
+    a.part != 0
+}
+
+/// `PDF/A-3b`.
+pub fn Archive.name(a: Archive) -> str {
+    let out = "PDF/A-${a.part}"
+    out.push_byte(a.level + 32)
+    out
+}
+
+/// A file inside the PDF.
+pub struct Enclosed {
+    name: str
+    /// Its MIME type.
+    kind: str = "application/octet-stream"
+    /// What it is to the document, as PDF names it: `Data`, `Source`, `Alternative`, `Supplement` or `Unspecified`.
+    relation: str = "Unspecified"
+    about: str = ""
+    data: Vec<u8> = []
+}
+
+/// What a file with an electronic invoice says about it in its metadata, as Factur-X asks for it.
+pub struct InvoiceMark {
+    file: str
+    version: str
+    /// `BASIC WL`, `EN 16931` and the like.
+    profile: str
+}
+
+// ---------------------------------------------------------------- colours
+
+/// The head of an ICC profile, the length of its table, and the ten lines of that.
+priv const PROFILE_HEAD: u64 = 128 + 4 + 12 * 10
+
+/// Adds one of the parts of an ICC profile, filled up to four bytes, and a line in the table for each of its names.
+priv fn put_part(mut parts: Vec<u8>, mut table: Vec<u8>, names: [str], body: [u8]) {
+    let from = parts.len()
+    for name in names {
+        table.push_str(name)
+        table.push_u32_be((PROFILE_HEAD + from).to_u32())
+        table.push_u32_be(body.len().to_u32())
+    }
+    parts.push_bytes(body)
+    while parts.len() % 4 != 0 {
+        parts.push(0)
+    }
+}
+
+/// Text in an ICC profile, in English.
+priv fn profile_text(text: str) -> Vec<u8> {
+    let out = b"mluc\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x0cenUS".to_vec()
+    out.push_u32_be((2 * text.len()).to_u32())
+    out.push_u32_be(28)
+    for c in std.bytes.of_str(text) {
+        out.push(0)
+        out.push(c)
+    }
+    out
+}
+
+priv fn profile_numbers(kind: str, numbers: [i64]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_str(kind)
+    out.push_u32_be(0)
+    for v in numbers {
+        out.push_u32_be((v & 0xffffffff).to_u32())
+    }
+    out
+}
+
+/// sRGB as an ICC profile of version 4 (ISO 15076-1), made from the numbers of IEC 61966-2-1: red, green and blue seen in the light that
+/// profiles are written for, and the curve. All numbers are in 65,536ths.
+pub fn srgb_profile() -> Vec<u8> {
+    let table: Vec<u8> = []
+    let parts: Vec<u8> = []
+    table.push_u32_be(10)
+    put_part(mut parts, mut table, ["desc"], profile_text("sRGB IEC61966-2.1"))
+    put_part(mut parts, mut table, ["cprt"], profile_text("No copyright, use freely"))
+    put_part(mut parts, mut table, ["wtpt"], profile_numbers("XYZ ", [63190i64, 65536, 54061]))
+    // from the white of screens to that of profiles
+    put_part(mut parts, mut table, ["chad"], profile_numbers("sf32", [68677i64, 1504, -3289, 1942, 64909, -1119, -606, 987, 49275]))
+    put_part(mut parts, mut table, ["rXYZ"], profile_numbers("XYZ ", [28578i64, 14582, 913]))
+    put_part(mut parts, mut table, ["gXYZ"], profile_numbers("XYZ ", [25238i64, 46982, 6362]))
+    put_part(mut parts, mut table, ["bXYZ"], profile_numbers("XYZ ", [9374i64, 3972, 46786]))
+    // a straight piece near black and a power of 2.4 above it
+    let curve = b"para\x00\x00\x00\x00\x00\x03\x00\x00".to_vec()
+    for v in [157286u32, 62119, 3417, 5072, 2651] {
+        curve.push_u32_be(v)
+    }
+    // one curve for the three
+    put_part(mut parts, mut table, ["rTRC", "gTRC", "bTRC"], curve)
+    let out: Vec<u8> = []
+    out.push_u32_be((PROFILE_HEAD + parts.len()).to_u32())
+    out.push_u32_be(0)
+    out.push_bytes(b"\x04\x20\x00\x00mntrRGB XYZ ")
+    // the first day of 2000: the same page gives the same file
+    out.push_bytes(b"\x07\xd0\x00\x01\x00\x01\x00\x00\x00\x00\x00\x00acsp")
+    for _ in 0..7 {
+        out.push_u32_be(0)
+    }
+    for v in [63190u32, 65536, 54061] {
+        out.push_u32_be(v)
+    }
+    while out.len() < 128 {
+        out.push(0)
+    }
+    out.push_bytes(table)
+    out.push_bytes(parts)
+    out
+}
+
+/// Says that the colours of the file are sRGB. Returns the number of the entry for the catalog.
+pub fn write_intent(mut w: pdfblood.PdfWriter) -> u32 {
+    let profile = w.reserve()
+    w.add_stream(profile, b"/N 3", srgb_profile().view_of())
+    let num = w.reserve()
+    let body: Vec<u8> = []
+    pdfblood.put(mut body, "<</Type/OutputIntent/S/GTS_PDFA1/OutputConditionIdentifier(sRGB IEC61966-2.1)/Info(sRGB IEC61966-2.1)/DestOutputProfile")
+    pdfblood.put_ref(mut body, profile)
+    pdfblood.put(mut body, ">>")
+    w.add(num, body)
+    num
+}
+
+// ---------------------------------------------------------------- what the file says about itself
+
+/// Takes out of the title and the like what XML cannot hold: the information dictionary and the metadata have to say the same.
+pub fn DocInfo.settle(mut info: DocInfo) {
+    info.title = xml_letters(info.title)
+    info.author = xml_letters(info.author)
+    info.subject = xml_letters(info.subject)
+    info.keywords = xml_letters(info.keywords)
+}
+
+priv fn xml_letters(text: str) -> str {
+    let out: Vec<u8> = []
+    for c in text.chars() {
+        let c: u32 = c
+        // XML turns a carriage return into a line feed
+        if c >= 32 && c != 0xfffe && c != 0xffff || c == 9 || c == 10 {
+            pdfblood.push_utf8(mut out, c)
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// A property that is not in the standard has to be explained in the file: its name, what it is, whether the program or the user gives it.
+priv fn put_schema(mut x: Vec<u8>, name: str, space: str, prefix: str, kind: str, category: str, properties: [(str, str)]) {
+    x.push_str("<rdf:li rdf:parseType=\"Resource\"><pdfaSchema:schema>$name</pdfaSchema:schema><pdfaSchema:namespaceURI>$space</pdfaSchema:namespaceURI><pdfaSchema:prefix>$prefix</pdfaSchema:prefix><pdfaSchema:property><rdf:Seq>")
+    for (name, about) in properties {
+        x.push_str("<rdf:li rdf:parseType=\"Resource\"><pdfaProperty:name>$name</pdfaProperty:name><pdfaProperty:valueType>$kind</pdfaProperty:valueType><pdfaProperty:category>$category</pdfaProperty:category><pdfaProperty:description>$about</pdfaProperty:description></rdf:li>")
+    }
+    x.push_str("</rdf:Seq></pdfaSchema:property></rdf:li>")
+}
+
+priv const SPACE_UA: str = "http://www.aiim.org/pdfua/ns/id/"
+priv const SPACE_INVOICE: str = "urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#"
+
+/// The part of the metadata that names the kind of PDF/A, and the electronic invoice when there is one.
+pub fn put_archive(mut x: Vec<u8>, info: DocInfo, accessible: bool) {
+    if info.archive.is_on() {
+        x.push_str("<rdf:Description rdf:about=\"\" xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\"><pdfaid:part>${info.archive.part}</pdfaid:part><pdfaid:conformance>")
+        x.push(info.archive.level)
+        x.push_str("</pdfaid:conformance></rdf:Description>")
+    }
+    if info.invoice is .Some(m) {
+        x.push_str("<rdf:Description rdf:about=\"\" xmlns:fx=\"$SPACE_INVOICE\"><fx:DocumentType>INVOICE</fx:DocumentType><fx:DocumentFileName>")
+        put_xml(mut x, m.file)
+        x.push_str("</fx:DocumentFileName><fx:Version>")
+        put_xml(mut x, m.version)
+        x.push_str("</fx:Version><fx:ConformanceLevel>${m.profile}</fx:ConformanceLevel></rdf:Description>")
+    }
+    if !info.archive.is_on() || !accessible && info.invoice is .None {
+        return
+    }
+    x.push_str("<rdf:Description rdf:about=\"\" xmlns:pdfaExtension=\"http://www.aiim.org/pdfa/ns/extension/\" xmlns:pdfaSchema=\"http://www.aiim.org/pdfa/ns/schema#\" xmlns:pdfaProperty=\"http://www.aiim.org/pdfa/ns/property#\"><pdfaExtension:schemas><rdf:Bag>")
+    if accessible {
+        put_schema(mut x, "PDF/UA identification", SPACE_UA, "pdfuaid", "Integer", "internal", [("part", "Part of ISO 14289 that the file keeps to")])
+    }
+    if info.invoice is .Some(_) {
+        put_schema(mut x, "Factur-X PDFA Extension Schema", SPACE_INVOICE, "fx", "Text", "external", [
+            ("DocumentFileName", "Name of the embedded XML invoice"),
+            ("DocumentType", "INVOICE"),
+            ("Version", "Version of the XML data of the invoice"),
+            ("ConformanceLevel", "Profile of the XML data of the invoice"),
+        ])
+    }
+    x.push_str("</rdf:Bag></pdfaExtension:schemas></rdf:Description>")
+}
+
+// ---------------------------------------------------------------- files inside the PDF
+
+/// Writes the files, and into `catalog` the entries that lead to them: by name, and as files that belong to the document.
+pub fn write_enclosed(mut w: pdfblood.PdfWriter, files: Vec<Enclosed>, mut catalog: Vec<u8>) {
+    if files.len() == 0 {
+        return
+    }
+    let body: Vec<u8> = []
+    let names: Vec<Vec<u8>> = []
+    let numbers: Vec<u32> = []
+    for f in files {
+        let stream = w.reserve()
+        body.clear()
+        pdfblood.put(mut body, "/Type/EmbeddedFile/Subtype")
+        pdfblood.put_name(mut body, std.bytes.of_str(f.kind))
+        pdfblood.put(mut body, "/Params<</Size ${f.data.len()}/CheckSum")
+        pdfblood.put_hex(mut body, std.crypto.md5(f.data.view_of())[0..])
+        pdfblood.put(mut body, ">>")
+        w.add_stream(stream, body, f.data.view_of())
+        let name: Vec<u8> = []
+        pdfblood.put_text(mut name, f.name)
+        let num = w.reserve()
+        body.clear()
+        pdfblood.put(mut body, "<</Type/Filespec/F")
+        body.push_bytes(name)
+        pdfblood.put(mut body, "/UF")
+        body.push_bytes(name)
+        if f.about.len() > 0 {
+            pdfblood.put(mut body, "/Desc")
+            pdfblood.put_text(mut body, f.about)
+        }
+        pdfblood.put(mut body, "/AFRelationship/${f.relation}/EF<</F")
+        pdfblood.put_ref(mut body, stream)
+        pdfblood.put(mut body, "/UF")
+        pdfblood.put_ref(mut body, stream)
+        pdfblood.put(mut body, ">>>>")
+        w.add(num, body)
+        names.push(name)
+        numbers.push(num)
+    }
+    pdfblood.put(mut catalog, "/AF[")
+    for n in numbers {
+        pdfblood.put_ref(mut catalog, n)
+    }
+    // the list by name goes in the order of its bytes
+    pdfblood.put(mut catalog, "]/Names<</EmbeddedFiles<</Names[")
+    for i in pdfblood.sorted_order(names.len(), { a, b => pdfblood.compare_bytes(names[a].view_of(), names[b].view_of()) is .Greater }) {
+        catalog.push_bytes(names[i])
+        pdfblood.put_ref(mut catalog, numbers[i])
+    }
+    pdfblood.put(mut catalog, "]>>>>")
+}
+
+// ---------------------------------------------------------------- what a page can break
+
+/// The longest string in bytes, and how deep `q` may stand in `q`.
+pub const MOST_STRING: u64 = 32_767
+pub const MOST_NESTED: u64 = 28
+/// The most objects of a file, but for a few that end it.
+pub const MOST_OBJECTS: u64 = 8_388_000
+/// Text of so many bytes in UTF-8 is never longer than that in a PDF.
+pub const MOST_WORDS: u64 = 16_000
+
+/// The longest string of a content stream as it is read, and the depth of its `q`.
+pub fn stream_reach(d: [u8]) -> (u64, u64) {
+    let longest: u64 = 0
+    let deepest: u64 = 0
+    let deep: u64 = 0
+    let i: u64 = 0
+    let fresh = true
+    while i < d.len() {
+        let c = d[i]
+        i += 1
+        if c == '(' {
+            let length: u64 = 0
+            let open: u64 = 1
+            while i < d.len() {
+                let s = d[i]
+                i += 1
+                if s == '\\' {
+                    i += 1
+                } else if s == '(' {
+                    open += 1
+                } else if s == ')' {
+                    open -= 1
+                    if open == 0 {
+                        break
+                    }
+                }
+                length += 1
+            }
+            longest = std.num.max(longest, length)
+        } else if fresh && (c == 'q' || c == 'Q') && (i == d.len() || d[i] == '\n' || d[i] == ' ') {
+            if c == 'q' {
+                deep += 1
+                deepest = std.num.max(deepest, deep)
+            } else if deep > 0 {
+                deep -= 1
+            }
+        }
+        fresh = c == '\n' || c == ' '
+    }
+    (longest, deepest)
+}
+
+/// Text with a character of private use: a sign of one font, whose meaning nobody else knows.
+pub fn has_private(text: [u8]) -> bool {
+    for i in 0..text.len() {
+        let c = text[i]
+        // from U+E000 to U+F8FF, and from U+F0000 on
+        if c >= 0xee && (c == 0xee || c == 0xef && i + 1 < text.len() && text[i + 1] < 0xa4 || c == 0xf3 && i + 1 < text.len() && text[i + 1] >= 0xb0 || c == 0xf4) {
+            return true
+        }
+    }
+    false
+}
+
+/// Says what can be told before painting: that a sheet is too large or too small, or a text too long. True when there is nothing.
+pub fn check_archive(pages: Pages, info: DocInfo, mut lacks: Notes) -> bool {
+    for i in 0..pages.pages.len() {
+        let p = pages.pages[i]
+        for v in [p.width, p.height] {
+            let points = v.to_f64() * POINTS
+            if points < 3.0 || points > 14400.0 {
+                lacks.add(.Lost, "page ${i + 1} is ${if points < 3.0 { "smaller than 1.06 mm" } else { "larger than 5.08 m" }}, the ${if points < 3.0 { "least" } else { "most" }} that PDF/A allows", "", 0)
+                break
+            }
+        }
+    }
+    for (name, length) in [("title", info.title.len()), ("author", info.author.len()), ("description", info.subject.len()), ("list of keywords", info.keywords.len())] {
+        if length > MOST_WORDS {
+            lacks.add(.Lost, "the $name of the page is longer than PDF/A allows", "", 0)
+        }
+    }
+    lacks.list.len() == 0
+}
+
+test "the reach of a content stream" {
+    let (longest, deepest) = stream_reach(b"q\nq 1 0 0 1 0 0 cm\n[(ab\\)(c)q )-3(x)]TJ\nQ\nQ\nq\nQ")
+    assert longest == 8
+    assert deepest == 2
+}
+
+test "kinds of PDF/A" {
+    assert Archive.read("3B") is .Some(a) && a.name() == "PDF/A-3b"
+    assert Archive.read("1b") is .None
+    assert has_private("a\u{e001}") && has_private("\u{f0001}") && !has_private("\u{fb01}\u{1f600}")
+}
+
+test "the profile for sRGB" {
+    let d = srgb_profile()
+    assert pdfblood.fonts.u32_at(d, 0).to_u64() == d.len() && d.len() % 4 == 0
+    let n = pdfblood.fonts.u32_at(d, 128).to_u64()
+    assert n == 10
+    for k in 0..n {
+        let at = pdfblood.fonts.u32_at(d, 136 + 12 * k).to_u64()
+        assert at >= PROFILE_HEAD && at % 4 == 0 && at + pdfblood.fonts.u32_at(d, 140 + 12 * k).to_u64() <= d.len()
+    }
+    // red, green and blue together are white, to a thousandth
+    for c in 0u64..3 {
+        let sum: u32 = 0
+        for k in 4u64..7 {
+            sum += pdfblood.fonts.u32_at(d, pdfblood.fonts.u32_at(d, 136 + 12 * k).to_u64() + 8 + 4 * c)
+        }
+        assert sum == [63190u32, 65536, 54061][c]
+    }
+}

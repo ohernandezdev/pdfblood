@@ -61,6 +61,12 @@ pub struct Painter {
     drawings: u32 = 0
     /// Things that cannot be painted and were said.
     said: Vec<str> = []
+    /// The kind of PDF/A that the file keeps to, and what in the page is against it: the file is worth nothing when there is any.
+    archive: Archive = Archive {}
+    lacks: Notes = Notes {}
+    /// Of what is being painted: its page, counted from 1, and its line in the HTML.
+    sheet: u64 = 0
+    source_line: u32 = 0
     /// Of a tagged PDF: the mark that is open, and where in the stream it and its content begin.
     mark: Option<u32> = Option.None
     /// It began inside the text object that is open.
@@ -101,9 +107,9 @@ priv const LONG_LEVEL: u8 = 6
 priv const MOST_LINK_WORDS: u64 = 1000
 
 /// Writes the document into `w`, all but the end of the file: returns the numbers of the catalog and of the information
-/// dictionary for `PdfWriter.finish`. `after_page` is called when a page is complete, so that a large file can leave the memory.
-pub fn paint(doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, pages: Pages, info: DocInfo, move w: pdfblood.PdfWriter, mut notes: Notes, after_page: (mut pdfblood.PdfWriter) -> ()) -> (pdfblood.PdfWriter, u32, u32) needs { std.sys.Fs } {
-    let p = Painter { w, next_key: pages.pages.len().to_u32() }
+/// dictionary for `PdfWriter.finish`. `lacks` gets what is against the kind of PDF/A that `info` asks for. `after_page` is called when a page is complete, so that a large file can leave the memory.
+pub fn paint(doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, pages: Pages, info: DocInfo, move w: pdfblood.PdfWriter, mut notes: Notes, mut lacks: Notes, after_page: (mut pdfblood.PdfWriter) -> ()) -> (pdfblood.PdfWriter, u32, u32) needs { std.sys.Fs } {
+    let p = Painter { w, next_key: pages.pages.len().to_u32(), archive: info.archive }
     for g in styles.grounds {
         p.blending = p.blending || g.blend != 0
     }
@@ -127,6 +133,7 @@ pub fn paint(doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts
         p.whole = pdfblood.Matrix.identity()
         p.mark_id = 0
         p.mark_key = i.to_u32()
+        p.sheet = i + 1
         let links: Vec<u8> = []
         let layers: Vec<LayerKept> = []
         for k in page.from.to_u64()..page.to.to_u64() {
@@ -142,6 +149,7 @@ pub fn paint(doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts
         if contents > MOST_PACKED_WELL {
             p.w.options.level = std.num.min(level, LONG_LEVEL)
         }
+        p.measure(p.ink.out)
         p.w.add_stream(content, [], p.ink.out.view_of())
         p.w.options.level = level
         body.clear()
@@ -183,7 +191,8 @@ pub fn paint(doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts
     p.w.add(tree, body)
     let outline = p.write_outline(doc, styles, pages, numbers)
     let structure = if tagged { write_tags(mut p.w, pages.tags, numbers, p.pieces, mut notes) } else { 0 }
-    let metadata = if pages.tags.accessible { write_about(mut p.w, info, true) } else { 0 }
+    let metadata = if pages.tags.accessible || info.archive.is_on() || info.invoice is .Some(_) { write_about(mut p.w, info, pages.tags.accessible) } else { 0 }
+    let intent = if info.archive.is_on() { write_intent(mut p.w) } else { 0 }
     let catalog = p.w.reserve()
     body.clear()
     pdfblood.put(mut body, "<</Type/Catalog/Pages")
@@ -208,6 +217,12 @@ pub fn paint(doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts
         pdfblood.put(mut body, "/Metadata")
         pdfblood.put_ref(mut body, metadata)
     }
+    if intent != 0 {
+        pdfblood.put(mut body, "/OutputIntents[")
+        pdfblood.put_ref(mut body, intent)
+        pdfblood.put(mut body, "]")
+    }
+    write_enclosed(mut p.w, info.files, mut body)
     pdfblood.put(mut body, ">>")
     p.w.add(catalog, body)
     let about = p.w.reserve()
@@ -223,7 +238,11 @@ pub fn paint(doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts
     }
     pdfblood.put(mut body, ">>")
     p.w.add(about, body)
-    let Painter { w: done, .. } = move p
+    if info.archive.is_on() && p.w.count() > MOST_OBJECTS {
+        p.lacks.add(.Lost, "the page makes more objects than PDF/A allows in a file", "", 0)
+    }
+    let Painter { w: done, lacks: found, .. } = move p
+    lacks = found
     (done, catalog, about)
 }
 
@@ -254,9 +273,36 @@ pub fn Painter.say(mut p: Painter, mut notes: Notes, text: str) {
     }
 }
 
+/// Says that something in the page is against PDF/A, with its place.
+pub fn Painter.lack(mut p: Painter, text: str) {
+    let place = if p.sheet > 0 { " on page ${p.sheet}" } else { "" }
+    p.lacks.add(.Lost, "$text$place", "", p.source_line)
+}
+
+/// Looks at a content stream that is complete for what PDF/A sets limits to.
+pub fn Painter.measure(mut p: Painter, content: Vec<u8>) {
+    if !p.archive.is_on() {
+        return
+    }
+    let (longest, deepest) = stream_reach(content)
+    p.source_line = 0
+    if longest > MOST_STRING {
+        p.lack("a line has more text than PDF/A allows in one piece,")
+    }
+    if deepest > MOST_NESTED {
+        p.lack("boxes that are cut off or turned stand more than $MOST_NESTED deep in one another, the most that PDF/A allows,")
+    }
+}
+
 /// Paints item `k`.
 pub fn Painter.item(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, pages: Pages, k: u64, numbers: Vec<u32>, mut links: Vec<u8>, mut layers: Vec<LayerKept>, mut notes: Notes) needs { std.sys.Fs } {
     let item = pages.items[k]
+    if p.archive.is_on() {
+        p.source_line = match item {
+            .Box { node, .. } | .Text { node, .. } | .Image { node, .. } | .Svg { node, .. } | .Bullet { node, .. } | .Link { node, .. } => doc.node(node).line
+            _ => p.source_line
+        }
+    }
     if pages.tags.list.len() > 0 {
         if item is .Clip { .. } | .Layer { .. } | .Scale { .. } | .End {
             p.end_mark()
@@ -458,6 +504,7 @@ pub fn Painter.form(mut p: Painter, content: Vec<u8>, group: bool) -> u32 {
     }
     pdfblood.put(mut entries, "/Resources")
     p.ink.resources(mut entries)
+    p.measure(content)
     let num = p.w.reserve()
     let whole = std.bytes.of_str(FRESH)
     whole.push_bytes(content)
@@ -628,8 +675,12 @@ pub fn Painter.link(mut p: Painter, doc: Doc, styles: Styles, pages: Pages, rect
     put_short(mut body, (height - rect.y).to_f64() * POINTS, 2)
     pdfblood.put(mut body, "]")
     if t.url.len() > 0 {
+        let address = ascii_url(t.url)
+        if p.archive.is_on() && address.len() > MOST_STRING {
+            p.lack("the address of a link is longer than PDF/A allows,")
+        }
         pdfblood.put(mut body, "/A<</S/URI/URI")
-        pdfblood.put_string(mut body, ascii_url(t.url).view_of())
+        pdfblood.put_string(mut body, address.view_of())
         pdfblood.put(mut body, ">>")
     } else if t.node == 0 {
         if pages.pages.len() == 0 {
@@ -790,7 +841,7 @@ pub fn Painter.write_outline(mut p: Painter, doc: Doc, styles: Styles, pages: Pa
         let own = marks.len().to_u32()
         let prev = marks[parent.to_u64()].last
         marks.push(Bookmark { num: p.w.reserve(), level: s.level, parent, prev, next: 0, first: 0, last: 0, count: 0, spot: i.to_u32() })
-        titles.push(title)
+        titles.push(if p.archive.is_on() { shortened(title) } else { title })
         if prev != 0 {
             marks[prev.to_u64()].next = own
         } else {
