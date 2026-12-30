@@ -335,19 +335,25 @@ pub fn OutputFile.create(place: Destination) -> OutputFile needs { Processes, st
     if place.stdout {
         return OutputFile { fd: .None, place: copy, problem: .None, written: 0, held: [] }
     }
+    let opened = if place.direct { try std.sys.Fs.open_mode_os(reachable(place.target), std.sys.OpenHow.WriteOnly, place.mode & ~place.masked) } else { try place.open_new() }
+    match move opened {
+        .Ok(fd) => OutputFile { fd: .Some(move fd), place: copy, problem: .None, written: 0, held: [] }
+        .Err(e) => fail write_problem(shown_path(place.target), e.kind)
+    }
+}
+
+/// Makes the file under its temporary name. That is ours alone, and one after another several files have it. macOS was seen to have it still, about
+/// once in a thousand splits into 150 parts, after the part before had been given its own name: then it is taken away, and tried again.
+priv fn Destination.open_new(d: Destination) -> std.os.Fd needs { Processes, std.sys.Fs } fails { std.sys.IoError } {
     loop (k: u32 = 0) {
-        let opened = try std.sys.Fs.open_mode_os(reachable(if place.direct { place.target } else { place.temporary }), if place.direct { std.sys.OpenHow.WriteOnly } else { std.sys.OpenHow.CreateNew }, place.mode & ~place.masked)
+        let opened = try std.sys.Fs.open_mode_os(reachable(d.temporary), std.sys.OpenHow.CreateNew, d.mode & ~d.masked)
         match move opened {
-            .Ok(fd) => {
-                break OutputFile { fd: .Some(move fd), place: copy, problem: .None, written: 0, held: [] }
-            }
+            .Ok(fd) => break fd
             .Err(e) => {
-                // The temporary name is ours alone. macOS was seen to have it still, about once in a thousand splits into 150 parts, after the
-                // part before had been given its own name
-                if !(e.kind is .Exists) || place.direct || k > 8 {
-                    fail write_problem(shown_path(place.target), e.kind)
+                if !(e.kind is .Exists) || k > 8 {
+                    fail e
                 }
-                sweep_file(place.temporary)
+                sweep_file(d.temporary)
                 pause(1u32 << k)
                 continue(k + 1)
             }
@@ -620,7 +626,7 @@ pub fn take_back(target: std.path.OsPath, spare: std.path.OsPath, mark: FileMark
 /// Writes a whole file that is in memory already.
 pub fn save_bytes(place: Destination, bytes: [u8]) needs { Processes, std.sys.Fs } fails { PdfError } {
     let shown = shown_path(place.target)
-    let opened = try std.sys.Fs.open_mode_os(reachable(place.temporary), std.sys.OpenHow.CreateNew, place.mode & ~place.masked)
+    let opened = try place.open_new()
     match move opened {
         .Ok(fd) => {
             let written = try std.sys.Fs.write_all(fd, bytes)

@@ -1216,21 +1216,23 @@ def test_removal_that_fails():
     if not tracer or held(1000, "info", "held.pdf").returncode != 0:
         print("NOT TRIED: a removal that the system refuses, which needs strace")
         return
-    r = held("2..4", "split", "held.pdf", "-o", "held")
-    names = sorted(os.listdir(WORK / "held"))
-    check("a split goes on when a removal fails for a moment", r.returncode == 0 and len(names) == 6 and not any(n.startswith(".pdfblood") for n in names), (r.returncode, r.stderr, names))
-    # and the name is taken for a moment although it was given back: which of the calls that open a file begins the third part?
-    subprocess.run([tracer, "-f", "-o", "calls.txt", "-e", "trace=openat", BIN, "split", "held.pdf", "-o", "traced"], cwd=WORK, capture_output=True, timeout=60)
-    calls = [line.split(None, 1) for line in (WORK / "calls.txt").read_text().splitlines()]
-    begins = [k for k, (_, what) in enumerate(calls) if ".pdfblood-" in what and "O_EXCL" in what]
-    check("each part is begun once", len(begins) == 6, begins)
-    third = sum(who == calls[begins[2]][0] and what.startswith("openat(") for who, what in calls[: begins[2] + 1])
-    for times in (f"{third}", f"{third}..{third + 2}"):
-        shutil.rmtree(WORK / "taken", ignore_errors=True)
-        r = subprocess.run([tracer, "-f", "-o", os.devnull, "-e", "trace=openat", "-e", f"inject=openat:error=EEXIST:when={times}", BIN, "split", "held.pdf", "-o", "taken"],
-                           cwd=WORK, capture_output=True, timeout=60)
-        names = sorted(os.listdir(WORK / "taken"))
-        check(f"a split goes on when the temporary name is taken for a moment, {times}", r.returncode == 0 and len(names) == 6 and not any(n.startswith(".pdfblood") for n in names), (r.returncode, r.stderr, names))
+    for command in ("split", "images"):
+        def whole(what, r, folder):
+            names = sorted(os.listdir(WORK / folder))
+            check(f"{command} goes on when {what}", r.returncode == 0 and len(names) == 6 and not any(n.startswith(".pdfblood") for n in names), (r.returncode, r.stderr, names))
+
+        whole("a removal fails for a moment", held("2..4", command, "held.pdf", "-o", f"{command}-held"), f"{command}-held")
+        # and the name is taken for a moment although it was given back: which of the calls that open a file begins the third one?
+        subprocess.run([tracer, "-f", "-o", "calls.txt", "-e", "trace=openat", BIN, command, "held.pdf", "-o", f"{command}-traced"], cwd=WORK, capture_output=True, timeout=60)
+        calls = [line.split(None, 1) for line in (WORK / "calls.txt").read_text().splitlines()]
+        begins = [k for k, (_, what) in enumerate(calls) if ".pdfblood-" in what and "O_EXCL" in what]
+        check(f"{command} begins each file once", len(begins) == 6, begins)
+        third = sum(who == calls[begins[2]][0] and what.startswith("openat(") for who, what in calls[: begins[2] + 1])
+        for last in (third, third + 2):
+            folder = f"{command}-taken{last}"
+            r = subprocess.run([tracer, "-f", "-o", os.devnull, "-e", "trace=openat", "-e", f"inject=openat:error=EEXIST:when={third}..{last}", BIN, command, "held.pdf", "-o", folder],
+                               cwd=WORK, capture_output=True, timeout=60)
+            whole(f"the temporary name is taken for a moment, {last - third + 1} times", r, folder)
 
 
 def test_stopped_split():
