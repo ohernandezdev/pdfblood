@@ -3,18 +3,20 @@
 const fail = code => { throw { code } }
 const stage = (step, current, total) => postMessage({ step, current, total })
 
-async function convert({ module, tool, sources, html, settings }) {
-  const api = make({ pages: initialPages, most: 100 << 20, compile: () => module })
+async function convert({ module, tool, sources, html, settings, memory }) {
+  const api = make({ pages: initialPages, most: memory, compile: () => module })
   const notes = new Set()
   const options = {
-    maxMemory: '100M',
     onWarning: message => notes.add(message.partial ? 'partial' : 'note')
   }
   const bytes = []
   stage('reading')
   for (const source of sources) {
     const data = new Uint8Array(await source.arrayBuffer())
-    if (tool !== 'photo' && !new TextDecoder().decode(data.subarray(0, 1024)).includes('%PDF-')) fail('invalid')
+    const head = new TextDecoder().decode(data.subarray(0, 1024))
+    if (tool === 'html') {
+      if (head.startsWith('%PDF-') || data.includes(0)) fail('invalid')
+    } else if (tool !== 'photo' && !head.includes('%PDF-')) fail('invalid')
     bytes.push(data)
   }
   const [first] = bytes
@@ -25,7 +27,7 @@ async function convert({ module, tool, sources, html, settings }) {
   stage('working')
   switch (tool) {
     case 'html':
-      return result(await api.fromHtml(html, options))
+      return result(await api.fromHtml(first ?? html, options))
     case 'merge':
       return result(await api.merge(bytes, options), 'joined.pdf')
     case 'compress': {
@@ -130,6 +132,6 @@ async function convert({ module, tool, sources, html, settings }) {
 
 self.onmessage = ({ data }) => convert(data).catch(error => {
   const code = error.code === 'unsupported_feature' && /password/i.test(error.message) ? 'encrypted'
-    : error instanceof WebAssembly.RuntimeError ? 'limit_exceeded' : error.code
+    : error instanceof WebAssembly.RuntimeError || error instanceof RangeError ? 'limit_exceeded' : error.code
   postMessage({ error: code || 'invalid' })
 })

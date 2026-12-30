@@ -56,8 +56,9 @@ function tinyForm() {
 fs.writeFileSync(form, tinyForm())
 pdfblood('form', form, '--set', 'Paper=Ivory', '-o', 'forms.pdf', '--force')
 const samples = { photo, tables: table, forms: form, images: picture, split: joined, keep: joined, drop: joined, rotate: joined }
-const routes = [...fs.readFileSync('site/sitemap.xml', 'utf8').matchAll(/<loc>https:\/\/pdfblood\.com(.*?)<\/loc>/g)]
-  .map(match => match[1]).filter(page => page !== '/')
+const routes = [...fs.readFileSync('build/site/sitemap.xml', 'utf8').matchAll(/<loc>https:\/\/pdfblood\.com(.*?)<\/loc>/g)]
+  .map(match => match[1]).filter(page => !['/', '/tools/', '/es/herramientas/'].includes(page) && !page.startsWith('/docs/'))
+assert(routes.length >= 26)
 
 async function checkRace(page) {
   await page.goto(origin + '/#proof')
@@ -190,7 +191,7 @@ async function exercise(context, width) {
 async function test() {
   const browser = await pw[browserName].launch({
     executablePath: process.env.BROWSER_PATH,
-    args: browserName === 'chromium' ? ['--disable-gpu', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : ['--disable-gpu'],
+    args: browserName === 'chromium' ? ['--disable-gpu', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : [],
     firefoxUserPrefs: { 'layers.acceleration.disabled': true, 'gfx.webrender.software': true }
   })
   try {

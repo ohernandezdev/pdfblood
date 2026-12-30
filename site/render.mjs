@@ -4,6 +4,7 @@ import './viewer/pdf.worker.min.mjs'
 import { getDocument } from './viewer/pdf.min.mjs'
 
 class CanvasFactory {
+  getNoAlphaContext(canvas) { return canvas.getContext("2d", { alpha: false }) }
   create(width, height) {
     if (width * height > 16000000) throw RangeError()
     const canvas = new OffscreenCanvas(width, height)
@@ -34,7 +35,7 @@ self.onmessage = async ({ data: { sources } }) => {
       const size = page.getViewport({ scale: 1 })
       const viewport = page.getViewport({ scale: 1800 / Math.max(size.width, size.height) })
       const canvas = new OffscreenCanvas(Math.round(viewport.width), Math.round(viewport.height))
-      await page.render({ canvas, canvasContext: canvas.getContext('2d'), viewport }).promise
+      await page.render({ canvas, viewport }).promise
       const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: .91 })
       if (blob.type !== 'image/jpeg') throw Error()
       outputs.push({ name: 'page-' + i + '.jpg', data: new Uint8Array(await blob.arrayBuffer()) })

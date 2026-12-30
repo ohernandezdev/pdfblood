@@ -1,7 +1,7 @@
 'use strict'
 const get = id => document.getElementById(id)
 const tr = (en, es) => document.documentElement.lang === 'es' ? es : en
-const { tool, limit } = document.body.dataset
+const { tool } = document.body.dataset
 const merge = tool === 'merge'
 const editor = get('html')
 const input = get('file')
@@ -41,7 +41,11 @@ const messages = {
 let engine, worker, timer, job = 0
 let sources = []
 const downloads = []
-const maxBytes = Number(limit) * 1024 ** 2
+// A worker can grow on demand up to the wasm32 address space. Leave room
+// for the browser, source and download on phones and low-memory computers.
+const compact = navigator.deviceMemory <= 2 || matchMedia('(pointer: coarse)').matches
+const memory = (compact ? 1 : 4) * 2 ** 30
+const maxBytes = 201_000_000
 
 async function asset(name) {
   const response = await fetch(new URL(name, root), { credentials: 'omit', redirect: 'error' })
@@ -72,10 +76,18 @@ async function loadEngine() {
   // A browser may disable persistent storage or reject installation.
   const cached = await Promise.race([offlinePages(), new Promise(resolve => setTimeout(() => resolve(false), 10000))])
   const prepared = tool === 'render' ? await prepareRenderer() : await prepareWasm()
-  get('offline').textContent = cached
+  const indicator = get('offline')
+  const ready = cached
     ? tr('Ready offline. Turn off your network and try it.', 'Listo sin conexión. Desconecta la red y pruébalo.')
     : tr('Keep this tab open. Turn off your network and try it.', 'Mantén la pestaña abierta. Desconecta la red y pruébalo.')
-  get('offline').dataset.ready = 'true'
+  function update() {
+    indicator.dataset.network = navigator.onLine ? 'on' : 'off'
+    indicator.textContent = navigator.onLine ? ready : tr('Network off. You can still use this tool.', 'Sin red. Puedes seguir usando esta herramienta.')
+  }
+  update()
+  window.addEventListener('online', update)
+  window.addEventListener('offline', update)
+  indicator.dataset.ready = 'true'
   return prepared
 }
 async function prepareWasm() {
@@ -201,7 +213,7 @@ function finish({ outputs, notes }) {
 }
 async function run() {
   clearResult()
-  if (editor) {
+  if (editor && !sources.length) {
     if (!editor.value.trim()) return error('empty')
     if (new Blob([editor.value]).size > maxBytes) return error('large')
   } else if (sources.length < (merge ? 2 : 1)) return error('count')
@@ -227,7 +239,7 @@ async function run() {
       else if (data.error) error(data.error)
       else finish(data)
     }
-    worker.postMessage({ module: ready.module, sources, tool, settings: config, html: editor?.value })
+    worker.postMessage({ module: ready.module, sources, tool, memory, settings: config, html: sources.length ? undefined : editor?.value })
   } catch { error('network') }
 }
 
@@ -279,6 +291,17 @@ async function selectFiles(list) {
   if (next.reduce((n, file) => n + file.size, 0) > maxBytes) return error('large')
   prepare()
   if (editor) {
+    // Large source files go straight to the worker. Loading them in a text
+    // area would allocate a second copy and block the browser on layout.
+    sources = []
+    editor.hidden = next[0].size > 1_000_000
+    if (editor.hidden) {
+      sources = next
+      queue()
+      start.focus()
+      return
+    }
+    queue()
     const id = ++job
     try {
       const text = await next[0].text()
@@ -308,7 +331,7 @@ if (editor) editor.oninput = () => { job++; clearResult(); reset.hidden = false 
 reset.onclick = () => {
   job++
   sources = []
-  if (editor) editor.value = editor.defaultValue
+  if (editor) { editor.hidden = false; editor.value = editor.defaultValue }
   get('input').hidden = false
   queue()
   reset.hidden = true
@@ -337,4 +360,15 @@ get('copy').onclick = async () => {
     getSelection().addRange(range)
     get('copy').textContent = tr('Selected', 'Seleccionado')
   }
+}
+
+if (window.opener) {
+  function receive(event) {
+    if (event.source !== window.opener || event.origin !== location.origin || !(event.data instanceof File)) return
+    window.removeEventListener('message', receive)
+    window.opener = null
+    selectFiles([event.data])
+  }
+  window.addEventListener('message', receive)
+  window.opener.postMessage('ready-for-pdf', location.origin)
 }
