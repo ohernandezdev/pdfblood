@@ -74,6 +74,49 @@ priv fn is_side_of(page: PageContent, b: LineBand, x: f64) -> bool {
     false
 }
 
+/// What holds the sides of a box open beside a line in it: whether something else reaches as far as the left side and the right one, and how far to the
+/// right the rest does. `l` and `r` are where the text of the line begins and ends.
+@inline(never)
+priv fn held_sides(page: PageContent, b: LineBand, box: Box4, l: f64, r: f64) -> (bool, bool, f64) {
+    let size = b.old.y1 - b.old.y0
+    let pad = 1.5 * size
+    let left = false
+    let right = false
+    let end = 0.0 - 1000000000.0f64
+    let others: Vec<(Box4, bool)> = []
+    for i in 0..page.chars.len() {
+        let c = page.chars[i]
+        let y = (c.top + c.bottom) * 0.5
+        if y > box.y0 && y < box.y1 && !(y > b.old.y0 && y < b.old.y1) && !is_blank(char_text(page, i)) {
+            others.push((Box4 { x0: c.x0, y0: c.top, x1: c.x1, y1: c.bottom }, false))
+        }
+    }
+    for s in page.shapes {
+        others.push((Box4 { x0: s.x0, y0: s.top, x1: s.x1, y1: s.bottom }, true))
+    }
+    for p in page.images {
+        if p.seen.x1 > p.seen.x0 {
+            others.push((p.seen, false))
+        }
+    }
+    for (o, solid) in others {
+        let (x, y) = ((o.x0 + o.x1) * 0.5, (o.y0 + o.y1) * 0.5)
+        if x <= box.x0 || x >= box.x1 || y <= box.y0 || y >= box.y1 || solid && std.f64.abs(o.x0 - box.x0) < pad && std.f64.abs(o.x1 - box.x1) < pad && o.y1 - o.y0 > 3.0 {
+            // it is not in it, or is the shade or the outline of the box itself
+            continue
+        }
+        if y > b.old.y0 && y < b.old.y1 && o.y1 - o.y0 < 2.6 * size {
+            // it is in the line, and goes where that goes
+            end = std.f64.max(end, b.moved(std.f64.min(o.x1, box.x1)))
+            continue
+        }
+        left = left || o.x0 < l - 0.5 || o.x0 < box.x0 + pad
+        right = right || o.x1 > r + 0.5 || o.x1 > box.x1 - pad
+        end = std.f64.max(end, std.f64.min(o.x1, box.x1))
+    }
+    (left, right, end)
+}
+
 /// Where a box goes that belongs to a line set anew; none when it does not, or stays. `shifts` tells that it only moves.
 @inline(never)
 pub fn box_beside(page: PageContent, b: LineBand, box: Box4, clips: bool, mut shifts: bool) -> Option<Box4> {
@@ -84,6 +127,11 @@ pub fn box_beside(page: PageContent, b: LineBand, box: Box4, clips: bool, mut sh
     }
     if box.x1 - box.x0 < 2.0 && box.y1 - box.y0 > size && !is_side_of(page, b, (box.x0 + box.x1) * 0.5) {
         // a rule down the page that is no side of a frame around this text alone: that of a table
+        return .None
+    }
+    let thin = box.y1 - box.y0 < 3.0
+    if !thin && std.f64.min(box.y1, b.old.y1) - std.f64.max(box.y0, b.old.y0) < 0.4 * std.f64.min(box.y1 - box.y0, size) {
+        // it stands over the line or under it, as the bar of a chart under its number
         return .None
     }
     let pad = 1.5 * size
@@ -117,24 +165,17 @@ pub fn box_beside(page: PageContent, b: LineBand, box: Box4, clips: bool, mut sh
             before = .Some(e.0)
         }
     }
-    let thin = box.y1 - box.y0 < 3.0
     if left is .Some(l) && right is .Some(r) && box.x1 - box.x0 > 1.0 {
         if is_common_edge(page, b, box, box.x1) || thin && (is_joined_at(page, box, box.x0) || is_joined_at(page, box, box.x1)) {
             return .None
         }
-        let end = b.moved(r)
-        if box.y1 - box.y0 > 2.6 * size {
-            // it stands around other lines too: the longest of them holds it open
-            for i in 0..page.chars.len() {
-                let c = page.chars[i]
-                let y = (c.top + c.bottom) * 0.5
-                let x = (c.x0 + c.x1) * 0.5
-                if y > box.y0 && y < box.y1 && x > box.x0 && x < box.x1 && !(y > b.old.y0 && y < b.old.y1) && !is_blank(char_text(page, i)) {
-                    end = std.f64.max(end, c.x1)
-                }
-            }
+        // where it stands around other things too, those hold it open
+        let (held_left, held_right, end) = held_sides(page, b, box, l, r)
+        if held_left && held_right {
+            return .None
         }
-        return .Some(Box4 { x0: b.moved(l) + (if clips { loose_offset(box.x0 - l, false) } else { half_point(box.x0 - l) }), y0: box.y0, x1: end + (if clips { loose_offset(box.x1 - r, true) } else { half_point(box.x1 - r) }), y1: box.y1 })
+        end = std.f64.max(end, b.moved(r))
+        return .Some(Box4 { x0: if held_left { box.x0 } else { b.moved(l) + (if clips { loose_offset(box.x0 - l, false) } else { half_point(box.x0 - l) }) }, y0: box.y0, x1: if held_right { box.x1 } else { end + (if clips { loose_offset(box.x1 - r, true) } else { half_point(box.x1 - r) }) }, y1: box.y1 })
     }
     if box.y1 - box.y0 > 2.6 * size {
         return .None
