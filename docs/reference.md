@@ -1214,6 +1214,7 @@ transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
 - Fields and buttons of forms are printed with what stands in them, as browsers show them; they cannot be filled in in the PDF. Dates in fields are printed as the page writes them.
 - `subgrid` in both directions, one inside the other, with gaps and names of its own. The names of areas of the grid around are not known in it.
 - Container queries: `@container` with the width, the height and the shape of a box with `container-type`, with names, and `cqw`, `cqh` and the like. Conditions on a style (`style(...)`) hold nowhere, which is said.
+- `-webkit-text-stroke` draws a line along the edges of letters, and with clear letters the line alone; they stay text.
 - `background-clip: text` shows a background in the letters alone, with `color: transparent` or `-webkit-text-fill-color: transparent`; the words can be found and copied like any others.
 - `-webkit-line-clamp` ends a text after some lines with an ellipsis, in the form that browsers know: `display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden`.
 - Not supported: scripts, frames, filters, `background-blend-mode`, pictures as borders. The readings of
