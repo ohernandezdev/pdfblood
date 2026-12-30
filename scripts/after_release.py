@@ -56,7 +56,7 @@ def srcinfo(text: str) -> str:
     lines += [f"\t{key} = {word}" for key in ("license", "provides", "conflicts", "options") for word in one(key).replace("'", "").split()]
     for arch, name in ARCH.items():
         file = name.removeprefix("pdfblood-")
-        lines += [f"\tsource_{arch} = pdfblood-{version}-{file}.tar.gz::{url}/releases/download/v{version}/{name}.tar.gz"]
+        lines += [f"\tsource_{arch} = pdfblood-{version}-{file}.tar.gz::{RELEASES}/v{version}/{name}.tar.gz"]
         lines += [f"\tsha256sums_{arch} = {one(f'sha256sums_{arch}')}"]
     return "\n".join([*lines, "", f"pkgname = {one('pkgname')}", ""])
 

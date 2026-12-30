@@ -12,9 +12,9 @@ class Page:
     def __init__(self) -> None:
         self.ops: list[str] = []
 
-    def text(self, x: float, y: float, s: str) -> None:
+    def text(self, x: float, y: float, s: str, size: int = 10) -> None:
         s = s.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)").replace("\u2022", "\\267")
-        self.ops.append(f"BT /F1 10 Tf {x} {y} Td ({s}) Tj ET")
+        self.ops.append(f"BT /F1 {size} Tf {x} {y} Td ({s}) Tj ET")
 
     def right(self, x: float, y: float, s: str) -> None:
         self.text(x - 6 * len(s), y, s)
@@ -562,8 +562,42 @@ def bare() -> None:
     for i in range(24):
         prose.text(60, 720 - 12 * i, line[i % 4])
         prose.text(320, 720 - 12 * i, line[(i + 1) % 4])
-    write("A28-bare", *pages, contents, points, prose)
+    # columns with little more than a space between them, and numbered lines set to both margins, each a page of the text strategy
+    close = Page()
+    rows(close, (72, 114, 138), 700, 20, [("German", "Ae:", "A"), ("German", "Oe:", "O"), ("German", "Ue:", "U"), ("French", "Ce:", "C"), ("Danish", "Aa:", "E")])
+    numbered = Page()
+    said = "earning capacity or income or receipt of an ongoing source of income from a pension gift lottery winnings sports wagering winnings or cash device winnings and an order under this section must be reviewed after one year if the court has not found that the previous review was final".split()
+    numbered.text(63, 760, "HB 12")
+    numbered.right(538, 760, "41 LC")
+    n = 0
+    for i in range(24):
+        # paragraphs of four lines: the first goes in, the last ends early, and the others reach both margins with drawn out spaces
+        x, end, line = 127.0 if i % 4 == 0 else 99.0, 428 if i % 4 == 3 else 538, []
+        while x + sum(6 * len(w) + 7 for w in line) + 6 * len(said[n % len(said)]) <= end:
+            line.append(said[n % len(said)])
+            n += 1
+        gap = 7 if i % 4 == 3 else (end - x - sum(6 * len(w) for w in line)) / (len(line) - 1)
+        numbered.right(81, 720 - 22 * i, str(i + 1))
+        for w in line:
+            numbered.text(round(x, 2), 720 - 22 * i, w)
+            x += 6 * len(w) + gap
+    write("A28-bare", *pages, contents, points, prose, close, numbered)
 
 
-for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills, bare):
+def notes() -> None:
+    """A price list with a note in smaller print under each name: a note is no part of the next name, however wide it is."""
+    p = Page()
+    goods = (("White ale 33 cl", "", "45,00 kr."), ("Dry beer 33 cl", "Light, a classic of its kind", "45,00 kr."), ("Rice beer 33 cl", "Rice beer brewed with green the", "45,00 kr."), ("Malt beer 33 cl", "Cold beer after an old recipe, on malt", "45,00 kr."), ("Red ale 33 cl", "Japanese beer with a fresh and most obliging scent of hop and lime", "45,00 kr."), ("Black beer 65 cl", "", "65,00 kr."))
+    y = 700
+    for name, note, price in goods:
+        p.text(72, y, name)
+        p.right(480, y, price)
+        if note:
+            p.text(72, y - 13, note, 8)
+            y -= 13
+        y -= 17
+    write("A29-notes", p)
+
+
+for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills, bare, notes):
     case()

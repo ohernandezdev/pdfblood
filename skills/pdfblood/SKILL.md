@@ -47,9 +47,13 @@ To take texts or personal data out of a file for good:
 
 ```sh
 pdfblood redact FILE --text-file names.txt -o OUT.pdf        # one name or other text on each line, with its other forms: J. Roe, Roe
-pdfblood redact FILE --profile hipaa --mark label -o OUT.pdf # what pii finds; court and all are the other profiles
+pdfblood redact FILE --profile hipaa --strict -o OUT.pdf     # no list, and the paper leaves the house: takes all that nothing explains
+pdfblood redact FILE --profile hipaa --mark label -o OUT.pdf # only what pii finds, and it misses things; court and all are the other profiles
 pdfblood redact FILE --area 1:72,90,300,110 -o OUT.pdf       # all in a box: PAGE:X0,TOP,X1,BOTTOM
 ```
+
+The profiles are made for papers of the United States in English. For other papers give a list, or `--strict`.
+Exit status 6 is no failure: OUT.pdf was written, and somebody has to look at it. Read the message, look at the pages that it names, and tell the user. With 4 nothing was written.
 
 Do not draw boxes over text instead: it stays in the file. Tell the user what standard error says, above all which pages have pictures and which words still
 stand, and that a person has to look at the result.

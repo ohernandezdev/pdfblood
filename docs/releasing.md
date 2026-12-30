@@ -58,7 +58,7 @@ itself. It starts by hand only, from the tag of a release.
 | Job | What it does | What it may do |
 |---|---|---|
 | check | downloads the release, compares it with `SHA256SUMS`, with the commit of the tag and with what npm and PyPI have; the commit has to be on `main`, the release immutable, and the environment `release` open to the tags `v*` and to nothing else | read the repository |
-| npm | publishes what npm does not have: the four packages with the programs, then `pdfblood`, which asks for them | read the repository; show npm which workflow it is |
+| npm | publishes what npm does not have: the four packages with the programs, and `pdfblood`, which asks for them, once npm shows all four. npm takes some minutes for that; after 20 the job stops and says so | read the repository; show npm which workflow it is |
 | pypi | uploads what PyPI does not have | read the repository; show PyPI which workflow it is |
 
 - **What the check proves:** that the packages are what the commit makes of the programs in the archives, file by file, with nothing added.
@@ -71,7 +71,7 @@ itself. It starts by hand only, from the tag of a release.
   them, change them in the workflow and in `scripts/trusted.sh`.
 - **To try a change of it:** `scripts/package_test_trusted.sh` runs its steps here against stand-ins for GitHub, npm and PyPI. Then
   `actionlint` and `zizmor --persona auditor .github/workflows/release.yml`.
-- **Cost:** nothing, as GitHub's standard runners are free for public repositories. Each job stops after ten minutes at most.
+- **Cost:** nothing, as GitHub's standard runners are free for public repositories. The jobs stop after ten minutes at most, that of npm after thirty.
 
 ### What `publish.sh` does
 
