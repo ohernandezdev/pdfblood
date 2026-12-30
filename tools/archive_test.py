@@ -390,6 +390,8 @@ def main() -> None:
         check("an invoice without its last page", b"/AF" in pdf and b"<fx:DocumentFileName>factur-x.xml<" in pdf and "claim" not in said, said)
         pdf, said = said_of("second.pdf", "merge", folder / "two-2b.pdf", folder / "first.pdf")
         check("a PDF/A-2 that gets files", b"/AF" in pdf and b"<pdfaid:" not in pdf and "claimed PDF/A" in said, said)
+        pdf, said = said_of("loose.pdf", "merge", folder / "first.pdf", hand("loose-in.pdf", b"(b)<</F(good.txt)/EF<</F 4 0 R>>>>"))
+        check("a file inside that belongs to nothing", b"/AF" in pdf and b"<pdfaid:" not in pdf and b"<fx:DocumentFileName>" in pdf and "claimed PDF/A" in said, said)
         pdf, said = said_of("part.pdf", "pages", folder / "two-3a.pdf", "--keep", "1")
         check("a page of a tagged PDF/A", b"<pdfaid:conformance>U<" in pdf and b"<pdfuaid:" not in pdf and "PDF/A-3a" in said and "PDF/A-3u now" in said and "claimed PDF/UA" in said, said)
         done = run("split", folder / "first.pdf", "-o", folder / "parts")
