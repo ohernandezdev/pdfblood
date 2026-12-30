@@ -1118,14 +1118,20 @@ pub fn Wanted.each_cut(w: Wanted, page: PageContent, order: Vec<u32>, l: TextLet
             while p >= LEAST_CUT && p < t.letters.len() {
                 // `30,000` is no `300,000` that was cut off, but another number, and neither is `15,450` the beginning of
                 // `1545-0074`, or `5/31/202` that of `5/31/2024` where a 6 follows
-                if !t.strict && (t.ways.len() == 0 || !l.is_joined_at(i) && !l.is_joined_at(i + p) && t.has_way(l, i, 0, p)) && t.borders.len() == t.letters.len() && !t.borders[p] && (t.is_more_than_a_word(p) || t.is_more_than_a_word(t.letters.len())) && (i + p == n || l.starts[i + p]) && ends_string(page, order, l.owners[i + p - 1].to_u64()) && !(w.apart && has_letter_behind(page, order, l.owners[i + p - 1].to_u64())) {
-                    each(i, i + p, index.to_u64(), t.is_more_than_a_word(p) && p.to_f64() >= CUT_SHARE * t.letters.len().to_f64())
+                if (t.ways.len() == 0 || (!l.is_joined_at(i) || begins_string(page, order, l.owners[i].to_u64())) && !l.is_joined_at(i + p) && t.has_way(l, i, 0, p)) && t.borders.len() == t.letters.len() && !t.borders[p] && (t.is_more_than_a_word(p) || t.is_more_than_a_word(t.letters.len())) && (i + p == n || l.starts[i + p]) && ends_string(page, order, l.owners[i + p - 1].to_u64()) && !(w.apart && has_letter_behind(page, order, l.owners[i + p - 1].to_u64())) {
+                    // of an amount that can be another one as well: a person has to look
+                    each(i, i + p, index.to_u64(), !t.strict && t.is_more_than_a_word(p) && p.to_f64() >= CUT_SHARE * t.letters.len().to_f64())
                     break
                 }
                 p -= 1
             }
         }
     }
+}
+
+/// Whether a character is the first of the string that shows it: the text of a cell can begin right where that of the one before was cut off.
+priv fn begins_string(page: PageContent, order: Vec<u32>, k: u64) -> bool {
+    k > 0 && order[k] < MARK_PIECE && order[k - 1] < MARK_PIECE && show_of(page, order[k].to_u64()) != show_of(page, order[k - 1].to_u64())
 }
 
 /// Whether its first letters are more than the beginning of its first word: `consult` at the end of a line is not a `consultant` that was cut.
@@ -2203,6 +2209,15 @@ pub fn is_full_line(long: f64, size: f64, words: u64) -> bool {
     long > LONG_LINE * size || words >= LINE_WORDS && long > SHORT_LINE * size
 }
 
+/// Whether two characters that touch are shown by two strings, each under a clip of its own: the text of one cell, cut off where that of the next begins.
+priv fn are_in_two_cells(page: PageContent, a: u64, b: u64) -> bool {
+    if a >= page.char_clips.len() || b >= page.char_clips.len() || page.char_clips[a] == page.char_clips[b] || show_of(page, a) == show_of(page, b) {
+        return false
+    }
+    let (p, q) = (seen_between(page, a), seen_between(page, b))
+    std.f64.abs(p.0 - q.0) > 1.0 && std.f64.abs(p.1 - q.1) > 1.0
+}
+
 /// The letters of a page in one of its orders. A gap of a sixth of the size parts words, as nobody spaces letters so far
 /// but in titles and boxes, whose letters are found all the same. The owners are places in `order`.
 @inline(never)
@@ -2272,7 +2287,7 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
                 l.apart = l.apart || show_of(page, before) != show_of(page, i.to_u64()) && in_a_string(page, before) && in_a_string(page, i.to_u64())
             } else if c.direction != last.direction || std.f64.abs(b.2 - a.2) > SAME_LINE * em_of(c) || b.0 - a.1 > em_of(c) / 6.0 || a.1 - b.0 > OVERLAP * em_of(c) {
                 l.apart = true
-                l.near = l.near && c.direction == last.direction && std.f64.abs(b.2 - a.2) <= SAME_LINE * em_of(c) && b.0 - a.1 <= em_of(c) / 6.0 && b.0 > a.0
+                l.near = l.near && c.direction == last.direction && std.f64.abs(b.2 - a.2) <= SAME_LINE * em_of(c) && b.0 - a.1 <= em_of(c) / 6.0 && b.0 > a.0 && (a.1 - b.0 <= OVERLAP * em_of(c) || show_of(page, before) == show_of(page, i.to_u64()))
                 let far = c.direction != last.direction || std.f64.abs(b.2 - a.2) > SAME_LINE * em_of(c) || b.0 - a.1 > WIDE_SPACE * em_of(c) || a.1 - b.0 > OVERLAP * em_of(c)
                 l.signs |= if far { SIGN_WIDE } else { 0 }
                 let down = (b.2 - a.2) / std.f64.max(em_of(c), 0.1)
@@ -2300,7 +2315,7 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
                 // a narrow blank counts where the letters before it stand close
                 let gap = (b.0 - a.1) / std.f64.max(em_of(c), 0.1)
                 l.apart = l.apart || gap > NARROW_BLANK && gap > usual + NARROW_BLANK
-                l.near = l.near && !(gap > NARROW_BLANK && gap > usual + NARROW_BLANK)
+                l.near = l.near && !(gap > NARROW_BLANK && gap > usual + NARROW_BLANK) && !are_in_two_cells(page, before, i.to_u64())
                 // another string can be another text, however close it begins: that of the next column, where this one fills its own to
                 // the edge, or a label behind it. TextLetters shown one by one never end just there. In doubt it is one: what is
                 // looked for is found all the same when it goes on over such a place.
@@ -2753,14 +2768,17 @@ pub fn Wanted.is_plainly_on(w: Wanted, page: PageContent, orders: PageOrders) ->
     found
 }
 
-/// How many beginnings of wanted texts stand cut off on a page and are too short to be taken for them.
+/// How many beginnings of wanted texts stand cut off on a page and are too short to be taken for them. `amount` says that one is of an amount.
 @inline(never)
-pub fn Wanted.short_cuts(w: Wanted, page: PageContent, orders: PageOrders) -> u64 {
+pub fn Wanted.short_cuts(w: Wanted, page: PageContent, orders: PageOrders, mut amount: bool) -> u64 {
     let n: u64 = 0
     if orders.lists.len() > 1 && page.chars.len() > 0 {
         let l = TextLetters {}
         orders.letters_of(page, 1, mut l)
-        w.each_cut(page, orders.lists[1], l) { _from, _to, text, most => n += if most || w.texts[text].turned { 0 } else { 1 } }
+        w.each_cut(page, orders.lists[1], l) { _from, _to, text, most =>
+            n += if most || w.texts[text].turned { 0 } else { 1 }
+            amount = amount || w.texts[text].strict
+        }
         w.each_piece(page, orders.lists[1], l) { _from, _to, _text, most => n += if most { 0 } else { 1 } }
     }
     n
