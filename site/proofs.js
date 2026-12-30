@@ -140,6 +140,13 @@ const proofs = (() => {
   // No input document becomes an iframe or executable browser content.
   let revision = 0
   let draft, draftTimer, deadline, drawing
+  function replaceDraft(...nodes) {
+    const proof = get('draft')
+    // Dropping the element alone leaves its backing store alive in WebKit.
+    const old = proof.querySelector('canvas')
+    if (old) old.width = old.height = 0
+    proof.replaceChildren(...nodes)
+  }
   function cancelDraft() {
     revision++
     clearTimeout(draftTimer)
@@ -158,12 +165,12 @@ const proofs = (() => {
     const proof = get('draft')
     // Keep the editor at the same width while preparing the next proof. Long
     // documents can still be printed without copying them on each keystroke.
-    if (editor.hidden || editor.value.length > 200000 || !editor.value.trim()) return proof.replaceChildren()
+    if (editor.hidden || editor.value.length > 200000 || !editor.value.trim()) return replaceDraft()
     proof.setAttribute('aria-busy', 'true')
     function discard() {
       if (token !== revision) return
       cancelDraft()
-      proof.replaceChildren()
+      replaceDraft()
     }
     draftTimer = setTimeout(async () => {
       const ready = await prepare()
@@ -178,7 +185,10 @@ const proofs = (() => {
         if (!data.outputs) return discard()
         const renderer = drawing = ready.preview
         renderer.onmessage = ({ data }) => {
-          if (token !== revision || data.token !== token) return
+          if (token !== revision || data.token !== token) {
+            data.image?.close()
+            return
+          }
           if (data.error) return discard()
           if (!data.image) return
           clearTimeout(deadline)
@@ -191,9 +201,10 @@ const proofs = (() => {
           picture.setAttribute('aria-hidden', 'true')
           picture.getContext('2d').drawImage(data.image, 0, 0)
           data.image.close()
-          proof.replaceChildren(picture, caption)
+          replaceDraft(picture, caption)
         }
-        renderer.postMessage({ sources: [new Blob([data.outputs[0].data])], preview: 'html', token })
+        const pdf = data.outputs[0].data
+        renderer.postMessage({ sources: [pdf], preview: 'html', token }, [pdf.buffer])
       }
       task.postMessage({ wasm: ready.wasm, sources: [], html: editor.value, tool, memory: 256 * 2 ** 20 })
     }, 350)
@@ -339,5 +350,5 @@ const proofs = (() => {
     }
     renderer.postMessage({ sources, preview: 'pages', token })
   }
-  return { showProof, scheduleDraft, cancelDraft, thumbnails, cover, nextCover, gather }
+  return { showProof, scheduleDraft, cancelDraft, replaceDraft, thumbnails, cover, nextCover, gather }
 })()

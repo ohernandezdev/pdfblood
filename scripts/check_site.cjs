@@ -180,6 +180,11 @@ async function exercise(context, width, cases) {
       await page.fill('#html', html + ' ')
       assert(await oldProof.evaluate(canvas => canvas.isConnected))
       await page.waitForFunction(canvas => !canvas.isConnected, oldProof)
+      assert(await oldProof.evaluate(canvas => !canvas.width && !canvas.height), 'Discarded draft still owns its pixels')
+      assert(await page.locator('#draft canvas').evaluate(canvas => {
+        const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
+        return pixels.some((channel, i) => i % 4 === 0 && channel < 128 && pixels[i + 3] > 0)
+      }), 'Blank draft after editing')
       await page.fill('#html', html)
       await page.waitForSelector('#draft:not([aria-busy]) canvas')
       await run.press('Enter')
@@ -188,7 +193,16 @@ async function exercise(context, width, cases) {
       assert.equal(await page.locator('#queue img').count(), 0)
       await page.waitForFunction(() => document.querySelectorAll('#queue canvas[data-printed]').length === 2)
       cover = await page.locator('#queue canvas').last().elementHandle()
-      await page.locator('#queue button:not(.grip)').first().press('Enter')
+      await page.locator('#queue .grip').last().press('ArrowUp')
+      // On phones the number follows the grip without a gutter. Keep the
+      // focus ring visible and entirely inside the button after a move.
+      const ring = await page.locator('#queue .grip').first().evaluate(grip => {
+        const style = getComputedStyle(grip)
+        return { focused: document.activeElement === grip,
+          width: parseFloat(style.outlineWidth), offset: parseFloat(style.outlineOffset) }
+      })
+      assert(ring.focused && ring.width > 0 && ring.offset <= -ring.width,
+        label + ' grip focus ring ' + JSON.stringify(ring))
       await run.press('Enter')
     } else {
       await file.setInputFiles(samples[tool] || a)
