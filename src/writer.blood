@@ -291,6 +291,10 @@ pub struct PdfWriter {
     pack_numbers: Vec<u32> = []
     pack_starts: Vec<u32> = []
     pack_num: u32 = 0
+    /// How long it would be with the objects that are left out.
+    pack_weight: u64 = 0
+    /// Numbers of objects that are not written, though they are given: nothing leads to them. All others keep theirs.
+    left_out: Map<u32, bool> = []
     scratch: std.compress.deflate.CompressScratch
     buffer: Vec<u8> = []
     digest: std.hash.Xxh64
@@ -400,16 +404,22 @@ pub fn PdfWriter.add(mut w: PdfWriter, num: u32, body: [u8]) {
         put(mut w.out, "\nendobj\n")
         return
     }
-    if w.pack_numbers.len() >= w.options.pack_objects || (w.pack_numbers.len() > 0 && w.pack.len() + body.len() > w.options.pack_bytes) {
+    if w.pack_numbers.len() >= w.options.pack_objects || (w.pack_numbers.len() > 0 && w.pack_weight + body.len() > w.options.pack_bytes) {
         w.close_pack()
     }
     if w.pack_numbers.len() == 0 {
         w.pack_num = w.reserve()
+        w.pack_weight = 0
     }
+    w.pack_weight += body.len() + 1
     w.place(num, WrittenAt { at: w.pack_num.to_u64(), index: w.pack_numbers.len().to_u32(), kind: ENTRY_PACKED })
     w.pack_numbers.push(num)
     w.pack_starts.push(w.pack.len().to_u32())
-    w.pack.push_bytes(body)
+    if w.left_out.contains(num) {
+        put(mut w.pack, "null")
+    } else {
+        w.pack.push_bytes(body)
+    }
     w.pack.push('\n')
 }
 
@@ -456,6 +466,9 @@ priv fn PdfWriter.close_stream(mut w: PdfWriter) {
 /// `/Length` and `/Filter`, without the brackets: `/Type/XObject/Subtype/Form/BBox[0 0 10 10]`.
 @inline(never)
 pub fn PdfWriter.add_stream(mut w: PdfWriter, num: u32, entries: [u8], data: [u8]) {
+    if w.left_out.contains(num) {
+        return
+    }
     if w.options.level > 0 && data.len() >= LEAST_COMPRESSED {
         let packed = std.mem.take(mut w.buffer)
         packed.clear()
@@ -478,6 +491,9 @@ pub fn PdfWriter.add_stream(mut w: PdfWriter, num: u32, entries: [u8], data: [u8
 /// readable.
 @inline(never)
 pub fn PdfWriter.add_encoded(mut w: PdfWriter, num: u32, entries: [u8], data: [u8]) {
+    if w.left_out.contains(num) {
+        return
+    }
     w.open_stream(num, entries, data.len(), false)
     w.put_data(data)
     w.close_stream()

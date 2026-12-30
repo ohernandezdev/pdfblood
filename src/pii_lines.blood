@@ -1,0 +1,286 @@
+// Names that the form of a line tells: who speaks in a chat or a transcript, whose first name stands under the surname before a birth
+// date, and whom the lines at the foot of a passport name.
+namespace pdfblood
+
+/// Lines of a chat from which on their heads are those of people.
+const SPOKEN_LINES: u64 = 3
+
+/// The end of the words of whoever speaks, which stand before a colon: one to four with capitals. 0 for none.
+priv fn PiiSheet.speaker_end(s: PiiSheet, x: PiiLexicon, k: u64) -> u64 {
+    let j = k
+    while j < s.own && j < k + 5 {
+        let w = s.tok(j)
+        if w.form & TOKEN_DIGITS != 0 || w.form & TOKEN_LETTERS == 0 || w.form & TOKEN_CAPITAL == 0 && !(j > k && x.has(T_PARTICLE, w.hash)) || j > k && (w.from > s.tok(j - 1).to + 2 || s.t.norm[w.from.to_u64() - 1] < ' ') {
+            return 0
+        }
+        j += 1
+        let sign = s.t.byte_at(w.to.to_u64())
+        if sign == ':' {
+            let next = s.t.byte_at(w.to.to_u64() + 1)
+            return if next <= ' ' { j } else { 0 }
+        }
+        if sign != ' ' && sign != '.' && sign != '-' && sign != '\'' {
+            return 0
+        }
+    }
+    0
+}
+
+/// Whether what stands on a line before a word is a day or a time and nothing else: "[11/02/26, 10:19:38] ", "10:19 AM - ".
+priv fn PiiSheet.is_after_time(s: PiiSheet, line: u64, at: u64) -> bool {
+    let colons: u64 = 0
+    let strokes: u64 = 0
+    let figures: u64 = 0
+    for i in line..at {
+        let b = s.t.norm[i]
+        if is_letter(b) {
+            // AM and PM
+            let one = b | 32
+            let next = s.t.byte_at(i + 1) | 32
+            let last = if i > line { s.t.norm[i - 1] | 32 } else { ' ' }
+            if !((one == 'a' || one == 'p') && (next == 'm' || next == '.') || one == 'm' && (last == 'a' || last == 'p' || last == '.')) {
+                return false
+            }
+        }
+        figures += if is_digit(b) { 1 } else { 0 }
+        colons += if b == ':' && is_digit(s.t.byte_at(i + 1)) { 1 } else { 0 }
+        strokes += if (b == '/' || b == '-' || b == '.') && is_digit(s.t.byte_at(i + 1)) { 1 } else { 0 }
+        if b == OTHER_LETTER {
+            return false
+        }
+    }
+    figures >= 3 && (colons >= 1 || strokes >= 2)
+}
+
+/// Adds who speaks: words with capitals before a colon and behind a day or a time, in line after line; and without a time the first
+/// name and surname of a census in several lines. "THE WITNESS:", "Q." and "Note:" are nobody.
+pub fn PiiPage.speakers(p: PiiPage, x: PiiLexicon, c: Carried, mut hits: Vec<PiiHit>) -> bool {
+    let s: PiiSheet = p.sheets[0]
+    if s.t.boxes.len() == 0 {
+        return false
+    }
+    let taken: Vec<bool> = Vec.filled(s.t.norm.len(), false)
+    // the words before the colon, and whether a time stands before them
+    let heads: Vec<(u64, u64, bool)> = []
+    let timed: u64 = 0
+    let again: Map<u64, u64> = Map.new()
+    let line: u64 = 0
+    let k: u64 = 0
+    while k < s.own {
+        // the first word with a capital on the line
+        let w = s.tok(k)
+        line = w.from.to_u64()
+        while line > 0 && s.t.norm[line - 1] != '\n' {
+            line -= 1
+        }
+        let end = std.num.min(std.bytes.find_byte(s.t.norm.view_of(), w.from.to_u64(), s.t.norm.len(), '\n'), s.t.norm.len())
+        let j = k
+        while j < s.own && s.tok(j).from.to_u64() < end && (s.tok(j).form & TOKEN_LETTERS == 0 || s.tok(j).to - s.tok(j).from <= 2 && s.tok(j).to.to_u64() < end && !s.is_word_after_time(line, j)) {
+            j += 1
+        }
+        if j < s.own && s.tok(j).from.to_u64() < end {
+            let last = s.speaker_end(x, j)
+            if last > 0 {
+                let time = s.is_after_time(line, s.tok(j).from.to_u64())
+                let first = s.tok(j).from.to_u64() == line
+                if time || first {
+                    let open = false
+                    for i in j..last {
+                        open = open || s.class_of_word(x, c, i) == WORD_OPEN
+                    }
+                    let named = s.is_pair_of_names(j, last)
+                    if time && (open || named || last == j + 1 && s.class_of_word(x, c, j) != WORD_SAFE) || first && named {
+                        let key: u64 = 0
+                        for i in j..last {
+                            key = pair_hash(key, s.tok(i).hash)
+                        }
+                        again.insert(key, (again.lookup(key) ?? 0) + 1)
+                        add_to(mut heads, (j, last, time))
+                    }
+                    timed += if time { 1 } else { 0 }
+                }
+            }
+        }
+        while k < s.own && s.tok(k).from.to_u64() < end {
+            k += 1
+        }
+        k = std.num.max(k, j)
+    }
+    if heads.len() == 0 {
+        return false
+    }
+    for h in hits {
+        // a name that is there already gets one more reason
+        for i in h.from.to_u64()..(if h.sure == SURE_LOW || h.kind == PII_NAME || h.kind == PII_MINOR { h.from } else { h.to }).to_u64() {
+            let at = p.place(h, i)
+            if at < taken.len() {
+                taken[at] = true
+            }
+        }
+    }
+    let more: Vec<PiiHit> = []
+    let spoken: Vec<bool> = Vec.filled(s.t.norm.len(), false)
+    for h in heads {
+        let key: u64 = 0
+        for i in h.0..h.1 {
+            key = pair_hash(key, s.tok(i).hash)
+        }
+        let from = s.tok(h.0).from.to_u64()
+        if (if h.2 { timed } else { again.lookup(key) ?? 0 }) >= SPOKEN_LINES && !taken[from] {
+            for i in from..s.tok(h.1 - 1).to.to_u64() {
+                spoken[i] = true
+            }
+            add_hit(mut more, PiiHit { from: from.to_u32(), to: s.tok(h.1 - 1).to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_COLUMN | HOW_BEFORE, phrase: NO_PHRASE })
+        }
+    }
+    if more.len() == 0 {
+        return false
+    }
+    // what found it before is no longer all that speaks for it
+    hits.retain { o => !((o.kind == PII_NAME || o.kind == PII_MINOR) && o.sure < SURE_HIGH && spoken[p.place(o, o.from.to_u64())]) }
+    for h in more {
+        add_hit(mut hits, h)
+    }
+    true
+}
+
+/// Whether a short word is more than the AM or PM of a time.
+priv fn PiiSheet.is_word_after_time(s: PiiSheet, line: u64, j: u64) -> bool {
+    let w = s.tok(j)
+    !(is_one_of(w.hash, "am pm a p m") && w.from.to_u64() > line)
+}
+
+/// Adds the first name before a birth date and the surname in capitals on the line above it, where a page has two such pairs:
+/// "VEXMOOR 12A" over "Quillon DOB 03/14/1961".
+pub fn PiiPage.names_over_births(p: PiiPage, x: PiiLexicon, c: Carried, mut hits: Vec<PiiHit>) -> bool {
+    let s: PiiSheet = p.sheets[0]
+    if s.t.boxes.len() == 0 {
+        return false
+    }
+    let taken: Vec<bool> = Vec.filled(s.t.norm.len(), false)
+    for h in hits {
+        // a guess for a name does not stand in the way
+        for i in h.from.to_u64()..(if h.sure == SURE_LOW { h.from } else { h.to }).to_u64() {
+            let at = p.place(h, i)
+            if at < taken.len() {
+                taken[at] = true
+            }
+        }
+    }
+    let found: Vec<(u32, u32)> = []
+    for h in hits {
+        if h.kind != PII_BIRTH || h.sure < SURE_MEDIUM {
+            continue
+        }
+        let at = p.place(h, h.from.to_u64())
+        let line = at
+        while line > 0 && s.t.norm[line - 1] != '\n' {
+            line -= 1
+        }
+        if line == 0 {
+            continue
+        }
+        // the first name begins the line, and the label for the day follows it
+        let k = s.token_at(line)
+        let last = k
+        while last < s.own && s.tok(last).from.to_u64() < at && last < k + 3 && s.tok(last).form & TOKEN_WORD != 0 && s.tok(last).form & TOKEN_CAPITAL != 0 && !s.in_label(last) {
+            last += 1
+        }
+        if last == k || last >= s.own || !s.in_label(last) || taken[s.tok(k).from.to_u64()] {
+            continue
+        }
+        let before = line - 1
+        let over = before
+        while over > 0 && s.t.norm[over - 1] != '\n' {
+            over -= 1
+        }
+        let u = s.token_at(over)
+        let end = u
+        while end < s.own && s.tok(end).from.to_u64() < before && end < u + 3 && s.tok(end).form & TOKEN_ALL_CAPITALS != 0 && s.tok(end).form & TOKEN_DIGITS == 0 && s.tok(end).to - s.tok(end).from > 1 {
+            end += 1
+        }
+        if end == u || s.in_label(u) || taken[s.tok(u).from.to_u64()] || std.f32.abs(s.t.boxes[over].x0 - s.t.boxes[line].x0) > 12.0 || s.class_of_word(x, c, u) == WORD_SAFE {
+            continue
+        }
+        add_to(mut found, (s.tok(u).from, s.tok(end - 1).to))
+        add_to(mut found, (s.tok(k).from, s.tok(last - 1).to))
+    }
+    if found.len() < 4 {
+        return false
+    }
+    for f in found {
+        add_hit(mut hits, PiiHit { from: f.0, to: f.1, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_PERSON, phrase: NO_PHRASE })
+    }
+    true
+}
+
+/// Adds the words that the lines at the foot of a passport have for the name of its bearer, wherever they stand on the page.
+pub fn PiiPage.names_of_bearer(p: PiiPage, mut hits: Vec<PiiHit>) -> bool {
+    let s: PiiSheet = p.sheets[0]
+    let words: Map<u64, bool> = Map.new()
+    let taken: Vec<bool> = []
+    for h in hits {
+        if h.kind != PII_MRZ {
+            continue
+        }
+        let t: PiiText = p.sheets[h.sheet()].t
+        // the line with the name has "<<" between the surname and the rest: "P<USAVEXMOOR<<QUILLON<ANSELM<<<"
+        let i = h.from.to_u64()
+        while i < h.to.to_u64() {
+            let end = i
+            let middle: u64 = 0
+            let figures: u64 = 0
+            while end < h.to.to_u64() && t.norm[end] > ' ' {
+                middle = if middle == 0 && end > i + 5 && t.norm[end] == '<' && t.byte_at(end + 1) == '<' && is_letter(t.byte_at(end + 2)) { end } else { middle }
+                figures += if is_digit(t.norm[end]) { 1 } else { 0 }
+                end += 1
+            }
+            if middle > 0 && figures == 0 && t.norm[i + 1] == '<' || middle > 0 && figures == 0 {
+                let at = i + 5
+                let hash = HASH_START
+                let long: u64 = 0
+                for k in at..end + 1 {
+                    let b = if k < end { t.norm[k] } else { '<' }
+                    if is_letter(b) {
+                        hash = mix(hash, b | 32)
+                        long += 1
+                        continue
+                    }
+                    if long > 1 {
+                        words.insert(hash, true)
+                    }
+                    hash = HASH_START
+                    long = 0
+                }
+            }
+            i = end + 1
+        }
+    }
+    if words.len() == 0 {
+        return false
+    }
+    taken = Vec.filled(s.t.norm.len(), false)
+    for h in hits {
+        // a guess for a name does not stand in the way
+        for i in h.from.to_u64()..(if h.sure == SURE_LOW { h.from } else { h.to }).to_u64() {
+            let at = p.place(h, i)
+            if at < taken.len() {
+                taken[at] = true
+            }
+        }
+    }
+    let added = false
+    let k: u64 = 0
+    while k < s.own {
+        let first = k
+        while k < s.own && words.contains(s.tok(k).hash) && s.tok(k).form & TOKEN_CAPITAL != 0 && !taken[s.tok(k).from.to_u64()] && (k == first || s.tok(k).from <= s.tok(k - 1).to + 2 && s.t.norm[s.tok(k).from.to_u64() - 1] >= ' ') {
+            k += 1
+        }
+        if k > first {
+            add_hit(mut hits, PiiHit { from: s.tok(first).from, to: s.tok(k - 1).to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_SAME, phrase: NO_PHRASE })
+            added = true
+        }
+        k = std.num.max(k, first + 1)
+    }
+    added
+}

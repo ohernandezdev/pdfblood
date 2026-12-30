@@ -1,6 +1,6 @@
 ---
 name: pdfblood
-description: Read and edit PDF files with the pdfblood command - text, tables, links, search, scans; merge, split, rotate, reorder or drop pages, extract images, list and fill form fields, make files smaller, add or remove a password; make a PDF from HTML and CSS. Use whenever a task needs what is inside a PDF, a new PDF made from others, or an invoice, report or letter as PDF.
+description: Read and edit PDF files with the pdfblood command - text, tables, links, search, scans; merge, split, rotate, reorder or drop pages, extract images, find and redact personal data, list and fill form fields, make files smaller, add or remove a password; make a PDF from HTML and CSS. Use whenever a task needs what is inside a PDF, a new PDF made from others, or an invoice, report or letter as PDF.
 ---
 
 # pdfblood
@@ -34,7 +34,25 @@ pdfblood text --layout FILE          # text placed as on the page, for forms and
 pdfblood links FILE                  # where every link, button and bookmark leads; --json with boxes
 pdfblood inspect FILE                # per page: text, scan, mixed or empty, and whether it needs OCR
 pdfblood markdown --jsonl DIR        # many files: one JSON record per page
+pdfblood pii FILE                    # personal data: type, place, how sure; values half hidden
 ```
+
+`pii` finds numbers, dates, addresses and names that a label announces; names that stand only in a sentence it finds when they are usual ones, and misses others. So read
+the text first (`pdfblood text FILE`), note who is named, and give those names, one on each line, in a file or on standard input: `--text-file FILE` or `--text-file -`, not in the command. It lists scans and pictures as `unread`, and pages with numbers, names or old dates that no rule knows as `look`.
+Numbers of type `id` stand beside people under a head that no rule knows, which `look` names: read the head to tell what they are. Pages with `look` or `unread`:
+name these pages to the user and say that somebody has to look at them. `--sure low` lists every number, date and name on a page about people that no rule knows: go through them when nothing may be missed. `--profile hipaa` takes these by itself on pages of patients.
+Never tell the user that a file is free of personal data or meets a law.
+
+To take texts or personal data out of a file for good:
+
+```sh
+pdfblood redact FILE --text-file names.txt -o OUT.pdf        # one name or other text on each line, with its other forms: J. Roe, Roe
+pdfblood redact FILE --profile hipaa --mark label -o OUT.pdf # what pii finds; court and all are the other profiles
+pdfblood redact FILE --area 1:72,90,300,110 -o OUT.pdf       # all in a box: PAGE:X0,TOP,X1,BOTTOM
+```
+
+Do not draw boxes over text instead: it stays in the file. Tell the user what standard error says, above all which pages have pictures and which words still
+stand, and that a person has to look at the result.
 
 ## Making new PDFs
 

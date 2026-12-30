@@ -57,7 +57,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Sign
             // some terminals keep the window of a program that failed
             return 0
         }
-        std.sys.Stdio.eprintln(USAGE)
+        std.sys.Stdio.eprintln(printed_help(USAGE))
         return 2
     }
     // all of them go to the second process
@@ -71,12 +71,12 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Sign
         }
     }
     if args.len() == 0 {
-        std.sys.Stdio.eprintln(USAGE)
+        std.sys.Stdio.eprintln(printed_help(USAGE))
         return 2
     }
     let first = std.text.from_utf8_lossy(args[0].view_of())
     if first == "--help" || first == "-h" || first == "help" {
-        return print_line(USAGE)
+        return print_line(printed_help(USAGE))
     }
     if first == "--version" || first == "-V" {
         return print_line("pdfblood ${VERSION}\n")
@@ -84,9 +84,18 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Sign
     if first == "--licenses" {
         return print_line(licence_text())
     }
+    if first == "completions" {
+        match (try completions_for(args)) {
+            .Ok(script) => return print_line(script)
+            .Err(e) => {
+                say_failure(e, "pdfblood")
+                return exit_status(e.code)
+            }
+        }
+    }
     let own_help: Option<str> = if is_html_command(first) { .Some(HTML_HELP) } else if edit_command(first) is .Some(command) { .Some(edit_help(command)) } else { .None }
     if args.len() > 1 && same_bytes(args[1].view_of(), "-h") && own_help is .Some(text) {
-        return print_line(text)
+        return print_line(printed_help(text))
     }
     for a in args {
         let word: [u8] = a.view_of()
@@ -94,7 +103,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Sign
             break
         }
         if same_bytes(word, "--help") {
-            return print_line(own_help ?? USAGE)
+            return print_line(printed_help(own_help ?? USAGE))
         }
     }
     // a launcher says how it was started, so that the commands offered work as they are
@@ -212,6 +221,10 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Sign
         .Keeper { status } => status
         .Reader { place, first } => {
             provide { std.tasks.PoolTasks, Processes } {
+                if o.pii.text_file.len() > 0 && read_texts(mut o.pii) is .Some(e) {
+                    say_failure(e, program)
+                    return exit_status(e.code)
+                }
                 read_files(inputs, o, password, program, Keeper.new(o, machine, first, inputs.temporary), place)
             }
         }
@@ -258,4 +271,15 @@ priv fn read_files(inputs: Inputs, o: Options, password: Option<Vec<u8>>, progra
     heed_no_more(move requests)
     end_in_order(if keeper.first is .Some(first) { .Some(first.0) } else { .None })
     ended(state) ?? status
+}
+
+/// Reads the file of `--text-file`, in the process that reads the PDFs, so that standard input is read once.
+pub fn read_texts(mut q: PiiQuery) -> Option<PdfError> needs { std.sys.Fs, std.sys.Stdio } {
+    let data = std.bytes.Bytes.new()
+    let input = Input { path: q.text_file.clone(), stdin: q.text_file.is_dash(), name: shown_path(q.text_file) }
+    if read_input(input, true, mut data) is .Some(e) {
+        return .Some(PdfError.new(e.code, "${input.name}: ${e.message}"))
+    }
+    let added = try q.add_lines(data.view_of())
+    if added is .Err(e) { .Some(e.clone()) } else { .None }
 }

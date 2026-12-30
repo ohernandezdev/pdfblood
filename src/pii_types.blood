@@ -1,0 +1,76 @@
+// What kind a number is, once everything is found: where its label names a thing that is no account, or fits two kinds and the
+// page does not tell which, it is a number of that person and no more.
+namespace pdfblood
+
+/// Labels for the number of a case or of somebody at work or at school.
+const NUMBER_PHRASES: str = "case id|claim no|claim id|employee id|employee no|employees no|badge no|student id|student no|stu id|stu no"
+
+/// Social Security numbers of a file that are remembered.
+const MOST_SSNS: u64 = 100_000
+
+/// The kind that the page bears out for a find.
+priv fn PiiPage.own_kind(p: PiiPage, x: PiiLexicon, c: Carried, h: PiiHit) -> u8 {
+    if h.kind != PII_ACCOUNT && h.kind != PII_MEDICAID && h.kind != PII_HEALTH_PLAN && h.kind != PII_GREEN_CARD && h.kind != PII_ID || h.how & HOW_GIVEN != 0 {
+        return h.kind
+    }
+    let s: PiiSheet = p.sheets[h.sheet()]
+    // the number of a member that is the Social Security number of somebody in this file
+    if c.is_ssn(s.t, h.from.to_u64(), h.to.to_u64()) {
+        return PII_SSN
+    }
+    let phrase: str = if h.phrase == NO_PHRASE { "" } else { x.said(h.phrase) }
+    if h.kind == PII_ACCOUNT && phrase_is_one_of(phrase, NUMBER_PHRASES) {
+        return PII_ID
+    }
+    // "CIN" is the number of a person on Medicaid in two states, and that of a client elsewhere
+    if h.kind == PII_MEDICAID && phrase == "cin" && !says_one_of(s.tokens, "medicaid medi mcaid recipient beneficiary") {
+        return PII_ID
+    }
+    if h.kind == PII_HEALTH_PLAN {
+        if phrase_is_one_of(phrase, "id no|id") && !s.insured && !says_one_of(s.tokens, "insurance insured plan member health payer group subscriber rx rxbin copay ppo hmo coverage benefits") {
+            return PII_ID
+        }
+        // the club of those who fly often
+        if phrase == "member no" && !s.insured && says_one_of(s.tokens, "miles airline airlines flight flyer") {
+            return PII_ID
+        }
+    }
+    // a letter and eight or nine figures are found on tags and kits as well
+    if h.kind == PII_GREEN_CARD && h.phrase == NO_PHRASE && h.how & HOW_SAME == 0 && !says_one_of(s.tokens, "alien immigration immigrant uscis citizenship citizen resident removal asylum visa eoir naturalization noncitizen ice ins dhs i9 ead") {
+        return PII_ID
+    }
+    h.kind
+}
+
+/// Whether nine figures are a Social Security number elsewhere in the file.
+priv fn Carried.is_ssn(c: Carried, t: PiiText, from: u64, to: u64) -> bool {
+    if c.ssns.len() == 0 || to - from != 9 && to - from != 11 {
+        return false
+    }
+    for i in from..to {
+        if !is_digit(t.norm[i]) && t.norm[i] != '-' && t.norm[i] != ' ' {
+            return false
+        }
+    }
+    let own = t.figures(from, to)
+    own.len() == 9 && c.ssns.contains(std.hash.xxh64(own.view_of(), 3))
+}
+
+/// Remembers the Social Security numbers of which a label or a page is sure.
+pub fn Carried.learn_ssns(mut c: Carried, p: PiiPage, hits: Vec<PiiHit>) {
+    for h in hits {
+        if h.kind == PII_SSN && h.sure >= SURE_MEDIUM && c.ssns.len() < MOST_SSNS {
+            let own = p.sheets[h.sheet()].t.figures(h.from.to_u64(), h.to.to_u64())
+            if own.len() == 9 {
+                c.ssns.insert(std.hash.xxh64(own.view_of(), 3), 1)
+            }
+        }
+    }
+}
+
+/// Gives each find the kind that the page bears out.
+pub fn PiiPage.tell_kinds(p: PiiPage, x: PiiLexicon, c: Carried, mut hits: Vec<PiiHit>) {
+    for i in 0..hits.len() {
+        hits[i].kind = p.own_kind(x, c, hits[i])
+    }
+}

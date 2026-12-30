@@ -1,0 +1,291 @@
+// A compact font (CFF) of a PDF with only the glyphs that stay in use, for fonts whose glyphs go by their names.
+namespace pdfblood.fonts
+
+/// The 391 standard strings are known by number alone; a font names its own from there on.
+priv const STANDARD_STRINGS: u32 = 391
+
+/// What a compact font says of the names and codes of its glyphs.
+pub struct CffNames {
+    strings: Index
+    /// Where the lists begin: offsets above 2 lie in the font, smaller numbers are lists of the standard.
+    charset: u64 = 0
+    encoding: u64 = 0
+    base: u64 = 0
+    /// Its glyphs go by numbers (CIDs), not by names.
+    numbered: bool = false
+    glyphs: u32 = 0
+    /// By glyph: the number of its name, or its CID.
+    list: Vec<u32> = []
+}
+
+@inline(never)
+pub fn CffNames.read(d: [u8], t: Table, c: Cff) -> CffNames {
+    let names = Index.read(d, t.at + u8_at(d, t.at + 2).to_u64())
+    let tops = Index.read(d, names.end)
+    let n = CffNames { strings: Index.read(d, tops.end), base: t.at, glyphs: c.glyphs.count }
+    let top = tops.item(d, 0)
+    let i = top.at
+    while i < top.at + top.len {
+        let e = dict_entry(d, i, top.at + top.len)
+        let v = if e.count > 0 && e.values[0] > 0.0 { e.values[0].to_u64() } else { 0 }
+        if e.op == 15 {
+            n.charset = v
+        } else if e.op == 16 {
+            n.encoding = v
+        } else if e.op == 1230 {
+            n.numbered = true
+        }
+        i = e.to
+    }
+    n.read_charset(d)
+    n
+}
+
+priv fn CffNames.read_charset(mut n: CffNames, d: [u8]) {
+    n.list.push(0)
+    let count = n.glyphs.to_u64()
+    if n.charset <= 2 {
+        // ISOAdobe: the glyphs are the first standard strings; the two for experts are not read
+        for g in 1..count {
+            n.list.push(if n.charset == 0 && g < 229 { g.to_u32() } else { 0 })
+        }
+        return
+    }
+    let at = n.base + n.charset
+    let format = u8_at(d, at)
+    at += 1
+    while n.list.len() < count && at < d.len() {
+        let first = u16_at(d, at)
+        at += 2
+        let more: u32 = 0
+        if format == 1 {
+            more = u8_at(d, at)
+            at += 1
+        } else if format == 2 {
+            more = u16_at(d, at)
+            at += 2
+        }
+        for k in 0..more + 1 {
+            if n.list.len() < count {
+                n.list.push(first + k)
+            }
+        }
+    }
+    while n.list.len() < count {
+        n.list.push(0)
+    }
+}
+
+/// The glyph with a CID, or with a name of its own or of the standard list; 0 when there is none.
+@inline(never)
+pub fn CffNames.glyph_of(n: CffNames, d: [u8], name: [u8], standard: Option<u32>) -> u32 {
+    for g in 1..n.list.len() {
+        let s = n.list[g]
+        if s >= STANDARD_STRINGS {
+            let item = n.strings.item(d, s - STANDARD_STRINGS)
+            if item.len == name.len() && std.bytes.eq(d[item.at..item.at + item.len], name) {
+                return g.to_u32()
+            }
+        } else if standard is .Some(v) && v == s && s > 0 {
+            return g.to_u32()
+        }
+    }
+    0
+}
+
+/// The codes of the font's own encoding: code and glyph. None when it is one of the standard's.
+pub fn CffNames.codes(n: CffNames, d: [u8]) -> Option<Vec<(u32, u32)>> {
+    if n.encoding <= 1 {
+        return .None
+    }
+    let out: Vec<(u32, u32)> = []
+    let at = n.base + n.encoding
+    let format = u8_at(d, at)
+    let count = u8_at(d, at + 1)
+    at += 2
+    let glyph: u32 = 1
+    for _ in 0..count {
+        let first = u8_at(d, at)
+        let more: u32 = 0
+        at += 1
+        if format & 127 == 1 {
+            more = u8_at(d, at)
+            at += 1
+        }
+        for k in 0..more + 1 {
+            out.push((first + k, glyph))
+            glyph += 1
+        }
+    }
+    if format >= 128 {
+        // codes for glyphs that have one already
+        for k in 0..u8_at(d, at).to_u64() {
+            let code = u8_at(d, at + 1 + 3 * k)
+            let name = u16_at(d, at + 2 + 3 * k)
+            for g in 1..n.list.len() {
+                if n.list[g] == name {
+                    out.push((code, g.to_u32()))
+                    break
+                }
+            }
+        }
+    }
+    .Some(out)
+}
+
+/// The data of a font with another box in it: that around the glyphs `kept` and the one for what is missing. The old one can
+/// be that of all glyphs in the file.
+@inline(never)
+pub fn Cff.with_box_of(mut c: Cff, d: [u8], kept: [u32]) -> Vec<u8> {
+    let out = d.to_vec()
+    let box: Option<(i32, i32, i32, i32)> = c.box(d, 0)
+    for g in kept {
+        if c.box(d, g) is .Some(b) {
+            box = .Some(if box is .Some(o) { (std.num.min(o.0, b.0), std.num.min(o.1, b.1), std.num.max(o.2, b.2), std.num.max(o.3, b.3)) } else { b })
+        }
+    }
+    let b = box ?? (0, 0, 0, 0)
+    let at = out.len()
+    for v in [b.0, b.1, b.2, b.3] {
+        out.push(29)
+        out.push_u32_be(v.to_u32())
+    }
+    out.push(5)
+    c.box = Table { at, len: out.len() - at }
+    out
+}
+
+/// A glyph of the new font: its number in the old one, its name, and its code.
+pub struct NamedGlyph {
+    glyph: u32
+    name: Vec<u8>
+    code: u32
+}
+
+/// A font of the glyph for what is missing and of `glyphs`, by name. None when a glyph cannot be written.
+pub fn Cff.cut_named(c: Cff, d: [u8], glyphs: Vec<NamedGlyph>, name: str) -> Option<Vec<u8>> {
+    let programs: Vec<u8> = []
+    let ends: Vec<u32> = []
+    if c.parts.len() != 1 || c.select != 0 {
+        return .None
+    }
+    for i in 0..glyphs.len() + 1 {
+        let g = if i == 0 { 0 } else { glyphs[i - 1].glyph }
+        let before = programs.len()
+        if !c.flatten(d, g, mut programs) {
+            if i > 0 && c.glyphs.item(d, g).len > 0 {
+                return .None
+            }
+            programs.truncate(before)
+            programs.push(14)
+        }
+        ends.push(programs.len().to_u32())
+    }
+    // all names are strings of its own, so none has to be looked up
+    let strings: Vec<u8> = []
+    let string_ends: Vec<u32> = []
+    for g in glyphs {
+        strings.push_bytes(g.name.view_of())
+        string_ends.push(strings.len().to_u32())
+    }
+    let packed_strings: Vec<u8> = []
+    put_index(mut packed_strings, strings, string_ends)
+    let packed: Vec<u8> = []
+    put_index(mut packed, programs, ends)
+    let private: Vec<u8> = []
+    let t = c.parts[0].dict
+    let i = t.at
+    while i < t.at + t.len {
+        let e = dict_entry(d, i, t.at + t.len)
+        if e.op != 19 && e.op != 0xffff {
+            private.push_bytes(d[e.from..e.to])
+        }
+        i = e.to
+    }
+    let out: Vec<u8> = [1, 0, 4, 4]
+    put_index(mut out, std.bytes.of_str(name), [name.len().to_u32()])
+    let top: Vec<u8> = []
+    if c.matrix.len > 0 {
+        top.push_bytes(d[c.matrix.at..c.matrix.at + c.matrix.len])
+    }
+    if c.box.len > 0 {
+        top.push_bytes(d[c.box.at..c.box.at + c.box.len])
+    }
+    // charset, encoding, programs, private data: numbers of five bytes and operators of one
+    let top_len = top.len() + 6 + 6 + 6 + 11
+    if top_len > 250 {
+        return .None
+    }
+    let charset = out.len() + 5 + top_len + packed_strings.len() + 2
+    let encoding = charset + 1 + 2 * glyphs.len()
+    let coded: u64 = 0
+    for g in glyphs {
+        coded += if g.code < 256 { 1 } else { 0 }
+    }
+    if coded != glyphs.len() || coded > 255 {
+        return .None
+    }
+    let programs_at = encoding + 2 + coded
+    let private_at = programs_at + packed.len()
+    put_dict_number(mut top, charset)
+    top.push(15)
+    put_dict_number(mut top, encoding)
+    top.push(16)
+    put_dict_number(mut top, programs_at)
+    top.push(17)
+    put_dict_number(mut top, private.len())
+    put_dict_number(mut top, private_at)
+    top.push(18)
+    put_index(mut out, top, [top.len().to_u32()])
+    out.push_bytes(packed_strings.view_of())
+    // no global subroutines
+    out.push_u16_be(0)
+    out.push(0)
+    for i in 0..glyphs.len() {
+        out.push_u16_be((STANDARD_STRINGS + i.to_u32()).to_u16())
+    }
+    out.push(0)
+    out.push(coded.to_u8())
+    for g in glyphs {
+        out.push(g.code.to_u8())
+    }
+    out.push_bytes(packed.view_of())
+    out.push_bytes(private.view_of())
+    .Some(out)
+}
+
+/// The standard strings (Adobe technical note 5176, appendix A), by number.
+priv const STANDARD_NAMES: str = ".notdef space exclam quotedbl numbersign dollar percent ampersand quoteright parenleft parenright asterisk plus comma hyphen period slash zero one two three four five six seven eight nine colon semicolon less equal greater question at A B C D E F G H I J K L M N O P Q R S T U V W X Y Z bracketleft backslash bracketright asciicircum underscore quoteleft a b c d e f g h i j k l m n o p q r s t u v w x y z braceleft bar braceright asciitilde exclamdown cent sterling fraction yen florin section currency quotesingle quotedblleft guillemotleft guilsinglleft guilsinglright fi fl endash dagger daggerdbl periodcentered paragraph bullet quotesinglbase quotedblbase quotedblright guillemotright ellipsis perthousand questiondown grave acute circumflex tilde macron breve dotaccent dieresis ring cedilla hungarumlaut ogonek caron emdash AE ordfeminine Lslash Oslash OE ordmasculine ae dotlessi lslash oslash oe germandbls onesuperior logicalnot mu trademark Eth onehalf plusminus Thorn onequarter divide brokenbar degree thorn threequarters twosuperior registered minus eth multiply threesuperior copyright Aacute Acircumflex Adieresis Agrave Aring Atilde Ccedilla Eacute Ecircumflex Edieresis Egrave Iacute Icircumflex Idieresis Igrave Ntilde Oacute Ocircumflex Odieresis Ograve Otilde Scaron Uacute Ucircumflex Udieresis Ugrave Yacute Ydieresis Zcaron aacute acircumflex adieresis agrave aring atilde ccedilla eacute ecircumflex edieresis egrave iacute icircumflex idieresis igrave ntilde oacute ocircumflex odieresis ograve otilde scaron uacute ucircumflex udieresis ugrave yacute ydieresis zcaron exclamsmall Hungarumlautsmall dollaroldstyle dollarsuperior ampersandsmall Acutesmall parenleftsuperior parenrightsuperior twodotenleader onedotenleader zerooldstyle oneoldstyle twooldstyle threeoldstyle fouroldstyle fiveoldstyle sixoldstyle sevenoldstyle eightoldstyle nineoldstyle commasuperior threequartersemdash periodsuperior questionsmall asuperior bsuperior centsuperior dsuperior esuperior isuperior lsuperior msuperior nsuperior osuperior rsuperior ssuperior tsuperior ff ffi ffl parenleftinferior parenrightinferior Circumflexsmall hyphensuperior Gravesmall Asmall Bsmall Csmall Dsmall Esmall Fsmall Gsmall Hsmall Ismall Jsmall Ksmall Lsmall Msmall Nsmall Osmall Psmall Qsmall Rsmall Ssmall Tsmall Usmall Vsmall Wsmall Xsmall Ysmall Zsmall colonmonetary onefitted rupiah Tildesmall exclamdownsmall centoldstyle Lslashsmall Scaronsmall Zcaronsmall Dieresissmall Brevesmall Caronsmall Dotaccentsmall Macronsmall figuredash hypheninferior Ogoneksmall Ringsmall Cedillasmall questiondownsmall oneeighth threeeighths fiveeighths seveneighths onethird twothirds zerosuperior foursuperior fivesuperior sixsuperior sevensuperior eightsuperior ninesuperior zeroinferior oneinferior twoinferior threeinferior fourinferior fiveinferior sixinferior seveninferior eightinferior nineinferior centinferior dollarinferior periodinferior commainferior Agravesmall Aacutesmall Acircumflexsmall Atildesmall Adieresissmall Aringsmall AEsmall Ccedillasmall Egravesmall Eacutesmall Ecircumflexsmall Edieresissmall Igravesmall Iacutesmall Icircumflexsmall Idieresissmall Ethsmall Ntildesmall Ogravesmall Oacutesmall Ocircumflexsmall Otildesmall Odieresissmall OEsmall Oslashsmall Ugravesmall Uacutesmall Ucircumflexsmall Udieresissmall Yacutesmall Thornsmall Ydieresissmall 001.000 001.001 001.002 001.003 Black Bold Book Light Medium Regular Roman Semibold"
+
+/// The number of a standard string, if `name` is one.
+@inline(never)
+pub fn standard_string(name: [u8]) -> Option<u32> {
+    let i: u32 = 0
+    for known in STANDARD_NAMES.split(" ") {
+        if known.len() == name.len() && std.bytes.eq(std.bytes.of_str(known).view_of(), name) {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+/// The name of a glyph; empty when it has none.
+pub fn CffNames.name_of(n: CffNames, d: [u8], glyph: u32) -> Vec<u8> {
+    if glyph.to_u64() >= n.list.len() || glyph == 0 {
+        return []
+    }
+    let s = n.list[glyph.to_u64()]
+    if s >= STANDARD_STRINGS {
+        let item = n.strings.item(d, s - STANDARD_STRINGS)
+        return d[item.at..item.at + item.len].to_vec()
+    }
+    let i: u32 = 0
+    for known in STANDARD_NAMES.split(" ") {
+        if i == s {
+            return std.bytes.of_str(known)
+        }
+        i += 1
+    }
+    []
+}

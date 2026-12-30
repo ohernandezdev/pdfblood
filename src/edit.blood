@@ -10,9 +10,11 @@ pub const EDIT_SPLIT: u8 = 1
 pub const EDIT_ROTATE: u8 = 2
 pub const EDIT_PAGES: u8 = 3
 pub const EDIT_FORM: u8 = 4
+/// Behind those of anew.blood.
+pub const EDIT_REDACT: u8 = 8
 
-const EDIT_COMMANDS: [str; 8] = ["merge", "split", "rotate", "pages", "form", "compress", "encrypt", "decrypt"]
-const EDIT_FORMS: [str; 8] = [
+const EDIT_COMMANDS: [str; 9] = ["merge", "split", "rotate", "pages", "form", "compress", "encrypt", "decrypt", "redact"]
+const EDIT_FORMS: [str; 9] = [
     "pdfblood merge A.pdf B.pdf --pages 1-3 -o out.pdf",
     "pdfblood split FILE -o DIR",
     "pdfblood rotate FILE --by 90 -o out.pdf",
@@ -21,6 +23,7 @@ const EDIT_FORMS: [str; 8] = [
     "pdfblood compress FILE -o out.pdf",
     "pdfblood encrypt FILE -o out.pdf",
     "pdfblood decrypt FILE -o out.pdf",
+    "pdfblood redact FILE --text-file names.txt -o out.pdf",
 ]
 
 /// The help of one command.
@@ -28,7 +31,7 @@ pub fn edit_help(command: u8) -> str {
     if writes_anew(command) {
         return "${anew_help(command).trim()}\n$ANEW_HELP"
     }
-    let about: [str; 5] = [
+    let about: [str; 6] = [
         """
         usage: pdfblood merge A.pdf [--pages SPEC] B.pdf [--pages SPEC]... -o OUT.pdf
 
@@ -51,7 +54,7 @@ pub fn edit_help(command: u8) -> str {
 
         Turns pages clockwise and keeps everything else.
 
-          --by DEGREES           90, 180 or 270, clockwise; -90 is 270
+          --by DEGREES           90, 180 or 270, clockwise; -90 is 270 {= 90 180 270}
           --pages SPEC           turns only these pages: 1,3-5,8-
         """,
         """
@@ -73,9 +76,30 @@ pub fn edit_help(command: u8) -> str {
           --flatten              makes the fields part of the page
           --font FILE.ttf        for characters that the fonts of the form lack
         """,
+        """
+        usage: pdfblood redact FILE [what to remove] -o OUT.pdf
+
+        Writes the file anew without what is named, on the pages and everywhere else in it, and reads
+        the result to prove that it is gone. What cannot be cleaned is left out, and said.
+
+          --text-file FILE       a name or other text on each line; - is standard input
+          --text WORDS           one text; what is typed stays in the history of the shell
+          --area PAGE:X0,TOP,X1,BOTTOM   all in a box, in points from the upper left corner, as words gives them
+          --under-boxes          what lies under filled boxes that somebody drew over it
+          --profile NAME         personal data: hipaa, court or all; see pdfblood pii {= all hipaa court}
+          --types LIST           only these kinds, such as ssn,phone,name; --sure LEVEL as for pii {,= KINDS}
+          {--sure LEVEL          low, medium or high {= low medium high}}
+          --strict               all guesses and all that nothing explains
+          --from FINDS.json      what pdfblood pii FILE --json found, or what you left of it
+          --everywhere           also where a removed value may mean something else: other dates, a surname alone
+          --keep-last N          leaves up to 4 figures or letters at the end of each text
+          --mark black           marks are black; label writes [SSN], [NAME]; any other word stands in all of them {= black label}
+          --keep-places          moves nothing else; then the gap tells how wide the text was
+          --dry-run              says what would go, and writes nothing
+        """,
     ]
     let output: str = if command == EDIT_SPLIT { "  -o, --output DIR       where the parts go\n" } else { "  -o, --output FILE      the new file; - is standard output\n" }
-    "${about[command.to_u64()].trim()}\n$output$EDIT_HELP"
+    "${about[(if command == EDIT_REDACT { EDIT_FORM + 1 } else { command }).to_u64()].trim()}\n$output$EDIT_HELP"
 }
 
 const EDIT_HELP: str = """
@@ -108,6 +132,7 @@ pub struct EditOptions {
     json: bool = false
     max_memory: Option<u64> = Option.None
     form: FormOptions = FormOptions {}
+    redact: RedactOptions = RedactOptions {}
     anew: AnewOptions = AnewOptions {}
     /// Directories inside directories too.
     recursive: bool = false
@@ -115,7 +140,7 @@ pub struct EditOptions {
 
 /// The number of an editing command; none for any other word.
 pub fn edit_command(name: str) -> Option<u8> {
-    for i in 0u64..8 {
+    for i in 0u64..9 {
         if EDIT_COMMANDS[i] == name {
             return .Some(i.to_u8())
         }
@@ -137,6 +162,9 @@ priv fn looks_like_pages(word: str) -> bool {
 pub fn parse_edit(command: u8, args: Vec<std.bytes.Bytes>) -> EditOptions fails { PdfError } {
     if command == EDIT_FORM {
         return parse_form(args)?
+    }
+    if command == EDIT_REDACT {
+        return parse_redact(args)?
     }
     if writes_anew(command) {
         return parse_anew(command, args)?

@@ -195,6 +195,31 @@ pub fn fax_rows(d: [u8], o: FaxOptions, mut left: u64, mut out: Shrink) -> u64 {
     if o.k < 0 && r.peek(d, 24) == 0x1001 { r.bit + 24 } else { r.bit }
 }
 
+/// Whether nothing but the end of the picture stands behind the row where `fax_rows` stopped: marks for the end of lines, zeros, and an end of line of the
+/// file. Rows below the last one that is shown, and another picture behind this one, are seen by nobody.
+pub fn fax_ends_at(d: [u8], bit: u64, k: i64) -> bool {
+    let total = 8 * d.len()
+    while total >= 8 && 8 * d.len() - total < 16 && total > bit + 8 && (d[total / 8 - 1] == 10 || d[total / 8 - 1] == 13) {
+        total -= 8
+    }
+    let zeros: u64 = 0
+    let at = bit
+    while at < total {
+        if d[at / 8] & 0x80u8 >> (at % 8).to_u8() == 0 {
+            zeros += 1
+            at += 1
+            continue
+        }
+        if zeros < 11 {
+            return false
+        }
+        zeros = 0
+        // the mark tells how the next line is coded
+        at += if k > 0 { 2 } else { 1 }
+    }
+    true
+}
+
 /// Goes to the next end-of-line mark, past damage.
 priv fn FaxReader.next_mark(mut r: FaxReader, d: [u8]) -> bool {
     let total = d.len() * 8

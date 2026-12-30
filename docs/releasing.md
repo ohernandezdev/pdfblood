@@ -33,7 +33,22 @@ One version goes out in six places, all made from one commit: GitHub, npm, PyPI,
    `manifests/o/ohernandezdev/pdfblood/VERSION/`, with the title `Update: ohernandezdev.pdfblood to VERSION`; or `wingetcreate submit
    build/release/winget` on Windows. Microsoft tests and merges it, usually within days. Look at their
    [template](https://github.com/microsoft/winget-pkgs/blob/master/.github/PULL_REQUEST_TEMPLATE.md) first: when it asks for a newer schema, change the number in `packaging/winget`.
-6. **The notes:** `publish.sh` has GitHub write them; `gh release edit vVERSION --notes-file FILE` puts others in their place.
+6. **Nix and Arch Linux**, once the release is on GitHub, as their files name its checksums:
+
+   ```sh
+   python3 scripts/after_release.py VERSION   # writes flake.nix and packaging/aur
+   scripts/package_test_nix.sh                # nix run and nix profile install, in the container of Nix
+   scripts/package_test_aur.sh                # makepkg, namcap and pacman, in a clean Arch Linux
+   ```
+
+   Commit what changed as `build: VERSION for Nix and Arch Linux`, and merge it to `main`: from then on Nix has the new version. For Arch Linux put it into the AUR as well:
+
+   ```sh
+   git clone ssh://aur@aur.archlinux.org/pdfblood-bin.git build/aur
+   cp packaging/aur/PKGBUILD packaging/aur/.SRCINFO build/aur/
+   git -C build/aur add PKGBUILD .SRCINFO && git -C build/aur commit -m VERSION && git -C build/aur push origin HEAD:master
+   ```
+7. **The notes:** `publish.sh` has GitHub write them; `gh release edit vVERSION --notes-file FILE` puts others in their place.
 
 ### What the workflow does
 
@@ -87,6 +102,7 @@ told to look into no settings and no keyring. Do not put it into a command or an
 | npm and PyPI | the trust in the workflow, below. The package for Windows is in the owner's scope, because npm refused `pdfblood-win32-x64` as spam |
 | Homebrew | nothing: the tap `ohernandezdev/homebrew-tap` exists |
 | Scoop | nothing: the bucket `ohernandezdev/scoop-bucket` exists |
+| AUR | an account on [aur.archlinux.org](https://aur.archlinux.org/register) with the public key of SSH in it. The first push makes the package; look first that nobody has [`pdfblood-bin`](https://aur.archlinux.org/packages/pdfblood-bin) |
 | winget | a GitHub account, and Microsoft's contributor agreement, which a bot asks for in the first pull request |
 
 ### The trust in the workflow

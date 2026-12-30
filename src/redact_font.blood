@@ -1,0 +1,1394 @@
+// The fonts of a redacted file. Each keeps the letters that are still in use and nothing that tells of others: neither their
+// outlines nor widths, names, or characters, nor gaps in the numbers. Programs number the letters of a font in the order in
+// which a text uses them, so the numbers alone would say how many new letters a text brought along that is gone; where
+// that is so the letters are numbered anew, by what they are.
+namespace pdfblood
+
+/// A letter of a font that is in use.
+@derive(Copy)
+pub struct UsedGlyph {
+    cid: u32
+    /// Its code in the source, the bytes in order, and how many they are.
+    code: u32
+    code_len: u8
+    /// Its code in the new file, when the font gets new ones.
+    new: u32
+}
+
+/// In `FontUse.texts`, a byte that no text begins with: the font maps the letter to nothing.
+const READS_AS_NOTHING: u8 = 0xff
+
+const PROGRAM_NONE: u8 = 0
+const PROGRAM_TRUETYPE: u8 = 2
+const PROGRAM_COMPACT: u8 = 3
+const PROGRAM_TYPE1: u8 = 1
+
+pub struct FontUse {
+    number: u32 = 0
+    used: Vec<UsedGlyph> = []
+    by_cid: Map<u32, u32> = []
+    /// A letter of it was removed somewhere.
+    lost: bool = false
+    /// Codes are given anew, in one byte or two.
+    recoded: bool = false
+    /// The new program, of which kind, and for Type 1 the lengths of its parts.
+    program: Vec<u8> = []
+    kind: u8 = PROGRAM_NONE
+    clear: u64 = 0
+    locked: u64 = 0
+    /// Names for the codes, in the order of `used`; empty where there are none.
+    names: Vec<Vec<u8>> = []
+    /// What they read, in the same order; empty for those that nobody can name.
+    texts: Vec<Vec<u8>> = []
+    /// The box around the letters that stay, where their outlines are known.
+    box: Option<Box4> = Option.None
+    /// How far the face reaches over and under the line, by its program.
+    high: Option<(f64, f64)> = Option.None
+    /// Its outlines were cut to the letters in use; or they could not be and are left out.
+    cut: bool = false
+    bare: bool = false
+    /// The new font has a program: its own, or that of the first font with the same file, by its number from 1.
+    has_program: bool = false
+    leader: u64 = 0
+    /// The stream of the program in the new file.
+    stream: u32 = 0
+}
+
+priv fn Redactor.font_use(mut r: Redactor, font: u64) {
+    while r.fonts.len() <= font {
+        r.fonts.push(FontUse {})
+    }
+}
+
+/// Makes one font of those that are the same: some programs write a dictionary for each page around one file, and each would
+/// become a file with other letters. The characters of a page are given to the first of them.
+pub fn Redactor.unify_fonts(mut r: Redactor, mut doc: Document, store: FontStore, mut page: PageContent) {
+    while r.same_fonts.len() < store.fonts.len() {
+        let i = r.same_fonts.len().to_u32()
+        let dict = store.fonts[i.to_u64()].dict
+        let first = i
+        if dict != 0 && !store.fonts[i.to_u64()].drawn {
+            let key = r.key_of(mut doc, dict, 0, false)
+            first = r.font_keys.lookup(key) ?? i
+            r.font_keys.insert(key, first)
+        }
+        r.same_fonts.push(first)
+    }
+    for i in 0..page.chars.len() {
+        let font = page.chars[i].font.to_u64()
+        if font < r.same_fonts.len() && r.same_fonts[font] != page.chars[i].font {
+            page.chars[i].font = r.same_fonts[font]
+        }
+    }
+}
+
+/// A number for a value with all that it leads to: two that have the same say the same. With `face` the name, the widths and the map of
+/// characters of a font do not count.
+@inline(never)
+priv fn Redactor.key_of(mut r: Redactor, mut doc: Document, value: u32, depth: u64, face: bool) -> u64 {
+    let h = doc.resolve(value)
+    let kind = doc.objs.kind(h)
+    if depth > 12 || !doc.spend(1) {
+        // never the same as another
+        return value.to_u64() << 20 | 0xfffff
+    }
+    match kind {
+        .Dict | .Stream => {
+            let key: u64 = if kind == .Dict { 11 } else { 12 }
+            for i in 0..doc.objs.dict_len(h) {
+                let name = std.hash.xxh64(doc.objs.dict_key(h, i), 3)
+                if is_listed(doc.objs.dict_key(h, i), "Name Parent Metadata") || face && is_listed(doc.objs.dict_key(h, i), "BaseFont FontName CIDSet CharSet FirstChar LastChar Widths ToUnicode W DW W2 DW2") {
+                    continue
+                }
+                // in whatever order they stand
+                key = key.wrapping_add((name ^ r.key_of(mut doc, doc.objs.dict_value(h, i), depth + 1, face)).wrapping_mul(0x9e3779b97f4a7c15))
+            }
+            if kind == .Stream {
+                let known = r.stream_keys.lookup(h)
+                let own = known ?? (if doc.objs.stream_data(h) is .Some(info) { std.hash.xxh64(doc.raw_stream(h, info).view_of(), 5) } else { 0 })
+                r.stream_keys.insert(h, own)
+                key ^= own
+            }
+            key
+        }
+        .Array => {
+            let key: u64 = 13
+            for i in 0..doc.objs.array_len(h) {
+                key = (key ^ r.key_of(mut doc, doc.objs.item(h, i), depth + 1, face)).wrapping_mul(0x100000001b3)
+            }
+            key
+        }
+        .Name | .Text => std.hash.xxh64(doc.objs.bytes(h), if kind == .Name { 14 } else { 15 })
+        _ => {
+            let node = doc.objs.node(h)
+            std.hash.xxh64([(node.v & 255).to_u8(), ((node.v >> 8) & 255).to_u8(), ((node.v >> 16) & 255).to_u8(), ((node.v >> 24) & 255).to_u8(), ((node.v >> 32) & 255).to_u8(), ((node.v >> 40) & 255).to_u8(), ((node.v >> 48) & 255).to_u8(), ((node.v >> 56) & 255).to_u8()], 16 + (if kind == .Int { 1 } else if kind == .Real { 2 } else { 3 }))
+        }
+    }
+}
+
+/// Notes that a letter of a font went.
+pub fn Redactor.lose_code(mut r: Redactor, font: u64) {
+    r.font_use(font)
+    r.fonts[font].lost = true
+}
+
+/// Puts the code of a character, and notes that it is in use.
+@inline(never)
+pub fn Redactor.put_code(mut r: Redactor, font: u64, cid: u32, bytes: [u8], mut out: Vec<u8>) {
+    if r.dry {
+        r.font_use(font)
+        if !r.fonts[font].by_cid.contains(cid) {
+            let code: u32 = 0
+            for b in bytes {
+                code = (code << 8) | b.to_u32()
+            }
+            r.fonts[font].by_cid.insert(cid, r.fonts[font].used.len().to_u32())
+            r.fonts[font].used.push(UsedGlyph { cid, code, code_len: bytes.len().to_u8(), new: code })
+        }
+        return
+    }
+    if !r.fonts[font].recoded {
+        out.push_bytes(bytes)
+        return
+    }
+    let g = r.fonts[font].used[(r.fonts[font].by_cid.lookup(cid) ?? 0).to_u64()]
+    if g.code_len == 2 {
+        out.push((g.new >> 8).to_u8())
+    }
+    out.push((g.new & 255).to_u8())
+}
+
+/// Whether the letters of a font get new codes.
+pub fn Redactor.gets_codes(r: Redactor, font: u64) -> bool {
+    !r.dry && font < r.fonts.len() && r.fonts[font].recoded
+}
+
+/// The number of a font in the new file.
+pub fn Redactor.font_number(mut r: Redactor, font: u64) -> u32 {
+    r.font_use(font)
+    if r.fonts[font].number == 0 {
+        r.fonts[font].number = r.w.reserve()
+        r.font_queue.push(font)
+    }
+    r.fonts[font].number
+}
+
+// ---- Between the passes ----
+
+/// Settles the letters and programs of all fonts, once it is known which letters stay. Fonts around one file, which differ
+/// in nothing but their widths and their map of characters, are cut together: some programs write one for each page.
+pub fn Redactor.settle_fonts(mut r: Redactor, mut doc: Document, store: FontStore) {
+    let groups: Map<u64, u64> = []
+    let members: Vec<Vec<u64>> = []
+    for i in 0..r.fonts.len() {
+        let f = store.fonts[i]
+        if r.fonts[i].used.len() == 0 || f.dict == 0 {
+            continue
+        }
+        let key = if f.drawn { i ^ 0x5555555555555555 } else { r.key_of(mut doc, f.dict, 0, true) }
+        let k = groups.lookup(key) ?? members.len()
+        if k == members.len() {
+            groups.insert(key, k)
+            members.push([])
+        }
+        members[k].push(i)
+    }
+    for group in members {
+        let first = group[0]
+        if group.len() == 1 {
+            let texts = r.fonts[first].read_letters(mut doc, store.fonts[first])
+            r.fonts[first].settle(mut doc, store.fonts[first], texts)
+            r.fonts[first].has_program = r.fonts[first].program.len() > 0
+            continue
+        }
+        let all = FontUse {}
+        let read: Vec<Vec<u8>> = []
+        let own: Vec<Vec<Vec<u8>>> = []
+        for i in group {
+            let texts = r.fonts[i].read_letters(mut doc, store.fonts[i])
+            all.lost = all.lost || r.fonts[i].lost
+            for k in 0..texts.len() {
+                let g = r.fonts[i].used[k]
+                if all.by_cid.lookup(g.cid) is .Some(known) {
+                    if read[known.to_u64()].len() == 0 {
+                        read[known.to_u64()] = texts[k].clone()
+                    }
+                    continue
+                }
+                all.by_cid.insert(g.cid, all.used.len().to_u32())
+                all.used.push(g)
+                read.push(texts[k].clone())
+            }
+            own.push(texts)
+        }
+        all.settle(mut doc, store.fonts[first], read)
+        for n in 0..group.len() {
+            r.fonts[group[n]].take_from(all, own[n])
+            r.fonts[group[n]].leader = first + 1
+        }
+        r.fonts[first].program = std.mem.take(mut all.program)
+        r.fonts[first].clear = all.clear
+        r.fonts[first].locked = all.locked
+    }
+}
+
+/// Takes what was settled for fonts together; `texts` are what this one says of its letters.
+priv fn FontUse.take_from(mut u: FontUse, all: FontUse, texts: Vec<Vec<u8>>) {
+    let places: Vec<u64> = []
+    for g in u.used {
+        places.push((all.by_cid.lookup(g.cid) ?? 0).to_u64())
+    }
+    let used: Vec<UsedGlyph> = []
+    let names: Vec<Vec<u8>> = []
+    u.texts.clear()
+    u.by_cid.clear()
+    let order = sorted_order(places.len()) { a, b => places[a] > places[b] }
+    for i in order {
+        let k = places[i]
+        u.by_cid.insert(all.used[k].cid, used.len().to_u32())
+        used.push(all.used[k])
+        u.texts.push(texts[i].clone())
+        if all.names.len() > 0 {
+            names.push(if k < all.names.len() { all.names[k].clone() } else { [] })
+        }
+    }
+    u.used = used
+    u.names = names
+    u.lost = all.lost
+    u.recoded = all.recoded
+    u.kind = all.kind
+    u.box = if all.box is .Some(b) { .Some(b) } else { .None }
+    u.high = if all.high is .Some(h) { .Some(h) } else { .None }
+    u.cut = all.cut
+    u.bare = all.bare
+    u.has_program = all.program.len() > 0
+}
+
+@inline(never)
+priv fn glyph_words(f: Font, cid: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    f.push_text(cid, mut out)
+    // `(cid:12)` is no text
+    if out.len() > 6 && out[0] == '(' && out[1] == 'c' && out[4] == ':' {
+        out.clear()
+    }
+    out
+}
+
+/// The descriptor of a font, and the font that has it: of a composite one its descendant.
+@inline(never)
+priv fn font_parts(mut doc: Document, dict: u32) -> (u32, u32) {
+    let holder = dict
+    if doc.objs.is_name(doc.get(dict, "Subtype"), "Type0") {
+        let list = doc.get(dict, "DescendantFonts")
+        holder = if doc.objs.kind(list) == .Array { doc.item(list, 0) } else { list }
+    }
+    (holder, doc.get(holder, "FontDescriptor"))
+}
+
+/// What the letters in use read by their font; empty for one that nobody can name.
+@inline(never)
+priv fn FontUse.read_letters(u: FontUse, mut doc: Document, f: Font) -> Vec<Vec<u8>> {
+    let texts: Vec<Vec<u8>> = []
+    // Where a font has a map of its codes and nothing else to say what they are, one that is missing there has no name. The
+    // reader takes it for the letter with that code.
+    let map = UnicodeMap.new()
+    let stream = doc.get(f.dict, "ToUnicode")
+    let only_map = !f.composite && !f.drawn && doc.objs.kind(stream) == .Stream && doc.objs.lookup(f.dict, "Encoding") == 0
+    if only_map {
+        map.room = 1_000_000
+        map.one_byte = true
+        map.parse(doc.decode_stream(stream, doc.limits.stream).data.view_of())
+        map.finish()
+    }
+    for g in u.used {
+        // one that is mapped to nothing reads as nothing, and not as a letter without a name
+        texts.push(if !only_map { glyph_words(f, g.cid) } else if map.find(g.cid) is .Some(place) { if place.1 == 0 { [READS_AS_NOTHING] } else { glyph_words(f, g.cid) } } else { [] })
+    }
+    texts
+}
+
+@inline(never)
+priv fn FontUse.settle(mut u: FontUse, mut doc: Document, f: Font, texts: Vec<Vec<u8>>) {
+    // by what the letters are, and never by when they were first used
+    let order = sorted_order(u.used.len()) { a, b =>
+        match std.bytes.cmp(texts[a].view_of(), texts[b].view_of()) {
+            .Greater => true
+            .Less => false
+            .Equal => u.used[a].cid > u.used[b].cid
+        }
+    }
+    let used: Vec<UsedGlyph> = []
+    let sorted: Vec<Vec<u8>> = []
+    u.by_cid.clear()
+    for i in order {
+        u.by_cid.insert(u.used[i].cid, used.len().to_u32())
+        used.push(u.used[i])
+        sorted.push(texts[i].clone())
+    }
+    u.used = used
+    u.texts = sorted.clone()
+    let (_, descriptor) = font_parts(mut doc, f.dict)
+    let data: Vec<u8> = []
+    for key in ["FontFile2", "FontFile3", "FontFile"] {
+        let program = doc.get(descriptor, key)
+        if data.len() == 0 && doc.objs.kind(program) == .Stream {
+            data = doc.decode_stream(program, doc.limits.stream).data
+        }
+    }
+    if f.composite {
+        if data.len() > 0 {
+            u.cut_composite(mut doc, f, data.view_of())
+        }
+    } else if f.drawn {
+        u.name_codes(mut doc, f, sorted)
+    } else {
+        if data.len() > 0 {
+            u.recode(sorted, f)
+            u.cut_simple(mut doc, f, data.view_of())
+        }
+    }
+    u.cut = u.program.len() > 0
+    if u.cut && u.lost {
+        u.box = drawn_box(u.program.view_of(), u.kind)
+        if u.kind == PROGRAM_TRUETYPE && pdfblood.fonts.Face.read_tables(u.program.view_of(), 0) is .Some(face) && face.ascent > 0 {
+            let scale = 1000.0 / face.units.to_f64()
+            u.high = .Some((std.f64.round(face.ascent.to_f64() * scale), std.f64.round(face.descent.to_f64() * scale)))
+        } else if u.box is .Some(b) {
+            u.high = .Some((b.y1, std.f64.min(b.y0, 0.0)))
+        }
+    }
+    if data.len() > 0 && !u.cut {
+        u.keep_or_drop(mut doc, descriptor, data)
+    }
+}
+
+/// The box around all glyphs of a font that was cut, in thousandths of the size.
+priv fn drawn_box(program: [u8], kind: u8) -> Option<Box4> {
+    if kind == PROGRAM_TRUETYPE {
+        let .Some(f) = pdfblood.fonts.Face.read_tables(program, 0) else { return .None }
+        let scale = 1000.0 / f.units.to_f64()
+        return .Some(Box4 { x0: std.f64.floor(f.x_min.to_f64() * scale), y0: std.f64.floor(f.y_min.to_f64() * scale), x1: std.f64.ceil(f.x_max.to_f64() * scale), y1: std.f64.ceil(f.y_max.to_f64() * scale) })
+    }
+    if kind != PROGRAM_COMPACT {
+        return .None
+    }
+    let t = pdfblood.fonts.Table { at: 0, len: program.len() }
+    let .Some(c) = pdfblood.fonts.Cff.read(program, t) else { return .None }
+    let out: Option<Box4> = .None
+    for g in 0..c.glyphs.count {
+        if c.box(program, g) is .Some(b) {
+            let one = Box4 { x0: b.0.to_f64(), y0: b.1.to_f64(), x1: b.2.to_f64(), y1: b.3.to_f64() }
+            out = .Some(if out is .Some(o) { union_of(o, one) } else { one })
+        }
+    }
+    out
+}
+
+/// Outlines that cannot be cut stay when nothing of the font went, for then they tell of nothing; else they go.
+priv fn FontUse.keep_or_drop(mut u: FontUse, mut doc: Document, descriptor: u32, move data: Vec<u8>) {
+    u.recoded = false
+    u.names.clear()
+    if u.lost {
+        u.bare = true
+        return
+    }
+    if doc.objs.lookup(descriptor, "FontFile2") != 0 {
+        u.kind = PROGRAM_TRUETYPE
+    } else if doc.objs.lookup(descriptor, "FontFile3") != 0 {
+        u.kind = PROGRAM_COMPACT
+    } else {
+        u.kind = PROGRAM_TYPE1
+        let program = doc.get(descriptor, "FontFile")
+        u.clear = std.num.max(doc.get_int(program, "Length1") ?? 0, 0).to_u64()
+        u.locked = std.num.max(doc.get_int(program, "Length2") ?? 0, 0).to_u64()
+    }
+    u.program = move data
+}
+
+/// The compact font in an OpenType file, or the data itself.
+@inline(never)
+priv fn compact_part(data: [u8]) -> pdfblood.fonts.Table {
+    if data.starts_with(b"OTTO") {
+        return pdfblood.fonts.table_of(data, pdfblood.fonts.tag("CFF "))
+    }
+    pdfblood.fonts.Table { at: 0, len: data.len() }
+}
+
+priv fn is_truetype(data: [u8]) -> bool {
+    data.len() > 12 && (std.bytes.eq(data[0..4], b"\0\x01\0\0") || std.bytes.eq(data[0..4], b"true"))
+}
+
+/// A subset of the given place: letters `AAAAAA+` before the name of a font, counted.
+priv fn plain_font_name(name: [u8]) -> [u8] from { name } {
+    if name.len() > 7 && name[6] == '+' { name[7..] } else { name }
+}
+
+priv fn FontUse.cut_composite(mut u: FontUse, mut doc: Document, f: Font, data: [u8]) {
+    let (holder, _) = font_parts(mut doc, f.dict)
+    let glyphs: Vec<u32> = [0]
+    // it counts for OpenType files with curves of the other kind too
+    let map = doc.get(holder, "CIDToGIDMap")
+    let table: Vec<u8> = if doc.objs.kind(map) == .Stream && doc.objs.is_name(doc.get(holder, "Subtype"), "CIDFontType2") { doc.decode_stream(map, 200_000).data } else { [] }
+    if is_truetype(data) {
+        for g in u.used {
+            let at = 2 * g.cid.to_u64()
+            glyphs.push(if table.len() == 0 { g.cid } else if at + 1 < table.len() { (table[at].to_u32() << 8) | table[at + 1].to_u32() } else { 0 })
+        }
+        if pdfblood.fonts.cut_truetype(data, glyphs.view_of(), []) is .Some(new) {
+            u.program = new
+            u.kind = PROGRAM_TRUETYPE
+        }
+    } else {
+        let t = compact_part(data)
+        let .Some(found) = pdfblood.fonts.Cff.read(data, t) else { return }
+        let c = found
+        let names = pdfblood.fonts.CffNames.read(data, t, c)
+        let by_cid: Map<u32, u32> = []
+        if names.numbered {
+            for g in 1..names.list.len() {
+                by_cid.insert(names.list[g], g.to_u32())
+            }
+        }
+        for g in u.used {
+            let at = 2 * g.cid.to_u64()
+            glyphs.push(if table.len() > 0 { if at + 1 < table.len() { (table[at].to_u32() << 8) | table[at + 1].to_u32() } else { 0 } } else if names.numbered { by_cid.lookup(g.cid) ?? 0 } else { g.cid })
+        }
+        let whole: Vec<u8> = if u.lost { c.with_box_of(data, glyphs.view_of()) } else { data.to_vec() }
+        if c.subset(whole.view_of(), glyphs.view_of(), "Font") is .Some(new) {
+            u.program = new
+            u.kind = PROGRAM_COMPACT
+        }
+    }
+    if u.program.len() > 0 {
+        u.recoded = true
+        for i in 0..u.used.len() {
+            u.used[i].new = i.to_u32() + 1
+            u.used[i].code_len = 2
+        }
+    }
+}
+
+/// Gives codes anew where they do not say what the letters are. ASCII letters get their own code, the others follow.
+@inline(never)
+priv fn FontUse.recode(mut u: FontUse, texts: Vec<Vec<u8>>, f: Font) {
+    let odd = false
+    for i in 0..u.used.len() {
+        let t = texts[i]
+        let code = u.used[i].cid.to_u64() & 255
+        let usual = false
+        let known = false
+        for table in 0u64..3 {
+            let c = base_code_point(table, code)
+            let one: Vec<u8> = []
+            if c != 0 {
+                known = true
+                push_utf8(mut one, c)
+            }
+            usual = usual || c != 0 && one == t
+        }
+        // a letter nobody can name must not stand where another one is expected; what else has a code that no encoding gives
+        // it got that by when it was first used
+        odd = odd || (if t.len() == 0 { known } else { !usual && t.len() > 0 && t[0] != 32 })
+    }
+    if !odd {
+        return
+    }
+    u.recoded = true
+    let taken: Vec<bool> = Vec.filled(256, false)
+    taken[0] = true
+    let given: Vec<bool> = []
+    for i in 0..u.used.len() {
+        let t = texts[i]
+        let c: u64 = if t.len() == 1 && t[0] == 32 { 32 } else if t.len() == 1 && t[0] > 32 && t[0] < 127 { t[0].to_u64() } else { 0 }
+        let good = c > 0 && !taken[c]
+        if good {
+            taken[c] = true
+            u.used[i].new = c.to_u32()
+        }
+        given.push(good)
+    }
+    // no other letter gets the code of the blank, which programs take for one
+    taken[32] = true
+    // the nameless ones go where no encoding has a letter, as long as there is room
+    for nameless in [true, false] {
+        let next: u64 = if nameless { 1 } else { 161 }
+        for i in 0..u.used.len() {
+            if given[i] || (texts[i].len() == 0) != nameless {
+                continue
+            }
+            let steps: u64 = 0
+            while steps < 256 && (taken[next % 256] || nameless && base_code_point(0, next % 256) != 0) {
+                next += 1
+                steps += 1
+            }
+            while taken[next % 256] {
+                next += 1
+            }
+            taken[next % 256] = true
+            u.used[i].new = (next % 256).to_u32()
+        }
+    }
+}
+
+/// A name for a glyph in the new file: its own when that is a word, else a number. Programs that number the glyphs of a
+/// subset make names of it, such as `g12` or `glyph7`.
+@inline(never)
+priv fn safe_name(name: [u8], code: u32, symbols: bool) -> Vec<u8> {
+    let read: Vec<u8> = []
+    let word = name.len() > 1 && (for b in name {
+        if !is_letter(b) && b != '.' && b != '_' {
+            break false
+        }
+    } else {
+        true
+    })
+    if name.len() > 0 && (word || glyph_text(name, false, mut read) || symbols && glyph_text(name, true, mut read)) {
+        return name.to_vec()
+    }
+    let out: Vec<u8> = []
+    put(mut out, "g$code")
+    out
+}
+
+priv fn FontUse.cut_simple(mut u: FontUse, mut doc: Document, f: Font, data: [u8]) {
+    let (names, based) = encoding_names(mut doc, f.dict)
+    if is_truetype(data) {
+        u.cut_simple_truetype(data, names, doc.objs.lookup(f.dict, "Encoding") != 0)
+        return
+    }
+    if data.starts_with(b"%!") || data.starts_with(b"\x80\x01") {
+        u.cut_simple_type1(data, names)
+        return
+    }
+    let t = compact_part(data)
+    let .Some(found) = pdfblood.fonts.Cff.read(data, t) else { return }
+    let c = found
+    let n = pdfblood.fonts.CffNames.read(data, t, c)
+    if n.numbered {
+        return
+    }
+    let own = n.codes(data)
+    let standard = table_names(0)
+    let kept: Vec<pdfblood.fonts.NamedGlyph> = []
+    let given: Vec<Vec<u8>> = []
+    for g in u.used {
+        let code = g.cid.to_u64()
+        let glyph: u32 = 0
+        if names[code].len() > 0 {
+            glyph = n.glyph_of(data, names[code].view_of(), pdfblood.fonts.standard_string(names[code].view_of()))
+        } else if !based {
+            if own is .Some(list) {
+                for one in list {
+                    glyph = if one.0 == g.cid { one.1 } else { glyph }
+                }
+            } else {
+                glyph = n.glyph_of(data, standard[code].view_of(), pdfblood.fonts.standard_string(standard[code].view_of()))
+            }
+        }
+        if glyph == 0 {
+            given.push([])
+            continue
+        }
+        let known = for k in kept {
+            if k.glyph == glyph {
+                break Option<Vec<u8>>.Some(k.name.clone())
+            }
+        } else {
+            Option<Vec<u8>>.None
+        }
+        if known is .Some(name) {
+            given.push(name)
+            continue
+        }
+        let new = safe_name(n.name_of(data, glyph).view_of(), g.new, false)
+        given.push(new.clone())
+        kept.push(pdfblood.fonts.NamedGlyph { glyph, name: new, code: g.new })
+    }
+    let glyphs: Vec<u32> = []
+    for k in kept {
+        glyphs.push(k.glyph)
+    }
+    let whole: Vec<u8> = if u.lost { c.with_box_of(data, glyphs.view_of()) } else { data.to_vec() }
+    if c.cut_named(whole.view_of(), kept, "Font") is .Some(new) {
+        u.program = new
+        u.kind = PROGRAM_COMPACT
+        u.names = given
+    }
+}
+
+@inline(never)
+priv fn table_names(table: u64) -> Vec<Vec<u8>> {
+    let list = std.bytes.Bytes.new()
+    base_names(table, mut list)
+    let d: [u8] = list.view_of()
+    let out: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    for _ in 0..256 {
+        let n = if at < d.len() { d[at].to_u64() } else { 0 }
+        at += 1
+        out.push(if at + n <= d.len() { d[at..at + n].to_vec() } else { [] })
+        at += n
+    }
+    out
+}
+
+priv fn FontUse.cut_simple_type1(mut u: FontUse, data: [u8], names: Vec<Vec<u8>>) {
+    let font = if data[0] == 0x80 { without_segments(data) } else { data.to_vec() }
+    let own: Vec<Vec<u8>> = table_names(0)
+    let clear = std.bytes.find(font.view_of(), 0, font.len(), b"eexec")
+    let entries = type1_encoding(font.view_of()[..clear])
+    if entries.len() > 0 {
+        for i in 0u64..256 {
+            own[i].clear()
+        }
+        for e in entries {
+            own[e.code] = font.view_of()[e.from..e.to].to_vec()
+        }
+    }
+    let there = pdfblood.fonts.type1_names(font.view_of())
+    let kept: Vec<pdfblood.fonts.KeptName> = []
+    let given: Vec<Vec<u8>> = []
+    for g in u.used {
+        let code = g.cid.to_u64()
+        let name = if names[code].len() > 0 { names[code].clone() } else { own[code].clone() }
+        if name.len() == 0 || !there.contains(name) {
+            given.push([])
+            continue
+        }
+        let known = for k in kept {
+            if k.old == name {
+                break Option<Vec<u8>>.Some(k.new.clone())
+            }
+        } else {
+            Option<Vec<u8>>.None
+        }
+        if known is .Some(new) {
+            given.push(new)
+            continue
+        }
+        let new = safe_name(name.view_of(), g.new, false)
+        given.push(new.clone())
+        kept.push(pdfblood.fonts.KeptName { old: name, new })
+    }
+    if pdfblood.fonts.cut_type1(font.view_of(), kept, "Font") is .Some(new) {
+        u.clear = new.clear
+        u.locked = new.locked
+        u.program = new.file.clone()
+        u.kind = PROGRAM_TYPE1
+        u.names = given
+    }
+}
+
+/// A Type 1 font as Windows has it, without the heads of its parts.
+priv fn without_segments(d: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 6 <= d.len() && d[i] == 0x80 && d[i + 1] != 3 {
+        let len = d[i + 2].to_u64() | (d[i + 3].to_u64() << 8) | (d[i + 4].to_u64() << 16) | (d[i + 5].to_u64() << 24)
+        let end = std.num.min(i + 6 + len, d.len())
+        out.push_bytes(d[i + 6..end])
+        i = end
+    }
+    out
+}
+
+/// The number in a name such as `g5167` or `glyph12`: viewers take it for that of the glyph when nothing else has the name.
+priv fn glyph_number(name: [u8]) -> u32 {
+    let i: u64 = 0
+    while i < name.len() && is_letter(name[i]) {
+        i += 1
+    }
+    let n: u32 = 0
+    if i == 0 || i == name.len() || name.len() - i > 5 {
+        return 0
+    }
+    for b in name[i..] {
+        if !is_digit(b) {
+            return 0
+        }
+        n = 10 * n + (b - '0').to_u32()
+    }
+    n
+}
+
+/// The ways in which programs come from a code to a glyph of a TrueType font (ISO 32000-2, §9.6.5.4) are many, so all that
+/// this font offers are kept for the codes in use.
+priv fn FontUse.cut_simple_truetype(mut u: FontUse, data: [u8], names: Vec<Vec<u8>>, encoded: bool) {
+    let maps = pdfblood.fonts.read_maps(data, pdfblood.fonts.table_of(data, pdfblood.fonts.tag("cmap")))
+    // the one for variants of a character says nothing here
+    maps.retain { m => m.format != 14 }
+    for m in maps {
+        if !m.is_known() {
+            return
+        }
+    }
+    if maps.len() == 0 {
+        // the code is the number of the glyph, for some programs
+        return
+    }
+    let post = pdfblood.fonts.table_of(data, pdfblood.fonts.tag("post"))
+    let roman = table_names(2)
+    let glyphs: Vec<u32> = [0]
+    let numbers: Map<u32, u32> = []
+    let new: Vec<pdfblood.fonts.NewMap> = []
+    for m in maps {
+        new.push(pdfblood.fonts.NewMap { platform: m.platform, encoding: m.encoding })
+    }
+    let given: Vec<Vec<u8>> = []
+    let count = pdfblood.fonts.glyph_count(data)
+    let by_characters = for m in maps {
+        if m.platform == 3 && m.encoding == 1 {
+            break true
+        }
+    } else {
+        false
+    }
+    for i in 0..u.used.len() {
+        let g = u.used[i]
+        let code = g.cid
+        // what it reads: where the name says nothing, viewers look for that in the table of characters
+        let read: u32 = 0
+        for c in std.text.from_utf8_lossy(u.texts[i].view_of()).chars() {
+            let v: u32 = c
+            read = if read == 0 && v != 0xfffd { v } else { 0xffffffff }
+        }
+        let name = names[code.to_u64()].clone()
+        let chars: Vec<u8> = []
+        let unicode: u32 = 0
+        if name.len() > 0 && glyph_text(name.view_of(), false, mut chars) {
+            for c in std.text.from_utf8_lossy(chars.view_of()).chars() {
+                let v: u32 = c
+                unicode = v
+                break
+            }
+        }
+        given.push(if name.len() > 0 { safe_name(name.view_of(), g.new, false) } else { [] })
+        let found = false
+        let shown: u32 = 0
+        let mac: u32 = 0
+        for c in 32u32..256 {
+            if mac == 0 && name.len() > 0 && roman[c.to_u64()] == name {
+                mac = c
+            }
+        }
+        let listed = if name.len() > 0 { pdfblood.fonts.glyph_by_name(data, post, name.view_of(), mac) } else { 0 }
+        // a name that is nothing but a number, in a font for characters: viewers go by it before they look at the code
+        let numbered = if name.len() > 0 && unicode == 0 && listed == 0 && by_characters { glyph_number(name.view_of()) } else { 0 }
+        if numbered > 0 && numbered < count {
+            let number = put_glyph_number(numbered, mut numbers, mut glyphs)
+            for k in 0..maps.len() {
+                new[k].codes.push((g.new, number))
+                let own = if maps[k].platform != 1 && read > 0 && read < 0xffffffff { maps[k].glyph(data, read) } else { 0 }
+                if own > 0 {
+                    new[k].codes.push((read, put_glyph_number(own, mut numbers, mut glyphs)))
+                }
+            }
+            let new_name: Vec<u8> = []
+            put(mut new_name, "g$number")
+            given[given.len() - 1] = new_name
+            continue
+        }
+        for k in 0..maps.len() {
+            let m = maps[k]
+            // the code in the table, and the one it gets
+            let keys: Vec<(u32, u32)> = []
+            if by_characters && unicode > 0 && m.platform != 1 {
+                // the name goes before the code, which can be that of another letter
+                keys.push((unicode, unicode))
+            }
+            keys.push((code, g.new))
+            if m.platform == 3 || m.platform == 0 {
+                for high in [0xf000u32, 0xf100, 0xf200] {
+                    keys.push((high + code, high + g.new))
+                }
+                if unicode > 0 {
+                    keys.push((unicode, unicode))
+                } else if read > 0 && read < 0xffffffff {
+                    keys.push((read, read))
+                }
+            } else if name.len() > 0 {
+                for c in 0u32..256 {
+                    if roman[c.to_u64()] == name {
+                        keys.push((c, c))
+                    }
+                }
+            }
+            // where the table for the Mac does not have a letter, some viewers go by its name and by no other table
+            let named = m.platform == 1 && listed > 0 && keys.len() > 1 && m.glyph(data, keys[keys.len() - 1].0) == 0
+            for key in keys {
+                let glyph = if named && key.0 == keys[keys.len() - 1].0 { listed } else { m.glyph(data, key.0) }
+                if glyph == 0 {
+                    continue
+                }
+                found = true
+                let number = put_glyph_number(glyph, mut numbers, mut glyphs)
+                shown = number
+                let known = for c in new[k].codes {
+                    if c.0 == key.1 {
+                        break true
+                    }
+                } else {
+                    false
+                }
+                if !known {
+                    new[k].codes.push((key.1, number))
+                }
+            }
+        }
+        if !found && name.len() > 0 {
+            // only the list of names has it: a table for characters says the same
+            let glyph = if listed > 0 { listed } else { glyph_number(name.view_of()) }
+            if glyph > 0 && glyph < count {
+                let number = put_glyph_number(glyph, mut numbers, mut glyphs)
+                shown = number
+                for k in 0..maps.len() {
+                    new[k].codes.push((if maps[k].platform != 1 && unicode > 0 { unicode } else { g.new }, number))
+                }
+            }
+        }
+        let last = given.len() - 1
+        if shown > 0 && given[last].len() > 0 && given[last] != name {
+            // some viewers read the number in such a name as that of the glyph
+            let new_name: Vec<u8> = []
+            put(mut new_name, "g$shown")
+            given[last] = new_name
+        }
+    }
+    // an empty table stays beside others: which of them there are decides how a viewer goes on
+    let any = for m in new {
+        if m.codes.len() > 0 {
+            break true
+        }
+    } else {
+        false
+    }
+    if !any {
+        // nothing that is in use has a glyph by these: whoever shows them finds it in another way
+        return
+    }
+    if pdfblood.fonts.cut_truetype(data, glyphs.view_of(), new) is .Some(file) {
+        u.program = file
+        u.kind = PROGRAM_TRUETYPE
+        if encoded {
+            u.names = given
+        }
+    }
+}
+
+@inline(never)
+priv fn put_glyph_number(glyph: u32, mut numbers: Map<u32, u32>, mut glyphs: Vec<u32>) -> u32 {
+    if numbers.lookup(glyph) is .Some(known) {
+        return known
+    }
+    let number = glyphs.len().to_u32()
+    numbers.insert(glyph, number)
+    glyphs.push(glyph)
+    number
+}
+
+/// The glyphs of a font of drawings get codes and names anew.
+priv fn FontUse.name_codes(mut u: FontUse, mut doc: Document, f: Font, texts: Vec<Vec<u8>>) {
+    u.recode(texts, f)
+    for g in u.used {
+        let name: Vec<u8> = []
+        put(mut name, "g${g.new}")
+        u.names.push(name)
+    }
+}
+
+// ---- Writing ----
+
+/// Writes the fonts that are in use. In the first pass only drawings are looked at, for they may use others.
+pub fn Redactor.write_fonts(mut r: Redactor, mut doc: Document, mut store: FontStore) {
+    let i: u64 = 0
+    while i < r.font_queue.len() {
+        let font = r.font_queue[i]
+        i += 1
+        let body: Vec<u8> = []
+        let dict = store.fonts[font].dict
+        if dict == 0 {
+            put(mut body, "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>")
+        } else if store.fonts[font].drawn {
+            r.drawn_font(mut doc, mut store, font, mut body)
+        } else if r.dry {
+            continue
+        } else if store.fonts[font].composite {
+            r.composite_font(mut doc, store.fonts[font], font, i, mut body)
+        } else {
+            r.simple_font(mut doc, store.fonts[font], font, i, mut body)
+        }
+        if !r.dry {
+            r.w.add(r.fonts[font].number, body.view_of())
+        }
+    }
+}
+
+/// The name with the mark of a subset in front; `count` tells subsets apart.
+@inline(never)
+priv fn put_font_name(mut doc: Document, holder: u32, cut: bool, count: u64, mut out: Vec<u8>) {
+    let name: Vec<u8> = []
+    if cut {
+        let v = count
+        let letters: [u8; 6] = [65u8; 6]
+        for k in 0u64..6 {
+            letters[5 - k] = 65 + (v % 26).to_u8()
+            v /= 26
+        }
+        name.push_bytes(letters)
+        name.push('+')
+    }
+    name.push_bytes(face_name(doc.objs.bytes(doc.get(holder, "BaseFont"))).view_of())
+    put_name(mut out, name.view_of())
+}
+
+/// What the descriptor of a font may say: how the whole face looks.
+const DESCRIPTOR_KEYS: str = "Flags ItalicAngle Ascent Descent Leading CapHeight XHeight StemV StemH FontWeight"
+/// Of these some programs measure the letters in the file instead, so they do not stay when one of them went.
+const MEASURED_KEYS: str = "Ascent Descent CapHeight XHeight StemV StemH"
+
+@inline(never)
+priv fn Redactor.descriptor(mut r: Redactor, mut doc: Document, descriptor: u32, holder: u32, font: u64, count: u64, composite: bool, mut out: Vec<u8>) {
+    let cut = r.fonts[font].has_program
+    let body: Vec<u8> = []
+    put(mut body, "<</Type/FontDescriptor/FontName")
+    put_font_name(mut doc, holder, cut, count, mut body)
+    let measured = r.fonts[font].lost && cut
+    for key in DESCRIPTOR_KEYS.split(" ") {
+        if measured && is_listed(std.bytes.of_str(key).view_of(), MEASURED_KEYS) {
+            continue
+        }
+        if doc.get_number(descriptor, key) is .Some(v) {
+            put_key(mut body, key)
+            put_number(mut body, v)
+        }
+    }
+    if measured {
+        let high = r.fonts[font].high ?? (800.0, -200.0)
+        put(mut body, "/Ascent")
+        put_number(mut body, high.0)
+        put(mut body, "/Descent")
+        put_number(mut body, high.1)
+        put(mut body, "/CapHeight")
+        put_number(mut body, high.0)
+        put(mut body, "/StemV 80")
+    }
+    // the box can be that of the letters in the file, and then of one that went
+    if r.fonts[font].lost && r.fonts[font].box is .Some(b) {
+        put_sides(mut body, "FontBBox", b)
+    } else {
+        r.numbers_entry(mut doc, descriptor, "FontBBox", 4, mut body)
+    }
+    for key in ["FontFamily", "FontStretch"] {
+        let v = doc.get(descriptor, key)
+        if key == "FontStretch" && is_listed(doc.objs.bytes(v), "UltraCondensed ExtraCondensed Condensed SemiCondensed Normal SemiExpanded Expanded ExtraExpanded UltraExpanded") {
+            put_key(mut body, key)
+            put_name(mut body, doc.objs.bytes(v))
+        }
+    }
+    if cut {
+        let entries: Vec<u8> = []
+        let kind = r.fonts[font].kind
+        let holds = if r.fonts[font].leader > 0 { r.fonts[font].leader - 1 } else { font }
+        // the file can be written once more, when something was left over: the program stays
+        let data: Vec<u8> = if r.fonts[holds].stream == 0 { r.fonts[holds].program.clone() } else { [] }
+        if kind == PROGRAM_TRUETYPE {
+            put(mut entries, "/Length1")
+            put_int(mut entries, data.len().to_i64())
+            put(mut body, "/FontFile2")
+        } else if kind == PROGRAM_TYPE1 {
+            put(mut entries, "/Length1")
+            put_int(mut entries, r.fonts[holds].clear.to_i64())
+            put(mut entries, "/Length2")
+            put_int(mut entries, r.fonts[holds].locked.to_i64())
+            put(mut entries, "/Length3")
+            put_int(mut entries, std.num.max(data.len().to_i64() - (r.fonts[holds].clear + r.fonts[holds].locked).to_i64(), 0))
+            put(mut body, "/FontFile")
+        } else {
+            put(mut entries, if data.view_of().starts_with(b"OTTO") { "/Subtype/OpenType" } else if composite { "/Subtype/CIDFontType0C" } else { "/Subtype/Type1C" })
+            put(mut body, "/FontFile3")
+        }
+        if r.fonts[holds].stream == 0 {
+            r.fonts[holds].stream = r.add_stream_once(entries, data.view_of(), false)
+        }
+        put_ref(mut body, r.fonts[holds].stream)
+    }
+    put(mut body, ">>")
+    put(mut out, "/FontDescriptor")
+    put_ref(mut out, r.add_once(body))
+}
+
+/// The map from codes to characters, for the codes in use.
+@inline(never)
+priv fn Redactor.character_map(mut r: Redactor, f: Font, font: u64, mut out: Vec<u8>) {
+    let wide = f.composite
+    let lines: Vec<Vec<u8>> = []
+    let order = sorted_order(r.fonts[font].used.len()) { a, b => r.fonts[font].used[a].new > r.fonts[font].used[b].new }
+    for i in order {
+        let g = r.fonts[font].used[i]
+        let text = r.fonts[font].texts[i].clone()
+        if text.len() == 0 {
+            continue
+        }
+        let line: Vec<u8> = []
+        let code: Vec<u8> = []
+        for k in 0..g.code_len.to_u64() {
+            code.push((g.new >> (8 * (g.code_len.to_u64() - 1 - k)).to_u32() & 255).to_u8())
+        }
+        put_hex(mut line, code.view_of())
+        let units: Vec<u8> = []
+        for c in std.text.from_utf8_lossy(if text[0] == READS_AS_NOTHING { text.view_of()[0..0] } else { text.view_of() }).chars() {
+            let v: u32 = c
+            if v >= 0x10000 {
+                push_pair(mut units, 0xd800 + (v - 0x10000 >> 10))
+                push_pair(mut units, 0xdc00 + (v - 0x10000 & 0x3ff))
+            } else {
+                push_pair(mut units, v)
+            }
+        }
+        put_hex(mut line, units.view_of())
+        lines.push(line)
+    }
+    if lines.len() == 0 {
+        return
+    }
+    let data: Vec<u8> = []
+    put(mut data, "/CIDInit/ProcSet findresource begin\n12 dict begin\nbegincmap\n/CMapName/Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n")
+    put(mut data, if wide { "<0000><ffff>" } else { "<00><ff>" })
+    put(mut data, "\nendcodespacerange\n")
+    let i: u64 = 0
+    while i < lines.len() {
+        let end = std.num.min(i + 100, lines.len())
+        put_int(mut data, (end - i).to_i64())
+        put(mut data, " beginbfchar\n")
+        for k in i..end {
+            data.push_bytes(lines[k].view_of())
+            data.push('\n')
+        }
+        put(mut data, "endbfchar\n")
+        i = end
+    }
+    put(mut data, "endcmap\nend\nend\n")
+    put(mut out, "/ToUnicode")
+    let number = r.add_stream_once([], data.view_of(), false)
+    put_ref(mut out, number)
+}
+
+priv fn Redactor.composite_font(mut r: Redactor, mut doc: Document, f: Font, font: u64, count: u64, mut body: Vec<u8>) {
+    let (holder, descriptor) = font_parts(mut doc, f.dict)
+    let cut = r.fonts[font].recoded
+    let kind = r.fonts[font].kind
+    put(mut body, "<</Type/Font/Subtype/Type0/BaseFont")
+    put_font_name(mut doc, holder, r.fonts[font].has_program, count, mut body)
+    if cut {
+        put(mut body, if f.vertical { "/Encoding/Identity-V" } else { "/Encoding/Identity-H" })
+    } else {
+        let encoding = doc.get(f.dict, "Encoding")
+        put(mut body, "/Encoding")
+        if doc.objs.kind(encoding) == .Stream {
+            let read = doc.decode_stream(encoding, doc.limits.stream)
+            let entries: Vec<u8> = []
+            put(mut entries, "/Type/CMap/CMapName/Codes")
+            if doc.get_int(encoding, "WMode") is .Some(1) {
+                put(mut entries, "/WMode 1")
+            }
+            let used = doc.get(encoding, "UseCMap")
+            if doc.objs.kind(used) == .Name {
+                put(mut entries, "/UseCMap")
+                put_name(mut entries, doc.objs.bytes(used))
+            }
+            put(mut entries, "/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>")
+            put_ref(mut body, r.add_stream_once(entries, read.data.view_of(), false))
+        } else {
+            if doc.objs.kind(encoding) == .Name {
+                put_name(mut body, doc.objs.bytes(encoding))
+            } else {
+                put(mut body, "/Identity-H")
+            }
+        }
+    }
+    if cut || doc.objs.kind(doc.get(f.dict, "ToUnicode")) == .Stream {
+        r.character_map(f, font, mut body)
+    }
+    put(mut body, "/DescendantFonts[<</Type/Font/Subtype")
+    let truetype = if cut { kind == PROGRAM_TRUETYPE } else { doc.objs.is_name(doc.get(holder, "Subtype"), "CIDFontType2") }
+    put(mut body, if truetype { "/CIDFontType2/BaseFont" } else { "/CIDFontType0/BaseFont" })
+    put_font_name(mut doc, holder, r.fonts[font].has_program, count, mut body)
+    let system = doc.get(holder, "CIDSystemInfo")
+    let ordering = doc.objs.bytes(doc.get(system, "Ordering")).to_vec()
+    if cut || !is_listed(ordering.view_of(), "Japan1 GB1 CNS1 Korea1 KR") {
+        put(mut body, "/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>")
+    } else {
+        put(mut body, "/CIDSystemInfo<</Registry(Adobe)/Ordering")
+        put_string(mut body, ordering.view_of())
+        put(mut body, "/Supplement")
+        put_int(mut body, std.num.clamp(doc.get_int(system, "Supplement") ?? 0, 0, 100))
+        put(mut body, ">>")
+    }
+    if truetype && r.fonts[font].has_program {
+        let map = doc.get(holder, "CIDToGIDMap")
+        if !cut && doc.objs.kind(map) == .Stream {
+            let read = doc.decode_stream(map, 200_000)
+            put(mut body, "/CIDToGIDMap")
+            put_ref(mut body, r.add_stream_once([], read.data.view_of(), false))
+        } else {
+            put(mut body, "/CIDToGIDMap/Identity")
+        }
+    }
+    r.descriptor(mut doc, descriptor, holder, font, count, true, mut body)
+    // widths of the letters in use
+    let order = sorted_order(r.fonts[font].used.len()) { a, b => r.fonts[font].cid_of(a) > r.fonts[font].cid_of(b) }
+    let across: Vec<u8> = []
+    let down: Vec<u8> = []
+    let last: u32 = 0xffffffff
+    for i in order {
+        let g = r.fonts[font].used[i]
+        let cid = r.fonts[font].cid_of(i)
+        let width = if f.vertical { f.half_width(g.cid) * 2.0 } else if f.width_range(g.cid) is .Some(w) { w.width } else { f.default_width }
+        if last != 0xffffffff && cid == last + 1 {
+            put_number(mut across, width)
+        } else {
+            if last != 0xffffffff {
+                across.push(']')
+            }
+            put_int(mut across, cid.to_i64())
+            across.push('[')
+            put_number(mut across, width)
+        }
+        last = cid
+        if f.vertical && f.width_range(g.cid) is .Some(w) {
+            put_int(mut down, cid.to_i64())
+            down.push('[')
+            put_number(mut down, w.width)
+            put_number(mut down, w.vx)
+            put_number(mut down, w.vy)
+            down.push(']')
+        }
+    }
+    if across.len() > 0 {
+        put(mut body, "/W[")
+        body.push_bytes(across.view_of())
+        put(mut body, "]]")
+    }
+    if f.vertical {
+        put(mut body, "/DW2[")
+        put_number(mut body, f.default_vy)
+        put_number(mut body, f.default_w1)
+        put(mut body, "]")
+        if down.len() > 0 {
+            put(mut body, "/W2[")
+            body.push_bytes(down.view_of())
+            put(mut body, "]")
+        }
+    }
+    put(mut body, ">>]>>")
+}
+
+priv fn FontUse.cid_of(u: FontUse, i: u64) -> u32 {
+    if u.recoded { u.used[i].new } else { u.used[i].cid }
+}
+
+/// `/Encoding` with a name for each code in use.
+@inline(never)
+priv fn Redactor.differences(r: Redactor, font: u64, base: [u8], mut out: Vec<u8>) {
+    put(mut out, "/Encoding<</Type/Encoding")
+    if base.len() > 0 {
+        put(mut out, "/BaseEncoding")
+        put_name(mut out, base)
+    }
+    put(mut out, "/Differences[")
+    let order = sorted_order(r.fonts[font].used.len()) { a, b => r.fonts[font].used[a].new > r.fonts[font].used[b].new }
+    let last: u32 = 1000
+    for i in order {
+        if i >= r.fonts[font].names.len() || r.fonts[font].names[i].len() == 0 {
+            continue
+        }
+        let code = r.fonts[font].used[i].new
+        if code != last + 1 {
+            put_int(mut out, code.to_i64())
+        }
+        put_name(mut out, r.fonts[font].names[i].view_of())
+        last = code
+    }
+    put(mut out, "]>>")
+}
+
+/// `/FirstChar`, `/LastChar` and `/Widths`: `width` gives that of a code of the source.
+@inline(never)
+priv fn Redactor.widths(r: Redactor, font: u64, width: (u32) -> f64, mut out: Vec<u8>) {
+    let list: Vec<f64> = Vec.filled(256, 0.0f64)
+    let low: u32 = 255
+    let high: u32 = 0
+    for g in r.fonts[font].used {
+        list[g.new.to_u64() & 255] = width(g.cid)
+        low = std.num.min(low, g.new)
+        high = std.num.max(high, g.new)
+    }
+    if high < low {
+        return
+    }
+    put(mut out, "/FirstChar")
+    put_int(mut out, low.to_i64())
+    put(mut out, "/LastChar")
+    put_int(mut out, high.to_i64())
+    put(mut out, "/Widths[")
+    for c in low..high + 1 {
+        put_number(mut out, list[c.to_u64()])
+    }
+    put(mut out, "]")
+}
+
+priv fn Redactor.simple_font(mut r: Redactor, mut doc: Document, f: Font, font: u64, count: u64, mut body: Vec<u8>) {
+    let (holder, descriptor) = font_parts(mut doc, f.dict)
+    let program = r.fonts[font].has_program
+    let kind = r.fonts[font].kind
+    let truetype = if program { kind == PROGRAM_TRUETYPE } else { doc.objs.is_name(doc.get(holder, "Subtype"), "TrueType") }
+    put(mut body, if truetype { "<</Type/Font/Subtype/TrueType/BaseFont" } else { "<</Type/Font/Subtype/Type1/BaseFont" })
+    put_font_name(mut doc, holder, program, count, mut body)
+    let encoding = doc.get(f.dict, "Encoding")
+    let base = if doc.objs.kind(encoding) == .Dict { doc.get(encoding, "BaseEncoding") } else { encoding }
+    let base_name = if is_listed(doc.objs.bytes(base), "WinAnsiEncoding MacRomanEncoding MacExpertEncoding StandardEncoding") { doc.objs.bytes(base).to_vec() } else { [] }
+    if doc.objs.kind(encoding) == .Name && !r.fonts[font].recoded {
+        if base_name.len() > 0 {
+            put(mut body, "/Encoding")
+            put_name(mut body, base_name.view_of())
+        }
+    } else {
+        if r.fonts[font].names.len() == 0 && doc.objs.kind(encoding) == .Dict {
+            // no program to go by: the names that the file gives, also those of ZapfDingbats, such as `a109`
+            let (names, _) = encoding_names(mut doc, f.dict)
+            for g in r.fonts[font].used {
+                let name = names[g.cid.to_u64() & 255].view_of()
+                r.fonts[font].names.push(if name.len() > 0 { safe_name(name, g.new, true) } else { [] })
+            }
+        }
+        if r.fonts[font].names.len() > 0 {
+            r.differences(font, base_name.view_of(), mut body)
+        }
+    }
+    if doc.objs.kind(doc.get(holder, "Widths")) == .Array || program || doc.objs.dict_of(descriptor) != 0 {
+        r.widths(font, { code => f.widths[code.to_u64() & 255] * 1000.0 }, mut body)
+    }
+    if doc.objs.dict_of(descriptor) != 0 {
+        r.descriptor(mut doc, descriptor, holder, font, count, false, mut body)
+    }
+    if doc.objs.lookup(f.dict, "ToUnicode") != 0 || r.fonts[font].recoded {
+        r.character_map(f, font, mut body)
+    }
+    put(mut body, ">>")
+}
+
+/// A font whose glyphs are drawings (Type 3).
+priv fn Redactor.drawn_font(mut r: Redactor, mut doc: Document, mut store: FontStore, font: u64, mut body: Vec<u8>) {
+    let dict = store.fonts[font].dict
+    let (names, _) = encoding_names(mut doc, dict)
+    let list = doc.get(dict, "CharProcs")
+    let resources = doc.objs.lookup(dict, "Resources")
+    let new = NewNames {}
+    let glyphs: Vec<(Vec<u8>, u32)> = []
+    let box: Option<Box4> = .None
+    for i in 0..r.fonts[font].used.len() {
+        let g = r.fonts[font].used[i]
+        let name = names[g.cid.to_u64() & 255].clone()
+        let h: u32 = 0
+        for k in 0..doc.objs.dict_len(list) {
+            if name.len() > 0 && std.bytes.eq(doc.objs.dict_key(list, k), name.view_of()) {
+                h = doc.objs.dict_value(list, k)
+            }
+        }
+        let object = doc.resolve(h)
+        if doc.objs.kind(object) != .Stream {
+            continue
+        }
+        let number = r.glyph(mut doc, mut store, object, resources, mut new, mut box)
+        if number != 0 && i < r.fonts[font].names.len() {
+            glyphs.push((r.fonts[font].names[i].clone(), number))
+        }
+    }
+    if r.dry {
+        return
+    }
+    put(mut body, "<</Type/Font/Subtype/Type3")
+    r.numbers_entry(mut doc, dict, "FontMatrix", 6, mut body)
+    let from = body.len()
+    if !r.fonts[font].lost {
+        r.numbers_entry(mut doc, dict, "FontBBox", 4, mut body)
+    }
+    if body.len() == from {
+        // a box around all letters may be that of one that went
+        put_sides(mut body, "FontBBox", box ?? Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 })
+    }
+    put(mut body, "/CharProcs<<")
+    for g in glyphs {
+        put_name(mut body, g.0.view_of())
+        put_ref(mut body, g.1)
+    }
+    put(mut body, ">>/Resources")
+    new.write_named(.None, mut body)
+    r.differences(font, [], mut body)
+    let first = doc.get_int(dict, "FirstChar") ?? 0
+    let widths = doc.get(dict, "Widths")
+    r.widths(font, { code =>
+        let at = code.to_i64() - first
+        if at >= 0 { doc.objs.number(doc.item(widths, at.to_u64())) ?? 0.0 } else { 0.0 }
+    }, mut body)
+    r.character_map(store.fonts[font], font, mut body)
+    put(mut body, ">>")
+}
+
+/// The drawing of one glyph. `box` grows by what it says of its size.
+@inline(never)
+priv fn Redactor.glyph(mut r: Redactor, mut doc: Document, mut store: FontStore, object: u32, resources: u32, mut names: NewNames, mut box: Option<Box4>) -> u32 {
+    if r.depth >= MOST_NESTED {
+        r.unread += 1
+        return 0
+    }
+    r.depth += 1
+    let whole = Box4 { x0: 0.0, y0: 0.0, x1: 1000.0, y1: 1000.0 }
+    let s = read_scene(mut doc, mut store, object, resources, Matrix.identity(), page_geometry(whole, 0, doc.rules))
+    r.unify_fonts(mut doc, store, mut s.page)
+    let number: u32 = 0
+    if s.visits.len() > 0 {
+        r.check_scene(mut doc, store, s)
+        let gone = r.search(mut s, mut doc, store, 0)
+        let none: Vec<Box4> = []
+        s.plan = make_plan(s.page, s.trace, gone, r.words_for_marks(), none, MarkStyle { fixed: true })
+        s.index()
+        let data = content_of(mut doc, object, mut s.page)
+        let v: [f64; 6] = [0.0f64; 6]
+        if glyph_box(data.view_of(), mut v) {
+            let b = Box4 { x0: std.f64.min(v[2], v[4]), y0: std.f64.min(v[3], v[5]), x1: std.f64.max(v[2], v[4]), y1: std.f64.max(v[3], v[5]) }
+            box = .Some(if box is .Some(old) { union_of(old, b) } else { b })
+        }
+        let pen = write_visit(mut r, mut doc, mut store, mut s, 0, data.view_of(), Matrix.identity(), false, std.mem.replace(mut names, NewNames {}))
+        names = std.mem.replace(mut pen.names, NewNames {})
+        number = r.add_content([], pen.out.view_of())
+    } else {
+        r.unread += 1
+    }
+    r.depth -= 1
+    number
+}
+
+/// The six numbers before `d1` at the beginning of a glyph.
+priv fn glyph_box(d: [u8], mut v: [f64; 6]) -> bool {
+    let i: u64 = 0
+    for k in 0u64..6 {
+        while i < d.len() && is_content_space(d[i]) {
+            i += 1
+        }
+        if i >= d.len() || !(is_digit(d[i]) || d[i] == '-' || d[i] == '+' || d[i] == '.') {
+            return false
+        }
+        let n = read_number(d, i)
+        if !n.ok {
+            return false
+        }
+        v[k] = n.value_of()
+        i = n.end
+    }
+    while i < d.len() && is_content_space(d[i]) {
+        i += 1
+    }
+    i + 1 < d.len() && d[i] == 'd' && d[i + 1] == '1'
+}

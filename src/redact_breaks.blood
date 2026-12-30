@@ -1,0 +1,252 @@
+// Names that are broken where the text is: a line of running text ends with the first name, then comes a table, a note in a box, a figure, a head or an empty
+// page, and the text goes on with the surname. Here the text of each size is a row of blocks, and a block that is no running text ends nothing.
+namespace pdfblood
+
+/// Pages behind a first half on which the second one can stand.
+pub const BREAK_PAGES: u64 = 2
+/// So much wider than most lines of the page the next line has to stand below, and it is of another block.
+const BLOCK_GAP: f64 = 1.3
+/// A line of running text has this share of the width of most lines, and it is so many sizes of its letters long: on a page with nothing but a table most
+/// lines are cells.
+const RUNNING_WIDTH: f64 = 0.7
+const RUNNING_LEAST: f64 = 10.0
+/// Ends of texts that wait for the next one, and blocks of a page: more are those of a file that was made for it.
+pub const MOST_TAILS: u64 = 2_000
+
+/// Lines that follow each other as the lines of a text do.
+priv struct RunBlock {
+    size: f64
+    /// It is a part of the running text, and not a cell, a caption or a few words in a box.
+    running: bool
+    /// Its lines have cells.
+    cells: bool
+    /// Its last line is a sentence or a part of one, and no word or two.
+    prose: bool
+    first: TextLetters
+    last: TextLetters
+}
+
+/// One line of a block, as places in the order in which the text is read.
+priv struct BlockLine {
+    from: u64
+    to: u64
+    line: u32
+    start: f64
+    end: f64
+    base: f64
+    cells: bool
+    /// The text does not follow the line before.
+    apart: bool
+}
+
+/// The end of a text that may go on.
+priv struct OpenEnd {
+    page: u64
+    size: f64
+    letters: TextLetters
+    boxes: Vec<Box4>
+    cells: bool
+    prose: bool
+    /// Running text stood behind it.
+    passed: bool
+}
+
+/// A name whose two halves were found.
+pub struct BrokenName {
+    text: u64
+    /// Which given text it is of.
+    source: u32
+    /// Nothing but what is no running text stands between them.
+    sure: bool
+    /// The page of the first half, its characters and where they are; and the characters of the second half.
+    page: u64
+    first: Vec<u32>
+    boxes: Vec<Box4>
+    second: Vec<u32>
+}
+
+/// What the pages before this one left open.
+pub struct TextBreaks {
+    /// There were more ends or blocks than are compared.
+    cut: bool = false
+    open: Vec<OpenEnd> = []
+    lines: PageLines = PageLines {}
+}
+
+/// The lines of one order of reading.
+@inline(never)
+priv fn block_lines(page: PageContent, lines: PageLines, list: Vec<u32>) -> Vec<BlockLine> {
+    let out: Vec<BlockLine> = []
+    let apart = true
+    let before: u32 = NEXT_PIECE
+    for k in 0..list.len() {
+        let i = list[k]
+        if i >= MARK_PIECE {
+            apart = true
+            before = NEXT_PIECE
+            continue
+        }
+        let c = page.chars[i.to_u64()]
+        let blank = is_blank(char_text(page, i.to_u64()))
+        let line = lines.of[i.to_u64()]
+        let (from, to, base) = line_place(c)
+        let last = out.len()
+        if !apart && last > 0 && out[last - 1].line == line {
+            if !blank {
+                let gap = from - out[last - 1].end
+                out[last - 1].cells = out[last - 1].cells || gap > COLUMN_GAP * em_of(c)
+                out[last - 1].end = std.f64.max(out[last - 1].end, to)
+            }
+            out[last - 1].to = k + 1
+        } else if !blank {
+            out.push(BlockLine { from: k, to: k + 1, line, start: from, end: to, base, cells: false, apart })
+            apart = false
+        }
+        before = i
+    }
+    let _ = before
+    out
+}
+
+/// The step from line to line, and the width of a line, that most of the letters have.
+@inline(never)
+priv fn usual_lines(list: Vec<BlockLine>, size: f64) -> (f64, f64) {
+    let steps: Vec<f64> = []
+    let widths: Vec<(f64, u64)> = []
+    let all: u64 = 0
+    for k in 0..list.len() {
+        widths.push((list[k].end - list[k].start, list[k].to - list[k].from))
+        all += list[k].to - list[k].from
+        if k > 0 && !list[k].apart && list[k].base > list[k - 1].base {
+            steps.push(list[k].base - list[k - 1].base)
+        }
+    }
+    let by_step = sorted_order(steps.len()) { a, b => steps[a] > steps[b] }
+    let by_width = sorted_order(widths.len()) { a, b => widths[a].0 < widths[b].0 }
+    let width = 0.0
+    let so_far: u64 = 0
+    for k in by_width {
+        width = widths[k].0
+        so_far += widths[k].1
+        if 2 * so_far >= all {
+            break
+        }
+    }
+    (if steps.len() > 0 { steps[by_step[(steps.len() - 1) / 2]] } else { 1.2 * size }, width)
+}
+
+/// The blocks of a page, for each size of its text in the order in which it is read. What the page before has too, and numbers of pages, are none.
+@inline(never)
+priv fn text_blocks(page: PageContent, texts: PageTexts, lines: PageLines, other: PageLines, marks: Vec<Box4>) -> Vec<RunBlock> {
+    let out: Vec<RunBlock> = []
+    for (size, list) in texts.list {
+        let all = block_lines(page, lines, list)
+        let (step, width) = usual_lines(all, size)
+        let k: u64 = 0
+        while k < all.len() && out.len() <= MOST_TAILS {
+            let e = k + 1
+            while e < all.len() && !all[e].apart && all[e].cells == all[k].cells && all[e].base > all[e - 1].base && all[e].base - all[e - 1].base < std.f64.max(BLOCK_GAP * step, 1.05 * size) {
+                e += 1
+            }
+            let first = all[k]
+            let last = all[e - 1]
+            let one = lines.lines[first.line.to_u64()]
+            let head = end_letters(page, list.view_of()[first.from..std.num.min(first.to, first.from + END_CHARS)].to_vec(), false)
+            let foot = end_letters(page, list.view_of()[(if last.to - last.from > END_CHARS { last.to - END_CHARS } else { last.from })..last.to].to_vec(), true)
+            let words: u64 = 0
+            for i in 0..foot.codes.len() {
+                words += if foot.begins_word(i) { 1 } else { 0 }
+            }
+            let least = std.f64.max(RUNNING_WIDTH * width, RUNNING_LEAST * size)
+            let wide = first.end - first.start > least || e - k > 2 && all[k + 1].end - all[k + 1].start > least
+            let run = LineRun { direction: 0, from: 0, to: 0, start: last.start, end: last.end, base: last.base, size, line: last.line }
+            let begin = LineRun { direction: 0, from: 0, to: 0, start: first.start, end: first.end, base: first.base, size, line: first.line }
+            if !(e == k + 1 && (head.is_number() || one.letters > 2 && other.lines.len() > 0 && lines.is_repeated(first.line.to_u64(), other))) {
+                out.push(RunBlock {
+                    size,
+                    running: wide && !first.cells,
+                    cells: first.cells,
+                    prose: wide || is_full_line(last.end - last.start, size, words),
+                    first: if lies_at_mark(marks, begin, false) { TextLetters {} } else { head },
+                    last: if lies_at_mark(marks, run, true) { TextLetters {} } else { foot }
+                })
+            }
+            k = e
+        }
+    }
+    out
+}
+
+/// Whether a line ends with a word of a name, or with its first letter.
+@inline(never)
+priv fn Wanted.can_end(w: Wanted, l: TextLetters) -> bool {
+    let e = l.codes.len()
+    for _ in 0..4 {
+        if e == 0 || l.codes[e - 1] == 0 {
+            return false
+        }
+        let a = l.word_before(e)
+        if w.name_words.contains(letters_number(l.codes.view_of()[a..e])) {
+            return true
+        }
+        e = a
+    }
+    // `J. / Vexmoor`, and `Mr. / Vexmoor`
+    let a = l.word_before(l.codes.len())
+    a + 1 == l.codes.len() || l.word_in(a, l.codes.len(), SURNAME_TITLES)
+}
+
+/// Goes on with the next page: the names of which one half ends a text and the other begins the next one.
+@inline(never)
+pub fn TextBreaks.next_page(mut b: TextBreaks, w: Wanted, page: PageContent, index: u64, texts: PageTexts, ends: PageEnds, marks: Vec<Box4>) -> Vec<BrokenName> {
+    let out: Vec<BrokenName> = []
+    if w.people.len() == 0 {
+        return out
+    }
+    b.open.retain { t => t.page + BREAK_PAGES >= index }
+    let blocks = text_blocks(page, texts, ends.lines, b.lines, marks)
+    b.cut = b.cut || blocks.len() > MOST_TAILS || b.open.len() >= MOST_TAILS
+    for one in blocks {
+        for k in 0..(if one.first.codes.len() > 0 { b.open.len() } else { 0 }) {
+            let t = b.open[k]
+            if std.f64.abs(t.size - one.size) > 0.06 * t.size {
+                continue
+            }
+            let l = t.letters.again()
+            l.signs = t.letters.signs
+            let n = l.codes.len()
+            l.append(one.first)
+            w.each_name(l) { kind, who, from, to =>
+                // `Mr.` ends the page, and the surname begins the next one
+                if kind == NAME_TAKEN && to > n && (from < n || from == n && l.has_title_before(n)) {
+                    // `Quillon` and then `Vexmoor, Maren` are two people, as far as can be told
+                    let another = to < l.codes.len() && l.signs_at(to) & SIGN_COMMA != 0 && l.is_large_at(to) && w.is_name_like(l, to, l.word_end(to))
+                    if another && t.passed {
+                        return
+                    }
+                    let name = BrokenName { text: w.people[who].text.to_u64(), source: w.people[who].source, sure: !t.passed && t.prose && !(t.cells && one.cells) && !another, page: t.page, first: [], boxes: [], second: l.owners.view_of()[n..to].to_vec() }
+                    for i in from..n {
+                        name.first.push(l.owners[i])
+                        name.boxes.push(t.boxes[i])
+                    }
+                    out.push(name)
+                }
+            }
+        }
+        if one.running {
+            for k in 0..b.open.len() {
+                if std.f64.abs(b.open[k].size - one.size) <= 0.06 * one.size {
+                    b.open[k].passed = true
+                }
+            }
+        }
+        if one.last.codes.len() > 0 && b.open.len() < MOST_TAILS && w.can_end(one.last) {
+            let boxes: Vec<Box4> = one.last.owners.map { i => ends.boxes[i.to_u64()] }
+            let letters = one.last.again()
+            letters.signs = one.last.signs
+            b.open.push(OpenEnd { page: index, size: one.size, letters, boxes, cells: one.cells, prose: one.prose, passed: false })
+        }
+    }
+    b.lines = ends.lines.clone()
+    out
+}

@@ -1,0 +1,512 @@
+// The rest of a page about people: every number, day and name-like word on it that no rule took. Whoever checks a paper wants to see
+// what the search is not sure of, so these are finds as well, `low`, with nothing that speaks for them; and the page is named with
+// how many they are.
+namespace pdfblood
+
+/// Of one page.
+pub const MOST_OPEN: u64 = 20_000
+
+/// Kinds of labels that a paper about people has.
+priv fn asks_for_person(kind: u8) -> bool {
+    kind == PII_SSN || kind == PII_ITIN || kind == PII_BIRTH || kind == PII_MRN || kind == PII_HEALTH_PLAN || kind == PII_MEDICARE || kind == PII_MEDICAID || kind == PII_DRIVER || kind == PII_PASSPORT || kind == PII_VISA || kind == PII_GREEN_CARD || kind == PII_MINOR
+}
+
+/// Whether a page has a clear label for a person or for what only a person has.
+pub fn PiiPage.asks_for_somebody(p: PiiPage) -> bool {
+    for l in p.sheets[0].labels {
+        if l.strength == LABEL_STRONG && (asks_for_person(l.kind) || l.kind == PII_NAME) {
+            return true
+        }
+    }
+    false
+}
+
+/// Names on a page from which on it is a list of people.
+const LISTED_NAMES: u64 = 5
+
+/// Whether a page is about people: several finds of whatever kind that are sure, a list of names, or heads for two things of a person.
+pub fn PiiPage.is_about_persons(p: PiiPage, x: PiiLexicon, hits: Vec<PiiHit>) -> bool {
+    p.signs_of_persons(x, hits) != 0
+}
+
+/// Whether the page has several finds that only people have, heads for two such things, or a claim on it. The hipaa profile takes guesses there: of
+/// the signs these cost the least on pages that are about nobody.
+pub fn PiiPage.is_of_patients(p: PiiPage, x: PiiLexicon, hits: Vec<PiiHit>) -> bool {
+    p.signs_of_persons(x, hits) & SIGNS_OF_PATIENTS != 0
+}
+
+/// The signs below of a page about persons whose numbers are all theirs.
+pub const SIGNS_OF_PATIENTS: u8 = 67
+
+/// Whether a page of a long report is about persons by itself: more than names and places, of which every book is full.
+pub fn PiiPage.stands_out(p: PiiPage, x: PiiLexicon, hits: Vec<PiiHit>) -> bool {
+    p.signs_of_persons(x, hits) & SIGNS_OF_PATIENTS != 0
+}
+
+/// What says that a page is about people, as bits: 1 finds that only people have, 2 heads for two such things, 4 one of them beside a
+/// name or an address, 8 a list of names, 16 other sure finds, 32 heads for a name and an address or the like,
+/// 64 names, an address or telephone, and the number of whoever treats people.
+pub fn PiiPage.signs_of_persons(p: PiiPage, x: PiiLexicon, hits: Vec<PiiHit>) -> u8 {
+    let out: u8 = 0
+    let n: u64 = 0
+    let names: u64 = 0
+    let people: u64 = 0
+    let homes: u64 = 0
+    let healers: u64 = 0
+    for h in hits {
+        if h.sure < SURE_MEDIUM {
+            continue
+        }
+        people += if h.kind == PII_NAME || h.kind == PII_MINOR { 1 } else { 0 }
+        homes += if h.kind == PII_ADDRESS || h.kind == PII_PHONE { 1 } else { 0 }
+        healers += if h.kind == PII_NPI { 1 } else { 0 }
+        if h.how & HOW_SAME != 0 {
+            continue
+        }
+        n += if tells_person(x, h) { 1 } else { 0 }
+        names += if (h.kind == PII_NAME || h.kind == PII_MINOR) && h.how & (HOW_COLUMN | HOW_UNDER | HOW_AFTER) != 0 { 1 } else { 0 }
+    }
+    out = out | (if n >= FEW_FINDS { 1 } else { 0 }) | (if names >= LISTED_NAMES { 8 } else { 0 }) | (if is_about_people(hits) { 16 } else { 0 })
+    let own: u64 = 0
+    let kinds: u64 = 0
+    for l in p.sheets[0].labels {
+        if l.strength != LABEL_STRONG {
+            continue
+        }
+        if asks_for_person(l.kind) {
+            own = own | (1u64 << l.kind.to_u64())
+        } else if l.kind == PII_NAME || l.kind == PII_ADDRESS || l.kind == PII_PHONE || l.kind == PII_ACCOUNT || l.kind == PII_EMAIL {
+            kinds = kinds | (1u64 << l.kind.to_u64())
+        }
+    }
+    let two = own != 0 && own & (own - 1) != 0
+    let pair = kinds & (1u64 << PII_NAME.to_u64()) != 0 && kinds != 1u64 << PII_NAME.to_u64()
+    // a claim whose form is a picture: names, where they live and who treated them
+    let claim = people >= 2 && homes > 0 && healers > 0
+    out | (if claim { 64 } else { 0 }) | (if two { 2 } else { 0 }) | (if own != 0 && kinds != 0 { 4 } else { 0 }) | (if pair { 32 } else { 0 })
+}
+
+/// One after the last word of a number of groups with dashes between them and letters in one or more: SO-29292, CP-53-CR-0005823-2025,
+/// 26-R-0919.
+priv fn PiiSheet.code_of_parts(s: PiiSheet, k: u64) -> Option<u64> {
+    let j = k
+    let digits: u64 = 0
+    let letters: u64 = 0
+    loop {
+        let w = s.tok(j)
+        for i in w.from.to_u64()..w.to.to_u64() {
+            if is_digit(s.t.norm[i]) {
+                digits += 1
+            } else {
+                letters += 1
+                // a code is written in capitals
+                if s.t.norm[i] >= 'a' {
+                    return .None
+                }
+            }
+        }
+        j += 1
+        if j >= s.tokens.len() || j > k + 7 || s.tok(j).from != w.to + 1 || s.t.byte_at(w.to.to_u64()) != '-' {
+            break
+        }
+    }
+    let before = if s.tok(k).from > 0 { s.t.norm[s.tok(k).from.to_u64() - 1] } else { ' ' }
+    if j < k + 2 || digits < 3 || digits + letters < 6 || letters == 0 || digits + letters > 34 || before == '-' || before == '/' || before == '.' { .None } else { .Some(j) }
+}
+
+/// The end of a number that begins with word `k`: groups of figures and letters with one blank or one dash between them. 0 when it is
+/// an amount, a time, a part of something longer, or has too few figures to be a number of anybody.
+priv fn PiiSheet.open_number(s: PiiSheet, k: u64) -> u64 {
+    let first = s.tok(k)
+    // 1-800-633-4227 is the telephone of an office
+    if first.to - first.from == 1 && s.t.norm[first.from.to_u64()] == '1' && s.t.byte_at(first.to.to_u64()) == '-' && s.t.byte_at(first.to.to_u64() + 1) == '8' && s.t.byte_at(first.to.to_u64() + 2) == s.t.byte_at(first.to.to_u64() + 3) && s.t.byte_at(first.to.to_u64() + 4) == '-' {
+        return 0
+    }
+    // the year, the sort and the number of a case: "2017 CRB 004418"
+    if k + 2 < s.tokens.len() && first.to - first.from == 4 && first.form & TOKEN_LETTERS == 0 && s.tok(k + 1).from == first.to + 1 && s.tok(k + 2).from == s.tok(k + 1).to + 1 && s.tok(k + 1).to - s.tok(k + 1).from <= 4 && s.tok(k + 1).form & TOKEN_ALL_CAPITALS != 0 && s.tok(k + 1).form & TOKEN_DIGITS == 0 && s.tok(k + 2).form & TOKEN_LETTERS == 0 && s.tok(k + 2).to - s.tok(k + 2).from >= 3 && (s.t.norm[first.from.to_u64()] == '1' && s.t.norm[first.from.to_u64() + 1] == '9' || s.t.norm[first.from.to_u64()] == '2' && s.t.norm[first.from.to_u64() + 1] == '0') && s.t.byte_at(s.tok(k + 2).to.to_u64()) != '.' && s.t.byte_at(s.tok(k + 2).to.to_u64()) != ',' {
+        return k + 3
+    }
+    if s.code_of_parts(k) is .Some(end) {
+        return end
+    }
+    if first.form & TOKEN_DIGITS == 0 {
+        return 0
+    }
+    let before = if first.from > 0 { s.t.norm[first.from.to_u64() - 1] } else { ' ' }
+    if before == '$' || before == '.' && first.from > 1 && is_digit(s.t.norm[first.from.to_u64() - 2]) || before == ',' && first.from > 1 && is_digit(s.t.norm[first.from.to_u64() - 2]) && first.to - first.from == 3 || before == ':' && first.from > 1 && is_digit(s.t.norm[first.from.to_u64() - 2]) {
+        return 0
+    }
+    let digits: u64 = 0
+    let letters: u64 = 0
+    let j = k
+    while j < s.tokens.len() && j < k + 6 {
+        let w = s.tok(j)
+        let sign = if j > k { s.t.norm[w.from.to_u64() - 1] } else { ' ' }
+        if j > k && (w.form & TOKEN_DIGITS == 0 || w.from != s.tok(j - 1).to + 1 || sign != '-' && sign != ' ') {
+            break
+        }
+        // "12 3/14/2026" are two things
+        let next = s.t.byte_at(w.to.to_u64())
+        if j > k && sign == ' ' && (next == '/' || next == '.' && is_digit(s.t.byte_at(w.to.to_u64() + 1)) || next == ',' && is_digit(s.t.byte_at(w.to.to_u64() + 1)) || next == ':') {
+            break
+        }
+        for i in w.from.to_u64()..w.to.to_u64() {
+            if is_digit(s.t.norm[i]) {
+                digits += 1
+            } else {
+                letters += 1
+            }
+        }
+        j += 1
+    }
+    if j == k {
+        return 0
+    }
+    let end = s.tok(j - 1).to.to_u64()
+    let after = s.t.byte_at(end)
+    // 1,204.50 and 12:45 and 3.5 %
+    let long = first.to - first.from > 4
+    if (after == '.' || after == ',' && !long || after == ':' || after == '/' && !long) && is_digit(s.t.byte_at(end + 1)) || after == '%' {
+        return 0
+    }
+    if digits + letters > 34 || letters == 0 && digits < 5 || letters > 0 && (digits < 3 || digits + letters < 5) { 0 } else { j }
+}
+
+/// Whether a value can begin at a place: after a blank, a comma, a code with its stroke ("BKG/26-10578", "I-41633441"), and after a
+/// day with a dash ("12/01/2026-12/31/2026").
+priv fn PiiSheet.begins_open(s: PiiSheet, from: u64) -> bool {
+    if s.t.clear_before(from) || s.t.norm[from - 1] == ',' {
+        return true
+    }
+    let sign = s.t.norm[from - 1]
+    // the word that ends right before the sign
+    let k = s.token_at(from)
+    let before = k > 0 && s.tok(k - 1).to.to_u64() == from - 1 && s.tok(k - 1).form & TOKEN_DIGITS == 0
+    (sign == '/' || sign == '-' || sign == '_') && before || sign == '/' && s.codes || sign == '-' && is_digit(s.t.byte_at(from)) && is_digit(s.t.byte_at(from + 1)) && s.t.byte_at(from + 2) == '/'
+}
+
+/// Whether a word looks like a name: one that a list has and that is no word of this file or of forms.
+priv fn PiiSheet.open_name(s: PiiSheet, x: PiiLexicon, carried: Carried, k: u64) -> bool {
+    let w = s.tok(k)
+    if w.form & TOKEN_CAPITAL == 0 || w.form & TOKEN_DIGITS != 0 || w.to - w.from < 3 || !(is_given(w.hash) || is_surname(w.hash)) {
+        return false
+    }
+    !x.is_word(w.hash) && !x.parts.contains(w.hash) && !x.has(T_TITLE, w.hash) && !carried.is_common(w.hash) && !x.has(T_COUNTRY, w.hash)
+}
+
+/// Three words of two figures that are a month, a day and a year in this order or the other, with nothing else between them.
+priv fn PiiSheet.is_day_of_parts(s: PiiSheet, k: u64) -> bool {
+    let parts: [u64; 3] = [0, 0, 0]
+    for i in 0..3 {
+        let w = s.tok(k + i)
+        if w.to - w.from != 2 || w.form & TOKEN_LETTERS != 0 || s.t.figures(w.from.to_u64(), w.to.to_u64()).len() != 2 || i > 0 && w.from != s.tok(k + i - 1).to + 1 {
+            return false
+        }
+        if i > 0 && s.t.norm[w.from.to_u64() - 1] != ' ' && s.t.norm[w.from.to_u64() - 1] != '\t' {
+            return false
+        }
+        parts[i] = (s.t.norm[w.from.to_u64()] - '0').to_u64() * 10 + (s.t.norm[w.from.to_u64() + 1] - '0').to_u64()
+    }
+    // not one of a longer row of numbers
+    let next = s.t.byte_at(s.tok(k + 2).to.to_u64())
+    let before = if s.tok(k).from > 1 { s.t.norm[s.tok(k).from.to_u64() - 2] } else { ' ' }
+    !is_digit(before) && next != '.' && next != ',' && next != '-' && next != '/' && (parts[0] >= 1 && parts[0] <= 12 && parts[1] >= 1 && parts[1] <= 31 || parts[1] >= 1 && parts[1] <= 12 && parts[0] >= 1 && parts[0] <= 31)
+}
+
+/// One after the last word of a surname and a first name in capitals with a comma and no blank between them: "CHO,MIN-JUNG".
+priv fn PiiSheet.name_with_comma(s: PiiSheet, x: PiiLexicon, k: u64) -> u64 {
+    let comma = false
+    let j = k
+    while j < s.own && j < k + 6 {
+        let w = s.tok(j)
+        if w.form & TOKEN_DIGITS != 0 || w.form & TOKEN_CAPITAL == 0 || s.t.norm[w.to.to_u64() - 1] >= 'a' || x.has(T_NO_NAME, w.hash) && !is_surname(w.hash) && !is_given(w.hash) && w.to - w.from > 2 {
+            return 0
+        }
+        j += 1
+        let b = s.t.byte_at(w.to.to_u64())
+        if j >= s.own || s.tok(j).from != w.to + 1 {
+            break
+        }
+        if b == ',' {
+            if comma || w.to - w.from < 2 {
+                return 0
+            }
+            comma = true
+        } else if b != '-' && !(b == ' ' && (comma || j < k + 3)) {
+            break
+        }
+    }
+    if comma && s.t.byte_at(s.tok(j - 1).to.to_u64()) != ',' { j } else { 0 }
+}
+
+/// One after the last word of what stands after a label for a name and a colon.
+priv fn PiiSheet.name_after_label(s: PiiSheet, x: PiiLexicon, k: u64) -> u64 {
+    if k == 0 {
+        return 0
+    }
+    let i = s.label_from(s.tok(k).from.to_u64())
+    if i == 0 {
+        return 0
+    }
+    let l = s.labels[i - 1]
+    if l.kind != PII_NAME && l.kind != PII_MINOR || l.to != s.tok(k - 1).to || s.t.byte_at(l.to.to_u64()) != ':' || s.tok(k).from > l.to + 4 {
+        return 0
+    }
+    let j = k
+    while j < s.own && j < k + 5 && s.tok(j).form & TOKEN_CAPITAL != 0 && s.tok(j).form & TOKEN_DIGITS == 0 && !s.in_label(j) && (j == k || s.tok(j).from <= s.tok(j - 1).to + 2) {
+        if x.has(T_NO_NAME, s.tok(j).hash) {
+            break
+        }
+        j += 1
+    }
+    j
+}
+
+/// One after a surname that is a word as well, behind an initial: "C. Church".
+priv fn PiiSheet.initial_and_surname(s: PiiSheet, k: u64) -> u64 {
+    let w = s.tok(k)
+    if w.to - w.from != 1 || w.form & TOKEN_CAPITAL == 0 || w.form & TOKEN_DIGITS != 0 || s.t.byte_at(w.to.to_u64()) != '.' || k + 1 >= s.own || s.tok(k + 1).from != w.to + 2 || s.t.byte_at(w.to.to_u64() + 1) != ' ' {
+        return 0
+    }
+    let n = s.tok(k + 1)
+    if n.form & TOKEN_CAPITAL != 0 && n.form & TOKEN_DIGITS == 0 && n.to - n.from > 2 && is_surname(n.hash) && !s.in_label(k + 1) { k + 2 } else { 0 }
+}
+
+/// One after the last of two to four words with capitals that look like a name nobody knows: "Dawit Woldemichael".
+priv fn PiiSheet.strange_pair(s: PiiSheet, x: PiiLexicon, carried: Carried, k: u64) -> u64 {
+    let j = k
+    while j < s.own && j < k + 4 {
+        let w = s.tok(j)
+        if w.form & TOKEN_WORD == 0 && !(j > k && w.form & TOKEN_ALL_CAPITALS != 0) || w.form & TOKEN_CAPITAL == 0 || w.form & TOKEN_DIGITS != 0 || w.to - w.from < 2 && !(j > k && j + 1 < s.own) || x.is_word(w.hash) && !is_given(w.hash) || x.parts.contains(w.hash) || carried.is_common(w.hash) || x.has(T_MONTH, w.hash) || x.has(T_STATE, w.hash) || x.has(T_STREET, w.hash) || x.has(T_NO_NAME, w.hash) || x.has(T_COUNTRY, w.hash) || x.has(T_FIRM, w.hash) || s.in_label(j) {
+            break
+        }
+        j += 1
+        if j < s.own && (s.tok(j).from != w.to + 1 || s.t.byte_at(w.to.to_u64()) != ' ' && s.t.byte_at(w.to.to_u64()) != '-' && s.t.byte_at(w.to.to_u64()) != '\n') {
+            break
+        }
+    }
+    if j >= k + 2 { j } else { 0 }
+}
+
+/// The end of a name that is a whole line of a cell, or stands before a comma or bracket in it, where no word of it is one that
+/// this file or forms use; 0 for none.
+priv fn PiiSheet.name_alone(s: PiiSheet, x: PiiLexicon, carried: Carried, k: u64) -> u64 {
+    let from = s.tok(k).from.to_u64()
+    if from > 0 && s.t.norm[from - 1] != '\n' && s.t.norm[from - 1] != '\t' {
+        return 0
+    }
+    let j = k
+    while j < s.own && j < k + 5 {
+        let w = s.tok(j)
+        if w.form & TOKEN_DIGITS != 0 || w.form & TOKEN_CAPITAL == 0 || (x.is_word(w.hash) && !is_given(w.hash) || carried.is_common(w.hash)) && !(is_surname(w.hash) && w.form & TOKEN_ALL_CAPITALS != 0) || x.parts.contains(w.hash) && !is_surname(w.hash) && !is_given(w.hash) {
+            return 0
+        }
+        j += 1
+        let end = w.to.to_u64()
+        let b = s.t.byte_at(end)
+        if end >= s.t.norm.len() || b == '\n' || b == '\t' || b == ',' && j > k + 1 || b == ' ' && s.t.byte_at(end + 1) == '(' {
+            return if s.name_form(x, from, end) != 0 { end } else { 0 }
+        }
+    }
+    0
+}
+
+/// The rules for what is left, by their numbers, for `pii_trace`.
+pub fn rule_name(rule: u8) -> str {
+    let names: [str; 12] = ["none", "a day", "a month and a year", "a day in boxes", "a number", "a number with letters and dashes", "a cell of strange words", "two words with a comma alone", "after a label for a name", "an initial and a surname", "strange words with capitals", "a listed name"]
+    names[std.num.min(rule.to_u64(), 11)].clone()
+}
+
+/// Words of a list of literature, and how many of them make one.
+const PAPER_WORDS: str = "arxiv proceedings journal workshop symposium doi preprint transactions lncs ieee acm isbn"
+const FEW_PAPER_WORDS: u64 = 6
+
+/// Whether a page lists literature: its names are those of authors.
+priv fn PiiSheet.is_of_papers(s: PiiSheet) -> bool {
+    count_one_of(s.tokens, PAPER_WORDS) >= FEW_PAPER_WORDS
+}
+
+/// Adds what is left of a page. `strong`: more than heads say that it is about people. `taken` has the letters that a find or a label for something else has already.
+pub fn PiiPage.open_values(p: PiiPage, x: PiiLexicon, carried: Carried, strong: bool, sure: bool, mut taken: Vec<u8>) -> Vec<PiiHit> {
+    let s: PiiSheet = p.sheets[0]
+    // a list of literature with sure finds of a person is still a paper about one
+    let papers = !sure && s.is_of_papers()
+    let out: Vec<PiiHit> = []
+    let k: u64 = 0
+    while k < s.own && out.len() < MOST_OPEN {
+        let w = s.tok(k)
+        let from = w.from.to_u64()
+        if taken[from] != 0 {
+            k += 1
+            continue
+        }
+        let end: u64 = 0
+        let kind: u8 = PII_ID
+        let rule: u8 = 1
+        let last = k + 1
+        if s.begins_open(from) && (w.form & TOKEN_DIGITS != 0 || x.has(T_MONTH, w.hash)) {
+            let day = s.day_by_form(x, k)
+            // with a stroke or a month in letters it is a day whatever stands beside it
+            if day == 0 && x.date(s.t, from, false) is .Some(d) {
+                day = d.to
+            }
+            if day > 0 {
+                end = day
+                kind = PII_DATE
+                while last < s.own && s.tok(last).from.to_u64() < end {
+                    last += 1
+                }
+            }
+        }
+        // "since April 2014"
+        if end == 0 && strong && k > 0 && s.tok(k - 1).form & (TOKEN_CAPITAL | TOKEN_DIGITS) == 0 && s.tok(k - 1).to + 1 == w.from && s.t.norm[from - 1] == ' ' && x.has(T_MONTH, w.hash) && w.form & TOKEN_CAPITAL != 0 && w.to - w.from >= 3 && k + 1 < s.own && s.tok(k + 1).from <= w.to + 2 && s.tok(k + 1).form & TOKEN_LETTERS == 0 && s.tok(k + 1).to - s.tok(k + 1).from == 4 && (s.t.norm[s.tok(k + 1).from.to_u64()] == '1' && s.t.norm[s.tok(k + 1).from.to_u64() + 1] == '9' || s.t.norm[s.tok(k + 1).from.to_u64()] == '2' && s.t.norm[s.tok(k + 1).from.to_u64() + 1] == '0') {
+            end = s.tok(k + 1).to.to_u64()
+            kind = PII_DATE
+            rule = 2
+            last = k + 2
+        }
+        // the month, the day and the year in boxes of their own: "04  01  26"
+        if end == 0 && k + 2 < s.own && s.is_day_of_parts(k) {
+            end = s.tok(k + 2).to.to_u64()
+            kind = PII_DATE
+            rule = 3
+            last = k + 3
+        }
+        if end == 0 && (w.form & TOKEN_DIGITS != 0 || s.t.byte_at(w.to.to_u64()) == '-') && (s.begins_open(from) && (s.t.norm[std.num.max(from, 1) - 1] != ',' || s.t.clear_before(from) || w.to - w.from > 4)) {
+            let j = s.open_number(k)
+            if j > 0 {
+                last = j
+                rule = if s.code_of_parts(k) is .Some(_) { 5 } else { 4 }
+                end = s.tok(j - 1).to.to_u64()
+                let figures = s.t.figures(from, end)
+                let bare = figures.len() == 9
+                for i in from..end {
+                    bare = bare && (is_digit(s.t.norm[i]) || s.t.norm[i] == '-' || s.t.norm[i] == ' ')
+                }
+                if bare && ssn_kind(figures.view_of()) is .Some(own) {
+                    kind = own
+                }
+            }
+        }
+        // a cell of words that nobody uses otherwise
+        if end == 0 && !papers && w.form & TOKEN_CAPITAL != 0 {
+            let to = s.name_alone(x, carried, k)
+            if to > 0 {
+                kind = PII_NAME
+                rule = 6
+                end = to
+                while last < s.own && s.tok(last).from.to_u64() < end {
+                    last += 1
+                }
+            }
+        }
+        // "HAYWOOD,LATRICE", and what stands after "Name:"
+        if end == 0 && w.form & TOKEN_CAPITAL != 0 && w.form & TOKEN_DIGITS == 0 {
+            let to = s.name_with_comma(x, k)
+            rule = 7
+            if to == 0 {
+                to = s.name_after_label(x, k)
+                rule = 8
+            }
+            if to == 0 && strong && !papers {
+                to = s.initial_and_surname(k)
+                rule = 9
+            }
+            if to > k {
+                kind = PII_NAME
+                end = s.tok(to - 1).to.to_u64()
+                last = to
+            }
+        }
+        // two words or more in a sentence that are none of this file or of the language
+        if end == 0 && strong && !papers && w.form & TOKEN_WORD != 0 && w.form & TOKEN_CAPITAL != 0 {
+            let to = s.strange_pair(x, carried, k)
+            if to > k {
+                rule = 10
+                kind = PII_NAME
+                end = s.tok(to - 1).to.to_u64()
+                last = to
+            }
+        }
+        if end == 0 && !papers && s.open_name(x, carried, k) {
+            kind = PII_NAME
+            rule = 11
+            end = w.to.to_u64()
+            // with the words beside it that can be of the same name
+            while last < s.own && s.tok(last).from <= s.tok(last - 1).to + 2 && s.tok(last).form & TOKEN_CAPITAL != 0 && s.tok(last).form & TOKEN_DIGITS == 0 && taken[s.tok(last).from.to_u64()] == 0 && last < k + 4 && (s.t.norm[s.tok(last).from.to_u64() - 1] == ' ' || s.t.norm[s.tok(last).from.to_u64() - 1] == '-') && !x.parts.contains(s.tok(last).hash) && !carried.is_common(s.tok(last).hash) {
+                end = s.tok(last).to.to_u64()
+                last += 1
+            }
+        }
+        if end > 0 && is_untaken(taken, from, end) {
+            add_hit(mut out, PiiHit { from: from.to_u32(), to: end.to_u32(), kind, sure: SURE_LOW, how: 0, phrase: NO_PHRASE, rule, doubt: if s.t.clear_before(from) || s.t.norm[from - 1] == ',' { DOUBT_NONE } else { DOUBT_GLUED } })
+            for i in from..end {
+                taken[i] = 1
+            }
+        }
+        k = last
+    }
+    out
+}
+
+priv fn is_untaken(taken: Vec<u8>, from: u64, to: u64) -> bool {
+    for i in from..to {
+        if taken[i] != 0 {
+            return false
+        }
+    }
+    true
+}
+
+// ---- What became of it ----
+
+/// Says what one of several rules changed since the last one.
+pub fn PiiPage.told(p: PiiPage, step: str, hits: Vec<PiiHit>, page: u64, mut last: Vec<PiiHit>, mut out: Vec<str>) {
+    if p.trace {
+        p.compare(step, last, hits, page, mut out)
+        last = hits.clone()
+    }
+}
+
+/// Says for `pii_trace` which finds a step took out, and which it made less sure.
+pub fn PiiPage.compare(p: PiiPage, step: str, before: Vec<PiiHit>, after: Vec<PiiHit>, page: u64, mut out: Vec<str>) {
+    let at: Map<u64, u8> = Map.new()
+    let over: Vec<u8> = Vec.filled(p.sheets[0].t.norm.len(), 0u8)
+    for h in after {
+        at.insert((p.place(h, h.from.to_u64()) << 8) | h.kind.to_u64(), h.sure)
+        for k in h.from.to_u64()..h.to.to_u64() {
+            let place = p.place(h, k)
+            if place < over.len() {
+                over[place] = h.kind + 1
+            }
+        }
+    }
+    let old: Map<u64, bool> = Map.new()
+    for h in before {
+        old.insert((p.place(h, h.from.to_u64()) << 32) | (h.to - h.from).to_u64() << 8 | h.kind.to_u64(), true)
+    }
+    for h in after {
+        if !old.contains((p.place(h, h.from.to_u64()) << 32) | (h.to - h.from).to_u64() << 8 | h.kind.to_u64()) {
+            out.push("${page + 1}\tnew\t$step\t${kind_name(h.kind)}\t${sure_name(h.sure)}\t${p.sheets[h.sheet()].t.value(h.from.to_u64(), h.to.to_u64())}")
+        }
+    }
+    for h in before {
+        let place = p.place(h, h.from.to_u64())
+        let value = p.sheets[h.sheet()].t.value(h.from.to_u64(), h.to.to_u64())
+        let line: str = ""
+        if at.lookup((place << 8) | h.kind.to_u64()) is .Some(sure) {
+            if sure >= h.sure {
+                continue
+            }
+            line = "lowered\t$step\t${kind_name(h.kind)}\t${sure_name(sure)}"
+        } else if place < over.len() && over[place] != 0 {
+            if over[place] == h.kind + 1 {
+                continue
+            }
+            line = "other\t$step\t${kind_name(h.kind)}\t${kind_name(over[place] - 1)}"
+        } else {
+            line = "dropped\t$step\t${kind_name(h.kind)}\t${sure_name(h.sure)}"
+        }
+        out.push("${page + 1}\t$line\t$value")
+    }
+}

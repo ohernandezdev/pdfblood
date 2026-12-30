@@ -1,0 +1,141 @@
+// Names in forms: one field asks for the surname and another for the first name, and each has its half alone. What a field asks for is known by its name,
+// its title, or the words beside it; and two that belong to one person are named alike but for that.
+namespace pdfblood
+
+const LAST_FIELDS: str = "last lastname surname family familyname lname apellido apellidos nachname nom cognome"
+const FIRST_FIELDS: str = "first firstname given givenname forename fname nombre nombres vorname prenom nome"
+/// Words of such names that tell nobody from anybody else.
+const FIELD_WORDS: str = "name names txt text field fld input box value legal full print printed the of your enter please as it appears on"
+
+/// What a field asks for, 1 for a surname and 2 for a first name, and the other words of its name.
+@inline(never)
+priv fn part_asked(name: str) -> (u8, str) {
+    let asked: u8 = 0
+    let rest: str = ""
+    let held: Vec<u8> = []
+    let before: u8 = 0
+    let bytes = std.bytes.of_str(name)
+    for i in 0..bytes.len() + 1 {
+        let c: u8 = if i < bytes.len() { bytes[i] } else { 32 }
+        let large = c >= 'A' && c <= 'Z'
+        let letter = large || c >= 'a' && c <= 'z' || c >= 128
+        // `LastName` is two words, `LASTNAME` one
+        if (!letter || large && before == 1) && held.len() > 0 {
+            let word = std.text.from_utf8_lossy(held.view_of())
+            held.clear()
+            if is_in_list(word, LAST_FIELDS) {
+                asked = if asked == 0 { 1 } else { asked }
+            } else if is_in_list(word, FIRST_FIELDS) {
+                asked = if asked == 0 { 2 } else { asked }
+            } else if !is_in_list(word, FIELD_WORDS) {
+                rest.push(word)
+                rest.push(" ")
+            }
+        }
+        if letter {
+            held.push(if large { c + 32 } else { c })
+        } else if c >= '0' && c <= '9' {
+            rest.push(std.text.from_utf8_lossy([c]))
+        }
+        before = if large { 2 } else if letter { 1 } else { 0 }
+    }
+    (asked, rest)
+}
+
+/// Fields with the surname and with the first name of one person that are compared.
+const MOST_FIELD_PAIRS: u64 = 100_000
+
+/// The fields that hold halves of names, each once with the text that it is of, and all those texts.
+pub struct NameFields {
+    fields: Vec<(FormField, u32)> = []
+    texts: Vec<u32> = []
+}
+
+/// Finds the halves of names in two fields of one form. `short` says that there were more than are compared.
+@inline(never)
+pub fn fields_with_names(mut doc: Document, tree: PageTree, w: Wanted, mut short: bool) -> NameFields {
+    let out = NameFields {}
+    if w.people.len() == 0 || doc.objs.dict_of(doc.get(doc.catalog(), "AcroForm")) == 0 {
+        return out
+    }
+    let form = read_form(mut doc, tree)
+    // fields by what they hold
+    let holds: Map<u64, Vec<u32>> = []
+    let values: Vec<Vec<u32>> = []
+    for k in 0..form.fields.len() {
+        let f = form.fields[k]
+        let letters: Vec<u32> = if f.values.len() == 1 && f.kind != FIELD_CHECKBOX && f.kind != FIELD_RADIO && f.values[0].len() < 200 { folded_letters(std.bytes.of_str(f.values[0]).view_of()) } else { [] }
+        if letters.len() > 0 {
+            let key = letters_number(letters.view_of())
+            let list = holds.remove(key) ?? []
+            list.push(k.to_u32())
+            holds.insert(key, list)
+        }
+        values.push(letters)
+    }
+    let pairs: Vec<(u32, u32, u32)> = []
+    for p in w.people {
+        let .Some(lasts) = holds.get_view(letters_number(p.last.view_of())) else { continue }
+        let .Some(firsts) = holds.get_view(letters_number(p.given.view_of())) else { continue }
+        for a in lasts {
+            for b in firsts {
+                if pairs.len() >= MOST_FIELD_PAIRS {
+                    short = true
+                } else if a != b && values[a.to_u64()] == p.last && values[b.to_u64()] == p.given {
+                    pairs.push((a, b, p.text))
+                }
+            }
+        }
+    }
+    if pairs.len() == 0 {
+        return out
+    }
+    form.find_labels(mut doc, tree)
+    let gone: Map<u32, bool> = []
+    for one in pairs {
+        let last = form.fields[one.0.to_u64()]
+        let first = form.fields[one.1.to_u64()]
+        let same = for way in 0u64..2 {
+            let a = part_asked(if way == 0 { last.name } else { last.label })
+            let b = part_asked(if way == 0 { first.name } else { first.label })
+            if a.0 == 1 && b.0 == 2 && (a.1 == b.1 || way == 1 && a.1.len() * b.1.len() == 0) {
+                break true
+            }
+        } else {
+            false
+        }
+        if !same {
+            continue
+        }
+        out.texts.push(one.2)
+        for k in [one.0, one.1] {
+            if !gone.contains(k) {
+                gone.insert(k, true)
+                out.fields.push((form.fields[k.to_u64()].clone(), one.2))
+            }
+        }
+    }
+    out
+}
+
+/// Has the halves of names in two fields of one form go.
+@inline(never)
+pub fn names_in_fields(mut doc: Document, tree: PageTree, w: Wanted, mut removal: Removal, mut hit: Vec<bool>, mut short: bool) {
+    let found = fields_with_names(mut doc, tree, w, mut short)
+    for t in found.texts {
+        hit[t.to_u64()] = true
+    }
+    for (f, text) in found.fields {
+        let label = w.texts[text.to_u64()].label.clone()
+        let places: Vec<(u32, u32)> = []
+        let _ = JoinedText { parts: [f.values[0].clone()], kind: JOINED_CHOICE }.letters(mut places)
+        if places.len() > 0 {
+            removal.strings.push(StringSpot { text: f.values[0].clone(), spans: [(0, places.len())], label: label.clone() })
+        }
+        for v in f.widgets {
+            if v.page != NO_PAGE {
+                removal.spots.push(PageSpot { page: v.page, box: v.shown, label: label.clone() })
+            }
+        }
+    }
+}

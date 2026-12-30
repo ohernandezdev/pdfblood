@@ -1,0 +1,487 @@
+// A Type 1 font of a PDF with only the glyphs that stay in use (Adobe Type 1 Font Format). The programs of the others go, and
+// with them the subroutines that only they call.
+namespace pdfblood.fonts
+
+/// A glyph program or subroutine in the opened private part: where it lies, still locked.
+@derive(Copy)
+priv struct LockedPart {
+    from: u64
+    len: u64
+    /// Of a glyph: its name.
+    name_from: u64 = 0
+    name_to: u64 = 0
+}
+
+/// The three parts of the file and how long each is.
+pub struct CutType1 {
+    file: Vec<u8>
+    clear: u64
+    locked: u64
+}
+
+/// A glyph to keep: its name in the font, and that in the new one.
+pub struct KeptName {
+    old: Vec<u8>
+    new: Vec<u8>
+}
+
+@inline(never)
+priv fn unlock(d: [u8], key: u32, skip: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(d.len())
+    let r = key
+    for i in 0..d.len() {
+        let c = d[i].to_u32()
+        if i >= skip {
+            out.push((c ^ (r >> 8)).to_u8())
+        }
+        r = ((c + r) * 52845 + 22719) & 0xffff
+    }
+    out
+}
+
+@inline(never)
+priv fn lock(d: [u8], key: u32, skip: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(d.len() + skip)
+    let r = key
+    for i in 0..d.len() + skip {
+        // the first bytes are to be random; ours are blanks, so that the same font gives the same file
+        let p: u32 = if i < skip { 32 } else { d[i - skip].to_u32() }
+        let c = (p ^ (r >> 8)) & 255
+        out.push(c.to_u8())
+        r = ((c + r) * 52845 + 22719) & 0xffff
+    }
+    out
+}
+
+priv const FONT_KEY: u32 = 55665
+priv const GLYPH_KEY: u32 = 4330
+
+priv fn hex_value(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { .Some(b - '0') } else if b >= 'a' && b <= 'f' { .Some(b - 'a' + 10) } else if b >= 'A' && b <= 'F' { .Some(b - 'A' + 10) } else { .None }
+}
+
+priv fn is_gap(b: u8) -> bool {
+    b == 32 || b == 10 || b == 13 || b == 9 || b == 0
+}
+
+@inline(never)
+priv fn past_gaps(d: [u8], from: u64) -> u64 {
+    let i = from
+    while i < d.len() && is_gap(d[i]) {
+        i += 1
+    }
+    i
+}
+
+/// A word up to the next blank or sign that ends one.
+@inline(never)
+priv fn word_end(d: [u8], from: u64) -> u64 {
+    let i = from
+    while i < d.len() && !is_gap(d[i]) && d[i] != '/' && d[i] != '{' && d[i] != '[' {
+        i += 1
+    }
+    i
+}
+
+@inline(never)
+priv fn whole_number(d: [u8], from: u64, to: u64) -> Option<u64> {
+    if from >= to || to - from > 9 {
+        return .None
+    }
+    let v: u64 = 0
+    for b in d[from..to] {
+        if b < '0' || b > '9' {
+            return .None
+        }
+        v = v * 10 + (b - '0').to_u64()
+    }
+    .Some(v)
+}
+
+/// `LENGTH RD bytes` at `at`: the part, and where it ends.
+@inline(never)
+priv fn locked_part(d: [u8], at: u64) -> Option<(LockedPart, u64)> {
+    let a = past_gaps(d, at)
+    let b = word_end(d, a)
+    let .Some(len) = whole_number(d, a, b) else { return .None }
+    let c = past_gaps(d, b)
+    let e = word_end(d, c)
+    // one blank after the word
+    if e <= c || e + 1 + len > d.len() {
+        return .None
+    }
+    .Some((LockedPart { from: e + 1, len }, e + 1 + len))
+}
+
+/// Notes the subroutines that a program calls, and the two glyphs that an accented one is made of.
+@inline(never)
+priv fn calls_of(program: [u8], subrs: Vec<LockedPart>, d: [u8], skip: u64, depth: u64, mut used: Vec<bool>, mut parts: Vec<u32>, mut left: u64) {
+    let stack: Vec<i64> = []
+    let i: u64 = 0
+    while i < program.len() && left > 0 {
+        left -= 1
+        let b = program[i].to_i64()
+        i += 1
+        if b >= 32 {
+            let v: i64 = 0
+            if b <= 246 {
+                v = b - 139
+            } else if b <= 250 {
+                v = (b - 247) * 256 + u8_at(program, i).to_i64() + 108
+                i += 1
+            } else if b <= 254 {
+                v = 0 - (b - 251) * 256 - u8_at(program, i).to_i64() - 108
+                i += 1
+            } else {
+                v = u32_at(program, i).to_i32().to_i64()
+                i += 4
+            }
+            stack.push(v)
+            continue
+        }
+        let n = stack.len()
+        if b == 10 {
+            if n > 0 {
+                call_part(stack[n - 1], subrs, d, skip, depth, mut used, mut parts, mut left)
+                stack.truncate(n - 1)
+            }
+            continue
+        }
+        if b == 12 {
+            let second = u8_at(program, i)
+            i += 1
+            if second == 16 {
+                // a procedure of the interpreter: the third exchanges hints with a subroutine it is given
+                for v in stack {
+                    if n >= 2 && stack[n - 1] == 3 && v >= 4 {
+                        call_part(v, subrs, d, skip, depth, mut used, mut parts, mut left)
+                    }
+                }
+                stack.clear()
+            } else if second == 6 && n >= 2 {
+                for v in [stack[n - 2], stack[n - 1]] {
+                    if v >= 0 && v < 256 {
+                        parts.push(v.to_u32())
+                    }
+                }
+                stack.clear()
+            } else if second != 17 && second != 12 {
+                stack.clear()
+            }
+            continue
+        }
+        if b != 11 {
+            stack.clear()
+        }
+    }
+}
+
+@inline(never)
+priv fn call_part(number: i64, subrs: Vec<LockedPart>, d: [u8], skip: u64, depth: u64, mut used: Vec<bool>, mut parts: Vec<u32>, mut left: u64) {
+    if number < 0 || number.to_u64() >= subrs.len() || used[number.to_u64()] || depth > 10 {
+        return
+    }
+    used[number.to_u64()] = true
+    let s = subrs[number.to_u64()]
+    let inner = unlock(d[s.from..s.from + s.len], GLYPH_KEY, skip)
+    calls_of(inner.view_of(), subrs, d, skip, depth + 1, mut used, mut parts, mut left)
+}
+
+/// The names of the glyphs in a font, for whoever has to find one; none when it cannot be read.
+pub fn type1_names(font: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    if open_private(font) is .Some(p) {
+        let d: [u8] = p.data.view_of()
+        for g in p.glyphs {
+            out.push(d[g.name_from..g.name_to].to_vec())
+        }
+    }
+    out
+}
+
+/// The private part, opened.
+priv struct OpenPrivate {
+    data: Vec<u8>
+    /// Where the clear part ends, `eexec` and the blank behind it included.
+    clear: u64
+    skip: u64
+    subrs: Vec<LockedPart>
+    /// The text of the subroutines, from their number on to behind the last.
+    subrs_from: u64
+    subrs_to: u64
+    glyphs: Vec<LockedPart>
+    glyphs_from: u64
+    glyphs_to: u64
+}
+
+@inline(never)
+priv fn open_private(font: [u8]) -> Option<OpenPrivate> {
+    let word = std.bytes.find(font, 0, font.len(), b"eexec")
+    if word >= font.len() {
+        return .None
+    }
+    let from = word + 5
+    while from < font.len() && is_gap(font[from]) {
+        from += 1
+    }
+    if from + 8 > font.len() {
+        return .None
+    }
+    let hexadecimal = for k in 0u64..4 {
+        if hex_value(font[from + k]) is .None {
+            break false
+        }
+    } else {
+        true
+    }
+    let body: Vec<u8> = []
+    if hexadecimal {
+        let half: Option<u8> = .None
+        for b in font[from..] {
+            if hex_value(b) is .Some(v) {
+                if half is .Some(h) {
+                    body.push(h << 4 | v)
+                    half = .None
+                } else {
+                    half = .Some(v)
+                }
+            } else if !is_gap(b) {
+                break
+            }
+        }
+    } else {
+        body = font[from..].to_vec()
+    }
+    let data = unlock(body.view_of(), FONT_KEY, 4)
+    let d: [u8] = data.view_of()
+    let p = OpenPrivate { data: [], clear: from, skip: 4, subrs: [], subrs_from: 0, subrs_to: 0, glyphs: [], glyphs_from: 0, glyphs_to: 0 }
+    let iv = std.bytes.find(d, 0, d.len(), b"/lenIV")
+    if iv < d.len() {
+        let a = past_gaps(d, iv + 6)
+        p.skip = whole_number(d, a, word_end(d, a)) ?? 4
+    }
+    let start = std.bytes.find(d, 0, d.len(), b"/CharStrings")
+    if start >= d.len() || p.skip > 64 {
+        return .None
+    }
+    let subrs = std.bytes.find(d, 0, start, b"/Subrs")
+    if subrs < start {
+        let a = past_gaps(d, subrs + 6)
+        let b = word_end(d, a)
+        let count = whole_number(d, a, b) ?? 0
+        if count > 65_536 {
+            return .None
+        }
+        p.subrs = Vec.filled(count, LockedPart { from: 0, len: 0 })
+        p.subrs_from = a
+        let i = b
+        p.subrs_to = b
+        loop (k: u64 = 0) {
+            let next = std.bytes.find(d, i, std.num.min(start, i + 64), b"dup")
+            if next >= std.num.min(start, i + 64) || k > count {
+                break
+            }
+            let c = past_gaps(d, next + 3)
+            let e = word_end(d, c)
+            let .Some(number) = whole_number(d, c, e) else { break }
+            let .Some(part) = locked_part(d, e) else { break }
+            if number < count {
+                p.subrs[number] = part.0
+            }
+            i = part.1
+            p.subrs_to = i
+            continue(k + 1)
+        }
+        // the words that put the last one in its place
+        let line = p.subrs_to
+        while line < start && d[line] != 10 && d[line] != 13 {
+            line += 1
+        }
+        p.subrs_to = line
+    }
+    let a = past_gaps(d, start + 12)
+    p.glyphs_from = a
+    let i = word_end(d, a)
+    p.glyphs_to = i
+    loop (k: u64 = 0) {
+        let limit = std.num.min(d.len(), i + 64)
+        let next = std.bytes.find_byte(d, i, limit, '/')
+        if next >= limit || k > 65_536 {
+            break
+        }
+        let e = word_end(d, next + 1)
+        let .Some(part) = locked_part(d, e) else { break }
+        let g = part.0
+        g.name_from = next + 1
+        g.name_to = e
+        p.glyphs.push(g)
+        i = part.1
+        p.glyphs_to = i
+        continue(k + 1)
+    }
+    let line = p.glyphs_to
+    while line < d.len() && d[line] != 10 && d[line] != 13 {
+        line += 1
+    }
+    p.glyphs_to = line
+    if p.glyphs.len() == 0 {
+        return .None
+    }
+    p.data = data
+    .Some(p)
+}
+
+@inline(never)
+priv fn OpenPrivate.glyph_named(p: OpenPrivate, name: [u8]) -> Option<u64> {
+    for i in 0..p.glyphs.len() {
+        if std.bytes.eq(p.data.view_of()[p.glyphs[i].name_from..p.glyphs[i].name_to], name) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+@inline(never)
+priv fn put_words(mut out: Vec<u8>, text: str) {
+    out.push_bytes(std.bytes.of_str(text).view_of())
+}
+
+/// The font with the glyphs `kept` and what those are made of. None when it cannot be read.
+pub fn cut_type1(font: [u8], kept: Vec<KeptName>, name: str) -> Option<CutType1> {
+    let .Some(p) = open_private(font) else { return .None }
+    let d: [u8] = p.data.view_of()
+    let used: Vec<bool> = Vec.filled(p.subrs.len(), false)
+    // the first four are the standard's
+    for k in 0..std.num.min(4, used.len()) {
+        used[k] = true
+    }
+    let list: Vec<(u64, Vec<u8>)> = []
+    if p.glyph_named(b".notdef") is .Some(i) {
+        list.push((i, (b".notdef").to_vec()))
+    }
+    for k in kept {
+        if p.glyph_named(k.old.view_of()) is .Some(i) {
+            list.push((i, k.new.clone()))
+        }
+    }
+    let standard = std.bytes.Bytes.new()
+    pdfblood.base_names(0, mut standard)
+    let left: u64 = 10_000_000
+    let i: u64 = 0
+    while i < list.len() && i < 65_536 {
+        let g = p.glyphs[list[i].0]
+        let program = unlock(d[g.from..g.from + g.len], GLYPH_KEY, p.skip)
+        let parts: Vec<u32> = []
+        calls_of(program.view_of(), p.subrs, d, p.skip, 0, mut used, mut parts, mut left)
+        for code in parts {
+            // the names of the standard encoding: a length and a name for each code
+            let names: [u8] = standard.view_of()
+            let at: u64 = 0
+            for _ in 0..code {
+                at += 1 + u8_at(names, at).to_u64()
+            }
+            let part = names[at + 1..at + 1 + u8_at(names, at).to_u64()]
+            if p.glyph_named(part) is .Some(k) {
+                let known = for l in list {
+                    if std.bytes.eq(l.1.view_of(), part) {
+                        break true
+                    }
+                } else {
+                    false
+                }
+                if !known {
+                    list.push((k, part.to_vec()))
+                }
+            }
+        }
+        i += 1
+    }
+    let body: Vec<u8> = []
+    let from: u64 = 0
+    if p.subrs.len() > 0 {
+        body.push_bytes(d[..p.subrs_from])
+        put_words(mut body, "${p.subrs.len()} array\n")
+        let nothing = lock(b"\x0b", GLYPH_KEY, p.skip)
+        for k in 0..p.subrs.len() {
+            let s = p.subrs[k]
+            let there = used[k] && s.len > 0
+            put_words(mut body, "dup $k ${if there { s.len } else { nothing.len() }} RD ")
+            body.push_bytes(if there { d[s.from..s.from + s.len] } else { nothing.view_of() })
+            put_words(mut body, " NP\n")
+        }
+        from = p.subrs_to
+    }
+    body.push_bytes(d[from..p.glyphs_from])
+    put_words(mut body, "${list.len()} dict dup begin\n")
+    for l in list {
+        let g = p.glyphs[l.0]
+        body.push('/')
+        body.push_bytes(l.1.view_of())
+        put_words(mut body, " ${g.len} RD ")
+        body.push_bytes(d[g.from..g.from + g.len])
+        put_words(mut body, " ND\n")
+    }
+    put_words(mut body, "end\nend\nreadonly put\nnoaccess put\ndup/FontName get exch definefont pop\nmark currentfile closefile\n")
+    // some fonts name the three words otherwise
+    let defined: Vec<u8> = []
+    for w in ["/RD", "/ND", "/NP"] {
+        if std.bytes.find(d, 0, d.len(), std.bytes.of_str(w).view_of()) >= d.len() {
+            put_words(mut defined, if w == "/RD" { "/RD{string currentfile exch readstring pop}executeonly def\n" } else if w == "/ND" { "/ND{noaccess def}executeonly def\n" } else { "/NP{noaccess put}executeonly def\n" })
+        }
+    }
+    if defined.len() > 0 {
+        let begin = std.bytes.find(body.view_of(), 0, body.len(), b"begin")
+        if begin >= body.len() {
+            return .None
+        }
+        let whole: Vec<u8> = []
+        whole.push_bytes(body.view_of()[..begin + 5])
+        whole.push('\n')
+        whole.push_bytes(defined.view_of())
+        whole.push_bytes(body.view_of()[begin + 5..])
+        body = whole
+    }
+    let out: Vec<u8> = []
+    clear_part(font[..p.clear], name, mut out)
+    let clear = out.len()
+    let locked = lock(body.view_of(), FONT_KEY, 4)
+    out.push_bytes(locked.view_of())
+    for _ in 0..8 {
+        put_words(mut out, "0000000000000000000000000000000000000000000000000000000000000000\n")
+    }
+    put_words(mut out, "cleartomark\n")
+    .Some(CutType1 { file: out, clear, locked: locked.len() })
+}
+
+/// The entries of the clear part that say how the outlines are read.
+priv fn clear_part(head: [u8], name: str, mut out: Vec<u8>) {
+    put_words(mut out, "%!PS-AdobeFont-1.0: ")
+    put_words(mut out, name)
+    put_words(mut out, "\n11 dict begin\n/FontType 1 def\n/PaintType 0 def\n/FontName /")
+    put_words(mut out, name)
+    put_words(mut out, " def\n")
+    for key in ["/FontMatrix", "/FontBBox"] {
+        let at = std.bytes.find(head, 0, head.len(), std.bytes.of_str(key).view_of())
+        let values: Vec<u8> = []
+        if at < head.len() {
+            let i = past_gaps(head, at + key.len())
+            if i < head.len() && (head[i] == '[' || head[i] == '{') {
+                i += 1
+                while i < head.len() && (is_gap(head[i]) || head[i] >= '0' && head[i] <= '9' || head[i] == '.' || head[i] == '-' || head[i] == '+' || head[i] == 'e' || head[i] == 'E') {
+                    values.push(head[i])
+                    i += 1
+                }
+            }
+        }
+        put_words(mut out, key)
+        let matrix = key == "/FontMatrix"
+        put_words(mut out, if matrix { "[" } else { "{" })
+        if values.len() > 0 {
+            out.push_bytes(values.view_of())
+        } else {
+            put_words(mut out, if matrix { "0.001 0 0 0.001 0 0" } else { "0 0 0 0" })
+        }
+        put_words(mut out, if matrix { "]readonly def\n" } else { "}readonly def\n" })
+    }
+    put_words(mut out, "/Encoding StandardEncoding def\ncurrentdict end\ncurrentfile eexec\n")
+}

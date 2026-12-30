@@ -1,0 +1,838 @@
+// The forms of numbers that name a person or what is theirs: how many digits in which groups, the ranges that are given out,
+// and the check digits. Sources are the publishers of each number:
+//
+//   SSN     ssa.gov/employer/randomization.html: no area 000, 666 or 900-999, no group 00, no serial 0000
+//   ITIN    IRM 3.21.263: 9, and 50-65, 70-88, 90-92 or 94-99 in the fourth and fifth place; 93 is an ATIN
+//   EIN     irs.gov, "How EINs are assigned and valid EIN prefixes"
+//   MBI     cms.gov, "Medicare Beneficiary Identifier (MBI) format"
+//   NPI     45 CFR 162.406 and the ISO 7812 check digit over 80840 and the number
+//   routing ANSI X9.9: 3, 7 and 1 times the digits, a multiple of ten
+//   DEA     first, third and fifth digit, and twice the second, fourth and sixth: the last digit of the sum
+//   VIN     49 CFR 565.15: the ninth place
+//   IBAN    ISO 13616: modulo 97
+//   passport and identity cards: ICAO 9303, weights 7, 3 and 1
+namespace pdfblood
+
+pub const SEP_NONE: u8 = 0
+pub const SEP_BLANK: u8 = 1
+pub const SEP_DASH: u8 = 2
+/// A dash at the end of a line.
+pub const SEP_BROKEN: u8 = 3
+pub const SEP_DOT: u8 = 4
+pub const SEP_SLASH: u8 = 5
+pub const SEP_PAREN: u8 = 6
+pub const SEP_TAB: u8 = 7
+pub const SEP_LINE: u8 = 8
+
+const MOST_GROUPS: u64 = 8
+
+/// Digits in groups, as they stand in a text.
+@derive(Copy)
+pub struct Digits {
+    n: u64
+    from: [u32; 8]
+    to: [u32; 8]
+    /// What stands before each group but the first.
+    sep: [u8; 8]
+}
+
+@inline
+pub fn PiiText.byte_at(t: PiiText, i: u64) -> u8 {
+    if i < t.norm.len() { t.norm[i] } else { 0 }
+}
+
+/// Reads groups of digits from a digit on, up to `widest` between them.
+@inline(never)
+pub fn PiiText.digits(t: PiiText, at: u64, widest: u8) -> Digits {
+    let g = Digits { n: 0, from: [0u32; 8], to: [0u32; 8], sep: [0u8; 8] }
+    let i = at
+    let sep = SEP_NONE
+    while g.n < MOST_GROUPS && is_digit(t.byte_at(i)) {
+        let to = i
+        while is_digit(t.byte_at(to)) {
+            to += 1
+        }
+        g.from[g.n] = i.to_u32()
+        g.to[g.n] = to.to_u32()
+        g.sep[g.n] = sep
+        g.n += 1
+        // at most four signs to the next group
+        sep = SEP_NONE
+        i = to
+        let dashes: u64 = 0
+        while i < to + 4 {
+            let b = t.byte_at(i)
+            let kind: u8 = if b == ' ' { if t.is_wide(i) { SEP_TAB } else { SEP_BLANK } } else if b == '-' { SEP_DASH } else if b == '.' { SEP_DOT } else if b == '/' { SEP_SLASH } else if b == '(' || b == ')' { SEP_PAREN } else if b == '\t' { SEP_TAB } else if b == '\n' { SEP_LINE } else { 0 }
+            if kind == 0 {
+                break
+            }
+            dashes += if kind == SEP_DASH || kind == SEP_DOT || kind == SEP_SLASH { 1 } else { 0 }
+            sep = if sep == SEP_DASH && kind == SEP_LINE { SEP_BROKEN } else { std.num.max(sep, kind) }
+            i += 1
+        }
+        if sep == SEP_NONE || sep > widest || dashes > 1 {
+            break
+        }
+    }
+    g
+}
+
+@inline
+pub fn Digits.len(g: Digits, k: u64) -> u64 {
+    if k < g.n { (g.to[k] - g.from[k]).to_u64() } else { 0 }
+}
+
+/// Whether the first groups have these lengths, with nothing wider than `widest` between them.
+@inline(never)
+pub fn Digits.are(g: Digits, lengths: [u64], widest: u8) -> bool {
+    if g.n < lengths.len() {
+        return false
+    }
+    for k in 0..lengths.len() {
+        if g.len(k) != lengths[k] || g.sep[k] > widest && k > 0 {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether two gaps have the same sign, a line's end aside.
+pub fn same_sign(a: u8, b: u8) -> bool {
+    a == b || a == SEP_DASH && b == SEP_BROKEN || a == SEP_BROKEN && b == SEP_DASH
+}
+
+/// The digits from `from` to `to`, whatever stands between them.
+pub fn PiiText.figures(t: PiiText, from: u64, to: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in from..to {
+        if is_digit(t.norm[i]) {
+            add_to(mut out, t.norm[i] - '0')
+        }
+    }
+    out
+}
+
+/// Whether nothing before a place goes on with what begins there: no letter, no digit, and no sign that joins one to it.
+pub fn PiiText.clear_before(t: PiiText, at: u64) -> bool {
+    if at == 0 {
+        return true
+    }
+    let b = t.norm[at - 1]
+    if is_letter_or_digit(b) || b == OTHER_LETTER || b == '$' {
+        return false
+    }
+    if b == ',' {
+        // 1,204 goes on, the next value of a list does not
+        return at < 2 || !is_digit(t.norm[at - 2]) || t.ends_field(at - 1) || !(is_digit(t.byte_at(at)) && is_digit(t.byte_at(at + 1)) && is_digit(t.byte_at(at + 2))) || is_digit(t.byte_at(at + 3)) || t.byte_at(at + 3) == '-'
+    }
+    if b == '-' || b == '.' || b == '/' || b == '_' {
+        return at < 2 || !is_letter_or_digit(t.norm[at - 2])
+    }
+    true
+}
+
+/// Whether the figures before a comma cannot be the thousands of an amount.
+priv fn PiiText.ends_field(t: PiiText, at: u64) -> bool {
+    let i = at
+    while i > 0 && is_digit(t.norm[i - 1]) {
+        i -= 1
+    }
+    at > i + 3 || at > i && i > 1 && (t.norm[i - 1] == '-' || t.norm[i - 1] == '/') && is_digit(t.norm[i - 2])
+}
+
+pub fn PiiText.clear_after(t: PiiText, at: u64) -> bool {
+    let b = t.byte_at(at)
+    if t.loose {
+        return !is_digit(b)
+    }
+    if is_letter_or_digit(b) || b == OTHER_LETTER || b == '%' {
+        return false
+    }
+    if b == '-' || b == '/' || b == '_' || b == '.' || b == ',' {
+        let c = t.byte_at(at + 1)
+        // a number that goes on in the next line
+        if b == '-' && c == '\n' && is_digit(t.byte_at(at + 2)) {
+            return false
+        }
+        // 1,204 goes on; after more than three figures, or after a dash, the next field of a list begins
+        if b == ',' && is_digit(c) && t.ends_field(at) {
+            return true
+        }
+        return !(is_digit(c) || b != '.' && b != ',' && is_letter_or_digit(c))
+    }
+    true
+}
+
+/// The sum of ISO 7812 (Luhn) is a multiple of ten; `before` is added to it.
+pub fn luhn(d: [u8], before: u64) -> bool {
+    let sum = before
+    let n = d.len()
+    for i in 0..n {
+        let v = d[i].to_u64()
+        if (n - i) % 2 == 0 {
+            v = 2 * v
+            if v > 9 {
+                v -= 9
+            }
+        }
+        sum += v
+    }
+    sum % 10 == 0
+}
+
+/// The kind of tax number that nine digits are when they are written 3-2-4: SSN, ITIN or ATIN.
+pub fn ssn_kind(d: [u8]) -> Option<u8> {
+    if d.len() != 9 {
+        return .None
+    }
+    let area = 100 * d[0].to_u64() + 10 * d[1].to_u64() + d[2].to_u64()
+    let group = 10 * d[3] + d[4]
+    let serial = d[5] + d[6] + d[7] + d[8]
+    if serial == 0 || group == 0 || area == 0 || area == 666 {
+        return .None
+    }
+    if area < 900 {
+        return .Some(PII_SSN)
+    }
+    if group == 93 {
+        return .Some(PII_ATIN)
+    }
+    if group >= 50 && group <= 65 || group >= 70 && group <= 88 || group >= 90 && group <= 99 { .Some(PII_ITIN) } else { .None }
+}
+
+/// Whether the first two digits are a prefix that the IRS gives.
+pub fn is_ein(d: [u8]) -> bool {
+    if d.len() != 9 {
+        return false
+    }
+    let p = 10 * d[0] + d[1]
+    !(p == 0 || p >= 7 && p <= 9 || p >= 17 && p <= 19 || p == 28 || p == 29 || p == 49 || p == 69 || p == 70 || p == 78 || p == 79 || p == 89 || p == 96 || p == 97)
+}
+
+/// Whether digits begin as those of a card network do, have its length and the right check digit.
+pub fn is_card(d: [u8]) -> bool {
+    let n = d.len()
+    if n < 13 || n > 19 {
+        return false
+    }
+    let two = 10 * d[0].to_u64() + d[1].to_u64()
+    let four = 100 * two + 10 * d[2].to_u64() + d[3].to_u64()
+    let six = 100 * four + 10 * d[4].to_u64() + d[5].to_u64()
+    let known = if d[0] == 4 {
+        n == 13 || n == 16 || n == 19
+    } else if two >= 51 && two <= 55 || four >= 2221 && four <= 2720 {
+        n == 16
+    } else if two == 34 || two == 37 {
+        n == 15
+    } else if four >= 3528 && four <= 3589 || four == 6011 || two == 65 || four >= 6440 && four <= 6499 || two == 62 || six >= 622126 && six <= 622925 {
+        n >= 16
+    } else if four / 10 >= 300 && four / 10 <= 305 || two == 36 || two == 38 || two == 39 {
+        n == 14 || n == 16 || n == 19
+    } else {
+        false
+    }
+    if !known {
+        return false
+    }
+    // one digit all along is a filling
+    let seen: u32 = 0
+    for v in d {
+        seen |= 1 << v.to_u32()
+    }
+    seen.popcount() >= 2 && luhn(d, 0)
+}
+
+/// How a card number is grouped: in one piece, by fours, or 4-6-5 and 4-6-4. The number of groups it takes, 0 for none.
+pub fn card_groups(g: Digits, widest: u8) -> u64 {
+    if g.len(0) >= 13 {
+        return 1
+    }
+    if g.are([4, 6, 5], widest) || g.are([4, 6, 4], widest) {
+        return 3
+    }
+    if g.are([4, 4, 4, 4], widest) {
+        // 19 digits
+        return if g.len(4) == 3 && g.sep[4] <= SEP_DASH { 5 } else { 4 }
+    }
+    0
+}
+
+pub fn is_routing(d: [u8]) -> bool {
+    if d.len() != 9 {
+        return false
+    }
+    let p = 10 * d[0] + d[1]
+    if !(p >= 1 && p <= 12 || p >= 21 && p <= 32 || p >= 61 && p <= 72 || p == 80) {
+        return false
+    }
+    let sum = 3 * (d[0].to_u64() + d[3].to_u64() + d[6].to_u64()) + 7 * (d[1].to_u64() + d[4].to_u64() + d[7].to_u64()) + d[2].to_u64() + d[5].to_u64() + d[8].to_u64()
+    sum % 10 == 0
+}
+
+pub fn is_npi(d: [u8]) -> bool {
+    // 80840 before the number adds 24
+    d.len() == 10 && (d[0] == 1 || d[0] == 2) && luhn(d, 24)
+}
+
+/// Two letters and seven digits; whether the last digit is right.
+pub fn is_dea(t: [u8]) -> bool {
+    if t.len() != 9 {
+        return false
+    }
+    let d: [u64; 7] = [0u64; 7]
+    for k in 0u64..7 {
+        if !is_digit(t[k + 2]) {
+            return false
+        }
+        d[k] = (t[k + 2] - '0').to_u64()
+    }
+    (d[0] + d[2] + d[4] + 2 * (d[1] + d[3] + d[5])) % 10 == d[6]
+}
+
+/// Letters that the DEA gives to kinds of registrants, and any letter or 9 for the second place.
+pub fn has_dea_form(t: [u8]) -> bool {
+    if t.len() != 9 {
+        return false
+    }
+    let first = t[0]
+    let second = t[1]
+    for k in 2u64..9 {
+        if !is_digit(t[k]) {
+            return false
+        }
+    }
+    (first >= 'A' && first <= 'H' || first == 'J' || first == 'K' || first == 'L' || first == 'M' || first == 'P' || first == 'R' || first == 'S' || first == 'T' || first == 'U' || first == 'X') && (second >= 'A' && second <= 'Z' || second == '9')
+}
+
+/// Eleven letters and digits as Medicare gives them; dashes are taken out before.
+pub fn is_mbi(t: [u8]) -> bool {
+    if t.len() != 11 {
+        return false
+    }
+    // C A AN N A AN N A A N N: C a digit from 1, A a letter, N a digit, AN both
+    for i in 0u64..11 {
+        let c = t[i]
+        let digit = is_digit(c)
+        let letter = c >= 'A' && c <= 'Z' && c != 'S' && c != 'L' && c != 'O' && c != 'I' && c != 'B' && c != 'Z'
+        let ok = if i == 0 { digit && c != '0' } else if i == 2 || i == 5 { digit || letter } else if i == 1 || i == 4 || i == 7 || i == 8 { letter } else { digit }
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+/// The value of a letter or digit in the check digit of a VIN; none for I, O and Q.
+priv fn vin_value(c: u8) -> Option<u64> {
+    if is_digit(c) {
+        return .Some((c - '0').to_u64())
+    }
+    if c < 'A' || c > 'Z' || c == 'I' || c == 'O' || c == 'Q' {
+        return .None
+    }
+    let values: str = "12345678012345070923456789"
+    .Some((values.byte((c - 'A').to_u64()) - '0').to_u64())
+}
+
+/// Whether seventeen signs can be a VIN, and whether the ninth is the right check digit.
+pub fn vin_check(t: [u8]) -> (bool, bool) {
+    if t.len() != 17 {
+        return (false, false)
+    }
+    let weights: [u64; 17] = [8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2]
+    let sum: u64 = 0
+    let letters: u64 = 0
+    for i in 0u64..17 {
+        let .Some(v) = vin_value(t[i]) else { return (false, false) }
+        letters += if is_digit(t[i]) { 0 } else { 1 }
+        sum += weights[i] * v
+    }
+    // the last four are digits, and no maker is given digits alone
+    let formed = letters > 0 && is_digit(t[13]) && is_digit(t[14]) && is_digit(t[15]) && is_digit(t[16])
+    let r = sum % 11
+    (formed, formed && t[8] == (if r == 10 { 'X' } else { r.to_u8() + '0' }))
+}
+
+/// Country and length of the IBANs in the register of SWIFT.
+const IBAN_LENGTHS: str = "AD24AE23AL28AT20AZ28BA20BE16BG22BH22BI27BR29BY28CH21CR22CY28CZ24DE22DJ27DK18DO28EE20EG29ES24FI18FK18FO18FR27GB22GE22GI23GL18GR27GT28HR21HU28IE22IL23IQ23IS26IT27JO30KW30KZ20LB28LC32LI21LT20LU20LV21LY25MC27MD24ME22MK19MN20MR27MT31MU30NI28NL18NO15OM23PK24PL28PS29PT25QA29RO24RS22RU33SA24SC31SD18SE24SI19SK24SM27SO23ST25SV28TL23TN24TR26UA29VA22VG24XK20YE30"
+
+/// The length of the IBANs of a country; 0 where there are none.
+pub fn iban_length(a: u8, b: u8) -> u64 {
+    let i: u64 = 0
+    while i + 3 < IBAN_LENGTHS.len() {
+        if IBAN_LENGTHS.byte(i) == a && IBAN_LENGTHS.byte(i + 1) == b {
+            return 10 * (IBAN_LENGTHS.byte(i + 2) - '0').to_u64() + (IBAN_LENGTHS.byte(i + 3) - '0').to_u64()
+        }
+        i += 4
+    }
+    0
+}
+
+pub fn is_iban(t: [u8]) -> bool {
+    if t.len() < 15 || t.len() != iban_length(t[0], t[1]) {
+        return false
+    }
+    let r: u64 = 0
+    for k in 0..t.len() {
+        let c = t[(k + 4) % t.len()]
+        if is_digit(c) {
+            r = (10 * r + (c - '0').to_u64()) % 97
+        } else if c >= 'A' && c <= 'Z' {
+            r = (100 * r + (c - 'A').to_u64() + 10) % 97
+        } else {
+            return false
+        }
+    }
+    r == 1
+}
+
+/// The check digit of ICAO 9303 over a part of a line; true where the sign after it is that digit.
+pub fn mrz_check(t: [u8], from: u64, to: u64) -> bool {
+    let weights: [u64; 3] = [7, 3, 1]
+    let sum: u64 = 0
+    for i in from..to {
+        let c = t[i]
+        let v: u64 = if is_digit(c) { (c - '0').to_u64() } else if c >= 'A' && c <= 'Z' { (c - 'A').to_u64() + 10 } else { 0 }
+        sum += v * weights[(i - from) % 3]
+    }
+    is_digit(t[to]) && (t[to] - '0').to_u64() == sum % 10
+}
+
+pub const MRZ_NONE: u8 = 0
+/// A first line, which has no check digits.
+pub const MRZ_NAMES: u8 = 1
+pub const MRZ_CHECKED: u8 = 2
+/// The form of a line with check digits, and they are wrong.
+pub const MRZ_WRONG: u8 = 3
+
+/// What a line of 30, 36 or 44 signs without blanks is at the foot of a passport, visa or identity card.
+pub fn mrz_line(t: [u8]) -> u8 {
+    let n = t.len()
+    if n != 30 && n != 36 && n != 44 {
+        return MRZ_NONE
+    }
+    let fill: u64 = 0
+    for c in t {
+        if !(is_digit(c) || c >= 'A' && c <= 'Z' || c == '<') {
+            return MRZ_NONE
+        }
+        fill += if c == '<' { 1 } else { 0 }
+    }
+    if n == 30 && (t[0] == 'A' || t[0] == 'C' || t[0] == 'I') {
+        return if mrz_check(t, 5, 14) { MRZ_CHECKED } else if fill > 5 { MRZ_WRONG } else { MRZ_NONE }
+    }
+    if n == 30 && is_digit(t[0]) && is_digit(t[5]) {
+        return if mrz_check(t, 0, 6) && mrz_check(t, 8, 14) { MRZ_CHECKED } else if fill > 2 { MRZ_WRONG } else { MRZ_NONE }
+    }
+    if n >= 36 && (t[0] == 'P' || t[0] == 'V' || t[0] == 'I' || t[0] == 'A' || t[0] == 'C') && fill > 2 && !is_digit(t[n - 1]) && !is_digit(t[9]) {
+        return MRZ_NAMES
+    }
+    if n == 30 {
+        return if fill > 4 && t[0] >= 'A' && t[0] <= 'Z' { MRZ_NAMES } else { MRZ_NONE }
+    }
+    if mrz_check(t, 0, 9) && mrz_check(t, 13, 19) && mrz_check(t, 21, 27) { MRZ_CHECKED } else if fill > 2 && is_digit(t[13]) && is_digit(t[18]) { MRZ_WRONG } else { MRZ_NONE }
+}
+
+// ---- Dates ----
+
+/// A date from `from` to `to`; the year 0 when it has none of four digits.
+@derive(Copy)
+pub struct PiiDate {
+    to: u64
+    year: u64
+}
+
+/// Whether a date can end at a place: "01/13/26-" at the end of a line or before another date is the first of two.
+priv fn PiiText.ends_date(t: PiiText, at: u64) -> bool {
+    if t.clear_after(at) {
+        return true
+    }
+    let next = t.byte_at(at + 1)
+    // the next field of an export: 1962-03-14,1
+    if t.byte_at(at) == ',' {
+        return true
+    }
+    // 1962-03-14T00:00:00
+    if t.byte_at(at) == 'T' && is_digit(next) && is_digit(t.byte_at(at + 2)) && t.byte_at(at + 3) == ':' {
+        return true
+    }
+    let sign = t.byte_at(at + 2)
+    let then = t.byte_at(at + 3)
+    t.byte_at(at) == '-' && (next <= ' ' || is_digit(next) && (sign == '/' || is_digit(sign) && then == '/'))
+}
+
+/// A date that begins at a place: 01/02/1962, 1-2-62, 1962-01-02, January 2, 1962, 2 January 1962, Jan 1962.
+pub fn PiiLexicon.date(x: PiiLexicon, t: PiiText, at: u64, labelled: bool) -> Option<PiiDate> {
+    let b = t.byte_at(at)
+    if is_digit(b) {
+        let g = t.digits(at, if labelled { SEP_LINE } else { SEP_SLASH })
+        if g.n >= 3 && t.ends_date(g.to[2].to_u64()) {
+            let v: [u64; 3] = [0, 0, 0]
+            for k in 0u64..3 {
+                if g.len(k) > 4 {
+                    return .None
+                }
+                for i in g.from[k].to_u64()..g.to[k].to_u64() {
+                    v[k] = 10 * v[k] + (t.norm[i] - '0').to_u64()
+                }
+            }
+            let to = g.to[2].to_u64()
+            // blanks alone hold a date together only after a label
+            let held = labelled || g.sep[1] >= SEP_DASH && g.sep[1] <= SEP_SLASH && same_sign(g.sep[1], g.sep[2])
+            if held && g.len(0) == 4 && g.len(1) <= 2 && g.len(2) <= 2 && v[0] >= 1850 && v[0] < 2100 && v[1] >= 1 && v[1] <= 12 && v[2] >= 1 && v[2] <= 31 {
+                return .Some(PiiDate { to, year: v[0] })
+            }
+            let fits = v[0] >= 1 && v[1] >= 1 && (v[0] <= 12 && v[1] <= 31 || v[0] <= 31 && v[1] <= 12)
+            if held && fits && g.len(0) <= 2 && g.len(1) <= 2 && (g.len(2) == 4 && v[2] >= 1850 && v[2] < 2100 || g.len(2) == 2) {
+                return .Some(PiiDate { to, year: if g.len(2) == 4 { v[2] } else { 0 } })
+            }
+        }
+        if labelled && g.len(0) == 8 && t.clear_after(g.to[0].to_u64()) {
+            // 01021962 and 19620102
+            let d = t.figures(at, at + 8)
+            let head = 1000 * d[0].to_u64() + 100 * d[1].to_u64() + 10 * d[2].to_u64() + d[3].to_u64()
+            let tail = 1000 * d[4].to_u64() + 100 * d[5].to_u64() + 10 * d[6].to_u64() + d[7].to_u64()
+            let day = 10 * d[2] + d[3]
+            if tail >= 1850 && tail < 2100 && 10 * d[0] + d[1] >= 1 && 10 * d[0] + d[1] <= 12 && day >= 1 && day <= 31 {
+                return .Some(PiiDate { to: at + 8, year: tail })
+            }
+            if head >= 1850 && head < 2100 && 10 * d[4] + d[5] >= 1 && 10 * d[4] + d[5] <= 12 && 10 * d[6] + d[7] <= 31 {
+                return .Some(PiiDate { to: at + 8, year: head })
+            }
+        }
+        if labelled && g.len(0) == 6 && (t.clear_after(g.to[0].to_u64())) {
+            // 031462, as claim forms and lists of banks have it
+            let d = t.figures(at, at + 6)
+            let month = 10 * d[0] + d[1]
+            let day = 10 * d[2] + d[3]
+            if month >= 1 && month <= 12 && day >= 1 && day <= 31 {
+                return .Some(PiiDate { to: at + 6, year: 0 })
+            }
+            // 620314
+            let last = 10 * d[4] + d[5]
+            if day >= 1 && day <= 12 && last >= 1 && last <= 31 {
+                return .Some(PiiDate { to: at + 6, year: 0 })
+            }
+        }
+        // 3/14, under a head that says it is a date
+        if labelled && g.n == 2 && g.sep[1] == SEP_SLASH && g.len(0) <= 2 && g.len(1) <= 2 && t.clear_after(g.to[1].to_u64()) {
+            let d = t.figures(at, g.to[0].to_u64())
+            let e = t.figures(g.from[1].to_u64(), g.to[1].to_u64())
+            let month = if d.len() == 2 { 10 * d[0] + d[1] } else { d[0] }
+            let day = if e.len() == 2 { 10 * e[0] + e[1] } else { e[0] }
+            let end = g.to[1].to_u64()
+            // "12/31/'50"
+            let short = t.byte_at(end) == '/' && t.byte_at(end + 1) == '\'' && is_digit(t.byte_at(end + 2)) && is_digit(t.byte_at(end + 3)) && t.clear_after(end + 4)
+            if month >= 1 && month <= 12 && day >= 1 && day <= 31 {
+                return .Some(PiiDate { to: if short { end + 4 } else { end }, year: 0 })
+            }
+        }
+        // 0306 030626: from the 6th of March to the same day, as remittances write it
+        if g.n >= 2 && g.len(0) == 4 && g.len(1) == 6 && (labelled || g.sep[1] == SEP_BLANK && t.norm.view_of()[at..at + 4] == t.norm.view_of()[g.from[1].to_u64()..g.from[1].to_u64() + 4]) && g.sep[1] <= SEP_DASH && t.clear_after(g.to[1].to_u64()) {
+            let d = t.figures(at, at + 4)
+            let e = t.figures(g.from[1].to_u64(), g.to[1].to_u64())
+            if 10 * d[0] + d[1] >= 1 && 10 * d[0] + d[1] <= 12 && 10 * d[2] + d[3] <= 31 && 10 * e[0] + e[1] >= 1 && 10 * e[0] + e[1] <= 12 && 10 * e[2] + e[3] <= 31 {
+                return .Some(PiiDate { to: g.to[1].to_u64(), year: 0 })
+            }
+        }
+        // 12/MAR/1975
+        if (g.len(0) == 2 || g.len(0) == 1) && t.byte_at(g.to[0].to_u64()) == '/' && x.month_code(t, g.to[0].to_u64() + 1) && t.byte_at(g.to[0].to_u64() + 4) == '/' {
+            let m = g.to[0].to_u64() + 5
+            let n: u64 = 0
+            while n < 5 && is_digit(t.byte_at(m + n)) {
+                n += 1
+            }
+            if (n == 4 || n == 2) && t.clear_after(m + n) {
+                return .Some(PiiDate { to: m + n, year: 0 })
+            }
+        }
+        // 03-DEC-62
+        if (g.len(0) == 2 || g.len(0) == 1) && (t.byte_at(g.to[0].to_u64()) == '-' || t.byte_at(g.to[0].to_u64()) == ' ' && labelled) && x.month_code(t, g.to[0].to_u64() + 1) {
+            let m = g.to[0].to_u64() + 4
+            if t.byte_at(m) == t.byte_at(m - 4) && is_digit(t.byte_at(m + 1)) && is_digit(t.byte_at(m + 2)) && t.clear_after(m + 3) {
+                return .Some(PiiDate { to: m + 3, year: 0 })
+            }
+        }
+        // 03DEC1962
+        if (g.len(0) == 2 || g.len(0) == 1) && is_letter(t.byte_at(g.to[0].to_u64())) {
+            let m = g.to[0].to_u64()
+            if x.month_code(t, m) {
+                let n: u64 = 0
+                while n < 5 && is_digit(t.byte_at(m + 3 + n)) {
+                    n += 1
+                }
+                if (n == 4 || n == 2 && labelled) && t.clear_after(m + 3 + n) {
+                    let year: u64 = 0
+                    for v in t.figures(m + 3, m + 3 + n) {
+                        year = 10 * year + v.to_u64()
+                    }
+                    return .Some(PiiDate { to: m + 3 + n, year: if n == 4 { year } else { 0 } })
+                }
+            }
+        }
+        // 2nd January 1962
+        if g.len(0) > 2 || g.len(0) == 0 {
+            return .None
+        }
+        let i = g.to[0].to_u64()
+        i = t.pass_ordinal(i)
+        while t.byte_at(i) == ' ' || t.byte_at(i) == '-' || t.byte_at(i) == '\n' {
+            i += 1
+        }
+        if t.byte_at(i) == 'o' && t.byte_at(i + 1) == 'f' && t.byte_at(i + 2) == ' ' {
+            i += 3
+        }
+        let .Some(end) = x.month(t, i) else { return .None }
+        return t.year_after(end)
+    }
+    let .Some(end) = x.month(t, at) else { return .None }
+    let i = end
+    while t.byte_at(i) == ' ' || t.byte_at(i) == '-' || t.byte_at(i) == '\n' {
+        i += 1
+    }
+    let n: u64 = 0
+    while is_digit(t.byte_at(i + n)) {
+        n += 1
+    }
+    if n == 1 || n == 2 {
+        let after = t.pass_ordinal(i + n)
+        if t.year_after(after) is .Some(d) {
+            return .Some(d)
+        }
+        // a day without a year
+        return if labelled { .Some(PiiDate { to: i + n, year: 0 }) } else { .None }
+    }
+    if labelled { t.year_after(end) } else { .None }
+}
+
+/// The day that a date from `from` to `to` means, as 20260314, however it is written; 0 where a part of it is missing. The month
+/// comes first where both could be; of two digits for a year, those up to 30 are of this century.
+pub fn PiiLexicon.day_of(x: PiiLexicon, t: PiiText, from: u64, to: u64) -> u64 {
+    let parts: [u64; 4] = [0, 0, 0, 0]
+    let long: [u64; 4] = [0, 0, 0, 0]
+    let n: u64 = 0
+    let month: u64 = 0
+    let i = from
+    while i < to {
+        if is_digit(t.norm[i]) {
+            if n >= 4 {
+                return 0
+            }
+            while i < to && is_digit(t.norm[i]) && long[n] < 9 {
+                parts[n] = 10 * parts[n] + (t.norm[i] - '0').to_u64()
+                long[n] += 1
+                i += 1
+            }
+            n += 1
+        } else if is_letter(t.norm[i]) {
+            let h = HASH_START
+            while i < to && is_letter(t.norm[i]) {
+                h = mix(h, t.norm[i] | 32)
+                i += 1
+            }
+            if x.month_word(h) is .Some(m) {
+                month = m.to_u64()
+            }
+        } else {
+            i += 1
+        }
+    }
+    let day: u64 = 0
+    let year: u64 = 0
+    let wide: u64 = 0
+    if month > 0 {
+        if n != 2 {
+            return 0
+        }
+        // 1962 MAR 14 is written as well
+        let first: u64 = if long[0] == 4 { 1 } else { 0 }
+        day = parts[first]
+        year = parts[1 - first]
+        wide = long[1 - first]
+    } else if n == 3 {
+        let first: u64 = if long[0] == 4 { 1 } else { 0 }
+        month = parts[first]
+        day = parts[first + 1]
+        let last: u64 = if first == 1 { 0 } else { 2 }
+        year = parts[last]
+        wide = long[last]
+        if month > 12 && first == 0 {
+            month = parts[1]
+            day = parts[0]
+        }
+    } else if n == 1 && long[0] == 8 {
+        let v = parts[0]
+        let head = v / 10000
+        if head >= 1850 && head < 2100 {
+            year = head
+            month = v / 100 % 100
+            day = v % 100
+        } else {
+            year = v % 10000
+            month = v / 1000000
+            day = v / 10000 % 100
+        }
+        wide = 4
+    } else if n == 1 && long[0] == 6 {
+        year = parts[0] % 100
+        month = parts[0] / 10000
+        day = parts[0] / 100 % 100
+        wide = 2
+    }
+    if wide == 2 {
+        year += if year <= 30 { 2000 } else { 1900 }
+    } else if wide != 4 {
+        return 0
+    }
+    if month >= 1 && month <= 12 && day >= 1 && day <= 31 { 10000 * year + 100 * month + day } else { 0 }
+}
+
+/// Past `st`, `nd`, `rd` or `th` after a number.
+priv fn PiiText.pass_ordinal(t: PiiText, i: u64) -> u64 {
+    let a = t.byte_at(i)
+    let b = t.byte_at(i + 1)
+    let two = a == 's' && b == 't' || a == 'n' && b == 'd' || a == 'r' && b == 'd' || a == 't' && b == 'h'
+    if two && !is_letter_or_digit(t.byte_at(i + 2)) { i + 2 } else { i }
+}
+
+/// Whether three letters are the short name of a month.
+priv fn PiiLexicon.month_code(x: PiiLexicon, t: PiiText, at: u64) -> bool {
+    let h = HASH_START
+    for i in at..at + 3 {
+        let c = t.byte_at(i)
+        h = mix(h, if c >= 'A' && c <= 'Z' { c + 32 } else { c })
+    }
+    x.has(T_MONTH, h)
+}
+
+/// The end of the name of a month that begins at a place, its full stop included.
+pub fn PiiLexicon.month(x: PiiLexicon, t: PiiText, at: u64) -> Option<u64> {
+    let i = at
+    let h = HASH_START
+    while i < at + 10 {
+        let c = t.byte_at(i)
+        if c >= 'A' && c <= 'Z' {
+            h = mix(h, c + 32)
+        } else if c >= 'a' && c <= 'z' {
+            h = mix(h, c)
+        } else {
+            break
+        }
+        i += 1
+    }
+    if i < at + 3 || !x.has(T_MONTH, h) {
+        return .None
+    }
+    .Some(if t.byte_at(i) == '.' { i + 1 } else { i })
+}
+
+priv fn PiiText.year_after(t: PiiText, at: u64) -> Option<PiiDate> {
+    let i = at
+    while i < at + 4 && (t.byte_at(i) == ' ' || t.byte_at(i) == ',' || t.byte_at(i) == '-' || t.byte_at(i) == '\n' || t.byte_at(i) == '\t') {
+        i += 1
+    }
+    let year: u64 = 0
+    let n: u64 = 0
+    while n < 5 && is_digit(t.byte_at(i + n)) {
+        year = 10 * year + (t.norm[i + n] - '0').to_u64()
+        n += 1
+    }
+    if i > at && n == 4 && year >= 1850 && year < 2100 && t.clear_after(i + 4) { .Some(PiiDate { to: i + 4, year }) } else { .None }
+}
+
+// ---- Letters and digits after a label ----
+
+/// What a number after a label has to be.
+@derive(Copy)
+pub struct IdForm {
+    least: u64
+    most: u64
+    /// Digits it has to have.
+    digits: u64
+}
+
+/// Whether a number in a cell goes on in the next line: it has several pieces, and the line under it is a shorter rest of it.
+priv fn PiiText.goes_on(t: PiiText, from: u64, line_end: u64) -> bool {
+    if t.home.len() == 0 || !is_digit(t.byte_at(line_end + 1)) {
+        return false
+    }
+    let pieces = false
+    for i in from..line_end {
+        pieces = pieces || t.norm[i] == ' ' || t.norm[i] == '-'
+    }
+    let end = line_end + 1
+    while is_letter_or_digit(t.byte_at(end)) || t.byte_at(end) == '-' {
+        end += 1
+    }
+    pieces && end - line_end - 1 < line_end - from && (t.byte_at(end) == CELL_END || t.byte_at(end) == '\n')
+}
+
+/// The end of a number that begins at a place: pieces with digits, joined by single signs. A piece of a few capitals counts
+/// when one with digits follows it. 0 when it does not have the form.
+pub fn PiiText.id_end(t: PiiText, at: u64, form: IdForm) -> u64 {
+    let i = at
+    let end: u64 = 0
+    let count: u64 = 0
+    let digits: u64 = 0
+    loop (piece: u64 = 0) {
+        let to = i
+        let own: u64 = 0
+        let small: u64 = 0
+        // one letter more than it may have is enough to see that it is none
+        while to <= i + form.most && (is_letter_or_digit(t.byte_at(to)) || t.byte_at(to) == '*' && to > i) {
+            own += if is_digit(t.norm[to]) { 1 } else { 0 }
+            small += if t.norm[to] >= 'a' && t.norm[to] <= 'z' { 1 } else { 0 }
+            to += 1
+        }
+        let n = to - i
+        // a word, a figure with a unit, a digit by itself or a part of a date ends it
+        if n == 0 || n == 1 && own == 1 && i > at && t.norm[i - 1] == ' ' || own == 0 && (n > 4 || n > 3 && t.byte_at(to) == ' ' || small > 0) || small > 2 && own < 3 || count + n > form.most {
+            break
+        }
+        if t.byte_at(to) == '/' && own == n && n <= 2 && is_digit(t.byte_at(to + 1)) {
+            break
+        }
+        count += n
+        digits += own
+        // A in 99231-A
+        if own > 0 || end > 0 && n <= 2 && small == 0 && t.norm[i - 1] == '-' {
+            end = to
+        }
+        let sign = t.byte_at(to)
+        let next = t.byte_at(to + 1)
+        // "PJN 402 118 H": one letter more, where the line or cell ends
+        if sign == ' ' && piece >= 1 && next >= 'A' && next <= 'Z' && t.byte_at(to + 2) < ' ' && end == to {
+            end = to + 2
+            break
+        }
+        // a sum of money beside it
+        if sign == ' ' && is_digit(next) && end > 0 {
+            let m = to + 1
+            while is_digit(t.byte_at(m)) || t.byte_at(m) == ',' && is_digit(t.byte_at(m + 1)) {
+                m += 1
+            }
+            if t.byte_at(m) == '.' && is_digit(t.byte_at(m + 1)) && is_digit(t.byte_at(m + 2)) && !is_letter_or_digit(t.byte_at(m + 3)) {
+                break
+            }
+        }
+        let joined = (sign == '-' || sign == '/' || sign == '.') && is_letter_or_digit(next) || sign == ' ' && !t.is_wide(to) && (is_digit(next) || piece == 0 && own == 0 && is_letter_or_digit(next)) || sign == '-' && next == '\n' && (is_digit(t.byte_at(to + 2)) || t.byte_at(to + 2) >= 'A' && t.byte_at(to + 2) <= 'Z') || sign == '\n' && end > 0 && (count < form.least && is_digit(next) || t.goes_on(at, to))
+        if !joined || piece > 7 {
+            break
+        }
+        i = to + 1 + (if next == '\n' { 1 } else { 0 })
+        continue(piece + 1)
+    }
+    if end == 0 || digits < form.digits {
+        return 0
+    }
+    let signs: u64 = 0
+    for k in at..end {
+        signs += if is_letter_or_digit(t.norm[k]) || t.norm[k] == '*' { 1 } else { 0 }
+    }
+    // cut out of something longer, such as a UUID
+    let then = t.byte_at(end)
+    if !t.loose && (then == '-' || then == '_') && is_letter_or_digit(t.byte_at(end + 1)) {
+        return 0
+    }
+    if signs < form.least || !(is_letter_or_digit(t.byte_at(end - 1))) || t.byte_at(end) == '%' && !t.loose { 0 } else { end }
+}
