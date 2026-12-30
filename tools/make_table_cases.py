@@ -625,5 +625,22 @@ WORDS = [
     ((72, 252), [("Odor", "Not available."), ("Form", "Liquid."), ("Color", "Pale."), ("Flash point", "Not available."), ("Vapor pressure", "Not available."), ("Density", "Not available."), ("Viscosity", "Not available."), ("Solubility", "Not available.")]),
 ]
 
-for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills, bare, notes, words):
+def drawn() -> None:
+    """A page of prose in two columns between the rule under its running head and the one over its foot is no table."""
+    p = Page()
+    p.text(72, 752, "North and others")
+    p.right(540, 752, "On harbours")
+    p.rule(72, 745, 540, 745)
+    for i in range(40):
+        # the lower half in lines that end early, which nothing tells for prose
+        end = 36 if i < 12 else 14 + 5 * (i % 4)
+        p.text(72, 728 - 14 * i, LEFT[i % 5][:end].strip())
+        p.text(320, 728 - 14 * i, RIGHT[(i + 2) % 5][:end].strip())
+    p.rule(72, 160, 540, 160)
+    p.text(72, 145, "Notes on Building, May 2014")
+    p.right(540, 145, "6")
+    write("A31-drawn", p)
+
+
+for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills, bare, notes, words, drawn):
     case()
