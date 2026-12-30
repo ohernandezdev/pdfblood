@@ -5,19 +5,19 @@ From the repository root, run `scripts/site.sh`, then
 and open http://127.0.0.1:8000/. Serve .mjs as JavaScript and .wasm as
 application/wasm. Use the rules in _headers to test the production CSP.
 
-The engine is the browser export of pdfblood/wasm from pdfblood@0.5.0.
+The engine is the browser export of pdfblood/wasm from pdfblood@0.5.1.
 It is compiled code, so it is not kept here: `scripts/site.sh` takes it
 from npm, compares it with its checksum and puts it into engine/ with
 its licence.
 
 To check the reader, start with an empty browser cache and watch Network.
-No worker, sample, viewer or engine should load until a PDF is selected
-or dropped, the sample button is pressed or HTML to PDF is selected.
+The offline cache starts on idle. The sample and optional viewer load
+only when using the demo or the JPEG renderer.
 After the first result, go offline.
 Switch formats, drop a non-PDF, then drop a PDF and try the sample again.
 Expect a readable error for the non-PDF and local results for both PDFs.
 
-The browser demo limits the input to 64 MiB and the engine to 256 MiB.
+The browser demo limits the input to 64 × 2²⁰ bytes and the engine to 256 × 2²⁰ bytes.
 Results stay in the page as text. The command examples use the native
 pdfblood 0.3.0 executable, those of compress and encrypt 0.4.0, that of redact 0.5.0. The sample print order is the same PDF used
 for the Read, Tables, Links and Pictures examples.
@@ -27,7 +27,7 @@ All page assets, the worker and its engine resolve relative to the site.
 
 ## Tool pages and publishing
 
-Run `site/deploy.sh --dry-run` with Python 3, Node.js and Wrangler on PATH.
+Run `site/deploy.sh --dry-run` with Python 3.10+ and markdown-it-py 3, Node.js and Wrangler on PATH.
 This builds the static files, checks the domain, page links, CSP, translations,
 sitemap and size limits, then runs Wrangler without uploading. With no flags
 it does the same. Only `site/deploy.sh --publish` targets the live Worker.
@@ -35,25 +35,31 @@ Set `PDFBLOOD_SITE_ARCHIVE` to a local npm tarball for an offline build.
 The checksum is mandatory either way. The Cloudflare asset directory is
 `build/site`. Keep the credentials, deployment script and config outside it.
 
-`scripts/site_tools.py` generates both languages from the same tool list and
-`scripts/site_tool.html`. Add a tool there, in the worker and in the sitemap
-only when its engine support is available. The worker uses the same npm core
-as the landing page. It receives a compiled module and local files. The Blob
-worker can be terminated and recreated after going offline.
+`scripts/site_tools.py` generates both languages, directory, home links,
+navigation, tool pages and sitemap. `scripts/site_docs.py` renders the three
+Markdown manuals from the same release checkout. Build new tools with
+`PDFBLOOD_SITE_PREVIEW=all scripts/site.sh` for local tests. Add a tool to
+`CHECKED` only after all engines pass. The deploy script ignores the preview
+flag even for dry runs.
 
-The tool pages install a service worker on idle or file selection. Its version
-covers the public asset manifest, its contents and headers. Only the manifest
-is cached at install. Three fixed viewer assets are cached when PDF to JPG
-first requests them. No visitor-supplied path, query or document is saved. An open tab can still
-work without persistent storage. The optional landing demo has its own lazy
-download. Use the root origin on localhost for testing, not a subdirectory.
+The home page, directories and tools install a service worker on idle.
+Its version covers the public asset manifest, its contents and headers.
+Only fixed URLs from the build are cached. Three viewer assets are cached
+when PDF to JPG first requests them. A document passed from the home page
+travels as a File to the selected same-origin window. No visitor-supplied
+path, query or document is saved. An open tab can still work without
+persistent storage. Use the root origin on localhost for testing.
 
-The WebAssembly heap is capped at 100 MiB per job. The 14 MiB read, 10 MiB
-edit and 5 MiB lossless compression limits follow the examples in docs/node.md.
-The HTML input cap is 1 MiB to avoid large synchronous editor updates. Merge
-limits the queue to 50 files to keep it manageable with a keyboard. A file's
-structure can cost more memory than its size suggests. Stop terminates the
-worker, as does a 30 second timeout matching the landing demo.
+The page keeps the trusted worker source and WebAssembly binary as Blobs.
+Each task compiles inside a fresh worker. Stop, timeout (30 seconds) and
+completion release that worker, module and heap. The module grows on demand
+up to the wasm32 address space, with 1 GiB for touch or low-memory devices.
+A mixed text and image test at 100 MB reached approximately 1.8 GB with the
+browser. Limit combined input to 100 MB, or 50 MB on small devices without
+a memory hint of at least 4 GiB. Input size alone cannot predict the cost
+of decoding a file. HTML files over 1 MB bypass the editor to avoid layout
+on the main thread. Merge takes up to 50 files to keep keyboard reordering
+manageable.
 
 Run `python3 scripts/check_site.py` against the built tree. For a live check
 serve it at the root on 127.0.0.1 and run `node scripts/check_site.cjs chromium`
@@ -61,7 +67,9 @@ serve it at the root on 127.0.0.1 and run `node scripts/check_site.cjs chromium`
 pdftoppm and the same pdfblood version as the page. PORT defaults to 8000.
 BROWSER_PATH and OUTPUT override the executable and evidence directory.
 The test generates the documents and compares offline downloads with native
-output. HTML uses the built-in font on both sides. PDF to JPG uses the
+output. Chromium and Firefox simulate offline at the context level. WebKit
+uses a loopback HTTP relay which shuts down completely because protocol
+offline mode also blocks local Blob workers. HTML uses the built-in font on both sides. PDF to JPG uses the
 bundled PDF.js in an isolated worker, and its JPEG dimensions are checked.
 The 1,800 pixel long edge keeps the output canvas below 13 MB. Up to 20
 JPGs or 100 page or picture links keep the download list manageable.

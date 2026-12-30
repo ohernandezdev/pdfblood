@@ -6,7 +6,34 @@ const path = require('node:path')
 const { execFileSync } = require('node:child_process')
 const pw = require('playwright-core')
 const browserName = process.argv[2] || 'chromium'
-const origin = 'http://127.0.0.1:' + (process.env.PORT || 8000)
+const local = 'http://127.0.0.1:' + (process.env.PORT || 8000)
+let origin = local
+// WebKit's protocol offline mode blocks even Blob workers. Intercepting the
+// navigation also prevents a CacheStorage hit. Stop our own HTTP origin
+// instead, including keep-alive sockets, while using the page offline.
+const http = require('node:http')
+const relay = http.createServer((request, response) => {
+  if (request.method !== 'GET' || !request.url.startsWith('/') || request.url.includes('?')) {
+    response.writeHead(400).end()
+    return
+  }
+  http.get(local + request.url, result => {
+    response.writeHead(result.statusCode, result.headers)
+    result.pipe(response)
+  }).on('error', () => response.writeHead(502).end())
+})
+async function connect() {
+  const port = origin === local ? 0 : Number(new URL(origin).port)
+  await new Promise(resolve => relay.listen(port, '127.0.0.1', resolve))
+  origin = 'http://127.0.0.1:' + relay.address().port
+}
+async function disconnect() {
+  if (!relay.listening) return
+  await new Promise(resolve => {
+    relay.close(resolve)
+    relay.closeAllConnections()
+  })
+}
 const out = path.resolve(process.env.OUTPUT || 'build/site-check', browserName)
 fs.mkdirSync(out, { recursive: true })
 const fonts = path.join(out, 'empty-fonts')
@@ -28,6 +55,15 @@ const photo = path.join(out, 'photo.jpg')
 const form = path.join(out, 'form.pdf')
 const table = path.join(out, 'table.pdf')
 const picture = path.join(out, 'photo.pdf')
+const referenceJpg = path.join(out, 'page.jpg')
+execFileSync('pdftoppm', ['-singlefile', '-jpeg', '-scale-to', '1800', a, 'page'], { cwd: out })
+const locked = path.join(out, 'locked.pdf')
+execFileSync(process.env.PDFBLOOD_BIN || 'pdfblood',
+  ['encrypt', a, '-o', locked, '--force', '--password-file', '-'],
+  { cwd: out, input: require('node:crypto').randomBytes(32).toString('hex') + '\n' })
+const over = path.join(out, 'oversize.pdf')
+fs.writeFileSync(over, '')
+fs.truncateSync(over, 100000001)
 execFileSync('pdftoppm', ['-singlefile', '-jpeg', '-scale-to', '300', a, 'photo'], { cwd: out })
 fs.writeFileSync(path.join(out, 'photo.html'), '<img src="photo.jpg" style="max-width:100%;max-height:250mm">')
 fs.writeFileSync(path.join(out, 'table.html'), '<style>td{border:1px solid;padding:8px}</style><table><tr><td>Paper<td>Count<tr><td>Ivory<td>14<tr><td>White<td>7</table>')
@@ -83,15 +119,10 @@ async function exercise(context, width) {
   page.setDefaultTimeout(6000)
   const errors = []
   const requests = []
-  // WebKit's protocol emulation blocks blob: workers and responses from
-  // CacheStorage as well. Deny only HTTP and HTTPS in this engine.
-  let blocked = false
   async function offline(value) {
     if (browserName !== 'webkit') return context.setOffline(value)
-    blocked = value
-  }
-  if (browserName === 'webkit') {
-    await context.route(/^https?:/, route => blocked ? route.abort('internetdisconnected') : route.continue())
+    if (value) await disconnect()
+    else if (!relay.listening) await connect()
   }
   context.on('request', request => {
     if (request.url().startsWith('blob:')) return
@@ -138,7 +169,7 @@ async function exercise(context, width) {
     } else if (tool === 'merge') {
       await file.setInputFiles([{ name: 'b.pdf', mimeType: 'application/pdf', buffer: fs.readFileSync(b) }, { name: '<img src=x>.pdf', mimeType: 'application/pdf', buffer: fs.readFileSync(a) }])
       assert.equal(await page.locator('#queue img').count(), 0)
-      await page.locator('#queue button').first().press('Enter')
+      await page.locator('#queue button:not(.grip)').first().press('Enter')
       await run.press('Enter')
     } else {
       await file.setInputFiles(samples[tool] || a)
@@ -161,10 +192,32 @@ async function exercise(context, width) {
     else if (tool === 'images') assert.deepEqual(fs.readFileSync(target), fs.readFileSync(path.join(out, 'pictures', fs.readdirSync(path.join(out, 'pictures'))[0])))
     else if (tool === 'render') {
       assert.equal(fs.readFileSync(target).readUInt16BE(), 0xffd8)
-      assert.equal(await page.evaluate(async bytes => {
-        const image = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: 'image/jpeg' }))
-        return Math.max(image.width, image.height)
-      }, [...fs.readFileSync(target)]), 1800)
+      // Two renderers and JPEG encoders need not emit identical bytes.
+      // Compare ink in cells, so a blank page fails despite all the margins.
+      const distance = await page.evaluate(async pair => {
+        async function density(bytes) {
+          const image = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: 'image/jpeg' }))
+          if (Math.max(image.width, image.height) !== 1800) throw Error('Wrong page size')
+          const canvas = document.createElement('canvas')
+          canvas.width = image.width
+          canvas.height = image.height
+          const c = canvas.getContext('2d')
+          c.drawImage(image, 0, 0)
+          const data = c.getImageData(0, 0, image.width, image.height).data
+          const cells = new Float64Array(32 * 32)
+          for (let y = 0, n = 0; y < image.height; y++) {
+            for (let x = 0; x < image.width; x++, n += 4) {
+              cells[(y >> 6) * 32 + (x >> 6)] += 255 - data[n]
+            }
+          }
+          image.close()
+          return cells
+        }
+        const [left, right] = await Promise.all(pair.map(density))
+        return left.reduce((n, v, i) => n + Math.abs(v - right[i]), 0) / right.reduce((a, b) => a + b, 0)
+      }, [target, referenceJpg].map(file => [...fs.readFileSync(file)]))
+      // Allow antialiasing and the different default JPEG quality, not missing text.
+      assert(distance < .2, 'Relative ink difference ' + distance)
     } else {
       qpdf('--check', target)
       const reference = tool === 'split' ? path.join('parts', fs.readdirSync(path.join(out, 'parts')).sort()[0])
@@ -180,6 +233,13 @@ async function exercise(context, width) {
       await page.waitForSelector('#terminal:not([hidden])')
       assert.equal(await result.count(), 0)
       assert(await page.locator('#status').innerText())
+      for (const [source, hint] of [[locked, /locked|protegido/], [over, /MB/], [picture, /OCR/]]) {
+        await page.locator('#reset').click()
+        await file.setInputFiles(source)
+        await page.waitForSelector('#terminal:not([hidden])')
+        assert.equal(await result.count(), 0)
+        assert.match(await page.locator('#status').innerText(), hint)
+      }
     }
     if (tool === 'html') {
       await page.evaluate(() => {
@@ -200,6 +260,7 @@ async function exercise(context, width) {
 }
 
 async function test() {
+  if (browserName === 'webkit') await connect()
   const browser = await pw[browserName].launch({
     executablePath: process.env.BROWSER_PATH,
     args: browserName === 'chromium' ? ['--disable-gpu', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : [],
@@ -216,4 +277,4 @@ async function test() {
     }
   } finally { await browser.close() }
 }
-test().catch(error => { console.error(error); process.exitCode = 1 })
+test().finally(disconnect).catch(error => { console.error(error); process.exitCode = 1 })

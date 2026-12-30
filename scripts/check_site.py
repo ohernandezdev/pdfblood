@@ -60,6 +60,11 @@ for url in urls:
     assert f'rel="canonical" href="{url}"' in text and f'property="og:url" content="{url}"' in text
     assert f'property="og:image" content="{domain}share.png"' in text
     if url == domain:
+        front = ['style.css', 'intake.js', 'ink.js', 'page.js', 'motion.js', 'press.js',
+                 'invoice.png', 'mark.svg', 'b.svg', 'grain.svg']
+        total = sum(map(compressed, [path, *(root / name for name in front), *(root / 'fonts').glob('*.woff2')]))
+        assert total <= 200_000, total
+        print(f'Home page {total:,} bytes gzip before the offline download')
         assert 'href="tools/">Online tools' in text and 'href="tools/">Use it online' in text
     if url in (domain, domain + 'tools/', domain + 'es/herramientas/'):
         directory = text.split('class="tool-list"')[1].split('</nav>')[0]
@@ -78,7 +83,7 @@ for url in urls:
     if url in (domain + 'tools/', domain + 'es/herramientas/'):
         continue
     assert json.loads(re.search(r'application/ld\+json">(.+?)</script>', text)[1])['url'] == url
-    assets = [root / name for name in ('style.css', 'tools.css', 'tools.js', 'sw.js', 'bleed.svg', 'mark.svg', 'b.svg')]
+    assets = [root / name for name in ('style.css', 'tools.css', 'tools.js', 'sw.js', 'grain.svg', 'mark.svg', 'b.svg')]
     sizes.append(sum(map(compressed, [path, *assets, *(root / 'fonts').glob('*.woff2')])))
 assert max(sizes) <= 200_000, max(sizes)
 print(f'{len(sizes)} tool pages, up to {max(sizes):,} bytes gzip before the offline download')
