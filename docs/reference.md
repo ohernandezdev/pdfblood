@@ -1212,6 +1212,9 @@ transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
 - `hyphens: auto` is the same as `manual`: a word is cut only at a soft hyphen. An `@import` counts only before all other rules, as in browsers.
 - `<progress>` and `<meter>` are drawn as bars, with `accent-color`, `appearance: none` and the `::-webkit-` names of their parts.
 - Fields and buttons of forms are printed with what stands in them, as browsers show them; they cannot be filled in in the PDF. Dates in fields are printed as the page writes them.
+- A table of thousands of rows is laid out and written some hundred rows at a time, so a list of 100,000 rows takes about as much memory as one of 10,000: some 40 MB. The widths of the
+  columns still go by all of its rows. This needs one body (`<tbody>`) with most of the page in it. A page is laid out as a whole, with the same result and more memory, when it is tagged, or has links to places in itself,
+  counters, container queries, selectors such as `:has()` that look further, a style sheet behind the table, or a table that is not the same all the way down.
 - `subgrid` in both directions, one inside the other, with gaps and names of its own. The names of areas of the grid around are not known in it.
 - Container queries: `@container` with the width, the height and the shape of a box with `container-type`, with names, and `cqw`, `cqh` and the like. Conditions on a style (`style(...)`) hold nowhere, which is said.
 - `background-clip: text` shows a background in the letters alone, with `color: transparent` or `-webkit-text-fill-color: transparent`; the words can be found and copied like any others.

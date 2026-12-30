@@ -71,6 +71,37 @@ pub fn Layout.put_margins(mut l: Layout, mut p: PagePainter, atoms: Atoms, s: St
     }
 }
 
+/// The margin boxes of all pages by themselves, for a document whose pages were laid out one after the other: only at the end it is known
+/// how many there are. `sheets` are those pages.
+pub fn lay_margin_boxes(doc: Doc, styles: Styles, mut fonts: Fonts, mut notes: Notes, sheets: Vec<PageSheet>) -> Pages needs { std.sys.Fs } {
+    let l = Layout { out: Pages {}, quirks: doc.quirks, loose: doc.quirks || doc.limited_quirks, sheets: sheets.clone() }
+    l.paras.push(Paragraph { from: 0, to: 0, first_run: 0, last_run: 0, first_inline: 0, last_inline: 0, breaks: 0, text: 0 })
+    l.inlines.push(Inline { kind: .Out, at: 0 })
+    let p = PagePainter {}
+    p.wraps.push(Wrap { outer: 0, depth: 0, layer: false, area: Area {}, style: 0 })
+    let _ = l.origin(mut p, styles, sheets.len() - 1)
+    l.put_margins(mut p, doc.atoms, styles, mut fonts, mut notes)
+    let at: u64 = 0
+    // they come page by page, but the box of the page itself is there already
+    let puts: Vec<Put> = []
+    for x in p.puts {
+        if x.order == 1 {
+            puts.push(x)
+        }
+    }
+    puts.sort_by { a, b => a.page.cmp(b.page) }
+    for i in 0..sheets.len() {
+        let from = l.out.items.len().to_u32()
+        while at < puts.len() && puts[at].page.to_u64() == i {
+            l.out.items.push(puts[at].item)
+            at += 1
+        }
+        l.out.pages.push(Page { width: 0.0, height: 0.0, from, to: l.out.items.len().to_u32() })
+    }
+    l.shape_again(styles, mut fonts)
+    std.mem.replace(mut l.out, Pages {})
+}
+
 priv fn place_number(p: MarginPlace) -> u64 {
     match p {
         .TopLeftCorner => 0

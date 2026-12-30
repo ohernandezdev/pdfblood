@@ -367,7 +367,7 @@ test "days of the calendar" {
 }
 
 /// `today` is empty where there is no clock.
-priv fn make_html(o: HtmlOptions, g: Guard, today: str) -> u8 needs { Processes, std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { PdfError } {
+priv fn make_html(o: HtmlOptions, g: Guard, move today: str) -> u8 needs { Processes, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks } fails { PdfError } {
     let input = o.input()
     let data = std.bytes.Bytes.new()
     if read_input(input, false, mut data) is .Some(e) {
@@ -376,14 +376,9 @@ priv fn make_html(o: HtmlOptions, g: Guard, today: str) -> u8 needs { Processes,
     if data.len() >= 5 && data.view_of()[0..5].eq("%PDF-") {
         fail html_error("this is a PDF already; from-html takes a page of HTML")
     }
-    let notes = html.Notes {}
-    let ready = html.prepare(data.view_of(), o.page, mut notes)
-    if ready.unknown.len() > 0 {
-        fail PdfError.new(.UnsupportedFeature, "the page is in the encoding ${quoted(ready.unknown)}, which is not known here; nothing was written. Saved as UTF-8 it can be printed")
-    }
     let around: [std.bytes.Bytes; 2] = [std.bytes.Bytes.new(), std.bytes.Bytes.new()]
     let framed = false
-    let used = ready.loader.files.clone()
+    let used: Vec<std.sys.Stat> = []
     let which: [Option<std.path.OsPath>; 2] = [o.header.clone(), o.footer.clone()]
     for i in 0u64..2 {
         if which[i] is .Some(path) {
@@ -396,7 +391,38 @@ priv fn make_html(o: HtmlOptions, g: Guard, today: str) -> u8 needs { Processes,
             }
         }
     }
-    g.spare_inputs(used, o)?
+    let notes = html.Notes {}
+    let page = html.PageOptions { date: today, ..o.page.clone() }
+    // a table of thousands of rows goes through the memory piece by piece
+    match move html.open_rows(data.view_of(), page) {
+        .Some(rows) => {
+            g.spare_inputs(all_stats(rows.files(), used), o)?
+            // the text is in `rows`, and the rest of the page needs the room
+            data = std.bytes.Bytes.new()
+            let file = g.begin_file()?
+            let printed = rows.print(around[0].view_of(), around[1].view_of(), framed, PdfWriter.new(PdfWriterOptions {}), mut notes) { mut w => let _ = file.take(mut w, []) }
+            match move printed {
+                .Some(done) => {
+                    let (w, root, info, count) = move done
+                    w.finish(root, info, [])
+                    return tell_html(o, g, notes, count, file.commit(mut w, [])?)?
+                }
+                .None => {
+                    // it needs all of its rows together after all; the mark says that this is UTF-8 whatever the page says
+                    file.abandon()
+                    notes = html.Notes {}
+                    data.push_str("\u{feff}")
+                    data.push_bytes(rows.text.view_of())
+                }
+            }
+        }
+        .None => {}
+    }
+    let ready = html.prepare(data.view_of(), o.page, mut notes)
+    if ready.unknown.len() > 0 {
+        fail PdfError.new(.UnsupportedFeature, "the page is in the encoding ${quoted(ready.unknown)}, which is not known here; nothing was written. Saved as UTF-8 it can be printed")
+    }
+    g.spare_inputs(all_stats(ready.loader.files, used), o)?
     ready.fonts.prepare(ready.doc, ready.styles)
     let pages = html.lay_out_ready(data.view_of(), o.page, mut ready, mut notes)
     if pages.too_long {
@@ -416,7 +442,6 @@ priv fn make_html(o: HtmlOptions, g: Guard, today: str) -> u8 needs { Processes,
     let file = g.begin_file()?
     let running: Option<html.Running> = .None
     if framed && count > 0 {
-        let page = html.PageOptions { date: today.clone(), ..o.page.clone() }
         running = .Some(html.make_running(around[0].view_of(), around[1].view_of(), page, ready.info, pages.pages[0], count, mut ready.fonts, mut notes))
     }
     let painted = html.paint_with(ready.doc, ready.styles, ready.images, ready.loader, mut ready.fonts, pages, ready.info, mut running, PdfWriter.new(PdfWriterOptions {}), mut notes) { mut w => let _ = file.take(mut w, []) }
@@ -434,7 +459,19 @@ priv fn make_html(o: HtmlOptions, g: Guard, today: str) -> u8 needs { Processes,
         }
     }
     w.finish(root, info, [])
-    let bytes = file.commit(mut w, [])?
+    tell_html(o, g, notes, count, file.commit(mut w, [])?)?
+}
+
+priv fn all_stats(a: Vec<std.sys.Stat>, b: Vec<std.sys.Stat>) -> Vec<std.sys.Stat> {
+    let out = a.clone()
+    for s in b {
+        out.push(s)
+    }
+    out
+}
+
+/// Says what there is to say of a page that is written, and where it is; the exit status.
+priv fn tell_html(o: HtmlOptions, g: Guard, notes: html.Notes, count: u64, bytes: u64) -> u8 needs { std.sys.Stdio } fails { PdfError } {
     let err = std.bytes.Bytes.new()
     let said: Vec<str> = []
     let status = note_lines(notes, mut err, mut said)

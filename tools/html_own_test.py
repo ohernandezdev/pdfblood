@@ -144,6 +144,19 @@ def wrong_widths(data):
     return wrong, count
 
 
+def same_words(one, other):
+    """The same words at the same places, in any order."""
+    left = {}
+    for text, x, y in one:
+        left.setdefault(text, []).append((x, y))
+    for text, x, y in other:
+        near = [p for p in left.get(text, []) if abs(p[0] - x) < 0.06 and abs(p[1] - y) < 0.06]
+        if not near:
+            return False
+        left[text].remove(near[0])
+    return not any(left.values())
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", default=BIN)
@@ -712,6 +725,28 @@ def main():
             r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=("<!DOCTYPE html><meta charset=utf-8>" + boxes % (rules, plain)).encode())
             told.append((r.returncode, sorted(r.stderr.splitlines())))
         check("containers: characters that no font has", told[0][0] == 6 and len(told[0][1]) == 2 and told[0] == told[1] == told[2], told)
+        # a long table is laid out piece by piece, but not with tags: both ways give the same pages
+        row = "<tr class=r%d>%s<td>%s<td>%d.50"
+        plain = [row % (i % 9, f"<td>{i}", "some words of it " * (i % 5 + 1), i * 37 % 9973) for i in range(9000)]
+        spans = [row % (i % 9, f"<td rowspan=3>{i}" if i % 3 == 0 else "", "some words " * (i % 7 + 1), i) for i in range(9000)]
+        late = plain[:8000] + ["<tr><td>8000<td>one_word_that_is_wider_than_all_before_it<td>1"] + plain[8000:]
+        head = "<table><thead><tr><th>No<th>Text<th>Sum</thead><tbody>"
+        lined = "table{width:100%;border-collapse:collapse}td{border:1px solid;padding:3px}tr:nth-child(even){background:#eee}.r8 td{border-bottom:3px solid red}"
+        boxes_at = "@page{margin:2cm;@top-left{content:'Report'}@bottom-right{content:counter(page) '/' counter(pages)}}"
+        for name, css, html in (
+            ("lines", lined, head + "".join(plain) + "</tbody><tfoot><tr><td>F<td>foot<td>9</tfoot></table>"),
+            ("cells over rows", lined, head + "".join(spans) + "</table>"),
+            ("a wide word far down", "td{padding:2px}", head + "".join(late) + "</table>"),
+            ("numbers of pages", lined + boxes_at, "<h1>Title</h1>" + head + "".join(plain) + "</table><h2>After</h2><p>end"),
+            ("a style behind it", lined, head + "".join(plain) + "</table><style>td{padding:5px}</style>"),
+        ):
+            seen = []
+            # with tags a word can stand a hundredth of a point elsewhere
+            for extra in ([], ["--tagged"]):
+                r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", *extra, data=("<!DOCTYPE html><html lang=en><meta charset=utf-8><title>T</title><style>" + css + "</style>" + html).encode())
+                pages = json.loads(run(args.binary, "words", "--json", folder / "o.pdf").stdout)["pages"]
+                seen.append((r.returncode, [[(w["text"], w["x0"], w["top"]) for w in p["words"]] for p in pages]))
+            check(f"long table: {name}", seen[0][0] == seen[1][0] == 0 and len(seen[0][1]) == len(seen[1][1]) > 100 and all(same_words(a, b) for a, b in zip(seen[0][1], seen[1][1])), (seen[0][0], seen[1][0], len(seen[0][1]), len(seen[1][1])))
         # a header and a footer from HTML: on every page, over what stands there, with its number and in its size
         (folder / "h.html").write_text("<div class='q' style='font-size:10px'>H <b class=pageNumber>x</b>/<b class='z totalPages'></b> <i class=title></i> <i class=date></i> <img src=no.png></div><div>")
         (folder / "f.html").write_text("<style>.q{color:red}</style><p style='font-size:12px;width:100%;text-align:right'>F<a href='https://example.com/a'>oot</a> &amp; <span class=pageNumber></span></p>")

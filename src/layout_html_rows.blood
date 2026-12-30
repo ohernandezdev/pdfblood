@@ -1,0 +1,211 @@
+// A table of thousands of rows, laid out some hundred at a time; see `html_stream.blood` for the way of the whole.
+namespace pdfblood.html
+
+/// What is known of a table whose rows are not all there.
+pub struct GivenRows {
+    /// The `<table>`; 0 for none.
+    node: u32 = 0
+    /// What all of its rows ask of the columns is in the next two.
+    known: bool = false
+    columns: Vec<ColumnPlan> = []
+    /// Cells over several columns, each kind once, in the order of the rows.
+    wide: Vec<WideCell> = []
+    /// Half of the borders at both sides of the table, where they collapse.
+    left: f64 = 0.0
+    right: f64 = 0.0
+    /// The borders between the last row of all and the foot, where they collapse: the foot has them on every page.
+    over_foot: Vec<EdgeWin> = []
+    /// Rows that begin a page.
+    breaks: Vec<u32> = []
+}
+
+/// Where a row of that table begins and ends on the strip.
+@derive(Copy)
+pub struct RowSpot {
+    node: u32
+    top: f64
+    bottom: f64
+    /// The page can end above it: no cell reaches over that place.
+    free: bool
+}
+
+pub fn Layout.note_rows(mut l: Layout, plan: TablePlan, strip: f64, tops: Vec<f64>, bottoms: Vec<f64>, made: Vec<u32>) {
+    l.row_spots.clear()
+    // up to which row cells reach
+    let reach: u64 = 0
+    let last = tops.len() - plan.foot_rows.to_u64()
+    for r in 0..last {
+        let row = l.rows[plan.row_from.to_u64() + r]
+        let whole = r == 0 || l.frags[made[r - 1].to_u64()].flags & FRAG_BROKEN == 0
+        if r >= plan.head_rows.to_u64() {
+            l.row_spots.push(RowSpot { node: l.boxes[row.box.to_u64()].node, top: strip + tops[r], bottom: strip + bottoms[r], free: reach <= r && whole })
+        }
+        for i in row.cell_from.to_u64()..row.cell_to.to_u64() {
+            reach = std.num.max(reach, r + l.cells[i].rows.to_u64())
+        }
+    }
+}
+
+/// Different cells over several columns that are kept: a table has a handful.
+priv const MOST_WIDE: u64 = 10_000
+
+/// Reads what the rows that are there ask of the columns into `seen`. Returns why the table cannot be laid out piece by piece; empty
+/// when it can. `from` is the first node of the rows that are not kept, `body` their `<tbody>`.
+pub fn read_rows(doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, table: u32, body: u32, from: u32, last: bool, mut seen: GivenRows) -> str needs { std.sys.Fs } {
+    let l = Layout { out: Pages {}, quirks: doc.quirks, loose: doc.quirks || doc.limited_quirks }
+    let quiet = Notes {}
+    let root = l.build(doc, styles, images, mut fonts, mut quiet, 0)
+    if root == 0 {
+        return "nothing is shown"
+    }
+    l.mark_cuts(styles)
+    let b: u32 = 0
+    for i in 1..l.boxes.len() {
+        if l.boxes[i].node == table && l.boxes[i].kind == .Table {
+            b = i.to_u32()
+        }
+    }
+    if b == 0 {
+        return "the table is no box"
+    }
+    let why = l.trouble_with_rows(doc, styles, b, body, from, last)
+    if why.len() > 0 {
+        return why
+    }
+    let n = l.plan_of(styles, b)
+    let plan = l.tables[n]
+    while seen.columns.len() < (plan.column_to - plan.column_from).to_u64() {
+        seen.columns.push(ColumnPlan {})
+    }
+    for r in plan.row_from.to_u64()..plan.row_to.to_u64() {
+        let row = l.rows[r]
+        for i in row.cell_from.to_u64()..row.cell_to.to_u64() {
+            let cell = l.cells[i]
+            let w = l.cell_widths(styles, cell.box)
+            let at = cell.column.to_u64()
+            if cell.columns == 1 {
+                seen.columns[at] = joined_columns(seen.columns[at], ColumnPlan { least: w.least, most: w.most, part: w.part, firm: w.firm })
+                continue
+            }
+            if !seen.add_wide(WideCell { columns: cell.columns, column: cell.column, widths: w }) {
+                return "too many wide cells"
+            }
+        }
+    }
+    let e = l.edges[l.boxes[b.to_u64()].edges.to_u64()]
+    seen.left = e.left
+    seen.right = e.right
+    seen.known = true
+    if last && plan.collapsed && plan.foot_rows > 0 {
+        seen.over_foot = l.lines_across.view_of()[l.over_foot(plan)..l.over_foot(plan) + seen.columns.len()].to_vec()
+    }
+    ""
+}
+
+/// Where the borders over the foot begin in `lines_across`.
+pub fn Layout.over_foot(l: Layout, plan: TablePlan) -> u64 {
+    (plan.across + (plan.row_to - plan.row_from - plan.foot_rows) * (plan.column_to - plan.column_from)).to_u64()
+}
+
+/// Keeps each kind once. False when there are too many.
+priv fn GivenRows.add_wide(mut g: GivenRows, w: WideCell) -> bool {
+    for x in g.wide {
+        if x.columns == w.columns && x.column == w.column && x.widths.least == w.widths.least && x.widths.most == w.widths.most && x.widths.part == w.widths.part && x.widths.firm == w.widths.firm {
+            return true
+        }
+    }
+    if g.wide.len() >= MOST_WIDE {
+        return false
+    }
+    g.wide.push(w)
+    true
+}
+
+/// Adds what the rows after these ask. False when the table is not the same all the way down.
+pub fn GivenRows.join(mut g: GivenRows, more: GivenRows) -> bool {
+    if !g.known {
+        g = more.clone()
+        return true
+    }
+    // where a row ends before the last column its border is another one
+    if g.columns.len() != more.columns.len() || g.left != more.left || g.right != more.right {
+        return false
+    }
+    for i in 0..g.columns.len() {
+        g.columns[i] = joined_columns(g.columns[i], more.columns[i])
+    }
+    if more.over_foot.len() > 0 {
+        g.over_foot = more.over_foot.clone()
+    }
+    for w in more.wide {
+        if !g.add_wide(w) {
+            return false
+        }
+    }
+    true
+}
+
+/// Why something of the page depends on more than the rows that are there.
+priv fn Layout.trouble_with_rows(l: Layout, doc: Doc, s: Styles, b: u32, body: u32, from: u32, last: bool) -> str {
+    if names_pages(s) {
+        return "pages have names"
+    }
+    // from the table up: plain blocks, whose piece on each page looks like the others
+    let at = b
+    while at != 0 {
+        let box = l.boxes[at.to_u64()]
+        let st = l.style(s, at)
+        if box.kind != .Block && at != b || box.flags & LAY_ROOT != 0 && at != b && box.parent != 0 || box.flags & (LAY_FLOAT | LAY_OUT | LAY_INLINE | LAY_COLUMNS | LAY_TURNED | LAY_CUTS) != 0 || st.position != .Static || st.break_inside == .Avoid {
+            return "the table is in a box of its own"
+        }
+        if l.has_height(s, at) || s.box(st).height.kind != .Auto || s.box(st).min_height.kind != .Auto || s.box(st).max_height.kind != .None {
+            return "a box around the table has a height"
+        }
+        if l.is_faced(s, st) || s.edge(st).cloned {
+            return "a box around the table has a picture or a gradient"
+        }
+        at = box.parent
+    }
+    let own: u32 = 0
+    for i in 1..l.boxes.len() {
+        let box = l.boxes[i]
+        if box.kind == .Group && box.node == body {
+            own = i.to_u32()
+        }
+    }
+    if own == 0 || l.boxes[own.to_u64()].parent != b || l.is_faced(s, l.style(s, own)) || l.style(s, own).break_inside == .Avoid {
+        return "the body of the table is no plain group"
+    }
+    // where the rows begin and end among the boxes: their nodes say it, as boxes come in the order of the page
+    let inside: Vec<bool> = Vec.filled(l.boxes.len(), false)
+    for i in 1..l.boxes.len() {
+        let box = l.boxes[i]
+        inside[i] = i.to_u32() == own || box.parent != 0 && inside[box.parent.to_u64()]
+    }
+    for i in 1..l.boxes.len() {
+        let box = l.boxes[i]
+        if inside[i] && box.flags & LAY_OUT != 0 {
+            let holder = if box.holder & HOLDER_INLINE != 0 { 1u32 } else { box.holder }
+            if holder == 0 || holder.to_u64() < l.boxes.len() && box.holder & HOLDER_INLINE == 0 && !inside[holder.to_u64()] || box.flags & LAY_FIXED != 0 {
+                return "something in the rows stands elsewhere on the page"
+            }
+        }
+        if inside[i] && l.boxes[i].kind == .Row && l.is_faced(s, l.style(s, i.to_u32())) && l.style(s, i.to_u32()).break_inside != .Avoid {
+            return "a row that may be cut has a picture or a gradient"
+        }
+        // behind the table something may still belong to the pages before it
+        if last && !inside[i] && box.node > body && box.flags & LAY_OUT != 0 {
+            return "something behind the table stands elsewhere on the page"
+        }
+    }
+    ""
+}
+
+/// Its background depends on the size of the whole box, or it is painted as a layer.
+priv fn Layout.is_faced(l: Layout, s: Styles, st: Style) -> bool {
+    let g = s.ground(st)
+    if g.layer_count > 0 || g.is_layer() || g.is_blended() || g.transform_count > 0 || g.opacity < 1.0 || g.shadow_count > 0 {
+        return true
+    }
+    false
+}

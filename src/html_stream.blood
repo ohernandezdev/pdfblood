@@ -1,0 +1,631 @@
+// Long tables, read and written some hundred rows at a time, so that a list of a hundred thousand rows takes no more memory than one of
+// a thousand.
+//
+// Nothing in the engine knows of it but for a few questions about the table. A page is read twice. The first time each piece of the rows
+// gets its styles and is asked how wide its columns want to be; only the numbers stay. The second time each piece is laid out as a document of its
+// own: all that stands before the rows, the first row, the row before the piece, and then the piece, which begins a page. So heads and
+// feet come again, borders meet and stripes go on as they would with all rows there. The pages that are full are painted and
+// written, and their rows are dropped.
+//
+// Whatever could make a row depend on rows that are not there, or a page on what follows later, sends the whole document the usual way.
+namespace pdfblood.html
+
+/// Smaller pages take less than 45 MB anyway, and are done sooner in one piece.
+const LEAST_STREAM: u64 = 400_000
+/// Nodes that are read at a time: some 40 pages of a table of four columns, in 10 MB.
+const STREAM_NODES: u64 = 16_000
+/// A piece without a place where a page may end grows up to so many.
+const MOST_STREAM_NODES: u64 = 400_000
+
+/// Such a page, and what every reading of it begins with.
+pub struct LongTable {
+    text: Vec<u8>
+    options: PageOptions
+    seed: u64
+    /// Its encoding.
+    kind: u8
+    folders: Vec<str>
+    font_rules: Vec<str>
+    rows: RowStream
+}
+
+/// The files that count as parts of the page: the output may not take the place of one.
+pub fn LongTable.files(t: LongTable) -> Vec<std.sys.Stat> {
+    t.rows.loader.files.clone()
+}
+
+/// How many read the rows for the first time, each every so many pieces. More would take more memory.
+const MOST_READERS: u64 = 4
+/// A page of less than this has too few pieces for more than one.
+const TEXT_FOR_EACH: u64 = 400_000
+
+/// What one of them found.
+priv struct RowShare {
+    /// With the number of each piece.
+    pieces: Vec<(u64, GivenRows)>
+    end: Option<(Doc, u32)>
+    files: Vec<std.sys.Stat>
+}
+
+pub struct RowStream {
+    base: f64
+    css: Css
+    rules: Rules
+    loader: Loader
+    images: Images
+    fonts: Fonts
+    info: DocInfo
+    given: GivenRows
+    /// The body of the table, its first row and the one after it, and how many nodes there are when the reading stops first.
+    body: u32
+    second: u32
+    first_stop: u64
+    /// The foot of the table, which stands behind the rows: its node in this document.
+    end: Doc
+    foot: u32 = 0
+    /// An attribute sets a counter.
+    counts: bool = false
+    /// Pages at the left and at the right differ.
+    sided: bool = false
+    /// What there is to say of the way in which the page was read.
+    said: Notes
+}
+
+/// The table that the row `row` belongs to, its body, and the first two rows of that; none when it is not worth it, or not all of what was read since is rows.
+priv fn place_of_rows(r: RowReader, row: u32) -> Option<(u32, u32, u32)> {
+    let d = r.parser.doc
+    let body = d.nodes[row.to_u64()].parent
+    let table = d.nodes[body.to_u64()].parent
+    if d.nodes[body.to_u64()].tag != TAG_TBODY || d.nodes[table.to_u64()].tag != TAG_TABLE {
+        return .None
+    }
+    let first = d.nodes[body.to_u64()].first
+    while first != 0 && d.nodes[first.to_u64()].tag != TAG_TR {
+        first = d.nodes[first.to_u64()].next
+    }
+    let second = if first != 0 { free_row(d, first, 0) } else { 0 }
+    if second == 0 || second == row || (row - second).to_u64() * 2 < d.nodes.len() || !r.is_apart(second) || !only_rows(d, second, body) {
+        return .None
+    }
+    .Some((table, body, second))
+}
+
+/// A row after `first`, itself a row that no cell reaches from above, of which the same is true: the next one, or the last one up to `last`. 0 for none.
+priv fn free_row(d: Doc, first: u32, last: u32) -> u32 {
+    let found: u32 = 0
+    let row: u64 = 0
+    // up to which row cells reach
+    let reach: u64 = 0
+    let n = first
+    while n != 0 && (last == 0 || n <= last) {
+        if d.nodes[n.to_u64()].tag == TAG_TR {
+            if row > 0 && reach <= row {
+                found = n
+                if last == 0 {
+                    return found
+                }
+            }
+            let c = d.nodes[n.to_u64()].first
+            while c != 0 {
+                if d.nodes[c.to_u64()].tag is TAG_TD | TAG_TH {
+                    let rows = rows_of(d, c).to_u64()
+                    reach = std.num.max(reach, row + if rows == 0 { 100_000_000 } else { rows })
+                }
+                c = d.nodes[c.to_u64()].next
+            }
+            row += 1
+        }
+        n = d.nodes[n.to_u64()].next
+    }
+    found
+}
+
+/// Whether all nodes from `from` on stand in the body `body`: something misplaced in a table goes in front of it.
+priv fn only_rows(d: Doc, from: u32, body: u32) -> bool {
+    for i in from.to_u64()..d.nodes.len() {
+        let up = d.nodes[i].parent
+        if up < from && up != body {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether a selector may ask for rows that are not there.
+priv fn selectors_reach_far(s: Selectors) -> bool {
+    for p in s.parts {
+        match p.kind {
+            .Has | .Later => return true
+            // from the end; the last ones are on the last page of a piece, which is laid out again
+            .Nth => if p.d & 1 != 0 && (p.a != 0 || p.b > 2) || p.c != 0 {
+                return true
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether the tokens from `from` on set a counter: these go on from row to row.
+priv fn has_counters(css: Css, from: u64) -> bool {
+    for i in from..css.tokens.len() {
+        if css.tokens[i].kind == .Ident && css.tokens[i].word is W_COUNTER_INCREMENT | W_COUNTER_RESET | W_COUNTER_SET {
+            return true
+        }
+    }
+    false
+}
+
+/// Begins to read a page piece by piece, when it is long and most of it is one table. None when the usual way is better.
+pub fn open_rows(d: [u8], options: PageOptions) -> Option<LongTable> needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } {
+    if d.len() < LEAST_STREAM || options.tags {
+        return .None
+    }
+    let read = read_text(d, .Page, .None, .None)
+    let text = std.mem.take(mut read.text)
+    let seed = std.sys.Fs.temp_seed("pdfblood").1
+    let folders = pdfblood.fonts.font_folders()
+    let font_rules = pdfblood.fonts.font_rules()
+    let .Some((rows, reader)) = begin_rows(text, options, seed, read.kind, folders, font_rules) else { return .None }
+    read.tell("the page", "", read.bad > 0, mut rows.said)
+    let readers = std.num.min(std.num.min(std.tasks.Tasks.width(), MOST_READERS), text.len() / TEXT_FOR_EACH + 1)
+    for n in reader.parser.doc.nodes {
+        // each of them would hold the pictures
+        readers = if n.kind == .Element && n.tag == TAG_IMG { 1 } else { readers }
+    }
+    let shares: Vec<Option<RowShare>> = []
+    if readers == 1 {
+        shares.push(rows.measure(text, mut reader, 0, 1))
+    } else {
+        let numbers: Vec<u64> = []
+        for k in 0..readers {
+            numbers.push(k)
+        }
+        let kind = read.kind
+        shares = std.tasks.par_map_dynamic(numbers, 1) { k => measure_share(text, options, seed, kind, folders, font_rules, k, readers) }
+    }
+    let pieces: Vec<Option<GivenRows>> = []
+    for share in shares {
+        let .Some(found) = share else { return .None }
+        for (at, given) in found.pieces {
+            while pieces.len() <= at {
+                pieces.push(.None)
+            }
+            pieces[at] = .Some(given.clone())
+        }
+        if found.end is .Some(end) {
+            rows.end = end.0.clone()
+            rows.foot = end.1
+        }
+        for f in found.files {
+            rows.loader.files.push(f)
+        }
+    }
+    // in the order of the rows
+    for p in pieces {
+        let .Some(given) = p else { return .None }
+        if !rows.given.join(given) {
+            return .None
+        }
+    }
+    .Some(LongTable { text, options: options.clone(), seed, kind: read.kind, folders, font_rules, rows })
+}
+
+/// Reads the page as far as its long table, with its style sheets.
+priv fn begin_rows(text: [u8], options: PageOptions, seed: u64, kind: u8, folders: Vec<str>, font_rules: Vec<str>) -> Option<(RowStream, RowReader)> needs { std.sys.Fs } {
+    let reader = RowReader.new(text, seed)
+    let stop = STREAM_NODES
+    let row = reader.read(text, stop)
+    let found = if row != 0 { place_of_rows(reader, row) } else { Option<(u32, u32, u32)>.None }
+    while row != 0 && found.is_none() {
+        // another table may be the long one
+        stop = reader.parser.doc.nodes.len() + STREAM_NODES
+        row = reader.read(text, stop)
+        found = if row != 0 { place_of_rows(reader, row) } else { .None }
+    }
+    let .Some((table, body, second)) = found else { return .None }
+    let said = Notes {}
+    let css = Css.new()
+    let loader = Loader.new(options.folder, options.nameless, options.allowed)
+    loader.page_kind = kind
+    let info = DocInfo {}
+    let rules = read_sheets(mut reader.parser.doc, options, mut css, mut loader, mut info, mut said)
+    if rules.queries.len() > 0 || css.asks_room || selectors_reach_far(rules.selectors) {
+        return .None
+    }
+    if has_counters(css, css.of_page) {
+        return .None
+    }
+    let sided = false
+    for r in rules.pages {
+        sided = sided || r.sides & 6 != 0
+    }
+    let fonts = Fonts.of(folders, font_rules)
+    let problems: Vec<(str, Notes)> = []
+    let faces = load_faces(rules, mut loader, mut problems)
+    if problems.len() > 0 {
+        return .None
+    }
+    fonts.add_faces(faces, loader, mut said)
+    let st = RowStream { base: 1.0 / options.scale.to_f64(), css, rules, loader, images: Images {}, fonts, info, given: GivenRows { node: table }, body, second, first_stop: stop, end: Doc { nodes: [], atoms: Atoms { starts: [], slots: [] } }, sided, said }
+    .Some((st, reader))
+}
+
+/// The first reading of each piece whose number leaves `k` when it is divided by `n`. Every reader goes through all of the text, which is a small part of the work, so that they share nothing.
+priv fn measure_share(text: [u8], options: PageOptions, seed: u64, kind: u8, folders: Vec<str>, font_rules: Vec<str>, k: u64, n: u64) -> Option<RowShare> needs { std.sys.Fs } {
+    let .Some((rows, reader)) = begin_rows(text, options, seed, kind, folders, font_rules) else { return .None }
+    rows.measure(text, mut reader, k, n)
+}
+
+/// The styles of what is there of the page.
+priv fn RowStream.styles_of(mut st: RowStream, mut doc: Doc, mut notes: Notes) -> Styles needs { std.sys.Fs } {
+    let text = st.css.text.len()
+    let tokens = st.css.tokens.len()
+    let _ = st.fonts.set_aside()
+    let styles = cascade(mut doc, mut st.css, st.rules.clone(), mut st.loader, mut st.images, mut st.fonts, mut notes)
+    // those of `style` attributes
+    st.counts = st.counts || has_counters(st.css, tokens)
+    st.css.text.truncate(text)
+    st.css.tokens.truncate(tokens)
+    // it knows names that only this piece has
+    st.css.recent = []
+    if st.images.styled < st.images.drawings.len() {
+        let page = st.fonts.set_aside()
+        style_drawings(mut st.images, mut st.loader, mut st.fonts, mut notes)
+        st.fonts.take_back(move page)
+    }
+    st.fonts.prepare(doc, styles)
+    styles
+}
+
+/// The first reading: what all rows ask of the columns. None when something is found that needs all of the page together.
+priv fn RowStream.measure(mut st: RowStream, text: [u8], mut reader: RowReader, k: u64, n: u64) -> Option<RowShare> needs { std.sys.Fs } {
+    let out = RowShare { pieces: [], end: .None, files: [] }
+    let number: u64 = 0
+    loop {
+        let last = reader.parser.row == 0
+        // all of them look at it: rows of another table cannot be dropped
+        if !last && (!reader.is_apart(st.second) || !only_rows(reader.parser.doc, st.second, st.body)) {
+            return .None
+        }
+        if number % n == k {
+            let doc = reader.so_far()
+            if has_inner_links(doc) || last && !st.ends_well(doc) {
+                return .None
+            }
+            let quiet = Notes {}
+            let styles = st.styles_of(mut doc, mut quiet)
+            for g in styles.grounds {
+                if g.blend != 0 {
+                    return .None
+                }
+            }
+            let seen = GivenRows { node: st.given.node }
+            if st.counts || read_rows(doc, styles, st.images, mut st.fonts, st.given.node, st.body, st.second, last, mut seen).len() > 0 {
+                return .None
+            }
+            out.pieces.push((number, seen))
+            if last {
+                out.end = .Some((reader.so_far(), st.foot))
+            }
+        }
+        if last {
+            out.files = st.loader.files.clone()
+            return .Some(out)
+        }
+        let to = free_row(reader.parser.doc, st.second, reader.parser.row)
+        if to != 0 {
+            reader.drop_rows(st.second, to)
+        } else if reader.parser.doc.nodes.len() > MOST_STREAM_NODES {
+            return .None
+        }
+        let _ = reader.read(text, reader.parser.doc.nodes.len() + STREAM_NODES)
+        number += 1
+    }
+}
+
+/// Whether a link leads to a place in the page: where that is, is not known when the link is written.
+priv fn has_inner_links(doc: Doc) -> bool {
+    for n in doc.nodes {
+        if n.kind == .Element && n.tag == TAG_A && n.b > 0 {
+            for i in n.a.to_u64()..(n.a + n.b).to_u64() {
+                let a = doc.attrs[i]
+                if a.name == ATTR_HREF && a.len > 0 && doc.text[a.from.to_u64()] <= '#' {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Looks at what stands behind the rows. Only the foot of the table may have a part in earlier pages.
+priv fn RowStream.ends_well(mut st: RowStream, doc: Doc) -> bool {
+    let c = doc.nodes[st.body.to_u64()].next
+    while c != 0 {
+        let n = doc.nodes[c.to_u64()]
+        if n.kind == .Element {
+            if n.tag != TAG_TFOOT || st.foot != 0 {
+                return false
+            }
+            st.foot = c
+        }
+        c = n.next
+    }
+    // style sheets count for all of the page
+    for i in st.body.to_u64()..doc.nodes.len() {
+        if doc.nodes[i].tag is TAG_STYLE | TAG_LINK | TAG_BASE | TAG_TITLE && doc.nodes[i].space == .Html {
+            return false
+        }
+    }
+    true
+}
+
+/// A page that is written, but for what stands on it in the margins.
+priv struct KeptPage {
+    number: u32
+    /// Its background and what is over that, 0 for none. The boxes in the margins go in between, and the header and footer over all.
+    under: u32
+    content: u32
+    named: Vec<Named>
+    links: Vec<u8>
+    page: Page
+    sheet: PageSheet
+}
+
+/// The second reading: writes the document into `w`. None when it has to go the usual way after all; `w` is of no use then. Else what
+/// `PdfWriter.finish` needs, and how many pages there are.
+pub fn LongTable.print(mut t: LongTable, header: [u8], footer: [u8], framed: bool, move w: pdfblood.PdfWriter, mut notes: Notes, after_page: (mut pdfblood.PdfWriter) -> ()) -> Option<(pdfblood.PdfWriter, u32, u32, u64)> needs { std.sys.Fs, std.sys.Env } {
+    t.rows.print(t.text, t.options, t.seed, header, footer, framed, move w, mut notes, after_page)
+}
+
+priv fn RowStream.print(mut st: RowStream, text: [u8], options: PageOptions, seed: u64, header: [u8], footer: [u8], framed: bool, move w: pdfblood.PdfWriter, mut notes: Notes, after_page: (mut pdfblood.PdfWriter) -> ()) -> Option<(pdfblood.PdfWriter, u32, u32, u64)> needs { std.sys.Fs, std.sys.Env } {
+    let p = Painter { w }
+    let tree = p.w.reserve()
+    let numbers: Vec<u32> = []
+    let kept: Vec<KeptPage> = []
+    let entries: Vec<OutlineEntry> = []
+    let said = Notes {}
+    let reader = RowReader.new(text, seed)
+    // the same sheets, for the names in them to have the same numbers
+    let row = reader.read(text, st.first_stop)
+    reader.parser.doc.atoms = st.end.atoms.clone()
+    // the row that begins the piece, 0 for the start of the document, and the elements that are left out before the row above it
+    let begin: u32 = 0
+    let skipped: u32 = 0
+    let turn = false
+    let overlaid = framed
+    loop {
+        let doc = reader.so_far()
+        doc.skipped_at = if skipped > 0 { st.second } else { 0 }
+        doc.skipped = skipped
+        let last = row == 0
+        if !last && st.foot != 0 {
+            doc.graft_all(st.end, [(st.foot, st.given.node)])
+        }
+        let found = Notes {}
+        let styles = st.styles_of(mut doc, mut found)
+        let given = st.given.clone()
+        if begin != 0 {
+            given.breaks.push(begin)
+            if turn {
+                given.breaks.push(st.second)
+            }
+        }
+        let l = lay_out_rows(doc, styles, st.images, mut st.fonts, mut found, LayoutOptions { zoom: st.base, base: st.base, stops: true }, given)
+        if l.wanted_zoom > 0.0 || l.too_long || l.columns_short || l.row_spots.len() == 0 {
+            return .None
+        }
+        // the first page that is new
+        let from: u64 = 0
+        let at: u64 = 0
+        if begin != 0 {
+            while at < l.row_spots.len() && l.row_spots[at].node != begin {
+                at += 1
+            }
+            if at == l.row_spots.len() {
+                return .None
+            }
+            from = l.sheet_at(styles, l.row_spots[at].top + CLOSE * 4.0)
+            if st.sided && from % 2 != numbers.len() % 2 {
+                // a page at the left has to stay one
+                if turn || begin == st.second {
+                    return .None
+                }
+                turn = true
+                continue
+            }
+            if from == 0 {
+                return .None
+            }
+        }
+        // the page where the next piece begins: the last one that begins with a whole row
+        let to = l.out.pages.len()
+        let next: u64 = 0
+        if !last {
+            let k = l.row_spots.len()
+            // the end of the table stands under the last row that is there, which it can move to another page
+            let end = l.sheet_at(styles, l.row_spots[k - 1].top + CLOSE * 4.0)
+            while k > at + 1 && next == 0 {
+                k -= 1
+                let above = l.sheet_at(styles, std.f64.max(l.row_spots[k - 1].bottom - CLOSE * 4.0, l.row_spots[k - 1].top))
+                let own = l.sheet_at(styles, l.row_spots[k].top + CLOSE * 4.0)
+                if l.row_spots[k].free && own > above && own > from && own < end {
+                    next = k
+                    to = own
+                }
+            }
+            if next == 0 {
+                if reader.parser.doc.nodes.len() > MOST_STREAM_NODES {
+                    return .None
+                }
+                row = reader.read(text, reader.parser.doc.nodes.len() + STREAM_NODES)
+                continue
+            }
+        }
+        turn = false
+        merge_notes(mut said, found)
+        overlaid = overlaid || has_margin_boxes(styles)
+        let own: Vec<u32> = Vec.filled(l.out.pages.len(), 0)
+        for i in from..to {
+            own[i] = p.w.reserve()
+            numbers.push(own[i])
+        }
+        if numbers.len() > MOST_PAGES {
+            return .None
+        }
+        for i in from..to {
+            let page = l.out.pages[i]
+            let links: Vec<u8> = []
+            let whole = KeptPage { number: own[i], under: 0, content: 0, named: [], links, page, sheet: l.sheets[std.num.min(i, l.sheets.len() - 1)] }
+            if overlaid {
+                if page.content > page.from {
+                    p.begin_part(whole)
+                    p.paint_items(doc, styles, st.images, st.loader, mut st.fonts, l.out, page.from, page.content, own, mut whole.links, mut said)
+                    whole.under = p.write_part(mut whole)
+                }
+                p.begin_part(whole)
+                p.paint_items(doc, styles, st.images, st.loader, mut st.fonts, l.out, page.content, page.to, own, mut whole.links, mut said)
+                whole.content = p.write_part(mut whole)
+                kept.push(whole)
+            } else {
+                p.paint_page(doc, styles, st.images, st.loader, mut st.fonts, l.out, i, own, mut whole.links, mut said)
+                let content = p.write_content()
+                p.write_page(tree, whole, [content])
+            }
+            after_page(mut p.w)
+        }
+        p.note_bookmarks(doc, styles, l.out, own, mut entries)
+        p.forget_document()
+        if last {
+            if overlaid && !st.write_over(options, mut p, tree, kept, doc, styles, header, footer, framed, mut said, after_page) {
+                return .None
+            }
+            break
+        }
+        // the row above the next piece stays, for the borders between the two, and what reaches into it from above
+        let k = next - 1
+        while k > 0 && !l.row_spots[k].free {
+            k -= 1
+        }
+        let above = l.row_spots[k].node
+        begin = l.row_spots[next].node
+        if above > st.second {
+            let c = st.second
+            while c != above {
+                if reader.parser.doc.nodes[c.to_u64()].kind == .Element {
+                    skipped += 1
+                }
+                c = reader.parser.doc.nodes[c.to_u64()].next
+            }
+            reader.drop_rows(st.second, above)
+            begin -= above - st.second
+        }
+        row = reader.read(text, reader.parser.doc.nodes.len() + STREAM_NODES)
+    }
+    for n in st.said.list {
+        for _ in 0..n.count {
+            notes.add(n.kind, n.text, n.file, n.line)
+        }
+    }
+    p.write_fonts(mut st.fonts, mut said)
+    merge_notes(mut notes, said)
+    p.write_tree(tree, numbers)
+    let outline = p.write_outline(entries)
+    let count = numbers.len()
+    let (done, root, about) = write_end(move p, tree, outline, 0, 0, st.info)
+    .Some((done, root, about, count))
+}
+
+/// Adds what was not said yet: the rows that stay are there in every piece.
+priv fn merge_notes(mut notes: Notes, more: Notes) {
+    for n in more.list {
+        let known = false
+        for m in notes.list {
+            known = known || m.kind == n.kind && m.text == n.text && m.file == n.file && m.line == n.line
+        }
+        for _ in 0..if known { 0 } else { n.count } {
+            notes.add(n.kind, n.text, n.file, n.line)
+        }
+    }
+}
+
+priv fn has_margin_boxes(styles: Styles) -> bool {
+    for p in styles.pages {
+        if p.boxes.len() > 0 {
+            return true
+        }
+    }
+    false
+}
+
+/// Writes the dictionary of a page, whose resources `p.ink` has named.
+priv fn Painter.write_page(mut p: Painter, tree: u32, page: KeptPage, contents: [u32]) {
+    let body: Vec<u8> = []
+    p.put_page(mut body, tree, page.page.width, page.page.height, contents, page.links, false)
+    pdfblood.put(mut body, ">>")
+    p.w.add(page.number, body)
+}
+
+/// Begins one of several streams of a page. Each leaves the state as it was.
+priv fn Painter.begin_part(mut p: Painter, page: KeptPage) {
+    p.ink = Ink { named: page.named.clone() }
+    p.ink.word("q")
+    p.begin_page(page.page.height)
+    p.area = page.page.area
+}
+
+priv fn Painter.write_part(mut p: Painter, mut page: KeptPage) -> u32 {
+    p.ink.word("Q")
+    page.named = p.ink.named.clone()
+    p.write_content()
+}
+
+/// Forgets what goes by the nodes of a document.
+priv fn Painter.forget_document(mut p: Painter) {
+    p.ids = []
+    p.ids_ready = false
+    p.unseen = Map.new()
+    p.target_of = Map.new()
+    p.link_node = 0
+}
+
+/// Paints the margin boxes, the header and the footer of all pages, now that it is known how many there are.
+priv fn RowStream.write_over(mut st: RowStream, options: PageOptions, mut p: Painter, tree: u32, kept: Vec<KeptPage>, doc: Doc, styles: Styles, header: [u8], footer: [u8], framed: bool, mut notes: Notes, after_page: (mut pdfblood.PdfWriter) -> ()) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let sheets: Vec<PageSheet> = []
+    for k in kept {
+        sheets.push(k.sheet)
+    }
+    let boxes = if has_margin_boxes(styles) { lay_margin_boxes(doc, styles, mut st.fonts, mut notes, sheets) } else { Pages {} }
+    let running: Option<Running> = .None
+    if framed {
+        let first = Page { width: kept[0].page.width, height: kept[0].page.height, from: 0, to: 0 }
+        running = .Some(make_running(header, footer, options, st.info, first, kept.len(), mut st.fonts, mut notes))
+    }
+    for i in 0..kept.len() {
+        let k = kept[i].clone()
+        let contents: Vec<u32> = []
+        if k.under != 0 {
+            contents.push(k.under)
+        }
+        if i < boxes.pages.len() && boxes.pages[i].to > boxes.pages[i].from {
+            p.begin_part(k)
+            p.paint_items(doc, styles, st.images, st.loader, mut st.fonts, boxes, boxes.pages[i].from, boxes.pages[i].to, [], mut k.links, mut notes)
+            contents.push(p.write_part(mut k))
+        }
+        contents.push(k.content)
+        match move std.mem.replace(mut running, .None) {
+            .Some(r) => {
+                p.begin_part(k)
+                r.lay(i + 1, k.page.width, k.page.height, mut st.fonts, mut notes)
+                p.running(mut r, mut st.fonts, false, mut k.links, mut notes)
+                contents.push(p.write_part(mut k))
+                running = .Some(move r)
+            }
+            .None => {}
+        }
+        p.write_page(tree, k, contents.view_of())
+        after_page(mut p.w)
+    }
+    true
+}
