@@ -448,6 +448,9 @@ def beside_cells():
     p.text(54, 200, "If you were a ")
     p.text(104.0, 200, "part-year resident,", 10, "F2")
     p.text(198.5, 200, "skip line seven")
+    # a string over another one is a line of its own, and does not change places with it
+    p.text(54, 230, "Payments in prior years, see instructions. Do not")
+    p.text(255.0, 230, "include")
     return [p]
 
 

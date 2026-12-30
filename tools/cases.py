@@ -422,6 +422,7 @@ def layout_model_cases() -> None:
     check("M21 a stroke breaks no word", "Lukasz" in out.replace("\u00b7", ""), out)
     _, below, _ = run("M22-beside-cells", "text")
     check("M22 a word that the next one covers keeps its place", "If you were a part-year resident, skip line seven" in below, below)
+    check("M22 a text over another one does not change places with it", 0 <= below.find("Do not") < below.find("include"), below)
     check("M22 also in Markdown", "were a **part-year resident,** skip" in run("M22-beside-cells", "markdown")[1], run("M22-beside-cells", "markdown")[1])
     check("M21 strings stay whole", code == 0 and [x for x in out.strip().split("\n") if "ukasz" not in x] == want, out)
     in_order("M16", blocks("M16-shadow"), ["# Spring Newsletter", "Once "])
