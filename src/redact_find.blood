@@ -19,6 +19,8 @@ pub struct TextLetters {
     overs: Vec<u32> = []
     over: bool = false
     linked: bool = false
+    /// Where figures begin that another order of the page shows to be none of a day, as behind `Section`.
+    coded: Vec<u32> = []
     /// Those before which a semicolon stands.
     semis: Vec<u32> = []
     semi: bool = false
@@ -376,6 +378,7 @@ pub fn TextLetters.clear(mut l: TextLetters) {
     l.nears.clear()
     l.overs.clear()
     l.semis.clear()
+    l.coded.clear()
     l.semi = false
     l.near = false
     l.linked = false
@@ -489,6 +492,8 @@ pub struct Wanted {
     people: Vec<Person> = []
     /// The days of the list, by their figures, and the letters with which a month begins.
     dates: Vec<ListedDate> = []
+    /// How the list writes each of them.
+    day_ways: Vec<Vec<u16>> = []
     days: Map<u32, Vec<u32>> = []
     month_letters: u32 = 0
     /// Texts that are a name with one half of its surname, and whose.
@@ -661,6 +666,43 @@ pub fn WantedText.has_way(t: WantedText, l: TextLetters, i: u64, at: u64, m: u64
         }
     }
     false
+}
+
+/// What stands before each letter of a line, as `is_written_so` compares it.
+pub fn TextLetters.written_way(l: TextLetters) -> Vec<u16> {
+    if l.codes.len() == 0 { [] } else { l.way_of(0, l.codes.len()) }
+}
+
+/// Whether the letters from `i` on stand there in one writing, sign for sign; a line of a text can end where a blank is.
+pub fn TextLetters.is_written_so(l: TextLetters, i: u64, letters: Vec<u32>, way: Vec<u16>) -> bool {
+    if way.len() != letters.len() || i + letters.len() > l.codes.len() {
+        return false
+    }
+    for k in 0..letters.len() {
+        if l.codes[i + k] != letters[k] {
+            return false
+        }
+        if k == 0 || l.is_joint(i + k) && way[k] == 0 {
+            continue
+        }
+        let here = l.sign_between(i + k)
+        let same = here & (NUMBER_SIGNS | SIGN_APART) == way[k] & (NUMBER_SIGNS | SIGN_APART)
+        // two cells, or the end of one text and the beginning of another, are not the writing of the list
+        let m = l.signs_at(i + k)
+        let apart = m & (SIGN_COLUMN | SIGN_PIECE) != 0 || m & SIGN_LINE != 0 && m & SIGN_TURN == 0
+        if !same || apart || here & SIGN_LINE == 0 && here & SIGN_WIDE != way[k] & SIGN_WIDE {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether no letter and no figure is joined to what begins at `i`, or ends before it: a sign, a blank or another day is nothing joined.
+pub fn TextLetters.is_free_at(l: TextLetters, i: u64) -> bool {
+    if i == 0 || i >= l.codes.len() || l.codes[i] == 0 || l.codes[i - 1] == 0 {
+        return true
+    }
+    l.starts[i] && !l.is_joint(i) && !(l.is_near(i) && l.signs_at(i) & ~LETTER_IS_LARGE == 0)
 }
 
 /// Whether some figures of a page are parted as those of a short number or an amount can be: `12.50` is neither `12 | 50` in two cells nor `1250`.
@@ -1001,11 +1043,12 @@ const WHOLE_NUMBER: u64 = 9
 
 /// Whether some figures are the end of one number and the beginning of another, or stand in two lines without a sign between.
 @inline(never)
-priv fn TextLetters.is_joined_of_others(l: TextLetters, i: u64, to: u64) -> bool {
+priv fn TextLetters.is_joined_of_others(l: TextLetters, i: u64, to: u64, ways: Vec<Vec<u16>>) -> bool {
     let within = !l.starts[i] || to < l.codes.len() && !l.starts[to]
     for k in i + 1..to {
         let m = l.signs_at(k)
-        if within && (m & SIGN_APART != 0 && !l.is_joint(k)) || m & SIGN_LINE != 0 && m & NUMBER_SIGNS == 0 {
+        if within && (m & SIGN_APART != 0 && !l.is_joint(k)) || m & SIGN_LINE != 0 && m & NUMBER_SIGNS == 0 && !(for w in ways { if k - i < w.len() && w[k - i] & NUMBER_SIGNS == 0 && w[k - i] & SIGN_APART != 0 { break true } } else { false }) {
+            // but `12 34` at the end of a line and `56 78` below it are parted as the list parts them
             return true
         }
     }
@@ -1081,7 +1124,7 @@ pub fn Wanted.each_place(w: Wanted, l: TextLetters, inside: bool, each: (u64, u6
         let known: Map<u64, bool> = []
         let days = w.days_in(l)
         w.each_given(l, inside) { from, to, which =>
-            if !l.raw && w.dates.len() > 0 && w.is_no_day_of_list(days, from, to, which) {
+            if !l.raw && w.dates.len() > 0 && w.is_no_day_of_list(l, days, from, to, which) {
                 return
             }
             known.insert(from << 32 | to, true)
@@ -1142,7 +1185,7 @@ priv fn Wanted.each_given(w: Wanted, l: TextLetters, inside: bool, each: (u64, u
                 } else {
                     true
                 }
-                if same && !plain && !t.strict && t.ways.len() > 0 && t.letters.len() < WHOLE_NUMBER && l.is_joined_of_others(i, to) {
+                if same && !plain && !t.strict && t.ways.len() > 0 && t.letters.len() < WHOLE_NUMBER && l.is_joined_of_others(i, to, t.ways) {
                     continue
                 }
                 // the last part of a syllable of Korean makes another one of it
@@ -1510,6 +1553,23 @@ pub fn PageOrders.read(mut o: PageOrders, page: PageContent) {
         o.join_unknown(k, mut l)
         o.part_at_rules(page, list, mut l)
         o.letters.push(l)
+    }
+    // where a blank is wide one order has `Section` right before `4-15-13` and another has the figures in a cell of their own
+    let coded: Map<u32, bool> = []
+    for k in 0..o.letters.len() {
+        for i in o.letters[k].figures_of_no_day() {
+            coded.insert(o.lists[k][o.letters[k].owners[i].to_u64()], true)
+        }
+    }
+    if coded.len() == 0 {
+        return
+    }
+    for k in 0..o.letters.len() {
+        for i in 0..o.letters[k].codes.len() {
+            if is_figure(o.letters[k].codes[i]) && coded.contains(o.lists[k][o.letters[k].owners[i].to_u64()]) {
+                o.letters[k].coded.push(i.to_u32())
+            }
+        }
     }
 }
 
@@ -3152,7 +3212,7 @@ const END_LINES: u64 = 9
 const MOST_SKIPPED: u64 = 3
 
 pub fn TextLetters.again(l: TextLetters) -> TextLetters {
-    TextLetters { codes: l.codes.clone(), owners: l.owners.clone(), starts: l.starts.clone(), marks: l.marks.clone(), nears: l.nears.clone(), overs: l.overs.clone(), semis: l.semis.clone(), semi: l.semi }
+    TextLetters { codes: l.codes.clone(), owners: l.owners.clone(), starts: l.starts.clone(), marks: l.marks.clone(), nears: l.nears.clone(), overs: l.overs.clone(), semis: l.semis.clone(), semi: l.semi, coded: l.coded.clone() }
 }
 
 /// Adds another reading of the same page.

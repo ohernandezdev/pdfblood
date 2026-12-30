@@ -22,8 +22,20 @@ priv struct NetLine {
     columned: bool = false
 }
 
+/// A line as the list writes it: its letters, and what stands before each.
+priv struct NetWriting {
+    text: u32
+    letters: Vec<u32>
+    way: Vec<u16>
+    /// It is an amount or another number: with a point or a comma and more figures beside it, it is another one.
+    number: bool
+}
+
 /// The lines of a list by their words.
 pub struct ListNet {
+    writings: Vec<NetWriting> = []
+    /// Which of them begin with these three letters, or fewer.
+    begin: Map<u64, Vec<u32>> = []
     lines: Vec<NetLine> = []
     words: Map<u64, Vec<u32>> = []
 }
@@ -32,6 +44,8 @@ pub struct ListNet {
 pub struct NetFinds {
     /// Lines with two words near each other, by their places among the texts, and the page.
     near: Vec<(u32, u64)> = []
+    /// Lines that stand there in their very writing, and the page. Nothing of the finder has a say in this.
+    still: Vec<(u32, u64)> = []
     said: Map<u32, u64> = []
     words: Map<u64, bool> = []
 }
@@ -67,6 +81,16 @@ pub fn net_of_list(texts: Vec<str>, listed: Vec<ListedText>) -> ListNet {
     for k in 0..std.num.min(texts.len(), listed.len()) {
         if listed[k].heading || texts[k].len() > 400 {
             continue
+        }
+        let whole = TextLetters {}
+        whole.add(std.bytes.of_str(texts[k].trim()).view_of(), 0)
+        if whole.codes.len() >= 3 {
+            let figures = for c in whole.codes { if !is_figure(c) { break false } } else { true }
+            let key = beginning(whole.codes.view_of(), 0, 3)
+            let list = net.begin.remove(key) ?? []
+            list.push(net.writings.len().to_u32())
+            net.begin.insert(key, list)
+            net.writings.push(NetWriting { text: k.to_u32(), letters: whole.codes.clone(), way: whole.written_way(), number: figures && !is_whole_date(texts[k].trim()) })
         }
         let line = NetLine { text: k.to_u32(), columned: listed[k].columned }
         let any = false
@@ -111,12 +135,25 @@ pub fn net_of_list(texts: Vec<str>, listed: Vec<ListedText>) -> ListNet {
 /// Looks for the words of the lines on a page, in some of the orders in which it can be read.
 @inline(never)
 pub fn ListNet.look(n: ListNet, page: PageContent, orders: PageOrders, index: u64, mut out: NetFinds) {
-    if n.lines.len() == 0 || page.chars.len() == 0 {
+    if n.writings.len() == 0 || page.chars.len() == 0 {
         return
     }
     let l = TextLetters {}
     for which in 0..std.num.min(orders.lists.len(), 3) {
         orders.letters_of(page, which, mut l)
+        for i in 0..l.codes.len() - std.num.min(l.codes.len(), 2) {
+            let .Some(list) = n.begin.get_view(beginning(l.codes.view_of(), i, 3)) else { continue }
+            for at in list {
+                let t = n.writings[at.to_u64()]
+                let to = i + t.letters.len()
+                if to > l.codes.len() || !l.is_free_at(i) || !l.is_free_at(to) || t.number && (l.is_joined_at(i) || l.is_joined_at(to)) || !l.is_written_so(i, t.letters, t.way) {
+                    continue
+                }
+                if !out.still.contains((t.text, index + 1)) {
+                    out.still.push((t.text, index + 1))
+                }
+            }
+        }
         let last: Vec<(u64, u64)> = []
         let number: u64 = 0
         let i: u64 = 0

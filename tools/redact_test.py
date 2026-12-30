@@ -1733,6 +1733,42 @@ def test_whole_days():
     both_ways("whole days: two lines", ["2021-05-08", "2009-01-06"], ("May 8, 2021",), ("May 3, 2021", "14/05/2009", "01/06/2009"), 6, told)
 
 
+def test_very_writing():
+    """What stands in the paper as the list writes it, with no letter or figure joined to it, goes, whatever stands beside it; and if it ever stays, the status is never 0."""
+    lines = ("07/20/2016", "20.07.2016", "2016-07-20", "July 20, 2016", "07/20/16", "7/20/2016", "415-555-0134", "219-09-9999", "44172209", "Quillon Vexmoor", "Vexmoor, Quillon", "12 Quay Street", "q.vexmoor@example.org", "AB-1234-X")
+    before = ("", "(", '"', "-", "\u2013", "/", ".", ":", "#", "*", "_", "=", "x-", "of ", "A/", "5-", "15/", "2016-", "No. ", "07/19/2016-", "07/19/2016 ", "July 19-", "Otto Lee/", "Otto Lee, ", "DOB:", "Room 12 ", "12. ", "$12 ", "(12) ", "Page 1 of 2 ")
+    behind = ("", ")", '"', "-", "\u2013", "/", ".", ",", ";", ":", "*", "_", "=", "-x", " of", "/A", "-5", "/15", "-2017", "-07/21/2016", "\u201307/21/2016", "/07/21/2016", " 07/21/2016", "-21.07.2016", "-2016-07-21", "-July 21", "-present", "/Otto Lee", ", Otto Lee", "(2)", "-0135", " ext. 5", " 14", "&December 20, 2018")
+    for given in lines:
+        rows = [f"Seen {a}{given} there" for a in before] + [f"Seen {given}{b} there" for b in behind]
+        for part in range(0, len(rows), 32):
+            paper([(72, 770 - 23 * k, 10, t) for k, t in enumerate(rows[part:part + 32])])
+            for only in (True, False):
+                more = () if only else ("--text", "Orrvik")
+                r = run("redact", "one.pdf", "-o", "one.out.pdf", "--force", "--text", given, *more)
+                left = [t for t in run("text", "one.out.pdf").stdout.decode().splitlines() if re.search(r"(?<![^\W_])" + re.escape(given) + r"(?![^\W_])", t)]
+                check(f"the very writing: {given}", not left and r.returncode in (0, 6), (r.returncode, left, r.stderr[-200:]))
+    # a day behind the end of another line
+    for upper, lower in (("It has number 12", "March 14, 1961 and more"), ("See # 4", "March 14, 1961 and more"), ("Page 1 of 2", "March 14, 1961")):
+        paper([(72, 700, 11, upper), (72, 686, 11, lower)])
+        both_ways(f"the very writing: below {upper}", ["March 14, 1961"], ("March 14",), (upper,))
+
+
+def test_order_of_columns():
+    """A comma with a blank behind it has the surname first, and one line never turns the others round."""
+    text = ("Signed by Lars Harbor in Boston.", "Dear Mr. Harbor,", "HARBOR: I agree.", "Harbor paid the rent.", "Harbor L, Smith B.", "L. Harbor", "Tenant: Harbor")
+    paper([(72, 740 - 30 * k, 11, t) for k, t in enumerate(text)])
+    for lines in (["Harbor, Lars"], ["Harbor, Lars", "Thomas, D. R."], ["Harbor, Lars", "Kent, P."], ["Harbor, Lars", "Grant, Di"], ["Harbor,Lars,44172209", "Thomas,D. R.,44172210"], ["Harbor,Lars,44172209", "Silva,Di,21902485"], ["Harbor\tLars", "Kent\tPaula"], ["Last name\tName\tRecord No.", "Harbor\tLars\t44172209", "Kent\tP.\t50089665"]):
+        (WORK / "list.txt").write_text("\n".join(lines) + "\n")
+        redact(f"the order of columns: {lines}", "one.pdf", "one.out.pdf", "--text-file", "list.txt", status=6)
+        left = run("text", "one.out.pdf").stdout.decode().split("\n")
+        check(f"the order of columns: {lines}, text", "Dear Mr. ," in left and "Signed by in Boston." in left and not any("L. Harbor" in t or "Harbor L" in t for t in left), left)
+    for line, text, status in (("Li Na\tde la Vexa\t52684400", "Dear Mr. de la Vexa,", 6), ("James\tvan Harbor\t84629870", "We met Peter J. Harbor there", 6)):
+        paper([(72, 700, 11, text)])
+        (WORK / "list.txt").write_text(line + "\n")
+        redact(f"the order of columns: {line!r}", "one.pdf", "one.out.pdf", "--text-file", "list.txt", status=status)
+        check(f"the order of columns: {line!r}, text", run("text", "one.out.pdf").stdout.decode().strip() == text, run("text", "one.out.pdf").stdout)
+
+
 def test_cut_by_a_string():
     """The end of a string is no end of a cell: a word that goes on in the next string is another one."""
     cell = lambda t: t.replace("(", "\\(").replace(")", "\\)")

@@ -45,7 +45,7 @@ pub struct ListedText {
 
 pub const LIST_TITLES: str = "mr mrs ms miss mx dr prof professor judge justice hon honorable rev reverend fr sister capt captain sgt lt officer sir madam attorney herr frau señor sr señora sra srta don doña dña monsieur mme mlle med"
 const LIST_DEGREES: str = "md do phd rn np pa dds dmd dvm od dpm lpn lcsw esq esquire cpa jd mba msw bsn msn facs faap jr sr ii iii iv"
-const LIST_HEADINGS: str = "name names last first middle mi surname family given full forename preferred nickname alias suffix title person patient patients client clients student employee member nombre nombres apellido apellidos nachname familienname vorname nom prénom prenom cognome nome lname fname lastname firstname patientname fullname no nr id ids number mrn ssn dob birth date of sex gender geburtsdatum phone telephone email mail e address account room unit ward nhc nif nie dni cip nuhsa historia clinica clínica num núm número numero telefono teléfono correo fecha nacimiento direccion dirección codigo código"
+const LIST_HEADINGS: str = "name names last first middle mi surname family given full forename preferred nickname alias suffix title person patient patients client clients student employee member nombre nombres apellido apellidos nachname familienname vorname nom prénom prenom cognome nome lname fname lastname firstname patientname fullname no nr id ids number mrn ssn dob birth date of sex gender geburtsdatum phone telephone email mail e address account room unit ward nhc nif nie dni cip nuhsa historia clinica clínica num núm número numero telefono teléfono correo fecha nacimiento direccion dirección codigo código record records chart file"
 const HEADS_LAST: str = "last surname family apellido apellidos nachname familienname lname lastname nom cognome"
 const HEADS_FIRST: str = "first given forename vorname prénom prenom fname firstname nombre nombres nome"
 const HEADS_FULL: str = "name names patient client student employee member person patientname fullname"
@@ -304,7 +304,11 @@ priv fn roles_of(line: str) -> Vec<u8> {
     let last = out.contains(ROLE_LAST)
     let first = out.contains(ROLE_FIRST)
     for k in 0..out.len() {
-        if first && !last && out[k] == ROLE_FULL {
+        if last && !first && out[k] == ROLE_FULL {
+            // `Last name<tab>Name`
+            out[k] = ROLE_FIRST
+            first = true
+        } else if first && !last && out[k] == ROLE_FULL {
             // `Name;Vorname`
             out[k] = ROLE_LAST
             last = true
@@ -824,14 +828,17 @@ priv fn read_piece(given: str, listed: bool, turned: bool, mut out: ListedText) 
             }
             out.rest = plain_word(names[1][0]).char_count() > 1
         }
-        if out.first_first && names.len() == 2 {
+        // `Li Na<tab>de la Vexa`: no first name begins so
+        let particle = names.len() == 2 && names[1].len() > 1 && is_in_list(names[1][0], PARTICLES) && !is_in_list(names[0][0], PARTICLES) && !line.contains(", ")
+        if names.len() == 2 && (out.first_first || particle) {
             // `Quillon<tab>Vexmoor<tab>44172209`, as most lines of the list say
             if made_name(names[1], names[0], mut out.trimmed) is .Some(name) {
                 name.double = names[1].len() >= 2
                 out.people.push(name)
             }
-            out.reversed = false
-        } else if made_name(names[0], first, mut out.trimmed) is .Some(name) {
+        }
+        // that is a guess, so the other order is looked for too
+        if made_name(names[0], first, mut out.trimmed) is .Some(name) {
             name.double = names[0].len() >= 2
             out.people.push(name)
         }
@@ -1097,9 +1104,11 @@ pub fn read_list(texts: Vec<str>, typed: u64, pasted: bool) -> Vec<ListedText> {
             within += if plain_word(words[1]).char_count() == 1 { 1 } else { 0 }
         }
     }
-    // and one of two columns says by the names that everybody knows which of them has the first names
+    // and one of two columns says by the names that everybody knows which of them has the first names: most of its lines have to, and a comma with a blank behind
+    // it has the surname first whatever the words are
     let firsts: u64 = 0
     let lasts: u64 = 0
+    let columns: u64 = 0
     for k in typed..texts.len() {
         let names: Vec<str> = []
         for cell in cells_of_line(texts[k]) {
@@ -1110,12 +1119,21 @@ pub fn read_list(texts: Vec<str>, typed: u64, pasted: bool) -> Vec<ListedText> {
             }
         }
         if names.len() == 2 {
+            columns += 1
+            if texts[k].contains(", ") {
+                lasts += 1
+                continue
+            }
+            if plain_word(names[0]).char_count() < 2 || plain_word(names[1]).char_count() < 2 {
+                // `Thomas,D. R.` says nothing
+                continue
+            }
             let (a, b) = (is_known_first(names[0]), is_known_first(names[1]))
             firsts += if a && !b { 1 } else { 0 }
             lasts += if b && !a { 1 } else { 0 }
         }
     }
-    let first_first = firsts > 0 && firsts >= 3 * lasts
+    let first_first = 2 * firsts > columns && firsts >= 3 * lasts
     for k in 0..texts.len() {
         let one = ListedText {}
         if heading is .Some(h) && h == k {
@@ -1214,7 +1232,7 @@ priv fn ListedText.take_in(mut l: ListedText, other: ListedText) {
 /// Reads a line that has no heading. `listed` says that it is one of a list.
 @inline(never)
 priv fn read_line(text: str, listed: bool, turned: bool, first_first: bool, pasted: bool, mut lexicon: Vec<PiiLexicon>) -> ListedText {
-    let one = ListedText { first_first }
+    let one = ListedText { first_first: first_first && !text.contains(", ") }
     let line = with_plain_hyphens(text)
     // a day is no name with a number in front: `14 March 1961`
     let day = dates_of_line(line, false)
@@ -1237,7 +1255,7 @@ priv fn read_line(text: str, listed: bool, turned: bool, first_first: bool, past
     let plain = plain_line(line, listed)
     if one_name(name_words(plain.replace("\t", " "))) != one_name(name_words(line.replace("\t", " "))) {
         // as it is without all that, when that is a name
-        let other = ListedText { trimmed: true, first_first }
+        let other = ListedText { trimmed: true, first_first: one.first_first }
         for piece in pieces_of_line(plain) {
             for name in people_of(piece) {
                 read_piece(name, listed, turned, mut other)

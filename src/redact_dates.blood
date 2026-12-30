@@ -34,6 +34,8 @@ pub struct ListedDate {
     day: WrittenDate
     text: u32
     source: u32
+    /// Where its own writing is among those of the days.
+    at: u32
 }
 
 /// Two figures up to this one can be a year of this century that a paper speaks of.
@@ -73,6 +75,15 @@ priv fn TextLetters.goes_on_in_date(l: TextLetters, i: u64) -> bool {
 }
 
 /// Whether a number is no part of a longer one: no figure stands right behind it with a sign that holds numbers together.
+/// The same of a day: behind the year in full another day can begin, or anything else with a sign before it: `07/20/2016-07/21/2016`, `07/20/2016(2)`.
+priv fn TextLetters.ends_day(l: TextLetters, k: u64, sign: u16, full: bool) -> bool {
+    if l.ends_number(k) {
+        return true
+    }
+    let own = l.signs_at(k) & NUMBER_SIGNS
+    own != 0 && (full || own & (SIGN_HYPHEN | SIGN_ELSE) != 0 && own & (NUMBER_SIGNS & ~sign) != 0)
+}
+
 priv fn TextLetters.ends_number(l: TextLetters, k: u64) -> bool {
     k >= l.codes.len() || !is_figure(l.codes[k]) || l.signs_at(k) & (SIGN_APART | NUMBER_SIGNS) == SIGN_APART || !l.is_close(k)
 }
@@ -131,7 +142,7 @@ priv fn TextLetters.date_from(l: TextLetters, i: u64) -> Option<WrittenDate> {
                 return .None
             }
             let (c, wide_c, end) = l.one_number(then)
-            if !l.ends_number(end) || sign == 0 && (wide_c != 4 || wide != 2 || wide_b != 2) {
+            if !l.ends_day(end, sign, wide_c == 4 && wide <= 2) || sign == 0 && (wide_c != 4 || wide != 2 || wide_b != 2) {
                 return .None
             }
             if wide == 4 {
@@ -175,7 +186,7 @@ priv fn TextLetters.date_from(l: TextLetters, i: u64) -> Option<WrittenDate> {
             return .None
         }
         let (c, wide_c, end) = l.one_number(k)
-        if !l.ends_number(end) {
+        if !l.ends_day(end, 0, wide_c == 4 && wide <= 2) {
             return .None
         }
         if wide == 4 {
@@ -183,6 +194,10 @@ priv fn TextLetters.date_from(l: TextLetters, i: u64) -> Option<WrittenDate> {
             let wide_own: u64 = if end < n && is_figure(l.codes[end]) && l.goes_on_in_date(end) { l.one_number(end).1 } else { 0 }
             let apart = l.signs_at(at) & (SIGN_STOP | SIGN_LINE | SIGN_WIDE) != 0
             return if !apart && wide_own != 4 && wide_c <= 2 && c >= 1 && c <= 31 { .Some(WrittenDate { from: i, to: end, year: a, short: false, first: month, second: c, certain: true }) } else { .None }
+        }
+        if wide_c == 2 && end < n && is_figure(l.codes[end]) && l.goes_on_in_date(end) && l.one_number(end).1 == 4 {
+            // `Room 12 March 14, 1961`: the day begins at the month
+            return .None
         }
         return if a >= 1 && a <= 31 && (wide_c == 4 || wide_c == 2) { .Some(WrittenDate { from: i, to: end, year: c, short: wide_c == 2, first: month, second: a, certain: true }) } else { .None }
     }
@@ -213,7 +228,7 @@ priv fn TextLetters.date_from(l: TextLetters, i: u64) -> Option<WrittenDate> {
         return .None
     }
     let (c, wide_c, end) = l.one_number(k)
-    if l.ends_number(end) && (wide_c == 4 || wide_c == 2) { .Some(WrittenDate { from: i, to: end, year: c, short: wide_c == 2, first: month, second: d, certain: true }) } else { .None }
+    if l.ends_day(end, 0, wide_c == 4) && (wide_c == 4 || wide_c == 2) { .Some(WrittenDate { from: i, to: end, year: c, short: wide_c == 2, first: month, second: d, certain: true }) } else { .None }
 }
 
 /// Two numbers before a year: the month is the one that can be one, and where both can nobody knows.
@@ -228,10 +243,10 @@ priv fn day_in_order(a: u64, b: u64, year: u64, short: bool, from: u64, to: u64,
 
 /// `4.3.12 Clock Mode` and `4-15-13. Repealed.` at the beginning of a line; `3-14-61 Seen in the office` is a day all the same.
 priv fn TextLetters.heads_a_section(l: TextLetters, d: WrittenDate) -> bool {
-    if d.to >= l.codes.len() || l.codes[d.to] == 0 || is_figure(l.codes[d.to]) || l.signs_at(d.to) & (SIGN_LINE | SIGN_WIDE) != 0 {
+    if d.to >= l.codes.len() || l.codes[d.to] == 0 || is_figure(l.codes[d.to]) || l.signs_at(d.to) & SIGN_LINE != 0 {
         return false
     }
-    l.is_only_blank(d.to) && l.has_points(d) || l.signs_at(d.to) & SIGN_STOP != 0 && l.is_large_at(d.to)
+    l.is_only_blank(d.to) && l.has_points(d) && l.signs_at(d.to) & SIGN_WIDE == 0 || l.signs_at(d.to) & SIGN_STOP != 0 && l.is_large_at(d.to)
 }
 
 /// Whether points stand between the numbers of a day.
@@ -268,7 +283,8 @@ priv fn TextLetters.is_no_day(l: TextLetters, d: WrittenDate) -> bool {
     if m & SIGN_ELSE != 0 && m & SIGN_AND == 0 || m & (SIGN_LINE | SIGN_COLUMN | SIGN_PIECE) != 0 && l.heads_a_section(d) {
         return true
     }
-    m & (SIGN_COLUMN | SIGN_PIECE) == 0 && l.word_in(l.whole_before(d.from), d.from, NO_DATE_WORDS)
+    // however wide the blank is: a justified line has wide ones, and this only makes a doubt
+    l.word_in(l.whole_before(d.from), d.from, NO_DATE_WORDS)
 }
 
 /// Whether a word for a birth stands before a day: `born on March 14, 1961`, `Date of birth: 03/14/1961`.
@@ -327,7 +343,18 @@ priv fn TextLetters.range_at(l: TextLetters, i: u64, mut out: Vec<WrittenDate>) 
         return
     }
     let (a, wide, at) = l.one_number(e)
-    if wide == 0 || wide > 2 || at >= n || !is_figure(l.codes[at]) || l.signs_at(at) & (SIGN_HYPHEN | SIGN_ELSE) == 0 {
+    if wide == 0 || wide > 2 || at >= n {
+        return
+    }
+    let then_word = if l.goes_on_in_date(at) && l.word_in(at, l.whole_end(at), "and to y und bis a al through or") { l.whole_end(at) } else { at }
+    if then_word < n && !is_figure(l.codes[then_word]) && (then_word > at || l.signs_at(at) & (SIGN_HYPHEN | SIGN_ELSE) != 0) {
+        // `July 20-July 21, 2016`
+        if l.date_from(then_word) is .Some(d) && !d.short && a >= 1 && a <= 31 {
+            out.push(WrittenDate { from: i, to: d.to, year: d.year, short: false, first: month, second: a, certain: true, loose: true })
+        }
+        return
+    }
+    if !is_figure(l.codes[at]) || l.signs_at(at) & (SIGN_HYPHEN | SIGN_ELSE) == 0 {
         return
     }
     let (b, wide_b, then) = l.one_number(at)
@@ -340,6 +367,31 @@ priv fn TextLetters.range_at(l: TextLetters, i: u64, mut out: Vec<WrittenDate>) 
             out.push(WrittenDate { from: i, to: end, year: y, short: false, first: month, second: day, certain: true, loose: true })
         }
     }
+}
+
+/// Where figures begin that can be read as a day and are none.
+@inline(never)
+pub fn TextLetters.figures_of_no_day(l: TextLetters) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let after: Option<u64> = .None
+    let i: u64 = 0
+    while i < l.codes.len() {
+        if !is_figure(l.codes[i]) || !l.begins_whole(i) {
+            i += 1
+            continue
+        }
+        let .Some(d) = l.date_at(i) else {
+            i += 1
+            continue
+        }
+        let follows = if after is .Some(e) { d.from == e || l.whole_end(e) == d.from && l.word_in(e, d.from, "and or to through y und bis e") } else { false }
+        if d.loose && (follows || l.is_no_day(d)) {
+            out.push(i)
+            after = .Some(d.to)
+        }
+        i = d.to
+    }
+    out
 }
 
 /// A day of a page as it stands there, and whether something speaks against it.
@@ -368,9 +420,11 @@ pub fn Wanted.days_in(w: Wanted, l: TextLetters) -> Vec<FoundDay> {
         for r in ranges {
             out.push(FoundDay { day: r, doubt: true })
         }
-        let .Some(there) = l.date_at(i) else { continue }
+        // right behind a day another one can begin with the same sign
+        let begun = if i == done && i > 0 { l.date_from(i) } else { l.date_at(i) }
+        let .Some(there) = begun else { continue }
         let after = if coded is .Some(e) { there.loose && (there.from == e || l.whole_end(e) == there.from && l.word_in(e, there.from, "and or to through y und bis e")) } else { false }
-        let no_day = after || l.is_no_day(there)
+        let no_day = after || l.is_no_day(there) || there.loose && l.coded.contains(there.from.to_u32())
         if no_day {
             coded = .Some(there.to)
         }
@@ -431,8 +485,18 @@ pub fn Wanted.match_days(w: Wanted, l: TextLetters, days: Vec<FoundDay>, each: (
 /// Whether figures that say a day of the list are none on the page. A line that is a day is looked for as a day only, and never as a row of figures: `07/2016` in
 /// `20/07/2016`, `2008/09: 3.0` and the numbers of two cells are none.
 @inline(never)
-pub fn Wanted.is_no_day_of_list(w: Wanted, days: Vec<FoundDay>, from: u64, to: u64, which: u64) -> bool {
-    if !(for d in w.dates { if d.text.to_u64() == which { break true } } else { false }) {
+pub fn Wanted.is_no_day_of_list(w: Wanted, l: TextLetters, days: Vec<FoundDay>, from: u64, to: u64, which: u64) -> bool {
+    let of_days = false
+    for d in w.dates {
+        if d.text.to_u64() == which {
+            of_days = true
+            if d.at.to_u64() < w.day_ways.len() && l.is_free_at(from) && l.is_free_at(to) && l.is_written_so(from, w.texts[which].letters, w.day_ways[d.at.to_u64()]) {
+                // the very writing of the list goes wherever it stands by itself, whatever else can be read there
+                return false
+            }
+        }
+    }
+    if !of_days {
         return false
     }
     !(for one in days { if one.day.from == from && one.day.to == to { break true } } else { false })
@@ -490,7 +554,10 @@ pub fn Wanted.add_dates(mut w: Wanted, l: ListedText, source: u64, word: str, ke
         w.texts[text].anywhere = false
         out.push(text)
         let at = w.dates.len().to_u32()
-        w.dates.push(ListedDate { day: one.1, text: text.to_u32(), source: source.to_u32() })
+        let own = TextLetters {}
+        own.add(std.bytes.of_str(one.0).view_of(), 0)
+        w.day_ways.push(own.written_way())
+        w.dates.push(ListedDate { day: one.1, text: text.to_u32(), source: source.to_u32(), at })
         let key = day_key(one.1)
         let list = w.days.remove(key) ?? []
         list.push(at)
