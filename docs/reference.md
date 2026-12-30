@@ -803,7 +803,8 @@ dates that no rule knows stay, or went as guesses, and those with a scan or a pi
 - The information about the document and the tags for accessibility are always left out.
 
 Known faults of 0.6.2: status 6 comes often, also for lists of ordinary terms, whose words are read as
-names, and a short number can lead to a refusal when the file has the same figures as a measure. In some files a blank between two words of a line that was set anew is lost to the eye.
+names, and a short number can lead to a refusal when the file has the same figures as a measure. In some files a blank between two words of a line that was set anew is lost to the eye. On a slanted line that is drawn letter by letter and without blanks,
+a name can stay with status 0: at about 6 to 28 degrees all of it, and the message then says that it was found nowhere in the file; on a steeper line its first letters, and nothing is said.
 
 To choose by hand, let `pii` make a list, take lines out of it, and give it back. The list has places, not values:
 
