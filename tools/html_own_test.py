@@ -705,6 +705,13 @@ def main():
         for _ in range(40):
             deep = f"<div class=c>{deep}</div>"
         check("containers forty deep", "a" in places(boxes % ("@container (min-width:1px){.c{margin-left:1px}}", deep)))
+        # the containers are measured first; what there is to say about the text is said all the same, and once
+        plain = "<div class=c><p>a\U0010fffd</p></div><p>\U0010fffd\u1c5a"
+        told = []
+        for rules in ("", "@container (min-width:1px){p{margin-left:9px}}", "@container (min-width:9000px){p{margin-left:9px}}"):
+            r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=("<!DOCTYPE html><meta charset=utf-8>" + boxes % (rules, plain)).encode())
+            told.append((r.returncode, sorted(r.stderr.splitlines())))
+        check("containers: characters that no font has", told[0][0] == 6 and len(told[0][1]) == 2 and told[0] == told[1] == told[2], told)
         # a header and a footer from HTML: on every page, over what stands there, with its number and in its size
         (folder / "h.html").write_text("<div class='q' style='font-size:10px'>H <b class=pageNumber>x</b>/<b class='z totalPages'></b> <i class=title></i> <i class=date></i> <img src=no.png></div><div>")
         (folder / "f.html").write_text("<style>.q{color:red}</style><p style='font-size:12px;width:100%;text-align:right'>F<a href='https://example.com/a'>oot</a> &amp; <span class=pageNumber></span></p>")
