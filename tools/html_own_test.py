@@ -712,6 +712,25 @@ def main():
             r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=("<!DOCTYPE html><meta charset=utf-8>" + boxes % (rules, plain)).encode())
             told.append((r.returncode, sorted(r.stderr.splitlines())))
         check("containers: characters that no font has", told[0][0] == 6 and len(told[0][1]) == 2 and told[0] == told[1] == told[2], told)
+        # a container of a given size is as high as it is without its content, which is there to be put in its middle all the same
+        for how in ("center", "end"):
+            pair = [places(f"<style>@page{{size:600px 800px;margin:0}}body{{margin:0}}p{{margin:0}}div{{height:400px;padding:10px;align-content:{how};{kind}}}</style><div><p>one<p>two</div>after") for kind in ("container-type:size", "")]
+            check(f"align-content: {how} in a container", pair[0] == pair[1] and pair[0]["one"][1] > 150, pair)
+        # a letter of several glyphs is not cut in two at the start of a line: the same words with a break by hand stand at the same places
+        for text in ("\u0ba8\u0bbe\u0bb3\u0bcd \u0baa\u0bca\u0b99\u0bcd\u0b95\u0bb2\u0bcd \u0b95\u0bca\u0ba3\u0bcd\u0b9f\u0bbe\u0b9f\u0bcd\u0b9f\u0bae\u0bcd", "\u0e19\u0e49\u0e33 \u0e40\u0e01\u0e47\u0e1a \u0e17\u0e35\u0e48", "x\u0323\u0301 q\u0303\u0330w w\u0301"):
+            one, two, three = text.split()
+            pair = [places(f"<style>@page{{size:900px 800px;margin:0}}body{{margin:0;font:20px sans-serif}}p{{margin:0;width:190px}}</style><p>{one * 40}{gap}{two} {three}") for gap in (" ", "<br>")]
+            pair = [{w: x for w, x in found.items() if w in (two, three)} for found in pair]
+            check(f"glyphs of a letter stay together: {two}", pair[0] == pair[1], pair)
+        # what `overflow` says on the body is about the page: its margins still meet those of its content
+        pair = [places(f"<style>@page{{size:600px 800px;margin:0}}body{{margin:0;position:relative;{o}}}p{{margin:30px 0}}i{{position:absolute;top:100px}}</style><p>flow<i>placed</i>") for o in ("overflow:hidden", "")]
+        check("overflow of the body", pair[0] == pair[1], pair)
+        # upright text needs the room of its lines and not of their length
+        upright = "<style>@page{size:400px 600px;margin:0}body{margin:0}div{position:absolute;right:4px;top:20px;writing-mode:%s}</style><p>word<div>as long as the page is wide and a good deal longer than that, all in one line</div>"
+        plain = places("<style>@page{size:400px 600px;margin:0}body{margin:0}</style><p>word")
+        for mode in ("vertical-rl", "vertical-lr", "sideways-lr"):
+            found = places(upright % mode)
+            check(f"a page with {mode} keeps its size", found["word"] == plain["word"], (found["word"], plain["word"]))
         # a header and a footer from HTML: on every page, over what stands there, with its number and in its size
         (folder / "h.html").write_text("<div class='q' style='font-size:10px'>H <b class=pageNumber>x</b>/<b class='z totalPages'></b> <i class=title></i> <i class=date></i> <img src=no.png></div><div>")
         (folder / "f.html").write_text("<style>.q{color:red}</style><p style='font-size:12px;width:100%;text-align:right'>F<a href='https://example.com/a'>oot</a> &amp; <span class=pageNumber></span></p>")
