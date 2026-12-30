@@ -67,6 +67,8 @@ pub struct RowStream {
     counts: bool = false
     /// Pages at the left and at the right differ.
     sided: bool = false
+    /// See `front_of`.
+    front: (u32, u32, u32)
     /// What there is to say of the way in which the page was read.
     said: Notes
 }
@@ -118,6 +120,28 @@ priv fn free_row(d: Doc, first: u32, last: u32) -> u32 {
         n = d.nodes[n.to_u64()].next
     }
     found
+}
+
+/// What stands right before the table, and how many attributes the elements around it have. Something misplaced in a table goes in front of it, and a second
+/// `<body>` adds to the first: then pages that are written already would be others.
+priv fn front_of(d: Doc, table: u32) -> (u32, u32, u32) {
+    let before = d.nodes[table.to_u64()].prev
+    let count: u32 = 0
+    let n = table
+    while n != 0 {
+        count += d.nodes[n.to_u64()].b
+        n = d.nodes[n.to_u64()].parent
+    }
+    (before, if before != 0 { d.nodes[before.to_u64()].b } else { 0 }, count)
+}
+
+/// Whether the rows from `st.second` on can be told from the rest of the page, and that is as it was at first. Every piece of both readings is asked:
+/// if one row were on no page nobody would know.
+priv fn RowStream.is_sound(st: RowStream, r: RowReader) -> bool {
+    if front_of(r.parser.doc, st.given.node) != st.front {
+        return false
+    }
+    r.parser.row == 0 || r.is_apart(st.second) && only_rows(r.parser.doc, st.second, st.body)
 }
 
 /// Whether all nodes from `from` on stand in the body `body`: something misplaced in a table goes in front of it.
@@ -175,7 +199,8 @@ pub fn open_rows(d: [u8], options: PageOptions) -> Option<LongTable> needs { std
     }
     let shares: Vec<Option<RowShare>> = []
     if readers == 1 {
-        shares.push(rows.measure(text, mut reader, 0, 1))
+        // with files and fonts of its own as well: what cannot be had is told by the one that asks first, and that has to be the second reading
+        shares.push(measure_share(text, options, seed, read.kind, folders, font_rules, 0, 1))
     } else {
         let numbers: Vec<u64> = []
         for k in 0..readers {
@@ -247,7 +272,7 @@ priv fn begin_rows(text: [u8], options: PageOptions, seed: u64, kind: u8, folder
         return .None
     }
     fonts.add_faces(faces, loader, mut said)
-    let st = RowStream { base: 1.0 / options.scale.to_f64(), css, rules, loader, images: Images {}, fonts, info, given: GivenRows { node: table }, body, second, first_stop: stop, end: Doc { nodes: [], atoms: Atoms { starts: [], slots: [] } }, sided, said }
+    let st = RowStream { base: 1.0 / options.scale.to_f64(), css, rules, loader, images: Images {}, fonts, info, given: GivenRows { node: table }, body, second, first_stop: stop, end: Doc { nodes: [], atoms: Atoms { starts: [], slots: [] } }, sided, front: front_of(reader.parser.doc, table), said }
     .Some((st, reader))
 }
 
@@ -285,7 +310,7 @@ priv fn RowStream.measure(mut st: RowStream, text: [u8], mut reader: RowReader, 
     loop {
         let last = reader.parser.row == 0
         // all of them look at it: rows of another table cannot be dropped
-        if !last && (!reader.is_apart(st.second) || !only_rows(reader.parser.doc, st.second, st.body)) {
+        if !st.is_sound(reader) {
             return .None
         }
         if number % n == k {
@@ -396,6 +421,9 @@ priv fn RowStream.print(mut st: RowStream, text: [u8], options: PageOptions, see
     let turn = false
     let overlaid = framed
     loop {
+        if !st.is_sound(reader) {
+            return .None
+        }
         let doc = reader.so_far()
         doc.skipped_at = if skipped > 0 { st.second } else { 0 }
         doc.skipped = skipped
@@ -405,6 +433,8 @@ priv fn RowStream.print(mut st: RowStream, text: [u8], options: PageOptions, see
         }
         let found = Notes {}
         let styles = st.styles_of(mut doc, mut found)
+        // a file that cannot be had is told once, also when this piece is laid out again
+        merge_notes(mut said, found)
         let given = st.given.clone()
         if begin != 0 {
             given.breaks.push(begin)
@@ -412,8 +442,11 @@ priv fn RowStream.print(mut st: RowStream, text: [u8], options: PageOptions, see
                 given.breaks.push(st.second)
             }
         }
-        let l = lay_out_rows(doc, styles, st.images, mut st.fonts, mut found, LayoutOptions { zoom: st.base, base: st.base, stops: true }, given)
-        if l.wanted_zoom > 0.0 || l.too_long || l.columns_short || l.row_spots.len() == 0 {
+        let laid = Notes {}
+        st.fonts.waits = true
+        let l = lay_out_rows(doc, styles, st.images, mut st.fonts, mut laid, LayoutOptions { zoom: st.base, base: st.base, stops: true }, given)
+        // what layout has to say names pages, and their numbers are not known here
+        if laid.list.len() > 0 || l.wanted_zoom > 0.0 || l.too_long || l.columns_short || l.row_spots.len() == 0 {
             return .None
         }
         // the first page that is new
@@ -464,7 +497,9 @@ priv fn RowStream.print(mut st: RowStream, text: [u8], options: PageOptions, see
             }
         }
         turn = false
-        merge_notes(mut said, found)
+        let rest = Notes {}
+        st.fonts.tell_rest(mut rest)
+        merge_notes(mut said, rest)
         overlaid = overlaid || has_margin_boxes(styles)
         let own: Vec<u32> = Vec.filled(l.out.pages.len(), 0)
         for i in from..to {

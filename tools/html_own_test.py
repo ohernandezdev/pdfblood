@@ -747,6 +747,16 @@ def main():
                 pages = json.loads(run(args.binary, "words", "--json", folder / "o.pdf").stdout)["pages"]
                 seen.append((r.returncode, [[(w["text"], w["x0"], w["top"]) for w in p["words"]] for p in pages]))
             check(f"long table: {name}", seen[0][0] == seen[1][0] == 0 and len(seen[0][1]) == len(seen[1][1]) > 100 and all(same_words(a, b) for a, b in zip(seen[0][1], seen[1][1])), (seen[0][0], seen[1][0], len(seen[0][1]), len(seen[1][1])))
+        # what is wrong far down in a long table is said, and nothing is lost
+        for name, odd in (("a picture that is not there", "<tr><td><img src=no.png alt=gone><td>x<td>y"), ("text outside of the cells", "<tr><td>1</td>ASTRAY<td>x<td>y"), ("text in no cell", "<tr><td>1<tr>ASTRAY"),
+                          ("a character without a font", "<tr><td>1<td>\U0010fffd<td>y"), ("a second body", "<tr><td>1<td>x<td>y</table><body class=late>")):
+            for at in (40, 8990):
+                seen = []
+                for extra in ([], ["--tagged"]):
+                    r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", *extra, data=("<!DOCTYPE html><html lang=en><meta charset=utf-8><title>T</title><style>td{padding:2px}.late{font-size:9px}</style>" + head + "".join(plain[:at]) + odd + "".join(plain[at:])).encode())
+                    text = run(args.binary, "text", folder / "o.pdf").stdout
+                    seen.append((r.returncode, sorted(r.stderr.splitlines()), text.count(b"ASTRAY"), text.count(b"\f"), len(text.split())))
+                check(f"long table: {name}, row {at}", seen[0] == seen[1], seen)
         # a header and a footer from HTML: on every page, over what stands there, with its number and in its size
         (folder / "h.html").write_text("<div class='q' style='font-size:10px'>H <b class=pageNumber>x</b>/<b class='z totalPages'></b> <i class=title></i> <i class=date></i> <img src=no.png></div><div>")
         (folder / "f.html").write_text("<style>.q{color:red}</style><p style='font-size:12px;width:100%;text-align:right'>F<a href='https://example.com/a'>oot</a> &amp; <span class=pageNumber></span></p>")

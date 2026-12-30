@@ -44,6 +44,8 @@ pub struct Fonts {
     said: Vec<u32> = []
     /// The text is only measured, and what there is to say about it waits until it is laid out for good: each thing is said once.
     waits: bool = false
+    /// Such scripts that nothing was said of yet.
+    untold: Vec<u32> = []
 }
 
 /// Finds out where fonts are; opens none.
@@ -400,14 +402,37 @@ priv fn Fonts.find_scripts(mut f: Fonts, mut notes: Notes) {
         if script != past && script > 2 {
             past = script
             let answer = pdfblood.fonts.script_support(script)
-            if answer != 0 && !f.waits && !f.said.contains(script.to_u32()) {
+            if answer != 0 && !f.said.contains(script.to_u32()) {
+                if f.waits {
+                    if !f.untold.contains(script.to_u32()) {
+                        f.untold.push(script.to_u32())
+                    }
+                    continue
+                }
                 f.said.push(script.to_u32())
-                let name = pdfblood.fonts.script_name(script)
-                // letters in the wrong places can make other words
-                notes.add(if answer == 1 { .Unsupported } else { .Lost }, if answer == 1 { "text in the script $name breaks only at spaces, not between words" } else { "text in the script $name is not shaped as it should be; its letters may stand wrongly" }, "", 0)
+                tell_script(script, answer, mut notes)
             }
         }
     }
+}
+
+priv fn tell_script(script: u8, answer: u32, mut notes: Notes) {
+    let name = pdfblood.fonts.script_name(script)
+    // letters in the wrong places can make other words
+    notes.add(if answer == 1 { .Unsupported } else { .Lost }, if answer == 1 { "text in the script $name breaks only at spaces, not between words" } else { "text in the script $name is not shaped as it should be; its letters may stand wrongly" }, "", 0)
+}
+
+/// Says what has waited.
+pub fn Fonts.tell_rest(mut f: Fonts, mut notes: Notes) {
+    f.waits = false
+    for script in f.untold {
+        if !f.said.contains(script) {
+            f.said.push(script)
+            tell_script(script.to_u8(), pdfblood.fonts.script_support(script.to_u8()), mut notes)
+        }
+    }
+    f.untold.clear()
+    f.report_missing(mut notes)
 }
 
 /// Where lines may end, in the terms of the interface.

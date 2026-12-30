@@ -29,6 +29,7 @@ $CAP python3 -I tools/html_own_test.py
 $CAP blood build pdfblood.htmltree.main -o build/html_dump
 $CAP python3 -I tools/html_tree_test.py build/html_dump build/html-tree --show 3
 $CAP python3 -I tools/html_fuzz.py --cases 1500
+$CAP python3 -I tools/html_rows_fuzz.py --cases 60
 $CAP blood build pdfblood.htmlshort.main -o build/html_short
 $CAP python3 -I tools/html_short.py build/html_short --cases 40000
 $CAP blood build pdfblood.htmlstyle.main -o build/style_dump
