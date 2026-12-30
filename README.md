@@ -69,7 +69,7 @@ Tab completes commands, options and file names in bash, zsh, fish and PowerShell
 | `pdfblood` ... | What it gives |
 |---|---|
 | `read` | Markdown within a size limit, for agents: start here. `--find WORDS` searches |
-| `markdown` | headings, paragraphs, lists, tables and links to the web, in reading order |
+| `markdown` | headings, paragraphs, lists, tables, bold and italic, and links to the web, in reading order |
 | `tables` | tables, with lines or without; `--csv`, `--json` |
 | `text` | text, page by page; `--layout` keeps the places |
 | `words`, `chars` | words or characters with their boxes |
@@ -411,7 +411,7 @@ pdfimages) the start is counted; for the tools in Python, Java and JavaScript it
 - What the other commands make of a locked file is open, and they say so. Files over 1 GiB are not taken.
 - Forms: no XFA, and scripts are not run.
 - Linux (x86-64, arm64), macOS 15 or later on Apple silicon, Windows 10 or later (x86-64, tested on 10 and 11).
-- It is version 0.5.1, written in a language that is still pre-alpha.
+- It is version 0.5.2, written in a language that is still pre-alpha.
 
 Everything else is in the [reference](docs/reference.md), and what happens with damaged and hostile files in
 [robustness](docs/robustness.md).

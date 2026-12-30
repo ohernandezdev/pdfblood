@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes src/data/brotli.blood: the static dictionary and the word transformations of Brotli, from the text of RFC 7932.
+"""Writes pdfdata/src/brotli.blood: the static dictionary and the word transformations of Brotli, from the text of RFC 7932.
 
   python3 -I scripts/gen_brotli_data.py [--cache DIR]
 """
@@ -49,11 +49,11 @@ def main() -> None:
     if len(rows) != 121 or len(out) != 648 or zlib.crc32(out) != 0x3D965F81:
         sys.exit(f"the transformations are not those of the standard: {len(rows)}, {len(out)} bytes")
     packed = zlib.compress(words, 9)
-    source = HEADER + "namespace pdfblood\n\n/// The dictionary of Brotli (RFC 7932, appendix A), deflated.\n"
+    source = HEADER + "namespace pdfdata\n\n/// The dictionary of Brotli (RFC 7932, appendix A), deflated.\n"
     source += byte_const("BROTLI_WORDS", packed).replace("const ", "pub const ", 1)
     source += "\n/// The word transformations (appendix B): text before, a zero, the kind, text after, a zero.\n"
     source += byte_const("BROTLI_TRANSFORMS", bytes(out)).replace("const ", "pub const ", 1)
-    (ROOT / "src" / "data" / "brotli.blood").write_text(source)
+    (ROOT / "pdfdata" / "src" / "brotli.blood").write_text(source)
     print(f"{len(packed)} bytes of dictionary, {len(out)} of transformations")
 
 

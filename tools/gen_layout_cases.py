@@ -362,9 +362,35 @@ def beside_lines():
     return [p]
 
 
+def scan_face():
+    """Two columns under a scan, as programs that read scans write them: every word by itself in a typewriter's face, made as wide as it is in the picture."""
+    p = Page()
+    p.text(180, 60, "HARBOURS 145", 9, "F3")
+    for x, tag in ((54, "Left"), (224, "Right")):
+        for i, line in enumerate(prose(tag, 40, 46)):
+            words = line.split()
+            # a proportional face: narrow and wide letters, and lines that fill the column
+            wide = [sum(0.28 if c in "iljt.,f" else 0.8 if c in "mw" else 0.5 for c in w) * 6.5 for w in words]
+            gap = (161 - sum(wide)) / max(len(words) - 1, 1) if len(line) > 36 else 2.2
+            at = x
+            for w, across in zip(words, wide):
+                p.ops.append(f"BT /F3 6.5 Tf {100 * across / (len(w) * 3.9):.2f} Tz 1 0 0 1 {at:.2f} {792 - 80 - 8 * i} Tm ({w}) Tj ET")
+                at += across + gap
+    return [p]
+
+
+def typed_columns():
+    """A listing in a typewriter's face, each line with its remark beside it."""
+    p = Page()
+    for i in range(12):
+        p.text(54, 80 + 12 * i, f"load r{i}, [base + {i * 8}]".ljust(30) + f"; remark{i} says what the line is for", 10, "F3")
+    return [p]
+
+
 CASES = {"M1-two-columns": two_columns, "M2-side-box": side_box, "M3-open-table": open_table, "M4-headings": headings,
          "M5-initial": initial, "M6-turned": turned, "M18-turned-long": turned_long, "M7-odd-sizes": odd_sizes, "M8-framed-table": framed_table, "M9-drawn-letters": drawn_letters,
-         "M10-running-down": running_down, "M11-set-under": set_under, "M12-titles": titles, "M13-named-sections": named_sections, "M14-numbered-notes": numbered_notes, "M15-tiers": tiers, "M16-shadow": shadow, "M17-beside-lines": beside_lines}
+         "M10-running-down": running_down, "M11-set-under": set_under, "M12-titles": titles, "M13-named-sections": named_sections, "M14-numbered-notes": numbered_notes, "M15-tiers": tiers, "M16-shadow": shadow, "M17-beside-lines": beside_lines,
+         "M19-scan-face": scan_face, "M20-typed-columns": typed_columns}
 
 if __name__ == "__main__":
     out = Path(sys.argv[1] if len(sys.argv) > 1 else "tests/cases")

@@ -304,8 +304,8 @@ def _settings(settings: Mapping[str, object]) -> Key:
     return tuple(out)
 
 
-def _links(which: str) -> Key:
-    return () if which == "web" else ("--links", which)
+def _marks(links: str, emphasis: bool) -> Key:
+    return (() if links == "web" else ("--links", links)) + (() if emphasis else ("--no-emphasis",))
 
 
 class Page:
@@ -427,10 +427,10 @@ class Page:
         self._result(value)
         return cast(Optional[int], value.get("continues_page"))
 
-    def extract_markdown(self, table_settings: Optional[TableSettings] = None, *, links: str = "web") -> str:
+    def extract_markdown(self, table_settings: Optional[TableSettings] = None, *, links: str = "web", emphasis: bool = True) -> str:
         """Headings, paragraphs, lists and tables as Markdown. `links` is `"web"` (with mail and telephones), `"all"` for those to
-        pages of the file too, or `"none"`."""
-        return cast(str, self._get("markdown", *_links(links), *_settings(table_settings or {})))
+        pages of the file too, or `"none"`. Without `emphasis` bold and italic text has no stars."""
+        return cast(str, self._get("markdown", *_marks(links, emphasis), *_settings(table_settings or {})))
 
     @property
     def links(self) -> List[Link]:
@@ -530,9 +530,9 @@ class PDF:
         """The links of every page, and the bookmarks."""
         return cast(Links, json_of(self._command("links", "--json")))
 
-    def extract_markdown(self, table_settings: Optional[TableSettings] = None, *, links: str = "web") -> str:
-        """All pages as one Markdown text, with a `<!-- page 2 -->` before each page after the first. `links` as for a page."""
-        return self._command("markdown", *_links(links), *_settings(table_settings or {})).decode("utf-8")
+    def extract_markdown(self, table_settings: Optional[TableSettings] = None, *, links: str = "web", emphasis: bool = True) -> str:
+        """All pages as one Markdown text, with a `<!-- page 2 -->` before each page after the first. `links` and `emphasis` as for a page."""
+        return self._command("markdown", *_marks(links, emphasis), *_settings(table_settings or {})).decode("utf-8")
 
 
 def mark_of(found: os.stat_result) -> Mark:

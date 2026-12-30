@@ -18,6 +18,9 @@ pub struct Draft {
     colored: u8 = 0
     /// Lists of the background, in the order of LIST_ numbers; put together when all is known.
     lists: [Span; 8] = [Span {}, Span {}, Span {}, Span {}, Span {}, Span {}, Span {}, Span {}]
+    /// `display: -webkit-box`, and `-webkit-box-orient: vertical`.
+    old_box: bool = false
+    upright: bool = false
     line_bits: u8 = 0
     line_style: LineStyle = LineStyle.Solid
     line_color: Option<u32> = Option.None
@@ -117,7 +120,7 @@ priv fn side_of(prop: u32) -> u64 {
 pub fn is_inherited(prop: u32) -> bool {
     match prop {
         W_COLOR | W_FONT_FAMILY | W_FONT_SIZE | W_FONT_WEIGHT | W_FONT_STYLE | W_FONT_STRETCH | W_FONT_VARIANT_CAPS | W_FONT_VARIANT_NUMERIC | W_FONT_VARIANT_LIGATURES | W_FONT_FEATURE_SETTINGS | W_FONT_KERNING | W_LINE_HEIGHT => true
-        W_LETTER_SPACING | W_WORD_SPACING | W_TEXT_ALIGN | W_TEXT_ALIGN_LAST | W_TEXT_INDENT | W_WHITE_SPACE | W_WHITE_SPACE_COLLAPSE | W_TEXT_WRAP_MODE | W_TEXT_WRAP_STYLE | W_TEXT_TRANSFORM | W_WORD_BREAK | W_OVERFLOW_WRAP | W_LINE_BREAK | W_HYPHENS | W_ACCENT_COLOR | W_TAB_SIZE | W_WRITING_MODE => true
+        W_LETTER_SPACING | W_WORD_SPACING | W_TEXT_ALIGN | W_TEXT_ALIGN_LAST | W_TEXT_INDENT | W_WHITE_SPACE | W_WHITE_SPACE_COLLAPSE | W_TEXT_WRAP_MODE | W_TEXT_WRAP_STYLE | W_TEXT_TRANSFORM | W_WORD_BREAK | W_OVERFLOW_WRAP | W_LINE_BREAK | W_HYPHENS | W_ACCENT_COLOR | W_TAB_SIZE | W_WRITING_MODE | W_TEXT_FILL_COLOR => true
         W_DIRECTION | W_VISIBILITY | W_WIDOWS | W_ORPHANS | W_BORDER_COLLAPSE | W_BORDER_SPACING | W_CAPTION_SIDE | W_EMPTY_CELLS | W_LIST_STYLE_TYPE | W_LIST_STYLE_POSITION | W_LIST_STYLE_IMAGE | W_QUOTES | W_TEXT_SHADOW | W_TEXT_UNDERLINE_OFFSET => true
         W_FILL | W_STROKE | W_FILL_OPACITY | W_STROKE_OPACITY | W_FILL_RULE | W_CLIP_RULE | W_STROKE_WIDTH | W_STROKE_LINECAP | W_STROKE_LINEJOIN | W_STROKE_MITERLIMIT | W_STROKE_DASHARRAY | W_STROKE_DASHOFFSET | W_TEXT_ANCHOR | W_MARKER_START | W_MARKER_MID | W_MARKER_END | W_PAINT_ORDER => true
         _ => false
@@ -712,7 +715,56 @@ priv fn Draft.set_one(mut d: Draft, prop: u32, css: Css, mut r: Span, z: Sizing,
     let next = css.solid(r.from + 1, r.to)
     match prop {
         // ------------------------------------------------ the box
-        W_DISPLAY => d.style.display = read_display(css, mut r)?
+        W_DISPLAY => {
+            d.old_box = word == W_WEBKIT_BOX || word == W_WEBKIT_INLINE_BOX
+            d.style.display = read_display(css, mut r)?
+        }
+        W_BOX_ORIENT => {
+            r.from = next
+            d.upright = match word {
+                W_VERTICAL | W_BLOCK_AXIS => true
+                W_HORIZONTAL | W_INLINE_AXIS => false
+                _ => return .None
+            }
+        }
+        W_CONTAINER_TYPE => {
+            d.box.room = 0
+            while r.from < r.to {
+                match read_word(css, mut r) {
+                    W_NORMAL | W_SCROLL_STATE => {}
+                    W_INLINE_SIZE => d.box.room = ROOM_WIDTH
+                    ATTR_SIZE => d.box.room = ROOM_BOTH
+                    _ => return .None
+                }
+            }
+            d.touched |= TOUCHED_BOX
+        }
+        W_CONTAINER_NAME => {
+            d.box.names = styles.room_names.len().to_u32()
+            if !read_word_if(css, mut r, W_NONE) {
+                while r.from < r.to {
+                    let t = css.token(r.from)
+                    if t.kind != .Ident || t.word is W_AND | W_OR | W_NOT | W_NONE {
+                        return .None
+                    }
+                    styles.room_names.push(std.text.from_utf8_lossy(css.name(t)))
+                    r.from = css.solid(r.from + 1, r.to)
+                }
+            }
+            d.box.name_count = styles.room_names.len().to_u32() - d.box.names
+            d.touched |= TOUCHED_BOX
+        }
+        W_LINE_CLAMP => {
+            d.box.clamp = 0
+            if !read_word_if(css, mut r, W_NONE) && !read_word_if(css, mut r, W_AUTO) {
+                let n = read_whole(css, mut r, z)?
+                if n < 1 {
+                    return .None
+                }
+                d.box.clamp = n.to_u32()
+            }
+            d.touched |= TOUCHED_BOX
+        }
         W_CLIP => {
             // the usual way to hide words from all but screen readers; a clip that leaves something is not supported
             if word == W_AUTO {
@@ -1003,6 +1055,11 @@ priv fn Draft.set_one(mut d: Draft, prop: u32, css: Css, mut r: Span, z: Sizing,
         // ------------------------------------------------ the font
         W_COLOR => {
             d.text.color = read_color(css, mut r, Sizing { color: parent.color, ..z })?
+            d.touched |= TOUCHED_TEXT
+        }
+        W_TEXT_FILL_COLOR => {
+            // as a word it stays the colour of whoever inherits it
+            d.text.fill = if read_word_if(css, mut r, W_CURRENTCOLOR) { .None } else { .Some(read_color(css, mut r, z)?) }
             d.touched |= TOUCHED_TEXT
         }
         W_FONT_FAMILY => {
@@ -1788,14 +1845,19 @@ priv fn Draft.set_one(mut d: Draft, prop: u32, css: Css, mut r: Span, z: Sizing,
             d.touched |= TOUCHED_ITEM
         }
         W_GRID_TEMPLATE_COLUMNS | W_GRID_TEMPLATE_ROWS | W_GRID_AUTO_COLUMNS | W_GRID_AUTO_ROWS => {
-            if word == W_SUBGRID || word == W_MASONRY {
+            if word == W_MASONRY || word == W_SUBGRID && prop is W_GRID_AUTO_COLUMNS | W_GRID_AUTO_ROWS {
                 r.from = r.to
                 return .Some(.Unsupported)
             }
+            let sub = word == W_SUBGRID
             let from = styles.tracks.len().to_u32()
             let names = styles.grid_names.len().to_u32()
             if word == W_NONE {
                 r.from = next
+            } else if sub {
+                r.from = next
+                let line: u32 = 1
+                read_line_names(css, mut r, z, mut styles, mut atoms, mut line, 0)?
             } else {
                 let line: u32 = 1
                 read_tracks(css, mut r, z, mut styles, mut atoms, mut line, 0)?
@@ -1809,12 +1871,14 @@ priv fn Draft.set_one(mut d: Draft, prop: u32, css: Css, mut r: Span, z: Sizing,
                     d.item.column_count = count
                     d.item.column_names = names
                     d.item.column_name_count = name_count
+                    d.item.sub_columns = sub
                 }
                 W_GRID_TEMPLATE_ROWS => {
                     d.item.rows = from
                     d.item.row_count = count
                     d.item.row_names = names
                     d.item.row_name_count = name_count
+                    d.item.sub_rows = sub
                 }
                 W_GRID_AUTO_COLUMNS => {
                     d.item.auto_columns = from
@@ -2179,6 +2243,50 @@ priv fn read_track_size(css: Css, mut r: Span, z: Sizing, mut styles: Styles, mu
     let s = read_box_size(css, mut r, Sizing { quirks: false, ..z }, false, mut styles)?
     if s.kind == .None { .None } else { .Some(s) }
 }
+
+/// The names of the lines of a subgrid: `[a] [b c] repeat(3, [d])`.
+priv fn read_line_names(css: Css, mut r: Span, z: Sizing, mut styles: Styles, mut atoms: Atoms, mut line: u32, depth: u64) -> Option<()> {
+    while r.from < r.to {
+        let t = css.token(r.from)
+        if t.kind == .OpenSquare {
+            let end = css.skip(r.from, r.to)
+            for i in r.from + 1..end {
+                let n = css.token(i)
+                if n.kind == .Ident {
+                    styles.grid_names.push(GridName { name: css.exact(n, mut atoms), line })
+                }
+            }
+            line += 1
+            r.from = css.solid(end, r.to)
+        } else if t.kind == .Function && t.word == W_REPEAT && depth == 0 {
+            let inside = read_inside(css, mut r)
+            if read_word_if(css, mut inside, W_AUTO_FILL) {
+                // how often depends on the grid around; once is right for the usual single line
+                if !read_sign(css, mut inside, ',') {
+                    return .None
+                }
+                read_line_names(css, mut inside, z, mut styles, mut atoms, mut line, 1)?
+                continue
+            }
+            let n = read_whole(css, mut inside, z)?
+            if n < 1 || !read_sign(css, mut inside, ',') {
+                return .None
+            }
+            for _ in 0..std.num.min(n.to_u64(), MOST_TRACKS) {
+                let again = inside
+                if styles.grid_names.len() < MOST_LINE_NAMES {
+                    read_line_names(css, mut again, z, mut styles, mut atoms, mut line, 1)?
+                }
+            }
+        } else {
+            return if t.kind == .Delim && t.flag == '/' { .Some(()) } else { .None }
+        }
+    }
+    .Some(())
+}
+
+/// Names of lines that a page may give in all its lists.
+const MOST_LINE_NAMES: u64 = 1_000_000
 
 /// Reads tracks up to the end of `r` or a slash, and the names of the lines between them. `line` is the number of the next line.
 priv fn read_tracks(css: Css, mut r: Span, z: Sizing, mut styles: Styles, mut atoms: Atoms, mut line: u32, depth: u64) -> Option<()> {

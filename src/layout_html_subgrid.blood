@@ -1,0 +1,188 @@
+// Grids whose tracks are those of the grid around them: `subgrid` (CSS Grid Layout 2, chapter 9).
+//
+// What stands in a subgrid counts as if it stood in the grid around, with the edges of the subgrid added where it touches them: so the
+// tracks fit all of it. Once they have their sizes the subgrid gets their places, and lays out what is in it by those.
+namespace pdfblood.html
+
+/// What a subgrid knows of the tracks around it.
+pub struct GivenTracks {
+    /// How many it covers, and the gaps between them.
+    columns: i64 = 0
+    rows: i64 = 0
+    gap_x: f64 = 0.0
+    gap_y: f64 = 0.0
+    /// Where they begin and end, against its content box, once that is known.
+    across: Vec<(f64, f64)> = []
+    down: Vec<(f64, f64)> = []
+}
+
+/// Whether the columns (else the rows) of a box are those of the grid that it is an item of.
+pub fn Layout.is_sub(l: Layout, s: Styles, b: u32, columns: bool) -> bool {
+    let box = l.boxes[b.to_u64()]
+    if box.kind != .Grid || box.style == 0 || box.flags & LAY_OUT != 0 || box.parent == 0 || l.boxes[box.parent.to_u64()].kind != .Grid {
+        return false
+    }
+    let it = s.item(l.style(s, b))
+    if columns { it.sub_columns } else { it.sub_rows }
+}
+
+pub fn Layout.given_for(l: Layout, b: u32) -> GivenTracks {
+    match l.given_of.lookup(b) {
+        .Some(k) => l.given[k.to_u64()].clone()
+        .None => GivenTracks {}
+    }
+}
+
+priv fn Layout.give(mut l: Layout, b: u32, given: GivenTracks) {
+    // what was laid out by other tracks is of no use any more
+    l.kept_first[b.to_u64()] = 0
+    if l.given_of.lookup(b) is .Some(k) {
+        l.given[k.to_u64()] = given.clone()
+    } else {
+        l.given_of.insert(b, l.given.len().to_u32())
+        l.given.push(given.clone())
+    }
+}
+
+/// Tells the subgrids among the items how many tracks they cover.
+pub fn Layout.tell_spans(mut l: Layout, s: Styles, items: Vec<GridItem>, gap_x: f64, gap_y: f64) -> bool {
+    let any = false
+    for x in items {
+        if l.is_sub(s, x.box, true) || l.is_sub(s, x.box, false) {
+            any = true
+            l.give(x.box, GivenTracks { columns: x.c1 - x.c0, rows: x.r1 - x.r0, gap_x, gap_y })
+        }
+    }
+    any
+}
+
+/// Margin, border and padding of a subgrid at the start and the end of an axis; `rtl` is the direction of the grid around.
+priv fn Layout.sub_edges(l: Layout, s: Styles, b: u32, room: f64, columns: bool, rtl: bool) -> (f64, f64) {
+    let m = plain_margins(s, l.style(s, b), room)
+    let f = l.frame(s, b, room)
+    if !columns {
+        return (m.top + f.top(), m.bottom + f.border.bottom + f.padding.bottom)
+    }
+    let left = m.left + f.left()
+    let right = m.right + f.border.right + f.padding.right
+    if rtl { (right, left) } else { (left, right) }
+}
+
+/// Counts what the items `inner` of a subgrid need as needs of the grid around it, in which the subgrid is `x`.
+priv fn lift(x: GridItem, inner: Vec<GridItem>, columns: bool, start: f64, end: f64, more: f64, mut out: Vec<GridItem>) {
+    let from = if columns { x.c0 } else { x.r0 }
+    let count = if columns { x.c1 - x.c0 } else { x.r1 - x.r0 }
+    for y in inner {
+        let a = if columns { y.c0 } else { y.r0 }
+        let z = if columns { y.c1 } else { y.r1 }
+        // a gap of its own that is wider than the one around takes half of the difference from each track beside it
+        let extra = (if a == 0 { start } else { more }) + if z == count { end } else { more }
+        let lifted = GridItem {
+            minimum: std.f64.max(y.minimum + extra, 0.0),
+            edges: std.f64.max(y.edges + extra, 0.0),
+            whole: if y.whole > 0.0 { std.f64.max(y.whole + extra, 0.0) } else { 0.0 },
+            least: std.f64.max(y.least + extra, 0.0),
+            most: std.f64.max(y.most + extra, 0.0),
+            ..y
+        }
+        if columns {
+            lifted.c0 = from + a
+            lifted.c1 = from + z
+        } else {
+            lifted.r0 = from + a
+            lifted.r1 = from + z
+        }
+        out.push(lifted)
+    }
+    // its edges need room in the first and the last track, also when nothing is in it
+    for (at, v) in if count == 1 { [(from, start + end), (from, 0.0)] } else { [(from, start), (from + count - 1, end)] } {
+        let room = std.f64.max(v, 0.0)
+        let bare = GridItem { minimum: room, least: room, most: room, edges: room, free: false, whole: 0.0, ..x }
+        if columns {
+            bare.c0 = at
+            bare.c1 = at + 1
+        } else {
+            bare.r0 = at
+            bare.r1 = at + 1
+        }
+        out.push(bare)
+    }
+}
+
+/// What the columns of a grid need, with the items of its subgrids in place of those.
+pub fn Layout.flat_columns(mut l: Layout, s: Styles, b: u32, items: Vec<GridItem>, gap: f64) -> Vec<GridItem> {
+    let out: Vec<GridItem> = []
+    let rtl = s.text(l.style(s, b)).rtl
+    for i in 0..items.len() {
+        let x = items[i]
+        if !l.is_sub(s, x.box, true) {
+            l.grid_column_needs(s, mut x)
+            out.push(x)
+            continue
+        }
+        let own = l.gap_across(s, x.box, UNSET)
+        let shape = l.grid_shape(s, x.box, UNSET, UNSET, own, 0.0)
+        let _ = l.tell_spans(s, shape.items, own, 0.0)
+        let inner = l.flat_columns(s, x.box, shape.items, own)
+        let (start, end) = l.sub_edges(s, x.box, UNSET, true, rtl)
+        lift(x, inner, true, start, end, (own - gap) / 2.0, mut out)
+    }
+    out
+}
+
+/// The gaps of a grid; a subgrid that says nothing of them has those around it.
+pub fn Layout.gap_across(l: Layout, s: Styles, b: u32, room: f64) -> f64 {
+    let it = s.item(l.style(s, b))
+    if it.column_gap.kind == .None && l.is_sub(s, b, true) { l.given_for(b).gap_x } else { gap_of(s, it.column_gap, room) }
+}
+
+pub fn Layout.gap_down(l: Layout, s: Styles, b: u32, tall: f64) -> f64 {
+    let it = s.item(l.style(s, b))
+    if it.row_gap.kind == .None && l.is_sub(s, b, false) { l.given_for(b).gap_y } else { gap_of(s, it.row_gap, tall) }
+}
+
+/// The tracks `from..to` of a grid as a subgrid sees them that begins `start` after the first and ends `end` before the end of the last.
+priv fn seen_tracks(starts: Vec<f64>, ends: Vec<f64>, from: u64, to: u64, start: f64, end: f64, more: f64) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    let origin = starts[from] + start
+    let last = std.f64.max(ends[to - 1] - end - origin, 0.0)
+    for k in from..to {
+        let a = if k == from { 0.0 } else { starts[k] - origin + more }
+        let z = if k + 1 == to { last } else { ends[k] - origin - more }
+        out.push((a, std.f64.max(z, a)))
+    }
+    out
+}
+
+/// Gives a subgrid its columns, and the width that they make.
+pub fn Layout.give_columns(mut l: Layout, s: Styles, mut x: GridItem, area: f64, cols: Vec<f64>, ends: Vec<f64>, gap: f64, rtl: bool) {
+    let given = l.given_for(x.box)
+    let (start, end) = l.sub_edges(s, x.box, area, true, rtl)
+    given.across = seen_tracks(cols, ends, x.c0.to_u64(), x.c1.to_u64(), start, end, (l.gap_across(s, x.box, area) - gap) / 2.0)
+    l.give(x.box, given)
+    // it fills its area, whatever it says of its width
+    let m = plain_margins(s, l.style(s, x.box), area)
+    x.w = std.f64.max(area - m.across(), 0.0)
+    x.x = if rtl { m.right } else { m.left }
+}
+
+/// Gives a subgrid its rows, and lays it out by them.
+pub fn Layout.give_rows(mut l: Layout, s: Styles, mut x: GridItem, area_w: f64, rows: Vec<f64>, ends: Vec<f64>, gap: f64) {
+    let given = l.given_for(x.box)
+    let (start, end) = l.sub_edges(s, x.box, area_w, false, false)
+    given.down = seen_tracks(rows, ends, x.r0.to_u64(), x.r1.to_u64(), start, end, (l.gap_down(s, x.box, UNSET) - gap) / 2.0)
+    l.give(x.box, given)
+    let m = plain_margins(s, l.style(s, x.box), area_w)
+    let area = ends[(x.r1 - 1).to_u64()] - rows[x.r0.to_u64()]
+    x.frag = l.lay(s, x.box, Ask { room: area_w, w: x.w, h: std.f64.max(area - m.down(), 0.0), tall: area })
+    x.y = m.top
+}
+
+/// What the items of the subgrid `x` need of the rows around it, once its width is known.
+pub fn Layout.flat_rows(mut l: Layout, s: Styles, x: GridItem, area: f64, gap: f64, mut out: Vec<GridItem>) {
+    let frame = l.frame(s, x.box, area)
+    let set = l.grid_columns(s, x.box, std.f64.max(x.w - frame.across(), 0.0), UNSET)
+    let inner = l.grid_rows(s, x.box, mut set)
+    let (start, end) = l.sub_edges(s, x.box, area, false, false)
+    lift(x, inner, false, start, end, (set.gap_y - gap) / 2.0, mut out)
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes src/data/safe_words.blood: words that name nobody. They are those that the Code of Federal Regulations writes in small
+"""Writes pdfdata/src/safe_words.blood: words that name nobody. They are those that the Code of Federal Regulations writes in small
 letters, which is the language of offices, banks, schools and medicine, and the names of medicines in the National Drug Code Directory
 of the Food and Drug Administration. Both are works of the federal government of the United States and free of copyright there
 (17 U.S.C. 105).
@@ -74,9 +74,9 @@ def main() -> None:
             medicines.update(w.lower() for key in ("PROPRIETARYNAME", "NONPROPRIETARYNAME") for w in re.findall("[A-Za-z]{4,}", row.get(key) or ""))
     words |= {word for word, n in medicines.items() if n >= 3 and word not in people}
     starts, steps = table(words, 1024, 27, 12)
-    pathlib.Path("src/data/safe_words.blood").write_text(f'''// Written by scripts/gen_word_data.py from the Code of Federal Regulations (govinfo.gov) and the National Drug Code Directory (fda.gov).
+    pathlib.Path("pdfdata/src/safe_words.blood").write_text(f'''// Written by scripts/gen_word_data.py from the Code of Federal Regulations (govinfo.gov) and the National Drug Code Directory (fda.gov).
 // Do not edit.
-namespace pdfblood
+namespace pdfdata
 
 /// {len(words)} words that name nobody.
 pub const SAFE_STARTS: [u8; {len(starts)}] = b"{literal(starts)}"

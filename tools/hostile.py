@@ -344,6 +344,16 @@ def repeated_work() -> dict[str, bytes]:
     far = b"9" * 40 + b".0"
     out["far-first-char"] = one_page(b"BT /F1 9 Tf (ab) Tj ET", b"<< /Font << /F1 6 0 R >> >>", [b"<< /Type /Font /Subtype /TrueType /BaseFont /A /FirstChar %s /Widths [1 2 3] /Encoding << /Differences [%s /a /b] >> >>" % (far, far)])
     out["far-cid-widths"] = one_page(b"BT /F1 9 Tf (ab) Tj ET", b"<< /Font << /F1 6 0 R >> >>", [type0.replace(b"/ToUnicode 5 0 R ", b"").replace(b"CIDFontType0", b"CIDFontType0 /W [%s [1 2 3] %s %s 4]" % (far, far, far))])
+    # one paragraph in which every other word is bold or italic, and every other one a link
+    faces = b" ".join(b"/%s << /Type /Font /Subtype /Type1 /BaseFont /%s >>" % f for f in ((b"R", b"Helvetica"), (b"B", b"Helvetica-Bold"), (b"I", b"Helvetica-Oblique")))
+    words, links = [], []
+    for i in range(60_000):
+        x, y = 16 + i % 200 * 2.9, 780 - i // 200 * 1.25
+        words.append(b"BT /%s 1 Tf %.2f %.2f Td (ab) Tj ET" % ((b"B", b"R", b"I", b"R")[i % 4], x, y))
+        if i % 2:
+            links.append(b"<< /Subtype /Link /Rect [%.2f %.2f %.2f %.2f] /A << /S /URI /URI (https://e.example/%d) >> >>" % (x, y - 0.2, x + 2.3, y + 1, i))
+    page = b"<< /Type /Page /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << %s >> >> /Annots [%s] >>" % (faces, b" ".join(links))
+    out["bold-and-links-by-turns"] = pdf([catalog, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>", page, stream(b"\n".join(words))])
     return out
 
 
