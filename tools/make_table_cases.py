@@ -778,5 +778,17 @@ def passages() -> None:
     write("A38-passages", *pages)
 
 
-for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills, bare, notes, words, drawn, parts_in_grid, halves, skewed, half_drawn, flat, spaced, passages):
+def signs() -> None:
+    """A row of drawn boxes with nothing but a sign in each, over an empty one: a line of a form, and no table."""
+    p = Page()
+    for y in (700, 676):
+        for x in (200, 276, 352, 428):
+            for a, b in (((x, y), (x + 76, y)), ((x, y + 20), (x + 76, y + 20)), ((x, y), (x, y + 20)), ((x + 76, y), (x + 76, y + 20))):
+                p.rule(*a, *b)
+            if y == 700:
+                p.text(x + 4, y + 6, "=")
+    write("A39-signs", p)
+
+
+for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills, bare, notes, words, drawn, parts_in_grid, halves, skewed, half_drawn, flat, spaced, passages, signs):
     case()
