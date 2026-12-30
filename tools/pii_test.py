@@ -11,9 +11,10 @@ import sys
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from cli_test import BIN, ROOT, pdf, stream  # noqa: E402
+from cli_test import BIN, pdf, stream  # noqa: E402
+from processes import MADE  # noqa: E402
 
-WORK = ROOT / "build" / "pii"
+WORK = MADE / "pii"
 failures: list[str] = []
 checks = 0
 

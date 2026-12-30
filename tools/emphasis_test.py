@@ -6,9 +6,9 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from processes import BIN, ROOT
+from processes import BIN, MADE
 
-WORK = ROOT / "build" / "emphasis"
+WORK = MADE / "emphasis"
 passed = 0
 FONTS = {"R": "/BaseFont /Helvetica", "B": "/BaseFont /Helvetica-Bold", "I": "/BaseFont /Helvetica-Oblique", "Z": "/BaseFont /Helvetica-BoldOblique",
          "W": "/BaseFont /Plain /FontDescriptor << /Type /FontDescriptor /FontName /Plain /Flags 32 /FontWeight 700 >>",

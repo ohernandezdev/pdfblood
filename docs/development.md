@@ -6,7 +6,8 @@ Needs the Blood compiler named in `.blood-version` and Clang 16 or later.
 scripts/build.sh          # writes ./pdfblood
 scripts/test.sh           # what a pull request has to pass: needs nothing but Python 3, takes a minute or two
 scripts/setup.sh          # Python packages for comparison and the public test files (pinned digests)
-scripts/check.sh          # types, lints, tests, damaged input, parity with pdfplumber, and the examples in the README
+scripts/check.sh          # types, lints, tests, damaged input, parity with pdfplumber, and the examples in the README: what a release needs
+scripts/check.sh --changed    # of that, what the files ask for that differ from origin/main; --plan says which that is, and why
 scripts/bench.sh          # speed and peak memory, file by file, against pdfplumber on its own test files
 scripts/check_python.sh   # the Python package: types, tests, the examples of docs/python.md; check.sh runs it too
 scripts/check_node.sh     # the library of the npm package: types, tests, the examples of docs/node.md; needs Node.js 22. check.sh runs it too
@@ -19,6 +20,15 @@ scripts/package_test_places.sh   # and the npm packages in Next.js, Cloudflare W
 
 The scripts use the compiler in `PDFBLOOD_BLOOD_HOME` when that is set, and put `PDFBLOOD_RUN_PREFIX` (a memory or CPU
 limiter) in front of heavy commands.
+
+## The check
+
+`tools/check.py` runs the steps of `scripts/check.sh` beside each other, as many as `--threads` and `--memory` allow, each with a folder of its own for what it writes. Two tables in it say all there is to
+know: `STEPS` has every step, what it needs and what it takes; `SOURCES` has which of them a changed file asks for. A file that no row names asks for all of them, and so does what every command shares. The
+first step compares the second table with the sources, and fails when one uses what another has and the row does not say so.
+
+What a step gave stands in `build/check/last`: its log, and its status with the commit. The verdict is made from those files alone. A step that failed, one without a result and one that ran on other
+sources are all failures, and a choice of steps is never called the whole; `tools/check_test.py` tries each of these. `--share NAME` lets several calls work on one run, `--verdict NAME` says what came of it.
 
 `scripts/gen_data.py` rewrites the tables under `pdfdata/src/` from their publishers' files. The tables are a package of their own, `pdfdata`, that may do nothing: no files, no
 network, no programs. The two are the workspace that `workspace.blood` names, with the version of the compiler.

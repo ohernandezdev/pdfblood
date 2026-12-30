@@ -15,9 +15,9 @@ import time
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from processes import BIN, ROOT, WINDOWS, end, end_softly, go_on, may_link, pause, processes, second_process
+from processes import BIN, MADE, WINDOWS, end, end_softly, go_on, may_link, pause, processes, second_process
 
-WORK = ROOT / "build" / "cli"
+WORK = MADE / "cli"
 
 
 def pdf(objects: list[bytes], trailer: bytes = b"") -> bytes:

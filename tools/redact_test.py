@@ -22,10 +22,10 @@ import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from pdf_reader import Pdf, Ref  # noqa: E402
-from processes import BIN, ROOT  # noqa: E402
+from processes import BIN, MADE  # noqa: E402
 
 # groups that are named can run beside others
-WORK = ROOT / "build" / "-".join(["redact", *sys.argv[1:2]])
+WORK = MADE / "-".join(["redact", *sys.argv[1:2]])
 failures = []
 A = ("Jane Roe", "123-45-6789")
 B = ("Maximilian Featherstonehaugh", "987-65-4321")

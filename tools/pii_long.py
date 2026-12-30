@@ -21,7 +21,8 @@ import threading
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from cli_test import BIN, ROOT, pdf, stream  # noqa: E402
+from cli_test import pdf, stream  # noqa: E402
+from processes import BIN, ROOT  # noqa: E402
 
 PERSON = b"Patient Name: Marisol Vandermeer, DOB 03/14/1962, SSN 219-09-9998, MRN 5518204"
 SIGNS = [*"-./,:;#*_&'\"+=|@%~^()[]{}<>!?$\\", "", " ", "--", " - ", "- ", ". ", ", ", ": ", ".-", "-/", "\u00a0", "\u2013"]

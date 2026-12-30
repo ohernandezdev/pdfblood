@@ -15,7 +15,8 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from cli_test import BIN, ROOT, pdf, stream  # noqa: E402
+from cli_test import pdf, stream  # noqa: E402
+from processes import BIN, ROOT  # noqa: E402
 
 TRACE = ROOT / "build" / "pii_trace"
 PIECES = """Social Security No. SSN: # (mm/dd/yyyy) DOB Date of Birth MRN Account Number Acct. routing Card visa IBAN GB82 WEST DE89 Medicare 1EG4 TE5 MK73 NPI DEA License plate VIN

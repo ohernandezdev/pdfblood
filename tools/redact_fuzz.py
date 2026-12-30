@@ -91,7 +91,7 @@ def main():
     p.add_argument("files", nargs="*")
     o = p.parse_args()
     if not o.files:
-        folder = made.ROOT / "build" / "redact-fuzz"
+        folder = made.MADE / "redact-fuzz"
         folder.mkdir(parents=True, exist_ok=True)
         made.WORK = folder
         for name, build in made.DOCUMENTS.items():

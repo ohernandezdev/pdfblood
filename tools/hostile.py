@@ -12,6 +12,7 @@ which must stay under 1 GB together and give the same output as one job.
   hostile.py --mutants 40    more mutations per file
   hostile.py --part bombs    one part: oss-fuzz, bombs, small, pictures, annotations, smaller, cuts
   hostile.py --part bombs --share 1/4   the first of four shares of the bombs, which take the longest
+  hostile.py --part bombs --commands pii,redact   only with these commands
   hostile.py --files 100     cut and mutate a seeded sample of that many files
 """
 
@@ -30,7 +31,7 @@ import time
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from processes import BIN, ROOT, WINDOWS, measured
+from processes import BIN, MADE, ROOT, WINDOWS, measured
 
 if not WINDOWS:
     import resource
@@ -688,13 +689,18 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", default=BIN)
     parser.add_argument("--corpus", default=str(ROOT / "corpus"))
-    parser.add_argument("--work", default=str(ROOT / "build" / "hostile"))
+    parser.add_argument("--work", default=str(MADE / "hostile"))
     parser.add_argument("--mutants", type=int, default=8)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--files", type=int, default=0, help="how many corpus files to cut and mutate; 0 is all")
     parser.add_argument("--part", choices=["oss-fuzz", "bombs", "small", "pictures", "annotations", "smaller", "cuts"], help="only this part")
     parser.add_argument("--share", default="1/1", help="K/N: with --part bombs, only the K-th of N shares; all at once with the last")
+    parser.add_argument("--commands", help="with --part bombs or oss-fuzz, only these commands, with commas between")
     args = parser.parse_args()
+    if args.commands:
+        unknown = set(args.commands.split(",")) - {c[0] for c in COMMANDS}
+        if unknown or args.part not in ("bombs", "oss-fuzz"):
+            parser.error(f"no command {', '.join(sorted(unknown))}" if unknown else "--commands goes with --part bombs or oss-fuzz")
     share, shares = map(int, args.share.split("/"))
 
     corpus = pathlib.Path(args.corpus)
@@ -732,9 +738,12 @@ def main() -> None:
     def wanted(part: str) -> bool:
         return args.part in (None, part)
 
+    def asked(commands: list[list[str]]) -> list[list[str]]:
+        return [c for c in commands if not args.commands or c[0] in args.commands.split(",")]
+
     if wanted("oss-fuzz"):
         for p in sorted(p for p in corpus.rglob("*.pdf") if "from-oss-fuzz" in p.parts):
-            check(str(p.relative_to(corpus)), p)
+            check(str(p.relative_to(corpus)), p, asked(COMMANDS))
         print(f"oss-fuzz done: {count} runs, {len(fails)} failures", flush=True)
 
     scratch = work / "input.pdf"
@@ -746,7 +755,8 @@ def main() -> None:
         del data
         for path in paths[share - 1 :: shares]:
             # the ones that take the whole budget of work need not take it ten times
-            check(f"bomb:{path.stem}", path, COMMANDS[:1] + COMMANDS[2:3] if path.stem.startswith("pages-share") else COMMANDS[:2] + COMMANDS[3:4] if path.stem.startswith("crowded") else COMMANDS)
+            tried = COMMANDS[:1] + COMMANDS[2:3] if path.stem.startswith("pages-share") else COMMANDS[:2] + COMMANDS[3:4] if path.stem.startswith("crowded") else COMMANDS
+            check(f"bomb:{path.stem}", path, asked(tried))
         print(f"bombs done: {count} runs, {len(fails)} failures", flush=True)
         whole = [p for p in paths if p.stem != "pages-share-many-chars"]
         last = share == shares

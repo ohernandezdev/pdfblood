@@ -21,9 +21,9 @@ import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from pdf_reader import Name, Parser, Pdf, Ref  # noqa: E402
-from processes import BIN, ROOT, WINDOWS, named_check, second_process  # noqa: E402
+from processes import BIN, MADE, ROOT, WINDOWS, named_check, second_process  # noqa: E402
 
-WORK = ROOT / "build" / "lock"
+WORK = MADE / "lock"
 LOCKED = ROOT / "tests" / "locked"
 WORD = "una clave ñ larga"
 STRONG = "correct horse battery staple"
