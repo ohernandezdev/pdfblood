@@ -2809,8 +2809,8 @@ priv fn down_columns(lines: LineRuns) -> Vec<u32> {
     down
 }
 
-/// The slanted letters of a page along their lines, whichever way those lean. Which way that is, each letter tells by
-/// where the one drawn before or behind it stands.
+/// The slanted letters of a page along their lines, whichever way those lean. Which way that is, the page says for most of them, and
+/// others tell by where the one drawn before or behind them stands.
 @inline(never)
 priv fn slanted_order(chars: [Char]) -> Vec<u32> {
     let list: Vec<u32> = []
@@ -2846,6 +2846,12 @@ priv fn slanted_order(chars: [Char]) -> Vec<u32> {
             lean = own
         }
         let c = chars[list[k].to_u64()]
+        if slanted_place(c) is .Some(p) {
+            // the page says how it is turned; the way to the middle of the next letter is another one where the two differ in width
+            lean = p.0
+            places.push((std.f64.round(p.0 / 10.0), p.1, p.2))
+            continue
+        }
         let x = (c.x0 + c.x1) * 0.5
         let y = (c.top + c.bottom) * 0.5
         let a = lean / 57.29577951308232
@@ -2987,10 +2993,18 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
                 a.1 = b.0
             }
             if c.direction == 4 && last.direction == 4 {
-                // their boxes overlap, and are as high as they are long and wide together
-                let (dx, dy) = step_between(last, c)
-                l.apart = l.apart || dx * dx + dy * dy > 0.5625
-                l.near = l.near && dx * dx + dy * dy <= 0.5625
+                let parted = if slanted_gap(last, c) is .Some(gap) {
+                    // as on a line across the page, and drawn letter by letter without its blanks a line has nothing else between its words
+                    let wide = gap > 1.0 / 6.0 || gap > NARROW_BLANK && gap > usual + NARROW_BLANK || gap < 0.0 - OVERLAP
+                    usual = std.f64.max(gap, 0.0)
+                    wide
+                } else {
+                    // their boxes overlap, and are as high as they are long and wide together
+                    let (dx, dy) = step_between(last, c)
+                    dx * dx + dy * dy > 0.5625
+                }
+                l.apart = l.apart || parted
+                l.near = l.near && !parted
                 l.linked = l.linked && l.near
                 // scans that lean have a string for each word, and a narrow blank behind a narrow letter is no longer than a letter
                 l.apart = l.apart || show_of(page, before) != show_of(page, i.to_u64()) && in_a_string(page, before) && in_a_string(page, i.to_u64())

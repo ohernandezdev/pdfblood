@@ -8,6 +8,7 @@ the repository after building ./pdfblood; words choose groups, such as `twins pl
 
 import base64
 import json
+import math
 import pathlib
 import os
 import random
@@ -614,6 +615,53 @@ def test_slanted():
     data = bytes_of("slanted.out.pdf")
     check("slanted", b"jane" not in data and b"roe" not in data and b"dear" in data, data[:600])
     check("slanted: the mark tells nothing", b"enough to guess" not in r.stderr and b"roughly how long" not in r.stderr, r.stderr)
+
+
+def test_slanted_letters():
+    """Each letter a string of its own and no blank in the file: only the gaps along the slanted line say where a word ends."""
+    wide = {"J": 0.5, "R": 0.722, "D": 0.722, "B": 0.667, "r": 0.333, "i": 0.222, "l": 0.222, "t": 0.278, "s": 0.5, "k": 0.5, "c": 0.5, "y": 0.5, "w": 0.722, "m": 0.833, " ": 0.278, ".": 0.278, "I": 0.278, "M": 0.833}
+
+    def line(text, turn, size=14):
+        cos, sin, at, out = math.cos(math.radians(turn)), math.sin(math.radians(turn)), 0.0, []
+        for c in text:
+            if c != " ":
+                out.append(f"BT /H {size} Tf {cos:.5f} {sin:.5f} {-sin:.5f} {cos:.5f} {200 + at * cos:.3f} {400 + at * sin:.3f} Tm ({c}) Tj ET")
+            at += size * wide.get(c, 0.556)
+        return "\n".join(out)
+
+    for turn in (*range(-60, 65, 5), 3, 8, 28, 100, 200):
+        for before, after in (("Dear", "and others"), ("Report of", "for the board"), ("Signed by", "")):
+            name = f"slanted letters {turn} {after}"
+            page_doc(line(f"{before} {A[0]} {after}", turn)).write("letters.pdf")
+            # a line that climbs a little is read in pieces, and a name at the end of one may be asked about; it has to go all the same
+            r = run("redact", "letters.pdf", "-o", "letters.out.pdf", "--force", "--text", A[0])
+            check(f"{name}: status", r.returncode == 0 or r.returncode == 6 and abs(turn) == 5 and b"beginning of a longer one" in r.stderr, (r.returncode, r.stderr[-300:]))
+            left = run("chars", "letters.out.pdf", "--json").stdout
+            left = "".join(sorted(c["text"] for page in json.loads(left)["pages"] for c in page["chars"] if c["text"].strip()))
+            check(name, left == "".join(sorted((before + after).replace(" ", ""))), left)
+        # a longer word is not the name
+        page_doc(line("Dear Jane Roebuck and others", turn)).write("longer.pdf")
+        r = run("redact", "longer.pdf", "-o", "longer.out.pdf", "--force", "--text", A[0])
+        left = run("chars", "longer.pdf" if r.returncode == 6 or not (WORK / "longer.out.pdf").exists() else "longer.out.pdf", "--json").stdout
+        check(f"slanted letters {turn}: a longer word stays", sum(len(page["chars"]) for page in json.loads(left)["pages"]) == 24, (r.returncode, r.stderr[-300:], left[:200]))
+    # along a circle, each letter turned a little further
+    for radius in (60, 300, -150):
+        for begin in (0, 60, 200):
+            at, out, text = 0.0, [], f"Report of {A[0]} and others"
+            for c in text:
+                w = 14 * wide.get(c, 0.556)
+                a = math.radians(begin) - (at + w / 2) / radius
+                x = 250 + radius * (math.cos(a + math.pi / 2) - math.cos(math.radians(begin) + math.pi / 2)) - w / 2 * math.cos(a)
+                y = 400 + radius * (math.sin(a + math.pi / 2) - math.sin(math.radians(begin) + math.pi / 2)) - w / 2 * math.sin(a)
+                if c != " ":
+                    out.append(f"BT /H 14 Tf {math.cos(a):.5f} {math.sin(a):.5f} {-math.sin(a):.5f} {math.cos(a):.5f} {x:.3f} {y:.3f} Tm ({c}) Tj ET")
+                at += w
+            page_doc("\n".join(out)).write("curve.pdf")
+            redact(f"on a curve {radius} {begin}", "curve.pdf", "curve.out.pdf", "--text", A[0])
+            left = run("chars", "curve.out.pdf", "--json").stdout
+            left = "".join(sorted(c["text"] for page in json.loads(left)["pages"] for c in page["chars"] if c["text"].strip()))
+            check(f"on a curve {radius} {begin}", left == "".join(sorted("Reportofandothers")), left)
+
 
 
 def test_page_end():
