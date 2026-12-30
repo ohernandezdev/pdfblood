@@ -152,6 +152,9 @@ NOT_XML = [
     ("no version", '<?xml version="1.0" ', "<?xml "),
     ("the name space of the parts", 'ReusableAggregateBusinessInformationEntity:100"', 'ReusableAggregateBusinessInformationEntity:101"'),
     ("the name space of a value", 'UnqualifiedDataType:100"', 'UnqualifiedDataType:1"'),
+    ("the other name space of values, for all", 'UnqualifiedDataType:100"', 'QualifiedDataType:100"'),
+    ("the other name space of values, for one", '<u:DateTimeString format="102">20260305</u:DateTimeString>', '<q:DateTimeString xmlns:q="urn:un:unece:uncefact:data:standard:QualifiedDataType:100" format="102">20260305</q:DateTimeString>'),
+    ("the one date that is in that space", "<r:SpecifiedTradeSettlementPaymentMeans>", '<r:InvoiceReferencedDocument><r:FormattedIssueDateTime><u:DateTimeString format="102">20260301</u:DateTimeString></r:FormattedIssueDateTime></r:InvoiceReferencedDocument><r:SpecifiedTradeSettlementPaymentMeans>'),
     ("one element elsewhere", "<r:TypeCode>380</r:TypeCode>", "<c:TypeCode>380</c:TypeCode>"),
 ]
 
@@ -306,6 +309,9 @@ def main() -> None:
             assert old in INVOICE, old
             code, seen, said = bill(INVOICE.replace(old, new, 1))
             check(f"XML that others refuse: {name}", code == 4 and not out.exists() and "nothing was written" in said, (code, said))
+
+        code, seen, said = bill(INVOICE.replace("<r:SpecifiedTradeSettlementPaymentMeans>", '<r:InvoiceReferencedDocument><r:IssuerAssignedID>1</r:IssuerAssignedID><r:FormattedIssueDateTime><q:DateTimeString xmlns:q="urn:un:unece:uncefact:data:standard:QualifiedDataType:100" format="102">20260301</q:DateTimeString></r:FormattedIssueDateTime></r:InvoiceReferencedDocument><r:SpecifiedTradeSettlementPaymentMeans>', 1))
+        check("the date of another invoice where it belongs", code == 0, said)
 
         # what the page says and what the XML says, more closely
         code, seen, said = bill(INVOICE, SHEET.replace("5. März 2026", "03/05/2026"))
