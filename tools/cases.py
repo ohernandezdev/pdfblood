@@ -763,6 +763,9 @@ def engine_cases() -> None:
     for name in ("E62-open-dictionary", "E63-open-array"):
         code, out, err = run(name, "text")
         check(f"{name} says that something is missing", code == 6 and "kept" in out and "damaged_stream" in err, (code, out, err))
+    text("E64-names-false", "Rocket and Spacecraft")
+    text("E65-names-few", "RSac")
+    text("E66-names-true", "Rocket and Spacecraft")
     text("E60-glyph-codes", "Rocket and Spacecraft")
     text("E58-font-outside", "Rocket and Spacecraft")
     text("E35-no-content", "", "")

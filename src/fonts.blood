@@ -760,15 +760,42 @@ priv fn Font.program_codes(mut f: Font, mut doc: Document, program: u32, all: bo
     if known.numbered {
         return
     }
+    let _ = doc.spend(ENTRY_WORK * 256)
+    let new = Font {}
+    new.codes = Vec.filled(256, Piece { at: NO_TEXT, len: 0 })
+    let taken: Vec<(u64, Vec<u8>)> = []
+    // a letter in place of another one
+    let others: u64 = 0
+    let before: Vec<(u32, f64)> = []
+    let after: Vec<(u32, f64)> = []
     for (code, glyph) in known.codes(data.view_of()) ?? [] {
         let k = code.to_u64()
         if k < 256 && !listed[k] && (all || f.codes[k].at == NO_TEXT) {
             let name = known.name_of(data.view_of(), glyph)
-            f.set_from_name(k, name.view_of(), false)
-            names[k] = name
+            new.set_from_name(k, name.view_of(), false)
+            let (old, drawn) = (f.single_char(k) ?? 0, new.single_char(k) ?? 0)
+            before.push((old, f.widths[k]))
+            after.push((drawn, f.widths[k]))
+            others += if old != drawn && is_plain(old) && is_plain(drawn) { 1 } else { 0 }
+            taken.push((k, name))
         }
     }
-    let _ = doc.spend(ENTRY_WORK * 256)
+    // some programs name their glyphs falsely, with letters that stand at their own codes. The widths have to say which is right
+    if others > 0 {
+        let proof = likeness(after)
+        if proof < 0.49 || proof <= likeness(before) {
+            return
+        }
+    }
+    for (k, name) in move taken {
+        f.set_from_name(k, name.view_of(), false)
+        names[k] = name
+    }
+}
+
+/// A letter or a figure of the basic alphabet.
+priv fn is_plain(c: u32) -> bool {
+    plain_letter(c) || c >= 0x30 && c <= 0x39
 }
 
 /// Names that are one letter and a number in decimals: `C82` is the character 82, `g36` the glyph 36 of a font in the usual order.

@@ -45,6 +45,31 @@ def inline(entries: bytes, data: bytes) -> bytes:
     return b"q 100 0 0 10 72 640 cm BI %s ID " % entries + data + b"\nEI Q\n"
 
 
+def compact(names: dict[int, str]) -> bytes:
+    """A program in the compact format (CFF) of empty glyphs, which gives each code a glyph with the name of a character."""
+    def index(items: list[bytes]) -> bytes:
+        if not items:
+            return b"\0\0"
+        ends = [1]
+        for item in items:
+            ends.append(ends[-1] + len(item))
+        return struct.pack(">HB", len(items), 2) + b"".join(struct.pack(">H", e) for e in ends) + b"".join(items)
+
+    def number(n: int) -> bytes:
+        return b"\x1d" + struct.pack(">i", n)
+
+    # the standard strings begin with the characters of ASCII, in their order
+    charset = b"\0" + b"".join(struct.pack(">H", ord(c) - 31) for c in names.values())
+    encoding = struct.pack("BB", 0, len(names)) + bytes(names)
+    glyphs = index([b"\x0e"] * (len(names) + 1))
+    head = b"\1\0\4\2" + index([b"Own"])
+    top = len(index([bytes(4 * 5 + 5 + 4)]))
+    at = len(head) + top + 2 + 2
+    places = (at, at + len(charset), at + len(charset) + len(encoding), at + len(charset) + len(encoding) + len(glyphs))
+    entries = number(places[0]) + b"\x0f" + number(places[1]) + b"\x10" + number(places[2]) + b"\x11" + number(0) + number(places[3]) + b"\x12"
+    return head + index([entries]) + index([]) + index([]) + charset + encoding + glyphs
+
+
 def main() -> None:
     before, after = line(700, b"before"), line(600, b"after")
     # samples that look like the end of the image and the beginning of something else
@@ -302,6 +327,21 @@ def main() -> None:
     write("E60-glyph-codes", line(700, b"".join(b"\\%03o" % (ord(c) - 29) for c in "Rocket and Spacecraft")),
           {5: b"<< /Type /Font /Subtype /Type1 /BaseFont /Own /FirstChar 3 /LastChar 97 /Widths [%s] /Encoding << /Differences [%s] >> >>"
            % (b" ".join(b"%d" % helvetica.get(chr(k), 0) for k in range(32, 127)), " ".join(f"{ord(c) - 29} /g{ord(c) - 29}" for c in letters).encode())})
+
+    # the program of a font names its glyphs, and the file gives no encoding: letters at their own codes with false names, true names
+    # for letters at other codes, and signs of formulas in place of letters
+    def own(names: dict[int, str], widths: dict[int, int]) -> dict[int, bytes]:
+        first, last = min(names), max(names)
+        return {5: b"<< /Type /Font /Subtype /Type1 /BaseFont /Own /FirstChar %d /LastChar %d /Widths [%s] /FontDescriptor 6 0 R >>"
+                % (first, last, b" ".join(b"%d" % widths.get(k, 0) for k in range(first, last + 1))),
+                6: b"<< /Type /FontDescriptor /FontName /Own /Flags 4 /FontFile3 7 0 R >>", 7: stream(compact(names), b"/Subtype /Type1C")}
+    plain = sorted(letters)
+    turned = {ord(c): plain[(i + 5) % len(plain)] for i, c in enumerate(plain)}
+    write("E64-names-false", line(700, b"Rocket and Spacecraft"), own(turned, {ord(c): helvetica[c] for c in plain}))
+    few = {ord(c): plain[(i + 5) % 6] for i, c in enumerate(plain[1:7])}
+    write("E65-names-few", line(700, b"".join(plain[1:7][i].encode() for i in (0, 1, 2, 3))), own(few, {k: helvetica[chr(k)] for k in few}))
+    moved = {33 + i: c for i, c in enumerate(plain)}
+    write("E66-names-true", line(700, b"".join(b"\\%03o" % (33 + plain.index(c)) for c in "Rocket and Spacecraft")), own(moved, {k: helvetica[c] for k, c in moved.items()}))
 
     # a font that is not in the file and does not say what its glyphs are, in the usual order by its widths
     places = sorted((ord(c) - 29, w) for c, w in helvetica.items())
