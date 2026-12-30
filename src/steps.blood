@@ -1,0 +1,330 @@
+// What a page is made of, operator by operator: kept with `Document.keeps_steps` for whoever puts marks into the content (tag_marks.blood).
+// Each character of the page knows the step that showed it.
+namespace pdfblood
+
+/// Shows text; paints a path; draws a picture, one written into the content too; paints a shading.
+pub const STEP_TEXT: u8 = 0
+pub const STEP_PATH: u8 = 1
+pub const STEP_IMAGE: u8 = 2
+pub const STEP_SHADE: u8 = 3
+/// Draws a form, whose own steps follow.
+pub const STEP_FORM: u8 = 4
+/// `BT` and `ET`, which marks have to stand both inside or both outside of.
+pub const STEP_BEGIN: u8 = 5
+pub const STEP_END: u8 = 6
+/// Marked content that is there already begins and ends.
+pub const STEP_OPEN: u8 = 7
+pub const STEP_CLOSE: u8 = 8
+
+/// In `ContentStep.inner` of marked content: it says nothing that is still needed, or stays as it is; from 2 on it is written as
+/// `PageContent.sayings` has it.
+pub const MARK_GOES: u32 = 0
+pub const MARK_STAYS: u32 = 1
+
+/// In `Char.step`: the character comes from an annotation of the page, whose place in the list follows.
+pub const NOTE_STEP: u32 = 0x8000_0000
+const NO_PATH: u32 = 0xffffffff
+
+@derive(Copy)
+pub struct ContentStep {
+    kind: u8
+    /// Of a path, how it is painted, as in `Shape`.
+    paint: u8 = 0
+    /// Marked by the file itself as no part of the text.
+    aside: bool = false
+    /// Which of `PageContent.visits` it is in.
+    visit: u32
+    /// Its bytes in that stream, with those of its operands.
+    from: u32
+    to: u32
+    /// It stands in marked content of some kind.
+    marked: bool = false
+    /// It shows characters that are not blank.
+    letters: bool = false
+    /// Of a picture, its object; of a form, the visit that it begins; of marked content, what becomes of it. Of text, with which string of its array it begins: an
+    /// array with wide gaps in it is a step for each part.
+    inner: u32 = 0
+    /// Of a path: how many of its parts are curves or slanted lines, and how many parts it has.
+    curves: u32 = 0
+    parts: u32 = 0
+    /// What clipping leaves of a picture or a path, in output coordinates; empty when nothing is seen.
+    box: Box4 = Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+}
+
+/// One reading of a stream: that of the page, which is the first, or that of a form each time it is drawn.
+@derive(Copy)
+pub struct ContentVisit {
+    /// The visit that drew it, and with which step.
+    parent: u32
+    step: u32
+    /// Which of `PageContent.streams` it reads.
+    data: u32
+    /// The number of its object, 0 for the page or a form that is none; and the resources it is read with.
+    form: u32
+    resources: u32
+}
+
+/// Notes the operator in `start..end`, whose word starts at `at` and has `n` letters, before it is carried out.
+@inline(never)
+pub fn Interpreter.note_step(mut it: Interpreter, d: [u8], start: u64, at: u64, end: u64, floor: u64, mut doc: Document, resources: u32, mut page: PageContent) {
+    let n = end - at
+    let a = d[at]
+    let b = if n > 1 { d[at + 1] } else { 0 }
+    let kind: u8 = STEP_TEXT
+    let from = start
+    let inner: u32 = 0
+    if n == 1 {
+        match a {
+            'm' | 'l' | 'c' | 'v' | 'y' | 'h' => {
+                it.path_at = std.num.min(it.path_at, start.to_u32())
+                return
+            }
+            'n' => {
+                it.path_at = NO_PATH
+                return
+            }
+            'S' | 's' | 'f' | 'F' | 'B' | 'b' => kind = STEP_PATH
+            '\'' | '"' => {}
+            _ => return
+        }
+    } else if n == 2 {
+        if a == 'r' && b == 'e' {
+            it.path_at = std.num.min(it.path_at, start.to_u32())
+            return
+        }
+        if a == 'T' && (b == 'j' || b == 'J') {
+            kind = STEP_TEXT
+        } else if b == '*' && (a == 'f' || a == 'B' || a == 'b') {
+            kind = STEP_PATH
+        } else if a == 'D' && b == 'o' {
+            kind = STEP_IMAGE
+        } else if a == 'B' && b == 'I' {
+            it.inline_at = at.to_u32()
+            return
+        } else if a == 'I' && b == 'D' {
+            kind = STEP_IMAGE
+            from = it.inline_at.to_u64()
+        } else if a == 's' && b == 'h' {
+            kind = STEP_SHADE
+        } else if a == 'B' && b == 'T' {
+            kind = STEP_BEGIN
+        } else if a == 'E' && b == 'T' {
+            kind = STEP_END
+        } else {
+            return
+        }
+    } else if n == 3 && d[at + 2] == 'C' {
+        if a == 'B' && (b == 'M' || b == 'D') {
+            kind = STEP_OPEN
+            inner = it.kept_mark(d, start, at, b == 'D', floor, mut doc, resources, mut page)
+        } else if a == 'E' && b == 'M' {
+            kind = STEP_CLOSE
+            if it.beside.len() > 0 && it.beside[it.beside.len() - 1] == it.marks {
+                it.beside.truncate(it.beside.len() - 1)
+            }
+        } else {
+            return
+        }
+    } else {
+        return
+    }
+    if kind == STEP_PATH {
+        from = std.num.min(from, it.path_at.to_u64())
+        it.path_at = NO_PATH
+    }
+    let step = ContentStep { kind, visit: it.reading, from: from.to_u32(), to: end.to_u32(), inner, aside: it.beside.len() > 0, marked: it.marks > 0 }
+    if kind == STEP_SHADE && !it.is_off() {
+        let clip = it.clips[it.state.clip.to_u64()]
+        if clip.x1 > clip.x0 && clip.y1 > clip.y0 {
+            step.box = page.geometry.output(clip.x0, clip.y0, clip.x1, clip.y1)
+        }
+    }
+    page.steps.push(step)
+    it.step = page.steps.len().to_u32()
+    it.strings = 0
+}
+
+/// The next string of an array is shown. After a gap as wide as one between words it is a step of its own, as it can stand in another
+/// column.
+@inline(never)
+pub fn Interpreter.next_string(mut it: Interpreter, apart: bool, mut page: PageContent) {
+    let n = page.steps.len()
+    if apart && it.strings > 0 && n > 0 {
+        page.steps.push(ContentStep { inner: it.strings, ..page.steps[n - 1] })
+        it.step = page.steps.len().to_u32()
+    }
+    it.strings += 1
+}
+
+/// What becomes of marked content that is there. Layers stay. What says how something is read stays without the rest; the numbers of
+/// tags that are gone, and names of elements, go.
+@inline(never)
+priv fn Interpreter.kept_mark(mut it: Interpreter, d: [u8], start: u64, at: u64, listed: bool, floor: u64, mut doc: Document, resources: u32, mut page: PageContent) -> u32 {
+    let n = it.operands.len()
+    if n < floor + (if listed { 2 } else { 1 }) {
+        return MARK_GOES
+    }
+    let tag = it.operands[n - if listed { 2 } else { 1 }]
+    if tag.kind != OPERAND_NAME {
+        return MARK_GOES
+    }
+    if same_bytes(it.name_at(tag), "Artifact") {
+        // `open_mark` has not counted it yet
+        it.beside.push(it.marks + 1)
+        return MARK_GOES
+    }
+    if !listed {
+        return MARK_GOES
+    }
+    if same_bytes(it.name_at(tag), "OC") {
+        return MARK_STAYS
+    }
+    let value = it.operands[n - 1]
+    let broken = doc.broken_hits
+    let list: u32 = 0
+    if value.kind == OPERAND_NAME {
+        let name = it.name_at(value).to_vec()
+        let all = doc.get(resources, "Properties")
+        if doc.spend(doc.objs.dict_len(all)) {
+            let entry = resource(mut doc, resources, "Properties", name.view_of())
+            list = doc.resolve(entry)
+        }
+    } else if value.kind == OPERAND_OTHER {
+        let from = std.bytes.find(d[..at], start, at, b"<<")
+        if from < at {
+            let p = Parser.new(from)
+            list = p.value(d[..at], mut doc.objs)
+        }
+    }
+    let said: Vec<u8> = []
+    for key in ["ActualText", "Alt", "E"] {
+        let words = doc.get(list, key)
+        if doc.objs.kind(words) == .Text && doc.objs.bytes(words).len() > 0 {
+            put_key(mut said, key)
+            put_string(mut said, doc.objs.bytes(words))
+        }
+    }
+    if said.len() > 0 {
+        let words = doc.get(list, "Lang")
+        if doc.objs.kind(words) == .Text {
+            put_key(mut said, "Lang")
+            put_string(mut said, doc.objs.bytes(words))
+        }
+    }
+    doc.broken_hits = broken
+    if said.len() == 0 {
+        return MARK_GOES
+    }
+    page.sayings.push(said)
+    page.sayings.len().to_u32() + 1
+}
+
+/// Notes where the path in hand was painted: the shapes from `first` on.
+@inline(never)
+pub fn Interpreter.note_step_shapes(it: Interpreter, first: u64, paint: u8, mut page: PageContent) {
+    let at = page.steps.len() - 1
+    let s = page.steps[at]
+    s.paint = paint
+    let clip = it.clips[it.state.clip.to_u64()]
+    let area = page.geometry.output(clip.x0, clip.y0, clip.x1, clip.y1)
+    for i in first..page.shapes.len() {
+        let shape = page.shapes[i]
+        // a line as thin as a hair is seen
+        let half: f64 = if paint & PAINT_STROKE != 0 { 0.5 * std.f64.max(shape.width.to_f64(), 0.1) } else { 0.0 }
+        let box = Box4 { x0: std.f64.max(shape.x0 - half, area.x0), y0: std.f64.max(shape.top - half, area.y0), x1: std.f64.min(shape.x1 + half, area.x1), y1: std.f64.min(shape.bottom + half, area.y1) }
+        if box.x1 < box.x0 || box.y1 < box.y0 {
+            continue
+        }
+        s.box = if s.parts == 0 { box } else { union_of(s.box, box) }
+        s.parts += 1
+        s.curves += if shape.kind == SHAPE_CURVE || shape.kind == SHAPE_LINE && shape.x1 - shape.x0 > 1.0 && shape.bottom - shape.top > 1.0 { 1 } else { 0 }
+    }
+    page.steps[at] = s
+}
+
+/// In `PageContent.font_uses`: letters of the font are painted, and some of its codes stand for nothing that is known.
+pub const FONT_SEEN: u8 = 1
+pub const FONT_UNKNOWN: u8 = 2
+
+/// Notes what the fonts of the page are used for, and which steps show letters, before anything is taken out of it.
+@inline(never)
+pub fn PageContent.note_uses(mut page: PageContent) {
+    for c in page.chars {
+        let t: [u8] = page.text.view_of()[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()]
+        // a sign for private use is one that is known, though nobody can read it; `unread` has those
+        let none = t.len() > 0 && (t[0] == 0 || t[0] == '(' && !readable_text(t) || t.len() >= 3 && t[0] == 0xef && t[1] == 0xbb && t[2] == 0xbf || t.len() >= 3 && t[0] == 0xef && t[1] == 0xbf && t[2] >= 0xbd)
+        let use: u8 = (if c.shade & CHAR_UNSEEN == 0 { FONT_SEEN } else { 0 }) | (if none { FONT_UNKNOWN } else { 0 })
+        let known = page.font_uses.lookup(c.font) ?? 0
+        if known | use != known {
+            page.font_uses.insert(c.font, known | use)
+        }
+        if c.step != 0 && c.step & NOTE_STEP == 0 && t.len() > 0 && !is_blank(t) {
+            page.steps[(c.step - 1).to_u64()].letters = true
+        }
+    }
+}
+
+/// Where a character stands, for finding the links over it.
+@derive(Copy)
+pub struct StepSpot {
+    x: f32
+    y: f32
+    step: u32
+}
+
+/// What a page keeps of its content while it is arranged.
+pub struct PageTrace {
+    steps: Vec<ContentStep>
+    visits: Vec<ContentVisit>
+    streams: Vec<Vec<u8>>
+    sayings: Vec<Vec<u8>>
+    shown: Map<u64, bool>
+    font_uses: Map<u32, u8>
+    looped: bool
+    unread: Vec<OcrArea>
+    looks: Vec<StepLook> = []
+    spots: Vec<StepSpot> = []
+    /// How the page was turned to be read, and its box and size then.
+    turn: u8 = 0
+    box: Box4
+    width: f64 = 0.0
+    height: f64 = 0.0
+}
+
+/// Takes from a page what its steps are, with what its characters look like. To be called once what nobody sees is gone from it and it was
+/// turned by `turn`; `width` and `height` are what it had before.
+@inline(never)
+pub fn PageContent.take_trace(mut page: PageContent, fonts: FontStore, turn: u8, width: f64, height: f64) -> PageTrace {
+    let t = PageTrace {
+        steps: std.mem.take(mut page.steps), visits: std.mem.take(mut page.visits), streams: std.mem.take(mut page.streams), sayings: std.mem.take(mut page.sayings),
+        shown: std.mem.take(mut page.shown), font_uses: std.mem.take(mut page.font_uses), looped: page.looped, unread: std.mem.take(mut page.unread), box: page.geometry.box,
+        turn, width: page.geometry.width, height: page.geometry.height,
+    }
+    if turn != 0 {
+        for i in 0..t.steps.len() {
+            t.steps[i].box = turned_box(t.steps[i].box, turn, width, height)
+        }
+    }
+    let bold = bold_faces(fonts)
+    t.looks = Vec.filled(t.steps.len(), StepLook {})
+    for c in page.chars {
+        let text: [u8] = page.text.view_of()[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()]
+        if c.step == 0 || c.step & NOTE_STEP != 0 || c.len == 0 || is_blank(text) {
+            continue
+        }
+        let l = t.looks[(c.step - 1).to_u64()]
+        l.box = Box4 { x0: std.f64.min(l.box.x0, c.x0), y0: std.f64.min(l.box.y0, c.top), x1: std.f64.max(l.box.x1, c.x1), y1: std.f64.max(l.box.y1, c.bottom) }
+        l.count += 1
+        l.bold += if c.font.to_u64() < bold.len() && bold[c.font.to_u64()] || c.shade & CHAR_STROKED != 0 { 1 } else { 0 }
+        t.looks[(c.step - 1).to_u64()] = l
+        let b = t.back(Box4 { x0: c.x0, y0: c.top, x1: c.x1, y1: c.bottom })
+        t.spots.push(StepSpot { x: ((b.x0 + b.x1) * 0.5).to_f32(), y: ((b.y0 + b.y1) * 0.5).to_f32(), step: c.step })
+    }
+    t
+}
+
+/// A box of the page as it is read, in the coordinates of the output.
+@inline(never)
+pub fn PageTrace.back(t: PageTrace, b: Box4) -> Box4 {
+    if t.turn == 0 { b } else { turned_box(b, 4 - t.turn, t.width, t.height) }
+}

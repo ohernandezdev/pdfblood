@@ -34,6 +34,8 @@ pub struct Char {
     face: u8 = 0
     /// The link on it, as its place in `PageContent.links` from 1; 0 for none.
     link: u32 = 0
+    /// The step that showed it, as its place in `PageContent.steps` from 1, or with `NOTE_STEP`; 0 when they are not kept.
+    step: u32 = 0
 }
 
 /// Drawn invisibly (render modes 3 and 7, no opacity, under a point in size).
@@ -164,6 +166,19 @@ pub struct PageContent {
     /// The links that Markdown has, once they were looked for, and whether a limit left some out.
     links: Vec<PageLink> = []
     links_cut: bool = false
+    /// With `Document.keeps_steps`: what is painted by which bytes of the content, the streams that these are in, and what marked content says.
+    steps: Vec<ContentStep> = []
+    visits: Vec<ContentVisit> = []
+    streams: Vec<Vec<u8>> = []
+    sayings: Vec<Vec<u8>> = []
+    /// The codes that were shown in each font: the place of the font, 32 bits up, and the code.
+    shown: Map<u64, bool> = []
+    /// Some drawing in it leads back to itself.
+    looped: bool = false
+    /// By the place of a font, on this page: `FONT_SEEN` and `FONT_UNKNOWN`.
+    font_uses: Map<u32, u8> = []
+    /// What of the page only OCR could read.
+    unread: Vec<OcrArea> = []
     /// The dictionaries of marked content that hold strings, such as ActualText, as they are written.
     spoken: Vec<Vec<u8>> = []
     spoken_bytes: u64 = 0
@@ -567,6 +582,8 @@ pub struct Frame {
     marks: u64
     off_marks: u64
     off_forms: u64
+    /// Which of `PageContent.visits` it is.
+    reading: u32 = 0
     visit: u32 = 0
     /// The matrix with which it begins: its patterns lie on that.
     base: Matrix
@@ -649,6 +666,15 @@ pub struct Interpreter {
     fonts_loaded: u64 = 0
     name: Vec<u8> = []
     stop: bool = false
+    /// `Document.keeps_steps`: the visit at hand and its step, where the path and the inline image in hand begin, and at which depths marked
+    /// content is open that is no part of the text.
+    stepping: bool = false
+    reading: u32 = 0
+    step: u32 = 0
+    path_at: u32 = NO_PATH
+    inline_at: u32 = 0
+    strings: u32 = 0
+    beside: Vec<u64> = []
     /// Notes where the characters stand: `trace` has one entry for each of the page's.
     traces: bool = false
     trace: Vec<Trace> = []
@@ -819,6 +845,9 @@ priv fn Interpreter.glyphs(mut it: Interpreter, font: Font, m: Matrix, data: [u8
             }
         }
         need_spacing = true
+        if it.stepping {
+            page.shown.insert(s.font.to_u64() << 32 | glyph.cid.to_u64(), true)
+        }
         let adv = glyph.width * s.size * th
         let lx = it.state.lx
         let ly = it.state.ly
@@ -884,6 +913,7 @@ priv fn Interpreter.glyphs(mut it: Interpreter, font: Font, m: Matrix, data: [u8
                 upright,
                 direction: if font.vertical { 5 } else { direction },
                 font: s.font,
+                step: it.step,
             })
             if it.says {
                 page.note_strangers(1)
@@ -1045,6 +1075,9 @@ priv fn Interpreter.show(mut it: Interpreter, store: FontStore, operand: Operand
             }
             need_spacing = true
         } else if item.kind == OPERAND_STRING {
+            if it.stepping {
+                it.next_string(i > from && it.items[i - 1].kind == OPERAND_NUMBER && std.f64.abs(it.items[i - 1].value) > 200.0, mut page)
+            }
             let at = item.at.to_u64()
             let bytes: [u8] = it.bytes.view_of()[at..at + item.len.to_u64()]
             let data: Vec<u8> = bytes.to_vec()
@@ -1139,6 +1172,9 @@ priv fn Interpreter.paint(mut it: Interpreter, mode: u8, mut page: PageContent, 
                 let s = page.shapes[i]
                 page.wash(Box4 { x0: s.x0, y0: s.top, x1: s.x1, y1: s.bottom })
             }
+        }
+        if it.stepping {
+            it.note_step_shapes(first, paint, mut page)
         }
     }
     it.clear_path()
@@ -1681,6 +1717,9 @@ priv fn Interpreter.image(it: Interpreter, kind: u8, object: u32, sheer: bool, m
         it.see_through(mut page, g.output(left, low, right, high))
     }
     page.images.push(Picture { area: g.output(x_low, y_low, x_high, y_high), seen: g.output(left, low, right, high), kind, object, matrix: m, white: it.state.paint & PAINT_FILL_WHITE != 0, darken: it.state.paint & PAINT_DARKEN != 0, sheer, after: page.chars.len().to_u32(), over: page.shapes.len().to_u32() })
+    if it.stepping {
+        page.steps[page.steps.len() - 1].box = page.images[page.images.len() - 1].seen
+    }
 }
 
 // ---- Colour ----
@@ -2362,6 +2401,10 @@ priv fn Interpreter.draw(mut it: Interpreter, mut doc: Document, mut frames: Vec
         let sheer = doc.objs.lookup(object, "SMask") != 0 || doc.objs.lookup(object, "Mask") != 0 || (doc.objs.boolean(doc.get(object, "ImageMask")) ?? false)
         // only says what kind of picture it is: nothing is lost without it
         doc.broken_hits = broken
+        let node = doc.objs.node(entry)
+        if it.stepping && node.kind == .Ref {
+            page.steps[page.steps.len() - 1].inner = node.a
+        }
         let faint = it.says && layer != 0 && !doc.shows_at_first(layer)
         it.faint_forms += if faint { 1 } else { 0 }
         it.image(kind, object, sheer, mut page, doc.limits.shapes)
@@ -2380,7 +2423,18 @@ priv fn Interpreter.draw(mut it: Interpreter, mut doc: Document, mut frames: Vec
         page.damaged = true
         return
     }
+    let depth = frames.len()
     it.enter(mut doc, object, resources, mut frames, mut active, mut page)
+    if it.stepping && frames.len() > depth {
+        let node = doc.objs.node(entry)
+        let step = page.steps.len() - 1
+        frames[depth].reading = page.visits.len().to_u32()
+        page.steps[step].kind = STEP_FORM
+        // it has its own
+        page.steps[step].box = Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+        page.steps[step].inner = page.visits.len().to_u32()
+        page.visits.push(ContentVisit { parent: it.reading, step: step.to_u32(), data: frames[depth].data.to_u32(), form: if node.kind == .Ref { node.a } else { 0 }, resources: frames[depth].resources })
+    }
 }
 
 /// Narrows the clip to the box of a form.
@@ -2410,6 +2464,7 @@ priv fn Interpreter.clip_to_box(mut it: Interpreter, mut doc: Document, form: u3
 /// Starts on a form's own stream; `resources` serve one that has none.
 pub fn Interpreter.enter(mut it: Interpreter, mut doc: Document, object: u32, resources: u32, mut frames: Vec<Frame>, mut active: Vec<u32>, mut page: PageContent) {
     if active.contains(object) {
+        page.looped = page.looped || it.stepping
         return
     }
     // the first form of a scene is entered before anything runs
@@ -2556,6 +2611,10 @@ pub fn read_page_with(mut doc: Document, mut store: FontStore, info: PageRef, tr
     if page.failed is .None {
         it.streams.push(move main)
         it.checked.push(it.as_written)
+        it.stepping = doc.keeps_steps
+        if it.stepping {
+            page.visits.push(ContentVisit { parent: 0, step: 0, data: 0, form: 0, resources: info.resources })
+        }
         let frames: Vec<Frame> = []
         frames.push(Frame { data: 0, pos: 0, resources: info.resources, saved: it.state, base: it.state.ctm, states: 0, operands: 0, form: 0, marks: 0, off_marks: 0, off_forms: 0 })
         it.run(mut doc, mut store, mut frames, mut active, mut page)
@@ -2569,6 +2628,9 @@ pub fn read_page_with(mut doc: Document, mut store: FontStore, info: PageRef, tr
         if it.crowded {
             page.limit = true
         }
+        if doc.keeps_steps {
+            page.streams = std.mem.take(mut it.streams)
+        }
         let _ = doc.spend(CHAR_WORK * (page.chars.len() + page.shapes.len()))
     }
     if doc.broken_hits != broken || info.damaged {
@@ -2581,6 +2643,10 @@ pub fn read_page_with(mut doc: Document, mut store: FontStore, info: PageRef, tr
     }
     if info.has_crop && rules.has(RULE_CROP_BOX) {
         count_outside_crop(mut page, info)
+    }
+    if doc.keeps_steps {
+        page.note_uses()
+        page.unread = inspect_page(mut doc, page, info.dict, false).areas
     }
     if traces {
         trace = std.mem.take(mut it.trace)
@@ -2648,6 +2714,7 @@ pub fn Interpreter.run(mut it: Interpreter, mut doc: Document, mut store: FontSt
         // The stream is moved out while it runs, so the interpreter stays free to change.
         let data = std.mem.replace(mut it.streams[index], [])
         it.as_written = it.checked[index]
+        it.reading = frames[top].reading
         it.visit = frames[top].visit
         it.form = frames[top].form
         it.base = frames[top].base
@@ -2767,6 +2834,8 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
     let rules = doc.rules
     let pos = from
     let inline_mark: u64 = floor
+    // where the first operand of the next operator starts
+    let begin = from
     let inline_from: u64 = 0
     while pos < d.len() {
         let c = d[pos]
@@ -2788,6 +2857,9 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
             page.limit = true
             it.stop = true
             break
+        }
+        if it.fresh == 0 {
+            begin = pos
         }
         if c == '[' {
             let found = it.array(d, pos + 1, rules)
@@ -2840,6 +2912,9 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
         let third = at(d, pos + 2)
         let have = it.operands.len() - floor
         let v: [f64; 6] = [0.0f64, 0.0, 0.0, 0.0, 0.0, 0.0]
+        if it.stepping {
+            it.note_step(d, begin, pos, end, floor, mut doc, resources, mut page)
+        }
         pos = end
         it.op = end.to_u32()
         if n == 1 {
@@ -3162,6 +3237,9 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                 } else {
                     pos = skip_inline_data(d, end, ascii85)
                     it.compatibility += 1
+                }
+                if it.stepping {
+                    page.steps[page.steps.len() - 1].to = pos.to_u32()
                 }
             } else if c == 'D' && second == 'o' {
                 if have < 1 {
