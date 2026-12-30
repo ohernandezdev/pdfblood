@@ -245,6 +245,182 @@ priv fn mark_doubles(chars: [Char], pool: [u8], mut skip: Vec<bool>) {
     }
 }
 
+/// Strings and words near a new one that are looked at for the one that it repeats: far more than stand there on any page.
+const LOOKED_STRINGS: u64 = 400
+
+/// Marks strings that are drawn again a little beside themselves, to look bold or as a shadow. Judged letter by letter
+/// (`drawn_twice`), the narrow ones of small print stay double, as they are shifted by most of their width: `11.250` would read
+/// `11..250`. A copy is a whole string: it has the same letters in the same font, all shifted alike, by up to half a size, and ends
+/// where the other ends. Two figures or points alike prove nothing: in `11` and `...` they stand as close.
+pub fn mark_copies(chars: [Char], pool: [u8], mut skip: Vec<bool>) {
+    // where strings and words begin: a copy can be of a whole line, or word by word; by the height at which they stand, the newest
+    // first, with the one before it in the same row. 0 ends a row
+    let starts: Vec<(u32, u32, f64, f64)> = [(0, 0, 0.0, 0.0)]
+    let rows: Vec<u32> = Vec.filled(1024, 0u32)
+    let copied = false
+    let j: u64 = 0
+    let n = chars.len()
+    while j < n {
+        let (x, right, y) = (chars[j].x0, chars[j].x1, chars[j].top)
+        // text runs on: hardly any letter begins over the one before it
+        if j + 1 < n && std.f64.abs(chars[j + 1].x0 - x) < 0.75 * (right - x) {
+            let twice = twice_each(chars, pool, j)
+            if twice > 0 {
+                for m in 0..twice {
+                    skip[j + 2 * m + 1] = true
+                }
+                j += 2 * twice
+                copied = true
+                continue
+            }
+        }
+        // most letters go on right behind a letter, on the same baseline
+        if j > 0 && !copied {
+            let k = j - 1
+            if chars[k].base == chars[j].base && chars[k].size == chars[j].size && chars[k].direction == 0 && chars[j].direction == 0 && x >= chars[k].x0 && x - chars[k].x1 <= 0.1 * chars[j].size && chars[k].len == 1 && pool[chars[k].at.to_u64()] > 32 {
+                j += 1
+                continue
+            }
+        }
+        let goes_on = j > 0 && drawn_on(chars[j - 1], chars[j])
+        let length: u64 = 0
+        if !goes_on {
+            let reach = 0.5 * std.f64.max(chars[j].size, height_of(chars[j]))
+            let looked: u64 = 0
+            let row = row_of(y - reach)
+            let last = std.num.min(row_of(y + reach), row + 1023)
+            while row <= last && length == 0 {
+                let k = rows[(row & 1023).to_u64()]
+                while k > 0 && looked < LOOKED_STRINGS && length == 0 {
+                    let one = starts[k.to_u64()]
+                    if std.f64.abs(one.2 - x) <= reach && std.f64.abs(one.3 - y) <= reach {
+                        length = copy_length(chars, pool, one.0.to_u64(), j)
+                    }
+                    k = one.1
+                    looked += 1
+                }
+                row += 1
+            }
+        }
+        if length > 0 {
+            let next = j + length
+            // of a string and one that goes on past its end in the middle of a word, the longer one stays: `FURI` and `FURIC 80 TAB.`
+            let longer = next < n && drawn_on(chars[next - 1], chars[next]) && !is_blank(text_of(pool, chars[next])) && !is_blank(text_of(pool, chars[next - 1])) && std.f64.abs(chars[next].x0 - chars[next - 1].x1) < 0.1 * chars[j].size
+            for m in (if longer { j - length } else { j })..(if longer { j } else { next }) {
+                skip[m] = true
+            }
+            copied = true
+            j = next
+            continue
+        }
+        if !goes_on || copied || chars[j].direction == 0 && x - chars[j - 1].x1 > 0.1 * chars[j].size || is_blank(text_of(pool, chars[j - 1])) {
+            let row = (row_of(y) & 1023).to_u64()
+            starts.push((j.to_u32(), rows[row], x, y))
+            rows[row] = (starts.len() - 1).to_u32()
+        }
+        copied = false
+        j += 1
+    }
+}
+
+/// The row of a height on the page, for looking up what stands near it.
+@inline
+priv fn row_of(y: f64) -> i64 {
+    std.f64.floor(std.f64.clamp(y, -1000000.0, 1000000.0) * 0.125).to_i64()
+}
+
+/// How many letters from `i` on are each drawn twice in a row, all shifted alike and by less than the next of two equal letters is;
+/// 0 for fewer than three, or for one letter over and over.
+priv fn twice_each(chars: [Char], pool: [u8], i: u64) -> u64 {
+    let n: u64 = 0
+    let visible: u64 = 0
+    let differ = false
+    let (across, down) = (0.0f64, 0.0f64)
+    while i + 2 * n + 1 < chars.len() {
+        let (a, b) = (chars[i + 2 * n], chars[i + 2 * n + 1])
+        let t = text_of(pool, a)
+        let (x, y) = (b.x0 - a.x0, b.top - a.top)
+        let wide = if a.direction == 1 || a.direction == 3 { a.bottom - a.top } else { a.x1 - a.x0 }
+        if a.font != b.font || a.size != b.size || a.direction != b.direction || !std.bytes.eq(t, text_of(pool, b)) || std.f64.max(std.f64.abs(x), std.f64.abs(y)) > 0.75 * wide {
+            break
+        }
+        if n == 0 {
+            across = x
+            down = y
+        } else if std.f64.abs(x - across) > 0.03 * a.size || std.f64.abs(y - down) > 0.03 * a.size || !drawn_on(chars[i + 2 * n - 2], a) {
+            break
+        }
+        differ = differ || !std.bytes.eq(t, text_of(pool, chars[i]))
+        visible += if is_blank(t) { 0 } else { 1 }
+        n += 1
+    }
+    if visible < 3 || !differ { 0 } else { n }
+}
+
+/// Whether `c` was drawn right behind `a`, as the next letter of a string.
+@inline
+priv fn drawn_on(a: Char, c: Char) -> bool {
+    let near = 1.5 * std.f64.max(c.size, a.size)
+    if a.direction != c.direction || std.f64.abs(c.top - a.top) >= near {
+        return false
+    }
+    if c.direction == 0 {
+        c.x0 >= a.x0 && c.x0 - a.x1 < near && std.f64.abs(c.base - a.base) < 0.5 * c.size
+    } else {
+        std.f64.abs(c.x0 - a.x0) < near
+    }
+}
+
+/// How high a letter is: across its line, whichever way that runs.
+@inline
+priv fn height_of(c: Char) -> f64 {
+    if c.direction == 1 || c.direction == 3 { c.x1 - c.x0 } else { c.size }
+}
+
+/// How many characters from `j` on repeat those from `i` on, a little beside them; 0 where they are no copy.
+priv fn copy_length(chars: [Char], pool: [u8], i: u64, j: u64) -> u64 {
+    let (a, b) = (chars[i], chars[j])
+    if a.font != b.font || a.size != b.size || a.direction != b.direction {
+        return 0
+    }
+    let (across, down) = (b.x0 - a.x0, b.top - a.top)
+    let n: u64 = 0
+    let visible: u64 = 0
+    let differ = false
+    let first = i
+    // the lowest letter counts: a blank in front of a word can be set in any size
+    let height = 1000000.0f64
+    while i + n < j && j + n < chars.len() {
+        let (p, q) = (chars[i + n], chars[j + n])
+        let t = text_of(pool, p)
+        if p.font != q.font || p.size != q.size || !std.bytes.eq(t, text_of(pool, q)) || std.f64.abs(q.x0 - p.x0 - across) > 0.03 * p.size || std.f64.abs(q.top - p.top - down) > 0.03 * p.size {
+            break
+        }
+        if !is_blank(t) {
+            first = if visible == 0 { i + n } else { first }
+            visible += 1
+            differ = differ || !std.bytes.eq(t, text_of(pool, chars[first]))
+            height = std.f64.min(height, height_of(p))
+        }
+        n += 1
+    }
+    if visible < 3 || !differ {
+        return 0
+    }
+    // along the line by up to half the height; across it by less, or the next row of a list would be a copy
+    let sideways = a.direction == 1 || a.direction == 3
+    let (along, off) = if sideways { (down, across) } else { (across, down) }
+    if std.f64.abs(along) > 0.5 * height || std.f64.abs(off) > COPY_STEP * height || a.direction == 4 && std.f64.abs(along) > COPY_STEP * height {
+        return 0
+    }
+    // all that was drawn from there to here, or two strings that end alike: `option 2` over `option 8` are two texts
+    let whole = i + n == j || !drawn_on(chars[i + n - 1], chars[i + n]) && (j + n == chars.len() || !drawn_on(chars[j + n - 1], chars[j + n]))
+    if whole { n } else { 0 }
+}
+
+/// How far a copy lies above or below, in heights of a letter.
+const COPY_STEP: f64 = 0.3
+
 // ---- The gap that ends a word ----
 
 /// A share of the font size: word spaces are wider, kerning is narrower.
@@ -2216,12 +2392,21 @@ pub fn extract_words(chars: [Char], pool: [u8], settings: WordSettings, rules: R
     let list = WordList {}
     let n = chars.len()
     let skip: Vec<bool> = Vec.filled(n, false)
+    // whether a letter goes back over the one before it and not down to a next line, as the first of a copy does. On most pages none does
+    let returns = false
     if rules.has(RULE_EMPTY_GLYPH) {
+        let edge = -1000000000000.0f64
+        let low = edge
         for i in 0..n {
             let c = chars[i]
             if c.len == 0 || c.len == 3 && is_invisible(text_of(pool, c)) {
                 skip[i] = true
             }
+            if c.x0 < edge && c.top < low {
+                returns = true
+            }
+            edge = c.x0 + 0.75 * (c.x1 - c.x0)
+            low = c.top + 0.5 * c.size
         }
     }
     if rules.has(RULE_CROP_BOX) {
@@ -2233,8 +2418,14 @@ pub fn extract_words(chars: [Char], pool: [u8], settings: WordSettings, rules: R
     }
     let directional = rules.has(RULE_DIRECTION)
     let lined = directional && rules.has(RULE_BASELINE) && !settings.use_text_flow
-    if rules.has(RULE_FAKE_BOLD) && !lined {
-        mark_doubles(chars, pool, mut skip)
+    if rules.has(RULE_FAKE_BOLD) {
+        if lined {
+            if returns || !rules.has(RULE_EMPTY_GLYPH) {
+                mark_copies(chars, pool, mut skip)
+            }
+        } else {
+            mark_doubles(chars, pool, mut skip)
+        }
     }
     let run: Vec<Placed> = []
     let punctuation: str = if settings.split_at_punctuation == "true" { PUNCTUATION.clone() } else { settings.split_at_punctuation.clone() }
