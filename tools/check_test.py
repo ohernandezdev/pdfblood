@@ -1,12 +1,14 @@
 """Whether tools/check.py ever calls good what is not: with a small table and repository of its own, a step that fails, one that gives no
 result, one from another commit, and the rest that could hide a failure. Also which steps some files ask for, with the real table."""
 
+import ast
 import contextlib
 import dataclasses
 import io
 import json
 import os
 import pathlib
+import re
 import signal
 import subprocess
 import sys
@@ -18,6 +20,7 @@ sys.path.insert(1, str(pathlib.Path(__file__).resolve().parent.parent / "scripts
 import built
 import check
 import groups
+import windows_all
 
 checks, failed = 0, []
 
@@ -60,6 +63,22 @@ def with_own_table() -> None:
     expect("all good", code == 0 and "all 3 checks passed" in out, out)
     expect("the last line of each is told", "two" in out, out)
 
+    # what is published is a run of its own, or part of a release, and never missing in silence
+    table(*good, ("pack", "echo packed", "a"), ("try", "echo '--    a browser: not here'; echo 'x; NOT TRIED: y'; echo tried", "pack"))
+    check.STEPS[-2:] = [dataclasses.replace(s, areas=check.PACKAGES) for s in check.STEPS[-2:]]
+    code, out = call("--full")
+    expect("a whole run is without the packages", code == 0 and "all 3 checks passed" in out and "pack" not in out, out)
+    code, out = call("--only", "b")
+    expect("a choice is told as a part of the whole run", code == 0 and out.startswith("3 of 3 steps") and "3 of 3 checks passed" in out, out)
+    expect("also in a plan", "2 of 3 steps" in (got := call("--plan", "--only", "a")[1]), got)
+    code, out = call("--packages")
+    expect("the packages with what they need", code == 0 and "all 4 checks of the packages passed" in out and "ok    b " not in out, out)
+    expect("what could not be tried is told", "note  try: --    a browser: not here" in out and "note  try: x; NOT TRIED: y" in out, out)
+    code, out = call("--release")
+    expect("a release has both", code == 0 and "all 5 checks of the program and the packages passed" in out, out)
+    check.STEPS[-1] = dataclasses.replace(check.STEPS[-1], command="false")
+    code, out = call("--release")
+    expect("and fails with one of them", code == 1 and "try: status 1" in out, out)
     # only the whole run has every test of Blood run anew
     table(*good, ("c", "echo anew=$BLOOD_NO_VERDICT_CACHE", "build"))
     expect("the whole run takes no kept verdicts", "anew=1" in call("--full")[1])
@@ -203,7 +222,55 @@ def beside_each_other() -> None:
     expect("one that is ended says what it leaves", third.returncode == 128 + signal.SIGTERM and "left without a result" in said, said)
 
 
+def shared_folders(texts: dict[str, str]) -> list[str]:
+    """Tests, by name, that write into the folder of another one: two with the same WORK, or one that uses functions of another which write there
+    and does not give that one a folder of its own first."""
+    trees = {name: ast.parse(text) for name, text in texts.items()}
+    folder, writers, wrong = {}, {}, []
+    for name, tree in trees.items():
+        for n in tree.body:
+            if isinstance(n, ast.Assign) and any(isinstance(x, ast.Name) and x.id == "WORK" for x in n.targets):
+                folder[name] = ast.unparse(n.value)
+        uses = {f.name: {n.id for n in ast.walk(f) if isinstance(n, ast.Name)} for f in tree.body if isinstance(f, ast.FunctionDef | ast.ClassDef)}
+        found = {"WORK"} if name in folder else set()
+        while more := {f for f, names in uses.items() if names & found and f not in found}:
+            found |= more
+        writers[name] = found
+    wrong += [f"{a} and {b} have one folder" for a in folder for b in folder if a < b and folder[a] == folder[b]]
+    for name, tree in trees.items():
+        nodes = list(ast.walk(tree))
+        called = {a.asname or a.name: a.name for n in nodes if isinstance(n, ast.Import) for a in n.names if a.name in writers}
+        # `other.WORK = ...` anywhere
+        given = {called.get(x.value.id) for n in nodes if isinstance(n, ast.Assign) for x in n.targets if isinstance(x, ast.Attribute) and x.attr == "WORK" and isinstance(x.value, ast.Name)}
+        used = {(n.module, a.name) for n in nodes if isinstance(n, ast.ImportFrom) and n.module in writers for a in n.names}
+        used |= {(called[n.value.id], n.attr) for n in nodes if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id in called and isinstance(n.ctx, ast.Load)}
+        wrong += [f"{name} uses {what} of {other}, which writes to the folder of that" for other, what in sorted(used) if what in writers[other] and other not in given and other != name]
+    return wrong
+
+
+def groups_on_this_system() -> None:
+    """A group that is not for this system says so, and is told; one that says nothing and checks nothing is a failure."""
+    with tempfile.TemporaryDirectory(prefix="groups-") as place:
+        (pathlib.Path(place) / "three_groups.py").write_text("from groups import NotHere\nchecks, failures = 0, []\ndef away():\n    raise NotHere('no such thing')\ndef silent():\n    pass\n"
+                                                              "def late():\n    failures.append('x')\n    raise NotHere('the rest')\n")
+        sys.path.insert(0, place)
+        got = {}
+        for group in ("away", "silent", "late"):
+            sys.modules.pop("three_groups", None)
+            with contextlib.redirect_stdout(io.StringIO()) as more:
+                _, _, failed, printed, _, here = groups.one(("three_groups", group, str(pathlib.Path(place) / "work")))
+            got[group] = failed, here, printed.strip() + more.getvalue()
+        sys.path.remove(place)
+    expect("one that is not for this system", got["away"] == (0, False, "NOT TRIED: away: no such thing"), got)
+    expect("one that checks nothing and does not say why", got["silent"][:2] == (1, True) and "checked nothing" in got["silent"][2], got)
+    expect("a failure before that stays one", got["late"][0] == 1, got)
+
+
 def with_the_real_table() -> None:
+    texts = {p.stem: p.read_text(encoding="utf-8") for p in pathlib.Path(__file__).parent.glob("*.py")}
+    expect("no two tests write into one folder", not (got := shared_folders(texts)), got)
+    small = {"one": "WORK = 1\ndef write():\n    WORK\ndef far():\n    write()\ndef other(): pass\n", "two": "WORK = 1\n", "three": "from one import other\n", "four": "from one import far\n", "five": "import one\none.write()\n", "six": "import one\none.WORK = 3\none.write()\n"}
+    expect("and those that do are found", len(got := shared_folders(small)) == 3 and "two" in got[0] and "four uses far" in got[1] and "five uses write" in got[2], got)
     every = set(check.every_step())
     asks = lambda *files: set(check.chosen(list(files))[0])
     for file in ("src/document.blood", "src/keeper.blood", "src/a_new_one.blood", "package.blood", ".blood-version", "scripts/env.sh", "scripts/check.sh", "tools/check.py", "tools/processes_of_mine/x", "requirements.txt", "a_new_folder/file", "blood-lint.json"):
@@ -214,13 +281,30 @@ def with_the_real_table() -> None:
         expect(f"{file} asks for {some}", set(some.split()) & every <= got and not set(none.split()) & got, sorted(got))
     expect("one that asks for all, among others", asks("README.md", "src/document.blood") == every)
     expect("nothing changed", asks() == {s.name for s in check.STEPS if "every" in s.areas.split()}, asks())
-    expect("every step is asked for by some source or by all files", all(set(s.areas.split()) & ({"every", "code"} | {a for _, areas in check.SOURCES for a in areas.split()}) for s in check.STEPS))
+    expect("every step is asked for by some source or by all files", all(set(s.areas.split()) & ({"every", "code", check.PACKAGES} | {a for _, areas in check.SOURCES for a in areas.split()}) for s in check.STEPS))
     expect("needs are asked for too", all(set(s.needs.split()) <= set(check.with_needs({s.name: ""})) for s in check.STEPS))
     text = "def a():\n    pass\ndef b():\n    pass\ndef c(x):\n    pass\ndef d():\n    pass\nd()\n"
     expect("a group that nothing runs is found", groups.forgotten(text, ["a"]) == ["b"], groups.forgotten(text, ["a"]))
     tracked = subprocess.run(["git", "ls-files", "*.blood"], cwd=check.ROOT, capture_output=True, text=True).stdout.split()
     loose = [f for f in tracked if not any(f == s or f.startswith(f"{s}/") for s in built.sources())]
     expect("a build that is kept is known by every source", tracked and not loose, loose)
+    # a change of the tables alone asks for the steps that are new or others, and for all when anything else differs or a file asks for less
+    text = pathlib.Path(check.__file__).read_text(encoding="utf-8")
+    row, forms = '    Step("read", "tools/read_test.py", "reading", 2),\n', '    ("src/forms*.blood", "forms edit pii redact images links"),\n'
+    alter = lambda a, b: check.of_tables(text, text.replace(a, b, 1), tracked) if text.count(a) else "not in the table"  # noqa: E731
+    tracked = subprocess.run(["git", "ls-files"], cwd=check.ROOT, capture_output=True, text=True).stdout.split("\n")
+    for name, got, wanted in (
+        ("a new step", alter(row, row + row.replace('"read"', '"new"', 1)), ["new"]), ("a step with another command", alter(row, row.replace("read_test.py", "read_test.py --more")), ["read"]), ("nothing", alter(row, row), []),
+        ("a step that is gone", alter(row, ""), None), ("a row for a new source", alter(forms, forms + '    ("src/brand_new.blood", "forms"),\n'), []), ("a source that asks for more", alter(forms, forms.replace("links", "links html")), []),
+        ("a source that asks for less", alter(forms, forms.replace(" links", "")), None), ("a row that hides another", alter(forms, '    ("src/forms_*.blood", "forms"),\n' + forms), None), ("one that no longer asks for all", alter('"cli *"', '"cli"'), None),
+        ("the runner itself", alter("time.sleep(0.05)", "time.sleep(0.06)"), None), ("another table", alter('"pii": "pii"', '"pii": "text"'), None), ("a comment", alter("# ---- running ----", "# ---- at work ----"), []),
+    ):
+        expect(f"tables: {name}", got == wanted, got)
+    here = pathlib.Path(__file__).parent
+    parts = set(re.findall(r'"(\w+)": \1\b', re.search(r"^    parts = \{.*\}$", (here / "windows_test.py").read_text(encoding="utf-8"), re.M)[0]))
+    asked = {w for _, command, *_ in windows_all.TESTS if command.startswith("windows_test.py") for w in command.split()[1:]}
+    expect("every part of the test for Windows is in the list", parts and parts == asked, parts ^ asked)
+    expect("and every script of it is there", all((here / command.split()[0]).is_file() for _, command, *_ in windows_all.TESTS))
     kept = check.STEPS[:]
     check.STEPS[:] = [dataclasses.replace(s, needs="build") if s.name == "proof2" else s for s in kept]
     with contextlib.redirect_stdout(io.StringIO()) as said:
@@ -233,6 +317,7 @@ def with_the_real_table() -> None:
 
 def main() -> int:
     with_the_real_table()
+    groups_on_this_system()
     kept = check.STEPS[:], check.ROOT, check.RUNS
     with tempfile.TemporaryDirectory(prefix="check-") as folder:
         os.environ["PDFBLOOD_BUILD_CACHE"] = str(pathlib.Path(folder) / "cache")
