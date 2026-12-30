@@ -317,137 +317,25 @@ priv fn word_horizontal_edges(words: WordList, least: u64, mut out: Vec<Edge>) {
     }
 }
 
-/// How far apart two words of one cell stand at most, in heights: a space takes a quarter in most fonts and 0.6 in those of a
-/// typewriter, where two of them, 1.2, are the least between columns.
-priv const SPACE_IN_CELL: f64 = 0.7
-
-/// Where the cell of each word begins: at the word, or at the first of those before it on its line with no more than a space between.
-priv fn cell_starts(words: WordList) -> Vec<f64> {
-    let out: Vec<f64> = Vec.with_capacity(words.words.len())
-    for i in 0..words.words.len() {
-        let w = words.words[i]
-        let start = w.x0
-        if i > 0 {
-            let b = words.words[i - 1]
-            let height = std.f64.min(w.bottom - w.top, b.bottom - b.top)
-            let level = std.f64.abs(w.top + w.bottom - b.top - b.bottom) < height
-            if level && w.x0 >= b.x0 && w.x0 - b.x1 <= SPACE_IN_CELL * height {
-                start = out[i - 1]
-            }
-        }
-        out.push(start)
-    }
-    out
-}
-
-/// A cell is no wider than this many heights, some thirty letters, for an edge to give way to it: lines of prose in two or three columns
-/// are twenty and more, and an edge moved to where they begin or end would make a table of them.
-priv const WIDEST_CELL: f64 = 15.0
-
-/// Whether the cell of each word is as wide as a line of prose.
-priv fn wide_cells(words: WordList, starts: Vec<f64>) -> Vec<bool> {
-    let out: Vec<bool> = Vec.filled(words.words.len(), false)
-    let i = words.words.len()
-    while i > 0 {
-        i -= 1
-        let w = words.words[i]
-        let goes_on = i + 1 < words.words.len() && starts[i + 1] == starts[i] && starts[i + 1] < words.words[i + 1].x0
-        out[i] = if goes_on { out[i + 1] } else { w.x1 - starts[i] > WIDEST_CELL * (w.bottom - w.top) }
-    }
-    out
-}
-
-/// How an edge stands to the words: whether one lies across it, the lines whose cell it cuts between two words, those that begin a cell
-/// at its right, where the leftmost of the cells it cuts begins, and whether one of them is as wide as prose.
-@derive(Copy)
-priv struct Standing {
-    word: bool
-    cut: u64
-    begun: u64
-    start: f64
-    wide: bool
-}
-
-priv fn standing_of(words: WordList, starts: Vec<f64>, wide: Vec<bool>, e: Edge, pos: f64) -> Standing {
-    let out = Standing { word: false, cut: 0, begun: 0, start: pos, wide: false }
-    let i: u64 = 0
-    while i < words.words.len() {
-        let w = words.words[i]
-        if w.x1 > pos + 0.5 && w.top < e.end && w.bottom > e.start {
-            if w.x0 < pos - 0.5 {
-                out.word = true
-                out.start = std.f64.min(out.start, starts[i])
-                out.wide = out.wide || wide[i]
-            } else if starts[i] < pos - 0.5 && words.words[i - 1].x1 <= pos + 0.5 {
-                out.cut += 1
-                out.start = std.f64.min(out.start, starts[i])
-                out.wide = out.wide || wide[i]
-            } else if starts[i] == w.x0 && (i == 0 || words.words[i - 1].x1 <= pos + 0.5 || words.words[i - 1].x0 > w.x0) {
-                out.begun += 1
-            }
-        }
-        i += 1
-    }
-    out
-}
-
-/// The furthest end of the cells that begin before an edge and go on beyond it; the edge itself when one of them is as wide as prose.
-priv fn end_of_cells(words: WordList, starts: Vec<f64>, wide: Vec<bool>, e: Edge) -> f64 {
-    let end = e.pos
-    for i in 0..words.words.len() {
-        let w = words.words[i]
-        if starts[i] < e.pos - 0.5 && w.x1 > e.pos + 0.5 && w.top < e.end && w.bottom > e.start {
-            if wide[i] {
-                return e.pos
-            }
-            end = std.f64.max(end, w.x1)
-        }
-    }
-    end
-}
-
-/// Of the boundaries between columns that the text strategy proposes, those that no word lies across. One that cuts the cells of a
-/// column of several words set to the right (`USD 27,300.00`) goes to where the longest of them begins, if nothing lies across it there.
+/// Drops the column boundaries that would cut through a word.
 priv fn keep_clear_boundaries(words: WordList, mut edges: Vec<Edge>) fails { PdfError } {
     if words.words.len() * edges.len() > MAX_TABLE_WORK {
         fail too_large()
     }
-    let starts = cell_starts(words)
-    let wide = wide_cells(words, starts)
-    let in_prose: u64 = 0
-    for w in wide {
-        in_prose += if w { 1u64 } else { 0u64 }
-    }
-    // a page of which half the words are prose is no table: there an edge is kept or dropped, and none is moved
-    let moves = in_prose * 2 < words.words.len()
     let kept: u64 = 0
     for i in 0..edges.len() {
         let e = edges[i]
-        // the last closes the last column: it goes to where the longest cell that it cuts ends
-        if moves && i > 0 && i + 1 == edges.len() {
-            e.pos = end_of_cells(words, starts, wide, e)
-        }
-        let at = standing_of(words, starts, wide, e, e.pos)
-        if at.word || at.cut > at.begun {
-            let moved = standing_of(words, starts, wide, e, at.start)
-            let taken = for k in 0..kept {
-                if std.f64.abs(edges[k].pos - at.start) < 1.0 {
-                    break true
-                }
-            } else {
-                false
+        let clear = for w in words.words {
+            if w.x0 < e.pos - 0.5 && w.x1 > e.pos + 0.5 && w.top < e.end && w.bottom > e.start {
+                break false
             }
-            if !moves || at.wide || moved.word || moved.cut > moved.begun || taken {
-                // as it was: an edge between two words is only a doubtful one
-                if at.word || taken && moves && !at.wide {
-                    continue
-                }
-            } else {
-                e.pos = at.start
-            }
+        } else {
+            true
         }
-        edges[kept] = e
-        kept += 1
+        if clear {
+            edges[kept] = e
+            kept += 1
+        }
     }
     edges.truncate(kept)
 }
