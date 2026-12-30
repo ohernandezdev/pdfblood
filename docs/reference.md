@@ -20,6 +20,7 @@ Every command, its output, and how pdfblood decides. The [README](../README.md) 
 - [merge, split, rotate, pages](#merge-split-rotate-pages)
 - [compress](#compress)
 - [encrypt, decrypt](#encrypt-decrypt)
+- [tag](#tag)
 - [from-html](#from-html)
 
 What pdfblood does with damaged and hostile files is in [robustness.md](robustness.md).
@@ -102,6 +103,8 @@ pdfblood pages    FILE --keep SPEC|--drop SPEC -o OUT [--force] [--json]
 pdfblood compress FILE... -o OUT|DIR [--for screen|print|archive] [--max-size SIZE] [--dry-run] [--decrypt] [--break-signatures] [--password-file FILE] [--force] [--json]
 pdfblood encrypt  FILE... -o OUT|DIR [--password-file FILE] [--owner-password-file FILE] [--allow LIST] [--break-signatures] [--force] [--json]
 pdfblood decrypt  FILE... -o OUT|DIR [--password-file FILE] [--break-signatures] [--force] [--json]
+pdfblood tag      FILE [--json]
+pdfblood tag      FILE... -o OUT|DIR [--alt N=TEXT]... [--answers DATA.json] [--title TEXT] [--lang LANGUAGE] [--replace] [--break-signatures] [--password-file FILE] [--force] [--json]
 pdfblood from-html FILE.html -o OUT.pdf [--paper SIZE] [--landscape] [--margin LENGTHS] [--scale N] [--header FILE] [--footer FILE] [--base DIR] [--allow DIR]... [--tagged] [--pdf-ua] [--force] [--json]
 pdfblood completions bash|zsh|fish|powershell
 pdfblood --licenses | --version | --help
@@ -124,7 +127,7 @@ pdfblood --licenses | --version | --help
   `--max-memory` that leaves some 50 MB below it. More in [robustness.md](robustness.md).
 - `SPEC` is `1,3-5,8-`; `z` or `end` is the last page. `BOX` is `x0,top,x1,bottom` in output coordinates.
 - `--set` takes pdfplumber's setting names (`x_tolerance`, `snap_tolerance`, `vertical_strategy`, `text_layout`, ...).
-- A password is read from the environment variable `PDFBLOOD_PASSWORD`. `compress`, `encrypt` and `decrypt` also take
+- A password is read from the environment variable `PDFBLOOD_PASSWORD`. `compress`, `encrypt`, `decrypt` and `tag` also take
   `--password-file`, or ask for it on a terminal. No command takes one as an argument, which other programs can see.
 
 ## On Windows
@@ -1147,6 +1150,64 @@ Both write the file anew as `rotate` does, take several files and directories, a
 that the new file is there, there is none. A new file that has taken the place of an older one by then (`--force`) stays, for a whole file is better than none, and so do those of several files that were
 complete. Whoever ends the working process by force in the very instant in which the new file gets its name may find it there whole, and then the message says so. `--json` gives `input`, `output`, `pages`, `bytes_before`, `bytes` and `notes`, `replaced` as below, and `output_mark`. A file that is encrypted already and needs a password has to be decrypted first:
 `pdfblood decrypt a.pdf -o - | pdfblood encrypt - -o b.pdf --password-file new.txt`.
+
+## tag
+
+```sh
+pdfblood tag report.pdf                                        # what is open: pictures without words, a missing title
+pdfblood tag report.pdf -o tagged.pdf                          # puts the tags in; status 6 while something is open
+pdfblood tag report.pdf -o tagged.pdf --title 'Report 2026' --lang en --alt 1='Sales by month, rising from 3 to 9 million' --alt 2=
+pdfblood tag report.pdf --json > open.json                     # fill in an "answer" for each entry of "open", then
+pdfblood tag report.pdf -o tagged.pdf --answers open.json
+```
+
+Puts a structure into a PDF that has none, for screen readers and other programs: headings with their levels, paragraphs, lists, tables with their head cells, links,
+figures, fields of forms, and the order in which all of it is read. Running heads, page numbers, lines and grounds are marked as decoration. It finds what [markdown](#markdown)
+finds. Pages look the same and have the same text: marks are put between the operators of a page, and no operator that draws is changed.
+So what was drawn in one go stays together: a table of which each row is a single operator becomes a paragraph for each row, which is said with the page.
+Cells are heads where they are bold over plain ones or words over figures; those of the first column where they are bold, or where nothing stands over them. A line at the foot of a page
+that no other page has is content, as nobody who listens would know of it otherwise.
+
+**What a program cannot know it does not make up.** It is listed with a number, the page and the box, and stays open until it is answered:
+
+| `kind` | open when |
+|---|---|
+| `title` | the file has no title, or one that a program put there, such as `Microsoft Word - draft3.doc`. The first heading is suggested |
+| `lang` | the file does not say its language and the text is too short, or too mixed, to tell |
+| `picture`, `drawing` | always, as nothing in the file says what a picture shows. An empty answer says that it is only decoration |
+| `field` | a field of a form has no description, and it is not clear which words stand beside it. Where that is clear they are taken, and listed under `taken` |
+| `note` | a note, a stamp or another annotation has no words. One that is hidden is not asked for; one that only paper shows is |
+
+`--alt N=TEXT` answers number N, and `--answers` takes a JSON file: `{"title": "...", "lang": "en", "alt": {"1": "...", "2": ""}}`, or what `--json` printed, with an `answer` in the
+entries of `open`. The numbers of a file stay the same whatever is answered. An option goes before the file.
+
+**Output.** What was put in, what is still open, what a checker for PDF/UA-1 refuses, and what a person has to look at: no program can tell whether the words of a picture are right, or whether a
+line in bold is a heading. `--json` gives one object, or with several files `{"files":[...]}`:
+
+| Field | |
+|---|---|
+| `input`, `output`, `pages`, `bytes_before`, `bytes`, `replaced`, `output_mark`, `notes` | as for [compress](#compress); without `-o` only `input`, `pages`, `bytes_before` and `notes` |
+| `title`, `lang` | what the file says now; `null` when it is open |
+| `title_from`, `lang_from` | `file`, `answer`, or for the language `text`: it was told from the words |
+| `tags` | how many of each kind: `headings`, `paragraphs`, `lists`, `tables`, `figures`, `links`, `fields`, `notes` |
+| `open` | what has to be answered: `kind`, `page`, `box`, `question`, and where there are any `number`, `name` and `suggestion` |
+| `taken` | fields that are described by the words beside them: `number`, `page`, `box`, `name`, `words`. `--alt` with the number says something else |
+| `refused` | what no answer mends: `reason`, `pages`, and `rule`, the clause of ISO 14289-1 by which a checker refuses the file; `null` when a checker lets it pass and a person would not |
+| `checker` | `passes`, `open` (it passes once the questions are answered), `refused`, or `unread`: a checker may let it pass, but some of its text cannot be read out |
+| `look_at` | what a person has to look at |
+
+The exit status is 6 while something is open or refused, and the file is written all the same. It says that it follows PDF/UA-1 only when `checker` is `passes`.
+That is what pdfblood expects of a checker, which goes on looking at more than it can: of 728 public files with `passes` that were kept aside while this was made, veraPDF passed 703.
+What it refused were mostly fonts that are broken in ways of their own. Where it has to hold, ask the checker itself.
+
+**Files that have tags** are left as they are: what is wrong with the tags is said, and with `-o` the file is copied. `--replace` takes them out and makes new ones.
+
+**Fonts** decide often what a checker says. One that is not in the file, that lacks a glyph or whose widths are not those of the PDF is named with its pages; fonts are never replaced. Mended is what changes nothing
+that is seen: a missing map from codes to letters where pdfblood can tell the letters, lists of glyphs that nobody needs, the second name of attached files, and metadata that is no XML.
+The states of a field that are not shown now count too, such as the tick of an empty box. A PDF 2.0 is refused, as PDF/UA-1 ends with PDF 1.7.
+
+**What cannot be tagged.** Pages without text, such as scans, need OCR first. Letters that are drawn as shapes, and fonts that do not say which letters they have, are named, and their pages get no tags that claim more
+than there is. A page of a damaged file that could be read only in part gets no tags at all, which is said with its number. Signed files are refused, because their signatures would not hold: `--break-signatures` goes on all the same. A file with a password needs it, and keeps it.
 
 ## from-html
 

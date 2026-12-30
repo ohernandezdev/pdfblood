@@ -1,0 +1,144 @@
+// What a checker for PDF/UA-1 looks for beside the structure and the fonts, and what of it can be mended from what is in the file: names of
+// layers and of files that are attached (ISO 14289-1, §7.10, §7.11 and §7.15).
+namespace pdfblood
+
+/// Files attached to a document that are looked at.
+const MOST_ATTACHED: u64 = 10_000
+
+/// A configuration of layers with a name.
+@inline(never)
+priv fn named_layers(mut s: Source, mut w: PdfWriter, config: u32, mut out: Vec<u8>) {
+    put(mut out, "<<")
+    s.c.entries(mut w, mut s.doc, config, 0, "Name", mut out)
+    put(mut out, "/Name(Layers)>>")
+}
+
+@inline(never)
+priv fn lacks_name(mut doc: Document, config: u32) -> bool {
+    let name = doc.get(config, "Name")
+    doc.objs.dict_of(config) != 0 && doc.objs.bytes(name).len() == 0
+}
+
+/// Gives names to the configurations of layers that have none.
+@inline(never)
+priv fn mend_layers(mut s: Source, mut w: PdfWriter, mut refused: Vec<Refusal>) {
+    let catalog = s.doc.catalog()
+    let layers = s.doc.get(catalog, "OCProperties")
+    if s.doc.objs.dict_of(layers) == 0 {
+        return
+    }
+    let config = s.doc.get(layers, "D")
+    let others = s.doc.get(layers, "Configs")
+    let list: Vec<u32> = [config]
+    let lacks = lacks_name(mut s.doc, config)
+    for i in 0..std.num.min(s.doc.objs.array_len(others), 1000) {
+        let one = s.doc.item(others, i)
+        lacks = lacks || lacks_name(mut s.doc, one)
+        list.push(one)
+    }
+    for one in list {
+        if s.doc.objs.lookup(one, "AS") != 0 {
+            add_refusal(mut refused, "7.10", "layers are switched on and off by how the file is used", 0)
+        }
+    }
+    if !lacks {
+        return
+    }
+    let value: Vec<u8> = []
+    put(mut value, "<<")
+    s.c.entries(mut w, mut s.doc, layers, 0, "D Configs", mut value)
+    put(mut value, "/D")
+    named_layers(mut s, mut w, config, mut value)
+    if list.len() > 1 {
+        put(mut value, "/Configs[")
+        for i in 1..list.len() {
+            if lacks_name(mut s.doc, list[i]) {
+                named_layers(mut s, mut w, list[i], mut value)
+            } else {
+                s.c.value(mut w, mut s.doc, list[i], mut value)
+            }
+        }
+        put(mut value, "]")
+    }
+    put(mut value, ">>")
+    s.c.set(s.doc.catalog_number(), "OCProperties", value.view_of())
+}
+
+/// Files that are attached have to have their name twice, for old programs and for new ones: one is made from the other.
+@inline(never)
+priv fn mend_attached(mut s: Source, mut refused: Vec<Refusal>) {
+    let names = s.doc.get(s.doc.catalog(), "Names")
+    let stack: Vec<u32> = [s.doc.objs.lookup(names, "EmbeddedFiles")]
+    let steps: u64 = 0
+    while stack.try_pop() is .Some(h) {
+        steps += 1
+        let node = s.doc.resolve(h)
+        if steps > MOST_ATTACHED || s.doc.objs.dict_of(node) == 0 {
+            continue
+        }
+        let kids = s.doc.get(node, "Kids")
+        for i in 0..std.num.min(s.doc.objs.array_len(kids), MOST_ATTACHED) {
+            stack.push(s.doc.objs.item(kids, i))
+        }
+        let list = s.doc.get(node, "Names")
+        for i in 0..std.num.min(s.doc.objs.array_len(list) / 2, MOST_ATTACHED) {
+            let item = s.doc.objs.item(list, 2 * i + 1)
+            mend_file(mut s, item, mut refused, 0)
+        }
+    }
+}
+
+/// Gives a file that is in the PDF its name twice. `page` is where it is attached, 0 for the whole document.
+@inline(never)
+pub fn mend_file(mut s: Source, item: u32, mut refused: Vec<Refusal>, page: u64) {
+    let at = s.doc.objs.node(item)
+    let file = s.doc.resolve(item)
+    if s.doc.objs.dict_of(s.doc.get(file, "EF")) == 0 {
+        return
+    }
+    let old = s.doc.objs.bytes(s.doc.get(file, "F")).to_vec()
+    let new = s.doc.objs.bytes(s.doc.get(file, "UF")).to_vec()
+    if old.len() > 0 && new.len() > 0 {
+        return
+    }
+    if at.kind != .Ref || old.len() == 0 && new.len() == 0 {
+        add_refusal(mut refused, "7.11", "a file that is attached does not say its name both for old and for new programs", page)
+        return
+    }
+    let value: Vec<u8> = []
+    put_string(mut value, if old.len() == 0 { new.view_of() } else { old.view_of() })
+    s.c.set(at.a, if old.len() == 0 { "F" } else { "UF" }, value.view_of())
+}
+
+/// Whether a form in XFA is laid out by the program that shows it.
+@inline(never)
+priv fn is_dynamic(mut doc: Document) -> bool {
+    let form = doc.get(doc.catalog(), "AcroForm")
+    let xfa = doc.get(form, "XFA")
+    let many = doc.objs.kind(xfa) == .Array
+    for i in 0..(if many { std.num.min(doc.objs.array_len(xfa), 100) } else { 1 }) {
+        let part = if many { doc.item(xfa, i) } else { xfa }
+        if doc.objs.kind(part) != .Stream {
+            continue
+        }
+        let data = doc.decode_stream(part, 16_777_216).data
+        let at = std.bytes.find(data, 0, data.len(), b"<dynamicRender>")
+        if at < data.len() && std.bytes.find(data, at, std.num.min(at + 60, data.len()), b"required") < std.num.min(at + 60, data.len()) {
+            return true
+        }
+    }
+    false
+}
+
+/// Mends and names what is wrong with the file as a whole.
+@inline(never)
+pub fn mend_document(mut s: Source, mut w: PdfWriter, form: Form, version: (u8, u8), mut refused: Vec<Refusal>) {
+    mend_layers(mut s, mut w, mut refused)
+    mend_attached(mut s, mut refused)
+    if form.xfa && is_dynamic(mut s.doc) {
+        add_refusal(mut refused, "7.15", "the form is laid out by a description in XFA, which only Adobe's programs follow", 0)
+    }
+    if version.0 > 1 {
+        add_refusal(mut refused, "6.1", "the file is a PDF 2.0, and PDF/UA-1 is for files up to PDF 1.7", 0)
+    }
+}

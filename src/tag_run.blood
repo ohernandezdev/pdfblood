@@ -1,0 +1,789 @@
+// A run of `tag` over one document: finds the structure of each page, asks what it cannot know, and writes the file anew with marks in the
+// content of its pages. Pages are worked on one after another, and what is done leaves the memory; the structure is written at the end.
+namespace pdfblood
+
+/// Files with answers are not longer than this.
+const MOST_ANSWERS: u64 = 16_777_216
+/// Metadata longer than this is written anew.
+const MOST_ABOUT: u64 = 4_194_304
+
+/// What is known of a document while its pages are worked on.
+pub struct Tagger {
+    m: html.TagMaker
+    pieces: Vec<html.TagPiece> = []
+    /// The objects of the pages in the new file.
+    numbers: Vec<u32> = []
+    /// The annotations that have their place already.
+    tied: Map<u32, bool> = []
+    next_key: u32
+    answers: Answers
+    asks: Vec<Ask> = []
+    number: u64 = 0
+    refused: Vec<Refusal> = []
+    uses: FontUses = FontUses {}
+    flow: PageFlow = PageFlow {}
+    form: Form
+    field_of: Map<u32, u64> = []
+    places: Places = Places {}
+    writes: bool
+    replaces: bool
+    /// Fields that got the words beside them, which are in `suggestion`.
+    taken: Vec<Ask> = []
+    /// Pages with tables that have no head, with several things drawn in one go, and with text that only OCR could read.
+    headless: Vec<u64> = []
+    joined: Vec<u64> = []
+    /// Pages with tables that were drawn row by row.
+    rowed: Vec<u64> = []
+    unread: Vec<u64> = []
+    decorated: u64 = 0
+}
+
+/// Reads the file with answers.
+@inline(never)
+pub fn read_answers(o: EditOptions) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { PdfError } {
+    let path = o.anew.tag.answers.clone()
+    let input = Input { stdin: path.is_dash(), name: shown_path(path), path, due: o.anew.tag.due.clone() }
+    let data = std.bytes.Bytes.new()
+    if read_input(input, true, mut data) is .Some(e) {
+        fail PdfError.new(e.code, "${input.name}: ${e.message}")
+    }
+    if data.len() > MOST_ANSWERS {
+        fail PdfError.new(.LimitExceeded, "the file with answers is larger than 16 MB")
+    }
+    std.bytes.Bytes.into_vec(move data)
+}
+
+/// The answers of a run: those of the file, and over them those of the command line.
+@inline(never)
+priv fn answers_of(o: EditOptions, given: Option<Vec<u8>>) -> Answers fails { PdfError } {
+    let a = Answers {}
+    if given is .Some(raw) {
+        let text = if is_utf16(raw) { from_utf16(raw) ?? [] } else { raw.clone() }
+        let good = false
+        if read_json(text) is .Some(value) {
+            good = a.take(value)
+        }
+        if !good {
+            fail PdfError { code: .Usage, message: "the file with answers is not JSON of the form {\"title\": \"...\", \"lang\": \"en\", \"alt\": {\"1\": \"...\"}}, nor what tag --json printed", step: .Some(Step.Try { command: "pdfblood tag FILE --json > open.json" }) }
+        }
+        if a.lang.len() > 0 {
+            a.lang = html.language_name(a.lang)
+            if a.lang.len() == 0 {
+                fail PdfError.new(.Usage, "the language in the file with answers is none, such as en, es or pt-BR")
+            }
+        }
+    }
+    let t = o.anew.tag
+    if t.lang.len() > 0 {
+        a.lang = t.lang.clone()
+    }
+    if t.title.len() > 0 {
+        a.title = t.title.clone()
+    }
+    for alt in t.alts {
+        a.words.insert(alt.0, alt.1.clone())
+    }
+    a
+}
+
+/// Tags the document in `s`. Without an output nothing is written.
+@inline(never)
+pub fn Plan.write_tagged(p: Plan, o: EditOptions, mut s: Source, place: Destination, job: Job, secrets: Secrets, mut r: Outcome) -> Renewed needs { Processes, std.sys.Fs, std.sys.Stdio, std.sys.Random } fails { PdfError } {
+    let answers = answers_of(o, secrets.answers)?
+    s.doc.keeps_steps = true
+    if s.tagged && !o.anew.tag.replaces {
+        return p.leave_tags(o, mut s, place, job, mut r)?
+    }
+    let writes = !o.anew.dry_run
+    let locked = s.doc.is_encrypted() && !s.doc.opens_freely()
+    let opened = s.archive_part == 1 && !locked
+    let version = s.version(if locked { 7 } else if opened { 4 } else { 5 })
+    let w = PdfWriter.new(PdfWriterOptions { packed: !opened, major: version.0, minor: version.1 })
+    s.c.archival = s.archive_part > 0 && !locked
+    s.c.tags = TAGS_DROPPED
+    if locked {
+        w.lock = lock_again(mut s.doc, secrets)?.0
+        if version.0 == 1 {
+            let value = s.extensions()
+            let root = s.doc.catalog_number()
+            s.c.set(root, "Extensions", value)
+        }
+    }
+    for one in s.nameless() {
+        s.c.set(one.0, "Type", std.bytes.of_str("/${one.1}").view_of())
+    }
+    s.c.roles = Vec.filled(s.doc.xref.len(), ROLE_PLAIN)
+    for page in s.tree.pages {
+        s.c.mark(page.num, ROLE_PAGE)
+    }
+    // what nobody asked for goes nowhere
+    let where_to = place.clone()
+    where_to.stdout = where_to.stdout || !writes
+    let file = p.begin_file(where_to)?
+    let g = Tagger { m: html.TagMaker.new(0), next_key: s.tree.pages.len().to_u32(), answers, form: read_form(mut s.doc, s.tree), writes, replaces: o.anew.tag.replaces }
+    let _ = g.m.add(0, html.TagNode { role: .Document, parent: 0 })
+    if g.form.fields.len() > 0 {
+        s.doc.keeps_steps = false
+        g.form.find_labels(mut s.doc, s.tree)
+        s.doc.keeps_steps = true
+        for i in 0..g.form.fields.len() {
+            for one in g.form.fields[i].widgets {
+                g.field_of.insert(one.num, i)
+            }
+        }
+    }
+    if g.form.xfa && g.form.fields.len() == 0 {
+        file.abandon()
+        fail PdfError.new(.UnsupportedFeature, "this form is made of XFA alone, which only Adobe's programs show; its pages hold nothing that could be tagged")
+    }
+    for page in s.tree.pages {
+        g.numbers.push(if page.num != 0 { s.c.reference(mut w, page.num) } else { w.reserve() })
+    }
+    let store = FontStore.new()
+    let read = Options { command: COMMAND_MARKDOWN, rules: Rules.better(), links: LINKS_NONE, emphasis: false }
+    let places = Places {}
+    let profile = survey_document(mut s.doc, mut store, s.tree, mut places, read)
+    let said = Said {}
+    let done: Map<u32, bool> = []
+    for i in 0..s.tree.pages.len() {
+        let info = s.tree.pages[i]
+        // a page that is listed twice is one page
+        if info.num != 0 && done.contains(info.num) {
+            continue
+        }
+        done.insert(info.num, true)
+        if info.num == 0 {
+            add_refusal(mut g.refused, "7.1", "the page is no object of its own, so it cannot be tagged", i + 1)
+            continue
+        }
+        if draft_of(mut s.doc, mut store, info, i, mut profile, read, mut said) is .Some(draft) {
+            g.page(mut s, mut w, move draft, profile, i)
+        } else {
+            add_refusal(mut g.refused, "7.1", "part of the page could not be read, so it has no tags", i + 1)
+        }
+        if s.wants() is .Some(_) {
+            break
+        }
+        if writes {
+            file.take(mut w, s.doc.data.view_of())
+        }
+    }
+    if s.wants() is .Some(_) {
+        file.abandon()
+        w.lock.forget()
+        return Renewed {}
+    }
+    s.doc.keeps_steps = false
+    check_fonts(mut s.doc, mut s.c, mut w, store, g.uses, mut g.refused)
+    mend_document(mut s, mut w, g.form, version, mut g.refused)
+    let made = g.close(mut s, mut w, mut r, job)
+    if writes {
+        s.c.queue_document(mut w, mut s.doc)
+        while s.c.step(mut w, mut s.doc) {
+            if !file.take(mut w, s.doc.data.view_of()) {
+                break
+            }
+        }
+        if s.wants() is .Some(_) {
+            file.abandon()
+            w.lock.forget()
+            return Renewed {}
+        }
+        s.c.finish(mut w, s.doc)
+        w.lock.forget()
+        made.bytes = p.commit_file(file, mut w, s.doc.data.view_of())?
+        r.damaged(job, s.c.doubtful, s.c.cut)
+        let n = s.c.lost + s.c.missed.len()
+        if n > 0 {
+            r.status = 6
+            message_line(mut r.err, job, "error", "damaged_file", if n == 1 { "1 object of the file could not be read and is missing" } else { "$n objects of the file could not be read and are missing" })
+        }
+        if locked {
+            made.fields.push_str(",\"encrypted\":true")
+        } else if s.doc.is_encrypted() {
+            r.warn(job, unlocked_words(mut s.doc))
+        }
+    } else {
+        file.abandon()
+        w.lock.forget()
+    }
+    for text in said.texts(false) {
+        r.status = 6
+        r.notes.push(text.clone())
+    }
+    said.print(job, mut r.err)
+    if s.doc.limit_hits > 0 {
+        r.status = 6
+        message_line(mut r.err, job, "error", "limit_exceeded", "a limit was reached; part of the file has no tags")
+    }
+    made
+}
+
+/// The page as `markdown` reads it: from the sample, or read now. None when not all of it could be read: then its marks could be wrong.
+@inline(never)
+priv fn draft_of(mut doc: Document, mut store: FontStore, info: PageRef, index: u64, mut profile: Profile, o: Options, mut said: Said) -> Option<PageDraft> {
+    for k in 0..profile.drafts.len() {
+        if profile.drafts[k].index == index && profile.drafts[k].whole {
+            let draft = PageDraft { index, layers: [] }
+            std.mem.swap(mut draft, mut profile.drafts[k])
+            mark_draft(mut draft, profile)
+            return .Some(draft)
+        }
+    }
+    let page = read_page(mut doc, mut store, info)
+    weigh_page(mut doc, mut page)
+    take_unseen(mut page)
+    if page_problem(page, .None) is .Some(e) {
+        said.add(index + 1, PageNote.error(e))
+        if page.failed is .Some(_) || page.damaged || page.limit {
+            return .None
+        }
+    }
+    let box = page.geometry.box
+    match (try begin_draft(mut page, store, o, box, index)) {
+        .Ok(d) => {
+            let draft = d
+            finish_draft(mut draft, profile)
+            mark_draft(mut draft, profile)
+            .Some(draft)
+        }
+        .Err(e) => {
+            said.add(index + 1, PageNote.error(e))
+            .None
+        }
+    }
+}
+
+/// How much of `a` lies in `b`.
+@inline(never)
+priv fn share_in(a: Box4, b: Box4) -> f64 {
+    let both = Box4 { x0: std.f64.max(a.x0, b.x0), y0: std.f64.max(a.y0, b.y0), x1: std.f64.min(a.x1, b.x1), y1: std.f64.min(a.y1, b.y1) }
+    area_of(both) / std.f64.max(area_of(a), 0.1)
+}
+
+/// Works out one page: its elements, the questions about it, and its content with marks.
+@inline(never)
+pub fn Tagger.page(mut g: Tagger, mut s: Source, mut w: PdfWriter, move given: PageDraft, profile: Profile, index: u64) {
+    let d = given
+    let .Some(t) = std.mem.replace(mut d.trace, .None) else { return }
+    let number = index + 1
+    let info = s.tree.pages[index]
+    g.uses.count(t, number)
+    let b = PageBuild.new(t.steps.len())
+    for i in 0..t.steps.len() {
+        if t.steps[i].kind == STEP_TEXT && !t.steps[i].letters {
+            b.owner[i] = OWNER_BLANK
+        }
+        b.looks[i] = t.looks[i]
+        let s = t.steps[i]
+        let same = i > 0 && s.kind == STEP_TEXT && t.steps[i - 1].kind == STEP_TEXT && t.steps[i - 1].visit == s.visit && t.steps[i - 1].from == s.from
+        b.whole.push(if same { b.whole[i - 1] } else { i.to_u32() })
+    }
+    for note in s.doc.tag_notes(info, g.form, g.field_of, mut g.places, s.tree) {
+        // one that several pages list belongs to the first: it can have one place in the structure
+        if note.num == 0 || !g.tied.contains(note.num) {
+            b.notes.push(note.clone())
+        }
+        if note.num != 0 {
+            g.tied.insert(note.num, true)
+        }
+    }
+    for k in 0..b.notes.len() {
+        b.note_at.insert(b.notes[k].at, k.to_u32())
+    }
+    let tables: Vec<Box4> = []
+    for l in 0..d.layers.len() {
+        if l == 0 {
+            for one in d.blocks.list {
+                if one.kind == BLOCK_TABLE {
+                    tables.push(d.layers[0].found.tables[one.index].box)
+                }
+            }
+        }
+    }
+    let shapes: Vec<Box4> = []
+    for a in t.unread {
+        if a.reason == REASON_DRAWN {
+            shapes.push(if t.turn == 0 { a.box } else { turned_box(a.box, t.turn, if t.turn == 2 { t.width } else { t.height }, if t.turn == 2 { t.height } else { t.width }) })
+        }
+    }
+    for f in find_figures(t.steps, t.looks, tables, shapes, t.box, g.replaces) {
+        let one = f.clone()
+        // what comes again on other pages at the same place is told once
+        if g.flow.seen.contains(one.key) {
+            continue
+        }
+        g.flow.seen.insert(one.key, true)
+        one.shown = t.back(one.box)
+        b.figures.push(move one)
+    }
+    b.find_linked(t.spots, if t.turn % 2 == 1 { t.width } else { t.height }, mut s.doc)
+    if t.turn != 0 {
+        let (width, height) = if t.turn == 2 { (t.width, t.height) } else { (t.height, t.width) }
+        for k in 0..b.notes.len() {
+            b.notes[k].areas = b.notes[k].areas.map { a => turned_box(a, t.turn, width, height) }
+        }
+    }
+    unhead_bullets(mut d.blocks)
+    find_bullets(t.steps, d.layers[0].sheet, d.arranged.reading, mut d.blocks)
+    b.build(d, profile, mut g.flow)
+    if b.headless > 0 {
+        g.headless.push(number)
+    }
+    for a in t.unread {
+        if a.reason == REASON_UNDECODABLE || a.reason == REASON_LAYER {
+            g.unread.push(number)
+            break
+        }
+    }
+    g.ask(mut b, t, number)
+    // the marks
+    let marks = PageMarks { owner: b.owner.clone() }
+    marks.settle_forms(t)
+    let n = t.visits.len()
+    let keys: Vec<u32> = Vec.filled(n, 0u32)
+    let copies: Vec<u32> = Vec.filled(n, 0u32)
+    // by visit: the forms in it whose copies it draws
+    let swaps: Vec<Vec<(u32, u32)>> = []
+    for _ in 0..n {
+        swaps.push([])
+    }
+    for v in 1..n {
+        if !marks.copied[v] {
+            continue
+        }
+        let up = t.visits[v].parent.to_u64()
+        let known = for one in swaps[up] {
+            if one.0 == t.visits[v].form {
+                break true
+            }
+        } else {
+            false
+        }
+        if known {
+            continue
+        }
+        copies[v] = w.reserve()
+        swaps[up].push((t.visits[v].form, copies[v]))
+    }
+    for v in 0..n {
+        if v > 0 && copies[v] == 0 {
+            continue
+        }
+        let ids: u32 = 0
+        let content = marks.mark_stream(t, v, { e => html.role_name(b.elements[e.to_u64()].node) }, mut ids)
+        if v == 0 {
+            keys[0] = index.to_u32()
+        } else if ids > 0 {
+            keys[v] = g.next_key
+            g.next_key += 1
+        }
+        if g.writes {
+            g.write_content(mut s, mut w, t, v, content, swaps[v], if ids > 0 { .Some(keys[v]) } else { .None }, copies[v], info)
+        }
+    }
+    if b.rowed > 0 {
+        g.rowed.push(number)
+    }
+    if marks.joined || b.shared.len() > 0 {
+        g.joined.push(number)
+    }
+    let tags = g.flush(b, marks.parts, t.visits, keys, copies, index.to_u32())
+    let geometry = page_geometry(info.media, info.rotate, s.doc.rules)
+    for f in b.figures {
+        if f.element != 0 && b.elements[f.element.to_u64()].node.role == .Figure {
+            g.m.tags.boxes.push((tags[f.element.to_u64()], file_box(geometry, f.shown)))
+        }
+    }
+    g.place_notes(mut s, mut w, b, tags, info, index.to_u32())
+    check_pictures(mut s.doc, info, number, mut g.refused)
+    let attached = s.doc.get(info.dict, "Annots")
+    for i in 0..std.num.min(s.doc.objs.array_len(attached), 10_000) {
+        let note = s.doc.item(attached, i)
+        if s.doc.objs.is_name(s.doc.get(note, "Subtype"), "FileAttachment") {
+            mend_file(mut s, s.doc.objs.lookup(note, "FS"), mut g.refused, number)
+        }
+    }
+    // what goes on over the page is known by its tags from here on
+    g.flow.open = tags[g.flow.open.to_u64()]
+    g.flow.table = tags[g.flow.table.to_u64()]
+    for k in 0..g.flow.lists.len() {
+        g.flow.lists[k].list = tags[g.flow.lists[k].list.to_u64()]
+        g.flow.lists[k].body = 0
+    }
+}
+
+/// A box of the output in the coordinates of the page itself.
+@inline(never)
+priv fn file_box(g: PageGeometry, b: Box4) -> [f64; 4] {
+    let m = g.matrix
+    let scale = m.a * m.d - m.b * m.c
+    let xs: [f64; 2] = [b.x0 - g.x_shift, b.x1 - g.x_shift]
+    let ys: [f64; 2] = [g.height + g.y_shift - b.y0, g.height + g.y_shift - b.y1]
+    let out: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    if scale == 0.0 {
+        return out
+    }
+    for k in 0u64..2 {
+        let (x, y) = (xs[k] - m.e, ys[k] - m.f)
+        out[2 * k] = (m.d * x - m.c * y) / scale
+        out[2 * k + 1] = (m.a * y - m.b * x) / scale
+    }
+    [std.f64.min(out[0], out[2]), std.f64.min(out[1], out[3]), std.f64.max(out[0], out[2]), std.f64.max(out[1], out[3])]
+}
+
+/// Goes through the pictures and notes of a page in the order in which they are read: each has its number, and an answer or none.
+@inline(never)
+pub fn Tagger.ask(mut g: Tagger, mut b: PageBuild, t: PageTrace, number: u64) {
+    let list: Vec<(u32, bool, u64)> = []
+    for f in 0..b.figures.len() {
+        list.push((b.elements[b.figures[f].element.to_u64()].rank, true, f))
+    }
+    for k in 0..b.notes.len() {
+        let one = b.notes[k]
+        if one.role != .Link && !one.silent && one.words.len() == 0 {
+            list.push((b.elements[one.element.to_u64()].rank, false, k))
+        }
+    }
+    for i in sorted_order(list.len(), { x, y => list[x].0 > list[y].0 }) {
+        let k = list[i].2
+        g.number += 1
+        let answer: Option<str> = if g.answers.words.lookup(g.number) is .Some(words) { .Some(words.clone()) } else { .None }
+        if list[i].1 {
+            let e = b.figures[k].element.to_u64()
+            if answer is .Some(words) {
+                if words.len() > 0 {
+                    b.elements[e].node.alt = g.m.word(words)
+                } else {
+                    b.decorate(k)
+                    g.decorated += 1
+                }
+                continue
+            }
+            let scan = false
+            for a in t.unread {
+                scan = scan || a.reason != REASON_ANNOTATION && share_in(b.figures[k].shown, a.box) > 0.3
+            }
+            g.asks.push(Ask { kind: if b.figures[k].drawing { .Drawing } else { .Picture }, number: g.number, page: number, box: b.figures[k].shown, name: b.figures[k].caption.clone(), writing: scan })
+            continue
+        }
+        let field = b.notes[k].role == .Field
+        if answer is .Some(words) && words.len() > 0 {
+            b.notes[k].suggestion = words.clone()
+        } else if !field || b.notes[k].suggestion.len() == 0 {
+            b.notes[k].suggestion = ""
+            g.asks.push(Ask { kind: if field { .Field } else { .Note }, number: g.number, page: number, box: b.notes[k].box, name: b.notes[k].name.clone() })
+        } else {
+            g.taken.push(Ask { kind: .Field, number: g.number, page: number, box: b.notes[k].box, name: b.notes[k].name.clone(), suggestion: b.notes[k].suggestion.clone() })
+        }
+    }
+}
+
+/// Makes a figure decoration. Words that stand in it are read as text.
+@inline(never)
+pub fn PageBuild.decorate(mut b: PageBuild, f: u64) {
+    let e = b.figures[f].element
+    for step in b.figures[f].steps {
+        b.owner[(step - 1).to_u64()] = OWNER_NONE
+    }
+    let text = false
+    for i in 0..b.owner.len() {
+        text = text || b.owner[i] == e
+    }
+    if text {
+        // the element stays, as a paragraph
+        b.elements[e.to_u64()].node.role = .Paragraph
+    }
+}
+
+/// Writes the content of a page, or a copy of a form with its marks.
+@inline(never)
+pub fn Tagger.write_content(g: Tagger, mut s: Source, mut w: PdfWriter, t: PageTrace, v: u64, content: Vec<u8>, swaps: Vec<(u32, u32)>, key: Option<u32>, num: u32, info: PageRef) {
+    let own: Vec<u8> = []
+    if swaps.len() > 0 {
+        resources_with(mut s, mut w, t.visits[v].resources, swaps, mut own)
+    }
+    if v == 0 {
+        let stream = w.reserve()
+        w.add_stream(stream, [], content.view_of())
+        let value: Vec<u8> = []
+        put_ref(mut value, stream)
+        s.c.set(info.num, "Contents", value.view_of())
+        if key is .Some(k) {
+            value.clear()
+            put_int(mut value, k.to_i64())
+            s.c.set(info.num, "StructParents", value.view_of())
+        }
+        if own.len() > 0 {
+            s.c.set(info.num, "Resources", own.view_of())
+        }
+        return
+    }
+    let form = s.doc.resolve(s.doc.load(t.visits[v].form.to_u64()))
+    let body: Vec<u8> = []
+    s.c.entries(mut w, mut s.doc, form, 0, if own.len() > 0 { "Filter DecodeParms DP StructParent StructParents Resources" } else { "Filter DecodeParms DP StructParent StructParents" }, mut body)
+    if own.len() > 0 {
+        put_key(mut body, "Resources")
+        put_value(mut body, own.view_of())
+    }
+    if key is .Some(k) {
+        put_key(mut body, "StructParents")
+        put_int(mut body, k.to_i64())
+    }
+    w.add_stream(num, body.view_of(), content.view_of())
+}
+
+/// Resources with copies in the place of some forms.
+@inline(never)
+priv fn resources_with(mut s: Source, mut w: PdfWriter, resources: u32, swaps: Vec<(u32, u32)>, mut out: Vec<u8>) {
+    let dict = s.doc.resolve(resources)
+    let _ = s.doc.spend(HELD_WORK * s.doc.objs.dict_len(dict))
+    put(mut out, "<<")
+    s.c.role = ROLE_RESOURCES
+    s.c.entries(mut w, mut s.doc, dict, 0, "XObject", mut out)
+    let drawn = s.doc.get(dict, "XObject")
+    let _ = s.doc.spend(HELD_WORK * s.doc.objs.dict_len(drawn))
+    put(mut out, "/XObject<<")
+    for i in 0..s.doc.objs.dict_len(drawn) {
+        let value = s.doc.objs.dict_value(drawn, i)
+        let node = s.doc.objs.node(value)
+        if s.doc.leads_nowhere(value) {
+            continue
+        }
+        put_name(mut out, s.doc.objs.dict_key(drawn, i))
+        let new = for one in swaps {
+            if node.kind == .Ref && one.0 == node.a {
+                break one.1
+            }
+        } else {
+            0u32
+        }
+        if new != 0 {
+            put_ref(mut out, new)
+        } else {
+            s.c.value(mut w, mut s.doc, value, mut out)
+        }
+    }
+    put(mut out, ">>>>")
+}
+
+/// Puts the elements of a page behind those of the pages before, each with its marked parts in the order of reading. Returns their tags.
+@inline(never)
+pub fn Tagger.flush(mut g: Tagger, b: PageBuild, parts: Vec<MarkedPart>, visits: Vec<ContentVisit>, keys: Vec<u32>, copies: Vec<u32>, page: u32) -> Vec<u32> {
+    // by the element around it, and then by the order of reading: elements, and behind them the parts
+    let n = b.elements.len()
+    let kids: Vec<(u32, u32, u32)> = []
+    for e in 2..n {
+        kids.push((b.elements[e].parent, b.elements[e].rank, e.to_u32()))
+    }
+    for i in 0..parts.len() {
+        kids.push((parts[i].owner, b.ranks[parts[i].step.to_u64()], (n + i).to_u32()))
+    }
+    let order = sorted_order(kids.len()) { x, y => kids[x].0 > kids[y].0 || kids[x].0 == kids[y].0 && kids[x].1 > kids[y].1 }
+    let starts: Vec<u64> = Vec.filled(n + 1, 0u64)
+    for k in kids {
+        starts[k.0.to_u64() + 1] += 1
+    }
+    for e in 0..n {
+        starts[e + 1] += starts[e]
+    }
+    let tags: Vec<u32> = Vec.filled(n, 0u32)
+    tags[1] = 1
+    // a parent before its children, and these before the next one beside it
+    let stack: Vec<(u64, u64)> = [(1u64, starts[1])]
+    while stack.len() > 0 {
+        let top = stack.len() - 1
+        let (e, at) = stack[top]
+        if at == starts[e + 1] {
+            stack.truncate(top)
+            continue
+        }
+        stack[top] = (e, at + 1)
+        let k = kids[order[at]].2.to_u64()
+        if k < n {
+            let one = b.elements[k]
+            tags[k] = if one.known != 0 { one.known } else { g.m.add(tags[e], one.node) }
+            stack.push((k, starts[k]))
+            continue
+        }
+        let part = parts[k - n]
+        let v = part.visit.to_u64()
+        let tag = g.m.add(tags[e], html.TagNode { role: .Content, parent: 0 })
+        g.pieces.push(html.TagPiece { tag, page, id: part.id, key: keys[v], stream: if v > 0 { copies[v] } else { 0 } })
+    }
+    tags
+}
+
+/// Ties the annotations of a page to their elements, and gives them the words they lack.
+@inline(never)
+pub fn Tagger.place_notes(mut g: Tagger, mut s: Source, mut w: PdfWriter, b: PageBuild, tags: Vec<u32>, info: PageRef, page: u32) {
+    if b.notes.len() == 0 {
+        return
+    }
+    s.c.set(info.num, "Tabs", b"/S")
+    let inner = b.notes.any { n => n.num == 0 }
+    let made: Map<u32, u32> = []
+    for note in b.notes {
+        let key = g.next_key
+        g.next_key += 1
+        let value: Vec<u8> = []
+        put_int(mut value, key.to_i64())
+        let words = if note.words.len() > 0 { note.words.clone() } else if note.role == .Link { if note.name.len() > 0 { note.name.clone() } else { "link" } } else { note.suggestion.clone() }
+        let tag = tags[note.element.to_u64()]
+        let said: Vec<u8> = []
+        put_text(mut said, words)
+        if note.role == .Annotation && note.words.len() == 0 && words.len() > 0 {
+            g.m.tags.list[tag.to_u64()].alt = g.m.word(words)
+        }
+        let num: u32 = 0
+        if note.num == 0 {
+            // one that stands in the list of the page becomes an object
+            num = w.reserve()
+            made.insert(note.at, num)
+            if g.writes {
+                let dict = s.doc.item(s.doc.get(info.dict, "Annots"), note.at.to_u64())
+                let body: Vec<u8> = []
+                put(mut body, "<<")
+                s.c.role = ROLE_NOTE
+                s.c.entries(mut w, mut s.doc, dict, 0, "StructParent", mut body)
+                put(mut body, "/StructParent")
+                put_value(mut body, value.view_of())
+                if note.words.len() == 0 && words.len() > 0 && note.role != .Annotation {
+                    put_key(mut body, if note.role == .Link { "Contents" } else { "TU" })
+                    put_value(mut body, said.view_of())
+                }
+                put(mut body, ">>")
+                w.add(num, body.view_of())
+            }
+        } else {
+            num = s.c.reference(mut w, note.num)
+            s.c.set(note.num, "StructParent", value.view_of())
+            if note.words.len() == 0 && words.len() > 0 {
+                if note.role == .Link {
+                    s.c.set(note.num, "Contents", said.view_of())
+                } else if note.role == .Field {
+                    s.c.set(note.num, "TU", said.view_of())
+                    if g.field_of.lookup(note.num) is .Some(k) && g.form.fields[k].nodes[0].1 != 0 && g.form.fields[k].nodes[0].1 != note.num {
+                        put_field_words(mut s, g.form.fields[k], said)
+                    }
+                }
+            }
+        }
+        g.pieces.push(html.TagPiece { tag, page, id: num, key, annotation: true })
+    }
+    if inner && g.writes {
+        let list = s.doc.get(info.dict, "Annots")
+        let value: Vec<u8> = ['[']
+        for i in 0..s.doc.objs.array_len(list) {
+            if made.lookup(i.to_u32()) is .Some(num) {
+                put_ref(mut value, num)
+            } else {
+                s.c.role = ROLE_NOTE
+                s.c.value(mut w, mut s.doc, s.doc.objs.item(list, i), mut value)
+            }
+        }
+        value.push(']')
+        s.c.set(info.num, "Annots", value.view_of())
+    }
+}
+
+/// The words of a field that shows in several places stand on the field too.
+@inline(never)
+priv fn put_field_words(mut s: Source, f: FormField, said: Vec<u8>) {
+    s.c.set(f.nodes[0].1, "TU", said.view_of())
+}
+
+/// A question about the whole document comes before those about its pages.
+@inline(never)
+pub fn Tagger.ask_first(mut g: Tagger, a: Ask) {
+    let list: Vec<Ask> = [a.clone()]
+    for one in g.asks {
+        list.push(one.clone())
+    }
+    g.asks = list
+}
+
+@inline(never)
+priv fn said_of(mut doc: Document, information: u32, key: str) -> str {
+    let value = doc.get(information, key)
+    text_up_to(doc.objs.bytes(value), 10_000)
+}
+
+/// Ends the structure: tables get their gaps filled, and the catalog says what there is. Tells what was found.
+@inline(never)
+pub fn Tagger.close(mut g: Tagger, mut s: Source, mut w: PdfWriter, mut r: Outcome, job: Job) -> Renewed {
+    for i in 1..g.m.tags.list.len() {
+        if g.m.tags.list[i].role == .Table {
+            g.m.make_regular(i.to_u32())
+        }
+    }
+    g.m.tags.accessible = true
+    let root = s.doc.catalog_number()
+    let catalog = s.doc.catalog()
+    // the language
+    let own = html.language_name(text_up_to(s.doc.objs.bytes(s.doc.get(catalog, "Lang")), 100))
+    let guess = language_of(g.flow.text)
+    let (lang, lang_from): (str, str) = if g.answers.lang.len() > 0 { (g.answers.lang.clone(), "answer") } else if own.len() > 0 { (own, "file") } else if guess.1 { (guess.0.clone(), "text") } else { ("", "") }
+    if lang.len() == 0 {
+        g.ask_first(Ask { kind: .Language, suggestion: guess.0.clone() })
+    }
+    // the title
+    let metadata = s.doc.get(catalog, "Metadata")
+    let about = if s.doc.objs.kind(metadata) == .Stream { s.doc.decode_stream(metadata, MOST_ABOUT).data.clone() } else { [] }
+    let information = s.doc.information()
+    let named = text_up_to(s.doc.objs.bytes(s.doc.get(information, "Title")), 2000).trim()
+    let written = title_in_metadata(about)
+    let known = if is_real_title(named) { named } else if is_real_title(written) { written } else { "" }
+    let (title, title_from): (str, str) = if g.answers.title.len() > 0 { (g.answers.title.clone(), "answer") } else if known.len() > 0 { (known, "file") } else { ("", "") }
+    if title.len() == 0 {
+        g.ask_first(Ask { kind: .Title, suggestion: g.flow.title.clone() })
+    }
+    let passes = g.asks.len() == 0 && g.refused.len() == 0 && g.unread.len() == 0
+    if g.writes {
+        let list = g.m.tags.boxes.clone()
+        g.m.tags.boxes = sorted_order(list.len(), { x, y => list[x].0 > list[y].0 }).map { i => list[i] }
+        let notes = html.Notes {}
+        let structure = html.write_tags(mut w, g.m.tags, g.numbers, g.pieces, mut notes)
+        let value: Vec<u8> = []
+        put_ref(mut value, structure)
+        s.c.set(root, "StructTreeRoot", value.view_of())
+        s.c.set(root, "MarkInfo", b"<</Marked true>>")
+        if lang_from != "file" && lang.len() > 0 {
+            value.clear()
+            put_text(mut value, lang)
+            s.c.set(root, "Lang", value.view_of())
+        }
+        value.clear()
+        put(mut value, "<<")
+        let wishes = s.doc.get(catalog, "ViewerPreferences")
+        s.c.entries(mut w, mut s.doc, wishes, 0, "DisplayDocTitle", mut value)
+        put(mut value, "/DisplayDocTitle true>>")
+        s.c.set(root, "ViewerPreferences", value.view_of())
+        if title_from == "answer" {
+            value.clear()
+            put_text(mut value, title)
+            let node = s.doc.objs.node(s.doc.info)
+            if node.kind == .Ref && s.doc.objs.dict_of(information) != 0 {
+                s.c.set(node.a, "Title", value.view_of())
+            }
+        }
+        let archive = s.archive_part > 0
+        let num: u32 = 0
+        if renewed_metadata(about, title, passes, archive) is .Some(text) {
+            num = w.reserve()
+            w.add_encoded(num, b"/Type/Metadata/Subtype/XML", text.view_of())
+        } else {
+            let what = html.DocInfo { title: title.clone(), author: said_of(mut s.doc, information, "Author"), subject: said_of(mut s.doc, information, "Subject"), keywords: said_of(mut s.doc, information, "Keywords") }
+            num = html.write_about(mut w, what, passes)
+        }
+        value.clear()
+        put_ref(mut value, num)
+        s.c.set(root, "Metadata", value.view_of())
+    }
+    let made = Renewed {}
+    g.tell(mut made, title, title_from, lang, lang_from, passes)
+    if !passes {
+        r.status = 6
+    }
+    made
+}

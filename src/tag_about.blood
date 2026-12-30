@@ -1,0 +1,192 @@
+// What a file says about itself in XMP, with a title and the claim that it follows PDF/UA-1. All else in the metadata stays as it is.
+namespace pdfblood
+
+const CLAIM_SPACE: str = "http://www.aiim.org/pdfua/ns/id/"
+
+/// Takes `from..to` out of a text.
+@inline(never)
+priv fn without(text: Vec<u8>, from: u64, to: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(text.len())
+    out.push_bytes(text.view_of()[..from])
+    out.push_bytes(text.view_of()[to..])
+    out
+}
+
+/// Takes out an element with all in it, or an attribute with its value, each time it is there.
+@inline(never)
+priv fn without_all(text: Vec<u8>, name: str) -> Vec<u8> {
+    let out = text.clone()
+    let opening = std.bytes.of_str("<$name")
+    let ending = std.bytes.of_str("</$name>")
+    let as_attribute = std.bytes.of_str("$name=")
+    for _ in 0..16 {
+        let n = out.len()
+        let from = std.bytes.find(out, 0, n, opening)
+        if from < n {
+            let shut = std.bytes.find_byte(out, from, n, '>')
+            let end = if shut < n && out[shut - 1] == '/' { shut + 1 } else { std.bytes.find(out, from, n, ending) + ending.len() }
+            if end > n {
+                break
+            }
+            out = without(out, from, end)
+            continue
+        }
+        let at = std.bytes.find(out, 0, n, as_attribute)
+        if at + as_attribute.len() >= n {
+            break
+        }
+        let quote = out[at + as_attribute.len()]
+        let end = std.bytes.find_byte(out, at + as_attribute.len() + 1, n, quote)
+        if quote != '"' && quote != '\'' || end >= n {
+            break
+        }
+        out = without(out, at, end + 1)
+    }
+    out
+}
+
+/// The words of the first `rdf:li` in an element; empty when there are none.
+@inline(never)
+priv fn first_words(text: [u8], name: str) -> str {
+    let n = text.len()
+    let opening = std.bytes.of_str("<$name")
+    let ending = std.bytes.of_str("</$name>")
+    let from = std.bytes.find(text, 0, n, opening)
+    let to = std.bytes.find(text, from, n, ending)
+    if to >= n {
+        return ""
+    }
+    let item = std.bytes.find(text, from, to, b"<rdf:li")
+    let start = std.bytes.find_byte(text, item, to, '>') + 1
+    let end = std.bytes.find_byte(text, std.num.min(start, to), to, '<')
+    if item >= to || start >= to { "" } else { std.text.from_utf8_lossy(text[start..end]).trim() }
+}
+
+/// The title that the metadata has, as it is written in XML.
+@inline(never)
+pub fn title_in_metadata(text: [u8]) -> str {
+    first_words(text, "dc:title").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+}
+
+/// What PDF/A wants to know of a claim that it does not have itself: what its one property is.
+const CLAIM_SCHEMA: str = "<rdf:li rdf:parseType=\"Resource\"><pdfaSchema:schema>PDF/UA identification schema</pdfaSchema:schema><pdfaSchema:namespaceURI>http://www.aiim.org/pdfua/ns/id/</pdfaSchema:namespaceURI><pdfaSchema:prefix>pdfuaid</pdfaSchema:prefix><pdfaSchema:property><rdf:Seq><rdf:li rdf:parseType=\"Resource\"><pdfaProperty:name>part</pdfaProperty:name><pdfaProperty:valueType>Integer</pdfaProperty:valueType><pdfaProperty:category>internal</pdfaProperty:category><pdfaProperty:description>Indicates, which part of ISO 14289 standard is followed</pdfaProperty:description></rdf:li></rdf:Seq></pdfaSchema:property></rdf:li>"
+
+/// The text with each `&` that begins no name of a sign written as one: some programs forget that, and nobody can read what they write.
+@inline(never)
+priv fn with_signs_escaped(text: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(text.len())
+    for i in 0..text.len() {
+        out.push(text[i])
+        if text[i] != '&' {
+            continue
+        }
+        let k = i + 1
+        while k < text.len() && k < i + 12 && (is_letter(text[k]) || is_digit(text[k]) || text[k] == '#') {
+            k += 1
+        }
+        if k == i + 1 || k >= text.len() || text[k] != ';' {
+            put(mut out, "amp;")
+        }
+    }
+    out
+}
+
+/// Whether each element in a text of XML has its end and no tag is broken: nobody can read the rest otherwise, whatever is added to it.
+@inline(never)
+priv fn is_sound_xml(text: [u8]) -> bool {
+    let n = text.len()
+    let open: Vec<(u64, u64)> = []
+    let i = std.bytes.find_byte(text, 0, n, '<')
+    while i < n {
+        let next = if i + 1 < n { text[i + 1] } else { 0 }
+        if next == '?' || next == '!' {
+            let ending: [u8] = if next == '?' { b"?>" } else { b"-->" }
+            i = std.bytes.find_byte(text, std.num.min(std.bytes.find(text, i, n, ending) + ending.len(), n), n, '<')
+            continue
+        }
+        let closes = next == '/'
+        let from = i + (if closes { 2 } else { 1 })
+        let to = from
+        while to < n && !is_space(text[to]) && text[to] != '>' && text[to] != '/' && text[to] != '<' {
+            to += 1
+        }
+        // to the end of the tag: signs in quotes do not count
+        let quote: u8 = 0
+        let end = to
+        while end < n && (quote != 0 || text[end] != '>') {
+            let c = text[end]
+            if c == '<' {
+                return false
+            }
+            quote = if quote == c { 0 } else if quote == 0 && (c == '"' || c == '\'') { c } else { quote }
+            end += 1
+        }
+        if end >= n || to == from {
+            return false
+        }
+        if closes {
+            let .Some(last) = open.try_pop() else { return false }
+            if !std.bytes.eq(text[last.0..last.1], text[from..to]) {
+                return false
+            }
+        } else if text[end - 1] != '/' {
+            open.push((from, to))
+        }
+        i = std.bytes.find_byte(text, end, n, '<')
+    }
+    open.len() == 0
+}
+
+/// The metadata of the file with this title, and with the claim or without. None when there is none that can be taken over.
+@inline(never)
+pub fn renewed_metadata(old: [u8], title: str, claims: bool, archive: bool) -> Option<Vec<u8>> {
+    let text = without_all(without_all(old.to_vec(), "pdfuaid:part"), "pdfuaid:conformance")
+    if !text.view_of().is_valid_utf8() || !is_sound_xml(old) || std.bytes.find(text, 0, text.len(), b"</rdf:RDF>") >= text.len() {
+        return .None
+    }
+    text = with_signs_escaped(without_all(text, "dc:title"))
+    let more: Vec<u8> = []
+    put(mut more, "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">")
+    html.put_xml(mut more, title)
+    put(mut more, "</rdf:li></rdf:Alt></dc:title></rdf:Description>")
+    if claims {
+        put(mut more, "<rdf:Description rdf:about=\"\" xmlns:pdfuaid=\"$CLAIM_SPACE\"><pdfuaid:part>1</pdfuaid:part></rdf:Description>")
+    }
+    if claims && archive && std.bytes.find(text, 0, text.len(), std.bytes.of_str("<pdfaSchema:namespaceURI>$CLAIM_SPACE")) >= text.len() {
+        let list = std.bytes.find(text, 0, text.len(), b"<pdfaExtension:schemas")
+        let bag = std.bytes.find(text, list, text.len(), b"<rdf:Bag>")
+        if bag < text.len() {
+            let at = bag + 9
+            let out: Vec<u8> = text.view_of()[..at].to_vec()
+            // the names of the parts may be bound where the list is, or not
+            put(mut out, CLAIM_SCHEMA.replace("<rdf:li rdf:parseType=\"Resource\"><pdfaSchema:schema>", "<rdf:li rdf:parseType=\"Resource\" xmlns:pdfaSchema=\"http://www.aiim.org/pdfa/ns/schema#\" xmlns:pdfaProperty=\"http://www.aiim.org/pdfa/ns/property#\"><pdfaSchema:schema>"))
+            out.push_bytes(text.view_of()[at..])
+            text = out
+        } else {
+            put(mut more, "<rdf:Description rdf:about=\"\" xmlns:pdfaExtension=\"http://www.aiim.org/pdfa/ns/extension/\" xmlns:pdfaSchema=\"http://www.aiim.org/pdfa/ns/schema#\" xmlns:pdfaProperty=\"http://www.aiim.org/pdfa/ns/property#\"><pdfaExtension:schemas><rdf:Bag>")
+            put(mut more, CLAIM_SCHEMA)
+            put(mut more, "</rdf:Bag></pdfaExtension:schemas></rdf:Description>")
+        }
+    }
+    let end = std.bytes.find(text, 0, text.len(), b"</rdf:RDF>")
+    let out: Vec<u8> = text.view_of()[..end].to_vec()
+    out.push_bytes(more)
+    out.push_bytes(text.view_of()[end..])
+    .Some(out)
+}
+
+test "metadata keeps what it has beside the title and the claim" {
+    let old = "<x:xmpmeta><rdf:RDF><rdf:Description xmlns:a=\"b\" pdfuaid:part=\"1\"><a:kept>1</a:kept><dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">Old &amp; tired</rdf:li></rdf:Alt></dc:title></rdf:Description></rdf:RDF></x:xmpmeta>"
+    let raw = std.bytes.of_str(old)
+    assert title_in_metadata(raw.view_of()) == "Old & tired"
+    let made = std.text.from_utf8_lossy(renewed_metadata(raw.view_of(), "New", false, false) ?? [])
+    assert made.contains("<a:kept>1</a:kept>") && made.contains(">New<") && !made.contains("tired") && !made.contains("pdfuaid")
+    let claimed = std.text.from_utf8_lossy(renewed_metadata(raw.view_of(), "New", true, true) ?? [])
+    assert claimed.contains("<pdfuaid:part>1</pdfuaid:part>") && claimed.contains("pdfaExtension:schemas")
+    assert renewed_metadata(b"nothing", "New", true, false) is .None
+}
+
+test "metadata is taken over only when it can be read" {
+    assert is_sound_xml(b"<?xpacket begin=\"\"?><a:b c=\"1>2\" d='x'><e/><!-- <f> --><g>t</g></a:b> \n<?xpacket end='w'?>")
+    assert !is_sound_xml(b"<a b=\"1\" <c>t</c></a>") && !is_sound_xml(b"<a><b></a></b>") && !is_sound_xml(b"<a>") && !is_sound_xml(b"</a>") && !is_sound_xml(b"<a b=\"1>")
+}

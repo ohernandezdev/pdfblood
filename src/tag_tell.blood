@@ -1,0 +1,286 @@
+// What `tag` says of a file: what was put in, what is open, what a checker refuses, and what a person has to look at. Never that a file is
+// accessible: no program can tell.
+namespace pdfblood
+
+/// The question for a person.
+@inline(never)
+pub fn Ask.question(a: Ask) -> str {
+    match a.kind {
+        .Title => "the document needs a title"
+        .Language => "the document needs its language"
+        .Picture => if a.writing { "this is a picture of text: OCR makes text of it, or a description says all that it says" } else { "this picture needs a description" }
+        .Drawing => if a.writing { "these letters are drawn as shapes: OCR makes text of them, or a description says what they say" } else { "this drawing needs a description" }
+        .Field => "this field needs a description: what is to be filled in"
+        .Note => "this note needs a description"
+    }
+}
+
+/// How to answer it.
+@inline(never)
+pub fn Ask.option(a: Ask) -> str {
+    match a.kind {
+        .Title => "--title '...'"
+        .Language => "--lang en"
+        _ => "--alt ${a.number}='...'"
+    }
+}
+
+@inline(never)
+pub fn Tagger.count_tags(g: Tagger) -> TreeCount {
+    let t = TreeCount {}
+    let used = html.used_tags(g.m.tags, g.pieces)
+    for i in 2..used.len() {
+        if !used[i] {
+            continue
+        }
+        match g.m.tags.list[i].role {
+            .Heading => t.headings += 1
+            .Paragraph => t.paragraphs += 1
+            .List => t.lists += 1
+            .Table => t.tables += 1
+            .Figure => t.figures += 1
+            .Link => t.links += 1
+            .Field => t.fields += 1
+            .Annotation => t.notes += 1
+            _ => {}
+        }
+    }
+    t
+}
+
+@inline(never)
+priv fn put_counts(t: TreeCount, mut fields: std.bytes.Bytes) {
+    fields.push_str(",\"tags\":{\"headings\":")
+    fields.push_u64(t.headings)
+    count_field(mut fields, "paragraphs", t.paragraphs)
+    count_field(mut fields, "lists", t.lists)
+    count_field(mut fields, "tables", t.tables)
+    count_field(mut fields, "figures", t.figures)
+    count_field(mut fields, "links", t.links)
+    count_field(mut fields, "fields", t.fields)
+    count_field(mut fields, "notes", t.notes)
+    fields.push_str("}")
+}
+
+/// `14 headings, 120 paragraphs, 2 tables`, without what there is none of.
+@inline(never)
+priv fn count_words(t: TreeCount) -> str {
+    let out: Vec<str> = []
+    for one in [(t.headings, "heading", "headings"), (t.paragraphs, "paragraph", "paragraphs"), (t.lists, "list", "lists"), (t.tables, "table", "tables"), (t.figures, "figure", "figures"), (t.links, "link", "links"), (t.fields, "field", "fields"), (t.notes, "note", "notes")] {
+        if one.0 > 0 {
+            out.push(counted(one.0, one.1, one.2))
+        }
+    }
+    if out.len() == 0 { "nothing" } else { std.text.join(out, ", ") }
+}
+
+@inline(never)
+priv fn put_known(mut fields: std.bytes.Bytes, name: str, value: str, from: str) {
+    fields.push_str(",\"$name\":")
+    if value.len() == 0 {
+        fields.push_str("null")
+        return
+    }
+    json_text(mut fields, value)
+    fields.push_str(",\"${name}_from\":\"$from\"")
+}
+
+/// A key as it is written, and its text.
+@inline(never)
+priv fn put_text_field(mut fields: std.bytes.Bytes, key: str, text: str) {
+    fields.push_str(key)
+    json_text(mut fields, text)
+}
+
+@inline(never)
+priv fn put_pages(mut fields: std.bytes.Bytes, pages: Vec<u64>) {
+    fields.push_str("[")
+    for i in 0..pages.len() {
+        if i > 0 {
+            fields.push_str(",")
+        }
+        fields.push_u64(pages[i])
+    }
+    fields.push_str("]")
+}
+
+@inline(never)
+priv fn put_words(mut fields: std.bytes.Bytes, name: str, list: Vec<str>) {
+    fields.push_str(",\"$name\":[")
+    for i in 0..list.len() {
+        if i > 0 {
+            fields.push_str(",")
+        }
+        json_text(mut fields, list[i])
+    }
+    fields.push_str("]")
+}
+
+/// A line for people, with nothing from the file that could look like one of ours.
+@inline(never)
+priv fn put_line(mut lines: std.bytes.Bytes, text: str) {
+    lines.push_str("  ")
+    lines.push_str(note_text(text))
+    lines.push_str("\n")
+}
+
+/// Fills in what is said about a file that was tagged.
+@inline(never)
+pub fn Tagger.tell(g: Tagger, mut made: Renewed, title: str, title_from: str, lang: str, lang_from: str, passes: bool) {
+    let counts = g.count_tags()
+    put_known(mut made.fields, "title", title, title_from)
+    put_known(mut made.fields, "lang", lang, lang_from)
+    put_counts(counts, mut made.fields)
+    put_line(mut made.lines, "tags: ${count_words(counts)}")
+    made.fields.push_str(",\"open\":[")
+    for i in 0..g.asks.len() {
+        let a = g.asks[i]
+        made.fields.push_str(if i > 0 { ",{" } else { "{" })
+        made.fields.push_str("\"kind\":\"${a.kind.name()}\"")
+        let where_it_is: str = ""
+        if a.number > 0 {
+            count_field(mut made.fields, "number", a.number)
+            count_field(mut made.fields, "page", a.page)
+            made.fields.push_str(",\"box\":")
+            json_box(mut made.fields, a.box)
+            where_it_is = "${a.number}, page ${a.page}: "
+        }
+        put_text_field(mut made.fields, ",\"question\":", a.question())
+        let more: str = ""
+        if a.name.len() > 0 {
+            put_text_field(mut made.fields, ",\"name\":", a.name)
+            more = " (${quoted_words(a.name)})"
+        }
+        if a.suggestion.len() > 0 {
+            put_text_field(mut made.fields, ",\"suggestion\":", a.suggestion)
+            more = "$more; perhaps ${quoted_words(a.suggestion)}"
+        }
+        made.fields.push_str("}")
+        put_line(mut made.lines, "open $where_it_is${a.question()}$more: ${a.option()}")
+    }
+    made.fields.push_str("],\"taken\":[")
+    for i in 0..g.taken.len() {
+        let a = g.taken[i]
+        made.fields.push_str(if i > 0 { ",{" } else { "{" })
+        made.fields.push_str("\"number\":${a.number}")
+        count_field(mut made.fields, "page", a.page)
+        made.fields.push_str(",\"box\":")
+        json_box(mut made.fields, a.box)
+        put_text_field(mut made.fields, ",\"name\":", a.name)
+        put_text_field(mut made.fields, ",\"words\":", a.suggestion)
+        made.fields.push_str("}")
+        put_line(mut made.lines, "taken ${a.number}, page ${a.page}: the field ${quoted_words(a.name)} is described by the words beside it, ${quoted_words(a.suggestion)}; --alt ${a.number}='...' says something else")
+    }
+    made.fields.push_str("],\"refused\":[")
+    let refused = g.refused.clone()
+    if g.unread.len() > 0 {
+        refused.push(Refusal { rule: "", reason: "there is text that nobody can read out: its letters are not what the page shows. OCR has to read it first", pages: g.unread.clone() })
+    }
+    for i in 0..refused.len() {
+        let one = refused[i]
+        made.fields.push_str(if i > 0 { ",{\"rule\":" } else { "{\"rule\":" })
+        if one.rule.len() > 0 {
+            json_text(mut made.fields, one.rule)
+        } else {
+            made.fields.push_str("null")
+        }
+        put_text_field(mut made.fields, ",\"reason\":", one.reason)
+        made.fields.push_str(",\"pages\":")
+        put_pages(mut made.fields, one.pages)
+        made.fields.push_str("}")
+        let pages: str = if one.pages.len() > 0 { "${page_words(one.pages)}: " } else { "" }
+        put_line(mut made.lines, if one.rule.len() > 0 { "a checker refuses it by ${one.rule}: $pages${one.reason}" } else { "$pages${one.reason}" })
+    }
+    let checker: str = if passes { "passes" } else if g.refused.len() > 0 { "refused" } else if g.unread.len() > 0 { "unread" } else { "open" }
+    made.fields.push_str("],\"checker\":\"$checker\"")
+    let look: Vec<str> = []
+    if counts.headings > 0 {
+        look.push("whether each heading is one, and its level")
+    }
+    look.push("whether the parts of each page are read in a good order")
+    if counts.figures > 0 && g.asks.len() == 0 {
+        look.push("whether the words of each picture say what it is there for")
+    }
+    if g.headless.len() > 0 {
+        look.push("${page_words(g.headless)}: a table has no head cells that could be told")
+    }
+    if g.rowed.len() > 0 {
+        look.push("${page_words(g.rowed)}: a table was drawn row by row, each in one go, so its cells cannot be told apart by tags; each row is a paragraph")
+    }
+    if g.joined.len() > 0 {
+        look.push("${page_words(g.joined)}: some text was drawn in one go with text of another part and cannot be parted from it; all of it is where most of it belongs")
+    }
+    if lang_from == "text" {
+        look.push("whether the language is $lang: it was told from the words")
+    }
+    if g.taken.len() > 0 {
+        look.push("${counted(g.taken.len(), "field is", "fields are")} described by the words beside ${if g.taken.len() == 1 { "it" } else { "them" }}: whether these are the right ones")
+    }
+    put_words(mut made.fields, "look_at", look)
+    if passes {
+        put_line(mut made.lines, "it has what a checker for PDF/UA-1 looks for. A person has to look at the rest:")
+    } else {
+        put_line(mut made.lines, "a person has to look at:")
+    }
+    for text in look {
+        put_line(mut made.lines, "- $text")
+    }
+}
+
+/// A file that has tags: says what is wrong with them, and leaves it as it is.
+@inline(never)
+pub fn Plan.leave_tags(p: Plan, o: EditOptions, mut s: Source, place: Destination, job: Job, mut r: Outcome) -> Renewed needs { Processes, std.sys.Fs, std.sys.Stdio } fails { PdfError } {
+    let counts = s.doc.count_tree()
+    let store = FontStore.new()
+    let unmarked: Vec<u64> = []
+    for i in 0..s.tree.pages.len() {
+        let info = s.tree.pages[i]
+        let page = read_page(mut s.doc, mut store, info)
+        if s.wants() is .Some(_) {
+            return Renewed {}
+        }
+        for step in page.steps {
+            if step.kind == STEP_TEXT && step.letters && !step.marked {
+                unmarked.push(i + 1)
+                break
+            }
+        }
+    }
+    let faults = tree_faults(counts, s.tree.pages.len(), unmarked)
+    let catalog = s.doc.catalog()
+    let lang = html.language_name(text_up_to(s.doc.objs.bytes(s.doc.get(catalog, "Lang")), 100))
+    if lang.len() == 0 {
+        faults.push("the file does not say its language")
+    }
+    let metadata = s.doc.get(catalog, "Metadata")
+    let about = if s.doc.objs.kind(metadata) == .Stream { s.doc.decode_stream(metadata, MOST_ABOUT).data.clone() } else { [] }
+    let title = text_up_to(s.doc.objs.bytes(s.doc.get(s.doc.information(), "Title")), 2000).trim()
+    if !is_real_title(title) {
+        title = title_in_metadata(about)
+    }
+    if !is_real_title(title) {
+        title = ""
+        faults.push("the file has no title")
+    }
+    let made = Renewed { bytes: s.doc.data.len() }
+    made.fields.push_str(",\"tagged\":true")
+    put_known(mut made.fields, "title", title, "file")
+    put_known(mut made.fields, "lang", lang, "file")
+    put_counts(counts, mut made.fields)
+    put_words(mut made.fields, "wrong", faults)
+    put_line(mut made.lines, "it has tags already: ${count_words(counts)}")
+    for text in faults {
+        put_line(mut made.lines, "wrong: $text")
+    }
+    put_line(mut made.lines, if o.anew.dry_run { "--replace makes new ones" } else { "it is copied as it is; --replace makes new ones" })
+    if faults.len() > 0 {
+        r.status = 6
+    }
+    if !o.anew.dry_run {
+        let copy = PdfWriter.new(PdfWriterOptions {})
+        copy.out = s.doc.data.clone()
+        let file = p.begin_file(place)?
+        let _ = p.commit_file(file, mut copy, [])?
+    }
+    made
+}

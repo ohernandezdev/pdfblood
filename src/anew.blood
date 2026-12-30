@@ -1,4 +1,4 @@
-// The commands that write a whole document anew: compress, encrypt and decrypt. What they need from the command line.
+// The commands that write a whole document anew: compress, encrypt, decrypt and tag. What they need from the command line.
 //
 //   anew.blood           the options
 //   anew_run.blood       a run over one file or several
@@ -9,6 +9,8 @@ namespace pdfblood
 pub const EDIT_COMPRESS: u8 = 5
 pub const EDIT_ENCRYPT: u8 = 6
 pub const EDIT_DECRYPT: u8 = 7
+/// Behind that of redact.blood.
+pub const EDIT_TAG: u8 = 9
 
 /// What the smaller file is for. Without one no picture loses anything.
 pub const FOR_ANYTHING: u8 = 0
@@ -39,11 +41,12 @@ pub struct AnewOptions {
     owner_file: std.path.OsPath = std.path.OsPath.new()
     /// `encrypt`: the permissions, when some were chosen.
     allow: Option<u32> = Option.None
+    tag: TagOptions = TagOptions {}
 }
 
 /// Whether a command writes whole documents anew.
 pub fn writes_anew(command: u8) -> bool {
-    command >= EDIT_COMPRESS && command <= EDIT_DECRYPT
+    command >= EDIT_COMPRESS && command <= EDIT_DECRYPT || command == EDIT_TAG
 }
 
 /// `5MB`, `800KB`, `1.5M` or a number of bytes. A megabyte is a million bytes here, the smaller of the two that are in use:
@@ -107,7 +110,7 @@ priv fn parse_allow(text: str) -> Option<u32> {
     .Some(bits)
 }
 
-/// Parses what follows `compress`, `encrypt` or `decrypt`.
+/// Parses what follows `compress`, `encrypt`, `decrypt` or `tag`.
 pub fn parse_anew(command: u8, args: Vec<std.bytes.Bytes>) -> EditOptions fails { PdfError } {
     let o = EditOptions { command, output: std.path.OsPath.new() }
     let only_files = false
@@ -148,12 +151,16 @@ pub fn parse_anew(command: u8, args: Vec<std.bytes.Bytes>) -> EditOptions fails 
             o.anew.dry_run = true
             continue
         }
-        // the first five are for all three, the others for the command in `whose`
-        let names: [str; 8] = ["-o", "--output", "--max-memory", "--password-file", "--for", "--max-size", "--owner-password-file", "--allow"]
-        let whose: [u8; 8] = [command, command, command, command, EDIT_COMPRESS, EDIT_COMPRESS, EDIT_ENCRYPT, EDIT_ENCRYPT]
-        let which: u64 = 8
+        if same_bytes(raw, "--replace") && command == EDIT_TAG {
+            o.anew.tag.replaces = true
+            continue
+        }
+        // the first four are for all of them, the others for the command in `whose`
+        let names: [str; 12] = ["-o", "--output", "--max-memory", "--password-file", "--for", "--max-size", "--owner-password-file", "--allow", "--alt", "--answers", "--lang", "--title"]
+        let whose: [u8; 12] = [command, command, command, command, EDIT_COMPRESS, EDIT_COMPRESS, EDIT_ENCRYPT, EDIT_ENCRYPT, EDIT_TAG, EDIT_TAG, EDIT_TAG, EDIT_TAG]
+        let which: u64 = 12
         let value: Vec<u8> = []
-        for k in 0u64..8 {
+        for k in 0u64..12 {
             let n = names[k].len()
             if same_bytes(raw, names[k]) {
                 // without one it is empty, which is said below
@@ -170,7 +177,7 @@ pub fn parse_anew(command: u8, args: Vec<std.bytes.Bytes>) -> EditOptions fails 
                 break
             }
         }
-        if which == 8 {
+        if which == 12 {
             // it may hold a password: only what stands before `=` is told, and no more than an option can have
             let end = std.num.min(std.bytes.find_byte(raw, 0, raw.len(), '='), 24)
             let word = std.text.from_utf8_lossy(raw[..end])
@@ -209,6 +216,20 @@ pub fn parse_anew(command: u8, args: Vec<std.bytes.Bytes>) -> EditOptions fails 
             }
         } else if which == 6 {
             o.anew.owner_file = path
+        } else if which == 8 {
+            let .Some(alt) = parse_alt(text) else {
+                fail edit_error("--alt takes a number of the list and what is to be read there: --alt 3='A chart of ...'. Nothing behind the = says that it is only decoration", command)
+            }
+            o.anew.tag.alts.push(alt)
+        } else if which == 9 {
+            o.anew.tag.answers = path
+        } else if which == 10 {
+            o.anew.tag.lang = html.language_name(text)
+            if o.anew.tag.lang.len() == 0 {
+                fail edit_error("--lang takes the name of a language, such as en, es or pt-BR", command)
+            }
+        } else if which == 11 {
+            o.anew.tag.title = text.trim()
         } else {
             o.anew.allow = parse_allow(text)
             if o.anew.allow is .None {
@@ -218,6 +239,17 @@ pub fn parse_anew(command: u8, args: Vec<std.bytes.Bytes>) -> EditOptions fails 
     }
     if o.files.len() == 0 {
         fail edit_error("no file given", command)
+    }
+    if command == EDIT_TAG {
+        // without an output it says what is open
+        o.anew.dry_run = o.output.len() == 0
+        let t = o.anew.tag
+        if o.files.len() > 1 && (t.alts.len() > 0 || t.answers.len() > 0 || t.title.len() > 0) {
+            fail edit_error("answers are for one file", command)
+        }
+        if t.answers.is_dash() && (o.anew.password_file.is_dash() || std.path.OsPath.is_dash(o.files[0])) {
+            fail edit_error("standard input (-) can be one file only", command)
+        }
     }
     if o.output.len() == 0 && !o.anew.dry_run {
         fail edit_error("-o says where the output goes: a file, or a directory for several", command)
@@ -239,7 +271,7 @@ pub fn parse_anew(command: u8, args: Vec<std.bytes.Bytes>) -> EditOptions fails 
     o
 }
 
-/// The help of the three commands.
+/// The help of these commands.
 pub fn anew_help(command: u8) -> str {
     match command {
         EDIT_COMPRESS => """
@@ -266,6 +298,23 @@ pub fn anew_help(command: u8) -> str {
               --owner-password-file FILE   a second password, for who may change the permissions
               --allow LIST           what readers are asked to allow: none, all, or some of print, copy, change, {,= none all print copy change notes forms pages}
                                      notes, forms, pages. A request: whoever can open the file can do all of it
+            """
+        EDIT_TAG => """
+            usage: pdfblood tag FILE [--json]
+                   pdfblood tag FILE -o OUT.pdf [--alt N=TEXT]... [--answers DATA.json] [--title TEXT] [--lang LANGUAGE]
+                   pdfblood tag FILE... -o DIR
+
+            Puts a structure into a PDF that has none, for screen readers: headings, paragraphs, lists, tables, links,
+            figures, and the order in which they are read. Pages look the same and have the same text. What a program
+            cannot know, such as what a picture shows, is listed with a number, and the exit status is 6 until it is
+            answered. Without -o it only lists.
+
+              --alt N=TEXT           what number N of the list shows or is for; can be given again. --alt N= says that
+                                     a picture is only decoration
+              --answers DATA.json    a JSON file with answers; - is standard input
+              --title TEXT           the title of the document
+              --lang LANGUAGE        its language, such as en, es or pt-BR
+              --replace              for a file that has tags already: take them out and make new ones
             """
         _ => """
             usage: pdfblood decrypt FILE -o OUT.pdf [--password-file FILE]

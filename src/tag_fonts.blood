@@ -1,0 +1,437 @@
+// What a checker for PDF/UA-1 says about the fonts of a file (ISO 14289-1, §7.21), and what can be mended without changing how a page looks:
+// lists of glyphs that nobody needs, a map to the font's own glyphs that is left out, and what its letters are when pdfblood can tell.
+namespace pdfblood
+
+/// Something that a checker refuses and no answer mends.
+pub struct Refusal {
+    rule: str
+    reason: str
+    pages: Vec<u64> = []
+}
+
+/// Notes a refusal for a page; 0 for the whole file.
+@inline(never)
+pub fn add_refusal(mut list: Vec<Refusal>, rule: str, reason: str, page: u64) {
+    for i in 0..list.len() {
+        if list[i].rule == rule && list[i].reason == reason {
+            let n = list[i].pages.len()
+            if page != 0 && (n == 0 || list[i].pages[n - 1] != page) {
+                list[i].pages.push(page)
+            }
+            return
+        }
+    }
+    list.push(Refusal { rule: rule.clone(), reason: reason.clone(), pages: if page != 0 { [page] } else { [] } })
+}
+
+/// The same for several pages.
+@inline(never)
+priv fn refuse_all(mut list: Vec<Refusal>, rule: str, reason: str, pages: Vec<u64>) {
+    for page in pages {
+        add_refusal(mut list, rule, reason, page)
+    }
+}
+
+/// How the fonts of a file are used: by their place in the store, the pages on which their letters are seen.
+pub struct FontUses {
+    pages: Vec<Vec<u64>> = []
+    /// Whether some of their letters could not be told, and where.
+    unknown: Vec<Vec<u64>> = []
+    /// And which codes were shown in it.
+    codes: Vec<Vec<u32>> = []
+    known: Map<u64, bool> = []
+}
+
+@inline(never)
+pub fn FontUses.count(mut u: FontUses, t: PageTrace, number: u64) {
+    for font in t.font_uses.keys_view() {
+        let f = font.to_u64()
+        while u.pages.len() <= f {
+            u.pages.push([])
+            u.unknown.push([])
+            u.codes.push([])
+        }
+        let use = t.font_uses.lookup(font) ?? 0
+        if use & FONT_SEEN != 0 {
+            u.pages[f].push(number)
+        }
+        if use & FONT_UNKNOWN != 0 {
+            u.unknown[f].push(number)
+        }
+    }
+    for key in t.shown.keys_view() {
+        let f = key >> 32
+        if f < u.codes.len() && !u.known.contains(key) {
+            u.known.insert(key, true)
+            u.codes[f].push((key & 0xffffffff).to_u32())
+        }
+    }
+}
+
+/// Looks at the fonts that were used, mends what can be, and says what cannot.
+@inline(never)
+pub fn check_fonts(mut doc: Document, mut c: Copier, mut w: PdfWriter, store: FontStore, uses: FontUses, mut out: Vec<Refusal>) {
+    // by the place in the store: the dictionary, and the number of its object; 0 for one that is written where it is used
+    let dicts: Vec<(u32, u32)> = Vec.filled(store.fonts.len(), (0u32, 0u32))
+    // the one that shows what is in a field without a picture of it: it is of this program, not of the file
+    let own_font = store.by_object.lookup(std.u64.MAX) ?? std.u64.MAX
+    for key in store.by_object.keys_view() {
+        let index = store.by_object.lookup(key) ?? 0
+        if index < dicts.len() && index != own_font {
+            dicts[index] = if key % 2 == 0 { (doc.resolve(doc.load(key / 2)), (key / 2).to_u32()) } else { ((key / 2).to_u32(), 0u32) }
+        }
+    }
+    let mended: Map<u32, bool> = []
+    for f in 0..std.num.min(store.fonts.len(), uses.pages.len()) {
+        if f == own_font || uses.pages[f].len() == 0 && uses.unknown[f].len() == 0 && uses.codes[f].len() == 0 {
+            continue
+        }
+        let bare = plain_font_name(std.bytes.of_str(store.fonts[f].name))
+        let name = if bare.len() == 0 { "without a name" } else { std.text.from_utf8_lossy(bare) }
+        refuse_all(mut out, "7.21.7", "the font $name does not say which letters some of its signs are", uses.unknown[f])
+        let (dict, num) = dicts[f]
+        let kind = doc.get(dict, "Subtype")
+        if doc.objs.dict_of(dict) == 0 || uses.pages[f].len() == 0 {
+            if doc.objs.dict_of(dict) == 0 {
+                refuse_all(mut out, "7.21.4.1", "a font that the page names is not in the file", uses.pages[f])
+            }
+            continue
+        }
+        let composite = doc.objs.is_name(kind, "Type0")
+        let below = doc.get(dict, "DescendantFonts")
+        let holder = if composite { doc.item(below, 0) } else { dict }
+        let descriptor = doc.get(holder, "FontDescriptor")
+        let drawn = doc.objs.is_name(kind, "Type3")
+        let embedded = is_embedded(mut doc, dict)
+        if !embedded {
+            refuse_all(mut out, "7.21.4.1", "the font $name is not in the file", uses.pages[f])
+        }
+        let node = doc.objs.node(doc.objs.lookup(holder, "FontDescriptor"))
+        if node.kind == .Ref && !mended.contains(node.a) {
+            mended.insert(node.a, true)
+            // both have to list every glyph when they are there, and nothing that draws or reads needs them
+            for key in ["CharSet", "CIDSet"] {
+                if doc.objs.lookup(descriptor, key) != 0 {
+                    c.set(node.a, key, [])
+                }
+            }
+        }
+        let own = doc.get(holder, "Subtype")
+        if composite && embedded {
+            let map = doc.get(holder, "CIDToGIDMap")
+            let low = doc.objs.node(doc.objs.item(below, 0))
+            if doc.objs.is_name(own, "CIDFontType2") && doc.objs.is_null(map) {
+                if low.kind == .Ref {
+                    // that is what it means when it is left out
+                    c.set(low.a, "CIDToGIDMap", b"/Identity")
+                } else {
+                    refuse_all(mut out, "7.21.3.2", "the font $name does not say which glyphs its signs have", uses.pages[f])
+                }
+            }
+        }
+        // the glyphs of a font of drawings have only the names that it gives them
+        let plain = drawn && doc.objs.kind(doc.get(dict, "Encoding")) != .Dict
+        let names: Vec<Vec<u8>> = if composite || plain { [] } else { encoded_names(mut doc, dict) }
+        let program = if embedded && !drawn { font_program(mut doc, descriptor) } else { FontProgram {} }
+        let symbolic = (doc.get_int(descriptor, "Flags") ?? 0) & 4 != 0
+        if !composite && doc.objs.is_name(kind, "TrueType") && embedded {
+            if encoding_fault(mut doc, dict, program, symbolic) is .Some(fault) {
+                refuse_all(mut out, "7.21.6", "the font $name $fault", uses.pages[f])
+            }
+        }
+        if embedded && !drawn {
+            let faults = glyph_faults(mut doc, store.fonts[f], uses.codes[f], names, program, holder, symbolic)
+            for fault in faults {
+                refuse_all(mut out, fault.0, "the font $name ${fault.1}", uses.pages[f])
+            }
+        }
+        // letters that this program can tell and a checker could not
+        let told = doc.get(dict, "ToUnicode")
+        let known = UnicodeMap.new()
+        if doc.objs.kind(told) == .Stream {
+            known.room = 16_777_216
+            known.parse(doc.decode_stream(told, 16_777_216).data)
+            known.finish()
+        }
+        let lacks = for code in uses.codes[f] {
+            if known.find(code) is .None && !(!composite && says_letter(names, program, code)) {
+                break true
+            }
+        } else {
+            false
+        }
+        if lacks && uses.unknown[f].len() == 0 {
+            // a map goes before all else that a program knows of a font. For one byte codes others can know better: they are left as they are
+            let letters = if composite { store.fonts[f].map_of_letters(uses.codes[f], known) } else { [] }
+            if letters.len() > 0 && num != 0 {
+                let map = w.reserve()
+                w.add_stream(map, [], letters.view_of())
+                let value: Vec<u8> = []
+                put_ref(mut value, map)
+                c.set(num, "ToUnicode", value.view_of())
+            } else {
+                refuse_all(mut out, "7.21.7", "the font $name does not say which letters some of its signs are", uses.pages[f])
+            }
+        }
+    }
+}
+
+/// Whether the name of a glyph tells its letter without a map.
+@inline(never)
+priv fn says_letter(names: Vec<Vec<u8>>, program: FontProgram, code: u32) -> bool {
+    let name = if code < 256 && names.len() == 256 { names[code.to_u64()].clone() } else { [] }
+    if name.len() == 0 && code < 256 && program.codes.len() == 256 {
+        name = program.codes[code.to_u64()].clone()
+    }
+    // `a.sc` and `f_i` tell pdfblood their letters by the rules for such names; checkers look only for the names in Adobe's list
+    let text: Vec<u8> = []
+    name.len() > 0 && !name.contains('.') && !name.contains('_') && glyph_text(name, false, mut text)
+}
+
+/// Whether the program of a font is in the file, or its glyphs are drawings.
+@inline(never)
+priv fn is_embedded(mut doc: Document, dict: u32) -> bool {
+    let kind = doc.get(dict, "Subtype")
+    if doc.objs.is_name(kind, "Type3") {
+        return true
+    }
+    let below = doc.get(dict, "DescendantFonts")
+    let holder = if doc.objs.is_name(kind, "Type0") { doc.item(below, 0) } else { dict }
+    let descriptor = doc.get(holder, "FontDescriptor")
+    // a program of Type 1 does not go with a font of many signs
+    let many = doc.objs.is_name(doc.get(holder, "Subtype"), "CIDFontType0")
+    for key in ["FontFile", "FontFile2", "FontFile3"] {
+        let file = doc.get(descriptor, key)
+        if doc.objs.kind(file) == .Stream && !(many && key == "FontFile") {
+            return true
+        }
+    }
+    false
+}
+
+/// Fields and notes have pictures of states that nobody sees now, such as the tick of a box that is not ticked. A checker looks at the fonts
+/// of all of them.
+@inline(never)
+pub fn check_pictures(mut doc: Document, info: PageRef, page: u64, mut out: Vec<Refusal>) {
+    let patterns = doc.get(info.resources, "Pattern")
+    for k in 0..std.num.min(doc.objs.dict_len(patterns), 1000) {
+        let one = doc.resolve(doc.objs.dict_value(patterns, k))
+        if doc.objs.kind(one) == .Stream {
+            check_picture(mut doc, one, page, mut out)
+        }
+    }
+    let notes = doc.get(info.dict, "Annots")
+    for i in 0..std.num.min(doc.objs.array_len(notes), 100_000) {
+        let note = doc.item(notes, i)
+        let normal = doc.get(doc.get(note, "AP"), "N")
+        // a video or a sound: what says it in words stands with the file
+        let clip = doc.get(doc.get(doc.get(note, "A"), "R"), "C")
+        if doc.objs.dict_of(clip) != 0 && doc.objs.kind(doc.get(clip, "Alt")) != .Array {
+            add_refusal(mut out, "7.18.6.2", "a video or a sound has no description", page)
+        }
+        if doc.objs.kind(normal) == .Stream {
+            check_picture(mut doc, normal, page, mut out)
+        } else if doc.objs.kind(normal) == .Dict {
+            for k in 0..std.num.min(doc.objs.dict_len(normal), 64) {
+                let one = doc.resolve(doc.objs.dict_value(normal, k))
+                if doc.objs.kind(one) == .Stream {
+                    check_picture(mut doc, one, page, mut out)
+                }
+            }
+        }
+    }
+}
+
+@inline(never)
+priv fn check_picture(mut doc: Document, picture: u32, page: u64, mut out: Vec<Refusal>) {
+    let fonts = doc.get(doc.get(picture, "Resources"), "Font")
+    let data: Option<Vec<u8>> = .None
+    for k in 0..std.num.min(doc.objs.dict_len(fonts), 64) {
+        let font = doc.resolve(doc.objs.dict_value(fonts, k))
+        if doc.objs.dict_of(font) == 0 || is_embedded(mut doc, font) || !doc.spend(1) {
+            continue
+        }
+        if data is .None {
+            data = .Some(doc.decode_stream(picture, 1_048_576).data.clone())
+        }
+        // that it lists a font does not say that it sets anything in it
+        let word: Vec<u8> = ['/']
+        word.push_bytes(doc.objs.dict_key(fonts, k))
+        let d = data ?? []
+        let n = d.len()
+        // nor does one that cannot be read say that it does not
+        if n == 0 || std.bytes.find(d, 0, n, word) < n && (std.bytes.find(d, 0, n, b"Tj") < n || std.bytes.find(d, 0, n, b"TJ") < n) {
+            let bare = plain_font_name(doc.objs.bytes(doc.get(font, "BaseFont")))
+            let name = if bare.len() == 0 { "without a name" } else { std.text.from_utf8_lossy(bare) }
+            add_refusal(mut out, "7.21.4.1", "the font $name is not in the file", page)
+        }
+    }
+}
+
+/// What the encoding of a font calls each code; empty names where it says nothing.
+@inline(never)
+priv fn encoded_names(mut doc: Document, dict: u32) -> Vec<Vec<u8>> {
+    let encoding = doc.get(dict, "Encoding")
+    let base = if doc.objs.kind(encoding) == .Dict { doc.get(encoding, "BaseEncoding") } else { encoding }
+    let names: Vec<Vec<u8>> = if doc.objs.is_name(base, "WinAnsiEncoding") { table_names(1) } else if doc.objs.is_name(base, "MacRomanEncoding") { table_names(2) } else if doc.objs.is_name(base, "StandardEncoding") { table_names(0) } else { Vec.filled(256, []) }
+    let kind = doc.get(dict, "Subtype")
+    if doc.objs.is_name(kind, "TrueType") && doc.objs.kind(encoding) == .Dict && doc.objs.is_null(base) && (doc.get_int(doc.get(dict, "FontDescriptor"), "Flags") ?? 0) & 4 == 0 {
+        names = table_names(0)
+    }
+    if doc.objs.kind(encoding) == .Dict {
+        let list = doc.get(encoding, "Differences")
+        let code: i64 = 0
+        for i in 0..std.num.min(doc.objs.array_len(list), 100_000) {
+            let item = doc.item(list, i)
+            if doc.objs.kind(item) == .Name {
+                if code >= 0 && code < 256 {
+                    names[code.to_u64()] = doc.objs.bytes(item).to_vec()
+                }
+                code += 1
+            } else {
+                code = doc.objs.int(item) ?? code
+            }
+        }
+    }
+    names
+}
+
+/// What is wrong with how a TrueType font with one byte for each code is encoded (§7.21.6).
+@inline(never)
+priv fn encoding_fault(mut doc: Document, dict: u32, program: FontProgram, symbolic: bool) -> Option<str> {
+    if program.kind != .TrueType {
+        return .None
+    }
+    let encoding = doc.get(dict, "Encoding")
+    let symbols = program.map_for(3, 0) is .Some(_)
+    if symbolic {
+        if !doc.objs.is_null(encoding) {
+            return .Some("is one of symbols by its own word and has an encoding for letters all the same")
+        }
+        return if program.maps.len() != 1 && !symbols { .Some("is one of symbols and has no map for them") } else { .None }
+    }
+    if program.maps.len() < (if symbols { 2 } else { 1 }) {
+        return .Some("has no map from characters to its glyphs")
+    }
+    let base = if doc.objs.kind(encoding) == .Dict { doc.get(encoding, "BaseEncoding") } else { encoding }
+    if !doc.objs.is_name(base, "WinAnsiEncoding") && !doc.objs.is_name(base, "MacRomanEncoding") {
+        return .Some("does not name its encoding")
+    }
+    let list = if doc.objs.kind(encoding) == .Dict { doc.get(encoding, "Differences") } else { 0 }
+    for i in 0..std.num.min(doc.objs.array_len(list), 100_000) {
+        let item = doc.item(list, i)
+        if doc.objs.kind(item) == .Name {
+            let codes: Vec<u32> = []
+            if !listed_glyph(doc.objs.bytes(item), false, mut codes) || program.map_for(3, 1) is .None {
+                return .Some("has names in its encoding that stand for no letters")
+            }
+        }
+    }
+    .None
+}
+
+/// What is wrong with the glyphs that are shown: they are missing, or not as wide as the file says.
+@inline(never)
+priv fn glyph_faults(mut doc: Document, f: Font, codes: Vec<u32>, names: Vec<Vec<u8>>, program: FontProgram, holder: u32, symbolic: bool) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if program.kind == .None {
+        out.push(("7.21.4.1", if program.wrapped { "is in the file with the marks that part a font on a disk (PFB), which a PDF has to leave out" } else { "cannot be read" }))
+        return out
+    }
+    let map: Vec<u8> = []
+    let given = doc.get(holder, "CIDToGIDMap")
+    if f.composite && doc.objs.kind(given) == .Stream {
+        map = doc.decode_stream(given, 1_048_576).data.clone()
+    }
+    let missing = false
+    let other = false
+    for code in codes {
+        let glyph = if f.composite { program.of_cid(code, map) } else if code < 256 { program.of_code(code, names[code.to_u64()], symbolic) } else { FoundGlyph.Unknown }
+        match glyph {
+            .Missing => missing = true
+            .Wide(v) => {
+                let said = if f.composite { f.width_of(code) } else { said_width(mut doc, f, holder, code) }
+                // a checker lets one thousandth pass
+                other = other || std.f64.abs(said - v) > 1.0
+            }
+            .Unknown => {}
+        }
+    }
+    if missing {
+        out.push(("7.21.4.1", "lacks a glyph that is shown"))
+    }
+    if other {
+        out.push(("7.21.5", "has glyphs that are not as wide as the file says"))
+    }
+    out
+}
+
+/// How wide the file says that a code of a font with one byte for each is. Reading is kind where the list is too short; a checker is not.
+@inline(never)
+priv fn said_width(mut doc: Document, f: Font, dict: u32, code: u32) -> f64 {
+    let list = doc.get(dict, "Widths")
+    if doc.objs.kind(list) == .Array {
+        let first = doc.get_int(dict, "FirstChar") ?? 0
+        let place = code.to_i64() - first
+        let last = doc.get_int(dict, "LastChar") ?? first + doc.objs.array_len(list).to_i64() - 1
+        if place < 0 || code.to_i64() > last || place >= doc.objs.array_len(list).to_i64() {
+            let missing = doc.get(doc.get(dict, "FontDescriptor"), "MissingWidth")
+            return doc.objs.number(missing) ?? 0.0
+        }
+        let said = doc.item(list, place.to_u64())
+        return doc.objs.number(said) ?? 0.0
+    }
+    f.widths[code.to_u64()] * 1000.0
+}
+
+/// A map from codes to letters (ISO 32000-1, §9.10.3) with what pdfblood reads for these codes; empty where a code is not the number of
+/// its glyph.
+/// What `known` has already stays as it is.
+@inline(never)
+pub fn Font.map_of_letters(f: Font, given: Vec<u32>, known: UnicodeMap) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if f.composite && f.identity != 2 || given.len() == 0 {
+        return out
+    }
+    let codes = known.entries.map { e => e.code }
+    for code in given {
+        if known.find(code) is .None {
+            codes.push(code)
+        }
+    }
+    let order = sorted_order(codes.len(), { x, y => codes[x] > codes[y] })
+    codes = order.map { i => codes[i] }
+    let digits: u64 = if f.composite { 4 } else { 2 }
+    put(mut out, "/CIDInit/ProcSet findresource begin 12 dict begin begincmap/CMapType 2 def/CMapName/Letters def/CIDSystemInfo<</Registry(Adobe)/Ordering(UCS)/Supplement 0>>def\n1 begincodespacerange${if f.composite { "<0000><FFFF>" } else { "<00><FF>" }}endcodespacerange\n")
+    let from: u64 = 0
+    while from < codes.len() {
+        // no more than a hundred in one list
+        let to = std.num.min(from + 100, codes.len())
+        put(mut out, "${to - from} beginbfchar\n")
+        for i in from..to {
+            let text: Vec<u8> = []
+            if known.find(codes[i]) is .Some(piece) {
+                text.push_bytes(known.pool.view_of()[piece.0..piece.0 + piece.1])
+            } else {
+                f.push_text(codes[i], mut text)
+            }
+            out.push('<')
+            out.push_hex(codes[i].to_u64(), digits, .Upper)
+            put(mut out, "><")
+            for c in std.text.from_utf8_lossy(text).chars() {
+                let v: u32 = c
+                if v >= 0x10000 {
+                    out.push_hex((0xd800 + ((v - 0x10000) >> 10)).to_u64(), 4, .Upper)
+                    out.push_hex((0xdc00 + ((v - 0x10000) & 0x3ff)).to_u64(), 4, .Upper)
+                } else {
+                    out.push_hex(v.to_u64(), 4, .Upper)
+                }
+            }
+            put(mut out, ">\n")
+        }
+        put(mut out, "endbfchar\n")
+        from = to
+    }
+    put(mut out, "endcmap CMapName currentdict/CMap defineresource pop end end")
+    out
+}

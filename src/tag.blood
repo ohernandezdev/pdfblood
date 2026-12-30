@@ -1,0 +1,163 @@
+// `pdfblood tag`: puts a structure into a PDF that has none, so that screen readers know its headings, lists and tables. What it needs
+// from the command line, and what it asks back.
+//
+//   tag.blood            the options, the answers and the questions
+//   tag_run.blood        a run over one file: what is there already, the pages, the new file
+//   tag_page.blood       the elements of a page, from the blocks that `markdown` finds
+//   tag_place.blood      pictures, drawings, fields and notes: what they are, and where they are read
+//   tag_marks.blood      marks around the operators of a content stream
+//   tag_fonts.blood      what a checker says about the fonts, and what can be mended in them
+//   tag_glyphs.blood     the programs of fonts: which glyphs they have, and how wide
+//   tag_mend.blood       layers, attached files and forms, as a checker looks at them
+//   tag_words.blood      which language a text is in, and whether a title is one
+//   tag_tree.blood       a structure that is there: what is wrong with it
+//   tag_about.blood      the title and the claim in the metadata
+//   tag_tell.blood       what is said of it
+//   tag_write.blood      the structure and the metadata as objects, also for `from-html`
+//   steps.blood          what a page is made of, operator by operator, kept while it is read
+//
+// What a program cannot know it does not make up: it is a question with a number, and the answer comes back in as an option or a file.
+namespace pdfblood
+
+pub const TAG_FORM: str = "pdfblood tag FILE -o out.pdf"
+
+pub struct TagOptions {
+    /// What was answered on the command line: a number and its words.
+    alts: Vec<(u64, str)> = []
+    /// A file with answers, or `-`.
+    answers: std.path.OsPath = std.path.OsPath.new()
+    lang: str = ""
+    title: str = ""
+    /// Tags that are there already are taken out, and new ones are made.
+    replaces: bool = false
+    /// For answers from standard input.
+    due: Due = Due.Open
+}
+
+/// What a question is about.
+@derive(Copy, Eq)
+pub enum AskKind {
+    Title, Language,
+    /// A picture, and a drawing made of lines and areas.
+    Picture, Drawing,
+    /// A field of a form, and a note, a stamp or another annotation.
+    Field, Note,
+}
+
+@inline(never)
+pub fn AskKind.name(k: AskKind) -> str {
+    match k {
+        .Title => "title"
+        .Language => "lang"
+        .Picture => "picture"
+        .Drawing => "drawing"
+        .Field => "field"
+        .Note => "note"
+    }
+}
+
+/// Something that only a person, or a program that sees the page, can say.
+pub struct Ask {
+    kind: AskKind
+    /// By which it is answered, counted through the document; 0 for the title and the language. It is the same whatever was answered.
+    number: u64 = 0
+    /// From 1; 0 for the whole document.
+    page: u64 = 0
+    /// In the coordinates of the output, as all boxes of pdfblood.
+    box: Box4 = Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+    /// What could be the answer, from the file itself. It is not taken for one.
+    suggestion: str = ""
+    /// The name of a field, or the kind of a note.
+    name: str = ""
+    /// It is a picture of text, or letters that are drawn as shapes.
+    writing: bool = false
+}
+
+/// The answers of a run.
+pub struct Answers {
+    lang: str = ""
+    title: str = ""
+    /// By number. An empty one says that a picture is only decoration.
+    words: Map<u64, str> = []
+}
+
+/// A number and its words, as `--alt 3='A chart ...'` has them.
+@inline(never)
+pub fn parse_alt(text: str) -> Option<(u64, str)> {
+    let raw = std.bytes.of_str(text)
+    let end = std.bytes.find_byte(raw.view_of(), 0, raw.len(), '=')
+    if end == raw.len() || end == 0 || end > 9 {
+        return .None
+    }
+    let number = parse_count(text[0..end]) ?? 0
+    if number == 0 { .None } else { .Some((number, text[end + 1..].trim())) }
+}
+
+/// Takes what a file with answers holds: `{"title": "...", "lang": "en", "alt": {"3": "..."}}`, or what `tag --json` printed with an
+/// `answer` in each entry of `open`. False when it is neither.
+@inline(never)
+pub fn Answers.take(mut a: Answers, given: Json) -> bool {
+    let .Object(list) = given else { return false }
+    for one in list {
+        let (key, value) = one
+        if key == "title" || key == "lang" {
+            // `tag --json` names both as they are in the file, or null
+            if value is .Text(text) {
+                if key == "title" {
+                    a.title = text.trim()
+                } else {
+                    a.lang = text.trim()
+                }
+            } else if !(value is .Null) {
+                return false
+            }
+        } else if key == "alt" {
+            let .Object(words) = value else { return false }
+            for w in words {
+                let number = parse_count(w.0) ?? 0
+                let .Text(text) = w.1 else { return false }
+                if number == 0 {
+                    return false
+                }
+                a.words.insert(number, text.trim())
+            }
+        } else if key == "open" {
+            let .List(asks) = value else { return false }
+            for ask in asks {
+                if !a.take_ask(ask) {
+                    return false
+                }
+            }
+        }
+    }
+    true
+}
+
+/// One entry of `open`. Without an answer it stays open.
+@inline(never)
+priv fn Answers.take_ask(mut a: Answers, given: Json) -> bool {
+    let .Object(list) = given else { return false }
+    let kind: str = ""
+    let number: u64 = 0
+    let answer: Option<str> = .None
+    for one in list {
+        if one.0 == "kind" && one.1 is .Text(text) {
+            kind = text.clone()
+        } else if one.0 == "number" && one.1 is .Number(text) {
+            number = parse_count(text) ?? 0
+        } else if one.0 == "answer" && one.1 is .Text(text) {
+            answer = .Some(text.trim())
+        }
+    }
+    let .Some(words) = answer else { return true }
+    if kind == "title" {
+        a.title = words
+    } else if kind == "lang" {
+        a.lang = words
+    } else if number > 0 {
+        a.words.insert(number, words)
+    } else {
+        return false
+    }
+    true
+}
