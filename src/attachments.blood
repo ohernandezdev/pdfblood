@@ -12,7 +12,17 @@ priv struct AttachedFile {
     relation: str
     /// The page it is pinned to, from 1; 0 for the whole document.
     page: u64
+    /// 0 when the PDF names the file and does not have it.
     stream: u32
+}
+
+/// The files of a PDF as they are found.
+priv struct AttachedList {
+    files: Vec<AttachedFile> = []
+    seen: Map<u32, bool> = Map.new()
+    taken: Map<str, u64> = Map.new()
+    /// There are more than are listed.
+    more: bool = false
 }
 
 /// Files in one PDF: an archive of mail can have thousands.
@@ -22,7 +32,7 @@ priv const LARGEST_ATTACHED: u64 = 2_147_483_648
 
 /// The name for the file outside: letters, figures and `-_.` of its own name, and `_` for all else. No folder, no hidden file, no name that is
 /// that of a device on Windows, and none that is in `taken`.
-priv fn outside_name(name: str, stem: str, mut taken: Map<str, bool>) -> str {
+priv fn outside_name(name: str, stem: str, mut taken: Map<str, u64>) -> str {
     let d = std.bytes.of_str(name)
     let from: u64 = 0
     for i in 0..d.len() {
@@ -63,30 +73,40 @@ priv fn outside_name(name: str, stem: str, mut taken: Map<str, bool>) -> str {
         first = "$stem-$first"
     }
     let made = "$first$ending"
-    let n: u64 = 1
-    // two names that differ in capitals only are one on many systems
-    while taken.contains(std.text.ascii_lower_str(made)) {
-        n += 1
-        made = "$first-$n$ending"
+    // two names that differ in capitals only are one on many systems; the number goes on from the last one of that name
+    let low = std.text.ascii_lower_str(made)
+    let n = taken.lookup(low) ?? 0
+    if n > 0 {
+        while taken.contains(std.text.ascii_lower_str(made)) {
+            n += 1
+            made = "$first-$n$ending"
+        }
+        taken.insert(low, n)
     }
-    taken.insert(std.text.ascii_lower_str(made), true)
+    taken.insert(std.text.ascii_lower_str(made), 1)
     made
 }
 
 /// Adds the file that a specification leads to, unless it is there already.
-priv fn add_attached(mut doc: Document, spec: u32, key: str, page: u64, stem: str, mut seen: Map<u32, bool>, mut taken: Map<str, bool>, mut list: Vec<AttachedFile>) {
+priv fn AttachedList.add(mut l: AttachedList, mut doc: Document, spec: u32, key: str, page: u64, stem: str) {
     let dict = doc.objs.dict_of(spec)
-    let files = doc.objs.dict_of(doc.get(dict, "EF"))
+    let there = doc.get(dict, "EF")
+    let files = doc.objs.dict_of(there)
     let stream: u32 = 0
     for name in ["UF", "F", "Unix", "Mac", "DOS"] {
         if stream == 0 && doc.objs.stream_data(doc.get(files, name)) is .Some(_) {
             stream = doc.get(files, name)
         }
     }
-    if stream == 0 || list.len() >= MOST_ATTACHED || seen.contains(stream) {
+    // a name in the list of files inside, or data that is named, and nothing there: the file is lost. Without either it is one outside
+    if stream == 0 && key.len() == 0 && doc.objs.is_null(there) || l.seen.contains(if stream != 0 { stream } else { spec }) {
         return
     }
-    seen.insert(stream, true)
+    if l.files.len() >= MOST_ATTACHED {
+        l.more = true
+        return
+    }
+    l.seen.insert(if stream != 0 { stream } else { spec }, true)
     let name: str = ""
     for k in ["UF", "F", "Unix", "Mac", "DOS"] {
         if name.len() == 0 {
@@ -99,35 +119,37 @@ priv fn add_attached(mut doc: Document, spec: u32, key: str, page: u64, stem: st
     let about = text_up_to(doc.objs.bytes(doc.get(dict, "Desc")), 1000)
     let kind = text_up_to(doc.objs.bytes(doc.get(doc.objs.dict_of(stream), "Subtype")), 200)
     let relation = text_up_to(doc.objs.bytes(doc.get(dict, "AFRelationship")), 200)
-    list.push(AttachedFile { safe: outside_name(name, stem, mut taken), name, about, kind, relation, page, stream })
+    l.files.push(AttachedFile { safe: outside_name(name, stem, mut l.taken), name, about, kind, relation, page, stream })
 }
 
 /// All files inside: those that the document lists by name, those that belong to it or to a page, and those pinned to a page as notes.
-priv fn attached_files(mut doc: Document, tree: PageTree, stem: str) -> Vec<AttachedFile> {
-    let list: Vec<AttachedFile> = []
-    let seen: Map<u32, bool> = Map.new()
-    let taken: Map<str, bool> = Map.new()
+priv fn attached_files(mut doc: Document, tree: PageTree, stem: str) -> AttachedList {
+    let list = AttachedList {}
     let catalog = doc.catalog()
     let names = doc.get(catalog, "Names")
     for pair in doc.tree_pairs(doc.objs.lookup(names, "EmbeddedFiles"), "Names") {
         let key = text_up_to(doc.objs.bytes(pair.0), 1000)
-        add_attached(mut doc, doc.resolve(pair.1), key, 0, stem, mut seen, mut taken, mut list)
+        let spec = doc.resolve(pair.1)
+        list.add(mut doc, spec, if key.len() > 0 { key } else { "file" }, 0, stem)
     }
     let own = doc.get(catalog, "AF")
     for i in 0..doc.objs.array_len(own) {
-        add_attached(mut doc, doc.item(own, i), "", 0, stem, mut seen, mut taken, mut list)
+        let spec = doc.item(own, i)
+        list.add(mut doc, spec, "", 0, stem)
     }
     for p in 0..tree.pages.len() {
         let dict = tree.pages[p].dict
         let files = doc.get(dict, "AF")
         for i in 0..doc.objs.array_len(files) {
-            add_attached(mut doc, doc.item(files, i), "", p + 1, stem, mut seen, mut taken, mut list)
+            let spec = doc.item(files, i)
+            list.add(mut doc, spec, "", p + 1, stem)
         }
         let notes = doc.get(dict, "Annots")
         for i in 0..doc.objs.array_len(notes) {
             let note = doc.item(notes, i)
             if doc.objs.is_name(doc.get(note, "Subtype"), "FileAttachment") {
-                add_attached(mut doc, doc.get(note, "FS"), "", p + 1, stem, mut seen, mut taken, mut list)
+                let spec = doc.get(note, "FS")
+                list.add(mut doc, spec, "", p + 1, stem)
             }
         }
     }
@@ -159,7 +181,12 @@ pub fn run_attachments(move data: Vec<u8>, input: Input, o: Options, password: O
             inputs.push(own)
         }
     }
-    let list = attached_files(mut doc, tree, stem)
+    let found = attached_files(mut doc, tree, stem)
+    let list: [AttachedFile] = found.files.view_of()
+    if found.more {
+        status = 6
+        message_line(mut chunk.err, job, "warning", "", "there are more than $MOST_ATTACHED files inside; the others are not listed")
+    }
     if o.format == FORMAT_JSON {
         chunk.out.push_str("{")
         if job.named {
@@ -172,10 +199,10 @@ pub fn run_attachments(move data: Vec<u8>, input: Input, o: Options, password: O
     for i in 0..list.len() {
         let f = list[i]
         let made = doc.decode_stream(f.stream, LARGEST_ATTACHED)
-        let bad = made.status & (DECODE_DAMAGED | DECODE_UNSUPPORTED | DECODE_LIMIT) != 0
+        let bad = f.stream == 0 || made.status & (DECODE_DAMAGED | DECODE_UNSUPPORTED | DECODE_LIMIT) != 0
         if bad {
             status = 6
-            message_line(mut chunk.err, job, "warning", "", "the file ${quoted(f.name)} inside the PDF ${if made.status & DECODE_LIMIT != 0 { "is too large to unpack" } else if made.data.len() > 0 { "is damaged; what can be read of it is there" } else { "cannot be read" }}")
+            message_line(mut chunk.err, job, "warning", "", "the file ${quoted(f.name)} inside the PDF ${if f.stream == 0 { "is named and its data is missing" } else if made.status & DECODE_LIMIT != 0 { "is too large to unpack" } else if made.data.len() > 0 { "is damaged; what can be read of it is there" } else { "cannot be read" }}")
         }
         let path: str = ""
         if writes && !(bad && made.data.len() == 0) {
@@ -227,7 +254,7 @@ pub fn run_attachments(move data: Vec<u8>, input: Input, o: Options, password: O
 }
 
 test "names of files that come out of a PDF" {
-    let taken: Map<str, bool> = Map.new()
+    let taken: Map<str, u64> = Map.new()
     assert outside_name("factur-x.xml", "", mut taken) == "factur-x.xml"
     assert outside_name("Factur-X.xml", "", mut taken) == "Factur-X-2.xml"
     assert outside_name("../../etc/passwd", "", mut taken) == "passwd"

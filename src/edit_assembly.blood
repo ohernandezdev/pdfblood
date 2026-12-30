@@ -42,9 +42,17 @@ pub struct Dropped {
     private: bool = false
     /// Lists of resources were kept whole, because it is not known what of them is used.
     unsure: bool = false
-    /// The metadata says that the file follows PDF/UA or PDF/A, and it does not any more.
+    /// The metadata says that the file follows PDF/UA or PDF/A, and that may not be so any more.
     accessible: bool = false
     archival: bool = false
+    /// It said so, or that the file is an invoice, and that was taken out, for it is known to be false.
+    no_access: bool = false
+    no_archive: bool = false
+    no_invoice: bool = false
+    /// The part of PDF/A, the level that was claimed, and the one that is claimed now; 0 when that is as it was.
+    part: u8 = 0
+    old_level: u8 = 0
+    new_level: u8 = 0
 }
 
 /// Something to say about a document: `lost` when part of it is missing.
@@ -60,9 +68,8 @@ pub struct Assembly {
     version: (u8, u8)
     packed: bool = true
     archival: bool = false
-    /// What the metadata of the first document claims: PDF/UA, and the level of PDF/A that wants tags.
-    accessible: bool = false
-    archive_tagged: bool = false
+    /// What the metadata of the first document claims, and what is left of that.
+    kept: Kept = Kept {}
     /// It is not the one of the first line.
     raised: bool = false
     /// How many documents are put in, counting one that comes twice as two.
@@ -80,6 +87,8 @@ pub struct Assembly {
     catalog: Vec<u8> = []
     metadata: bool = false
     threads: Vec<u8> = []
+    /// The files inside that belong to the document, as an electronic invoice does.
+    associated: Vec<u8> = []
     outline: Outline = Outline {}
     names: NameLists
     labels: PageLabels = PageLabels {}
@@ -128,12 +137,14 @@ pub fn Assembly.new(purpose: Purpose, parts: u64, seed: u64) -> Assembly {
 pub fn Assembly.prepare_for(mut a: Assembly, mut s: Source) {
     let own = (a.w.options.major, a.w.options.minor)
     if a.pages.len() == 0 {
-        a.archival = s.archive_part > 0
-        a.accessible = s.accessible
-        a.archive_tagged = s.archive_tagged
+        a.archival = s.claims.part > 0
+        a.kept.own = s.claims.clone()
         // the first part of PDF/A knows no object streams
-        a.w.options.packed = s.archive_part != 1
+        a.w.options.packed = s.claims.part != 1
         a.packed = a.w.options.packed
+    } else if s.claims.invoice {
+        // two invoices in one file are no invoice for a program, which reads one
+        a.kept.no_invoice = a.kept.own.invoice
     }
     s.c.archival = a.archival
     let version = s.version(if a.packed { 5 } else { 4 })
@@ -188,9 +199,7 @@ pub fn Assembly.add(mut a: Assembly, mut s: Source, picks: Vec<Pick>, places: Ve
     s.c.tags = if alone { TAGS_KEPT } else if whole && s.tagged { TAGS_SHIFTED } else { TAGS_DROPPED }
     s.c.lost_links = 0
     if !alone {
-        let untagged = s.c.tags == TAGS_DROPPED
-        a.dropped.accessible = a.dropped.accessible || (a.accessible && (untagged || !s.accessible))
-        a.dropped.archival = a.dropped.archival || (a.archival && (s.archive_part == 0 || (a.archive_tagged && (untagged || !s.archive_tagged))))
+        a.weigh(s, s.c.tags == TAGS_DROPPED)
     }
     // something may name the catalog, such as a signature; the old one is not to come with it
     if catalog != 0 {
@@ -458,7 +467,7 @@ priv fn Assembly.write_tree(mut a: Assembly, mut out: Vec<u8>) {
 /// What is common to all documents and has no part in single pages is taken from the first.
 const SETTINGS: str = "Lang ViewerPreferences PageMode PageLayout URI OutputIntents Extensions"
 /// What a document keeps besides when it is the only one and all its pages are there.
-const OWN_SETTINGS: str = "AA AF Collection Legal PieceInfo Requirements SpiderInfo"
+const OWN_SETTINGS: str = "AA Collection Legal PieceInfo Requirements SpiderInfo"
 
 /// Whether an action is a script, or has others behind it.
 priv fn Source.goes_on(mut s: Source, action: u32) -> bool {
@@ -511,7 +520,9 @@ priv fn Assembly.add_settings(mut a: Assembly, mut s: Source, whole: bool) {
             a.keep_entry(mut s, key, value)
         }
         let metadata = s.doc.objs.lookup(catalog, "Metadata")
-        if s.doc.objs.kind(s.doc.resolve(metadata)) == .Stream {
+        if a.kept.own.text.len() > 0 && (a.parts > 1 || a.kept.changes()) {
+            a.kept.owed = true
+        } else if s.doc.objs.kind(s.doc.resolve(metadata)) == .Stream && !a.kept.changes() {
             a.keep_entry(mut s, "Metadata", metadata)
         }
         // where the file opens, when that is a page of it
@@ -536,6 +547,13 @@ priv fn Assembly.add_settings(mut a: Assembly, mut s: Source, whole: bool) {
 /// Ends the file, once all documents are in.
 pub fn Assembly.finish(mut a: Assembly) {
     a.tell_fields()
+    let k = a.kept.level()
+    a.dropped.no_access = a.kept.no_access
+    a.dropped.no_archive = a.kept.no_archive
+    a.dropped.no_invoice = a.kept.no_invoice
+    a.dropped.part = a.kept.own.part
+    a.dropped.old_level = a.kept.own.level
+    a.dropped.new_level = if k == a.kept.own.level { 0 } else { k }
     if a.root == 0 {
         let body: Vec<u8> = []
         put(mut body, "<</Type/Catalog/Pages")
@@ -548,6 +566,10 @@ pub fn Assembly.finish(mut a: Assembly) {
             put(mut body, "/PageLabels")
             put_value(mut body, a.labels.written().view_of())
         }
+        if a.kept.owed {
+            put_link(mut body, "Metadata", a.write_claims())
+        }
+        put_list(mut body, "AF", a.associated)
         put_list(mut body, "Threads", a.threads)
         a.outline.write(mut a.w, mut body)
         a.names.write(mut a.w, mut body)

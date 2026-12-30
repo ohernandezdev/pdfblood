@@ -33,6 +33,9 @@ pub struct XmlFault {
 /// An invoice with 10,000 lines has some 400,000 elements, 12 deep.
 priv const MOST_ELEMENTS: u64 = 2_000_000
 priv const DEEPEST_ELEMENT: u64 = 100
+/// Prefixes that hold at one place, name spaces in the file, and attributes of one element. Real files have some ten; each is compared with
+/// the others, so more of them would take time by their square.
+priv const MOST_PREFIXES: u64 = 100
 
 priv struct XmlReader {
     at: u64 = 0
@@ -76,6 +79,12 @@ priv fn XmlReader.blanks(mut r: XmlReader, d: [u8]) {
     r.go_to(d, i)
 }
 
+/// Whether a character beyond ASCII can stand in a name; `first` when it is the first one.
+priv fn is_xml_sign(c: u32, first: bool) -> bool {
+    c >= 0xc0 && c <= 0x2ff && c != 0xd7 && c != 0xf7 || c >= 0x370 && c <= 0x1fff && c != 0x37e || c == 0x200c || c == 0x200d || c >= 0x2070 && c <= 0x218f || c >= 0x2c00 && c <= 0x2fef || c >= 0x3001 && c <= 0xd7ff ||
+        c >= 0xf900 && c <= 0xfdcf || c >= 0xfdf0 && c <= 0xfffd || c >= 0x10000 && c <= 0xeffff || !first && (c == 0xb7 || c >= 0x300 && c <= 0x36f || c == 0x203f || c == 0x2040)
+}
+
 /// A name with at most one colon, in its two parts; the second is empty when there is none.
 priv fn XmlReader.name(mut r: XmlReader, d: [u8]) -> Option<(str, str)> {
     let from = r.at
@@ -95,6 +104,14 @@ priv fn XmlReader.name(mut r: XmlReader, d: [u8]) -> Option<(str, str)> {
     }
     if i == from || colon != 0 && colon + 1 == i {
         return .None
+    }
+    let start = true
+    for c in std.text.from_utf8_lossy(d[from..i]).chars() {
+        let c: u32 = c
+        if c >= 0x80 && !is_xml_sign(c, start) {
+            return .None
+        }
+        start = c == ':'
     }
     r.at = i
     .Some(if colon == 0 { (std.text.from_utf8_lossy(d[from..i]), "") } else { (std.text.from_utf8_lossy(d[from..colon]), std.text.from_utf8_lossy(d[colon + 1..i])) })
@@ -139,8 +156,8 @@ priv fn XmlReader.put_chars(mut r: XmlReader, d: [u8], from: u64, to: u64, attri
             i = end + 1
             continue
         }
-        if c < 32 && !is_xml_blank(c) {
-            return r.stop("a control character")
+        if c == ']' && !attribute && i + 2 < to && d[i + 1] == ']' && d[i + 2] == '>' {
+            return r.stop("a ']]>' that ends nothing")
         }
         if attribute && c < 32 {
             out.push(' ')
@@ -174,20 +191,26 @@ priv fn XmlReader.read(mut r: XmlReader, d: [u8], mut x: Xml) -> bool {
     if std.bytes.starts_with(d, b"\xef\xbb\xbf") {
         r.at = 3
     }
+    let ascii = false
     if r.at + 6 < d.len() && std.bytes.starts_with(d[r.at..], b"<?xml") && is_xml_blank(d[r.at + 5]) {
         let end = std.bytes.find(d, r.at, d.len(), "?>")
-        let head = std.text.ascii_lower_str(std.text.from_utf8_lossy(d[r.at..end]))
-        let from = head.find("encoding") ?? head.len()
-        if from < head.len() && !head[from..].contains("utf-8") && !head[from..].contains("ascii") {
-            return r.stop("it says that it is in another encoding than UTF-8, the only one that is read here")
-        }
         if end >= d.len() {
             return r.stop("its first line does not end")
+        }
+        if !r.declaration(d[..end], mut ascii) {
+            return false
         }
         r.go_to(d, end + 2)
     }
     if !d.is_valid_utf8() {
         return r.stop("it is not in UTF-8")
+    }
+    for i in r.at..d.len() {
+        let c = d[i]
+        if c < 32 && !is_xml_blank(c) || c == 0xef && d[i + 1] == 0xbf && d[i + 2] >= 0xbe || c >= 0x80 && ascii {
+            r.go_to(d, i)
+            return r.stop(if c < 32 { "a control character" } else { "a character that XML does not have" })
+        }
     }
     // the element that is open, and how deep it stands
     let open: u32 = 0
@@ -218,6 +241,9 @@ priv fn XmlReader.read(mut r: XmlReader, d: [u8], mut x: Xml) -> bool {
             if end >= d.len() {
                 return r.stop("a comment that does not end")
             }
+            if std.bytes.find(d, from + 4, end + 1, "--") < end {
+                return r.stop("a '--' inside a comment")
+            }
             r.go_to(d, end + 3)
         } else if std.bytes.starts_with(rest, b"<![CDATA[") && deep > 0 {
             let end = std.bytes.find(d, from + 9, d.len(), "]]>")
@@ -230,6 +256,14 @@ priv fn XmlReader.read(mut r: XmlReader, d: [u8], mut x: Xml) -> bool {
             let end = std.bytes.find(d, from + 2, d.len(), "?>")
             if end >= d.len() {
                 return r.stop("an instruction that does not end")
+            }
+            r.at = from + 2
+            let .Some(name) = r.name(d) else { return r.stop("an instruction without a name") }
+            if std.text.ascii_lower_str(name.0) == "xml" || name.1.len() > 0 {
+                return r.stop(if name.1.len() == 0 { "a '<?xml' that is not at the very beginning: nothing may stand before it, not even an empty line" } else { "an instruction with a prefix" })
+            }
+            if r.at < end && !is_xml_blank(d[r.at]) {
+                return r.stop("an instruction without a name")
             }
             r.go_to(d, end + 2)
         } else if std.bytes.starts_with(rest, b"<!") {
@@ -311,6 +345,61 @@ priv fn XmlReader.space_of(r: XmlReader, prefix: str) -> Option<u32> {
     if prefix.len() == 0 { .Some(0) } else { .None }
 }
 
+/// Reads the first line, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`, of which `d` has all but the `?>`.
+priv fn XmlReader.declaration(mut r: XmlReader, d: [u8], mut ascii: bool) -> bool {
+    r.at += 5
+    let next: u64 = 0
+    loop {
+        let from = r.at
+        r.blanks(d)
+        if r.at >= d.len() {
+            return next > 0 || r.stop("its first line does not name the version of XML")
+        }
+        let .Some(name) = r.name(d) else { return r.stop("its first line is not written as XML has it") }
+        r.blanks(d)
+        let there = r.at + 1 < d.len() && d[r.at] == '='
+        r.at += 1
+        r.blanks(d)
+        if !there || r.at == from || r.at >= d.len() || d[r.at] != '"' && d[r.at] != '\'' || !is_xml_blank(d[from]) {
+            return r.stop("its first line is not written as XML has it")
+        }
+        let end = std.bytes.find_byte(d, r.at + 1, d.len(), d[r.at])
+        let value = std.text.ascii_lower_str(std.text.from_utf8_lossy(d[r.at + 1..std.num.min(end, d.len())]))
+        // the three in this order, the first always
+        let place: u64 = match name.0 {
+            "version" => 1
+            "encoding" => 2
+            "standalone" => 3
+            _ => 0
+        }
+        if end >= d.len() || name.1.len() > 0 || place <= next || next == 0 && place != 1 || place == 1 && value != "1.0" || place == 3 && !(value is "yes" | "no") {
+            return r.stop("its first line is not written as XML 1.0 has it")
+        }
+        if place == 2 && !(value is "utf-8" | "us-ascii") {
+            return r.stop("it says that it is in another encoding than UTF-8, the only one that is read here")
+        }
+        ascii = ascii || value == "us-ascii"
+        next = place
+        r.go_to(d, end + 1)
+    }
+}
+
+/// The attributes of a start that is complete: their prefixes have to stand for something, and no two may be the same but for the prefix.
+priv fn XmlReader.check_attributes(mut r: XmlReader, node: XmlNode) -> bool {
+    let known: Vec<(u32, str)> = []
+    for a in node.attributes {
+        let colon = a.0.find(":") ?? continue
+        let .Some(space) = r.space_of(a.0[..colon]) else { return r.stop("a prefix of an attribute that stands for nothing") }
+        for k in known {
+            if k.0 == space && k.1 == a.0[colon + 1..] {
+                return r.stop("an attribute that is there twice")
+            }
+        }
+        known.push((space, a.0[colon + 1..].clone()))
+    }
+    true
+}
+
 /// Reads up to the end of a start.
 priv fn XmlReader.attributes(mut r: XmlReader, d: [u8], mut x: Xml, mut node: XmlNode, deep: u64, mut closed: bool) -> bool {
     loop {
@@ -321,7 +410,7 @@ priv fn XmlReader.attributes(mut r: XmlReader, d: [u8], mut x: Xml, mut node: Xm
         }
         if d[r.at] == '>' {
             r.at += 1
-            return true
+            return r.check_attributes(node)
         }
         if d[r.at] == '/' {
             if r.at + 1 >= d.len() || d[r.at + 1] != '>' {
@@ -329,7 +418,7 @@ priv fn XmlReader.attributes(mut r: XmlReader, d: [u8], mut x: Xml, mut node: Xm
             }
             r.at += 2
             closed = true
-            return true
+            return r.check_attributes(node)
         }
         if r.at == from {
             return r.stop("no blank before an attribute")
@@ -356,12 +445,24 @@ priv fn XmlReader.attributes(mut r: XmlReader, d: [u8], mut x: Xml, mut node: Xm
         r.go_to(d, end + 1)
         let text = std.text.from_utf8_lossy(value)
         if name.0 == "xmlns" {
+            for p in r.prefixes {
+                if p.2 == deep && p.0 == name.1 {
+                    return r.stop("a prefix that is named twice in one element")
+                }
+            }
+            // two names are taken, and only the space without a prefix can be none
+            if (name.1 == "xml") != (text == x.spaces[1]) || name.1 == "xmlns" || text == "http://www.w3.org/2000/xmlns/" || text.len() == 0 && name.1.len() > 0 {
+                return r.stop("a prefix that cannot stand for that")
+            }
+            if r.prefixes.len() > MOST_PREFIXES {
+                return r.stop("more prefixes than are read here")
+            }
             let k: u64 = 0
             while k < x.spaces.len() && x.spaces[k] != text {
                 k += 1
             }
             if k == x.spaces.len() {
-                if k > 1000 {
+                if k > MOST_PREFIXES {
                     return r.stop("more name spaces than are read here")
                 }
                 x.spaces.push(text)
@@ -375,11 +476,14 @@ priv fn XmlReader.attributes(mut r: XmlReader, d: [u8], mut x: Xml, mut node: Xm
                 return r.stop("an attribute that is there twice")
             }
         }
+        if node.attributes.len() > MOST_PREFIXES {
+            return r.stop("more attributes in an element than are read here")
+        }
         node.attributes.push((whole, text))
     }
 }
 
-/// The first child of `n` with this name, in any name space of the list `spaces`; 0 for none.
+/// The first child of `n` with this name, whatever its name space; 0 for none.
 pub fn Xml.child(x: Xml, n: u32, name: str) -> u32 {
     let at = x.nodes[n.to_u64()].first
     while at != 0 && x.nodes[at.to_u64()].name != name {
@@ -432,10 +536,28 @@ test "XML that is well-formed" {
     assert x.text(root, "b") == "x & €<y>" && x.nodes[2].line == 3 && x.spaces[x.nodes[2].space.to_u64()] == "u:2"
     assert x.attribute(2, "k") == "1 < 2" && x.attribute(2, "z") == "'"
     assert x.again(2) == 3 && x.again(3) == 0 && x.at(0, "r/c") == 0
+    let fine: Vec<[u8]> = [b"<?xml version=\"1.0\" standalone = 'no' ?><a/>", b"<a><?b c?><!-- - --></a>", b"<a b=']]>'>]]&gt;</a>", b"<a xmlns='u'><b xmlns=''/></a>", b"<a xmlns:x='u'><b xmlns:x='v' x:c=''/></a>", b"<\xc3\xa9t\xc3\xa9 xml:lang='fr'/>", b"<a xmlns:x='u' x:b='1' b='2'/>"]
+    for good in fine {
+        assert read_xml(good, mut fault) is .Some(_)
+    }
+}
+
+test "XML with more prefixes than anybody needs" {
+    let many: Vec<u8> = []
+    many.push_str("<a")
+    for i in 0u64..5000 {
+        many.push_str(" xmlns:p$i='u$i'")
+    }
+    many.push_str("/>")
+    let fault = XmlFault {}
+    assert read_xml(many, mut fault) is .None && fault.text.starts_with("more ")
 }
 
 test "XML that is not" {
-    let wrong: Vec<[u8]> = [b"", b"x", b"<a>", b"<a></b>", b"<a><b></a></b>", b"<a/><a/>", b"<a b=1/>", b"<a b='1' b='2'/>", b"<a b='<'/>", b"<a>&x;</a>", b"<a>&#0;</a>", b"<a>\x01</a>", b"<x:a/>", b"<!DOCTYPE a><a/>", b"<a><!-- </a>", b"\xff\xfe<\x00", b"<a>\xff</a>", b"<a b='1'c='2'/>", b"<:a/>", b"<a>&</a>", b"<", b"<a", b"</a>", b"<?xml version='1.0' encoding='latin1'?><a/>"]
+    let wrong: Vec<[u8]> = [b"", b"x", b"<a>", b"<a></b>", b"<a><b></a></b>", b"<a/><a/>", b"<a b=1/>", b"<a b='1' b='2'/>", b"<a b='<'/>", b"<a>&x;</a>", b"<a>&#0;</a>", b"<a>\x01</a>", b"<x:a/>", b"<!DOCTYPE a><a/>", b"<a><!-- </a>", b"\xff\xfe<\x00", b"<a>\xff</a>", b"<a b='1'c='2'/>", b"<:a/>", b"<a>&</a>", b"<", b"<a", b"</a>", b"<?xml version='1.0' encoding='latin1'?><a/>",
+        b"\n<?xml version='1.0'?><a/>", b" <?xml version='1.0'?><a/>", b"<?xml?><a/>", b"<?xml encoding='UTF-8'?><a/>", b"<?xml version='1.0' standalone='yes' encoding='UTF-8'?><a/>", b"<?xml version='1.0'encoding='UTF-8'?><a/>",
+        b"<?xml version='1.0' encoding='us-ascii'?><a>\xc3\xa9</a>", b"<a x:b='1'/>", b"<a xmlns:x='u' xmlns:x='v'/>", b"<a xmlns:x='u' xmlns:y='u' x:b='1' y:b='2'/>", b"<a xmlns:x=''/>", b"<a xmlns:xml='u'/>", b"<a xmlns:x='http://www.w3.org/XML/1998/namespace'/>",
+        b"<a>]]></a>", b"<a><!-- -- --></a>", b"<a><!-- a ---></a>", b"<a><![CDATA[\x02]]></a>", b"<a><!--\x02--></a>", b"<a>\xef\xbf\xbf</a>", b"<a><?xml version='1.0'?></a>", b"<a><? b?></a>", b"<a><?b:c?></a>", b"<a\xc3\x97/>", b"<a><\xc2\xb7/></a>"]
     for w in wrong {
         let fault = XmlFault {}
         assert read_xml(w, mut fault) is .None && fault.text.len() > 0

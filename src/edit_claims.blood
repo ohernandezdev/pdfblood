@@ -1,0 +1,195 @@
+// What the metadata of a file claims to be, a PDF/A, a PDF/UA or an electronic invoice, and what becomes of that when pages are put together
+// anew. A claim that is known to be false goes out of the metadata, so that nobody relies on it; one that may be false stays, and is told.
+namespace pdfblood
+
+/// The claims of a document as its metadata has them.
+pub struct Claims {
+    /// The metadata; empty when it claims nothing or cannot be read whole.
+    text: Vec<u8> = []
+    /// The part of PDF/A and the letter of its level; 0 for none.
+    part: u8 = 0
+    level: u8 = 0
+    accessible: bool = false
+    /// It names the file inside that is the electronic invoice.
+    invoice: bool = false
+}
+
+/// What an assembly knows of the claims of its first document.
+pub struct Kept {
+    own: Claims = Claims {}
+    /// The level that holds for all that is put in.
+    least: u8 = 3
+    no_archive: bool = false
+    no_access: bool = false
+    no_invoice: bool = false
+    /// The metadata is to be written at the end, when it is known what holds.
+    owed: bool = false
+}
+
+/// Metadata longer than this is not searched.
+const MOST_METADATA: u64 = 4_194_304
+
+/// Reads which part of PDF/A (ISO 19005) the metadata claims, as `pdfaid:part="1"` or `<pdfaid:part>1</pdfaid:part>`, whether it claims
+/// PDF/UA (ISO 14289), and whether it says that an invoice is inside, as Factur-X and ZUGFeRD do.
+pub fn read_claims(mut doc: Document) -> Claims {
+    let c = Claims {}
+    let metadata = doc.get(doc.catalog(), "Metadata")
+    if doc.objs.kind(metadata) != .Stream {
+        return c
+    }
+    let made = doc.decode_stream(metadata, MOST_METADATA)
+    let text: [u8] = made.data.view_of()
+    let part = place_after(text, "pdfaid:part") { b => is_digit(b) }
+    let access = place_after(text, "pdfuaid:part") { b => is_digit(b) }
+    let named = place_after(text, "fx:DocumentFileName") { b => is_word_byte(b | 32) }
+    if part is .Some(i) {
+        c.part = text[i] - '0'
+    }
+    if c.part > 0 && level_in(text) is .Some(i) {
+        c.level = text[i]
+    }
+    c.accessible = access is .Some(i) && text[i] > '0'
+    c.invoice = named is .Some(_)
+    if (c.part > 0 || c.accessible || c.invoice) && made.status & (DECODE_DAMAGED | DECODE_UNSUPPORTED | DECODE_LIMIT) == 0 {
+        c.text = text.to_vec()
+    }
+    c
+}
+
+/// Where the first byte of a kind stands close behind a word.
+priv fn place_after(text: [u8], word: str, fits: (u8) -> bool) -> Option<u64> {
+    let at = std.bytes.find(text, 0, text.len(), word) + word.len()
+    // some programs put the value on a line of its own
+    let left: u64 = 9
+    for i in at..std.num.max(at, std.num.min(at + 200, text.len())) {
+        if fits(text[i]) {
+            return .Some(i)
+        }
+        left -= if is_space(text[i]) { 0 } else { 1 }
+        if left == 0 {
+            break
+        }
+    }
+    .None
+}
+
+/// Where the letter of the level of PDF/A stands.
+priv fn level_in(text: [u8]) -> Option<u64> {
+    place_after(text, "pdfaid:conformance") { b => b >= 'A' && b <= 'Z' }
+}
+
+/// `A` stands over `U`, and that over `B`.
+priv fn rank_of(level: u8) -> u8 {
+    if level == 'A' { 3 } else if level == 'U' { 2 } else { 1 }
+}
+
+/// The level that can be claimed: the first part of PDF/A has no `U`.
+pub fn Kept.level(k: Kept) -> u8 {
+    if rank_of(k.own.level) <= k.least { k.own.level } else if k.least == 2 && k.own.part != 1 { 'U' } else { 'B' }
+}
+
+pub fn Kept.changes(k: Kept) -> bool {
+    k.no_archive || k.no_access || k.no_invoice || k.level() != k.own.level
+}
+
+/// Weighs what a document brings that is put in beside the first or in part. `untagged` when its tags stay behind.
+pub fn Assembly.weigh(mut a: Assembly, s: Source, untagged: bool) {
+    let own = a.kept.own.part
+    if a.kept.own.accessible {
+        a.kept.no_access = a.kept.no_access || untagged
+        a.dropped.accessible = a.dropped.accessible || !s.claims.accessible
+    }
+    if own == 0 {
+        return
+    }
+    let rank: u8 = if s.claims.part == 0 { 3 } else { rank_of(s.claims.level) }
+    a.kept.least = std.num.min(a.kept.least, if untagged { std.num.min(rank, 2) } else { rank })
+    a.dropped.archival = a.dropped.archival || s.claims.part == 0 || own == 1 && s.claims.part > 1
+}
+
+/// Weighs the files that a document brings: `count` of them, `named` of those as files that belong to it.
+pub fn Assembly.weigh_files(mut a: Assembly, s: Source, count: u64, named: u64) {
+    let own = a.kept.own.part
+    // the second part takes only files that are PDF/A themselves, the first none, and the third wants each to belong to something
+    if count > 0 && s.claims.part != own && (own is 1 | 2 || own == 3 && named < count) {
+        a.kept.no_archive = true
+    }
+}
+
+/// Writes the metadata with what is left of its claims. Returns its number.
+pub fn Assembly.write_claims(mut a: Assembly) -> u32 {
+    let text = a.kept.own.text.clone()
+    if a.kept.no_archive {
+        strike(mut text, "pdfaid:")
+    } else if a.kept.level() != a.kept.own.level && level_in(text) is .Some(i) {
+        text[i] = a.kept.level()
+    }
+    if a.kept.no_access {
+        strike(mut text, "pdfuaid:")
+    }
+    if a.kept.no_invoice {
+        strike(mut text, "fx:")
+    }
+    let num = a.w.reserve()
+    // as it is: programs that know nothing of PDF look for it in the file
+    a.w.add_encoded(num, b"/Type/Metadata/Subtype/XML", text.view_of())
+    num
+}
+
+/// Puts blanks where the metadata has properties with this prefix, as elements or as attributes.
+priv fn strike(mut text: Vec<u8>, prefix: str) {
+    let i: u64 = 0
+    loop {
+        i = std.bytes.find(text, i, text.len(), prefix)
+        if i >= text.len() || i == 0 {
+            break
+        }
+        let end = i + prefix.len()
+        while end < text.len() && is_word_byte(text[end] | 32) {
+            end += 1
+        }
+        let from = i
+        let to = i
+        if text[i - 1] == '<' {
+            from = i - 1
+            let close = std.bytes.find_byte(text, end, text.len(), '>')
+            if close < text.len() && text[close - 1] == '/' {
+                to = close + 1
+            } else {
+                let last = "</${std.text.from_utf8_lossy(text.view_of()[i..end])}>"
+                to = std.bytes.find(text, end, text.len(), last) + last.len()
+            }
+        } else if is_space(text[i - 1]) {
+            while end < text.len() && is_space(text[end]) {
+                end += 1
+            }
+            if end < text.len() && text[end] == '=' {
+                end += 1
+                while end < text.len() && is_space(text[end]) {
+                    end += 1
+                }
+                if end < text.len() && text[end] is '"' | '\'' {
+                    to = std.bytes.find_byte(text, end + 1, text.len(), text[end]) + 1
+                }
+            }
+        }
+        if to <= text.len() {
+            for k in from..to {
+                text[k] = ' '
+            }
+        }
+        i += prefix.len()
+    }
+}
+
+test "claims that go out of the metadata" {
+    let x = "<d xmlns:pdfaid='u' pdfaid:part=\"3\" a='1'><pdfaid:conformance>\nA</pdfaid:conformance><fx:Version>1</fx:Version><fx:None/><b>of fx:Version it says fx:</b></d>"
+    let t = std.bytes.of_str(x)
+    strike(mut t, "pdfaid:")
+    strike(mut t, "fx:")
+    let left = std.text.from_utf8_lossy(t)
+    assert t.len() == x.len() && !left.contains("pdfaid:") && left.contains("xmlns:pdfaid='u'") && left.contains(" a='1'>") && left.contains("<b>of fx:Version it says fx:</b></d>") && !left.contains("<fx:")
+    let own = Claims { part: 1, level: 'A' }
+    assert Kept { own, least: 2 }.level() == 'B' && Kept { own: Claims { part: 3, level: 'A' }, least: 2 }.level() == 'U' && Kept { own: Claims { part: 2, level: 'B' }, least: 1 }.level() == 'B'
+    assert Kept { own: Claims { part: 2 }, least: 1 }.level() == 0 && !Kept { own: Claims { part: 2 } }.changes()
+}

@@ -128,6 +128,31 @@ ALIKE = [
     ("1.416,00", "1416"),
     ("1.416,00", "1.<b>416</b>,00"),
     ("R-2026/0042", "<i>R-2026</i>/0042"),
+    # the sign or the code right beside the figures
+    ("1.416,00 €", "1.416,00€"),
+    ("1.416,00 €", "€1,416.00"),
+    ("1.416,00 €", "EUR1,416.00"),
+]
+UNLIKE += [
+    ("5. März 2026", "03.05.2026", "day and month exchanged"),
+    ("1.416,00 €<tr><td>Zu zahlen<td><td>1.400,00 €", "£1,416.00<tr><td>Zu zahlen<td><td>£1,400.00", "page shows GBP"),
+    ("<h1>", "<p>IBAN GB82 WEST 1234 5698 7654 32<h1>", "account to pay to is 'DE89370400440532013000'"),
+]
+MEANS = "<r:SpecifiedTradeSettlementPaymentMeans><r:TypeCode>58</r:TypeCode><r:PayeePartyCreditorFinancialAccount><r:IBANID>DE89370400440532013000</r:IBANID></r:PayeePartyCreditorFinancialAccount></r:SpecifiedTradeSettlementPaymentMeans>"
+INVOICE = INVOICE.replace("</r:InvoiceCurrencyCode>\n", f"</r:InvoiceCurrencyCode>{MEANS}\n", 1)
+
+# XML that no other program reads, each with what is changed
+NOT_XML = [
+    ("an empty line first", "<?xml", "\n<?xml"),
+    ("a prefix without a name space", "<c:CrossIndustryInvoice ", '<c:CrossIndustryInvoice xsi:schemaLocation="x" '),
+    ("a prefix named twice", ' xmlns:u="', ' xmlns:u="x" xmlns:u="'),
+    ("the end of a CDATA section", "<r:Name>Tea", "<r:Name>Tea ]]>"),
+    ("two dashes in a comment", "<c:ExchangedDocument>", "<!-- a -- b --><c:ExchangedDocument>"),
+    ("a control character", "<r:Name>Tea", "<r:Name><![CDATA[\x02]]>Tea"),
+    ("no version", '<?xml version="1.0" ', "<?xml "),
+    ("the name space of the parts", 'ReusableAggregateBusinessInformationEntity:100"', 'ReusableAggregateBusinessInformationEntity:101"'),
+    ("the name space of a value", 'UnqualifiedDataType:100"', 'UnqualifiedDataType:1"'),
+    ("one element elsewhere", "<r:TypeCode>380</r:TypeCode>", "<c:TypeCode>380</c:TypeCode>"),
 ]
 
 
@@ -263,7 +288,7 @@ def main() -> None:
         code, seen, said = bill(INVOICE.replace("urn:cen.eu:en16931:2017", MINIMUM))
         check("MINIMUM within Germany", code == 6 and {b["rule"] for b in seen["broken"]} == {"BR-HYBRID-DE-01"} and b"/AFRelationship/Data" in plain(out.read_bytes()), (seen, said))
         code, seen, said = bill(INVOICE.replace("urn:cen.eu:en16931:2017", XRECHNUNG))
-        check("XRECHNUNG", code == 6 and {b["rule"] for b in seen["broken"]} == {"BR-DE-1", "BR-DE-2"} and b"<fx:Version>3.0<" in out.read_bytes() and b"<fx:DocumentFileName>xrechnung.xml<" in out.read_bytes(), (seen, said))
+        check("XRECHNUNG", code == 6 and {b["rule"] for b in seen["broken"]} == {"BR-DE-2", "PEPPOL-EN16931-R001", "PEPPOL-EN16931-R010", "PEPPOL-EN16931-R020"} and b"<fx:Version>3.0<" in out.read_bytes() and b"<fx:DocumentFileName>xrechnung.xml<" in out.read_bytes(), (seen, said))
         code, seen, said = bill(INVOICE.replace("urn:cen.eu:en16931:2017", "urn:cen.eu:en16931:2017#compliant#urn:example.org:trade"))
         check("rules of somebody else", code == 0 and seen["profile"] == "EN 16931" and "not known here" in said, (seen, said))
         for name, data, words in (
@@ -276,6 +301,101 @@ def main() -> None:
         code, seen, said = bill(INVOICE, SHEET, "--attach", folder / "one.csv", "--attach-relation", "supplement")
         check("an invoice with another file", code == 0 and plain(out.read_bytes()).count(b"/Type/Filespec") == 2, said)
         check("an output that is the invoice", run("from-html", "-", "-o", xml, "--invoice", xml, "--force", data=page("x")).returncode == 2 and xml.read_text("utf-8") == INVOICE)
+
+        for name, old, new in NOT_XML:
+            assert old in INVOICE, old
+            code, seen, said = bill(INVOICE.replace(old, new, 1))
+            check(f"XML that others refuse: {name}", code == 4 and not out.exists() and "nothing was written" in said, (code, said))
+
+        # what the page says and what the XML says, more closely
+        code, seen, said = bill(INVOICE, SHEET.replace("5. März 2026", "03/05/2026"))
+        check("a date with the month first", code == 0 and seen["differs"] == [] and "the month first" in said, (code, said))
+        code, seen, said = bill(INVOICE, SHEET.replace("R-2026/0042", "x"))
+        check("the number as it is", "'R-2026/0042'" in said, said)
+        paid = INVOICE.replace("<r:TotalPrepaidAmount>16.00", "<r:TotalPrepaidAmount>1416.00").replace("<r:DuePayableAmount>1400.00", "<r:DuePayableAmount>0.00")
+        code, seen, said = bill(paid)
+        check("nothing to pay, and the page wants money", code == 6 and "to be paid is 0.00" in said, said)
+        for words in ("0,00 €", "bereits bezahlt"):
+            code, seen, said = bill(paid, SHEET.replace("1.400,00 €", words))
+            check(f"nothing to pay: {words}", code == 0, said)
+        code, seen, said = bill(INVOICE.replace("<r:BasisAmount>1100.00", "<r:BasisAmount>1105.00"))
+        check("the amount under a rate", code == 6 and "BR-S-08" in said and "make 1100.00" in said, said)
+        code, seen, said = bill(INVOICE.replace("urn:cen.eu:en16931:2017", "urn:cen.eu:en16931:2017#conformant#urn:factur-x.eu:1p0:extended").replace("<r:LineTotalAmount>1300.00", "<r:LineTotalAmount>9300.00"))
+        check("EXTENDED: that sums are not looked at", code == 0 and "sums" in said and "not looked at" in said, said)
+        code, seen, said = bill(INVOICE.replace("urn:cen.eu:en16931:2017", XRECHNUNG.replace("3.0", "9.9")))
+        check("an XRechnung that nobody knows", code == 6 and "BR-DE-21" in said, said)
+        (folder / "foot.html").write_text("<p style='font-size:9px'>R-2026/0042", "utf-8")
+        code, seen, said = bill(INVOICE, SHEET.replace("R-2026/0042", ""), "--footer", folder / "foot.html")
+        check("the number in the footer", code == 0, said)
+        claims.append(("3b", out.rename(folder / "foot.pdf")))
+        code, seen, said = bill(INVOICE, SHEET.replace("216,00", "261,00") + "".join(f"<img alt='' src=lost{i}.png>" for i in range(300)))
+        check("the invoice before all else", code == 6 and "the tax is 216.00" in said.split("\n")[0] and "is not listed" in said, said[:300])
+
+        # texts for readers: the length counts as they are written into the file
+        for name, body, good in (("alt", "<img alt='{}' src='" + picture(3, 2) + "'>", 16382), ("aria-label", "<p>x <a href='https://e.org/' aria-label='{}'>y</a>", 16382)):
+            for count in (good, good + 1):
+                done = run("from-html", "-", "-o", folder / f"{name}-{count}.pdf", "--pdf-a", "2a", data=page(body.format("ä" * count)))
+                check(f"{name} of {count}", done.returncode == (0 if count == good else 4) and (count == good or "longer than PDF/A allows" in done.stderr.decode()), done.stderr.decode())
+            claims.append(("2a", folder / f"{name}-{good}.pdf"))
+
+        # rights of a font
+        font = (ROOT / "tests" / "fonts" / "axis.ttf").read_bytes()
+        table = next(12 + 16 * i for i in range(struct.unpack(">H", font[4:6])[0]) if font[12 + 16 * i:16 + 16 * i] == b"OS/2")
+        rights = struct.unpack(">L", font[table + 8:table + 12])[0] + 8
+        for value, words in ((0, ""), (4, ""), (2, "must not be put into files"), (0x100, "must not hold a part"), (0x200, "only pictures")):
+            made = font[:rights] + struct.pack(">H", value) + font[rights + 2:]
+            face = f"<style>@font-face{{font-family:F;src:url(data:font/ttf;base64,{base64.b64encode(made).decode()})}}p{{font-family:F}}</style>"
+            for kind in ("3b", ""):
+                done = run("from-html", "-", "-o", folder / "font.pdf", "--force", *(("--pdf-a", kind) if kind else ()), data=page("<p>Hello", head=face))
+                check(f"a font with the rights {value:#x} {kind}", done.returncode == (4 if words and kind else 0) and words in done.stderr.decode() if kind else done.returncode == 0, done.stderr.decode())
+
+        # names in order, whatever has to be escaped in them
+        (folder / "b").write_bytes(b"b")
+        names = ["Anhang 2", "Anhang", "Anhang (1)", "Anhang\u00e9", "Anhang)"]
+        run("from-html", "-", "-o", folder / "order.pdf", "--pdf-a", "3b", *(w for n in names for w in ("--attach", folder / "b", "--attach-name", n)), data=page("x"))
+        pdf = plain((folder / "order.pdf").read_bytes())
+        found = [re.sub(rb"\\(.)", rb"\1", n) for n in re.findall(rb"\(((?:\\.|[^\\()])*)\)\s*\d+ 0 R", pdf[pdf.index(b"/EmbeddedFiles"):], re.S)]
+        check("names of files in order", len(found) == 5 and found == sorted(found), found)
+        claims.append(("3b", folder / "order.pdf"))
+
+        # files that are named and not there, and more than anybody lists
+        def hand(name: str, listed: bytes) -> pathlib.Path:
+            parts = [b"<</Type/Catalog/Pages 2 0 R/Names<</EmbeddedFiles<</Names[" + listed + b"]>>>>>>", b"<</Type/Pages/Count 1/Kids[3 0 R]>>", b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]>>", b"<</Length 1>>stream\nx\nendstream"]
+            path = folder / name
+            path.write_bytes(b"%PDF-1.7\n" + b"".join(b"%d 0 obj\n%s\nendobj\n" % (i + 1, p) for i, p in enumerate(parts)) + b"trailer<</Root 1 0 R/Size 5>>")
+            return path
+
+        done = run("attachments", hand("lost.pdf", b"(a)<</F(lost.xml)/EF<</F 9 0 R>>>>(b)<</F(good.txt)/EF<</F 4 0 R>>>>"), "--json")
+        check("a file that is lost", done.returncode == 6 and b"lost.xml" in done.stderr and [(x["name"], x["whole"]) for x in json.loads(done.stdout)["attachments"]] == [("lost.xml", False), ("good.txt", True)], done)
+        done = run("attachments", hand("many.pdf", b"(a)<</F(a)/EF<<>>>>" * 100_001))
+        check("more files than are listed", done.returncode == 6 and b"more than 100000 files" in done.stderr, done.stderr[-300:])
+
+        # other commands: what stays true stays, and what is known to be false goes
+        def said_of(name: str, *words: object) -> "tuple[bytes, str]":
+            done = run(*words, "-o", folder / name)
+            return (plain((folder / name).read_bytes()) if (folder / name).exists() else b""), done.stderr.decode()
+
+        second = "<div style='break-before:page'>2</div>"
+        bill(INVOICE, SHEET + second)
+        out.rename(folder / "first.pdf")
+        bill(INVOICE.replace("0042", "0043"), SHEET.replace("0042", "0043"))
+        out.rename(folder / "other.pdf")
+        for kind in ("2b", "3a"):
+            run("from-html", "-", "-o", folder / f"two-{kind}.pdf", "--pdf-a", kind, *(("--pdf-ua",) if kind == "3a" else ()), data=page("<h1>1</h1>" + second))
+        pdf, said = said_of("merged.pdf", "merge", folder / "first.pdf", folder / "other.pdf")
+        check("two invoices in one", re.search(rb"/AF\s*\[\s*\d+ 0 R\s+\d+ 0 R\s*\]", pdf) and b"<pdfaid:part>3<" in pdf and b"<fx:" not in pdf and "one electronic invoice" in said, (said, pdf[-900:]))
+        pdf, said = said_of("annex.pdf", "merge", folder / "first.pdf", folder / "two-2b.pdf")
+        check("an invoice and more pages", b"/AF" in pdf and b"<fx:DocumentFileName>factur-x.xml<" in pdf and b"<pdfaid:part>3<" in pdf and "claim" not in said, said)
+        pdf, said = said_of("dropped.pdf", "pages", folder / "first.pdf", "--drop", "2")
+        check("an invoice without its last page", b"/AF" in pdf and b"<fx:DocumentFileName>factur-x.xml<" in pdf and "claim" not in said, said)
+        pdf, said = said_of("second.pdf", "merge", folder / "two-2b.pdf", folder / "first.pdf")
+        check("a PDF/A-2 that gets files", b"/AF" in pdf and b"<pdfaid:" not in pdf and "claimed PDF/A" in said, said)
+        pdf, said = said_of("part.pdf", "pages", folder / "two-3a.pdf", "--keep", "1")
+        check("a page of a tagged PDF/A", b"<pdfaid:conformance>U<" in pdf and b"<pdfuaid:" not in pdf and "PDF/A-3a" in said and "PDF/A-3u now" in said and "claimed PDF/UA" in said, said)
+        done = run("split", folder / "first.pdf", "-o", folder / "parts")
+        parts = sorted((folder / "parts").glob("*.pdf"))
+        check("an invoice in parts", len(parts) == 2 and all(b"<fx:" not in plain(p.read_bytes()) and b"<pdfaid:part>3<" in plain(p.read_bytes()) for p in parts) and b"one electronic invoice" in done.stderr, done.stderr)
+        claims += [("3b", folder / n) for n in ("merged.pdf", "annex.pdf", "dropped.pdf")] + [("3u", folder / "part.pdf")] + [("3b", p) for p in parts]
 
         if a.verapdf:
             for kind in sorted({k for k, _ in claims}):

@@ -615,6 +615,8 @@ priv fn make_html(o: HtmlOptions, g: Guard, today: str) -> u8 needs { Processes,
         let _ = html.check_tags(ready.doc, pages, ready.info, false, mut notes)
     }
     let unlike: Vec<str> = []
+    // what is wrong with the invoice comes first, and finds room however much there is to say of the page
+    let about = html.Notes {}
     if invoice is .Some(v) {
         ready.info.invoice = .Some(html.InvoiceMark { file: v.profile.file(), version: v.version.clone(), profile: v.profile.name() })
         let shown = html.painted_text(pages, ready.styles)
@@ -627,14 +629,15 @@ priv fn make_html(o: HtmlOptions, g: Guard, today: str) -> u8 needs { Processes,
             }
             .None => {}
         }
-        unlike = v.unlike(shown)
-        note_invoice(v, unlike, files, mut notes)
+        let hint: str = ""
+        unlike = v.unlike(shown, mut hint)
+        note_invoice(v, unlike, hint, files, mut about)
     }
     ready.info.files = files
     if archived {
         ready.info.archive = o.archive
         ready.info.settle()
-        let _ = html.check_archive(pages, ready.info, mut lacks)
+        let _ = html.check_archive(ready.doc, pages, ready.info, mut lacks)
     }
     if lacks.list.len() > 0 {
         fail refuse_page(o, lacks)
@@ -664,7 +667,8 @@ priv fn make_html(o: HtmlOptions, g: Guard, today: str) -> u8 needs { Processes,
     let bytes = file.commit(mut w, [])?
     let err = std.bytes.Bytes.new()
     let said: Vec<str> = []
-    let status = note_lines(notes, mut err, mut said)
+    let status = note_lines(about, mut err, mut said)
+    status = std.num.max(status, note_lines(notes, mut err, mut said))
     write_errors(err.view_of())
     if !g.place.stdout {
         let out = std.bytes.Bytes.new()
@@ -714,7 +718,7 @@ priv fn Invoice.broken(v: Invoice) -> u64 {
 }
 
 /// What is wrong with the invoice, and where the page differs from it.
-priv fn note_invoice(v: Invoice, unlike: Vec<str>, files: Vec<html.Enclosed>, mut notes: html.Notes) {
+priv fn note_invoice(v: Invoice, unlike: Vec<str>, hint: str, files: Vec<html.Enclosed>, mut notes: html.Notes) {
     for f in v.faults {
         let place = if f.line > 0 { " (line ${f.line})" } else { "" }
         let more = if f.count > 1 { ", ${f.count} times" } else { "" }
@@ -722,6 +726,12 @@ priv fn note_invoice(v: Invoice, unlike: Vec<str>, files: Vec<html.Enclosed>, mu
     }
     for text in unlike {
         notes.add(.Lost, "the page and the invoice do not agree: $text", "", 0)
+    }
+    if hint.len() > 0 {
+        notes.add(.Unsupported, hint, "", 0)
+    }
+    if v.profile == .Extended {
+        notes.add(.Unsupported, "the sums of an invoice of the profile EXTENDED are not looked at: lines, allowances and rates of the tax may add up to something else", "", 0)
     }
     if v.narrowed {
         notes.add(.Unsupported, "the invoice names a set of rules within EN 16931 that is not known here; only rules of the standard itself were looked at", "", 0)

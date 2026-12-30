@@ -22,6 +22,9 @@ priv const MONTHS: [str; 12] = [
 /// Words between the parts of a date.
 priv const FILLERS: str = " de del di do of the den der le du dell er st nd rd th am r º ª . 年 月 日 "
 
+/// Words for an invoice that has been paid already, or how they begin.
+priv const PAID: str = "paid bezahlt beglichen erhalten payé acquitt pagad pagat pagament saldat betaald voldaan zapłacon opłacon uhrazen zaplacen fizetve kiegyenl betalt betald plaćen maksettu achitat"
+
 /// Signs for money beside the codes. Several countries call theirs by the same sign.
 priv const MONEY: [(str, str); 16] = [
     ("EUR", "€ euro"), ("GBP", "£"), ("USD", "$ us$"), ("CHF", "fr. sfr"), ("PLN", "zł zl"), ("CZK", "kč kc"), ("HUF", "ft"), ("SEK", "kr"), ("NOK", "kr"),
@@ -152,6 +155,8 @@ priv struct DatePart {
     value: u32
     figures: u32
     word: bool
+    /// A point stands behind it.
+    point: bool = false
 }
 
 priv fn DatePart.is_year(p: DatePart, y: u32) -> bool {
@@ -183,8 +188,16 @@ priv fn month_of(word: [u8], month: u32) -> bool {
     !known && word.len() >= 3
 }
 
-/// Whether the page shows a day, in figures in any order or with the name of the month.
-priv fn shows_day(d: [u8], t: InvoiceDay) -> bool {
+/// How the page shows a day: not at all, so that everybody reads it, with day and month exchanged, or so that it is this day only where the
+/// month comes first.
+@derive(Copy, Eq)
+priv enum DayShown { No, Yes, Exchanged, MonthFirst }
+
+/// Whether the page shows a day, in figures or with the name of the month.
+priv fn shows_day(d: [u8], t: InvoiceDay) -> DayShown {
+    // 5 and 3 can change places, 5 and 25 cannot
+    let twofold = t.day <= 12 && t.day != t.month
+    let best = DayShown.No
     let y = t.year
     let m = t.month
     let n = t.day
@@ -199,7 +212,7 @@ priv fn shows_day(d: [u8], t: InvoiceDay) -> bool {
                 v = if i - from < 9 { 10 * v + (d[i] - '0').to_u32() } else { 0 }
                 i += 1
             }
-            parts.push(DatePart { value: v, figures: (i - from).to_u32(), word: false })
+            parts.push(DatePart { value: v, figures: (i - from).to_u32(), word: false, point: i < d.len() && d[i] == '.' })
         } else if is_word_byte(c) {
             while i < d.len() && is_word_byte(d[i]) && !is_digit(d[i]) {
                 i += 1
@@ -214,7 +227,7 @@ priv fn shows_day(d: [u8], t: InvoiceDay) -> bool {
     }
     for k in 0..parts.len() {
         if !parts[k].word && parts[k].figures == 8 && (parts[k].value == y * 10000 + m * 100 + n || parts[k].value == n * 1_000_000 + m * 10000 + y) {
-            return true
+            return .Yes
         }
         if k + 2 >= parts.len() {
             continue
@@ -222,57 +235,141 @@ priv fn shows_day(d: [u8], t: InvoiceDay) -> bool {
         let a = parts[k]
         let b = parts[k + 1]
         let c = parts[k + 2]
-        if a.is_year(y) && (b.is_month(m) && c.is_day(n) || b.is_day(n) && c.is_month(m)) || c.is_year(y) && (a.is_day(n) && b.is_month(m) || a.is_month(m) && b.is_day(n)) {
+        if a.is_year(y) && b.is_month(m) && c.is_day(n) || c.is_year(y) && a.is_day(n) && b.is_month(m) {
+            return .Yes
+        }
+        if a.is_year(y) && b.is_day(n) && c.is_month(m) || c.is_year(y) && a.is_month(m) && b.is_day(n) {
+            if !twofold || a.word || c.word {
+                return .Yes
+            }
+            // behind points the day comes first everywhere, and behind the year the month
+            if a.is_year(y) || a.point {
+                best = if best == .No { .Exchanged } else { best }
+            } else {
+                best = .MonthFirst
+            }
+        }
+    }
+    best
+}
+
+/// Whether the page names a currency by its code or its sign. Both stand right beside the figures often: only a letter makes another word
+/// of them, and a sign that is no letter is itself everywhere.
+priv fn shows_money(d: [u8], code: str) -> bool {
+    let words = std.text.lower(code)
+    for (name, signs) in MONEY {
+        if name == code {
+            words = "$words $signs"
+        }
+    }
+    for w in words.split(" ") {
+        let what = std.bytes.of_str(w)
+        let from: u64 = 0
+        loop {
+            let i = std.bytes.find(d, from, d.len(), what)
+            let end = i + what.len()
+            if end > d.len() {
+                break
+            }
+            if w is "€" | "£" | "$" | "¥" | "円" | "元" | "₺" | "₹" || (i == 0 || !is_page_letter(d, i - 1)) && (end == d.len() || !is_page_letter(d, end) || what[what.len() - 1] == '.') {
+                return true
+            }
+            from = i + 1
+        }
+    }
+    false
+}
+
+/// Whether the byte belongs to a letter: of the small ones, or of those beyond ASCII that are no sign for money.
+priv fn is_page_letter(d: [u8], i: u64) -> bool {
+    d[i] >= 'a' && d[i] <= 'z' || d[i] >= 0xc3 && d[i] != 0xe2 || d[i] >= 0x80 && d[i] < 0xc0 && i > 0 && (d[i - 1] >= 0xc3 && d[i - 1] < 0xe0)
+}
+
+/// Whether the page says that it has been paid.
+priv fn says_paid(d: [u8]) -> bool {
+    for w in PAID.split(" ") {
+        let from: u64 = 0
+        loop {
+            let i = std.bytes.find(d, from, d.len(), w)
+            if i >= d.len() {
+                break
+            }
+            // what is to be paid is not
+            if (i == 0 || !is_word_byte(d[i - 1])) && !(i >= 3 && d[i - 3..i].eq("be ")) {
+                return true
+            }
+            from = i + 1
+        }
+    }
+    false
+}
+
+/// Whether the page names an account: by the word, or by a number that is one.
+priv fn names_account(d: [u8]) -> bool {
+    if std.bytes.find(d, 0, d.len(), "iban") < d.len() {
+        return true
+    }
+    for i in 0..d.len() {
+        if i + 15 > d.len() || !is_digit(d[i + 2]) || !is_digit(d[i + 3]) || i > 0 && is_word_byte(d[i - 1]) {
+            continue
+        }
+        let length = iban_length(d[i] & 0xdf, d[i + 1] & 0xdf)
+        let own: Vec<u8> = []
+        let k = i
+        while k < d.len() && own.len() < length && (is_word_byte(d[k]) || d[k] == ' ') {
+            if d[k] != ' ' {
+                own.push(if is_digit(d[k]) { d[k] } else { d[k] & 0xdf })
+            }
+            k += 1
+        }
+        if length > 0 && is_iban(own) {
             return true
         }
     }
     false
 }
 
-/// Whether the page names a currency by its code or its sign.
-priv fn shows_money(d: [u8], code: str) -> bool {
-    if stands_alone(d, std.bytes.of_str(std.text.lower(code))) {
-        return true
-    }
-    for (name, signs) in MONEY {
-        if name == code {
-            for s in signs.split(" ") {
-                if stands_alone(d, std.bytes.of_str(s)) {
-                    return true
-                }
-            }
-        }
-    }
-    false
-}
-
 /// What the XML says and the page does not show, a line for each. `text` holds what is painted, with a line end between pieces that do
-/// not touch.
-pub fn Invoice.unlike(v: Invoice, text: [u8]) -> Vec<str> {
+/// not touch. `hint` gets what may be right and may be misread.
+pub fn Invoice.unlike(v: Invoice, text: [u8], mut hint: str) -> Vec<str> {
     let out: Vec<str> = []
     let page = plain_words(text)
     let d: [u8] = page.view_of()
+    let close = without_blanks(d)
     if v.number.len() > 0 {
         let name = plain_words(std.bytes.of_str(v.number))
         // a long number may be broken into lines, or have its groups set apart
         let bare = std.text.from_utf8_lossy(without_blanks(name))
-        let close = without_blanks(d)
         if !stands_alone(d, name) && !(bare.len() >= 6 && std.bytes.find(close, 0, close.len(), bare) < close.len()) {
-            out.push("the number of the invoice is ${quoted(v.number)} in the XML, and does not stand on the page")
+            out.push("the number of the invoice is ${html.quoted_address(std.bytes.of_str(v.number))} in the XML, and does not stand on the page")
         }
     }
-    if v.date.year > 0 && !shows_day(d, v.date) {
-        out.push("the date is ${v.date.year}-${two_figures(v.date.month)}-${two_figures(v.date.day)} in the XML, and does not stand on the page")
+    if v.date.year > 0 {
+        let day = "${v.date.year}-${two_figures(v.date.month)}-${two_figures(v.date.day)}"
+        match shows_day(d, v.date) {
+            .Yes => {}
+            .No => out.push("the date is $day in the XML, and does not stand on the page")
+            .Exchanged => out.push("the date is $day in the XML, and stands on the page with day and month exchanged, which is ${v.date.year}-${two_figures(v.date.day)}-${two_figures(v.date.month)}")
+            .MonthFirst => hint = "the date of the invoice is $day in the XML, and the page writes the month first: most countries read that as ${v.date.year}-${two_figures(v.date.day)}-${two_figures(v.date.month)}"
+        }
     }
     let amounts: [(str, Option<i64>); 4] = [("total with tax", v.total), ("total without tax", v.net), ("tax", v.tax), ("amount to be paid", v.due)]
     for i in 0u64..4 {
-        if amounts[i].1 is .Some(a) && a != 0 && !(i == 3 && v.total is .Some(t) && t == a) && !shows_amount(d, a) {
+        // an invoice without tax has no line for it, and one that has been paid may say so in words
+        if amounts[i].1 is .Some(a) && !(a == 0 && (i is 1 | 2 || i == 3 && says_paid(d))) && !(i == 3 && v.total is .Some(t) && t == a) && !shows_amount(d, a) {
             out.push("the ${amounts[i].0} is ${amount_words(a)} in the XML, and does not stand on the page")
         }
     }
     for r in v.rates {
         if r != 0 && !shows_amount(d, r) {
             out.push("the XML has a tax rate of ${rate_words(r)} %, which does not stand on the page")
+        }
+    }
+    let named = v.accounts.len() > 0 && names_account(d)
+    for a in v.accounts {
+        let low = std.text.lower(a)
+        if named && std.bytes.find(close, 0, close.len(), low) >= close.len() {
+            out.push("the account to pay to is ${quoted(a)} in the XML, and does not stand on the page, which names an account")
         }
     }
     if is_capital_code(v.currency, 3) && !shows_money(d, v.currency) {
@@ -288,7 +385,7 @@ pub fn Invoice.unlike(v: Invoice, text: [u8]) -> Vec<str> {
 }
 
 /// `19`, `5.5`.
-priv fn rate_words(r: i64) -> str {
+pub fn rate_words(r: i64) -> str {
     let out = amount_words(r)
     while out.ends_with("0") {
         out = out[..out.len() - 1].clone()
@@ -313,11 +410,29 @@ test "amounts on a page" {
 test "days on a page" {
     for (text, wanted) in [("05.03.2018", true), ("5. März 2018", true), ("March 5th, 2018", true), ("5 de marzo de 2018", true), ("2018-03-05", true), ("3/5/18", true),
         ("20180305", true), ("2018年3月5日", true), ("2018. március 5.", true), ("le 5 mars 2018", true), ("5 May 2018", false), ("06.03.2018", false), ("5.3.2019", false), ("", false)] {
+        assert (shows_day(plain_words(std.bytes.of_str(text)), InvoiceDay { year: 2018, month: 3, day: 5 }) is .Yes | .MonthFirst) == wanted
+    }
+    for (text, wanted) in [("03.05.2018", DayShown.Exchanged), ("2018-05-03", DayShown.Exchanged), ("03/05/2018", DayShown.MonthFirst), ("3-5-2018", DayShown.MonthFirst), ("03.05.2018 5.3.2018", DayShown.Yes), ("March 5, 2018", DayShown.Yes)] {
         assert shows_day(plain_words(std.bytes.of_str(text)), InvoiceDay { year: 2018, month: 3, day: 5 }) == wanted
     }
+    assert shows_day("03/25/2018", InvoiceDay { year: 2018, month: 3, day: 25 }) == .Yes && shows_day("05.05.2018", InvoiceDay { year: 2018, month: 5, day: 5 }) == .Yes
 }
 
 test "money on a page" {
     let d = plain_words("Summe 5 €")
     assert shows_money(d, "EUR") && !shows_money(d, "USD") && shows_money(plain_words("10 usd"), "USD") && !shows_money(plain_words("europe"), "EUR")
+    for good in ["€1,416.00", "1.416,00€", "EUR1,416.00", "1416EUR", "(eur)", "1.416,00 Euro", "Summe€"] {
+        assert shows_money(plain_words(std.bytes.of_str(good)), "EUR")
+    }
+    assert shows_money(plain_words("£1,416.00"), "GBP") && shows_money(plain_words("1416kr."), "SEK") && shows_money(plain_words("416,00zł"), "PLN") && shows_money(plain_words("US$5"), "USD")
+    assert !shows_money(plain_words("kraft"), "SEK") && !shows_money(plain_words("neurology"), "EUR") && !shows_money(plain_words("zlin 5"), "PLN")
+}
+
+test "paid, and the account to pay to" {
+    assert says_paid(plain_words("Bereits bezahlt am 3.")) && says_paid(plain_words("PAID IN FULL")) && !says_paid(plain_words("Amount to be paid: 5")) && !says_paid("unpaid")
+    assert names_account(plain_words("Konto DE89 3704 0044 0532 0130 00 bei")) && names_account("iban:") && !names_account(plain_words("DE89 3704 0044 0532 0130 01")) && !names_account("rechnung 2026")
+    let v = Invoice { accounts: ["DE89370400440532013000"] }
+    let hint: str = ""
+    assert v.unlike("IBAN DE89 3704 0044\n0532 0130 00", mut hint).len() == 0 && v.unlike("no account here", mut hint).len() == 0
+    assert v.unlike("IBAN GB82 WEST 1234 5698 7654 32", mut hint).len() == 1
 }

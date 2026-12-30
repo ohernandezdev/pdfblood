@@ -1100,7 +1100,7 @@ def test_claims():
     one("ua.pdf", b"<pdfuaid:part>1</pdfuaid:part>", True)
     one("pdfa.pdf", b"<pdfaid:part>2</pdfaid:part>", False)
     r = run("pages", "ua.pdf", "--keep", "1", "-o", "claim.pdf")
-    check("PDF/UA without tags", b"PDF/UA" in r.stderr, r.stderr)
+    check("PDF/UA without tags", b"claimed PDF/UA" in r.stderr and b"pdfuaid" not in (WORK / "claim.pdf").read_bytes(), r.stderr)
     r = run("merge", "ua.pdf", "a.pdf", "-o", "claim1.pdf")
     check("PDF/UA with a file that is none", b"PDF/UA" in r.stderr, r.stderr)
     r = run("merge", "pdfa.pdf", "a.pdf", "-o", "claim2.pdf")

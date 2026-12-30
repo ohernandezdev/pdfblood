@@ -224,6 +224,7 @@ pub fn write_enclosed(mut w: pdfblood.PdfWriter, files: Vec<Enclosed>, mut catal
     }
     let body: Vec<u8> = []
     let names: Vec<Vec<u8>> = []
+    let keys: Vec<Vec<u8>> = []
     let numbers: Vec<u32> = []
     for f in files {
         let stream = w.reserve()
@@ -253,15 +254,16 @@ pub fn write_enclosed(mut w: pdfblood.PdfWriter, files: Vec<Enclosed>, mut catal
         pdfblood.put(mut body, ">>>>")
         w.add(num, body)
         names.push(name)
+        keys.push(pdfblood.encoded_text(f.name))
         numbers.push(num)
     }
     pdfblood.put(mut catalog, "/AF[")
     for n in numbers {
         pdfblood.put_ref(mut catalog, n)
     }
-    // the list by name goes in the order of its bytes
+    // the list by name goes in the order of the names themselves, not of what escapes some of their letters
     pdfblood.put(mut catalog, "]/Names<</EmbeddedFiles<</Names[")
-    for i in pdfblood.sorted_order(names.len(), { a, b => pdfblood.compare_bytes(names[a].view_of(), names[b].view_of()) is .Greater }) {
+    for i in pdfblood.sorted_order(names.len(), { a, b => pdfblood.compare_bytes(keys[a].view_of(), keys[b].view_of()) is .Greater }) {
         catalog.push_bytes(names[i])
         pdfblood.put_ref(mut catalog, numbers[i])
     }
@@ -275,8 +277,6 @@ pub const MOST_STRING: u64 = 32_767
 pub const MOST_NESTED: u64 = 28
 /// The most objects of a file, but for a few that end it.
 pub const MOST_OBJECTS: u64 = 8_388_000
-/// Text of so many bytes in UTF-8 is never longer than that in a PDF.
-pub const MOST_WORDS: u64 = 16_000
 
 /// The longest string of a content stream as it is read, and the depth of its `q`.
 pub fn stream_reach(d: [u8]) -> (u64, u64) {
@@ -333,7 +333,7 @@ pub fn has_private(text: [u8]) -> bool {
 }
 
 /// Says what can be told before painting: that a sheet is too large or too small, or a text too long. True when there is nothing.
-pub fn check_archive(pages: Pages, info: DocInfo, mut lacks: Notes) -> bool {
+pub fn check_archive(doc: Doc, pages: Pages, info: DocInfo, mut lacks: Notes) -> bool {
     for i in 0..pages.pages.len() {
         let p = pages.pages[i]
         for v in [p.width, p.height] {
@@ -344,9 +344,14 @@ pub fn check_archive(pages: Pages, info: DocInfo, mut lacks: Notes) -> bool {
             }
         }
     }
-    for (name, length) in [("title", info.title.len()), ("author", info.author.len()), ("description", info.subject.len()), ("list of keywords", info.keywords.len())] {
-        if length > MOST_WORDS {
+    for (name, text) in [("title", info.title.clone()), ("author", info.author.clone()), ("description", info.subject.clone()), ("list of keywords", info.keywords.clone())] {
+        if pdfblood.encoded_text(text).len() > MOST_STRING {
             lacks.add(.Lost, "the $name of the page is longer than PDF/A allows", "", 0)
+        }
+    }
+    for t in pages.tags.list {
+        if t.alt != 0 && pdfblood.encoded_text(pages.tags.words[(t.alt - 1).to_u64()]).len() > MOST_STRING {
+            lacks.add(.Lost, "a text that readers get, as from 'alt' or 'aria-label', is longer than PDF/A allows", "", doc.node(t.node).line)
         }
     }
     lacks.list.len() == 0
