@@ -3,8 +3,6 @@
 // things parts.
 namespace pdfblood
 
-/// Pieces of one row are compared with all others of it: pages with more are left as they are.
-const MOST_PIECES: u64 = 6000
 
 /// A piece of the page that no find holds, with its place.
 @derive(Copy)
@@ -20,9 +18,6 @@ priv struct FreePiece {
     /// The find it is, where it is one.
     hit: u32
 }
-
-/// Pieces of a row that are looked at to each side of one: no form and no list has so many.
-const ROW_PIECES: u64 = 500
 
 priv fn FreePiece.beside(a: FreePiece, b: FreePiece) -> bool {
     let high = std.f32.min(a.bottom - a.top, b.bottom - b.top)
@@ -202,7 +197,7 @@ priv fn PiiPage.pieces_at(p: PiiPage, hits: Vec<PiiHit>, least: u8) -> Vec<FreeP
     let kinds = p.kinds_from(hits, least)
     let out: Vec<FreePiece> = []
     for r in s.t.runs {
-        if r.way != 0 || r.to <= r.from || out.len() >= MOST_PIECES {
+        if r.way != 0 || r.to <= r.from {
             continue
         }
         // a run is several pieces where a part of it is a find
@@ -398,15 +393,19 @@ pub fn PiiPage.first_names_beside(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHi
         }
     }
     let added = false
-    for f in found {
-        let alike: u64 = 0
-        let known: u64 = 0
-        for j in 0..found.len() {
-            if std.f32.abs(found[j].x0 - f.x0) < 2.0 {
-                alike += 1
-                known += if given[j] { 1 } else { 0 }
-            }
+    let sides: Vec<f32> = []
+    let first_names: Vec<f32> = []
+    for j in 0..found.len() {
+        sides.push(found[j].x0)
+        if given[j] {
+            first_names.push(found[j].x0)
         }
+    }
+    sides = sides_in_order(sides)
+    first_names = sides_in_order(first_names)
+    for f in found {
+        let alike = count_near(sides, f.x0, 2.0)
+        let known = count_near(first_names, f.x0, 2.0)
         if alike >= 4 && known * 3 >= alike {
             add_hit(mut hits, PiiHit { from: f.from, to: f.to, kind: f.kind - 1, sure: SURE_MEDIUM, how: HOW_COLUMN, phrase: NO_PHRASE })
             added = true
@@ -505,15 +504,21 @@ pub fn PiiPage.initials_in_column(p: PiiPage, mut hits: Vec<PiiHit>) -> bool {
         }
     }
     let added = false
-    for f in found {
-        let alike: u64 = 0
-        // a column of M and F is no column of initials
-        let mans: u64 = 0
-        for o in found {
-            let b = s.t.norm[o.from.to_u64()]
-            mans += if std.f32.abs(o.x0 - f.x0) < 2.0 && (b == 'M' || b == 'F' || b == 'X') { 1 } else { 0 }
-            alike += if std.f32.abs(o.x0 - f.x0) < 2.0 { 1 } else { 0 }
+    let sides: Vec<f32> = []
+    let men: Vec<f32> = []
+    for o in found {
+        let b = s.t.norm[o.from.to_u64()]
+        sides.push(o.x0)
+        if b == 'M' || b == 'F' || b == 'X' {
+            men.push(o.x0)
         }
+    }
+    sides = sides_in_order(sides)
+    men = sides_in_order(men)
+    for f in found {
+        let alike = count_near(sides, f.x0, 2.0)
+        // a column of M and F is no column of initials
+        let mans = count_near(men, f.x0, 2.0)
         if alike >= 3 && !(mans >= alike) {
             add_hit(mut hits, PiiHit { from: f.from, to: f.to, kind: f.kind - 1, sure: SURE_MEDIUM, how: HOW_COLUMN, phrase: NO_PHRASE })
             added = true
@@ -1121,7 +1126,7 @@ pub fn PiiPage.codes_in_rows(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) -
     // where, form, value
     let codes: Vec<(u32, u32, u64, u64)> = []
     let k: u64 = 0
-    while k < s.own && codes.len() < 2000 {
+    while k < s.own {
         let w = s.tok(k)
         let from = w.from.to_u64()
         let end = from
@@ -1157,13 +1162,15 @@ pub fn PiiPage.codes_in_rows(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) -
         }
     }
     let added = false
+    let forms: Map<u64, u64> = Map.new()
+    let values: Map<u64, u64> = Map.new()
+    for o in codes {
+        forms.insert(o.2, (forms.lookup(o.2) ?? 0) + 1)
+        values.insert(o.3, (values.lookup(o.3) ?? 0) + 1)
+    }
     for i in 0..codes.len() {
-        let alike: u64 = 0
-        let twice: u64 = 0
-        for o in codes {
-            alike += if o.2 == codes[i].2 { 1 } else { 0 }
-            twice += if o.3 == codes[i].3 { 1 } else { 0 }
-        }
+        let alike = forms.lookup(codes[i].2) ?? 0
+        let twice = values.lookup(codes[i].3) ?? 0
         if alike >= 4 && alike * 10 >= births.len() * 6 && twice <= 2 {
             add_hit(mut hits, PiiHit { from: codes[i].0, to: codes[i].1, kind: PII_ID, sure: SURE_MEDIUM, how: HOW_PERSON, phrase: NO_PHRASE })
             added = true
@@ -1180,10 +1187,11 @@ pub fn PiiPage.short_phones(p: PiiPage, mut hits: Vec<PiiHit>) -> bool {
     }
     let sides: Vec<f32> = []
     for h in hits {
-        if h.kind == PII_PHONE && h.sure >= SURE_MEDIUM && sides.len() < 2000 {
+        if h.kind == PII_PHONE && h.sure >= SURE_MEDIUM {
             sides.push(p.box_of(h, h.from.to_u64()).x0)
         }
     }
+    sides = sides_in_order(sides)
     let taken = p.kinds_on(hits)
     let added = false
     for k in 0..s.own {
@@ -1192,11 +1200,7 @@ pub fn PiiPage.short_phones(p: PiiPage, mut hits: Vec<PiiHit>) -> bool {
         if w.to - w.from != 3 || k + 1 >= s.own || s.tok(k + 1).to - s.tok(k + 1).from != 4 || s.tok(k + 1).from != w.to + 1 || s.t.norm[w.to.to_u64()] != '-' || s.t.figures(from, from + 8).len() != 7 || taken[from] != 0 || !s.t.clear_before(from) || !s.t.clear_after(from + 8) || s.t.norm[from] < '2' {
             continue
         }
-        let n: u64 = 0
-        for x0 in sides {
-            n += if std.f32.abs(x0 - s.t.boxes[from].x0) < 1.5 { 1 } else { 0 }
-        }
-        if n >= 3 {
+        if count_near(sides, s.t.boxes[from].x0, 1.5) >= 3 {
             add_hit(mut hits, PiiHit { from: w.from, to: w.from + 8, kind: PII_PHONE, sure: SURE_MEDIUM, how: HOW_COLUMN, phrase: NO_PHRASE })
             added = true
         }
@@ -1208,21 +1212,17 @@ pub fn PiiPage.short_phones(p: PiiPage, mut hits: Vec<PiiHit>) -> bool {
 pub fn PiiPage.addresses_in_column(p: PiiPage, mut hits: Vec<PiiHit>) -> bool {
     let sides: Vec<f32> = []
     for h in hits {
-        if h.kind == PII_ADDRESS && h.sure >= SURE_MEDIUM && sides.len() < 2000 {
+        if h.kind == PII_ADDRESS && h.sure >= SURE_MEDIUM {
             sides.push(p.box_of(h, h.from.to_u64()).x0)
         }
     }
+    sides = sides_in_order(sides)
     let changed = false
     for i in 0..hits.len() {
         if hits[i].kind != PII_ADDRESS || hits[i].sure != SURE_LOW || sides.len() < 3 {
             continue
         }
-        let own = p.box_of(hits[i], hits[i].from.to_u64()).x0
-        let n: u64 = 0
-        for x0 in sides {
-            n += if std.f32.abs(x0 - own) < 1.5 { 1 } else { 0 }
-        }
-        if n >= 3 {
+        if count_near(sides, p.box_of(hits[i], hits[i].from.to_u64()).x0, 1.5) >= 3 {
             hits[i].sure = SURE_MEDIUM
             hits[i].how = hits[i].how | HOW_COLUMN
             changed = true

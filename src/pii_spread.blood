@@ -4,7 +4,6 @@
 namespace pdfblood
 
 /// Names and values that are carried through a file.
-const MOST_CARRIED: u64 = 100_000
 /// Comparisons of a word with a name or a value that one file may take, some seconds: a file can be made of nothing but
 /// people with the same surname.
 const CARRY_STEPS: u64 = 200_000_000
@@ -63,6 +62,8 @@ pub struct Carried {
     steps: u64 = CARRY_STEPS
     /// The file is about persons: a surname or first name of one of them by itself is that person.
     persons: bool = false
+    /// There is more than is remembered.
+    full: bool = false
 }
 
 /// The keys come from the file, which could choose them to be alike.
@@ -104,12 +105,16 @@ pub fn PiiText.small(t: PiiText, from: u64, to: u64) -> Vec<u8> {
 /// Keeps a value to look for; false when there is nothing in it to find.
 priv fn Carried.add_value(mut c: Carried, t: PiiText, from: u64, to: u64, kind: u8, given: bool) -> bool {
     let packed = t.small(from, to)
-    if packed.len() == 0 || c.values.len() >= MOST_CARRIED {
+    if packed.len() == 0 {
         return false
     }
     let mark = std.hash.xxh64(packed.view_of(), 7 + (if given { 1 } else { 0 }))
     if c.known.contains(mark) {
         return true
+    }
+    if c.values.len() >= MOST_CARRIED {
+        c.full = true
+        return false
     }
     carry_set(mut c.known, mark, 1)
     let other = std.bytes.find_byte(packed.view_of(), 0, packed.len(), OTHER_LETTER) < packed.len()
@@ -149,7 +154,7 @@ priv fn Carried.add_name(mut c: Carried, x: PiiLexicon, s: PiiSheet, from: u64, 
             swapped = words.len()
         }
     }
-    if words.len() == 0 || words.len() > 6 || c.names.len() >= MOST_CARRIED {
+    if words.len() == 0 || words.len() > 6 {
         return
     }
     let at = if swapped > 0 && swapped < words.len() { swapped - 1 } else { words.len() - 1 }
@@ -184,6 +189,10 @@ priv fn Carried.add_name(mut c: Carried, x: PiiLexicon, s: PiiSheet, from: u64, 
     if surname.long < 2 || c.known.contains(mark) || given.len() == 0 && carried_at(c.surnames, surname.hash) > 0 {
         return
     }
+    if c.names.len() >= MOST_CARRIED {
+        c.full = true
+        return
+    }
     carry_set(mut c.known, mark, 1)
     let n = c.names.len().to_u32()
     add_to(mut c.next_surname, carried_at(c.surnames, surname.hash))
@@ -208,9 +217,6 @@ pub fn Carried.give(mut c: Carried, x: PiiLexicon, text: str) {
     }
 }
 
-/// Different words that are remembered.
-const MOST_WORDS: u64 = 400_000
-
 /// A number for two words, whichever comes first.
 priv fn pair_key(a: u64, b: u64) -> u64 {
     let (low, high) = if a < b { (a, b) } else { (b, a) }
@@ -229,9 +235,14 @@ pub fn Carried.read_words(mut c: Carried, s: PiiSheet) {
             continue
         }
         let whole = w.form & (TOKEN_CAPITAL | TOKEN_DIGITS) == 0 && w.to - w.from > 2
-        if small && whole && s.beside(k - 1) && c.small_pairs.len() < MOST_WORDS {
+        if small && whole && s.beside(k - 1) {
             let key = pair_key(s.tok(last).hash, w.hash)
-            carry_set(mut c.small_pairs, key, carried_at(c.small_pairs, key) + 1)
+            let n = carried_at(c.small_pairs, key)
+            if n > 0 || c.small_pairs.len() < MOST_WORDS {
+                carry_set(mut c.small_pairs, key, n + 1)
+            } else {
+                c.full = true
+            }
         }
         last = k
         small = whole
@@ -241,15 +252,22 @@ pub fn Carried.read_words(mut c: Carried, s: PiiSheet) {
         let before = if w.from > 0 { s.t.norm[w.from.to_u64() - 1] } else { ' ' }
         let after = s.t.byte_at(w.to.to_u64())
         let apart = (before <= ' ' || before == '(' || before == '"') && (after <= ' ' || after == ',' || after == ';' || after == ')' || (after == '.' || after == ':') && s.t.byte_at(w.to.to_u64() + 1) <= ' ')
-        if !apart || w.form & TOKEN_DIGITS != 0 || w.to - w.from <= 2 || c.lower.len() + c.upper.len() >= MOST_WORDS {
+        if !apart || w.form & TOKEN_DIGITS != 0 || w.to - w.from <= 2 {
             continue
         }
+        let room = c.lower.len() + c.upper.len() < MOST_WORDS
         if w.form & TOKEN_CAPITAL == 0 {
             let n = carried_at(c.lower, w.hash)
-            carry_set(mut c.lower, w.hash, n + 1)
+            if n > 0 || room {
+                carry_set(mut c.lower, w.hash, n + 1)
+            }
+            c.full = c.full || n == 0 && !room
         } else {
             let n = carried_at(c.upper, w.hash)
-            carry_set(mut c.upper, w.hash, n + 1)
+            if n > 0 || room {
+                carry_set(mut c.upper, w.hash, n + 1)
+            }
+            c.full = c.full || n == 0 && !room
         }
     }
 }
@@ -430,7 +448,9 @@ pub fn Carried.doubt(c: Carried, x: PiiLexicon, page: PiiPage, report: bool, mut
         }
         // "LE" under "Last name" is short, and no doubt a name
         let short = last == k && k < s.tokens.len() && s.tok(k).to - s.tok(k).from == 2 && h.phrase != NO_PHRASE && is_part_phrase(x.said(h.phrase)) && !c.is_common(s.tok(k).hash)
-        if k < s.tokens.len() && (c.is_plain(x, s, k, last, h.phrase != NO_PHRASE && h.how & (HOW_AFTER | HOW_UNDER) != 0 || h.how & HOW_SAME != 0 && c.is_said(s, k, last), s.has_title(x, k) || h.phrase != NO_PHRASE && phrase_is_one_of(x.said(h.phrase), TITLE_PHRASES)) && !short || report && h.sure == SURE_MEDIUM && h.how & (HOW_AFTER | HOW_UNDER) != 0 && !s.holds_known(k, last)) {
+        // in small letters behind a label for a name: `small_name` has weighed its words
+        let small = k < s.tokens.len() && s.tok(k).form & TOKEN_CAPITAL == 0 && h.phrase != NO_PHRASE && h.how & (HOW_AFTER | HOW_UNDER) != 0 && s.asks_for_name(x.said(h.phrase))
+        if k < s.tokens.len() && (!small && c.is_plain(x, s, k, last, h.phrase != NO_PHRASE && h.how & (HOW_AFTER | HOW_UNDER) != 0 || h.how & HOW_SAME != 0 && c.is_said(s, k, last), s.has_title(x, k) || h.phrase != NO_PHRASE && phrase_is_one_of(x.said(h.phrase), TITLE_PHRASES)) && !short || report && h.sure == SURE_MEDIUM && h.how & (HOW_AFTER | HOW_UNDER) != 0 && !s.holds_known(k, last)) {
             hits[i].sure = SURE_LOW
         }
     }
@@ -448,7 +468,8 @@ pub fn Carried.learn(mut c: Carried, x: PiiLexicon, page: PiiPage, hits: Vec<Pii
             c.add_name(x, s, h.from.to_u64(), h.to.to_u64(), h.kind, h.sure == SURE_HIGH || h.how & HOW_BEFORE != 0 || h.phrase != NO_PHRASE && phrase_is_one_of(x.said(h.phrase), TITLE_PHRASES), .Some((part, i.to_u32())))
         } else if h.kind == PII_BIRTH || h.kind == PII_DATE && h.how & (HOW_AFTER | HOW_UNDER) != 0 {
             let day = x.day_of(s.t, h.from.to_u64(), h.to.to_u64())
-            if day > 0 && c.days.len() < MOST_CARRIED && carried_at(c.days, day) != 1 {
+            // there are no more days than some hundred thousand
+            if day > 0 && carried_at(c.days, day) != 1 {
                 carry_set(mut c.days, day, if h.kind == PII_BIRTH { 1 } else { 2 })
             }
         } else if h.kind == PII_ADDRESS || h.kind == PII_URL || h.kind == PII_IP || h.kind == PII_PHONE || h.kind == PII_FAX {
@@ -462,7 +483,7 @@ pub fn Carried.learn(mut c: Carried, x: PiiLexicon, page: PiiPage, hits: Vec<Pii
             if whole {
                 let _ = c.add_value(s.t, h.from.to_u64(), h.to.to_u64(), h.kind, false)
             }
-        } else if h.kind <= PII_DEVICE && h.how & (HOW_AFTER | HOW_UNDER | HOW_CHECK | HOW_FORM) != 0 {
+        } else if (h.kind <= PII_DEVICE || h.kind == PII_NATIONAL) && h.how & (HOW_AFTER | HOW_UNDER | HOW_CHECK | HOW_FORM) != 0 {
             let packed = s.t.small(h.from.to_u64(), h.to.to_u64())
             let digits: u64 = 0
             for b in packed {
