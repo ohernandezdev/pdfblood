@@ -599,5 +599,31 @@ def notes() -> None:
     write("A29-notes", p)
 
 
-for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills, bare, notes):
+def words() -> None:
+    """Tables of words alone, one a page: a column of each says the same again and again. Then what is none: names, bullets, a form."""
+    pages = []
+    for xs, lines in WORDS:
+        p = Page()
+        rows(p, xs, 700, 18, lines)
+        pages.append(p)
+    names = Page()
+    rows(names, (72, 232, 392), 700, 14, [("Abraham", "Foil", "Mizell"), ("Allain", "Harris", "Morris"), ("Barrow", "Henry", "Peacock"), ("Bernard", "Hewitt", "Peterson"), ("Bouie", "Jackson", "Price"), ("Carter", "Johns", "Smith"), ("Cloud", "Lambert", "Talbot"), ("Connick", "Milligan", "Ward")])
+    bullets = Page()
+    rows(bullets, (72, 90), 700, 18, [("\u2022", t) for t in ("Free entry", "Free entry", "Open late", "Open late", "Open late", "Free entry", "Open late", "Free entry", "Open late")])
+    form = Page()
+    rows(form, (72, 192, 292, 392), 700, 22, [("Reading", "_____", "_____", "_____"), ("Spelling", "_____", "_____", "_____"), ("Writing", "_____", "_____", "_____"), ("Drawing", "_____", "_____", "_____"), ("Singing", "_____", "_____", "_____"), ("Sports", "_____", "_____", "_____")])
+    notes = Page()
+    rows(notes, (72, 102, 142, 212), 700, 14, [(f"{84 + i}.", "Id.", f"art. {i + 1},", f"par. {9 - i}") for i in range(7)])
+    captions = Page()
+    rows(captions, (72, 232, 392), 700, 30, [("Name", "Relation", "Telephone")] * 3)
+    write("A30-words", *pages, names, bullets, form, notes, captions)
+
+
+WORDS = [
+    ((72, 232, 342), [("Material", "Landfill", "Recycling"), ("Green waste", "Yes", "Yes"), ("Scrap metal", "No", "Yes"), ("Old tires", "No", "Yes"), ("Manure", "Yes", "No"), ("Batteries", "No", "Yes")]),
+    ((72, 252, 402), [("", "Appointed", "Ends"), ("David North (chair)", "01 May 2008", "30 April 2011"), ("Terry East", "01 September 2008", "31 August 2011"), ("Rose South", "01 September 2008", "31 August 2011"), ("Will West", "01 September 2008", "31 August 2011"), ("Chris Hill", "01 January 2009", "31 August 2011")]),
+    ((72, 252), [("Odor", "Not available."), ("Form", "Liquid."), ("Color", "Pale."), ("Flash point", "Not available."), ("Vapor pressure", "Not available."), ("Density", "Not available."), ("Viscosity", "Not available."), ("Solubility", "Not available.")]),
+]
+
+for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills, bare, notes, words):
     case()

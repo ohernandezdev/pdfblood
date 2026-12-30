@@ -1299,6 +1299,8 @@ priv struct Looks {
     blank: u64
     /// Rows at the top without a figure.
     heads: u64
+    /// A column of words says the same again and again: of its cells no more than half are different.
+    repeats: bool
     /// Its first drawn row names the columns: a short text over each, the labels of the rows aside.
     headed: bool
 }
@@ -2057,7 +2059,7 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
         part_at_edges(ink, mut area)
     }
     let height = median_height(area.atoms)
-    looks = Looks { rows: 0, cols: 0, cells: 0, filled: 0, values: 0, full_rows: 0, longest: 0, chars: 0, lines: area.lines.len(), covered: covered / ((box.x1 - box.x0) * (box.y1 - box.y0)), aligned: 1.0, numbering: 0, tangled: 0, prose: 0, segs: area.segs.len(), head: 0.0, bullets: 0, items: 0, marks: 0, bands: 0, lumps: 0, blank: 0, heads: 0, headed: false }
+    looks = Looks { rows: 0, cols: 0, cells: 0, filled: 0, values: 0, full_rows: 0, longest: 0, chars: 0, lines: area.lines.len(), covered: covered / ((box.x1 - box.x0) * (box.y1 - box.y0)), aligned: 1.0, numbering: 0, tangled: 0, prose: 0, segs: area.segs.len(), head: 0.0, bullets: 0, items: 0, marks: 0, bands: 0, lumps: 0, blank: 0, heads: 0, repeats: false, headed: false }
     let same: Vec<Member> = []
     for m in members {
         same.push(Member { group: same.len().to_u32(), x0: m.x0, top: m.top, x1: m.x1, bottom: m.bottom })
@@ -2382,6 +2384,8 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
     }
     let filled_in: Vec<u64> = Vec.filled(rows, 0u64)
     let valued_in: Vec<u64> = Vec.filled(rows, 0u64)
+    // the column of each cell with words, and a number that stands for them
+    let said: Vec<(u64, u64)> = []
     let out: Vec<Member> = []
     // whether each cell of `out` has text
     let filled: Vec<bool> = []
@@ -2473,6 +2477,12 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
                 looks.chars += chars
                 looks.longest = std.num.max(looks.longest, chars)
                 if chars > 0 {
+                    if !values && c_end == c + 1 {
+                        let (letters, sum) = saying_of(ink, area, mine, c)
+                        if letters >= 2 && !is_shortened(ink, area, mine, c) {
+                            said.push((c, sum))
+                        }
+                    }
                     let opening = true
                     for m in mine {
                         if opening && m.from >= c && m.from < c_end {
@@ -2561,6 +2571,7 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
         }
     }
     looks.cols = columns
+    looks.repeats = says_again(mut said, columns)
     while first_cut + looks.heads < valued_in.len() && valued_in[first_cut + looks.heads] == 0 {
         looks.heads += 1
     }
@@ -2716,6 +2727,69 @@ priv fn is_one_row(area: Region, blocks: Vec<Block>, spots: Vec<Spot>, r: u64) -
     let first = std.f64.abs(label.x0 - texts.x0) < 0.4 * height
     let centred = std.f64.abs(label.x0 + label.x1 - texts.x0 - texts.x1) * 0.5 < 0.35 * height
     lines == 1 && (first || centred) || lines > 1 && centred && !first && tall > label.x1 - label.x0
+}
+
+/// How many letters the texts of a cell have, and a number made of their characters: the same for the same words (FNV-1a).
+priv fn saying_of(ink: Ink, area: Region, spots: Vec<Spot>, column: u64) -> (u64, u64) {
+    let letters: u64 = 0
+    let sum: u64 = 14695981039346656037
+    for p in spots {
+        if p.from != column {
+            continue
+        }
+        for i in area.segs[p.seg].from..area.segs[p.seg].to {
+            let a = area.atoms[i]
+            // `(cid:2)`: a character without a name, most often a bullet
+            let named = a.len < 6 || ink.text[a.at] != '(' || ink.text[a.at + 1] != 'c' || ink.text[a.at + 4] != ':'
+            for k in a.at..a.at + a.len {
+                let c = ink.text[k]
+                // boxes to tick, arrows and the private codes of symbol fonts are no words
+                if named && (is_letter(c) && c < 0x80 || c >= 0xc3 && c < 0xee && c != 0xe2) {
+                    letters += 1
+                }
+                sum = std.u64.wrapping_mul(sum ^ c.to_u64(), 1099511628211)
+            }
+            sum = std.u64.wrapping_mul(sum ^ 32, 1099511628211)
+        }
+    }
+    (letters, sum)
+}
+
+/// Whether a cell is one short word with a full stop, `Id.` or `pag.`: it comes back in notes and lists of contents.
+priv fn is_shortened(ink: Ink, area: Region, spots: Vec<Spot>, column: u64) -> bool {
+    let count: u64 = 0
+    let short = false
+    for p in spots {
+        if p.from == column {
+            let s = area.segs[p.seg]
+            let a = area.atoms[s.from]
+            count += s.to - s.from
+            short = a.count <= 4 && ink.text[a.at + a.len - 1] == '.'
+        }
+    }
+    count == 1 && short
+}
+
+/// Whether one column of five cells with words or more has each of them twice on the average: the kind, the state or the place of the
+/// things in the rows. Names set in columns to save room do not come back.
+priv fn says_again(mut said: Vec<(u64, u64)>, columns: u64) -> bool {
+    said.sort_by { a, b => if a.0 < b.0 || a.0 == b.0 && a.1 < b.1 { std.Ordering.Less } else if a == b { std.Ordering.Equal } else { std.Ordering.Greater } }
+    let from: u64 = 0
+    for c in 0..columns {
+        let to = from
+        let different: u64 = 0
+        while to < said.len() && said[to].0 == c {
+            if to == from || said[to].1 != said[to - 1].1 {
+                different += 1
+            }
+            to += 1
+        }
+        if to - from >= 5 && different * 2 <= to - from {
+            return true
+        }
+        from = to
+    }
+    false
 }
 
 /// Whether a text is one figure and a word that says of what: `3 years`, `1 250 kg`, `3 - 10 years`; `9- 3 Stocks` is a number and a title.
@@ -4813,6 +4887,11 @@ priv fn is_open_table(l: Looks, ruled: bool) -> bool {
     if l.cols >= 4 && l.rows >= 5 && l.filled * 20 >= l.cells * 19 && l.aligned >= 0.99 && l.tangled == 0 && l.prose * 20 <= l.segs && figures > 0 && figures + std.num.min(l.heads, MOST_HEADS) >= l.rows && l.longest <= 80 {
         return true
     }
+    // words in clear columns, every cell filled but the one over the labels, of which one column says the same again and again; two
+    // columns need more rows
+    if l.repeats && l.rows >= (if l.cols >= 3 { 5u64 } else { 8u64 }) && (l.filled + 1) * 20 >= l.cells * 19 && l.aligned >= 0.99 && l.tangled == 0 && l.prose == 0 && l.bullets == 0 && l.longest <= 80 {
+        return true
+    }
     // cells of a table without rules are short
     // without figures only a rule under the headings tells one from addresses side by side
     l.chars <= 40 * l.filled && (figures * 4 >= l.filled || ruled && l.rows >= 4 && (l.cols >= 3 || l.filled == l.cells))
@@ -5864,7 +5943,7 @@ priv fn banded(box: Box4, horizontal: Vec<Edge>) -> Vec<Member> {
 // ---- All together ----
 
 priv fn no_looks() -> Looks {
-    Looks { rows: 0, cols: 0, cells: 0, filled: 0, values: 0, full_rows: 0, longest: 0, chars: 0, lines: 0, covered: 0.0, aligned: 0.0, numbering: 0, tangled: 0, prose: 0, segs: 0, head: 0.0, bullets: 0, items: 0, marks: 0, bands: 0, lumps: 0, blank: 0, heads: 0, headed: false }
+    Looks { rows: 0, cols: 0, cells: 0, filled: 0, values: 0, full_rows: 0, longest: 0, chars: 0, lines: 0, covered: 0.0, aligned: 0.0, numbering: 0, tangled: 0, prose: 0, segs: 0, head: 0.0, bullets: 0, items: 0, marks: 0, bands: 0, lumps: 0, blank: 0, heads: 0, repeats: false, headed: false }
 }
 
 /// Further out than any page: the largest is 14,400 points wide. Beyond it a point more or less is lost in rounding.
@@ -6402,7 +6481,17 @@ priv fn part_at_repeats(mut found: Tables) {
                 starts.push(r)
             }
         }
-        if starts.len() == 1 || head == t.rows {
+        // headings have rows under them: what comes twice running, but for the label, is what the rows say
+        let running = for i in 1..starts.len() {
+            let (a, b) = (t.cells[head * t.cols], t.cells[starts[i] * t.cols])
+            let labelled = found.text.view_of()[a.at..a.at + a.len] != found.text.view_of()[b.at..b.at + b.len]
+            if labelled && (starts[i] == head + 1 || i > 1 && starts[i] == starts[i - 1] + 1) {
+                break true
+            }
+        } else {
+            false
+        }
+        if starts.len() == 1 || head == t.rows || running {
             out.push(t.clone())
             continue
         }
