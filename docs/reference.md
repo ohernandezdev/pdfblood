@@ -787,7 +787,7 @@ dates that no rule knows stay, or went as guesses, and those with a scan or a pi
 - The rest of a line closes up behind the mark, so that the gap does not tell how long the text was. `--keep-places` moves nothing, and the mark then shows the width.
 - The information about the document and the tags for accessibility are always left out.
 
-Known faults of 0.5.0: a short number that touches a letter, as `0.33` in `0.33µF`, stays with only a warning (give `--everywhere`, or list it as it is written). Status 6 comes often, also for lists of ordinary terms, whose words are read as
+Known faults of 0.5.0: status 6 comes often, also for lists of ordinary terms, whose words are read as
 names, and a short number can lead to a refusal when the file has the same figures as a measure. In some files a blank between two words of a line that was set anew is lost to the eye.
 
 To choose by hand, let `pii` make a list, take lines out of it, and give it back. The list has places, not values:
@@ -887,16 +887,15 @@ Fonts keep only the letters that are still in use, under new numbers. Their name
 What a font says of the height of its letters is that of the whole font.
 
 `tools/redact_attacks.py` tries what is known to bring a text back: to take a mark away, to read under it, in older versions of the file, in thumbnails, in rows of a picture that are not shown, behind the end of its data, and to measure the gap.
-For the last it sets a line in 52 ways, each with 40 names, numbers and dates. In 42 ways all of them give the same bytes, so nothing is told. In 6 the file tells which one it was, and pdfblood says so.
-**In 4 it tells, and pdfblood does not say so, a known fault of 0.5.0**: a frame of four lines around the name, a rule behind it, a short line behind it, and a name that was squeezed to fit a width. Whoever has a list of
-names can pick the removed one out by the width there. Look for such lines beside the marks, and take them out with `--area`.
+For the last it sets a line in 52 ways, each with 40 names, numbers and dates. In 43 ways all of them give the same bytes, so nothing is told. In the other 9 the file
+tells which one it was, and pdfblood says so: among them a rule or a short line behind the name, a name squeezed to fit a width, tables, and scans.
 
 So a warning that a width stands in the file can be trusted, and that there is none is no proof that nothing does. Some things still tell something:
 
 | what stays | what it tells |
 |---|---|
 | marks on scans and over letters drawn as shapes, and with `--keep-places` | they are as wide as the text was. That is enough to pick a name out of 300. pdfblood says so when it occurs |
-| what stands beside, around or below a removed text and kept its place or its size because of it: a column or a frame as wide as what stood in it, a rule that ends with the line, things beside a line that runs up the page, a text far behind it that no other line explains, a name that was scaled to fill a width, a line that begins where the text ended, a line of which nothing says how it is set or that ends at a margin by chance | the same. But for the four ways above a warning names the place, as an `--area` that takes it out too. The width of a number says nothing, as all of its kind are as wide |
+| what stands beside, around or below a removed text and kept its place or its size because of it: a column or a frame as wide as what stood in it, a rule that ends with the line, things beside a line that runs up the page, a text far behind it that no other line explains, a name that was scaled to fill a width, a line that begins where the text ended, a line of which nothing says how it is set or that ends at a margin by chance | the same. A warning names the place, as an `--area` that takes it out too. The width of a number says nothing, as all of its kind are as wide |
 | a frame, a picture, a note or a field beside the text, which moves along with the line | at which half of a point it ends, which is one bit at most. Not said |
 | where the lines of a paragraph break | roughly how long the text was. **It adds up**: in one test with 300 names a letter that has the name in one paragraph told 1.1 bits of 8.2, with 12 mentions 3.6 and with 40 mentions 5.6, and then one name in nine could be told from all others. Said in a note |
 | how many marks there are, and what the words around them say | nobody can hide that |
