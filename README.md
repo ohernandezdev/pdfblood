@@ -1,4 +1,4 @@
-![Red ink drips from the page in the pdfblood logo. A PDF invoice turns into Markdown with its table intact. In the benchmark, pdfblood markdown reads 364 pages in 0.44 s. pdfblood from-html prints the same invoice from HTML in 8 ms, compared with 69 ms for Chromium. One 11 MB program. No Python, no Java, no browser.](https://raw.githubusercontent.com/ohernandezdev/pdfblood/main/docs/demo.gif)
+![Red ink drips from the page in the pdfblood logo. A PDF invoice turns into Markdown with its table intact. In the benchmark, pdfblood markdown reads 364 pages in 0.40 s. pdfblood from-html prints the same invoice from HTML in 8 ms, compared with 69 ms for Chromium. One 11 MB program. No Python, no Java, no browser.](https://raw.githubusercontent.com/ohernandezdev/pdfblood/main/docs/demo.gif)
 
 # pdfblood
 
@@ -6,7 +6,7 @@
 
 [![npm version](https://img.shields.io/npm/v/pdfblood?style=for-the-badge&labelColor=1a1a1a&color=8a0303&logo=npm&logoColor=white)](https://www.npmjs.com/package/pdfblood)
 [![Written in Blood](https://img.shields.io/badge/written_in-Blood-8a0303?style=for-the-badge&labelColor=1a1a1a&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iI2U1MzgzYiI%2BPHBhdGggZD0iTTEyIDEuNVM0LjUgMTAgNC41IDE1LjJhNy41IDcuNSAwIDAgMCAxNSAwQzE5LjUwMCAxMCAxMiAxLjUwMCAxMiAxLjUwMHoiLz48L3N2Zz4%3D)](https://github.com/anomalyco/blood)
-[![830 pages a second to Markdown](https://img.shields.io/badge/speed-830_pages%2Fs-c1121f?style=for-the-badge&labelColor=1a1a1a)](docs/benchmark.md)
+[![920 pages a second to Markdown](https://img.shields.io/badge/speed-920_pages%2Fs-c1121f?style=for-the-badge&labelColor=1a1a1a)](docs/benchmark.md)
 [![One 11 MB binary](https://img.shields.io/badge/binary-11_MB-c1121f?style=for-the-badge&labelColor=1a1a1a)](docs/benchmark.md#speed-memory-and-size)
 [![Linux, macOS and Windows](https://img.shields.io/badge/runs_on-Linux_%7C_macOS_%7C_Windows-444?style=for-the-badge&labelColor=1a1a1a)](#limits)
 [![Agent skill](https://img.shields.io/badge/AI_agents-skill_included-444?style=for-the-badge&labelColor=1a1a1a)](skills/pdfblood/SKILL.md)
@@ -19,8 +19,8 @@ For people, pipelines and AI agents. Written in [Blood](https://github.com/anoma
 
 <!-- numbers: top -->
 - **Better.** Every table is exact on 59 % of the business pages; the next tool measured gets 41 %.
-- **Faster.** 364 pages to Markdown in 0.44 s, 22 times as fast as the next one. Merges, splits and turns pages 2 to 5 times as fast.
-- **Lighter.** One binary of 11 MB: no Python, no Java, no models. That Markdown takes 19 MB of memory; the next lightest takes 192 MB.
+- **Faster.** 364 pages to Markdown in 0.40 s, 19 times as fast as the next one. Merges, splits and turns pages 2 to 4 times as fast.
+- **Lighter.** One binary of 11 MB: no Python, no Java, no models. That Markdown takes 26 MB of memory; the next lightest takes 189 MB.
 <!-- end -->
 
 ## Install
@@ -355,21 +355,21 @@ Everything happens on your computer. [What is found, what goes, and what cannot 
 pdfimages) the start is counted; for the tools in Python, Java and JavaScript it is not.
 
 <!-- numbers: chart -->
-![Time and peak memory to turn 364 pages into Markdown: pdfblood 0.44 s and 19 MB; opendataloader 9.6 s and 1298 MB; MarkItDown 15 s and 192 MB; PyMuPDF4LLM 51 s and 431 MB](https://raw.githubusercontent.com/ohernandezdev/pdfblood/main/docs/speed.svg)
+![Time and peak memory to turn 364 pages into Markdown: pdfblood 0.40 s and 26 MB; opendataloader 7.8 s and 715 MB; MarkItDown 15 s and 189 MB; PyMuPDF4LLM 51 s and 431 MB](https://raw.githubusercontent.com/ohernandezdev/pdfblood/main/docs/speed.svg)
 <!-- end -->
 
 <!-- numbers: speed -->
 | | | 364 pages | Peak memory | On disk |
 |---|---|---|---|---|
-| Plain text | pdfblood | **0.25 s** | **16 MB** | **11 MB** |
-|  | PyMuPDF | 0.61 s | 64 MB | 257 MB |
-|  | pdftotext | 0.78 s | 22 MB | part of Poppler |
+| Plain text | pdfblood | **0.23 s** | 22 MB | **11 MB** |
+|  | PyMuPDF | 0.55 s | 64 MB | 263 MB |
+|  | pdftotext | 0.69 s | **22 MB** | part of Poppler |
 |  | pdfplumber | 13 s | 124 MB | 56 MB |
-| Tables | pdfblood | **0.31 s** | **17 MB** | **11 MB** |
+| Tables | pdfblood | **0.29 s** | **22 MB** | **11 MB** |
 |  | pdfplumber | 14 s | 140 MB | 56 MB |
-| Markdown with tables | pdfblood | **0.44 s** | **19 MB** | **11 MB** |
-|  | opendataloader | 9.6 s | 1298 MB | 25 MB and Java |
-|  | MarkItDown | 15 s | 192 MB | 192 MB |
+| Markdown with tables | pdfblood | **0.40 s** | **26 MB** | **11 MB** |
+|  | opendataloader | 7.8 s | 715 MB | 25 MB and Java |
+|  | MarkItDown | 15 s | 189 MB | 198 MB |
 |  | PyMuPDF4LLM | 51 s | 431 MB | 257 MB |
 <!-- end -->
 
@@ -378,10 +378,10 @@ pdfimages) the start is counted; for the tools in Python, Java and JavaScript it
 <!-- numbers: edit -->
 | | Merge into one | Split into pages | Turn all pages | Peak memory |
 |---|---|---|---|---|
-| pdfblood | **64 ms** | **157 ms** | **82 ms** | **16 MB** |
-| qpdf | 345 ms | 391 ms | 387 ms | 93 MB |
-| pdf-lib | 937 ms | 1.65 s | 1.20 s | 267 MB |
-| pypdf | 1.27 s | 2.6 s | 2.0 s | 135 MB |
+| pdfblood | **54 ms** | **141 ms** | **75 ms** | **21 MB** |
+| qpdf | 255 ms | 334 ms | 324 ms | 93 MB |
+| pdf-lib | 838 ms | 1.39 s | 1.02 s | 268 MB |
+| pypdf | 1.05 s | 2.3 s | 1.78 s | 136 MB |
 <!-- end -->
 
 **Pictures** of the same files:
@@ -389,13 +389,13 @@ pdfimages) the start is counted; for the tools in Python, Java and JavaScript it
 <!-- numbers: pictures -->
 | | All pictures of 17 files |
 |---|---|
-| pdfblood | **541 ms** |
-| PyMuPDF | 1.11 s |
-| pdfimages | 3.3 s |
+| pdfblood | **480 ms** |
+| PyMuPDF | 992 ms |
+| pdfimages | 3.1 s |
 <!-- end -->
 
 <!-- numbers: conditions -->
-17 public PDFs, 364 pages, one process per file, medians of 3 to 10 runs, AMD Ryzen 7 9800X3D 8-Core Processor, 2026-12-27 and 2026-12-28, pdfblood at `9c1d077`.
+17 public PDFs, 364 pages, one process per file, medians of 3 to 10 runs, AMD Ryzen 7 9800X3D 8-Core Processor, 2026-12-27 and 2026-12-30, pdfblood at `b243634`.
 <!-- end -->
 
 [How it was measured, with versions](docs/benchmark.md#speed-memory-and-size)
