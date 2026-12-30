@@ -102,7 +102,7 @@ pdfblood pages    FILE --keep SPEC|--drop SPEC -o OUT [--force] [--json]
 pdfblood compress FILE... -o OUT|DIR [--for screen|print|archive] [--max-size SIZE] [--dry-run] [--decrypt] [--break-signatures] [--password-file FILE] [--force] [--json]
 pdfblood encrypt  FILE... -o OUT|DIR [--password-file FILE] [--owner-password-file FILE] [--allow LIST] [--break-signatures] [--force] [--json]
 pdfblood decrypt  FILE... -o OUT|DIR [--password-file FILE] [--break-signatures] [--force] [--json]
-pdfblood from-html FILE.html -o OUT.pdf [--paper SIZE] [--landscape] [--margin LENGTHS] [--base DIR] [--allow DIR]... [--tagged] [--pdf-ua] [--force] [--json]
+pdfblood from-html FILE.html -o OUT.pdf [--paper SIZE] [--landscape] [--margin LENGTHS] [--scale N] [--header FILE] [--footer FILE] [--base DIR] [--allow DIR]... [--tagged] [--pdf-ua] [--force] [--json]
 pdfblood completions bash|zsh|fish|powershell
 pdfblood --licenses | --version | --help
 ```
@@ -1145,6 +1145,12 @@ browser in it and it runs no scripts. What a page shows only with scripts is not
   lengths, as in CSS (`20mm`, `'20mm 15mm'`). They win over the `@page` rules of the page. Without them and without `@page`, the paper is A4 with
   margins of about a centimetre. As in browsers, the area for the text counts in whole points: paper that is not chosen in `@page` is rounded up and its
   margins down, so `--margin 1cm` leaves 28 points.
+- `--scale` prints the content larger or smaller, from 0.1 to 2, as in Puppeteer: `--scale 0.8` leaves room for a quarter more on each line. The margins, their boxes in
+  `@page` and the header and footer keep their size.
+- `--header` and `--footer` name files with a piece of HTML that stands at the top and at the foot of every page, over the margins, as the templates of Puppeteer do. Elements with the class
+  `pageNumber`, `totalPages`, `title` or `date` are filled in; the date is written as 2027-01-31. The two stand 15 points from the edge of the paper, over its whole width, and what is higher than
+  the margin covers the page, so give a `--margin` that is large enough. Text in them has a size of one pixel until a `font-size` says something else. Styles of the page do not
+  count in them, their own `<style>` does. Where CSS is enough, `@page { @bottom-right { content: counter(page) " / " counter(pages) } }` does the same without a file.
 - `--json` prints one object: `output`, `pages`, `bytes` and `notes`.
 
 **Files.** Style sheets, pictures and fonts are read from `data:` addresses and from the folder of the page or below it. A backslash in an address is a slash, as in browsers, so `img\logo.png`
@@ -1193,6 +1199,8 @@ transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
 - `hyphens: auto` is the same as `manual`: a word is cut only at a soft hyphen. An `@import` counts only before all other rules, as in browsers.
 - `<progress>` and `<meter>` are drawn as bars, with `accent-color`, `appearance: none` and the `::-webkit-` names of their parts.
 - Fields and buttons of forms are printed with what stands in them, as browsers show them; they cannot be filled in in the PDF. Dates in fields are printed as the page writes them.
+- `background-clip: text` shows a background in the letters alone, with `color: transparent` or `-webkit-text-fill-color: transparent`; the words can be found and copied like any others.
+- `-webkit-line-clamp` ends a text after some lines with an ellipsis, in the form that browsers know: `display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden`.
 - Not supported: scripts, frames, filters, `background-blend-mode`, pictures as borders. The readings of
   `<ruby>` stand after their characters.
 
