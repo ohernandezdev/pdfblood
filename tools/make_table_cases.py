@@ -11,6 +11,7 @@ OUT = pathlib.Path(__file__).resolve().parent.parent / "tests" / "cases"
 class Page:
     def __init__(self) -> None:
         self.ops: list[str] = []
+        self.wide = 612
 
     def text(self, x: float, y: float, s: str, size: int = 10) -> None:
         s = s.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)").replace("\u2022", "\\267")
@@ -35,7 +36,7 @@ def write(name: str, *pages: Page) -> None:
     ]
     for i, page in enumerate(pages):
         objects.append(
-            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {5 + 2 * i} 0 R "
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page.wide} 792] /Contents {5 + 2 * i} 0 R "
             "/Resources << /Font << /F1 3 0 R >> >> >>"
         )
         body = "\n".join(page.ops)
@@ -810,10 +811,11 @@ def signs() -> None:
 
 def titled() -> None:
     """A grid with a title over all of its columns: names under it, then years, then figures at once, which are no names. A year
-    is a title too, another figure is none, and a row that begins with its number names nothing."""
+    is a title too, another figure is none, and a row that begins with its number names nothing. A
+    sentence is no title either."""
     pages = []
     names = (("Code", "ALL", "BI"), ("Y", "0.11", "0.05"), ("N", "0.00", "0.00"))
-    for title, lines in zip(["Surcharge of the year"] * 3 + ["2016", "174.572", "Versions of the text"], ((("Code", "ALL", "BI"), ("Y", "0.11", "0.05"), ("N", "0.00", "0.00")), (("Servers", "2007", "2008"), ("Closets", "1,505", "1,580"), ("Rooms", "1,512", "1,586")), (("Widget", "3.10", "4.50"), ("Gadget", "10.20", "0.99"), ("Lever", "7.00", "9.90")), names, names, (("1", "March", "First"), ("2", "April", "Second"), ("3", "June", "Third")))):
+    for title, lines in zip(["Surcharge of the year"] * 3 + ["2016", "174.572", "Versions of the text", "Will it be looked at? It will be."], ((("Code", "ALL", "BI"), ("Y", "0.11", "0.05"), ("N", "0.00", "0.00")), (("Servers", "2007", "2008"), ("Closets", "1,505", "1,580"), ("Rooms", "1,512", "1,586")), (("Widget", "3.10", "4.50"), ("Gadget", "10.20", "0.99"), ("Lever", "7.00", "9.90")), names, names, (("1", "March", "First"), ("2", "April", "Second"), ("3", "June", "Third")), names)):
         p = Page()
         p.rule(72, 700, 372, 700)
         p.text(160, 688, title)
@@ -936,5 +938,110 @@ def whole() -> None:
     write("A42-whole", *pages)
 
 
-for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills, bare, notes, words, drawn, parts_in_grid, halves, skewed, half_drawn, flat, spaced, passages, signs, titled, whole):
+def bars() -> None:
+    """Tables in the frame of a page: rows shaded cell by cell with a bar beside their figure, labels of several lines."""
+    p = Page()
+    for a, b in (((60, 40), (560, 40)), ((60, 720), (560, 720)), ((60, 40), (60, 720)), ((560, 40), (560, 720))):
+        p.rule(*a, *b)
+    y = 700
+    for rows in (((["LACK OF", "MONEY"], 6, 60), (["LACK OF", "TIME FOR", "ANY OF IT"], 3, 30), (["NONE"], 2, 20), (["BAD", "LUCK"], 1, 10)), ((["TOO FAR", "FROM HOME"], 4, 40), (["ILL"], 4, 40), (["NO WISH", "TO GO"], 2, 20))):
+        p.text(66, y, "What kept the people from it")
+        y -= 10
+        for i, (label, cases, share) in enumerate(((["Value"], "Cases", 0), *rows)):
+            high = 10 * len(label) + 6
+            for x, wide in ((66, 98), (166, 58), (226, 318)):
+                p.shade(x, y - high, wide, high - 1)
+            for k, line in enumerate(label):
+                p.text(70, y - 10 - 10 * k, line)
+            p.text(180, y - 10, str(cases))
+            if i:
+                p.ops.append(f"0.7 g 229 {y - 11} {4 * share} 8 re f 0 g")
+                p.text(235 + 4 * share, y - 10, f"{share}.0%")
+            else:
+                p.text(300, y - 10, "Share")
+            y -= high
+        y -= 40
+    # two charts beside each other: their bars have borders, the names stand at the left and the figures at the right
+    q = Page()
+    q.wide = 842
+    left = ("Alpha Land", "New Homes", "Small Towns", "Old Farms", "High Streets", "Low Moors", "Far Coasts", "Wide Plains")
+    right = ("Quick Buyers", "Slow Readers", "Late Callers", "Early Birds", "Card Payers", "Web Friends", "Cash Lovers", "Home Cooks")
+    for x, names in ((62, left), (398, right)):
+        for i, name in enumerate(names):
+            y = 640 - 11 * i
+            q.text(x, y - 9, name)
+            long = 10 + 7 * ((5 * i) % 8)
+            q.ops.append(f"0.8 0.9 1 rg {x + 156} {y - 11} 105 11 re f 0 g")
+            for op in ("0.75 g", "f"), ("0 G", "S"):
+                q.ops.append(f"{op[0]} {x + 216 - long} {y - 11} {long} 11 re {op[1]} 0 g")
+            q.text(x + 264, y - 9, f"{3 * i + 1}%")
+        for v in (156, 186, 216, 261):
+            q.rule(x + v, 640, x + v, 552)
+    write("A43-bars", p, q)
+
+
+def boxes() -> None:
+    """Boxes near each other: with a title of their own, with a passage between, a total after an empty line, dates to fill in."""
+    edges = (72, 252, 342, 412)
+    pages = []
+    p = Page()
+    y = 700
+    for title, rows in (("New awards", (("Big fund", "5,388", "1,030"), ("All towns", "7,930", "54"))), ("Grants at the end", (("Big fund", "8,410", "1,095"), ("All towns", "10,815", "3")))):
+        p.rule(72, y, 412, y)
+        for x in (72, 412):
+            p.rule(x, y, x, y - 16)
+        p.text(76, y - 12, title)
+        y = box_rows(p, y - 16, edges, [("", "Number", "Value"), *rows]) - 8
+    pages.append(p)
+    # one grid drawn through, with prose from side to side between two tables with the same heads
+    p = Page()
+    y = 700
+    for k, name in enumerate(("Costs", "Benefits")):
+        y = box_rows(p, y, edges, [(name, "Total", "Yearly"), ("Low", f"{k}.2", "0.1"), ("High", f"{k}.9", "0.3")])
+        if k == 0:
+            for i in range(5):
+                p.text(76, y - 12 - 12 * i, f"{LEFT[i]} and"[:52])
+            for x in (72, 412):
+                p.rule(x, y, x, y - 70)
+            y -= 70
+    pages.append(p)
+    p = Page()
+    y = box_rows(p, 700, edges, [("Taxes", "185", "194"), ("Rents", "33", "32"), ("Spent", "218", "226")])
+    y -= 11
+    p.rule(72, y, 412, y)
+    p.rule(72, y - 18, 412, y - 18)
+    for x in (72, 342, 412):
+        p.rule(x, y, x, y - 18)
+    p.text(76, y - 13, "All in all of it", 12)
+    p.text(346, y - 13, "226", 12)
+    pages.append(p)
+    write("A44-boxes", *pages)
+
+
+def spread() -> None:
+    """Two pages on one sheet with their numbers, a table on each, their rows at the same heights; then two lists whose repeating column says nothing."""
+    p = Page()
+    p.wide = 1190
+    for x, names, k in ((60, ("Wood", "Stone", "Glass", "Sand", "Clay", "Iron", "Wool", "Salt"), 100), (660, ("Fees", "Fines", "Gifts", "Rents", "Loans", "Sales", "Tolls", "Dues"), 500)):
+        for c, t in enumerate(("Item", "2023", "2024", "Change")):
+            p.text(x + 120 * c + (0 if c == 0 else 30), 700, t)
+        for i, t in enumerate(names):
+            p.text(x, 680 - 14 * i, t)
+            for c, n in enumerate((k + 7 * i, k + 9 * i, 2 * i)):
+                p.right(x + 174 + 120 * c, 680 - 14 * i, str(n))
+    p.text(60, 60, "38")
+    p.text(1118, 60, "39")
+    contents = Page()
+    for i, t in enumerate(("Assets that are fixed", "Goods in store", "Money at the bank", "Shares held", "Debts to others", "Taxes to pay", "Later events", "People in charge")):
+        contents.text(72, 700 - 14 * i, f"3.{i + 1}.")
+        contents.text(122, 700 - 14 * i, t)
+        contents.text(322, 700 - 14 * i, "Error! Mark not defined.")
+    signs = Page()
+    for i, line in enumerate((("LAMP OFF", "LAMP ON", "START", "ROS ON", "BRAKE", "OPEN", "LOCKED"), ("LICHT AUS", "LICHT AN", "ANLASSEN", "ROS AN", "BREMSE", "FREI", "FEST"), ("ETEINT", "ALLUME", "MARCHE", "ROS ON", "FREIN", "OUVERT", "FERME"), ("APAGADO", "ENCENDIDO", "INICIO", "ROS ON", "FRENO", "ABIERTO", "CERRADO"), ("SPENTO", "ACCESO", "AVVIO", "ROS ON", "FRENI", "APERTO", "CHIUSO"), ("UIT", "AAN", "BEGIN", "ROS ON", "REM", "LOS", "VAST"))):
+        for c, t in enumerate(line):
+            signs.text(40 + 78 * c, 700 - 12 * i, t)
+    write("A45-spread", p, contents, signs)
+
+
+for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills, bare, notes, words, drawn, parts_in_grid, halves, skewed, half_drawn, flat, spaced, passages, signs, titled, whole, bars, boxes, spread):
     case()

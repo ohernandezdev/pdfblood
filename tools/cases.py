@@ -574,9 +574,9 @@ def found_table_cases() -> None:
     found("A39-signs")
     code, out, _ = run("A40-titled", "markdown", "--json")
     heads = [p["markdown"].strip().splitlines()[:3] for p in json.loads(out)["pages"]]
-    check("A40 the title of a table stands above it", heads == [["Surcharge of the year", "", "| Code | ALL | BI |"], ["Surcharge of the year", "", "| Servers | 2007 | 2008 |"], ["| Surcharge of the year |  |  |", "| --- | --- | --- |", "| Widget | 3.10 | 4.50 |"], ["2016", "", "| Code | ALL | BI |"], ["| 174.572 |  |  |", "| --- | --- | --- |", "| Code | ALL | BI |"], ["| Versions of the text |  |  |", "| --- | --- | --- |", "| 1 | March | First |"]], heads)
+    check("A40 the title of a table stands above it", heads == [["Surcharge of the year", "", "| Code | ALL | BI |"], ["Surcharge of the year", "", "| Servers | 2007 | 2008 |"], ["| Surcharge of the year |  |  |", "| --- | --- | --- |", "| Widget | 3.10 | 4.50 |"], ["2016", "", "| Code | ALL | BI |"], ["| 174.572 |  |  |", "| --- | --- | --- |", "| Code | ALL | BI |"], ["| Versions of the text |  |  |", "| --- | --- | --- |", "| 1 | March | First |"], ["| Will it be looked at? It will be. |  |  |", "| --- | --- | --- |", "| Code | ALL | BI |"]], heads)
     code, out, _ = run("A40-titled", "tables", "--json")
-    check("A40 and stays a row of it in tables", [p["tables"][0][0] for p in json.loads(out)["pages"]] == [["Surcharge of the year", None, None]] * 3 + [["2016", None, None], ["174.572", None, None], ["Versions of the text", None, None]], out)
+    check("A40 and stays a row of it in tables", [p["tables"][0][0] for p in json.loads(out)["pages"]] == [["Surcharge of the year", None, None]] * 3 + [["2016", None, None], ["174.572", None, None], ["Versions of the text", None, None], ["Will it be looked at? It will be.", None, None]], out)
     code, out, _ = run("A42-whole", "tables", "--json")
     whole = [p["tables"] for p in json.loads(out)["pages"]]
     check("A42 a glossary as long as its page", len(whole[0]) == 1 and [row[0] for row in whole[0][0]] == ["Term", "Range", "Reading", "Recovery", "Result", "Sample", "Scale", "Series", "Signal", "Span", "Step", "Stock", "Trial", "Unit", "Value", "Weight", "Yield", "Zero"] and all(row[1] for row in whole[0][0]), whole[0])
@@ -587,6 +587,12 @@ def found_table_cases() -> None:
     check("A42 lines of code", whole[4] == [] and whole[5] == [], whole[4:6])
     check("A42 no figure without its label", len(whole[6]) == 1 and len({(row[1] or "").count("\n") - (row[2] or "").count("\n") for row in whole[6][0]}) == 1 and all(row[0] for row in whole[6][0]), whole[6])
     check("A42 a stamp over the line of a form", len(whole[7]) == 1 and [[n for row in whole[7][0] for n in (row[c] or "").split()] for c in (0, -1)] == [[f"{n}." for n in range(12, 18)], [str(n) for n in range(12, 18)]], whole[7])
+    found("A43-bars", [["Value", "Cases", "Share"], ["LACK OF\nMONEY", "6", "60.0%"], ["LACK OF\nTIME FOR\nANY OF IT", "3", "30.0%"], ["NONE", "2", "20.0%"], ["BAD\nLUCK", "1", "10.0%"]], [["Value", "Cases", "Share"], ["TOO FAR\nFROM HOME", "4", "40.0%"], ["ILL", "4", "40.0%"], ["NO WISH\nTO GO", "2", "20.0%"]],
+          [[a, f"{3 * i + 1}%", b, f"{3 * i + 1}%"] for i, (a, b) in enumerate((("Alpha Land", "Quick Buyers"), ("New Homes", "Slow Readers"), ("Small Towns", "Late Callers"), ("Old Farms", "Early Birds"), ("High Streets", "Card Payers"), ("Low Moors", "Web Friends"), ("Far Coasts", "Cash Lovers"), ("Wide Plains", "Home Cooks")))])
+    found("A44-boxes", [["New awards", None, None], ["", "Number", "Value"], ["Big fund", "5,388", "1,030"], ["All towns", "7,930", "54"]], [["Grants at the end", None, None], ["", "Number", "Value"], ["Big fund", "8,410", "1,095"], ["All towns", "10,815", "3"]],
+          [["Costs", "Total", "Yearly"], ["Low", "0.2", "0.1"], ["High", "0.9", "0.3"]], [["Benefits", "Total", "Yearly"], ["Low", "1.2", "0.1"], ["High", "1.9", "0.3"]],
+          [["Taxes", "185", "194"], ["Rents", "33", "32"], ["Spent", "218", "226"], ["All in all of it", None, "226"]])
+    found("A45-spread", *[[["Item", "2023", "2024", "Change"], *([t, str(k + 7 * i), str(k + 9 * i), str(2 * i)] for i, t in enumerate(names))] for k, names in ((100, ("Wood", "Stone", "Glass", "Sand", "Clay", "Iron", "Wool", "Salt")), (500, ("Fees", "Fines", "Gifts", "Rents", "Loans", "Sales", "Tolls", "Dues")))])
     # code in a frame, numbered titles, the boxes of a diagram, a grid of marks, the values over bars, prose and lists in frames, and a title that runs down beside lines
     found("A25-no-tables")
     found("A17-side-bar")
