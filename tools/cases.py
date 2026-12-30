@@ -8,6 +8,7 @@ differs, with `--compat pdfplumber`.
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import unicodedata
@@ -413,6 +414,11 @@ def layout_model_cases() -> None:
     in_order("M13", [b.lstrip("# ") for b in blocks("M13-named-sections")], ["7.1 ", "Text1 ", "Photo A", "7.2 ", "Text2 ", "Photo B", "7.3 ", "Text3 ", "Photo C"])
     out = "".join(blocks("M15-tiers"))
     check("M15 order", "".join(c for c in out if c in "一二三四五六七八") == "一二三四五六七八", out)
+    out = blocks("M19-scan-face")
+    check("M19 one column after the other", [b.split()[0] for b in out if b.startswith(("Left", "Right"))] == ["Left", "Right"] and not any("Left" in b and "Right" in b for b in out), out)
+    check("M19 no listing", not any("```" in b for b in out), out)
+    out = "\n".join(blocks("M20-typed-columns"))
+    check("M20 a remark stays beside its line", all(re.search(rf"load r{i}, .*; remark{i} says", out) for i in range(12)), out)
     in_order("M16", blocks("M16-shadow"), ["# Spring Newsletter", "Once "])
     check("M16 once", "".join(blocks("M16-shadow")).count("Newsletter") == 1, "")
     in_order("M14", blocks("M14-numbered-notes"), [f"{n} Note{n} " for n in range(1, 16)])

@@ -291,6 +291,55 @@ priv fn mark_foreign(mut sheet: Sheet) {
     }
 }
 
+/// Which of the `mono` fonts set words that stand where a typewriter's do: each a whole number of letters after the one before it
+/// on its line. Programs that read scans lay their words over the picture in such a face, whatever the print is set in, and
+/// others fill their lines with it; then only about three in ten do so by chance. Halfway between that and all of them is the
+/// limit; fewer than 20 words say nothing.
+priv fn gridded_fonts(page: PageContent, words: WordList, mono: Vec<bool>) -> Vec<bool> {
+    let out = mono.clone()
+    let counts: Vec<(u64, u64)> = Vec.filled(mono.len(), (0u64, 0u64))
+    let last: Option<(Char, f64)> = .None
+    for w in words.words {
+        if w.count == 0 || w.direction != 0 {
+            last = .None
+            continue
+        }
+        let c = page.chars[words.members[w.first].to_u64()]
+        let f = c.font.to_u64()
+        if f >= mono.len() || !mono[f] {
+            last = .None
+            continue
+        }
+        if last is .Some((p, step)) && p.font == c.font && std.f64.abs(p.base - c.base) < 0.05 * c.size {
+            let steps = (c.x0 - p.x0) / step
+            // further away it is another column
+            if steps > 0.0 && steps < 40.0 {
+                let on = std.f64.abs(steps - std.f64.round(steps)) < 0.15
+                counts[f] = (counts[f].0 + (if on { 1 } else { 0 }), counts[f].1 + 1)
+            }
+        }
+        // two letters are too few to tell how far apart they are set, and so is a word of narrow and wide ones
+        let step: f64 = 0.0
+        if w.count >= 3 {
+            step = (page.chars[words.members[w.first + w.count - 1].to_u64()].x0 - c.x0) / (w.count - 1).to_f64()
+            if std.f64.abs(page.chars[words.members[w.first + 1].to_u64()].x0 - c.x0 - step) > 0.03 * step {
+                step = 0.0
+            }
+            // ideographs are two cells wide
+            if step > 0.9 * c.size {
+                step *= 0.5
+            }
+        }
+        last = if step > 0.0 { .Some((c, step)) } else { .None }
+    }
+    for f in 0..mono.len() {
+        if counts[f].1 >= 20 && counts[f].0 * 100 < counts[f].1 * 65 {
+            out[f] = false
+        }
+    }
+    out
+}
+
 /// The words of the page as pieces, leaving out those inside the kept tables.
 priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, found: Tables, kept: Vec<u64>, missing: Vec<bool>, mut sheet: Sheet, mut turned: Vec<u8>, mut turned_links: Vec<LinkSpan>) {
     let bold_fonts = bold_faces(fonts)
@@ -302,6 +351,7 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, fou
         mono_fonts.push(f.monospace || has_one_width(f))
         faces.push(face_key(f.name))
     }
+    let gridded = gridded_fonts(page, words, mono_fonts)
     // where glyphs are drawn a second time to look bold
     let aside: Vec<u64> = []
     let skip: Vec<bool> = Vec.filled(page.chars.len(), false)
@@ -416,7 +466,7 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, fou
             top = base - 0.78 * size
             bottom = base + 0.22 * size
         }
-        sheet.pieces.push(Fragment { x0: w.x0, x1: w.x1, top, bottom, size, bold: bold * 2 > w.count, mono: mono * 2 > w.count, italic: italic * 2 > w.count, tinted: tinted * 2 > w.count, note: note * 2 > w.count, face: if face < faces.len() { faces[face] } else { 0 }, at, len: sheet.text.len() - at, rtl })
+        sheet.pieces.push(Fragment { x0: w.x0, x1: w.x1, top, bottom, size, bold: bold * 2 > w.count, mono: mono * 2 > w.count, gridded: mono * 2 > w.count && face < gridded.len() && gridded[face], italic: italic * 2 > w.count, tinted: tinted * 2 > w.count, note: note * 2 > w.count, face: if face < faces.len() { faces[face] } else { 0 }, at, len: sheet.text.len() - at, rtl })
     }
     // in the order it was drawn: a stamp across the page has a letter on each line
     aside.sort_by { a, b => order_of_values(words.members[words.words[a].first].to_f64(), words.members[words.words[b].first].to_f64()) }
