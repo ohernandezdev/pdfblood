@@ -195,6 +195,49 @@ pub fn scan_state(g: PageGeometry, pictures: Vec<Box4>, rows: u32) -> u8 {
     }
 }
 
+/// So many letters drawn as shapes for each one that can be read make a page of them.
+const SHAPED_SHARE: u64 = 2
+const SHAPED_NONE: u8 = 0
+/// Some writing of a page is drawn as shapes, such as the labels of a chart beside its text.
+const SHAPED_PART: u8 = 1
+/// Most of it is, so that the page says next to nothing that can be searched.
+const SHAPED_PAGE: u8 = 2
+
+/// How much of the writing of a page is drawn as shapes, by the same look as `inspect` and `pii` take.
+@inline(never)
+priv fn shaped_state(mut doc: Document, page: PageContent) -> u8 {
+    let curves: u64 = 0
+    for s in page.shapes {
+        curves += if s.kind == SHAPE_CURVE { 1 } else { 0 }
+    }
+    if curves < DRAWN_ON_BARE_PAGE {
+        return SHAPED_NONE
+    }
+    let centres: Vec<(f64, f64)> = []
+    let readable = check_wording(page, mut centres).readable
+    let sight = look_at(mut doc, page, false, readable)
+    if sight.drawn_letters == 0 {
+        return SHAPED_NONE
+    }
+    let high = 0.0
+    for a in sight.areas {
+        high = if a.drawn { std.f64.max(high, a.box.y1 - a.box.y0) } else { high }
+    }
+    // beside real text the shapes have to be most of the page, and not a figure: a net of lines has rows like those of letters
+    if readable < BARE_PAGE || sight.drawn_letters > SHAPED_SHARE * readable && high >= 0.5 * (page.geometry.box.y1 - page.geometry.box.y0) { SHAPED_PAGE } else { SHAPED_PART }
+}
+
+/// Notes a page that is one of these.
+@inline(never)
+pub fn Redactor.note_shapes(mut r: Redactor, mut doc: Document, page: PageContent) {
+    let state = shaped_state(mut doc, page)
+    if state == SHAPED_PAGE {
+        note_page(mut r.shaped_on, r.page)
+    } else if state == SHAPED_PART {
+        note_page(mut r.part_shaped_on, r.page)
+    }
+}
+
 /// Notes a page that is one of these.
 @inline(never)
 pub fn Redactor.note_scan(mut r: Redactor, g: PageGeometry) {
@@ -210,6 +253,10 @@ pub fn Redactor.note_scan(mut r: Redactor, g: PageGeometry) {
 /// What a person has to know of pages that cannot be read, or not all of them: the same words whatever was asked for. `pages` count from 1.
 pub fn bare_words(pages: Vec<u64>) -> str {
     "${page_words(pages.view_of())} ${if pages.len() == 1 { "is a picture without text, so what it shows" } else { "are pictures without text, so what they show" }} was not searched"
+}
+
+pub fn shaped_words(pages: Vec<u64>) -> str {
+    "the letters on ${page_words(pages.view_of())} are drawn as shapes, so what they say was not searched"
 }
 
 pub fn thin_words(pages: Vec<u64>) -> str {
@@ -236,6 +283,8 @@ pub struct UnseenPages {
     dark_on: Vec<u64> = []
     bare_on: Vec<u64> = []
     thin_on: Vec<u64> = []
+    /// Pages whose letters are drawn as shapes.
+    shaped_on: Vec<u64> = []
 }
 
 /// Looks at a page as it was read, with what its letters look like.
@@ -266,6 +315,9 @@ pub fn UnseenPages.look(mut u: UnseenPages, mut looks: GlyphLooks, page: PageCon
     } else if state == SCAN_THIN {
         note_page(mut u.thin_on, index)
     }
+    if shaped_state(mut doc, page) == SHAPED_PAGE {
+        note_page(mut u.shaped_on, index)
+    }
 }
 
 /// What is said of them, each as an error with the status 6.
@@ -279,6 +331,9 @@ pub fn UnseenPages.errors(u: UnseenPages) -> Vec<PdfError> {
     }
     if u.bare_on.len() > 0 {
         out.push(PdfError.new(.UnsupportedFeature, "${bare_words(u.bare_on)}: have the text recognised first"))
+    }
+    if u.shaped_on.len() > 0 {
+        out.push(PdfError.new(.UnsupportedFeature, "${shaped_words(u.shaped_on)}: have the text recognised first"))
     }
     if u.thin_on.len() > 0 {
         out.push(PdfError.new(.UnsupportedFeature, "${thin_words(u.thin_on)}: have the text recognised first"))
