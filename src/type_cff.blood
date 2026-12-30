@@ -96,7 +96,8 @@ priv fn dict_entry(d: [u8], at: u64, end: u64) -> DictEntry {
             i += 1
         }
         if e.count < 6 {
-            e.values[e.count] = v
+            // many are places in the file, and are added to others
+            e.values[e.count] = std.f64.clamp(v, -1.0e12, 1.0e12)
             e.count += 1
         }
     }
@@ -856,4 +857,26 @@ pub fn Cff.subset(c: Cff, d: [u8], glyphs: [u32], name: str) -> Option<Vec<u8>> 
     put_index(mut out, fonts, font_ends)
     out.push_bytes(privates.view_of())
     .Some(out)
+}
+
+test "a place far outside of the file is nothing" {
+    // 1E99 for the list of glyphs, the private part, the list of parts and what chooses one; the table does not begin where the data does
+    for op in [17u32, 18, 1236, 1237] {
+        let entry: Vec<u8> = b"\x1e\x1b\x99\xff".to_vec()
+        if op == 18 {
+            // the length comes first
+            entry.push(149)
+            entry.push_bytes(b"\x1e\x1b\x99\xff")
+        }
+        if op > 1200 {
+            entry.push(12)
+        }
+        entry.push((op % 1200).to_u8())
+        let d: Vec<u8> = b"\x00\x01\x00\x04\x01\x00\x00\x00\x01\x01\x01".to_vec()
+        d.push((1 + entry.len()).to_u8())
+        d.push_bytes(entry.view_of())
+        d.push_bytes(b"\x00\x00\x00\x00")
+        assert Cff.read(d, Table { at: 1, len: d.len() - 1 }) is .None
+        assert Cff.read(d.view_of()[1..], Table { at: 0, len: d.len() - 1 }) is .None
+    }
 }
