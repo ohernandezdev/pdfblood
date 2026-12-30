@@ -20,7 +20,7 @@ import unicodedata
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from groups import main  # noqa: E402
+from groups import NotHere, main  # noqa: E402
 from pdf_reader import Name, Parser, Pdf, Ref  # noqa: E402
 from processes import BIN, MADE, ROOT, WINDOWS, named_check, second_process  # noqa: E402
 
@@ -622,7 +622,7 @@ def group_cut():
 def group_ended():
     """Ended at any moment, the new file is there exactly when it was told: whoever gives up a call can remove what it hears of."""
     if WINDOWS:
-        return
+        raise NotHere("windows_test.py anew ends programs at any moment there")
     from concurrent.futures import ThreadPoolExecutor
     (WORK / "a.pdf").write_bytes(sample())
     run("encrypt", "a.pdf", "-o", "locked.pdf", PDFBLOOD_PASSWORD=STRONG)
@@ -666,7 +666,7 @@ def group_between():
     """Ended exactly between the moment when the new file has its name and the one when somebody is told of it: there the program waits for
     ever when it has a note and nobody reads standard error."""
     if WINDOWS:
-        return
+        raise NotHere("windows_test.py named ends programs in the instant before it there")
     (WORK / "a.pdf").write_bytes(sample())
     for old in (False, True):
         for number, whom in ((signal.SIGTERM, "first"), (signal.SIGTERM, "second"), (signal.SIGKILL, "first"), (signal.SIGKILL, "second"), (None, "nobody")):
@@ -722,9 +722,7 @@ def group_named():
     # On Linux the instant is too short to be hit: strace has the program wait behind it. tools/windows_test.py hits it without help
     slow = [shutil.which("strace") or "", "-f", "-qq", "-o", os.devnull, "-e", "trace=link,linkat,rename,renameat,renameat2", "-e", "inject=link,linkat,rename,renameat,renameat2:delay_exit=300000"]
     if not slow[0] or subprocess.run([*slow, str(BIN), "decrypt", "a.pdf", "-o", "tried.pdf"], cwd=WORK, env=env, capture_output=True).returncode != 0:
-        print("NOT TRIED: a program that is ended in the instant in which its file gets the name, which needs strace")
-        check("without strace there is nothing to compare", True)
-        return
+        raise NotHere("a program that is ended in the instant in which its file gets the name, which needs strace")
     (WORK / "tried.pdf").unlink()
     wrong, seen, hit = [], {}, 0
     # on a PC with much to do the end can come late: then there are more turns, until as many as ever have hit
@@ -855,7 +853,7 @@ def group_missing():
 def group_many_signatures():
     """The work grows with the number of signatures in one object and not with its square. The catalog is packed, so that a small file has them."""
     if WINDOWS:
-        return
+        raise NotHere("Windows does not tell the time of the processor in this way")
     import resource
 
     def work(command, source, out):
@@ -949,7 +947,7 @@ def group_refused():
 def group_prompt():
     """What is typed on a terminal."""
     if WINDOWS:
-        return
+        raise NotHere("windows_test.py prompt types in a console there")
     import pty
     import select
 

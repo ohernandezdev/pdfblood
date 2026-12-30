@@ -271,8 +271,29 @@ pub fn stand_ins(name: str, mut out: Vec<str>) {
     }
 }
 
+/// Where a text of East Asia is from: ideographs look different there, and one font for them and for the letters between them looks best.
+pub const REGION_ANY: u32 = 0
+pub const REGION_JAPAN: u32 = 1
+pub const REGION_TAIWAN: u32 = 2
+pub const REGION_KOREA: u32 = 3
+
+priv fn is_ideographic(script: u8) -> bool {
+    script == pdfdata.SCRIPT_HANI || script == pdfdata.SCRIPT_BOPO
+}
+
 /// Families that have the letters of a script, best first.
-priv fn script_families(script: u8, emoji: bool) -> str {
+priv fn script_families(script: u8, emoji: bool, place: u32) -> str {
+    if !emoji && place != REGION_ANY && is_ideographic(script) {
+        // the first has the forms of all regions
+        let own = if place == REGION_JAPAN {
+            "notosansjp,yugothic,meiryo,hiraginosans,hiraginokakugothicpron,ipagothic,ipapgothic,msgothic"
+        } else if place == REGION_TAIWAN {
+            "notosanscjktc,notosanstc,microsoftjhenghei,pingfangtc,pmingliu"
+        } else {
+            "notosanscjkkr,notosanskr,malgungothic,applesdgothicneo,nanumgothic"
+        }
+        return "notosanscjkjp,$own,${script_families(script, false, REGION_ANY)}"
+    }
     if emoji {
         "notocoloremoji,applecoloremoji,segoeuiemoji,twemojimozilla,notoemoji,segoeuisymbol,symbola"
     } else if script == pdfdata.SCRIPT_ARAB {
@@ -384,6 +405,8 @@ pub struct FontSet {
     places: Vec<(u32, Vec<f32>, u32)> = []
     /// Characters that the fonts of a style do not have: character, place of the choice, and the font found for it.
     found: Map<u64, FontUse>
+    /// The region of the text for which fonts are asked now.
+    place: u32 = REGION_ANY
     /// Scripts and the font that served one of their characters last, by the place of the choice.
     recent: Vec<(u32, FontUse)> = []
     /// Characters that no font has.
@@ -713,7 +736,8 @@ pub fn FontSet.font_for(mut s: FontSet, choice: u32, char: u32, script: u8, emoj
     }
     // signs that all scripts share can have a font for each of them; choices are far fewer than would reach the script
     let around = if script > 2 && pdfblood.char_info(char).script <= 2 { script.to_u64() << 53 } else { 0 }
-    let key = around | (char.to_u64() << 32) | (choice.to_u64() << 1) | if emoji { 1 } else { 0 }
+    let place = if is_ideographic(script) { s.place } else { REGION_ANY }
+    let key = around | (place.to_u64() << 61) | (char.to_u64() << 32) | (choice.to_u64() << 1) | if emoji { 1 } else { 0 }
     if s.found.lookup(key) is .Some(use) {
         return use
     }
@@ -725,7 +749,8 @@ pub fn FontSet.font_for(mut s: FontSet, choice: u32, char: u32, script: u8, emoj
 priv fn FontSet.search(mut s: FontSet, c: u64, char: u32, script: u8, emoji: bool) -> FontUse needs { std.sys.Fs } {
     let wish = s.choices[c].wish
     // the font that had the last one often has this one too, and a word looks better in one font
-    let group = (c.to_u32() << 9) | (if emoji { 256u32 } else { 0 }) | script.to_u32()
+    let place = if is_ideographic(script) { s.place } else { REGION_ANY }
+    let group = (place << 30) | (c.to_u32() << 9) | (if emoji { 256u32 } else { 0 }) | script.to_u32()
     for (g, use) in s.recent {
         if g == group && s.can_set(use.font, char, script) {
             return use
@@ -739,7 +764,7 @@ priv fn FontSet.search(mut s: FontSet, c: u64, char: u32, script: u8, emoji: boo
         }
     }
     let one: Vec<str> = []
-    let names = script_families(script, emoji).split(",")
+    let names = script_families(script, emoji, place).split(",")
     while true {
         for n in names {
             one.clear()

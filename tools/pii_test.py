@@ -735,13 +735,27 @@ def strict() -> None:
 LONG_WORDS = (*((w, 400_000) for w in ("A-1", "AB-12", "DR.", "N.a.", "A#", "a/A/", "Dr. ", "N@a@", "aB.A.", "NV-", "A1-", "Mr-", "Mr - ", "Mr/A.", "Name: ", "Hello-", "Gr*", "To, ", "Date-", "H/")), ("Ms#Roe#", 390_000), ("Hello 1 ", 390_000))
 
 
+def grows_slowly(work, letters: int, enough: float = 8) -> bool:
+    """Whether `work` of so many letters is done soon, or takes less than twice as long for each letter as for a fourth of them: by their square it
+    would be four times as long. A busy computer makes a run slow and not the work larger, so the least of three runs counts then."""
+    took = work(letters)
+    if took < enough:
+        return True
+    took = min(took, work(letters), work(letters))
+    return took < enough or took < 8 * min(work(letters // 4) for _ in range(3))
+
+
 def long_words(part: int = 0) -> None:
     """One word of many signs, or many short words in a row: the work grows with the letters and not with their square."""
     for word, letters in LONG_WORDS[part::3]:
-        path = save("long-word.pdf", pages(lines((30, 740, "Patient Name: Marisol Vandermeer"), (30, 720, "SSN: 219-09-9998")) + b" BT /F1 .01 Tf 30 700 Td (" + (word * (letters // len(word))).encode() + b") Tj ET"))
-        start = time.monotonic()
-        code = ran(["pii", str(path), "--strict"], seconds=120).returncode
-        check(f"{letters:,} letters of {word}", (code in (0, 6), time.monotonic() - start < 8), (True, True))
+        codes = []
+
+        def work(many: int) -> float:
+            path = save("long-word.pdf", pages(lines((30, 740, "Patient Name: Marisol Vandermeer"), (30, 720, "SSN: 219-09-9998")) + b" BT /F1 .01 Tf 30 700 Td (" + (word * (many // len(word))).encode() + b") Tj ET"))
+            start = time.monotonic()
+            codes.append(ran(["pii", str(path), "--strict"], seconds=120).returncode)
+            return time.monotonic() - start
+        check(f"{letters:,} letters of {word}", (grows_slowly(work, letters), all(c in (0, 6) for c in codes)), (True, True))
 
 
 def long_words_2() -> None:

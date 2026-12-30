@@ -15,7 +15,7 @@ import time
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from groups import main
+from groups import NotHere, main
 from processes import BIN, MADE, WINDOWS, end, end_softly, go_on, may_link, pause, processes, second_process
 
 WORK = MADE / "cli"
@@ -756,8 +756,7 @@ def idlest(processors: set[int]) -> int:
 def ceiling_on_one() -> None:
     """The same on one processor, where the thread that watches the memory gets no turn."""
     if not hasattr(os, "sched_setaffinity"):
-        check("this system lets no program choose its processors", True)
-        return
+        raise NotHere("this system lets no program choose its processors")
     all_of_them = os.sched_getaffinity(0)
     os.sched_setaffinity(0, {idlest(all_of_them)})
     try:
