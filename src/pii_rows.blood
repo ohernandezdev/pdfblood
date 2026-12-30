@@ -21,6 +21,9 @@ priv struct FreePiece {
     hit: u32
 }
 
+/// Pieces of a row that are looked at to each side of one: no form and no list has so many.
+const ROW_PIECES: u64 = 500
+
 priv fn FreePiece.beside(a: FreePiece, b: FreePiece) -> bool {
     let high = std.f32.min(a.bottom - a.top, b.bottom - b.top)
     std.f32.min(a.bottom, b.bottom) - std.f32.max(a.top, b.top) > 0.5 * high
@@ -259,10 +262,10 @@ priv fn PiiSheet.is_town_before(s: PiiSheet, x: PiiLexicon, pieces: Vec<FreePiec
     let right: Option<FreePiece> = .None
     let address = false
     let near = i
-    while near > 0 && pieces[near - 1].top > f.top - 0.6 * high {
+    while near > 0 && near + ROW_PIECES > i && pieces[near - 1].top > f.top - 0.6 * high {
         near -= 1
     }
-    while near < pieces.len() && pieces[near].top < f.top + 0.6 * high {
+    while near < pieces.len() && near < i + ROW_PIECES && pieces[near].top < f.top + 0.6 * high {
         let o = pieces[near]
         near += 1
         address = address || o.kind == PII_ADDRESS + 1 && o.beside(f)
@@ -377,11 +380,11 @@ pub fn PiiPage.first_names_beside(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHi
         }
         let high = f.bottom - f.top
         let near = i
-        while near > 0 && pieces[near - 1].top > f.top - 0.6 * high {
+        while near > 0 && near + ROW_PIECES > i && pieces[near - 1].top > f.top - 0.6 * high {
             near -= 1
         }
         let left: Option<FreePiece> = .None
-        while near < pieces.len() && pieces[near].top < f.top + 0.6 * high {
+        while near < pieces.len() && near < i + ROW_PIECES && pieces[near].top < f.top + 0.6 * high {
             let o = pieces[near]
             near += 1
             if o.from != f.from && o.beside(f) && o.x1 <= f.x0 + 1.0 && (left is .None || left is .Some(l) && o.x1 > l.x1) {
@@ -439,10 +442,10 @@ pub fn PiiPage.between_parts(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) -
         let left: Option<FreePiece> = .None
         let right: Option<FreePiece> = .None
         let near = i
-        while near > 0 && pieces[near - 1].top > f.top - 0.6 * high {
+        while near > 0 && near + ROW_PIECES > i && pieces[near - 1].top > f.top - 0.6 * high {
             near -= 1
         }
-        while near < pieces.len() && pieces[near].top < f.top + 0.6 * high {
+        while near < pieces.len() && near < i + ROW_PIECES && pieces[near].top < f.top + 0.6 * high {
             let o = pieces[near]
             near += 1
             if o.from == f.from || !o.beside(f) {
@@ -486,11 +489,11 @@ pub fn PiiPage.initials_in_column(p: PiiPage, mut hits: Vec<PiiHit>) -> bool {
         }
         let high = f.bottom - f.top
         let near = i
-        while near > 0 && pieces[near - 1].top > f.top - 0.6 * high {
+        while near > 0 && near + ROW_PIECES > i && pieces[near - 1].top > f.top - 0.6 * high {
             near -= 1
         }
         let left: Option<FreePiece> = .None
-        while near < pieces.len() && pieces[near].top < f.top + 0.6 * high {
+        while near < pieces.len() && near < i + ROW_PIECES && pieces[near].top < f.top + 0.6 * high {
             let o = pieces[near]
             near += 1
             if o.from != f.from && o.x1 <= f.x0 + 1.0 && (left is .None || left is .Some(l) && o.x1 > l.x1) {
@@ -699,10 +702,10 @@ pub fn PiiPage.flats_in_boxes(p: PiiPage, mut hits: Vec<PiiHit>) -> bool {
         let address = false
         let said = false
         let near = i
-        while near > 0 && pieces[near - 1].top > f.top - 2.6 * high {
+        while near > 0 && near + ROW_PIECES > i && pieces[near - 1].top > f.top - 2.6 * high {
             near -= 1
         }
-        while near < pieces.len() && pieces[near].top < f.top + 0.6 * high {
+        while near < pieces.len() && near < i + ROW_PIECES && pieces[near].top < f.top + 0.6 * high {
             let o = pieces[near]
             near += 1
             address = address || o.kind == PII_ADDRESS + 1
@@ -754,6 +757,9 @@ priv fn PiiSheet.may_join(s: PiiSheet, x: PiiLexicon, k: u64) -> bool {
     let known = is_given(w.hash) || is_surname(w.hash)
     (known || !x.is_word(w.hash)) && !x.has(T_NO_NAME, w.hash) && !x.has(T_TITLE, w.hash) && !x.has(T_MONTH, w.hash) && !x.has(T_STATE, w.hash) && !x.has(T_COUNTRY, w.hash) && !x.has(T_FIRM, w.hash) && !(x.has(T_STREET, w.hash) && !known)
 }
+
+/// No name lies over a word, or none before this one.
+const NO_NAME_OVER: u64 = 0xffffffff
 
 /// Makes names whole of which only a word was found, on a page about people: the initial and the unknown words beside it, "T MOUA",
 /// the first name after a comma, "PIERRE-LOUIS, ESTHERLINE", and what stands in brackets, "Bonnie (BJ)".
@@ -866,6 +872,20 @@ pub fn PiiPage.widen_names(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) {
     for h in more {
         hits.push(h)
     }
+    // the names that lie over each word, so that not each has to be held against all: the last of them, and the one before it
+    let over: Vec<u64> = Vec.filled(s.tokens.len() + 1, NO_NAME_OVER)
+    let chain: Vec<(u64, u64)> = []
+    for i in 0..spans.len() {
+        let q = spans[spans.len() - 1 - i]
+        let o = hits[q.0]
+        if o.cells || o.to <= o.from {
+            continue
+        }
+        for k in s.token_at(o.from.to_u64())..s.token_at(o.to.to_u64() - 1) + 1 {
+            chain.push((q.0, over[k]))
+            over[k] = chain.len() - 1
+        }
+    }
     // what lies in another name goes, and the surer of the two tells how sure both are
     let kept: Vec<PiiHit> = []
     for i in 0..hits.len() {
@@ -874,9 +894,12 @@ pub fn PiiPage.widen_names(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) {
         if h.kind == PII_NAME || h.kind == PII_MINOR {
             let from = p.place(h, h.from.to_u64())
             let to = p.place(h, h.to.to_u64() - 1)
-            for q in spans {
+            let at = over[s.token_at(from)]
+            while at != NO_NAME_OVER {
+                let q = chain[at]
+                at = q.1
                 let o = hits[q.0]
-                if q.0 == i || o.cells {
+                if q.0 == i {
                     continue
                 }
                 let inside = o.from.to_u64() <= from && o.to.to_u64() > to

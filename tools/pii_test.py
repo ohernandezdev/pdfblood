@@ -683,6 +683,8 @@ def strict() -> None:
     check("each with its place", [g for k in kept for g in k["groups"] if len(g["boxes"]) != (g.get("numbers") or g.get("words"))], [])
     check("only with the option", "kept" in finds(path), False)
     rows = subprocess.run([BIN, "pii", str(path), "--strict"], capture_output=True, timeout=60).stdout.decode()
+    pin = finds(save("strict-pin.pdf", pages(lines(*person, (30, 660, "The PIN is 4417.")))), "--strict")["kept"]
+    check("a PIN is not said to be nobody's", [g["kept_as"] for k in pin for g in k["groups"] if g.get("numbers")], ["shorter than five figures"])
     check("a line of type kept", [r.split("\t")[0] for r in rows.split("\n") if "\tkept\t" in r], ["page 1"])
     # names that tags have for one another are no text
     tree = [b"<< /Type /StructTreeRoot /K 5 0 R >>", b"<< /Type /StructElem /S /TD /P 4 0 R /ID (node00000035) /A << /O /Table /Headers [(node00000017)] >> /Alt (Tray of Zedwick) >>"]
@@ -698,11 +700,11 @@ def strict() -> None:
 
 def long_words() -> None:
     """One word of many signs, or many short words in a row: the work grows with the letters and not with their square."""
-    for word in ("A-1", "AB-12", "DR.", "N.a.", "A#", "a/A/", "Dr. ", "N@a@", "aB.A.", "NV-", "A1-"):
-        path = save("long-word.pdf", pages(lines((30, 740, "Patient Name: Marisol Vandermeer"), (30, 720, "SSN: 219-09-9998")) + b" BT /F1 .01 Tf 30 700 Td (" + (word * (400_000 // len(word))).encode() + b") Tj ET"))
+    for word, letters in (*((w, 400_000) for w in ("A-1", "AB-12", "DR.", "N.a.", "A#", "a/A/", "Dr. ", "N@a@", "aB.A.", "NV-", "A1-", "Mr-", "Mr - ", "Mr/A.", "Name: ", "Hello-", "Gr*", "To, ", "Date-", "H/")), ("Ms#Roe#", 390_000), ("Hello 1 ", 390_000)):
+        path = save("long-word.pdf", pages(lines((30, 740, "Patient Name: Marisol Vandermeer"), (30, 720, "SSN: 219-09-9998")) + b" BT /F1 .01 Tf 30 700 Td (" + (word * (letters // len(word))).encode() + b") Tj ET"))
         start = time.monotonic()
         code = subprocess.run([BIN, "pii", str(path), "--strict"], capture_output=True, timeout=120).returncode
-        check(f"400,000 letters of {word}", (code in (0, 6), time.monotonic() - start < 8), (True, True))
+        check(f"{letters:,} letters of {word}", (code in (0, 6), time.monotonic() - start < 8), (True, True))
 
 
 def speakers() -> None:
