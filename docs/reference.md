@@ -784,7 +784,7 @@ dates that no rule knows stay, or went as guesses, and those with a scan or a pi
 - The rest of a line closes up behind the mark, so that the gap does not tell how long the text was. `--keep-places` moves nothing, and the mark then shows the width.
 - The information about the document and the tags for accessibility are always left out.
 
-Known faults of 0.5.2: status 6 comes often, also for lists of ordinary terms, whose words are read as
+Known faults of 0.5.3: status 6 comes often, also for lists of ordinary terms, whose words are read as
 names, and a short number can lead to a refusal when the file has the same figures as a measure. In some files a blank between two words of a line that was set anew is lost to the eye.
 
 To choose by hand, let `pii` make a list, take lines out of it, and give it back. The list has places, not values:
