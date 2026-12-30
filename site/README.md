@@ -11,8 +11,8 @@ from npm, compares it with its checksum and puts it into engine/ with
 its licence.
 
 To check the reader, start with an empty browser cache and watch Network.
-The offline cache starts on idle. The sample and optional viewer load
-only when using the demo or the JPEG renderer.
+The offline cache starts on idle. The sample loads with the demo.
+JPEG export, HTML proofs and page thumbnails also load the local viewer.
 After the first result, go offline.
 Switch formats, drop a non-PDF, then drop a PDF and try the sample again.
 Expect a readable error for the non-PDF and local results for both PDFs.
@@ -45,17 +45,19 @@ flag even for dry runs.
 The home page, directories and tools install a service worker on idle.
 Its version covers the public asset manifest, its contents and headers.
 Only fixed URLs from the build are cached. Three viewer assets are cached
-when PDF to JPG first requests them. A document passed from the home page
+when a rendering tool first requests them. A document passed from the home page
 travels as a File to the selected same-origin window. No visitor-supplied
 path, query or document is saved. An open tab can still work without
 persistent storage. Use the root origin on localhost for testing.
 
 The page keeps the trusted worker source and WebAssembly binary as Blobs.
-Each task compiles inside a fresh worker. Stop, timeout (30 seconds) and
+Each WebAssembly task compiles inside a fresh worker. Stop, timeout (30 seconds) and
 completion release that worker, module and heap. The module grows on demand
 up to the wasm32 address space, with 1 GiB for touch or low-memory devices.
-A mixed text and image test at 100 MB reached approximately 1.8 GB with the
-browser. Limit combined input to 100 MB, or 50 MB on small devices without
+In a 100 MB merge test the WASM heap grew to 601 MB. The complete job
+peaked at about 950 MB in Chromium and 1,400 MB in Firefox. WebKit under
+a virtual address space limit could reject much smaller inputs.
+Limit combined input to 100 MB, or 50 MB on small devices without
 a memory hint of at least 4 GiB. Input size alone cannot predict the cost
 of decoding a file. HTML files over 1 MB bypass the editor to avoid layout
 on the main thread. Merge takes up to 50 files to keep keyboard reordering
@@ -70,7 +72,8 @@ The test generates the documents and compares offline downloads with native
 output. Chromium and Firefox simulate offline at the context level. WebKit
 uses a loopback HTTP relay which shuts down completely because protocol
 offline mode also blocks local Blob workers. HTML uses the built-in font on both sides. PDF to JPG uses the
-bundled PDF.js in an isolated worker, and its JPEG dimensions are checked.
+bundled PDF.js in an isolated worker. The test compares ink coverage with
+pdftoppm across the page, allowing for antialiasing and JPEG quality.
 The 1,800 pixel long edge keeps the output canvas below 13 MB. Up to 20
 JPGs or 100 page or picture links keep the download list manageable.
 The table exporter limits the accumulated text to 8 million code units
@@ -117,7 +120,7 @@ by the module and the input are available. The demo accepts 500,000
 UTF-16 code units and stops the worker after 30 seconds per request.
 
 The preview renders the bytes of the download. It uses Mozilla PDF.js
-under Apache-2.0, solely as a viewer for the newly generated PDF.
+under Apache-2.0, also used to draw thumbnails and export JPEGs.
 Copy build/pdf.min.mjs, build/pdf.worker.min.mjs and LICENSE unmodified
 from pdfjs-dist@6.5.438 into viewer/. Load it with the first demo request
 to keep both directions available offline. No external fonts or services.
@@ -143,7 +146,7 @@ a separate test of 44 HTML documents against Chromium.
 The merge queue takes touch, pointer and keyboard input. Its position numbers
 and controls use the same order as the merge request. Size and text proofs
 use returned bytes and never delay the download. Only the first 18 lines or
-2,400 UTF-8 bytes of Markdown are shown to keep the live DOM small.
+2,400 UTF-8 bytes of Markdown or CSV are shown to keep the live DOM small.
 
 A draft of at most 200,000 HTML characters is reprinted in a short-lived
 worker 350 ms after the last edit. This gives rapid typing one print job,

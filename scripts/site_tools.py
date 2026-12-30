@@ -22,7 +22,7 @@ TOOLS = {
     'compress': ('compress input.pdf -o small.pdf',
         ('compress-pdf', 'Compress PDF', 'Make a smaller attachment without lowering photo quality. Compare the sizes before you save a copy.', 'Compress PDF',
          'Will my photos lose detail?', 'This pass keeps image detail. It looks for repeated data and more compact ways to store the same page.',
-         'Why is the size almost the same?', 'Photos may already be compressed. For email, try the command below with --for screen if you can trade some detail for space.'),
+         'Why is the size almost the same?', 'Photos may already be compressed. For a smaller attachment, add --for screen to the desktop command if you can trade some detail for space.'),
         ('comprimir-pdf', 'Comprimir PDF', 'Reduce el peso de un adjunto sin bajar la calidad de las fotos. Compara los tamaños antes de guardar una copia.', 'Comprimir PDF',
          '¿Pierden detalle las fotos?', 'Se conserva el detalle. El programa busca datos repetidos y formas más compactas de guardar la misma página.',
          '¿Por qué apenas cambia el tamaño?', 'Puede que las fotos ya estén comprimidas. Para el correo, añade --for screen al comando si puedes sacrificar algo de detalle.')),
