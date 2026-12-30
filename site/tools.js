@@ -180,6 +180,8 @@ function settings() {
 
 function clearResult() {
   get('binding')?.remove()
+  if (get('screen')) get('screen').hidden = true
+  for (const button of document.querySelectorAll('#terminal button')) button.textContent = tr('Copy', 'Copiar')
   for (const url of downloads.splice(0)) URL.revokeObjectURL(url)
   get('proof').replaceChildren()
   get('result').replaceChildren()
@@ -216,7 +218,13 @@ function finish({ outputs, notes }) {
     const before = sources[0].size
     const after = outputs[0].data.length
     report.push(bytes(before) + ' → ' + bytes(after))
-    if (after >= before) report.push(tr('Keep the original. It is already as small or smaller.', 'Conserva el original. Ya ocupa lo mismo o menos.'))
+    // A saving below one percent rounds away in many file pickers.
+    if (after > before * .99) {
+      get('screen').hidden = false
+      report.push(after >= before
+        ? tr('Keep the original. It is already as small or smaller.', 'Conserva el original. Ya ocupa lo mismo o menos.')
+        : tr('This PDF is already compact. You saved less than 1%.', 'Este PDF ya ocupa poco. El ahorro es inferior al 1 %.'))
+    }
   }
   for (const note of notes) report.push(messages[note])
   statusLine.textContent = report.join(' ')
@@ -478,17 +486,17 @@ for (const name of ['dragover', 'drop']) {
 document.addEventListener('dragleave', event => {
   if (!event.relatedTarget) get('sheet').classList.remove('over')
 })
-get('copy').onclick = async () => {
-  const code = document.querySelector('#terminal code')
+for (const button of document.querySelectorAll('#terminal button')) button.onclick = async () => {
+  const code = button.previousElementSibling
   try {
     await navigator.clipboard.writeText(code.textContent)
-    get('copy').textContent = tr('Copied', 'Copiado')
+    button.textContent = tr('Copied', 'Copiado')
   } catch {
     const range = document.createRange()
     range.selectNodeContents(code)
     getSelection().removeAllRanges()
     getSelection().addRange(range)
-    get('copy').textContent = tr('Selected', 'Seleccionado')
+    button.textContent = tr('Selected', 'Seleccionado')
   }
 }
 

@@ -1,5 +1,5 @@
 """Build the bilingual, static tool pages and their offline worker."""
-from html import escape
+from html import escape, unescape
 import hashlib
 import json
 import os
@@ -251,13 +251,30 @@ def page(tool, es, template):
         choose = tr('Open HTML file', 'Abrir archivo HTML')
         drop = tr('or drop it here', 'o arrástralo aquí')
         accept = '.html,.htm,text/html'
-        sample = ('<style>\n  @page { margin: 20mm }\n  h1 { color: #b80f14 }\n</style>\n'
-                  + tr('<h1>Print order 17</h1>\n<p>40 copies on cream paper.</p>',
-                       '<h1>Pedido 17</h1>\n<p>40 copias en papel crema.</p>'))
+        # Share the actual editable invoice with the press on the home page.
+        source = (OUT / 'index.html').read_text()
+        sample = unescape(re.search(r'<textarea id="html"[^>]*>(.*?)</textarea>', source, re.S)[1]).strip()
+        if es:
+            for word, translation in [
+                ('lang="en"', 'lang="es"'), ('Invoice', 'Factura'), ('"Page "', '"Página "'), ('" of "', '" de "'),
+                ('For:', 'Para:'), ('29 December 2026', '29 de diciembre de 2026'), ('Item', 'Concepto'),
+                ('Quantity', 'Cantidad'), ('Price', 'Precio'), ('Amount', 'Importe'),
+                ('Oak shelf', 'Estante de roble'), ('Brackets, black steel', 'Soportes de acero negro'),
+                ('Fitting, by the hour', 'Montaje por horas'),
+            ]:
+                sample = sample.replace(word, translation)
         editor = f'<div class="drafting"><textarea id="html" aria-label="HTML" spellcheck="false" autocorrect="off" autocomplete="off">{escape(sample)}</textarea><figure id="draft"></figure></div>'
     desktop = 'Poppler' if tool == 'render' else 'pdfblood'
     command = cmd if tool in ('render', 'photo') else 'pdfblood ' + cmd
+    screen = ''
+    if tool == 'compress':
+        tradeoff = tr('Need a smaller attachment? This desktop command can reduce photo detail.',
+                      '¿Necesitas un archivo más pequeño? Este comando puede reducir el detalle de las fotos.')
+        screen = (f'<aside id="screen" hidden><p>{tradeoff}</p>'
+                  f'<div><code>pdfblood compress input.pdf --for screen -o screen.pdf</code>'
+                  f'<button>{tr("Copy", "Copiar")}</button></div></aside>')
     return template.substitute(
+        screen=screen,
         directory=base + catalog_path(es), lang=tr('en', 'es'), title=title, lead=escape(lead), tool=tool, base=base, url=url,
         en=ROOT + path(tool, False), es=ROOT + path(tool, True), schema=json.dumps(schema, ensure_ascii=False),
         other=base + other, language=tr('Español', 'English'), alternate=tr('es', 'en'),

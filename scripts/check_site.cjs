@@ -170,6 +170,8 @@ async function exercise(context, width, cases) {
     const run = page.locator('#run')
     let cover
     if (tool === 'html') {
+      assert.match(await page.inputValue('#html'), /(?:Invoice|Factura) 2026-017/)
+      await page.waitForSelector('#draft:not([aria-busy]) canvas')
       await file.setInputFiles(path.join(out, 'a.html'))
       await page.waitForFunction(source => document.querySelector('#html').value === source, html)
       await page.waitForSelector('#draft canvas')
@@ -273,7 +275,14 @@ async function exercise(context, width, cases) {
       assert.deepEqual(pdfblood('text', target), pdfblood('text', reference))
       assert.deepEqual(qpdf('--show-npages', target), qpdf('--show-npages', reference))
     }
-    if (tool === 'compress') assert.equal(await page.locator('#proof span').textContent(), new Intl.NumberFormat(route.startsWith('/es/') ? 'es' : 'en').format(fs.statSync(target).size) + ' B')
+    if (tool === 'compress') {
+      assert.equal(await page.locator('#proof span').textContent(), new Intl.NumberFormat(route.startsWith('/es/') ? 'es' : 'en').format(fs.statSync(target).size) + ' B')
+      assert.match(status, /already compact|ya ocupa poco/)
+      assert.match(await page.locator('#screen').innerText(), /photo detail|detalle de las fotos/)
+      assert.match(await page.locator('#screen code').innerText(), /--for screen/)
+      await page.locator('#reset').click()
+      assert(await page.locator('#screen').isHidden())
+    }
     if (tool === 'markdown') {
       await page.locator('#reset').click()
       await file.setInputFiles({ name: 'broken.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.6 broken') })
