@@ -169,6 +169,7 @@ function settings() {
 function clearResult() {
   for (const url of downloads.splice(0)) URL.revokeObjectURL(url)
   get('result').replaceChildren()
+  get('sheet').classList.remove('finished')
   get('terminal').hidden = true
   statusLine.textContent = ''
 }
@@ -194,7 +195,8 @@ function error(code) {
 }
 function finish({ outputs, notes }) {
   end(true)
-  const report = [messages.done]
+  get('sheet').classList.add('finished')
+  const report = [merge ? tr(sources.length + ' PDFs joined.', sources.length + ' PDF unidos.') : messages.done]
   if (tool === 'compress') {
     const before = sources[0].size
     const after = outputs[0].data.length
@@ -222,6 +224,28 @@ async function run() {
     if (new Blob([editor.value]).size > maxBytes) return error('large')
   } else if (sources.length < (merge ? 2 : 1)) return error('count')
   const config = settings()
+  if (merge && !calm.matches) {
+    // Animate the visible edges only. Start work immediately.
+    const rect = stack.getBoundingClientRect()
+    const rows = [...stack.children].filter(row => {
+      const box = row.getBoundingClientRect()
+      return box.bottom > rect.top && box.top < rect.bottom
+    })
+    for (const [index, row] of rows.entries()) {
+      const box = row.getBoundingClientRect()
+      const edge = document.createElement('div')
+      edge.className = 'edge'
+      edge.setAttribute('aria-hidden', 'true')
+      get('sheet').append(edge)
+      const y = box.top + box.height / 2 - rect.top - rect.height / 2
+      const anim = edge.animate([
+        { transform: 'translateY(' + y + 'px)', opacity: 1 },
+        { transform: 'translateY(' + index * 3 + 'px) scale(.8)', opacity: .8, offset: .7 },
+        { transform: 'scale(.65)', opacity: 0 }
+      ], { duration: 360, easing: 'ease-out' })
+      anim.onfinish = () => edge.remove()
+    }
+  }
   if (config.values && !Object.keys(config.values).length) return error('badField')
   const id = ++job
   get('input').hidden = reset.hidden = true
@@ -247,8 +271,88 @@ async function run() {
   } catch { error('network') }
 }
 
+const calm = matchMedia('(prefers-reduced-motion: reduce)')
+const stack = get('queue')
+
+// Compare actual row positions. Long file names and a scrolled list must
+// behave like short names. Only the handle captures a touch, never the list.
+function arrange(from, to) {
+  const starts = [...stack.children].map(row => row.getBoundingClientRect().top)
+  starts.splice(to, 0, ...starts.splice(from, 1))
+  const scroll = stack.scrollTop
+  sources.splice(to, 0, ...sources.splice(from, 1))
+  queue()
+  stack.scrollTop = scroll
+  if (!calm.matches) {
+    const rows = [...stack.children]
+    const shifts = rows.map((row, i) => starts[i] - row.getBoundingClientRect().top)
+    rows.forEach((row, i) => {
+      if (shifts[i]) row.animate([{ transform: 'translateY(' + shifts[i] + 'px)' }, { transform: 'none' }],
+        { duration: 200, easing: 'cubic-bezier(.15,.75,.3,1)' })
+    })
+  }
+  stack.children[to].querySelector('.grip').focus({ preventScroll: true })
+  stack.children[to].scrollIntoView({ block: 'nearest' })
+  statusLine.textContent = tr('Moved to position ', 'Movido a la posición ') + (to + 1) + '.'
+}
+
+function handle(row, i) {
+  const grip = document.createElement('button')
+  grip.className = 'grip'
+  grip.type = 'button'
+  grip.onclick = event => {
+    if (!event.detail) row.querySelector('button:not(.grip)').focus()
+  }
+  grip.setAttribute('aria-label', tr('Move file with up and down arrows, position ', 'Mover con las flechas arriba y abajo, posición ') + (i + 1))
+  grip.setAttribute('aria-keyshortcuts', 'ArrowUp ArrowDown')
+  grip.onkeydown = event => {
+    const step = event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0
+    if (!step) return
+    event.preventDefault()
+    if (sources[i + step]) arrange(i, i + step)
+  }
+  grip.onpointerdown = event => {
+    if (!event.isPrimary || event.button !== 0) return
+    event.preventDefault()
+    grip.setPointerCapture(event.pointerId)
+    const start = event.clientY
+    const scroll = stack.scrollTop
+    let at = i
+    row.classList.add('lift')
+    const rows = [...stack.children]
+    const mid = rows.map(item => {
+      const box = item.getBoundingClientRect()
+      return (box.top + box.bottom) / 2
+    })
+    const bounds = stack.getBoundingClientRect()
+    grip.onpointermove = move => {
+      if (move.clientY < bounds.top + 16) stack.scrollTop -= 12
+      if (move.clientY > bounds.bottom - 16) stack.scrollTop += 12
+      const delta = move.clientY - start + stack.scrollTop - scroll
+      row.style.transform = 'translateY(' + delta + 'px) rotate(-1deg)'
+      const next = mid.reduce((best, y, j) => Math.abs(mid[i] + delta - y) < Math.abs(mid[i] + delta - mid[best]) ? j : best, i)
+      if (next === at) return
+      rows[at].classList.remove('before', 'after')
+      at = next
+      if (at !== i) rows[at].classList.add(at < i ? 'before' : 'after')
+    }
+    function finishDrag(commit) {
+      grip.onpointermove = grip.onpointerup = grip.onlostpointercapture = null
+      rows[at].classList.remove('before', 'after')
+      row.classList.remove('lift')
+      if (commit && at !== i) arrange(i, at)
+      else row.style.transform = ''
+    }
+    grip.onpointerup = () => finishDrag(true)
+    grip.onlostpointercapture = () => finishDrag(false)
+  }
+  row.prepend(grip)
+}
+
 function queue() {
   clearResult()
+  get('sheet').classList.toggle('stacked', merge && sources.length > 0)
+  if (merge) choose.textContent = sources.length ? tr('Add PDFs', 'Añadir PDF') : tr('Choose PDFs', 'Elegir archivos PDF')
   get('queue').replaceChildren()
   options.replaceChildren()
   formInputs = []
@@ -265,11 +369,12 @@ function queue() {
         button.onclick = action
         row.append(button)
       }
-      const move = j => {
-        sources.splice(j, 0, ...sources.splice(i, 1))
-        queue()
-        get('queue').children[j].querySelector('button').focus()
-      }
+      const size = document.createElement('small')
+      size.textContent = file.size < 1000 ? bytes(file.size) : new Intl.NumberFormat(document.documentElement.lang,
+        { maximumFractionDigits: 1 }).format(file.size / (file.size < 1e6 ? 1e3 : 1e6)) + (file.size < 1e6 ? ' KB' : ' MB')
+      name.append(size)
+      if (sources.length > 1) handle(row, i)
+      const move = j => arrange(i, j)
       if (i) control('↑', tr('Move up file', 'Subir archivo'), () => move(i - 1))
       if (i + 1 < sources.length) control('↓', tr('Move down file', 'Bajar archivo'), () => move(i + 1))
       control('×', tr('Remove file', 'Quitar archivo'), () => {
@@ -282,7 +387,10 @@ function queue() {
   }
   start.hidden = !editor && sources.length < (merge ? 2 : 1)
   reset.hidden = !sources.length && !editor
-  if (merge && sources.length === 1) statusLine.textContent = messages.count
+  if (merge) {
+    if (sources.length === 1) statusLine.textContent = tr('Add another PDF to join them.', 'Añade otro PDF para unirlos.')
+    if (sources.length > 1) statusLine.textContent = tr('Drag by the handle or use the arrows.', 'Arrastra por el asa o usa las flechas.')
+  }
 }
 
 async function selectFiles(list) {

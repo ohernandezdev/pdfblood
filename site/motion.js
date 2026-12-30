@@ -79,9 +79,10 @@ function drawRace(elapsed, full) {
   }
   if (!full) return
   const label = select('#elapsed')
-  const description = elapsed >= 51
-    ? 'Finish times vs pdfblood (1×), before rounding.'
-    : 'Real-time replay. Finish ratios use unrounded times.'
+  const description = still || paused ? 'Finish times vs pdfblood (1×), before rounding.'
+    : elapsed >= 51 ? 'All done. The first PDF was ready after 0.40 s.'
+    : 'Real-time replay · ' + Math.floor(elapsed) + ' s. PyMuPDF4LLM is on page ' +
+      Math.max(1, lanes[3].painted) + ' of 364.'
   if (label.textContent !== description) label.textContent = description
 }
 select('#restart').onclick = () => {
@@ -414,6 +415,7 @@ const render = {
 // The route is measured again after reflow, including when a file opens.
 const route = [
   ['.art .origin', .72, .92],
+  ['#tools .pick', 1, .5],
   ['.lane canvas', 1, .5],
   ['.vessel i', .5, .5],
   ['.wall canvas', 0, 0],

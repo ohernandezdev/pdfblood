@@ -310,7 +310,7 @@ def build():
 
     # Cache only the site itself. The landing page's optional viewer and sample
     # are still lazy. Update the cache even when only the headers have changed.
-    static = ['style.css', 'tools.css', 'tools.js', 'bleed.svg', 'mark.svg', 'b.svg',
+    static = ['style.css', 'tools.css', 'tools.js', 'grain.svg', 'bleed.svg', 'mark.svg', 'b.svg',
               'page.js', 'intake.js', 'ink.js', 'press.js', 'motion.js', 'invoice.png',
               'engine/tools.js', 'engine/pdfblood.wasm']
     # Only the JPG renderer needs the viewer. Keep it out of other tool downloads.
