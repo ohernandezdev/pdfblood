@@ -109,6 +109,7 @@ blood build pdfblood.htmlstyle.main -o build/style_dump
 python3 tools/style_test.py build/style_dump CHROMIUM PAGE...       # the style of every element beside that in Chromium
 python3 tools/html_compare.py pdfblood CHROMIUM PAGE...             # both prints: how far words are apart, and pictures side by side
 python3 tools/html_own_test.py                                      # the pages of tests/html and the messages, without a browser
+python3 tools/archive_test.py --verapdf verapdf                     # PDF/A, files inside a PDF and invoices; with veraPDF, each file is checked for the kind that it claims
 python3 tools/html_fuzz.py --cases 2000                             # hostile pages
 blood build pdfblood.probe.main -o build/type_probe
 python3 tools/encoding_test.py --indexes build/data-cache --chromium CHROMIUM    # every character of every encoding, and damaged text beside a browser
@@ -118,6 +119,14 @@ python3 tools/html_short.py build/html_short --cases 100000         # very short
 ```
 
 The names of elements, attributes, properties and words have fixed numbers in `src/html_atoms.blood`, which `scripts/gen_html_data.py` writes.
+
+## PDF/A and electronic invoices
+
+`src/archive.blood` has what PDF/A adds to a file: the profile for sRGB, which is made from the numbers of the standard, the metadata, the files inside, and the limits that a page can break.
+What the painter finds against the standard goes into `Painter.lacks` with its page and line, and then nothing is written: no file claims what it does not keep.
+
+`src/xml.blood` reads XML, `src/invoice.blood` an invoice with the rules that it is held to, and `src/invoice_page.blood` looks for its figures on the page. A rule goes in when it is published and sure, under its own name.
+Try a new one beside the validation files of EN 16931 (github.com/ConnectingEurope/eInvoicing-EN16931), on good invoices and on ones made wrong by chance: where only one of the two speaks, look why.
 
 ## Layout of HTML
 

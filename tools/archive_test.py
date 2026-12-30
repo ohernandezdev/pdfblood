@@ -198,6 +198,14 @@ def main() -> None:
         check("what a tagged PDF/A would like to have", done.returncode == 0 and "language" in done.stderr.decode() and "no words" in done.stderr.decode(), done.stderr.decode())
         claims.append(("2a", folder / "wish.pdf"))
 
+        # found with broken pages: nothing to see, and numbers that no paper has
+        for name, body, words in (("empty", "<style>html{display:none}</style>x", b"/StructTreeRoot"), ("far", "<table style='width:9em'><tr><td style='letter-spacing:1e8px'>abc</table><div style='width:4e9px;height:9px;background:red'></div>", b"0.0")):
+            out = folder / f"{name}.pdf"
+            done = run("from-html", "-", "-o", out, "--pdf-a", "3a", "--pdf-ua", data=page(body))
+            pdf = plain(out.read_bytes()) if out.exists() else b""
+            check(f"{name}: keeps what it claims", words in pdf and not re.search(rb"(?<![\d.])\d{11,}(?![\d.])", b"\n".join(pdf.split(b"\n")[1:]) if name == "far" else b""), done.stderr.decode())
+            claims += [("3a", out), ("ua1", out)] if out.exists() else []
+
         # files inside
         (folder / "one.csv").write_bytes(b"a;b\n1;2\n")
         (folder / "zwei ä.bin").write_bytes(bytes(range(256)) * 40)
