@@ -129,7 +129,9 @@ def drawn(data):
         # letters have numbers in the order in which they come, and that is another one with boxes in the margins; the words are compared by themselves
         text = re.sub(rb"\((?:\\.|[^\\)])*\)", b"()", text, flags=re.S)
         lines = re.sub(rb"/[A-Z]\d+", b"/N", text).split(b"\n")
-        pages.append(collections.Counter(line for line in lines if line and line not in (b"q", b"Q") and not line.startswith(b".75 0 0 -.75 0 ")))
+        seen = collections.Counter(line for line in lines if line and line not in (b"q", b"Q") and not line.startswith(b".75 0 0 -.75 0 "))
+        # a stream of its own sets font, colour and pen anew: that they are set counts, not how often
+        pages.append(collections.Counter({line: 1 if line.split(b" ")[-1] in (b"Tf", b"g", b"rg", b"G", b"RG", b"w", b"gs", b"J", b"j", b"d") else n for line, n in seen.items()}))
     return pages
 
 
