@@ -64,13 +64,13 @@ def paper(r, others):
     wide, small, where, step = (500 - gutter * (columns - 1)) / columns, round(size * .8, 2), r.choice([56, 280]), size * lead
     text = set_lines(r, words(r, 450 * count, others), wide, size, hyphens)
     below = set_lines(r, words(r, 160, others), wide, small, hyphens) if notes else []
-    title, pages = r.choice(HEADS), []
+    title, pages, blank = r.choice(HEADS), [], r.choice(["", " "])
     for p in range(count):
         lines = [(56, 765, 8.5, title)] * head + [(where, 30, 8.5, f"Page {p + 1} of {count}")] * foot
         for c in range(columns):
             x, y, low = round(56 + c * (wide + gutter), 2), 735 - (shift if c % 2 else 0), 60 + (8 * size if notes else 0)
             while y > low and text:
-                lines.append((x, round(y, 2), size, text.pop(0)))
+                lines.append((x, round(y, 2), size, text.pop(0) + blank))
                 y -= step * (1.5 if r.random() < .04 else 1)
             y = low - size
             while notes and y > 45 and below:

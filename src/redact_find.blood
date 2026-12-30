@@ -1302,6 +1302,13 @@ pub fn line_runs_of(chars: [Char], some: Vec<u32>) -> LineRuns {
 /// `gap` is the part of the size from which on another run begins.
 @inline(never)
 pub fn runs_with_gap(chars: [Char], some: Vec<u32>, gap: f64) -> LineRuns {
+    runs_over_blanks(chars, some, gap, [])
+}
+
+/// The same with the text of the page: then a blank is a part of the gap. Word processors end each line with one, which reaches into the room between two
+/// columns.
+@inline(never)
+priv fn runs_over_blanks(chars: [Char], some: Vec<u32>, gap: f64, text: [u8]) -> LineRuns {
     let out = LineRuns {}
     let list: Vec<u32> = []
     for i in some {
@@ -1352,14 +1359,15 @@ pub fn runs_with_gap(chars: [Char], some: Vec<u32>, gap: f64) -> LineRuns {
             out.members.push(i)
             let r = out.runs[last - 1]
             r.to = out.members.len().to_u32()
-            r.end = std.f64.max(r.end, x1)
+            let blank = c.len == 1 && c.at.to_u64() < text.len() && text[c.at.to_u64()] == ' ' && r.to > r.from + 1
+            r.end = if blank { r.end } else { std.f64.max(r.end, x1) }
             // the line is that of its larger letters
             if em_of(c) > r.size * 1.05 {
                 r.size = em_of(c)
                 r.base = across
             }
             out.runs[last - 1] = r
-            end = std.f64.max(end, x1)
+            end = if blank { end } else { std.f64.max(end, x1) }
         }
         line += 1
         from = to
@@ -1388,7 +1396,7 @@ pub fn marked_orders(page: PageContent, lines: LineRuns, marks: Vec<Box4>) -> Pa
         }
     }
     // narrow columns stand closer to each other than the words of some lines, so the way down is gone twice
-    let cells = runs_with_gap(chars, across, NARROW_GAP)
+    let cells = runs_over_blanks(chars, across, NARROW_GAP, page.text.view_of())
     // where columns stand closer than a gap in a line, a line over both would be left out on the way down
     let out = PageOrders { lists: [drawn, across, down_columns(with_gutters(cells, true, marks))] }
     if cells.runs.len() > lines.runs.len() {
@@ -1460,12 +1468,17 @@ priv fn with_gutters(cells: LineRuns, wide_too: bool, marks: Vec<Box4>) -> LineR
         let wide = r.start - cells.runs[i - 1].end > COLUMN_GAP * r.size && !gone
         let marked = line > 0 && has_mark(cells, firsts[line - 1], firsts[line], cells.runs[i - 1].end, r) || line + 1 < firsts.len() && has_mark(cells, firsts[line + 1], if line + 2 < firsts.len() { firsts[line + 2] } else { cells.runs.len() }, cells.runs[i - 1].end, r)
         let same: u64 = 0
+        let crossed: u64 = 0
         for other in (if line > GUTTER_REACH { line - GUTTER_REACH } else { 0 })..std.num.min(firsts.len(), line + GUTTER_REACH + 1) {
             let end = if other + 1 < firsts.len() { firsts[other + 1] } else { cells.runs.len() }
             if other != line && has_gap(cells, firsts[other], end, cells.runs[i - 1].end, r) {
                 same += 1
+            } else if other != line && !wide && goes_over(cells, firsts[other], end, (cells.runs[i - 1].end + r.start) * 0.5, r) {
+                crossed += 1
             }
         }
+        // in stretched lines gaps stand over each other by chance, and other lines go on over them; a heading over both columns is one line
+        same = if crossed > 1 && 2 * crossed > same { 0 } else { same }
         // a wide gap with nothing like it near is a place that something was taken from, or a form's: its line is one. But the last line of a column can
         // stand by itself beside a long one
         let p = cells.runs[i - 1]
@@ -1527,6 +1540,17 @@ priv fn ends_columns(cells: LineRuns, firsts: Vec<u64>, line: u64, r: LineRun) -
         before += if left { 1 } else { 0 }
     }
     before >= GUTTER_LINES
+}
+
+/// Whether one of the runs `from..to` stands where `x` is.
+priv fn goes_over(cells: LineRuns, from: u64, to: u64, x: f64, r: LineRun) -> bool {
+    for i in from..to {
+        let q = cells.runs[i]
+        if q.direction == r.direction && q.start < x && q.end > x {
+            return true
+        }
+    }
+    false
 }
 
 /// Whether a raised number fills the gap between `start` and `r`: the mark of a note, which has a line of its own.
@@ -2536,7 +2560,7 @@ priv fn TextLetters.again(l: TextLetters) -> TextLetters {
 @inline(never)
 pub fn PageEnds.add_reading(mut e: PageEnds, r: OtherReading) {
     let lines = line_runs(r.page.chars.view_of())
-    let cells = runs_with_gap(r.page.chars.view_of(), lines.members, NARROW_GAP)
+    let cells = runs_over_blanks(r.page.chars.view_of(), lines.members, NARROW_GAP, r.page.text.view_of())
     let own = page_ends(r.page, lines, texts_of_page(r.page, with_gutters(cells, false, [])))
     for f in 0..own.flows.len() {
         for k in 0..own.flows[f].first.len() {
