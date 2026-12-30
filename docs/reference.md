@@ -826,7 +826,7 @@ So a warning that a width stands in the file can be trusted, and that there is n
 - A text under an `--area` goes from that place only. Name it with `--text-file` too when it stands elsewhere.
 - The new file has no tags, so screen readers have less to go by.
 - A text that is found nowhere is said in a warning, by its number in the list. The file is written all the same, and the status is 0, unless both words of a name stand near each other.
-- When common words are removed, those that stay can come to stand beside each other and read like a removed text. Then nothing is written, for the proof cannot tell. The message says which text it is, by its number or its kind, and where it stands, as an `--area` that lets the file be written.
+- When common words are removed, those that stay can come to stand beside each other and read like a removed text. Then the page is set anew without moving anything, and what still reads so goes as well. Where that does not help, as in a drawing beside the pages, nothing is written; the message says which text it is, by its number or its kind, and where it stands.
 - Two people who are named together can lose more than they should: the surname at the end of one line and the first name on the next may be two. Where a list is long and its names are words, look at the marks.
 
 **Before you send it**
