@@ -174,7 +174,10 @@ pub struct PageContent {
     /// And how much was painted before it.
     char_times: Vec<u32> = []
     /// And what it is painted with.
-    char_inks: Vec<PaintInk> = []
+    char_inks: Vec<u16> = []
+    /// The inks that those are the places of, the first for one that nobody can tell; and their places.
+    inks: Vec<PaintInk> = []
+    ink_places: Map<u64, u16> = []
     /// Masks through which something is painted that would hide all under it, by their places in `asides`, from 1.
     mask_lists: Vec<Vec<u32>> = []
     /// Where `sh` paints.
@@ -867,7 +870,7 @@ priv fn Interpreter.glyphs(mut it: Interpreter, font: Font, m: Matrix, data: [u8
                 page.shows.push(it.shown)
                 page.char_clips.push(s.clip)
                 page.char_times.push(page.time() - 1)
-                page.char_inks.push(it.letter_ink(s))
+                page.add_ink(it.letter_ink(s))
             }
             if it.says && s.mask + s.outer != 0 {
                 it.see_through(mut page, box)
@@ -1155,6 +1158,7 @@ priv fn Interpreter.outline(it: Interpreter, g: PageGeometry, even: bool) -> Dra
 
 /// Something narrower or lower than this, in points, hides no letter.
 const LEAST_COVER: f64 = 4.0
+const MOST_TINT_POINTS: u64 = 50_000
 /// A stroke of no width is as thin as a printer can draw it.
 const HAIR_LINE: f64 = 0.05
 
@@ -1175,8 +1179,15 @@ priv fn Interpreter.note_covering(it: Interpreter, mode: u8, first: u64, mut pag
         }
         let mixed = it.what_mixes(mut page, stroke)
         let hides = mixed != 0 || it.state.hides(stroke)
+        let many = it.path.len() + 7 * it.curves.len() > MOST_TINT_POINTS
+        if many && stroke && wide < LEAST_COVER {
+            // a thin line of so many points is a drawing, and no letter is lost under it
+            continue
+        }
         if hides || it.ink_of(stroke).solid > 0 {
-            let one = Covering { outline: it.outline(page.geometry, it.even), wide: if stroke { std.f64.max(wide, HAIR_LINE) } else { 0.0 }, gaps: if stroke { it.state.dashed } else { it.state.patterned }, clip: it.state.clip, after: page.chars.len().to_u32(), over: first.to_u32(), drawn: page.drawn.len().to_u32(), time: page.time() - (page.shapes.len() - first).to_u32(), thin: if stroke { wide < LEAST_COVER } else { !large }, mixed, white: it.state.paint & (if stroke { PAINT_STROKE_WHITE } else { PAINT_FILL_WHITE }) != 0, ink: it.ink_of(stroke) }
+            // what is drawn of so many points is no ground for letters: its box is kept, and that nobody can tell its colour
+            let long = many && !hides
+            let one = Covering { outline: if long { path_of_box(box) } else { it.outline(page.geometry, it.even) }, wide: if stroke { std.f64.max(wide, HAIR_LINE) } else { 0.0 }, gaps: if stroke { it.state.dashed } else { it.state.patterned }, clip: it.state.clip, after: page.chars.len().to_u32(), over: first.to_u32(), drawn: page.drawn.len().to_u32(), time: page.time() - (page.shapes.len() - first).to_u32(), thin: if stroke { wide < LEAST_COVER } else { !large }, mixed, white: it.state.paint & (if stroke { PAINT_STROKE_WHITE } else { PAINT_FILL_WHITE }) != 0, ink: if long { PaintInk { colour: 0 } } else { it.ink_of(stroke) } }
             if hides {
                 page.coverings.push(one)
             } else {
@@ -1235,8 +1246,29 @@ pub fn PageContent.note_strangers(mut page: PageContent, but: u64) {
         page.shows.push(0)
         page.char_clips.push(0)
         page.char_times.push(page.time())
-        page.char_inks.push(PaintInk { colour: 0 })
+        page.add_ink(PaintInk { colour: 0 })
     }
+}
+
+/// Notes the ink of the next character. A page has few of them, and can have millions of characters.
+@inline(never)
+pub fn PageContent.add_ink(mut page: PageContent, ink: PaintInk) {
+    if page.inks.len() == 0 {
+        page.inks.push(PaintInk { colour: 0 })
+    }
+    let key = ink.colour.to_u64() << 16 | ink.solid.to_u64() << 1 | (if ink.darkens { 1 } else { 0 })
+    let at = page.ink_places.lookup(key) ?? 0
+    if at == 0 && ink.colour != 0 && page.inks.len() < 0xffff {
+        at = page.inks.len().to_u16()
+        page.inks.push(ink)
+        page.ink_places.insert(key, at)
+    }
+    page.char_inks.push(at)
+}
+
+/// What a character is painted with.
+pub fn PageContent.ink_of(page: PageContent, i: u64) -> PaintInk {
+    if i < page.char_inks.len() { page.inks[page.char_inks[i].to_u64()] } else { PaintInk { colour: 0 } }
 }
 
 /// Puts a character in the place of one before it, with all that is kept beside it.

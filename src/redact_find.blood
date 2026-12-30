@@ -1056,6 +1056,12 @@ pub struct PageOrders {
 }
 
 const MOST_KEPT_LETTERS: u64 = 1_000_000
+/// The letters of a page that are searched, in bytes: a page of a book has a few thousand.
+pub const MOST_PAGE_LETTERS: u64 = 16_000_000
+
+pub fn too_many_letters() -> PdfError {
+    PdfError.new(.LimitExceeded, "a page of this file says more than is searched, so nobody can say what is in the rest")
+}
 
 /// Reads the letters of all the orders, for more than one search in them.
 @inline(never)
@@ -1692,6 +1698,13 @@ const WIDE_SPACE: f64 = 0.7
 @inline(never)
 pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
     l.clear()
+    if page.text.len() > MOST_KEPT_LETTERS && order.len() >= page.chars.len() {
+        // room for all at once, and not twice that
+        l.codes = Vec.with_capacity(page.text.len())
+        l.owners = Vec.with_capacity(page.text.len())
+        l.starts = Vec.with_capacity(page.text.len())
+        l.marks = Vec.with_capacity(page.text.len())
+    }
     let have = false
     // the gap between the two characters before
     let usual = 0.0
@@ -2364,9 +2377,7 @@ priv fn PageEnds.flow_lines(e: PageEnds, page: PageContent, list: Vec<u32>, foot
             if foot {
                 members.reverse()
             }
-            let l = TextLetters {}
-            order_letters(page, members, mut l)
-            l.name_owners(members)
+            let l = end_letters(page, members, foot)
             if l.codes.len() > 0 {
                 out.push((e.lines.of[members[0].to_u64()], l))
             }
@@ -2375,11 +2386,37 @@ priv fn PageEnds.flow_lines(e: PageEnds, page: PageContent, list: Vec<u32>, foot
         if out.len() >= END_LINES * 2 {
             break
         }
-        if i < MARK_PIECE {
+        if i < MARK_PIECE && members.len() < END_CHARS {
             members.push(i)
         }
     }
     out
+}
+
+/// So much of a line is looked at when a text goes on over the end of a page: characters, and bytes of what they say.
+const END_CHARS: u64 = 600
+const END_BYTES: u64 = 4000
+
+/// The letters at the end of a page's last line, or at the beginning of its first one.
+@inline(never)
+priv fn end_letters(page: PageContent, given: Vec<u32>, foot: bool) -> TextLetters {
+    let members: Vec<u32> = []
+    let bytes: u64 = 0
+    for k in 0..given.len() {
+        let i = given[if foot { given.len() - 1 - k } else { k }]
+        bytes += char_text(page, i.to_u64()).len()
+        if bytes > END_BYTES {
+            break
+        }
+        members.push(i)
+    }
+    if foot {
+        members.reverse()
+    }
+    let l = TextLetters {}
+    order_letters(page, members, mut l)
+    l.name_owners(members)
+    l
 }
 
 /// The runs at the head or the foot of a page, the outermost first.
@@ -2397,10 +2434,9 @@ priv fn end_lines(page: PageContent, lines: LineRuns, foot: bool) -> Vec<(u32, T
         if r.direction != 0 && lines.runs[order[0]].direction == 0 {
             continue
         }
-        let members = lines.members.view_of()[r.from.to_u64()..r.to.to_u64()].to_vec()
-        let l = TextLetters {}
-        order_letters(page, members, mut l)
-        l.name_owners(members)
+        let (from, to) = (r.from.to_u64(), r.to.to_u64())
+        let members = lines.members.view_of()[(if foot && to - from > END_CHARS { to - END_CHARS } else { from })..(if !foot && to - from > END_CHARS { from + END_CHARS } else { to })].to_vec()
+        let l = end_letters(page, members, foot)
         if l.codes.len() > 0 {
             out.push((r.line, l))
         }
