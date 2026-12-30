@@ -45,13 +45,24 @@ function sheet(c,x,y,w,h,color,fold = .21) {
 const lanes = all('.lane').map((lane,i) => ({
   seconds: Number(lane.dataset.seconds),
   count: lane.querySelector('strong'),
+  watch: lane.querySelector('small'),
   rail: all('#rail b')[i],
+  clock: all('#rail small')[i],
+  row: all('#rail a span')[i],
   c: lane.querySelector('canvas').getContext('2d'),
   painted: -1
 }))
 function drawRace(elapsed, full) {
   for (const [i,lane] of lanes.entries()) {
     const n = Math.floor(364 * clamp(elapsed / lane.seconds))
+    const done = elapsed >= lane.seconds
+    // Do not round up to a finish before the last page arrives.
+    const stamp = (done ? lane.seconds : (Math.floor(elapsed * 100) / 100).toFixed(2)) + ' s'
+    if (lane.clock.textContent !== stamp) {
+      lane.clock.textContent = stamp
+      lane.row.classList.toggle('running', !done)
+    }
+    if (full && lane.watch.textContent !== stamp) lane.watch.textContent = stamp
     if (lane.rail.textContent !== String(n)) lane.rail.textContent = n
     if (!full || n === lane.painted) continue
     lane.count.textContent = n
@@ -67,10 +78,9 @@ function drawRace(elapsed, full) {
   }
   if (!full) return
   const label = select('#elapsed')
-  const description = still || paused ? 'Time to finish, in seconds.' : elapsed >= 51
-    ? 'All done. You could have left after 0.44 s.'
-    : (raceStart ? 'On the clock' : 'You’ve been here for') + ' ' + Math.floor(elapsed) +
-      ' s. PyMuPDF4LLM is on page ' + Math.max(1,lanes[3].painted) + '.'
+  const description = elapsed >= 51
+    ? 'Finish times compared with pdfblood (1×).'
+    : 'Real-time replay. Final times relative to pdfblood (1×).'
   if (label.textContent !== description) label.textContent = description
 }
 select('#restart').onclick = () => {
@@ -457,7 +467,7 @@ function tick(time) {
   const delta = lastFrame ? (time-lastFrame)/1000 : 0
   lastFrame = time
   const drops = []
-  drawRace((time-raceStart)/1000,visible.has('proof'))
+  drawRace(Math.max(0,time-raceStart)/1000,visible.has('proof'))
   for (const id of visible) {
     const t = (clocks.get(id) || 0)+delta
     clocks.set(id,t)
