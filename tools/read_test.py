@@ -233,7 +233,7 @@ def main() -> None:
     p = subprocess.run([BIN, "read", long], capture_output=True, text=True, timeout=30, env={"PDFBLOOD_COMMAND": "npx -y pdfblood"})
     check("command name of a launcher", "<!-- next: npx -y pdfblood read " in p.stdout, p.stdout[-300:])
 
-    print(f"read tests: {cli_test.passed} passed")
+    print(f"read tests: {cli_test.checks} passed")
 
 
 if __name__ == "__main__":

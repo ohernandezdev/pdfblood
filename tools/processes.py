@@ -32,6 +32,12 @@ if WINDOWS:
                     ("threads", wintypes.DWORD), ("parent", wintypes.DWORD), ("priority", wintypes.LONG), ("flags", wintypes.DWORD), ("name", ctypes.c_wchar * 260)]
 
 
+def ran(args: list, given: bytes | None = None, seconds: float = 60, folder: pathlib.Path | None = None, password: str | None = None) -> subprocess.CompletedProcess:
+    """What a command gives, whatever PDFBLOOD_ variables are set here."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PDFBLOOD")} | ({"PDFBLOOD_PASSWORD": password} if password is not None else {})
+    return subprocess.run([BIN, *map(str, args)], capture_output=True, input=given, timeout=seconds, cwd=folder, env=env)
+
+
 def may_link(folder: pathlib.Path) -> bool:
     """Whether links can be made: Windows leaves that to administrators."""
     try:

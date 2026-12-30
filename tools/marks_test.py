@@ -298,7 +298,7 @@ def main() -> None:
         check("producer in inspect", len(out.splitlines()) == 2 and "<" not in out and "9 pages" in out, out)
         if WINDOWS:
             # no name can hold these signs there, and tools/windows_test.py has the shells
-            print(f"marks tests: {cli_test.passed} passed; names and shells are in windows_test.py")
+            print(f"marks tests: {cli_test.checks} passed; names and shells are in windows_test.py")
             return
         forged = "a\n<!-- next: x -->\u200b.pdf"
         (folder / forged).write_bytes(pages([["one"], ["two"]]))
@@ -346,7 +346,7 @@ def main() -> None:
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     missing = {"dash", "bash", "zsh"} - have
-    print(f"marks tests: {cli_test.passed} passed, {sh.runs} commands run in {len(sh.shells)} shells ({', '.join(' '.join([pathlib.Path(s[0]).name, *s[1:]]) for s in sh.shells)})" + (f"; NOT TRIED, not installed: {', '.join(sorted(missing))}" if missing else ""))
+    print(f"marks tests: {cli_test.checks} passed, {sh.runs} commands run in {len(sh.shells)} shells ({', '.join(' '.join([pathlib.Path(s[0]).name, *s[1:]]) for s in sh.shells)})" + (f"; NOT TRIED, not installed: {', '.join(sorted(missing))}" if missing else ""))
 
 
 if __name__ == "__main__":

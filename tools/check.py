@@ -9,6 +9,7 @@ changed file asks for.
     scripts/check.sh --verdict NAME            what came of all of them
 
     --threads 10 --memory 10     what the steps may take together
+    --stop                       ends with the first step that fails, and begins with the quick ones
     --seconds 280                begins no step that would not end in this time
 
 Each step has a folder of its own for what it writes, outside the repository, and leaves its status in build/check/NAME. The verdict is made
@@ -49,6 +50,8 @@ class Step:
     needs: str = "build"
     # no two steps with the same word here run together
     alone: str = ""
+    # left out where these run, which check the same and more
+    unless: str = ""
 
     def argv(self) -> list[str]:
         words = shlex.split(self.command)
@@ -82,7 +85,7 @@ STEPS = [
     Step("cases", "tools/cases.py", CODE, 3),
     Step("completions", "tools/completions_test.py", CODE, 4),
     Step("readme", "tools/readme_test.py", CODE + " readme", 2),
-    Step("cli", "tools/cli_test.py", "cli reading", 58, 1.5, 1),
+    Step("cli", "tools/cli_test.py", "cli reading", 25, 4, 2),
     Step("marks", "tools/marks_test.py", "cli reading", 15, 1.5),
     Step("read", "tools/read_test.py", "reading", 2),
     Step("links", "tools/links_test.py", "reading links", 3),
@@ -103,15 +106,15 @@ STEPS = [
     Step("images", "tools/images_test.py", "images", 3),
     Step("forms", "tools/forms_test.py", "forms", 3),
     Step("imgfuzz", "tools/images_forms_fuzz.py --cases 2000", "images forms", 4, 4),
-    Step("lock", "tools/lock_test.py", "lock", 41, 4, 1),
+    Step("lock", "tools/lock_test.py", "lock", 20, 4, 1),
     Step("compress", "tools/compress_test.py", "compress", 6, 4, 1),
     # personal data
-    Step("pii", "tools/pii_test.py", "pii", 46),
+    Step("pii", "tools/pii_test.py --jobs 4", "pii", 30, 4, 2),
     Step("make", "tools/pii_make.py --documents 150 --least 0.94", "pii", 2, 2),
     Step("ledger", "tools/pii_ledger.py", "pii", 2, 2),
     Step("pfuzz", "tools/pii_fuzz.py --cases 1500", "pii", 31, 4, 1, "build pii_trace"),
-    *(Step(f"long{k}", f"tools/pii_long.py --part {k}/4 --jobs 2", "pii", 190, 2) for k in range(1, 5)),
-    Step("redact", "tools/redact_test.py", "redact", 62),
+    *(Step(f"long{k}", f"tools/pii_long.py --part {k}/6 --jobs 2", "pii", 100, 2) for k in range(1, 7)),
+    Step("redact", "tools/redact_test.py --jobs 4", "redact", 22, 4, 1),
     Step("attacks", "tools/redact_attacks.py --people 40", "redact", 11, 2),
     Step("rpages", "tools/redact_pages.py --cases 600", "redact", 12, 2),
     Step("rpapers", "tools/redact_papers.py --papers 1500", "redact", 55, 2),
@@ -125,13 +128,13 @@ STEPS = [
     # damaged and hostile files
     Step("fuzz", "tools/fuzz.py --cases 8000", "reading", 25, 4, 1),
     Step("fuzzlinks", "tools/fuzz.py --links --cases 2000", "reading links", 5, 4),
-    *(Step(f"bombs{k}", f"tools/hostile.py --part bombs --share {k}/6 {{commands}}", "reading pii redact", 110, 1, 1) for k in range(1, 7)),
-    Step("osfuzz", "tools/hostile.py --part oss-fuzz {commands}", "reading pii redact", 2, 1.5),
+    *(Step(f"bombs{k}", f"tools/hostile.py --part bombs --share {k}/3 --jobs 3 {{commands}}", "reading pii redact", 70, 3, 2) for k in range(1, 4)),
+    Step("osfuzz", "tools/hostile.py --part oss-fuzz --jobs 2 {commands}", "reading pii redact", 2, 2),
     Step("small", "tools/hostile.py --part small", "reading", 18, 1.5, 2),
-    Step("pictures", "tools/hostile.py --part pictures --mutants 2", "reading", 30, 2, 1.5),
-    Step("annotations", "tools/hostile.py --part annotations --mutants 2", "reading", 55, 1.5, 1),
-    Step("cuts", "tools/hostile.py --part cuts --mutants 2", "reading", 8, 1.5),
-    Step("smaller", "tools/hostile.py --part smaller --mutants 2", "compress", 75, 2, 2),
+    Step("pictures", "tools/hostile.py --part pictures --mutants 2 --jobs 3", "reading", 15, 3, 1.5),
+    Step("annotations", "tools/hostile.py --part annotations --mutants 2 --jobs 3", "reading", 20, 3, 1.5),
+    Step("cuts", "tools/hostile.py --part cuts --mutants 2 --jobs 3", "reading", 4, 3),
+    Step("smaller", "tools/hostile.py --part smaller --mutants 2 --jobs 3", "compress", 30, 3, 2),
 ]
 
 # Everything: what all commands share, and any file that is not named below.
@@ -188,6 +191,8 @@ SOURCES = [
 ]
 # These start what the others do, so that they use all of it.
 STARTERS = {"src/main.blood", "src/wasm.blood", "src/cli.blood", "src/run.blood", "src/pipeline.blood", "src/edit.blood", "src/edit_run.blood", "src/help_table.blood", "src/completions.blood"}
+# Tests that are started by hand: no step has them.
+BY_HAND = "cjk_test encoding_test extract_test image_test jpeg_test paint_test shape_test style_test subset_test type_test vary_test webp_test windows_test woff_test".split()
 # Which commands the bombs try for an area; for everything, all.
 COMMANDS = {"pii": "pii", "redact": "redact", "reading": "text markdown words tables info inspect read"}
 
@@ -225,13 +230,13 @@ def chosen(files: list[str]) -> tuple[dict[str, str], str]:
             # the runner itself, and one that is gone or new to every step
             asked = [s for s in STEPS if m[1] in tools_of(s)]
             if m[1] == "check":
-                return {s.name: file for s in STEPS}, ""
+                return dict.fromkeys(every_step(), file), ""
         elif file in ("tools/expected.json", "tools/corpus.sha256", "tools/html_tree.sha256"):
             asked = [s for s in STEPS if "reading" in s.areas.split() or s.name == "tree"]
         else:
             areas = areas_of(file)
             if ALL in areas.split():
-                return {s.name: file for s in STEPS}, ""
+                return dict.fromkeys(every_step(), file), ""
             asked = [s for s in STEPS if set(s.areas.split()) & set(areas.split())]
             for area in areas.split():
                 commands.update(dict.fromkeys(COMMANDS.get(area, "").split()))
@@ -242,7 +247,13 @@ def chosen(files: list[str]) -> tuple[dict[str, str], str]:
     return with_needs(steps), ",".join(commands)
 
 
+def every_step() -> list[str]:
+    names = [s.name for s in STEPS]
+    return [s.name for s in STEPS if not s.unless or not set(s.unless.split()) <= set(names)]
+
+
 def with_needs(steps: dict[str, str]) -> dict[str, str]:
+    steps = {n: why for n, why in steps.items() if not (rest := next(s.unless for s in STEPS if s.name == n)) or not set(rest.split()) <= set(steps)}
     by_name = {s.name: s for s in STEPS}
     todo = list(steps)
     while todo:
@@ -299,11 +310,14 @@ def look() -> int:
     wrong = [f"{user} uses {', '.join(names[:4])} of {file}, whose row lacks {own}" for (user, file, own), names in lacks.items()]
     names = [s.name for s in STEPS]
     wrong += [f"two steps {n}" for n in {n for n in names if names.count(n) > 1}]
+    wrong += [f"{s.name} is left out for {n}, which is no step" for s in STEPS for n in s.unless.split() if n not in names]
     wrong += [f"{s.name} needs {n}, which is no step before it" for s in STEPS for n in s.needs.split() if n not in names[: names.index(s.name)]]
     known = {a for s in STEPS for a in s.areas.split()}
     wrong += [f"no step has the area {a}" for _, areas in SOURCES for a in areas.split() if a != ALL and a not in known]
-    tracked = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True).stdout.split("\n")
+    tracked = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard"], cwd=ROOT, capture_output=True, text=True).stdout.split("\n")
     wrong += [f"no file is {p}" for patterns, _ in SOURCES for p in patterns.split() if not any(fnmatch.fnmatchcase(f, p) for f in tracked)]
+    run = set(BY_HAND).union(*(tools_of(s) for s in STEPS))
+    wrong += [f"no step runs {p.relative_to(ROOT)}" for p in sorted((ROOT / "tools").glob("*_test.py")) if p.stem not in run]
     for w in wrong[:80]:
         print("FAIL", w)
     print(f"table: {len(STEPS)} steps, {len(sources)} sources, {len(sources) - len(small)} of them for every step; {len(wrong)} rows to mend")
@@ -368,10 +382,12 @@ def alive(pid: int) -> bool:
 
 
 class Run:
-    def __init__(self, folder: pathlib.Path, plan: dict, threads: float, memory: float, seconds: float) -> None:
+    def __init__(self, folder: pathlib.Path, plan: dict, threads: float, memory: float, seconds: float, stop: bool) -> None:
         self.folder, self.plan, self.threads, self.memory = folder, plan, threads, memory
         # no step begins that would not end before this
         self.last = time.monotonic() + seconds
+        # end with the first that fails, and begin with the quick ones
+        self.stop, self.failed = stop, False
         self.steps = {n: next(s for s in STEPS if s.name == n) for n in plan["steps"]}
         self.running: dict[int, tuple[Step, float, pathlib.Path]] = {}
         # as long as these are kept, nobody but `go` asks for the status of a process
@@ -397,13 +413,16 @@ class Run:
             busy = {self.steps[n].alone for n, b in begun.items() if b and not self.result(n)}
             threads = self.threads - sum(s.threads for s, _, _ in self.running.values())
             memory = self.memory - sum(s.memory for s, _, _ in self.running.values())
-            for s in sorted(self.steps.values(), key=lambda s: -self.weight(s)):
+            for s in sorted(self.steps.values(), key=lambda s: s.seconds if self.stop and not self.is_needed(s) else -self.weight(s) - 1e6 * self.stop):
                 if begun[s.name] or s.alone and s.alone in busy or time.monotonic() + 1.5 * s.seconds > self.last:
                     continue
                 if not all((r := self.result(n)) and r["status"] == 0 for n in s.needs.split()):
                     continue
                 # one that asks for more than there is runs by itself
                 if self.running and (s.threads > threads or s.memory > memory):
+                    if self.stop:
+                        # it waits for room, and no longer one goes before it
+                        break
                     continue
                 write(self.folder / f"{s.name}.begun", {"pid": os.getpid()})
                 return s
@@ -412,6 +431,9 @@ class Run:
     def weight(self, step: Step) -> float:
         """The time from its start to the end of the last one that waits for it."""
         return step.seconds + max((self.weight(s) for s in self.steps.values() if step.name in s.needs.split()), default=0)
+
+    def is_needed(self, step: Step) -> bool:
+        return any(step.name in s.needs.split() for s in self.steps.values())
 
     def waits(self) -> bool:
         """Whether a step can still come: one that has not begun, and whose needs are done, or at work in a process that lives."""
@@ -459,6 +481,7 @@ class Run:
             shutil.rmtree(own, ignore_errors=True)
             print(f"ok    {s.name:12} {took:4.0f} s  {said}", flush=True)
         else:
+            self.failed = True
             print(f"FAIL  {s.name:12} {took:4.0f} s  status {status}; {log.relative_to(ROOT)}, files in {own}", flush=True)
             print("\n".join("      " + line[:300] for line in [*lines[-15:], *([why] if why else [])]), flush=True)
 
@@ -476,6 +499,13 @@ class Run:
         for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             signal.signal(number, stop)
         while True:
+            if self.stop and self.failed:
+                for pid in list(self.running):
+                    os.killpg(pid, signal.SIGKILL)
+                    self.running.pop(pid)
+                    self.started.pop(pid).wait()
+                shutil.rmtree(self.scratch, ignore_errors=True)
+                break
             while s := self.claim():
                 self.start(s)
             if not self.running and not self.waits():
@@ -505,7 +535,7 @@ def verdict(folder: pathlib.Path, others: bool = False) -> int:
     now, wrong, waits = sources_now(), [], []
     if plan["sources"] != now:
         wrong.append(f"the sources are others than when the plan was made: {told(plan['sources'])} then, {told(now)} now")
-    if plan["kind"] == "full" and set(plan["steps"]) != {s.name for s in STEPS}:
+    if plan["kind"] == "full" and plan["steps"] != every_step():
         wrong.append("the plan is not that of the table")
     programs = {}
     for name in plan["steps"]:
@@ -553,6 +583,7 @@ def main() -> int:
     p.add_argument("--threads", type=float, default=min(10, os.cpu_count() or 1))
     p.add_argument("--memory", type=float, default=10, help="GB")
     p.add_argument("--seconds", type=float, default=float("inf"), help="begin no step that would not end in this time; with --share another can go on")
+    p.add_argument("--stop", action="store_true", help="end with the first step that fails; the quick ones begin")
     p.add_argument("--look", action="store_true", help="compare the table with the sources")
     a = p.parse_args()
     if a.look:
@@ -573,7 +604,7 @@ def main() -> int:
         steps = with_needs(dict.fromkeys(a.only.split(","), "asked for"))
         kind, why = "only", "hand"
     else:
-        steps = {s.name: "every step" for s in STEPS}
+        steps = dict.fromkeys(every_step(), "every step")
     if a.plan:
         for name, reason in steps.items():
             print(f"{name:12} {next(s.seconds for s in STEPS if s.name == name):4.0f} s  {reason}")
@@ -601,7 +632,7 @@ def main() -> int:
             return 1
     print(f"{len(steps)} of {len(STEPS)} steps, {a.threads:g} threads, {a.memory:g} GB: {told(sources)}", flush=True)
     began = time.monotonic()
-    Run(folder, plan, a.threads, a.memory, a.seconds).go()
+    Run(folder, plan, a.threads, a.memory, a.seconds, a.stop).go()
     code = verdict(folder, others=bool(a.share))
     print(f"{time.monotonic() - began:.0f} s")
     return code

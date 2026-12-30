@@ -14,6 +14,7 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import check
+import groups
 
 checks, failed = 0, []
 
@@ -103,6 +104,11 @@ def with_own_table() -> None:
     expect("no such run", call("--verdict", "nobody")[0] == 1)
     code, out = call("--only", "a")
     expect("a choice is never called all", code == 0 and "2 of 3 checks passed" in out and "all" not in out.replace("shall", ""), out)
+    table(*good, ("c", "exit 3", "build"), ("long", "sleep 30", "build"))
+    check.STEPS[-1] = check.Step("long", "sleep 30", "every", 30, 1, 0.1, "build")
+    began = time.monotonic()
+    code, out = call("--full", "--stop")
+    expect("with --stop it ends with the first that fails", code == 1 and "c: status 3" in out and "long: no result" in out and time.monotonic() - began < 15, out)
     # nothing begins that would not end in time, and that is no success; another goes on
     table(*good, ("slow", "true", "build"))
     check.STEPS[-1] = check.Step("slow", "bash -c true", "every", 900, 1, 0.1, "build")
@@ -152,11 +158,11 @@ def beside_each_other() -> None:
 
 
 def with_the_real_table() -> None:
-    every = {s.name for s in check.STEPS}
+    every = set(check.every_step())
     asks = lambda *files: set(check.chosen(list(files))[0])
     for file in ("src/document.blood", "src/keeper.blood", "src/a_new_one.blood", "package.blood", ".blood-version", "scripts/env.sh", "scripts/check.sh", "tools/check.py", "tools/processes_of_mine/x", "requirements.txt", "a_new_folder/file", "blood-lint.json"):
         expect(f"{file} asks for everything", asks(file) == every, every - asks(file))
-    for file, some, none in (("src/pii_find.blood", "build test pii redact pfuzz trace", "lock compress edit"), ("src/redact_cells.blood", "redact attacks proof", "lock layout"), ("src/layout_html_grid.blood", "layout own", "redact lock"),
+    for file, some, none in (("src/pii_find.blood", "build test pii redact pfuzz long1 long6", "lock compress edit"), ("src/redact_cells.blood", "redact attacks proof long1", "lock layout"), ("src/layout_html_grid.blood", "layout own", "redact lock"),
                              ("src/lock.blood", "lock compress", "layout redact"), ("README.md", "readme addresses render", "redact lock"), ("docs/releasing.md", "addresses", "build readme"), ("tools/redact_test.py", "redact attacks proof", "lock pii"), ("tools/pdf_reader.py", "redact lock edit compress", "pii")):
         got = asks(file)
         expect(f"{file} asks for {some}", set(some.split()) & every <= got and not set(none.split()) & got, sorted(got))
@@ -164,6 +170,8 @@ def with_the_real_table() -> None:
     expect("nothing changed", asks() == {s.name for s in check.STEPS if "every" in s.areas.split()}, asks())
     expect("every step is asked for by some source or by all files", all(set(s.areas.split()) & ({"every", "code"} | {a for _, areas in check.SOURCES for a in areas.split()}) for s in check.STEPS))
     expect("needs are asked for too", all(set(s.needs.split()) <= set(check.with_needs({s.name: ""})) for s in check.STEPS))
+    text = "def a():\n    pass\ndef b():\n    pass\ndef c(x):\n    pass\ndef d():\n    pass\nd()\n"
+    expect("a group that nothing runs is found", groups.forgotten(text, ["a"]) == ["b"], groups.forgotten(text, ["a"]))
     code, out = call("--plan", "--only", "attacks")
     expect("a plan runs nothing", code == 0 and "attacks" in out and "build" in out, out)
 
