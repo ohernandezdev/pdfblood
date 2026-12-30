@@ -2141,6 +2141,20 @@ def test_cut_cells():
     page_doc("BT /H 12 Tf 72 700 Td (Each character rendered twice at once.) Tj 0 -20 Td (Doubled characters like these.) Tj ET").write("cut.pdf")
     redact("cut: a whole word", "cut.pdf", "cut.out.pdf", "--text", "characters like", "--text", "rendered")
     check("cut: a whole word", "Each character" in run("text", "cut.out.pdf").stdout.decode())
+    # cells of a sheet: each text under the clip of its cell, and reaching up to the next one or over it
+    def sheet(*texts, clips=True):
+        page_doc("".join(f"q {f'{x - 1} 690 54 20 re W n ' if clips else ''}BT /H 11 Tf {x} 700 Td ({t}) Tj ET Q " for x, t in texts)).write("cut.pdf")
+    for clips in (True, False):
+        for x in (126.6, 124, 128):
+            sheet((72, "1961-03-14"), (x, "536-22-81"), (180, "212-555-0"), clips=clips)
+            redact("cut cells of a sheet", "cut.pdf", "cut.out.pdf", "--text", "536-22-8147")
+            left = run("text", "cut.out.pdf").stdout.decode()
+            check(f"cut cells of a sheet, {x}, clips {clips}", "536" not in left and "22-81" not in left and "212-555-0" in left, left)
+    sheet((72, "Sum"), (126, "1,250.0"), (180, "seen"))
+    r = redact("cut cells, an amount", "cut.pdf", "cut.out.pdf", "--text", "1,250.00", status=6)
+    check("cut cells, an amount, told", b"on page 1 can be the beginning of an amount" in r.stderr and "1,250.0" in run("text", "cut.out.pdf").stdout.decode(), r.stderr)
+    sheet((72, "Sum"), (126, "1,250.05"), (180, "12,500"))
+    redact("cut cells, other amounts", "cut.pdf", "cut.out.pdf", "--text", "1,250.00")
     page((72, "consult"), (180, "male"), (300, "a consultant"))
     r = redact("cut: another word", "cut.pdf", "cut.out.pdf", "--text", "consultant")
     check("cut: another word", run("text", "cut.out.pdf").stdout.decode().split()[:2] == ["consult", "male"] and b"cut off" not in r.stderr, r.stderr)
