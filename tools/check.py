@@ -135,12 +135,14 @@ STEPS = [
     Step("cuts", "tools/hostile.py --part cuts --mutants 2 --jobs 3", "reading", 4, 3),
     Step("smaller", "tools/hostile.py --part smaller --mutants 2 --jobs 3", "compress", 30, 3, 2),
     # what is published, and only when asked for with --packages or --release: made in build/release, installed and tried in containers. PDFBLOOD_DARWIN_ARM64,
-    # PDFBLOOD_WINDOWS_X64 and CHROMIUM go through. It comes after the steps that use npm/, where it puts the programs
-    Step("package", "scripts/package.sh", PACKAGES, 60, 5, 3, "build python node wasm", "blood"),
+    # PDFBLOOD_WINDOWS_X64, CHROMIUM, FIREFOX, BUN, DENO and WORKERD go through. It comes after the steps that use npm/, where it puts the programs
+    # in real pages: a browser refuses what Node.js takes
+    Step("pages", "scripts/check_wasm.sh --given", PACKAGES, 45, 3, 3, "wasm", "blood"),
+    Step("package", "scripts/package.sh", PACKAGES, 60, 5, 3, "build python node pages", "blood"),
     *(Step(f"on-{name}", f"scripts/package_test.sh {name} --keep", PACKAGES, 25, 2, 0.5, "package", name) for name in ("ubuntu", "debian", "alpine", "fedora")),
-    *(Step(f"arm-{name}", f"scripts/package_test.sh {name} --arch arm64 --keep", PACKAGES, 150, 2, 0.5, "package", name) for name in ("ubuntu", "debian", "alpine", "fedora")),
+    *(Step(f"arm-{name}", f"scripts/package_test.sh {name} --arch arm64 --keep", PACKAGES, 75, 2, 0.5, "package", name) for name in ("ubuntu", "debian", "alpine", "fedora")),
     *(Step(f"in-{name}", f"scripts/package_test_places.sh {name}", PACKAGES, 12, 2, 1, "package") for name in ("bundles", "jest", "next", "workers", "browser", "deno", "electron", "alpine", "lambda")),
-    Step("brew", "scripts/package_test_brew.sh", PACKAGES, 60, 2, 0.5, "package"),
+    Step("brew", "scripts/package_test_brew.sh", PACKAGES, 20, 2, 0.5, "package"),
     Step("stand-in", "scripts/package_test_windows.sh", PACKAGES, 15, 2, 1, "package"),
     Step("trusted", "scripts/package_test_trusted.sh", PACKAGES, 25, 2, 1, "package"),
 ]

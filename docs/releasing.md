@@ -13,14 +13,13 @@ One version goes out in six places, all made from one commit: GitHub, npm, PyPI,
 3. **On Linux:**
 
    ```sh
-   scripts/check_wasm.sh node chromium=PATH firefox=PATH   # the module in a real page: Node.js does not show what a browser refuses there
-   export PDFBLOOD_DARWIN_ARM64=FILE PDFBLOOD_WINDOWS_X64=FILE CHROMIUM=FILE   # the two programs, and a headless Chromium
+   export PDFBLOOD_DARWIN_ARM64=FILE PDFBLOOD_WINDOWS_X64=FILE CHROMIUM=FILE FIREFOX=FILE   # the two programs, and two browsers; BUN, DENO and WORKERD too, where they are
    scripts/check.sh --packages            # makes build/release, and installs and tries it
    scripts/publish.sh --dry-run --trusted # checks the release and the accounts, and says what would go out
    scripts/publish.sh --trusted           # GitHub, Homebrew and Scoop; it ends with a link and checksums
    ```
 
-   `--packages` runs `package.sh`, and then beside each other `package_test.sh` for Ubuntu, Debian, Alpine and Fedora on both processors, `package_test_places.sh` for each place,
+   `--packages` tries the module in real pages (`check_wasm.sh --given`), as Node.js does not show what a browser refuses there, runs `package.sh`, and then beside each other `package_test.sh` for Ubuntu, Debian, Alpine and Fedora on both processors, `package_test_places.sh` for each place,
    `package_test_brew.sh`, `package_test_windows.sh` and `package_test_trusted.sh`. Each can be called by itself too. It needs Docker, the emulation of arm64 and the network. At the end it says what it
    could not try, with `note`. The images stay for the next time: `docker rmi` of `pdfblood-test-*` removes them. `scripts/check.sh --release` is this and `--full` as one run.
 

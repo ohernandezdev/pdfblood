@@ -3,12 +3,19 @@
 #
 #   scripts/check_wasm.sh                                             in Node.js
 #   scripts/check_wasm.sh node bun=PATH deno=PATH workerd=PATH chromium=PATH firefox=PATH
+#   scripts/check_wasm.sh --given                                     in those that BUN, DENO, WORKERD, CHROMIUM and FIREFOX name; says which are missing
 #
 # scripts/package_test_places.sh tries the package with wrangler and bundlers.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 CAP=${PDFBLOOD_RUN_PREFIX:-}
 export PDFBLOOD_BINARY=${PDFBLOOD_BINARY:-$PWD/pdfblood}
+if [ "${1:-}" = --given ]; then
+  set -- node
+  for name in BUN DENO WORKERD CHROMIUM FIREFOX; do
+    if [ -n "${!name:-}" ]; then set -- "$@" "${name,,}=${!name}"; else echo "--    WebAssembly in ${name,,}: $name does not name it, so it is not tried"; fi
+  done
+fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/pdfblood-wasm.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 source scripts/node_tools.sh
