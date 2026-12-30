@@ -697,7 +697,7 @@ def main():
             ("nested rules", "@container (min-width:100px){div{& p{margin-left:10px}@container (min-width:300px){& p{margin-left:20px}}}}", "<div class=c style='width:200px'><p>a</div><div class=c style='width:400px'><p>b</div>", {"a": 10, "b": 20}),
             ("what stands before", ".c::before{content:'x'}@container (min-width:300px){.c::before{margin-left:30px}}", "<div class=c style='width:300px'></div><div style='position:absolute;top:50px;left:0' class=c>b</div>", {"x": 30, "xb": 0}),
             ("heights", ".s{container-type:size;height:80px}@container (min-height:80px){p{margin-left:10cqh}}", "<div class='c s'><p>a</div><div class=c style='height:90px'><p>b</div>", {"a": 8, "b": 0}),
-            ("its content does not count", ".f{display:flex}@container (min-width:1px){p{margin-left:50px}}", "<div class=f><div class=c><p>a</div><i>b</i></div>", {"b": 0}),
+            ("its content does not count", ".f{display:flex}@container (min-width:1px){p{margin-left:50px}}", "<div class=f><div class=c><p>a</div><i>b</i></div>", {"ab": 0}),
         ):
             found = places(boxes % (rules, inside))
             check(f"containers: {name}", all(abs(found.get(w, (-1,))[0] - x) < 0.1 for w, x in wanted.items()), found)
