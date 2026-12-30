@@ -23,7 +23,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import cli_test
 from cli_test import check, document, pdf, text_page
 from pdf_reader import Pdf
-from processes import BIN, ROOT, end, interrupt, kernel32, measured, processes, second_process
+from processes import BIN, ROOT, end, interrupt, kernel32, measured, named_check, processes, second_process
 
 ONE = document([text_page(b"the text of one page")])
 CLEAN = {k: v for k, v in os.environ.items() if not k.startswith("PDFBLOOD_")}
@@ -370,6 +370,22 @@ def writing(home: pathlib.Path) -> None:
     print(f"windows closed while writing: {closed} of 4")
     print(f"ended while writing: {seen} of 16")
     check("some were ended while writing", seen >= 8, seen)
+
+
+def named(home: pathlib.Path) -> None:
+    """compress, encrypt and decrypt ended by force in the very instant in which the new file gets its name: what is said of it then is true."""
+    folder = home / "named"
+    folder.mkdir()
+    word = {**CLEAN, "PDFBLOOD_PASSWORD": "correct horse battery"}
+    (folder / "in.pdf").write_bytes(document([text_page(b"line %d" % n) for n in range(300)]))
+    for args in (["encrypt", "in.pdf", "-o", "locked.pdf"], ["decrypt", "locked.pdf", "-o", "open.pdf"], ["compress", "in.pdf", "-o", "small.pdf"]):
+        check(f"before {args[0]} is ended", subprocess.run([BIN, *args], cwd=folder, env=word, capture_output=True, timeout=30).returncode == 0)
+    # what encrypt writes is another file each time: that it is whole is looked at in `anew`
+    wrong, seen = named_check(folder, [([BIN, "decrypt", "locked.pdf"], (folder / "open.pdf").read_bytes()), ([BIN, "compress", "in.pdf"], (folder / "small.pdf").read_bytes())], word, 230)
+    print(f"ended in the instant of the name: {seen}")
+    check("ended when the file gets its name: it is whole or not there, and what is said is true", not wrong, (len(wrong), wrong[:3]))
+    check("many were ended in that instant", seen.get("said to be whole", 0) + seen.get("taken back", 0) > 200, seen)
+    check("and nothing else is left", not left(folder), left(folder))
 
 
 def memory(home: pathlib.Path) -> None:
@@ -754,7 +770,7 @@ def prompt(home: pathlib.Path) -> None:
 
 def main() -> None:
     home = pathlib.Path(tempfile.mkdtemp(prefix="pdfblood-windows-")).resolve()
-    parts = {"spellings": spellings, "depths": depths, "patterns": patterns, "devices": devices, "others": others, "held": held, "streams": streams, "apart": apart, "many": many, "writing": writing, "anew": anew, "memory": memory, "values": values, "window": window, "prompt": prompt, "pages": pages, "shells": shells}
+    parts = {"spellings": spellings, "depths": depths, "patterns": patterns, "devices": devices, "others": others, "held": held, "streams": streams, "apart": apart, "many": many, "writing": writing, "anew": anew, "named": named, "memory": memory, "values": values, "window": window, "prompt": prompt, "pages": pages, "shells": shells}
     try:
         for name in sys.argv[1:] or parts:
             began = time.time()

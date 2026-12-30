@@ -1131,7 +1131,7 @@ the status is 4, the message names the page, and nothing is written; an older fi
 
 Both write the file anew as `rotate` does, take several files and directories, and refuse signed files without `--break-signatures`. When one of the three commands is ended (Ctrl+C) before it has said
 that the new file is there, there is none. A new file that has taken the place of an older one by then (`--force`) stays, for a whole file is better than none, and so do those of several files that were
-complete. `--json` gives `input`, `output`, `pages`, `bytes_before`, `bytes` and `notes`, `replaced` as below, and `output_mark`. A file that is encrypted already and needs a password has to be decrypted first:
+complete. Whoever ends the working process by force in the very instant in which the new file gets its name may find it there whole, and then the message says so. `--json` gives `input`, `output`, `pages`, `bytes_before`, `bytes` and `notes`, `replaced` as below, and `output_mark`. A file that is encrypted already and needs a password has to be decrypted first:
 `pdfblood decrypt a.pdf -o - | pdfblood encrypt - -o b.pdf --password-file new.txt`.
 
 ## from-html

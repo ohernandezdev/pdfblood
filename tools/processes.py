@@ -165,3 +165,49 @@ def measured(command: list[str], seconds: float, stdout, stderr, env: dict[str, 
     # the program and the process that reads for it
     most = max(peaks) if len(peaks) > 1 else limits[17]
     return code, took, (account[0] + account[1]) / 1e7, most // 1024
+
+
+def ended_when_named(command: list[str], out: pathlib.Path, env: dict[str, str]) -> tuple[bytes, bytes, bytes, bool]:
+    """Ends the working process of a command by force as soon as `out` is no longer the file that is there now, or comes to be there. What
+    stands there then, what was said on standard output and on standard error, and whether the process was ended on the way."""
+    before = out.stat() if out.exists() else None
+    p = subprocess.Popen(command, cwd=out.parent, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    second = second_process(p.pid, 0)
+    until = time.time() + 20
+    while p.poll() is None and time.time() < until:
+        try:
+            now = out.stat()
+        except OSError:  # for an instant Windows may not let anybody look
+            continue
+        if before is None or (now.st_ino, now.st_mtime_ns) != (before.st_ino, before.st_mtime_ns):
+            break
+    if second:
+        try:
+            end(second)
+        except OSError:
+            pass  # it was done
+    told, said = p.communicate(timeout=30)
+    return out.read_bytes() if out.exists() else b"", told, said, p.returncode != 0
+
+
+def named_check(folder: pathlib.Path, commands: list[tuple[list[str], bytes]], env: dict[str, str], turns: int) -> tuple[list[object], dict[str, int]]:
+    """Each command, with the whole file that it makes, ended `turns` times in the instant in which its file gets the name, with an older file
+    there and without. The new file is there whole or not at all, and what is said of it is true. The runs that were wrong, and how the others went."""
+    wrong: list[object] = []
+    seen: dict[str, int] = {}
+    out = folder / "named.pdf"
+    for n in range(turns):
+        for command, whole in commands:
+            for old in (b"", b"old"):
+                if old:
+                    out.write_bytes(old)
+                there, told, said, stopped = ended_when_named([*command, "-o", out.name, "--json", *(["--force"] if old else [])], out, env)
+                out.unlink(missing_ok=True)
+                good = b"the new file is whole" in said
+                none = b"nothing was written" in said
+                right = there in (whole, old) and (there == whole if told or good or not stopped else there == old and none)
+                state = ("told" if told else "said to be whole" if good else "taken back") if stopped else "done before"
+                seen[state] = seen.get(state, 0) + 1
+                if not right:
+                    wrong.append((command[1], old, there[:12], len(there), told, said))
+    return wrong, seen

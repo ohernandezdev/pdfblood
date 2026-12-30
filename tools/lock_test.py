@@ -21,7 +21,7 @@ import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from pdf_reader import Name, Parser, Pdf, Ref  # noqa: E402
-from processes import BIN, ROOT, WINDOWS, second_process  # noqa: E402
+from processes import BIN, ROOT, WINDOWS, named_check, second_process  # noqa: E402
 
 WORK = ROOT / "build" / "lock"
 LOCKED = ROOT / "tests" / "locked"
@@ -663,6 +663,16 @@ def group_between():
                 check(f"{name}: what is said is true", (b"has taken the place of the older one" if old else b"nothing was written") in said, said)
             out.unlink(missing_ok=True)
             check(f"{name}: nothing else is left", os.listdir(WORK) == ["a.pdf"], os.listdir(WORK))
+
+
+def group_named():
+    """Ended by force in the very instant in which the new file gets its name: what is said of it then is true."""
+    (WORK / "a.pdf").write_bytes(sample())
+    run("decrypt", "a.pdf", "-o", "whole.pdf")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PDFBLOOD_")}
+    wrong, seen = named_check(WORK, [([str(BIN), "decrypt", "a.pdf"], (WORK / "whole.pdf").read_bytes())], env, 100)
+    check("it is whole or not there, and what is said is true", not wrong, (len(wrong), wrong[:3]))
+    check("nothing else is left", sorted(os.listdir(WORK)) == ["a.pdf", "whole.pdf"], (os.listdir(WORK), seen))
 
 
 def group_apart():
