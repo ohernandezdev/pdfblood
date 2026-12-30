@@ -599,5 +599,30 @@ def notes() -> None:
     write("A29-notes", p)
 
 
-for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills, bare, notes):
+def skewed() -> None:
+    """A grid whose letters are drawn with a rounding error in their matrix: they stand as upright as any."""
+    p = Page()
+    for y in (700, 684, 668, 652):
+        p.rule(72, y, 372, y)
+    for x in (72, 172, 272, 372):
+        p.rule(x, 700, x, 652)
+    for y, row in ((688, ("Month", "Paid", "Seen")), (672, ("June", "222", "16")), (656, ("July", "518", "48"))):
+        for x, t in zip((76, 180, 280), row):
+            p.ops.append(f"BT /F1 10 Tf 0.9 0.000000003 0.000000002 1 {x} {y} Tm ({t}) Tj ET")
+    write("A34-skewed", p)
+
+
+def flat() -> None:
+    """Rows in a font that gives its letters no height; one has a raised letter, so it seems near the next. Those two are no table."""
+    p = Page()
+    for i, line in enumerate((("127.6", "Feb 14", "22.30", "21.70", "Loma"), ("128.6", "Feb 15", "22.27", "21.86", "Loma"), ("132.1", "Feb 19", "22.46", "21.91", "Cima"), ("134.6", "Feb 21", "22.66", "21.99", "Loma"), ("135.5", "Feb 22", "22.68", "22.09", "Loma"), ("138.7", "Feb 25", "23.04", "22.29", "Cima"))):
+        y = 700 - 10.4 * i
+        for x, t in zip((72, 132, 212, 292, 372), line):
+            p.ops.append(f"BT /F1 0.24 Tf 41.6667 0 0 1 {x} {y:.1f} Tm ({t}) Tj ET")
+        if i == 2:
+            p.text(243, y + 3, "R", 7)
+    write("A36-flat", p)
+
+
+for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills, bare, notes, skewed, flat):
     case()
