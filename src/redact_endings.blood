@@ -1,0 +1,139 @@
+// Names with the endings of cases. A list has `Jana Vexnerová` and the paper `spis Jany Vexnerové`: which form a paper needs, only its language knows, so
+// two words beside each other that agree with a first name and a surname but for such an ending stay, and a person is told.
+namespace pdfblood
+
+/// Endings that names get in Polish, Czech, Slovak, Croatian, Lithuanian, Hungarian, Finnish, Estonian, Turkish, Russian, Ukrainian and Greek, without accents
+/// and with their letters as `folded_letters` has them.
+const CASE_ENDINGS: str = "a e i u y o em ie im om ym ow owi owie ami ach iej iego iemu ego emu ej ou ovi ove ova ovou ovu ho mu eho emu cie dzie rze sce dze ce ze le ne te de re je ju jem ja jo iu ai ui os as es is us aus iui iaus nak nek t at et ot val vel al el nal nel hoz hez rol tol ra re ba be ban ben bol ert ne n en in on an lle lta lla ssa sta ksi sen selle selta sella sessa sesta seen le lt ga st da ta dan den tan ten nin nun nu yi yu а у ом ем е ы и о ю я ои еи ою ею оі єі ого его ому ему ым им ых их ам ям ами ями ах ях ове ові еві ів і іі іи єю ією ьою ку ка ко ком ке ου η ο ε α ι ας ης ος ον ην αν ων ους ες ασ ησ οσ ουσ εσ οι"
+/// Letters at the end of a name that such an ending can take the place of, and the least that has to stay.
+const MOST_LOST: u64 = 3
+const LEAST_STEM: u64 = 3
+
+/// How a word agrees with a name: not, whole, or but for its ending.
+const AGREES_NOT: u8 = 0
+const AGREES_WHOLE: u8 = 1
+/// Only that letters are missing at its end.
+const AGREES_SHORT: u8 = 2
+const AGREES_ENDING: u8 = 3
+
+@inline(never)
+priv fn TextLetters.agrees(l: TextLetters, a: u64, e: u64, name: Vec<u32>) -> u8 {
+    let k: u64 = 0
+    while k < name.len() && a + k < e && l.codes[a + k] == name[k] {
+        k += 1
+    }
+    let lost = name.len() - k
+    if lost == 0 && a + k == e {
+        return AGREES_WHOLE
+    }
+    if k < LEAST_STEM || lost > MOST_LOST || 2 * k < name.len() || !l.is_large_at(a) {
+        return AGREES_NOT
+    }
+    if a + k == e {
+        return if lost == 1 { AGREES_SHORT } else { AGREES_NOT }
+    }
+    // the vowel before an ending can be that of the name: `Vexnero-vá` and `Vexnero-vé`, but `Marek` and `Marka`
+    if l.word_in_wide(a + k, e, CASE_ENDINGS) || k > LEAST_STEM && l.word_in_wide(a + k - 1, e, CASE_ENDINGS) { AGREES_ENDING } else { AGREES_NOT }
+}
+
+/// `word_in` for letters of all scripts.
+@inline(never)
+priv fn TextLetters.word_in_wide(l: TextLetters, a: u64, e: u64, list: str) -> bool {
+    let i = a
+    let same = true
+    for letter in list.chars() {
+        let c: u32 = letter
+        if c == 32 {
+            if same && i == e {
+                return true
+            }
+            i = a
+            same = true
+        } else {
+            same = same && i < e && l.codes[i] == c
+            i += 1
+        }
+    }
+    same && i == e
+}
+
+/// Whether two words are of one name: nothing but a blank, or the end of a long line, between them.
+priv fn TextLetters.is_beside(l: TextLetters, i: u64) -> bool {
+    let m = l.signs_at(i)
+    m & (SIGN_COMMA | SIGN_STOP | SIGN_QUOTE | SIGN_COLON | SIGN_ELSE) == 0 && (m & SIGN_WIDE == 0 || m & SIGN_TURN != 0)
+}
+
+/// How many surnames stand in one row of letters with such an ending: by themselves they are words like others, and are counted with those.
+@inline(never)
+pub fn Wanted.count_endings(w: Wanted, l: TextLetters) -> u64 {
+    let n = l.codes.len()
+    let count: u64 = 0
+    for i in 0..n {
+        if !l.begins_word(i) || !l.is_large_at(i) || i + LEAST_STEM > n || is_figure(l.codes[i]) {
+            continue
+        }
+        let .Some(list) = w.surnames.get_view(beginning(l.codes.view_of(), i, LEAST_STEM)) else { continue }
+        let e = l.word_end(i)
+        count += for one in list {
+            let p = w.people[(one & 0xffffff).to_u64()]
+            // a short name is the beginning of many words
+            if one >> 24 == 0 && p.last_words.len() > 0 && p.last_words[p.last_words.len() - 1].len() >= 6 && l.agrees(i, e, p.last_words[p.last_words.len() - 1]) == AGREES_ENDING {
+                break 1
+            }
+        } else {
+            0
+        }
+    }
+    count
+}
+
+/// Calls `each` with every place where a first name and a surname stand beside each other, one of them or both with such an ending: whose, from and to.
+@inline(never)
+pub fn Wanted.each_ending(w: Wanted, l: TextLetters, each: (u64, u64, u64) -> ()) {
+    let n = l.codes.len()
+    for i in 0..n {
+        if !l.begins_word(i) || !l.is_large_at(i) || i + LEAST_STEM > n || is_figure(l.codes[i]) {
+            continue
+        }
+        let .Some(list) = w.surnames.get_view(beginning(l.codes.view_of(), i, LEAST_STEM)) else { continue }
+        let e = l.word_end(i)
+        for one in list {
+            if one >> 24 != 0 {
+                continue
+            }
+            let p = w.people[(one & 0xffffff).to_u64()]
+            if p.last_words.len() == 0 || p.given.len() < LEAST_STEM {
+                continue
+            }
+            let last = l.agrees(i, e, p.last_words[p.last_words.len() - 1])
+            if last == AGREES_NOT {
+                continue
+            }
+            // before it, perhaps with a name of the father between, and behind it
+            let a = i
+            for _ in 0..2 {
+                if a == 0 || !l.is_beside(a) && !(l.signs_at(a) == SIGN_STOP | SIGN_APART | LETTER_IS_LARGE && l.word_before(a) + 1 == a) {
+                    break
+                }
+                let to = a
+                a = l.word_before(a)
+                let first = l.agrees(a, to, p.given)
+                // `Jane Smith` is not Jan Smith; in Greek and Cyrillic letters many surnames have one form for two cases
+                if first == AGREES_ENDING && (last != AGREES_WHOLE || l.codes[i] >= 0x370) || last == AGREES_ENDING && (first != AGREES_NOT || to == a + 1 && l.codes[a] == p.initials[0] && l.is_large_at(a)) {
+                    each((one & 0xffffff).to_u64(), a, e)
+                    break
+                }
+                if !l.is_large_at(a) {
+                    break
+                }
+            }
+            if e < n && l.is_beside(e) {
+                let to = l.word_end(e)
+                let first = l.agrees(e, to, p.given)
+                if first == AGREES_ENDING || last == AGREES_ENDING && (first != AGREES_NOT || to == e + 1 && l.codes[e] == p.initials[0] && l.is_large_at(e) && (to == n || l.signs_at(to) & LETTER_IS_LARGE != 0)) {
+                    each((one & 0xffffff).to_u64(), i, to)
+                }
+            }
+        }
+    }
+}
