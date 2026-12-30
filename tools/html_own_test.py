@@ -736,6 +736,22 @@ def main():
             data += b"".join(unpacked(data))
             text = run(args.binary, "text", folder / "o.pdf").stdout
             check(f"outlined letters: {style}", r.returncode == 0 and not r.stderr and (mode in data if mode else b" Tr" not in data) and text.count(b"Outline") == 1, (r.returncode, r.stderr, text))
+        # tables as mails have them; the places are those of Chromium
+        table = "<style>@page{size:1600px 400px;margin:0}body{margin:0}td{padding:0}table{border-spacing:0}i{display:block;height:5px}</style><table width=%s>%s</table>"
+        wide = "<i style='width:%dpx'></i>"
+        inner = f"<table><tr><td width=48%>{wide % 100}<td>{wide % 60}</table>"
+        for name, width, body, want in (
+            ("a table with percentages in a cell asks for what its columns hold", 1500, f"<tr><td>{inner}<td>{wide % 1000}next", 206.89),
+            ("also inside a float there", 1500, f"<tr><td><div style='float:left'>{inner}</div><td>{wide % 1000}next", 206.89),
+            ("a cell over columns with percentages widens them by these", 500, f"<tr><td colspan=3>{wide % 600}<tr><td width=48%>{wide % 20}<td width=48%>{wide % 20}<td width=48%>{wide % 20}next", 398.31),
+            ("and the one without gets the rest", 500, f"<tr><td colspan=3>{wide % 600}<tr><td width=20%>{wide % 20}<td width=30%>{wide % 50}<td>{wide % 20}next", 300),
+        ):
+            found = places(table % (width, body))
+            check(name, abs(found["next"][0] - want) < 0.2, (found["next"][0], want))
+        beside = "<style>@page{size:600px 400px;margin:0}body{margin:0}div{width:150px;white-space:%s}b{float:left;width:100px;height:20px}</style><div><b></b>unbreakableword</div>"
+        for how, want in (("nowrap", 100), ("pre", 100), ("normal", 0)):
+            found = places(beside % how)["unbreakableword"]
+            check(f"a line beside a float with white-space:{how}", abs(found[0] - want) < 0.2, (found, want))
         # upright text needs the room of its lines and not of their length
         upright = "<style>@page{size:400px 600px;margin:0}body{margin:0}div{position:absolute;right:4px;top:20px;writing-mode:%s}</style><p>word<div>as long as the page is wide and a good deal longer than that, all in one line</div>"
         plain = places("<style>@page{size:400px 600px;margin:0}body{margin:0}</style><p>word")
