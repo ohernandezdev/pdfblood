@@ -1404,6 +1404,25 @@ def test_figures_far_apart():
         check(f"far apart: {signs}, {gap}, said", (b"characters cannot be told" in r.stderr) == (status == 6), r.stderr)
 
 
+def test_one_number_of_many():
+    """A number goes only whole: its figures on both sides of the point stand in many others."""
+    amounts = [f"{17 + 13 * i}.{37 * i % 100:02d}" for i in range(40)]
+    amounts[7:11] = ["18.00", "257.00", "1,018.00", "18.005"]
+    rows = [(x, 740 - 16 * i, 10, t) for i, a in enumerate(amounts) for x, t in ((72, str(i + 1)), (200, a), (330, a.split(".")[0]))]
+    paper(rows, name="amounts.pdf")
+    redact("one number", "amounts.pdf", "amounts.out.pdf", "--text", "18.00")
+    left = run("text", "amounts.out.pdf").stdout.decode().split()
+    before = run("text", "amounts.pdf").stdout.decode().split()
+    before.remove("18.00")
+    check("one number, all others stay", sorted(left) == sorted(before), set(before) ^ set(left))
+    for given, gone, stays in (("0,49", ["0,49"], ["10,49", "0,4", "49", "0,495"]), ("11.1", ["11.1"], ["1.1", "1.11", "11", "1", "11.12"]), ("12,5", ["12,5"], ["1", "2", "5", "12", "112,5"]), ("555-0142", ["555-0142", "555 0142", "555.0142", "5550142"], ["Room 555", "Code 0142", "555-0199"]), ("4929 1234 5678 9010", ["4929-1234-5678-9010", "4929123456789010", "4929 1234 5678 9010"], ["1234", "9010"]), ("1,250.00", ["1,250.00", "1250.00"], ["11,250.00", "250.00", "1,250"])):
+        texts = [t for k in range(max(len(gone), len(stays))) for t in (stays[k:k + 1] + gone[k:k + 1])]
+        paper([(72, 740 - 30 * i, 11, t + " here") for i, t in enumerate(texts)], name="amounts.pdf")
+        redact(f"one number: {given}", "amounts.pdf", "amounts.out.pdf", "--text", given)
+        left = [t.removesuffix(" here").strip() for t in run("text", "amounts.out.pdf").stdout.decode().splitlines() if t.strip()]
+        check(f"one number: {given}", [t for t in left if t and t != "here"] == stays, left)
+
+
 def test_limits():
     """A limit of the search is said, with the status 6; and forty thousand names of fonts take no longer than other fields."""
     count = 340

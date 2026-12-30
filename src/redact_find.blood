@@ -409,6 +409,10 @@ pub struct WantedText {
     borders: Vec<bool> = []
     /// Which of its letters were given as capitals.
     capitals: Vec<bool> = []
+    /// Of a number: what stands before each of its figures.
+    signs: Vec<u16> = []
+    /// The same of an amount or another short number, which goes only whole, with its signs where they belong.
+    strict: Vec<u16> = []
     /// Nothing is looked for by it: it counts places of another text.
     counts_only: bool = false
 }
@@ -532,7 +536,60 @@ pub fn Wanted.add(mut w: Wanted, text: [u8], label: str, keep: u64) -> bool {
     list.push(index)
     w.starts.insert(key, list)
     w.lengths[first] = true
-    w.texts.push(WantedText { letters: std.mem.take(mut l.codes), anywhere: figures == n && n >= LONG_NUMBER, label: label.clone(), keep: if keep < n { keep } else { 0 }, head, tail, borders: std.mem.take(mut l.starts), capitals })
+    let strict = if figures == n && is_amount(l.marks, n) { l.marks.clone() } else { [] }
+    w.texts.push(WantedText { signs: if figures == n { l.marks.clone() } else { [] }, strict: strict.clone(), letters: std.mem.take(mut l.codes), anywhere: figures == n && n >= LONG_NUMBER && strict.len() == 0, label: label.clone(), keep: if keep < n { keep } else { 0 }, head, tail, borders: std.mem.take(mut l.starts), capitals })
+    true
+}
+
+/// Whether a number is one of few figures or an amount, as `12.50` and `1,250,000.00`: its figures stand everywhere, and only the whole of it is meant.
+priv fn is_amount(marks: Vec<u16>, n: u64) -> bool {
+    let commas: u64 = 0
+    let stops: u64 = 0
+    let others: u64 = 0
+    for k in 1..n {
+        commas += if marks[k] & SIGN_COMMA != 0 { 1 } else { 0 }
+        stops += if marks[k] & SIGN_STOP != 0 { 1 } else { 0 }
+        others += if marks[k] & (SIGN_HYPHEN | SIGN_COLON | SIGN_ELSE | SIGN_QUOTE) != 0 { 1 } else { 0 }
+    }
+    // three points are those of a date or a telephone
+    n < LONG_NUMBER || others == 0 && (commas > 0 || stops == 1) && n < 16
+}
+
+const NUMBER_SIGNS: u16 = 14 | 48 | 2048
+
+/// Whether some figures of a page are parted as those of a short number or an amount are: `12.50` is neither `12 | 50` in two cells nor `1250`.
+@inline(never)
+priv fn TextLetters.is_parted_as(l: TextLetters, i: u64, given: Vec<u16>) -> bool {
+    let n = given.len()
+    let signs = false
+    for k in 1..n {
+        signs = signs || given[k] & NUMBER_SIGNS != 0
+    }
+    // one figure in each box of a form
+    let boxes = !signs && n >= 4 && (for k in 1..n {
+        if l.signs_at(i + k) & SIGN_APART == 0 {
+            break false
+        }
+    } else {
+        true
+    })
+    for k in 1..(if boxes { 0 } else { n }) {
+        let m = l.signs_at(i + k)
+        let own = given[k] & NUMBER_SIGNS
+        let sign = m & NUMBER_SIGNS
+        // three figures behind it, and no more: the sign of thousands can be another one or none
+        let to = k + 1
+        while to < n && given[to] & SIGN_APART == 0 && l.signs_at(i + to) & SIGN_APART == 0 {
+            to += 1
+        }
+        let thousands = to == k + 3 && own & ~(SIGN_COMMA | SIGN_STOP) == 0 && sign & ~(SIGN_COMMA | SIGN_STOP) == 0
+        if m & (SIGN_WIDE | SIGN_LINE) != 0 && (own == 0 || sign == 0) {
+            return false
+        }
+        if own != 0 && sign == 0 && !thousands || own == 0 && given[k] & SIGN_APART == 0 && m & SIGN_APART != 0 && !thousands {
+            return false
+        }
+    }
     true
 }
 
@@ -771,7 +828,7 @@ priv fn TextLetters.goes_on_as_number(l: TextLetters, i: u64, to: u64) -> bool {
 }
 
 /// Whether nothing stands before the letter at `i`, or only the point or the comma of a number with figures on both sides.
-priv fn TextLetters.is_joined_at(l: TextLetters, i: u64) -> bool {
+pub fn TextLetters.is_joined_at(l: TextLetters, i: u64) -> bool {
     if i == 0 || i >= l.codes.len() || l.codes[i] == 0 || l.codes[i - 1] == 0 {
         return false
     }
@@ -865,7 +922,7 @@ priv fn Wanted.each_given(w: Wanted, l: TextLetters, inside: bool, each: (u64, u
                     // `Vexmoor, Quillon` is no Quil
                     whole = false
                 }
-                if whole && t.letters.len() < SHORT_NUMBER && l.goes_on_as_number(i, to) {
+                if whole && (t.letters.len() < SHORT_NUMBER || t.strict.len() > 0) && l.goes_on_as_number(i, to) {
                     whole = false
                 }
                 if whole && inside || !whole && !(inside || w.loose) || !whole && t.letters.len() < 3 {
@@ -880,6 +937,9 @@ priv fn Wanted.each_given(w: Wanted, l: TextLetters, inside: bool, each: (u64, u
                 }
                 // the last part of a syllable of Korean makes another one of it
                 if same && !whole && to < n && l.codes[to] >= 0x1161 && l.codes[to] <= 0x11ff {
+                    continue
+                }
+                if same && t.strict.len() == t.letters.len() && !l.is_parted_as(i, t.strict) {
                     continue
                 }
                 if same && whole && !inside && w.name_forms.contains(index) && (!t.turned && (l.is_of_another(i, to) || l.has_comma_and_line(i, to)) || l.is_over_piece(i, to)) {

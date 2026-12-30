@@ -19,8 +19,9 @@ pub struct TextHalf {
     /// All of it goes already, with other letters; and it is parted within a word, where nobody else's name can begin or end.
     goes: bool
     within: bool
-    /// It is parted between two figures of a number.
+    /// It is parted between two figures of a number; and where that has a sign there, the sign stands with this half.
     number: bool
+    signed: bool
     /// It begins with a small letter where the text was given with a capital.
     small: bool
 }
@@ -134,10 +135,12 @@ pub fn Wanted.halves_of(w: Wanted, index: HalfIndex, page: PageContent, lines: L
         // what stands behind the last letter: a hyphen parts a word, a comma a surname from a first name
         let hyphen = false
         let comma = false
+        let sign: u16 = 0
         for k in l.owners[n - 1].to_u64() + 1..members.len() {
             let text = char_text(page, members[k].to_u64())
             hyphen = hyphen || same_bytes(text, "-") || same_bytes(text, "‐") || same_bytes(text, "‑") || same_bytes(text, "\u{ad}")
             comma = comma || same_bytes(text, ",")
+            sign |= if same_bytes(text, ",") || same_bytes(text, ".") { SIGN_COMMA | SIGN_STOP } else if hyphen { SIGN_HYPHEN } else { 0 }
         }
         if !lies_at_mark(marks, r, true) {
             for s in (if n > HALF_LETTERS { n - HALF_LETTERS } else { 0 })..n {
@@ -148,10 +151,10 @@ pub fn Wanted.halves_of(w: Wanted, index: HalfIndex, page: PageContent, lines: L
                 for one in list {
                     let t = w.texts[one.0.to_u64()]
                     let p = one.1.to_u64()
-                    if p != n - s || !same_codes(t.letters.view_of()[0..p], l.codes.view_of()[s..n]) || t.turned && !comma || !(t.borders[p] || hyphen || is_dense_letter(t.letters[p - 1])) {
+                    if t.signs.len() > 0 && l.is_joined_at(s) || p != n - s || !same_codes(t.letters.view_of()[0..p], l.codes.view_of()[s..n]) || t.turned && !comma || !(t.borders[p] || hyphen || is_dense_letter(t.letters[p - 1])) {
                         continue
                     }
-                    add_half(mut out.firsts, page, 0, one, t, l.owners.view_of()[s..s + std.num.min(p, t.letters.len() - t.keep)], members, r, gone)
+                    add_half(mut out.firsts, page, 0, one, t, l.owners.view_of()[s..s + std.num.min(p, t.letters.len() - t.keep)], members, r, gone, t.signs.len() == 0 || t.signs[p] & NUMBER_SIGNS == 0 && n_of(t) > 6 || t.signs[p] & sign != 0)
                 }
             }
         }
@@ -164,7 +167,8 @@ pub fn Wanted.halves_of(w: Wanted, index: HalfIndex, page: PageContent, lines: L
             count += 1
         }
         for from in [0u64, count] {
-            if from > 0 && (from >= n || !l.starts[from]) {
+            // `257.00` has no 00 behind the number of its line
+            if from > 0 && (from >= n || !l.starts[from] || is_figure(l.codes[from])) {
                 continue
             }
             for e in from + 1..std.num.min(n, from + HALF_LETTERS) + 1 {
@@ -178,8 +182,11 @@ pub fn Wanted.halves_of(w: Wanted, index: HalfIndex, page: PageContent, lines: L
                     if t.letters.len() - p != e - from || !same_codes(t.letters.view_of()[p..], l.codes.view_of()[from..e]) {
                         continue
                     }
+                    if t.signs.len() > 0 && (e < n && l.is_joined_at(e) || from > 0) {
+                        continue
+                    }
                     let kept = std.num.min(t.keep, e - from)
-                    add_half(mut out.seconds, page, p, one, t, l.owners.view_of()[from..e - kept], members, r, gone)
+                    add_half(mut out.seconds, page, p, one, t, l.owners.view_of()[from..e - kept], members, r, gone, t.signs.len() == 0 || t.signs[p] & NUMBER_SIGNS == 0 && n_of(t) > 6 || t.signs[p] & l.signs_at(from) & NUMBER_SIGNS != 0)
                 }
             }
             if count == 0 {
@@ -191,7 +198,7 @@ pub fn Wanted.halves_of(w: Wanted, index: HalfIndex, page: PageContent, lines: L
 }
 
 @inline(never)
-priv fn add_half(mut list: Vec<TextHalf>, page: PageContent, begins: u64, which: (u32, u32), t: WantedText, places: [u32], members: Vec<u32>, line: LineRun, gone: Vec<bool>) {
+priv fn add_half(mut list: Vec<TextHalf>, page: PageContent, begins: u64, which: (u32, u32), t: WantedText, places: [u32], members: Vec<u32>, line: LineRun, gone: Vec<bool>, signed: bool) {
     let owners: Vec<u32> = []
     let stays = false
     for k in places {
@@ -207,8 +214,12 @@ priv fn add_half(mut list: Vec<TextHalf>, page: PageContent, begins: u64, which:
         false
     }
     if !known && owners.len() > 0 {
-        list.push(TextHalf { text: which.0, at: which.1, owners, line, leftward: is_leftward(t), goes: !stays, within: !t.borders[which.1.to_u64()], number: is_figure(t.letters[which.1.to_u64() - 1]) && is_figure(t.letters[which.1.to_u64()]), small: begins < t.capitals.len() && t.capitals[begins] && begins_small(char_text(page, owners[0].to_u64())) })
+        list.push(TextHalf { text: which.0, at: which.1, owners, line, leftward: is_leftward(t), goes: !stays, within: !t.borders[which.1.to_u64()], number: is_figure(t.letters[which.1.to_u64() - 1]) && is_figure(t.letters[which.1.to_u64()]), signed, small: begins < t.capitals.len() && t.capitals[begins] && begins_small(char_text(page, owners[0].to_u64())) })
     }
+}
+
+priv fn n_of(t: WantedText) -> u64 {
+    t.letters.len()
 }
 
 priv fn same_codes(a: [u32], b: [u32]) -> bool {
@@ -279,6 +290,10 @@ pub fn join_halves(a: PageHalves, b: PageHalves, next: bool, each: (TextHalf, Te
             let s = b.seconds[k.to_u64()]
             // `the` at the end of a line and `Boots` at the beginning of another are no `The Boots`, nor are `tax` and `return` a `Tax Return`
             if (f.small || s.small) && !f.within {
+                continue
+            }
+            if !f.signed && !s.signed {
+                // the end of one number and the beginning of another
                 continue
             }
             if f.goes && s.goes || (f.goes || s.goes) && !f.within {
