@@ -80,6 +80,11 @@ async function loadEngine() {
   // A browser may disable persistent storage or reject installation.
   const cached = await Promise.race([offlinePages(), new Promise(resolve => setTimeout(() => resolve(false), 10000))])
   const prepared = tool === 'render' ? await prepareRenderer() : await prepareWasm()
+  if (editor || pageTool) {
+    // Preload the same local renderer used for JPEG export. If the browser
+    // lacks OffscreenCanvas, keep the command and page ranges usable.
+    try { prepared.preview = (await prepareRenderer()).renderer } catch {}
+  }
   const indicator = get('offline')
   const ready = cached
     ? tr('Ready offline. Turn off your network and try it.', 'Listo sin conexión. Desconecta la red y pruébalo.')
@@ -168,6 +173,7 @@ function settings() {
 
 function clearResult() {
   for (const url of downloads.splice(0)) URL.revokeObjectURL(url)
+  get('proof').replaceChildren()
   get('result').replaceChildren()
   get('sheet').classList.remove('finished')
   get('terminal').hidden = true
@@ -214,10 +220,12 @@ function finish({ outputs, notes }) {
     link.className = 'print'
     get('result').append(link)
   }
+  proofs.showProof(outputs)
   get('input').hidden = !editor
   get('result').firstChild.focus({ preventScroll: true })
 }
 async function run() {
+  proofs.cancelDraft()
   clearResult()
   if (editor && !sources.length) {
     if (!editor.value.trim()) return error('empty')
@@ -395,6 +403,7 @@ function queue() {
 
 async function selectFiles(list) {
   if (!stopButton.hidden || !list.length) return
+  proofs.cancelDraft()
   clearResult()
   get('input').hidden = false
   const next = merge ? sources.concat(list) : list
@@ -408,6 +417,7 @@ async function selectFiles(list) {
     sources = []
     editor.hidden = next[0].size > 1_000_000
     if (editor.hidden) {
+      get('draft').replaceChildren()
       sources = next
       queue()
       start.focus()
@@ -422,11 +432,18 @@ async function selectFiles(list) {
       editor.value = text
       reset.hidden = false
       editor.focus()
+      proofs.scheduleDraft()
     } catch { error('invalid') }
   } else {
     sources = next
     queue()
-    if (pageTool) pageControls()
+    if (pageTool) {
+      pageControls()
+      const current = job
+      prepare().then(ready => {
+        if (job === current && get('pages')) proofs.thumbnails(ready)
+      })
+    }
     else if (!merge) {
       start.hidden = tool === 'forms'
       run()
@@ -439,11 +456,19 @@ input.onchange = () => {
   selectFiles([...input.files])
   input.value = ''
 }
-if (editor) editor.oninput = () => { job++; clearResult(); reset.hidden = false }
+if (editor) {
+  editor.oninput = () => { job++; clearResult(); reset.hidden = false; proofs.scheduleDraft() }
+  proofs.scheduleDraft()
+}
 reset.onclick = () => {
   job++
   sources = []
-  if (editor) { editor.hidden = false; editor.value = editor.defaultValue }
+  proofs.cancelDraft()
+  if (editor) {
+    editor.hidden = false
+    editor.value = editor.defaultValue
+    proofs.scheduleDraft()
+  }
   get('input').hidden = false
   queue()
   reset.hidden = true

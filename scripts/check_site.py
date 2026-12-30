@@ -83,7 +83,7 @@ for url in urls:
     if url in (domain + 'tools/', domain + 'es/herramientas/'):
         continue
     assert json.loads(re.search(r'application/ld\+json">(.+?)</script>', text)[1])['url'] == url
-    assets = [root / name for name in ('style.css', 'tools.css', 'tools.js', 'sw.js', 'grain.svg', 'mark.svg', 'b.svg')]
+    assets = [root / name for name in ('style.css', 'tools.css', 'tools.js', 'proofs.js', 'sw.js', 'grain.svg', 'mark.svg', 'b.svg')]
     sizes.append(sum(map(compressed, [path, *assets, *(root / 'fonts').glob('*.woff2')])))
 assert max(sizes) <= 200_000, max(sizes)
 print(f'{len(sizes)} tool pages, up to {max(sizes):,} bytes gzip before the offline download')

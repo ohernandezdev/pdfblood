@@ -165,6 +165,7 @@ async function exercise(context, width) {
     if (tool === 'html') {
       await file.setInputFiles(path.join(out, 'a.html'))
       await page.waitForFunction(source => document.querySelector('#html').value === source, html)
+      await page.waitForSelector('#draft canvas')
       await run.press('Enter')
     } else if (tool === 'merge') {
       await file.setInputFiles([{ name: 'b.pdf', mimeType: 'application/pdf', buffer: fs.readFileSync(b) }, { name: '<img src=x>.pdf', mimeType: 'application/pdf', buffer: fs.readFileSync(a) }])
@@ -174,8 +175,17 @@ async function exercise(context, width) {
     } else {
       await file.setInputFiles(samples[tool] || a)
       if (tool === 'forms') await page.locator('#options input').fill('Ivory')
-      if (tool === 'keep') await page.fill('#pages', '2,1')
-      if (tool === 'drop') await page.fill('#pages', '2')
+      if (['keep', 'drop', 'rotate'].includes(tool)) {
+        await page.waitForSelector('#page-2 canvas')
+        const item = page.locator(tool === 'keep' ? '#page-1' : '#page-2')
+        await item.press('Enter')
+        const undo = page.locator('#proof > button')
+        assert(await undo.isEnabled(), label)
+        await undo.press('Enter')
+        assert.equal(await page.inputValue('#pages'), tool === 'keep' ? '1,2' : '')
+        if (tool === 'keep') await item.press('ArrowRight')
+        if (tool === 'drop') await item.press('Enter')
+      }
       if (['forms', 'keep', 'drop', 'rotate'].includes(tool)) await run.press('Enter')
     }
     await page.waitForSelector('#terminal:not([hidden])')
@@ -187,7 +197,10 @@ async function exercise(context, width) {
     const target = path.join(out, label + '-' + download.suggestedFilename())
     await download.saveAs(target)
     assert.deepEqual(requests, [], label)
-    if (tool === 'markdown') assert.deepEqual(fs.readFileSync(target), pdfblood('markdown', a))
+    if (tool === 'markdown') {
+      assert.deepEqual(fs.readFileSync(target), pdfblood('markdown', a))
+      assert.match(await page.locator('#proof pre').innerText(), /Ink test 17/)
+    }
     else if (tool === 'tables') assert.deepEqual(fs.readFileSync(target), pdfblood('tables', '--csv', table))
     else if (tool === 'images') assert.deepEqual(fs.readFileSync(target), fs.readFileSync(path.join(out, 'pictures', fs.readdirSync(path.join(out, 'pictures'))[0])))
     else if (tool === 'render') {
@@ -227,6 +240,7 @@ async function exercise(context, width) {
       assert.deepEqual(pdfblood('text', target), pdfblood('text', reference))
       assert.deepEqual(qpdf('--show-npages', target), qpdf('--show-npages', reference))
     }
+    if (tool === 'compress') assert.equal(await page.locator('#proof span').textContent(), new Intl.NumberFormat(route.startsWith('/es/') ? 'es' : 'en').format(fs.statSync(target).size) + ' B')
     if (tool === 'markdown') {
       await page.locator('#reset').click()
       await file.setInputFiles({ name: 'broken.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.6 broken') })

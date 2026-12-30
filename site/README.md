@@ -137,3 +137,19 @@ stop at 8, 69 and 280 ms. Ledger page counts interpolate linearly over
 118, 3500 and 18200 ms, with final times rounded as in the README.
 Peak memory is for the ledger alone. The comparison below the piles is
 a separate test of 44 HTML documents against Chromium.
+
+## Local proofs
+
+The merge queue takes touch, pointer and keyboard input. Its position numbers
+and controls use the same order as the merge request. Size and text proofs
+use returned bytes and never delay the download. Only the first 18 lines or
+2,400 UTF-8 bytes of Markdown are shown to keep the live DOM small.
+
+A draft of at most 200,000 HTML characters is reprinted in a short-lived
+worker 350 ms after the last edit. This gives rapid typing one print job,
+with a 10-second budget and a 256 MB heap. The draft uses only page one.
+The actual download uses the complete document. For page controls, files
+up to 25 MB and 20 pages can get thumbnails. This leaves room for both
+the optional viewer and the full operation on small devices. Numeric ranges
+remain available if there is no preview. The renderer returns bitmaps. It
+never inserts a PDF or HTML source into the browser as a live document.

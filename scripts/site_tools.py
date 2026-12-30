@@ -253,7 +253,7 @@ def page(tool, es, template):
         sample = ('<style>\n  @page { margin: 20mm }\n  h1 { color: #b80f14 }\n</style>\n'
                   + tr('<h1>Print order 17</h1>\n<p>40 copies on cream paper.</p>',
                        '<h1>Pedido 17</h1>\n<p>40 copias en papel crema.</p>'))
-        editor = f'<textarea id="html" aria-label="HTML" spellcheck="false" autocorrect="off" autocomplete="off">{escape(sample)}</textarea>'
+        editor = f'<div class="drafting"><textarea id="html" aria-label="HTML" spellcheck="false" autocorrect="off" autocomplete="off">{escape(sample)}</textarea><figure id="draft"></figure></div>'
     desktop = 'Poppler' if tool == 'render' else 'pdfblood'
     command = cmd if tool in ('render', 'photo') else 'pdfblood ' + cmd
     return template.substitute(
@@ -310,7 +310,7 @@ def build():
 
     # Cache only the site itself. The landing page's optional viewer and sample
     # are still lazy. Update the cache even when only the headers have changed.
-    static = ['style.css', 'tools.css', 'tools.js', 'grain.svg', 'bleed.svg', 'mark.svg', 'b.svg',
+    static = ['style.css', 'tools.css', 'tools.js', 'proofs.js', 'grain.svg', 'mark.svg', 'b.svg',
               'page.js', 'intake.js', 'ink.js', 'press.js', 'motion.js', 'invoice.png',
               'engine/tools.js', 'engine/pdfblood.wasm']
     # Only the JPG renderer needs the viewer. Keep it out of other tool downloads.
