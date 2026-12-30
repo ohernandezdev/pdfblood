@@ -44,6 +44,7 @@ function sheet(c,x,y,w,h,color,fold = .21) {
 
 const lanes = all('.lane').map((lane,i) => ({
   seconds: Number(lane.dataset.seconds),
+  finish: lane.dataset.seconds,
   count: lane.querySelector('strong'),
   watch: lane.querySelector('small'),
   rail: all('#rail b')[i],
@@ -57,7 +58,7 @@ function drawRace(elapsed, full) {
     const n = Math.floor(364 * clamp(elapsed / lane.seconds))
     const done = elapsed >= lane.seconds
     // Do not round up to a finish before the last page arrives.
-    const stamp = (done ? lane.seconds : (Math.floor(elapsed * 100) / 100).toFixed(2)) + ' s'
+    const stamp = (done ? lane.finish : (Math.floor(elapsed * 100) / 100).toFixed(2)) + ' s'
     if (lane.clock.textContent !== stamp) {
       lane.clock.textContent = stamp
       lane.row.classList.toggle('running', !done)
@@ -79,8 +80,8 @@ function drawRace(elapsed, full) {
   if (!full) return
   const label = select('#elapsed')
   const description = elapsed >= 51
-    ? 'Finish times compared with pdfblood (1×).'
-    : 'Real-time replay. Final times relative to pdfblood (1×).'
+    ? 'Finish times vs pdfblood (1×), before rounding.'
+    : 'Real-time replay. Finish ratios use unrounded times.'
   if (label.textContent !== description) label.textContent = description
 }
 select('#restart').onclick = () => {

@@ -63,6 +63,9 @@ original mark. mark.svg removes only the background and extra space.
 - The race is a replay of the published 364-page benchmark. Each lane
   advances linearly from the navigation start to the measured finish.
   The four speed measurements do not come from the visitor's device.
+  As in benchmark/render.py, divide the unrounded medians (7.849,
+  14.617 and 51.426 seconds) by 0.395 and round the ratios down.
+  The clocks display the published times in docs/benchmark.md.
 - Tank diameters scale with the square root of peak memory. A tank's
   counter follows the area below the liquid surface.
 - The second measure in ../benchmark/quality.json gives 59% and 41%
