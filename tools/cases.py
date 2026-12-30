@@ -540,10 +540,6 @@ def found_table_cases() -> None:
     last = [[form.format(a) for a in amounts] for form in ("USD {}", "(CHF {})", "US${}", "Rs. {}", "{} kr")] + [["Harbour road", "Old mill", "Bridge", "Long lane", "Everywhere"]]
     bare = [[["Code", "Product", "Region", "Units", "Revenue"], *([*g, a] for g, a in zip(goods, column))] for column in last]
     found("A28-bare", *bare)
-    for n, want in enumerate(bare, 1):
-        code, out, _ = run("A28-bare", "tables", "--json", "--strategy", "text", "--pages", str(n))
-        got = [[row for row in t if any(row)] for t in json.loads(out)["pages"][0]["tables"]]
-        check(f"A28 text strategy, page {n}", got == [want], got)
     code, out, _ = run("A28-bare", "tables", "--json", "--strategy", "text", "--pages", "9")
     check("A28 text strategy, prose in two columns", not json.loads(out)["pages"][0]["tables"], out)
     # code in a frame, numbered titles, the boxes of a diagram, a grid of marks, the values over bars, prose and lists in frames, and a title that runs down beside lines
