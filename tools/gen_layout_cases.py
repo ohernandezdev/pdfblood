@@ -421,6 +421,13 @@ def touching_strings():
     p.text(54, 400, "Do not ")
     p.text(82.0, 400, "include the meals and entertainment of others in ")
     p.text(268.0, 400, "the amount on line three of the worksheet")
+    # a word of one letter at the end of a string, and one that only touches the next; the second string stands a little higher
+    p.text(54, 420, "If you were a ")
+    p.text(104.0, 420.8, "full-year resident,")
+    p.text(177.5, 420, "go to line two of the form")
+    p.text(54, 440, "the lower of line one or the ")
+    p.text(170.7, 440, "smaller ", 10, "F2")
+    p.text(207.6, 440, "of line two")
     # one word whose halves overlap, on a line that draws its blanks; a stroke through a letter
     p.text(54, 240, "one regi")
     p.text(88.0, 240, "ster of all")
@@ -429,10 +436,25 @@ def touching_strings():
     return [p]
 
 
+def beside_cells():
+    """The same strings on a page with a ruled table, where each word is placed by itself."""
+    p = Page()
+    for y in (100, 120, 140):
+        p.rule(54, y, 254, y)
+    for x in (54, 154, 254):
+        p.rule(x, 100, x, 140)
+    for i, t in enumerate(("Line", "Amount", "One", "Two")):
+        p.text(60 + 100 * (i % 2), 114 + 20 * (i // 2), t)
+    p.text(54, 200, "If you were a ")
+    p.text(104.0, 200, "part-year resident,", 10, "F2")
+    p.text(198.5, 200, "skip line seven")
+    return [p]
+
+
 CASES = {"M1-two-columns": two_columns, "M2-side-box": side_box, "M3-open-table": open_table, "M4-headings": headings,
          "M5-initial": initial, "M6-turned": turned, "M18-turned-long": turned_long, "M7-odd-sizes": odd_sizes, "M8-framed-table": framed_table, "M9-drawn-letters": drawn_letters,
          "M10-running-down": running_down, "M11-set-under": set_under, "M12-titles": titles, "M13-named-sections": named_sections, "M14-numbered-notes": numbered_notes, "M15-tiers": tiers, "M16-shadow": shadow, "M17-beside-lines": beside_lines,
-         "M19-scan-face": scan_face, "M20-typed-columns": typed_columns, "M21-touching-strings": touching_strings}
+         "M19-scan-face": scan_face, "M20-typed-columns": typed_columns, "M21-touching-strings": touching_strings, "M22-beside-cells": beside_cells}
 
 if __name__ == "__main__":
     out = Path(sys.argv[1] if len(sys.argv) > 1 else "tests/cases")

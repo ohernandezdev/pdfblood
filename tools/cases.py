@@ -417,8 +417,12 @@ def layout_model_cases() -> None:
     out = "\n".join(blocks("M20-typed-columns"))
     check("M20 a remark stays beside its line", all(re.search(rf"load r{i}, .*; remark{i} says", out) for i in range(12)), out)
     code, out, _ = run("M21-touching-strings", "text")
-    want = ["days during", "Test and", "substantial amount", "within ninety calendar", "days during", "Wavering", "Heading", "cafés here", "one register of all"] + ["If you only owe the tax"] * 3 + ["the Service Mr. Lee", "a_long_Touring_car", "the smaller of two", "Do not include the meals and entertainment of others in the amount on line three of the worksheet"]
+    want = ["days during", "Test and", "substantial amount", "within ninety calendar", "days during", "Wavering", "Heading", "cafés here", "one register of all"] + ["If you only owe the tax"] * 3 + ["the Service Mr. Lee", "a_long_Touring_car", "the smaller of two", "Do not include the meals and entertainment of others in the amount on line three of the worksheet",
+        "If you were a full-year resident, go to line two of the form", "the lower of line one or the smaller of line two"]
     check("M21 a stroke breaks no word", "Lukasz" in out.replace("\u00b7", ""), out)
+    _, below, _ = run("M22-beside-cells", "text")
+    check("M22 a word that the next one covers keeps its place", "If you were a part-year resident, skip line seven" in below, below)
+    check("M22 also in Markdown", "were a **part-year resident,** skip" in run("M22-beside-cells", "markdown")[1], run("M22-beside-cells", "markdown")[1])
     check("M21 strings stay whole", code == 0 and [x for x in out.strip().split("\n") if "ukasz" not in x] == want, out)
     in_order("M16", blocks("M16-shadow"), ["# Spring Newsletter", "Once "])
     check("M16 once", "".join(blocks("M16-shadow")).count("Newsletter") == 1, "")
