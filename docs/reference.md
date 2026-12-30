@@ -1290,6 +1290,10 @@ A page that has what the standard forbids is refused with status 4, each thing w
 5.08 m, an address, an `alt` or an `aria-label` of more than 32,767 bytes in the file (some 16,000 characters that are not ASCII), boxes with `overflow: hidden` or `transform` more than 28 deep in one another, and in `2a` and `3a` a sign of an icon font without `aria-hidden="true"`.
 Shadows with a blur make the file larger, for they need finer pictures there.
 
+In our tests veraPDF, a free program that checks PDF/A, passed each file that pdfblood made this way. No other program of this kind was asked, and an archive or a court can have rules of its own.
+
+The command has all this, and [attachments](#attachments). The libraries for Python and Node.js have no options for it yet, and the module for browsers and Workers refuses it.
+
 **Files inside, and electronic invoices.** `--attach FILE` puts a file into the PDF, and can be given again. `--attach-name`, `--attach-type` (`text/csv`) and `--attach-relation` belong to the `--attach` before them. The relation says what
 the file is to the page: `data` that it shows, its `source`, an `alternative` to it, a `supplement`, or `unspecified`, the default.
 
