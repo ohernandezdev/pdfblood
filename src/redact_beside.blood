@@ -1,0 +1,345 @@
+// What is drawn around, behind and before a text that goes: a shade with a margin, a frame, a rule that starts where the text
+// ends, a small picture, the box that clips a line. Each of them would tell how wide the text was, so it moves along with
+// the line. What other things on the page share an edge with is a part of a table or of the page, and stays.
+namespace pdfblood
+
+/// An offset from an edge, in halves of a point: programs round, and what is lost by that would tell the text.
+priv fn half_point(v: f64) -> f64 {
+    std.f64.round(v * 2.0) * 0.5
+}
+
+/// The same for a box that only clips: a little wider does no harm, and what programs round there is more than half a point.
+priv fn loose_offset(v: f64, right: bool) -> f64 {
+    if right { std.f64.ceil((v + 0.6) / 3.0) * 3.0 } else { 0.0 - std.f64.ceil((0.6 - v) / 3.0) * 3.0 }
+}
+
+/// Whether something else of the page has an edge at this place across: then it is no edge of the line's own.
+@inline(never)
+pub fn is_common_edge(page: PageContent, b: LineBand, own: Box4, x: f64) -> bool {
+    let size = b.old.y1 - b.old.y0
+    for s in page.shapes {
+        if std.f64.abs(s.x0 - x) > 0.6 && std.f64.abs(s.x1 - x) > 0.6 {
+            continue
+        }
+        if std.f64.abs(s.x0 - own.x0) + std.f64.abs(s.x1 - own.x1) + std.f64.abs(s.top - own.y0) < 0.1 {
+            continue
+        }
+        let middle = (s.top + s.bottom) * 0.5
+        // a line under the words that follow is no cell
+        let under = s.bottom - s.top < 1.5 && s.top > b.old.y0 + 0.5 * size && s.bottom < b.old.y1 + 0.1 * size
+        if !under && std.f64.abs(s.x0 - x) < 0.6 && s.x1 > x + 2.0 && x > b.old.x0 + 1.0 {
+            // the next cell of the same row begins there
+            return true
+        }
+        if middle < b.old.y0 - 1.5 * size || middle > b.old.y1 + 1.5 * size || s.bottom - s.top > 4.0 * size && s.x1 - s.x0 < 3.0 {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether a thin rule goes on in another piece at this end.
+priv fn is_joined_at(page: PageContent, box: Box4, x: f64) -> bool {
+    for s in page.shapes {
+        if std.f64.abs(s.top - box.y0) < 0.3 && std.f64.abs(s.bottom - box.y1) < 0.3 && (std.f64.abs(s.x1 - x) < 0.5 && s.x0 < x - 0.5 || std.f64.abs(s.x0 - x) < 0.5 && s.x1 > x + 0.5) && !(std.f64.abs(s.x0 - box.x0) < 0.01 && std.f64.abs(s.x1 - box.x1) < 0.01) {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether a rule across the page ends at this place whose other end stands beside the text as well: then the two are sides of a frame around it.
+@inline(never)
+pub fn is_side_of(page: PageContent, b: LineBand, x: f64) -> bool {
+    let size = b.old.y1 - b.old.y0
+    let near: Vec<(f64, f64)> = [(b.old.x0, b.old.x1)]
+    for g in b.gone {
+        near.push((g.x0, g.x1))
+    }
+    for s in page.shapes {
+        if s.bottom - s.top > 3.0 || s.x1 - s.x0 < size || s.bottom < b.old.y0 - 2.0 * size || s.top > b.old.y1 + 2.0 * size {
+            continue
+        }
+        let left = std.f64.abs(s.x0 - x) < 1.0
+        let right = std.f64.abs(s.x1 - x) < 1.0
+        if !left && !right {
+            continue
+        }
+        for e in near {
+            if e.0 - s.x0 > 0.0 - 0.3 * size && e.0 - s.x0 < 1.5 * size && s.x1 - e.1 > 0.0 - 0.3 * size && s.x1 - e.1 < 1.5 * size {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// What holds the sides of a box open beside a line in it: whether something else reaches as far as the left side and the right one, and how far to the
+/// right the rest does. `l` and `r` are where the text of the line begins and ends.
+@inline(never)
+priv fn held_sides(page: PageContent, b: LineBand, box: Box4, l: f64, r: f64) -> (bool, bool, f64) {
+    let size = b.old.y1 - b.old.y0
+    let pad = 1.5 * size
+    let left = false
+    let right = false
+    let end = 0.0 - 1000000000.0f64
+    let others: Vec<(Box4, bool)> = []
+    for i in 0..page.chars.len() {
+        let c = page.chars[i]
+        let y = (c.top + c.bottom) * 0.5
+        if y > box.y0 && y < box.y1 && !(y > b.old.y0 && y < b.old.y1) && !is_blank(char_text(page, i)) {
+            others.push((Box4 { x0: c.x0, y0: c.top, x1: c.x1, y1: c.bottom }, false))
+        }
+    }
+    for s in page.shapes {
+        others.push((Box4 { x0: s.x0, y0: s.top, x1: s.x1, y1: s.bottom }, true))
+    }
+    for p in page.images {
+        if p.seen.x1 > p.seen.x0 {
+            others.push((p.seen, false))
+        }
+    }
+    for (o, solid) in others {
+        let (x, y) = ((o.x0 + o.x1) * 0.5, (o.y0 + o.y1) * 0.5)
+        if x <= box.x0 || x >= box.x1 || y <= box.y0 || y >= box.y1 || solid && std.f64.abs(o.x0 - box.x0) < pad && std.f64.abs(o.x1 - box.x1) < pad && o.y1 - o.y0 > 3.0 {
+            // it is not in it, or is the shade or the outline of the box itself
+            continue
+        }
+        if y > b.old.y0 && y < b.old.y1 && o.y1 - o.y0 < 2.6 * size {
+            // it is in the line, and goes where that goes
+            end = std.f64.max(end, b.moved(std.f64.min(o.x1, box.x1)))
+            continue
+        }
+        left = left || o.x0 < l - 0.5 || o.x0 < box.x0 + pad
+        right = right || o.x1 > r + 0.5 || o.x1 > box.x1 - pad
+        end = std.f64.max(end, std.f64.min(o.x1, box.x1))
+    }
+    (left, right, end)
+}
+
+/// Whether something that is drawn beside a line set anew, and is no part of its text, begins or ends by where that text ended: it keeps its place, and tells
+/// how long the text was.
+@inline(never)
+pub fn stands_by(page: PageContent, b: LineBand, box: Box4) -> bool {
+    let shifts = false
+    if box_beside(page, b, box, false, mut shifts) is .Some(new) {
+        let around = !shifts && box.x0 < b.old.x1 && box.x1 > b.old.x0
+        return !around && !is_frame_line(page, b, box) && (std.f64.abs(new.x0 - box.x0) > 0.01 || std.f64.abs(new.x1 - box.x1) > 0.01)
+    }
+    false
+}
+
+/// Whether something is an upright side of a frame of four lines around a text.
+pub fn is_frame_line(page: PageContent, b: LineBand, box: Box4) -> bool {
+    box.x1 - box.x0 < 2.0 && box.y1 - box.y0 > b.old.y1 - b.old.y0 && is_side_of(page, b, (box.x0 + box.x1) * 0.5)
+}
+
+/// Whether something is an upright side of a frame of four lines around the text of one of the lines set anew.
+pub fn frames_text(page: PageContent, plan: ScenePlan, box: Box4) -> bool {
+    for b in plan.bands {
+        if box.y0 < b.old.y1 && box.y1 > b.old.y0 && is_frame_line(page, b, box) {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether a level rule is the upper or the lower side of a frame: an upright one stands at each of its ends. Then it is no underline, however close it is.
+@inline(never)
+pub fn is_level_side(page: PageContent, box: Box4) -> bool {
+    if box.y1 - box.y0 > 2.0 || box.x1 - box.x0 < 6.0 {
+        return false
+    }
+    let left = false
+    let right = false
+    for s in page.shapes {
+        if s.x1 - s.x0 < 2.0 && s.bottom - s.top > 6.0 && s.top < box.y1 + 1.0 && s.bottom > box.y0 - 1.0 {
+            let x = (s.x0 + s.x1) * 0.5
+            left = left || std.f64.abs(x - box.x0) < 1.0
+            right = right || std.f64.abs(x - box.x1) < 1.0
+        }
+    }
+    left && right
+}
+
+/// Where a box goes that belongs to a line set anew; none when it does not, or stays. `shifts` tells that it only moves.
+@inline(never)
+pub fn box_beside(page: PageContent, b: LineBand, box: Box4, clips: bool, mut shifts: bool) -> Option<Box4> {
+    shifts = false
+    let size = b.old.y1 - b.old.y0
+    if b.from.len() == 0 || size <= 0.0 || box.y0 > b.old.y1 + 0.8 * size || box.y1 < b.old.y0 - 0.8 * size || box.y1 - box.y0 > 60.0 * size {
+        return .None
+    }
+    if box.x1 - box.x0 < 2.0 && box.y1 - box.y0 > size && !is_side_of(page, b, (box.x0 + box.x1) * 0.5) {
+        // a rule down the page that is no side of a frame around this text alone: that of a table
+        return .None
+    }
+    let thin = box.y1 - box.y0 < 3.0
+    if !thin && std.f64.min(box.y1, b.old.y1) - std.f64.max(box.y0, b.old.y0) < 0.4 * std.f64.min(box.y1 - box.y0, size) {
+        // it stands over the line or under it, as the bar of a chart under its number
+        return .None
+    }
+    let pad = 1.5 * size
+    let some = 0.3 * size
+    // the edges of what goes, and of the whole part that is set
+    let left: Option<f64> = .None
+    let right: Option<f64> = .None
+    let behind: Option<f64> = .None
+    let before: Option<f64> = .None
+    let nearest = 1000000000.0f64
+    let nearest_right = 1000000000.0f64
+    let edges: Vec<(f64, f64)> = [(b.old.x0, b.old.x1)]
+    for g in b.gone {
+        edges.push((g.x0, g.x1))
+    }
+    for e in edges {
+        let d = e.0 - box.x0
+        if d > 0.0 - some && d < pad && std.f64.abs(d) < nearest {
+            nearest = std.f64.abs(d)
+            left = .Some(e.0)
+        }
+        let r = box.x1 - e.1
+        if r > 0.0 - some && r < pad && std.f64.abs(r) < nearest_right {
+            nearest_right = std.f64.abs(r)
+            right = .Some(e.1)
+        }
+        if box.x0 - e.1 > 0.0 - some && box.x0 - e.1 < pad {
+            behind = .Some(e.1)
+        }
+        if e.0 - box.x1 > 0.0 - some && e.0 - box.x1 < pad {
+            before = .Some(e.0)
+        }
+    }
+    if left is .Some(l) && right is .Some(r) && box.x1 - box.x0 > 1.0 {
+        if is_common_edge(page, b, box, box.x1) || thin && (is_joined_at(page, box, box.x0) || is_joined_at(page, box, box.x1)) {
+            return .None
+        }
+        // where it stands around other things too, those hold it open
+        let (held_left, held_right, end) = held_sides(page, b, box, l, r)
+        if held_left && held_right {
+            return .None
+        }
+        end = std.f64.max(end, b.moved(r))
+        return .Some(Box4 { x0: if held_left { box.x0 } else { b.moved(l) + (if clips { loose_offset(box.x0 - l, false) } else { half_point(box.x0 - l) }) }, y0: box.y0, x1: if held_right { box.x1 } else { end + (if clips { loose_offset(box.x1 - r, true) } else { half_point(box.x1 - r) }) }, y1: box.y1 })
+    }
+    if box.y1 - box.y0 > 2.6 * size {
+        return .None
+    }
+    let short = box.x1 - box.x0 <= 5.0 * size
+    if behind is .Some(e) {
+        if is_common_edge(page, b, box, box.x0) || thin && is_joined_at(page, box, box.x0) {
+            return .None
+        }
+        let start = b.moved(e) + half_point(box.x0 - e)
+        shifts = short
+        // a long one that ends with the line
+        let far = if right is .Some(r) && r > e && !is_common_edge(page, b, box, box.x1) { b.moved(r) + (if clips { loose_offset(box.x1 - r, true) } else { half_point(box.x1 - r) }) } else if before is .Some(n) && n > e && !is_common_edge(page, b, box, box.x1) { b.moved(n) + (if clips { loose_offset(box.x1 - n, true) } else { half_point(box.x1 - n) }) } else { box.x1 }
+        return .Some(Box4 { x0: start, y0: box.y0, x1: if short { start + box.x1 - box.x0 } else { far }, y1: box.y1 })
+    }
+    if before is .Some(e) && std.f64.abs(b.moved(e) - e) > 0.01 {
+        if is_common_edge(page, b, box, box.x1) || thin && is_joined_at(page, box, box.x1) {
+            return .None
+        }
+        let end = b.moved(e) + half_point(box.x1 - e)
+        shifts = short
+        let near = if left is .Some(l) && l < e && !is_common_edge(page, b, box, box.x0) { b.moved(l) + (if clips { loose_offset(box.x0 - l, false) } else { half_point(box.x0 - l) }) } else { box.x0 }
+        return .Some(Box4 { x0: if short { end - box.x1 + box.x0 } else { near }, y0: box.y0, x1: end, y1: box.y1 })
+    }
+    .None
+}
+
+/// Whether an upright rule between two parts of a line is the side of a frame around the first of them alone.
+@inline(never)
+pub fn is_frame_side(page: PageContent, first: Box4, x: f64) -> bool {
+    let size = first.y1 - first.y0
+    let near = false
+    for s in page.shapes {
+        let level = s.top < first.y1 && s.bottom > first.y0
+        // something that begins there is the next cell
+        if level && std.f64.abs(s.x0 - x) < 0.6 && s.x1 > x + 2.0 || (std.f64.abs(s.x0 - x) < 0.6 || std.f64.abs(s.x1 - x) < 0.6) && (s.bottom < first.y0 - 1.5 * size || s.top > first.y1 + 1.5 * size || s.bottom - s.top > 4.0 * size) {
+            return false
+        }
+        near = near || level && s.x0 < first.x0 + 0.3 * size && s.x0 > first.x0 - 1.5 * size
+    }
+    near && x - first.x1 < 1.5 * size
+}
+
+/// Whether the side of a cell stands close behind a text that goes, and that was the longest of its column: then the column can be
+/// as wide as the text made it.
+@inline(never)
+pub fn tells_by_cell(page: PageContent, b: LineBand) -> bool {
+    if b.gone.len() == 0 {
+        return false
+    }
+    let last = b.gone[b.gone.len() - 1]
+    let size = b.old.y1 - b.old.y0
+    if last.x1 < b.old.x1 - 0.3 * size {
+        return false
+    }
+    let side: Option<f64> = .None
+    for s in page.shapes {
+        if s.top > b.old.y1 || s.bottom < b.old.y0 {
+            continue
+        }
+        for x in [s.x0, s.x1] {
+            if x > last.x1 - 0.1 * size && x < last.x1 + 1.5 * size && is_common_edge(page, b, Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, x) {
+                side = .Some(if side is .Some(old) { std.f64.min(old, x) } else { x })
+            }
+        }
+    }
+    let .Some(x) = side else { return false }
+    let others = false
+    for i in 0..page.chars.len() {
+        let c = page.chars[i]
+        let y = (c.top + c.bottom) * 0.5
+        if (y < b.old.y0 || y > b.old.y1) && c.x1 <= x + 0.3 && c.x0 >= b.old.x0 - 0.5 * size && !is_blank(char_text(page, i)) && std.f64.abs(y - b.old.y0) < 40.0 * size {
+            // one that is as long holds the column open as well
+            if c.x1 >= b.old.x1 - 0.5 {
+                return false
+            }
+            others = true
+        }
+    }
+    others
+}
+
+/// The box of a form, or of what clips, where a line in it was set anew: in the coordinates of the page.
+@inline(never)
+pub fn box_around(page: PageContent, plan: ScenePlan, box: Box4) -> Option<Box4> {
+    for b in plan.bands {
+        let shifts = false
+        if box_beside(page, b, box, true, mut shifts) is .Some(new) && !shifts {
+            return .Some(new)
+        }
+    }
+    .None
+}
+
+/// How far something small moves that stands beside a line set anew.
+@inline(never)
+pub fn shift_beside(page: PageContent, plan: ScenePlan, box: Box4, picture: bool) -> f64 {
+    for b in plan.bands {
+        let size = b.old.y1 - b.old.y0
+        if !picture && box.y1 - box.y0 < 3.0 && box.x0 >= b.old.x0 - 0.3 * size && box.x1 <= b.old.x1 + 0.3 * size && box.y0 < b.old.y1 + 0.3 * size && box.y1 > b.old.y0 - 0.3 * size {
+            // a line under words of it goes by their edges
+            return 0.0
+        }
+        // between two words of it
+        if box.y0 < b.old.y1 && box.y1 > b.old.y0 && box.x0 > b.old.x0 && box.x1 < b.old.x1 && box.y1 - box.y0 < 2.6 * size && box.x1 - box.x0 < 5.0 * size {
+            let over = for g in b.gone {
+                // what begins where the text ends can reach over it by what programs round
+                if std.f64.min(g.x1, box.x1) - std.f64.max(g.x0, box.x0) > std.f64.min(0.5, 0.5 * (box.x1 - box.x0)) {
+                    break true
+                }
+            } else {
+                false
+            }
+            return if over { 0.0 } else { b.moved(box.x0) - box.x0 }
+        }
+        let shifts = false
+        if box_beside(page, b, box, false, mut shifts) is .Some(new) && shifts {
+            return new.x0 - box.x0
+        }
+    }
+    0.0
+}

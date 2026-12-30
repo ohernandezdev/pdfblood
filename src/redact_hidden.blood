@@ -1,0 +1,511 @@
+// What a file has and its pages do not show: parts of a picture outside of a frame that was laid over it, whole pictures beside
+// the page, and texts under boxes that somebody drew over them. A person who looks at the page cannot know of any of these.
+namespace pdfblood
+
+/// A picture as one drawing shows it, kept with `Document.says`.
+pub struct ShownPicture {
+    object: u32
+    /// From the unit square to device space.
+    matrix: Matrix
+    /// The box around what is seen of it; empty when nothing is, as on a layer that is off.
+    seen: Box4
+    /// How many shapes and characters were painted before it, and the operator that drew it.
+    over: u32
+    after: u32
+    visit: u32
+    op: u32
+    /// The clip in force, in `PageContent.clip_paths`.
+    clip: u32
+    /// Nothing is seen of what lies under its opaque parts; and it can have others.
+    hides: bool
+    sheer: bool
+    /// Not 0 when it is mixed so that only black hides: 1 with light ink, 2 with dark ink, which counts for a stencil.
+    darkens: u8
+    /// All that was painted before it, shadings too.
+    time: u32
+    /// Nothing under it would be seen but for some masks, by the place of their list in `PageContent.mask_lists`, from 1; or, with `MIXED_ODDLY`,
+    /// but for the way in which it is mixed with that.
+    mixed: u32 = 0
+    /// With what a stencil is painted.
+    ink: PaintInk = PaintInk { colour: 0 }
+}
+
+/// What is painted over: for each shape how many characters came before it, whether its colour is one, and the operator.
+@derive(Copy)
+pub struct Painted {
+    after: u32
+    tinted: bool
+    visit: u32
+    op: u32
+    clip: u32
+    time: u32
+}
+
+/// Notes what a scene shows of its pictures, and what lies under its boxes. `on_page` tells that its places are those of the page.
+@inline(never)
+pub fn Redactor.note_hidden(mut r: Redactor, mut doc: Document, s: Scene, on_page: bool) {
+    let g = s.page.geometry
+    let paper = s.page.visible ?? Box4 { x0: 0.0, y0: 0.0, x1: g.width, y1: g.height }
+    if s.page.clip_paths.len() >= MAX_CLIPS {
+        // the clips behind these are not known
+        r.covering.cut = true
+    }
+    let covers: Vec<PageCover> = []
+    if on_page || r.around is .Some(_) && r.depth == 0 {
+        for c in r.laid {
+            if c.page == r.page {
+                covers.push(c.clone())
+            }
+        }
+    }
+    for k in 0..s.page.drawn.len() {
+        let d = s.page.drawn[k]
+        let seen = d.seen
+        if on_page {
+            seen = Box4 { x0: std.f64.max(seen.x0, paper.x0), y0: std.f64.max(seen.y0, paper.y0), x1: std.f64.min(seen.x1, paper.x1), y1: std.f64.min(seen.y1, paper.y1) }
+        }
+        // of a mask only what something is painted through
+        if r.window is .Some(w) && !on_page {
+            seen = Box4 { x0: std.f64.max(seen.x0, w.x0), y0: std.f64.max(seen.y0, w.y0), x1: std.f64.min(seen.x1, w.x1), y1: std.f64.min(seen.y1, w.y1) }
+        }
+        let empty = seen.x1 - seen.x0 < 0.01 || seen.y1 - seen.y0 < 0.01
+        if !empty {
+            let wide = std.f64.max(seen.x1 - seen.x0, seen.y1 - seen.y0)
+            let high = std.f64.min(seen.x1 - seen.x0, seen.y1 - seen.y0)
+            if wide >= 60.0 && high >= 8.0 {
+                note_page(mut r.pictures_on, r.page)
+            } else if (doc.get_int(d.object, "Width") ?? 0) >= 100 && (doc.get_int(d.object, "Height") ?? 0) >= 20 {
+                note_page(mut r.tiny_on, r.page)
+            }
+        }
+        if d.object == 0 {
+            continue
+        }
+        let list = r.shown.remove(d.object) ?? []
+        let boxes = r.hiding.len()
+        for c in covers {
+            if c.drawn > r.before.pictures + k.to_u32() && overlaps(c.around, seen) {
+                boxes += c.boxes.len()
+            }
+        }
+        // of very many a picture of them says enough
+        let level = std.f64.abs(d.matrix.b) + std.f64.abs(d.matrix.c) < 0.000001 || std.f64.abs(d.matrix.a) + std.f64.abs(d.matrix.d) < 0.000001
+        let many = boxes > MANY_COVERS && level
+        boxes = if many { MANY_COVERS } else { boxes }
+        if !empty && !r.covering.has(3 * (320 + 2 * boxes) * (corners_of(s.page, d.clip) + 8) + (320 + 2 * boxes) * boxes) {
+            // all of it may be seen
+            r.pictures_untrimmed += 1
+            list = [Box4 { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }]
+        } else if d.matrix.inverse() is .Some(back) && !empty {
+            // by the outlines that clip it, brought to the unit square of the picture
+            let parts: Vec<DrawnPath> = [path_of_box(Box4 { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }), in_unit(path_of_box(seen), back, g)]
+            for c in clips_of(s.page, d.clip) ?? [] {
+                parts.push(in_unit(c, back, g))
+            }
+            // what an area or a later cover takes is not seen any more
+            let minus: Vec<DrawnPath> = []
+            for b in r.hiding {
+                minus.push(in_unit(path_of_box(b), back, g))
+            }
+            for c in covers {
+                if c.drawn > r.before.pictures + k.to_u32() && overlaps(c.around, seen) {
+                    for b in c.boxes {
+                        minus.push(in_unit(path_of_box(b), back, g))
+                    }
+                }
+            }
+            let spent: u64 = 0
+            if many {
+                minus = as_one_grid(minus, mut spent)
+            }
+            let seen_boxes = boxes_left(parts, minus, 1.0 / 256.0, 256.0, 0.0001, mut spent)
+            let _ = r.covering.take(spent)
+            for one in seen_boxes {
+                let known = for b in list {
+                    if box_holds(grown_box(b, 0.001), one) {
+                        break true
+                    }
+                } else {
+                    false
+                }
+                if !known {
+                    list.push(one)
+                }
+            }
+            if list.len() > MOST_SHOWN {
+                // shown in so many ways that all of it may be seen
+                list = [Box4 { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }]
+            }
+        }
+        r.shown.insert(d.object, list)
+    }
+    // a page, or the drawing of an annotation on it; what repeats or masks lies elsewhere
+    if on_page || r.around is .Some(_) && r.depth == 0 && !r.muted {
+        r.find_covers(mut doc, s.page)
+    }
+}
+
+/// Rows of a page in which letters and pictures are looked for, and as many columns.
+const PAGE_ROWS: u32 = 20
+/// A page without text says something when pictures cover this share of it; one with some text when they cover nearly all, and the text only this share of
+/// their rows.
+const BARE_SHARE: f64 = 0.1
+const SCAN_SHARE: f64 = 0.8
+const THIN_ROWS: f64 = 0.25
+
+/// The row of a page in which a height is.
+pub fn page_row(g: PageGeometry, y: f64) -> u32 {
+    std.f64.clamp(std.f64.floor((y - g.box.y0) / std.f64.max(g.box.y1 - g.box.y0, 1.0) * PAGE_ROWS.to_f64()), 0.0, PAGE_ROWS.to_f64() - 1.0).to_u64().to_u32()
+}
+
+pub const SCAN_NONE: u8 = 0
+pub const SCAN_BARE: u8 = 1
+pub const SCAN_THIN: u8 = 2
+
+/// Whether a page is a picture without text, or a scan of which the text says only a small part. `rows` are those of the page in which letters stand, as bits.
+@inline(never)
+pub fn scan_state(g: PageGeometry, pictures: Vec<Box4>, rows: u32) -> u8 {
+    let covered: u64 = 0
+    let shown: u64 = 0
+    let told: u64 = 0
+    let side = PAGE_ROWS.to_f64()
+    for y in 0..(if pictures.len() == 0 { 0u32 } else { PAGE_ROWS }) {
+        let before = covered
+        for x in 0..PAGE_ROWS {
+            let p = Point { x: g.box.x0 + (g.box.x1 - g.box.x0) * (x.to_f64() + 0.5) / side, y: g.box.y0 + (g.box.y1 - g.box.y0) * (y.to_f64() + 0.5) / side }
+            for b in pictures {
+                if p.x >= b.x0 && p.x <= b.x1 && p.y >= b.y0 && p.y <= b.y1 {
+                    covered += 1
+                    break
+                }
+            }
+        }
+        if covered > before {
+            shown += 1
+            told += if rows & 1u32 << y != 0 { 1 } else { 0 }
+        }
+    }
+    let share = covered.to_f64() / (side * side)
+    if rows == 0 && share >= BARE_SHARE {
+        SCAN_BARE
+    } else if rows != 0 && share >= SCAN_SHARE && told.to_f64() < THIN_ROWS * shown.to_f64() {
+        SCAN_THIN
+    } else {
+        SCAN_NONE
+    }
+}
+
+/// So many letters drawn as shapes for each one that can be read make a page of them.
+const SHAPED_SHARE: u64 = 2
+const SHAPED_NONE: u8 = 0
+/// Some writing of a page is drawn as shapes, such as the labels of a chart beside its text.
+const SHAPED_PART: u8 = 1
+/// Most of it is, so that the page says next to nothing that can be searched.
+const SHAPED_PAGE: u8 = 2
+
+/// How much of the writing of a page is drawn as shapes, by the same look as `inspect` and `pii` take.
+@inline(never)
+priv fn shaped_state(mut doc: Document, page: PageContent) -> u8 {
+    let curves: u64 = 0
+    for s in page.shapes {
+        curves += if s.kind == SHAPE_CURVE { 1 } else { 0 }
+    }
+    if curves < DRAWN_ON_BARE_PAGE {
+        return SHAPED_NONE
+    }
+    let centres: Vec<(f64, f64)> = []
+    let readable = check_wording(page, mut centres).readable
+    let sight = look_at(mut doc, page, false, readable)
+    if sight.drawn_letters == 0 {
+        return SHAPED_NONE
+    }
+    let high = 0.0
+    for a in sight.areas {
+        high = if a.drawn { std.f64.max(high, a.box.y1 - a.box.y0) } else { high }
+    }
+    // beside real text the shapes have to be most of the page, and not a figure: a net of lines has rows like those of letters
+    if readable < BARE_PAGE || sight.drawn_letters > SHAPED_SHARE * readable && high >= 0.5 * (page.geometry.box.y1 - page.geometry.box.y0) { SHAPED_PAGE } else { SHAPED_PART }
+}
+
+/// Notes a page that is one of these.
+@inline(never)
+pub fn Redactor.note_shapes(mut r: Redactor, mut doc: Document, page: PageContent) {
+    let state = shaped_state(mut doc, page)
+    if state == SHAPED_PAGE {
+        note_page(mut r.shaped_on, r.page)
+    } else if state == SHAPED_PART {
+        note_page(mut r.part_shaped_on, r.page)
+    }
+}
+
+/// Notes a page that is one of these.
+@inline(never)
+pub fn Redactor.note_scan(mut r: Redactor, g: PageGeometry) {
+    let _ = r.covering.take(400 * r.so_far.pictures.len())
+    let state = scan_state(g, r.so_far.pictures, r.so_far.rows)
+    if state == SCAN_BARE {
+        note_page(mut r.bare_on, r.page)
+    } else if state == SCAN_THIN {
+        note_page(mut r.thin_on, r.page)
+    }
+}
+
+/// What a person has to know of pages that cannot be read, or not all of them: the same words whatever was asked for. `pages` count from 1.
+pub fn bare_words(pages: Vec<u64>) -> str {
+    "${page_words(pages.view_of())} ${if pages.len() == 1 { "is a picture without text, so what it shows" } else { "are pictures without text, so what they show" }} was not searched"
+}
+
+pub fn shaped_words(pages: Vec<u64>) -> str {
+    "the letters on ${page_words(pages.view_of())} are drawn as shapes, so what they say was not searched"
+}
+
+pub fn thin_words(pages: Vec<u64>) -> str {
+    "on ${page_words(pages.view_of())} the text says only a small part of what the scan shows; the rest was not searched"
+}
+
+pub fn nameless_words(n: u64, pages: Vec<u64>) -> str {
+    "${counted(n, "character", "characters")} cannot be told, because their fonts do not say what they are, on ${page_words(pages.view_of())}: a person has to look at them"
+}
+
+/// The same of signs that stand by themselves, which is a warning.
+pub fn sign_words(n: u64, pages: Vec<u64>) -> str {
+    "${counted(n, "sign", "signs")} cannot be told, of fonts without letters as formulas and lists have them, on ${page_words(pages.view_of())}: they were not searched"
+}
+
+pub fn dark_words(pages: Vec<u64>) -> str {
+    "most letters on ${page_words(pages.view_of())} are such: what they say was not searched"
+}
+
+/// Pages of which `pii` cannot read all.
+pub struct UnseenPages {
+    /// Known when all pages were looked at.
+    unread: UnreadLetters = UnreadLetters {}
+    dark_on: Vec<u64> = []
+    bare_on: Vec<u64> = []
+    thin_on: Vec<u64> = []
+    /// Pages whose letters are drawn as shapes.
+    shaped_on: Vec<u64> = []
+}
+
+/// Looks at a page as it was read, with what its letters look like.
+@inline(never)
+pub fn UnseenPages.look(mut u: UnseenPages, mut looks: GlyphLooks, page: PageContent, index: u64, mut doc: Document, store: FontStore) {
+    let unnamed = looks.unnamed(page, mut doc, store, .Some(index))
+    looks.tally(page, store, index)
+    let letters: u64 = 0
+    let rows: u32 = 0
+    for i in 0..page.chars.len() {
+        if !is_blank(char_text(page, i)) {
+            letters += 1
+            rows |= 1u32 << page_row(page.geometry, (page.chars[i].top + page.chars[i].bottom) * 0.5)
+        }
+    }
+    if unnamed > 0 {
+        if 2 * unnamed >= letters && unnamed >= LEAST_DARK {
+            note_page(mut u.dark_on, index)
+        }
+    }
+    let pictures: Vec<Box4> = []
+    for d in page.drawn {
+        pictures.push(d.seen)
+    }
+    let state = scan_state(page.geometry, pictures, rows)
+    if state == SCAN_BARE {
+        note_page(mut u.bare_on, index)
+    } else if state == SCAN_THIN {
+        note_page(mut u.thin_on, index)
+    }
+    if shaped_state(mut doc, page) == SHAPED_PAGE {
+        note_page(mut u.shaped_on, index)
+    }
+}
+
+/// What is said of them, each as an error with the status 6.
+pub fn UnseenPages.errors(u: UnseenPages) -> Vec<PdfError> {
+    let out: Vec<PdfError> = []
+    if u.unread.letters > 0 {
+        out.push(PdfError.new(.UnsupportedFeature, nameless_words(u.unread.letters, u.unread.letters_on)))
+    }
+    if u.dark_on.len() > 0 {
+        out.push(PdfError.new(.UnsupportedFeature, "${dark_words(u.dark_on)}; print the paper anew, or have its text recognised"))
+    }
+    if u.bare_on.len() > 0 {
+        out.push(PdfError.new(.UnsupportedFeature, "${bare_words(u.bare_on)}: have the text recognised first"))
+    }
+    if u.shaped_on.len() > 0 {
+        out.push(PdfError.new(.UnsupportedFeature, "${shaped_words(u.shaped_on)}: have the text recognised first"))
+    }
+    if u.thin_on.len() > 0 {
+        out.push(PdfError.new(.UnsupportedFeature, "${thin_words(u.thin_on)}: have the text recognised first"))
+    }
+    out
+}
+
+const MANY_COVERS: u64 = 400
+const GRID: u64 = 1024
+
+/// Level boxes of the unit square by the cells of a grid whose middle is in one of them, as fewer boxes.
+@inline(never)
+priv fn as_one_grid(list: Vec<DrawnPath>, mut steps: u64) -> Vec<DrawnPath> {
+    let cells: Vec<u8> = Vec.zeroed_u8(GRID * GRID)
+    for d in list {
+        let .Some(b) = box_of_path(d) else { continue }
+        let side = GRID.to_f64()
+        let x0 = std.f64.clamp(std.f64.ceil(b.x0 * side - 0.5), 0.0, side).to_u64()
+        let x1 = std.f64.clamp(std.f64.ceil(b.x1 * side - 0.5), 0.0, side).to_u64()
+        let y0 = std.f64.clamp(std.f64.ceil(b.y0 * side - 0.5), 0.0, side).to_u64()
+        let y1 = std.f64.clamp(std.f64.ceil(b.y1 * side - 0.5), 0.0, side).to_u64()
+        for y in y0..std.num.max(y1, y0) {
+            for x in x0..std.num.max(x1, x0) {
+                cells[y * GRID + x] = 1
+            }
+        }
+        steps += (std.num.max(x1, x0) - x0) * (std.num.max(y1, y0) - y0)
+    }
+    steps += GRID * GRID
+    let out: Vec<DrawnPath> = []
+    // the runs of the row above, with where each began
+    let open: Vec<(u64, u64, u64)> = []
+    for y in 0..GRID + 1 {
+        let runs: Vec<(u64, u64, u64)> = []
+        let x: u64 = 0
+        while y < GRID && x < GRID {
+            if cells[y * GRID + x] == 0 {
+                x += 1
+                continue
+            }
+            let from = x
+            while x < GRID && cells[y * GRID + x] != 0 {
+                x += 1
+            }
+            runs.push((from, x, y))
+        }
+        // both are in order
+        let k: u64 = 0
+        for o in open {
+            while k < runs.len() && runs[k].0 < o.0 {
+                k += 1
+            }
+            if k < runs.len() && runs[k].0 == o.0 && runs[k].1 == o.1 {
+                runs[k] = o
+            } else {
+                let side = GRID.to_f64()
+                out.push(path_of_box(Box4 { x0: o.0.to_f64() / side, y0: o.2.to_f64() / side, x1: o.1.to_f64() / side, y1: y.to_f64() / side }))
+            }
+        }
+        open = runs
+    }
+    out
+}
+
+/// An outline of the page in the unit square of a picture.
+priv fn in_unit(d: DrawnPath, back: Matrix, g: PageGeometry) -> DrawnPath {
+    let out = DrawnPath { starts: d.starts.clone(), even: d.even }
+    for p in d.points {
+        out.points.push(at_matrix(back, p.x - g.x_shift, g.height + g.y_shift - p.y))
+    }
+    out
+}
+
+const MOST_SHOWN: u64 = 2000
+
+pub fn note_page(mut list: Vec<u64>, index: u64) {
+    if !list.contains(index + 1) {
+        list.push(index + 1)
+    }
+}
+
+/// What nobody sees of a picture, as holes; none when it is all seen, or when it cannot be told. `margin` is how many of its
+/// pixels are left around what is seen.
+@inline(never)
+pub fn Redactor.unseen_parts(r: Redactor, mut doc: Document, object: u32, margin: f64) -> Vec<Hole> {
+    let out: Vec<Hole> = []
+    let list = (r.shown.get_view(object) ?? return out).clone()
+    let wide = (doc.get_int(object, "Width") ?? 0).to_f64()
+    let high = (doc.get_int(object, "Height") ?? 0).to_f64()
+    if wide < 1.0 || high < 1.0 {
+        return out
+    }
+    // row by row between the edges of all that is seen: what is left of each row
+    let edges: Vec<f64> = [0.0f64, 1.0]
+    let seen: Vec<Box4> = []
+    for b in list {
+        let one = Box4 { x0: std.f64.max(b.x0 - margin / wide, 0.0), y0: std.f64.max(b.y0 - margin / high, 0.0), x1: std.f64.min(b.x1 + margin / wide, 1.0), y1: std.f64.min(b.y1 + margin / high, 1.0) }
+        edges.push(one.y0)
+        edges.push(one.y1)
+        seen.push(one)
+    }
+    let ys = edges_in_order(edges)
+    let open: Vec<(f64, f64, f64)> = []
+    let found: Vec<Box4> = []
+    for j in 0..ys.len() {
+        let gaps: Vec<(f64, f64)> = []
+        if j + 1 < ys.len() {
+            let y = (ys[j] + ys[j + 1]) * 0.5
+            let row: Vec<(f64, f64)> = []
+            for b in seen {
+                if y > b.y0 && y < b.y1 {
+                    row.push((b.x0, b.x1))
+                }
+            }
+            let x = 0.0
+            for s in joined_spans(row) {
+                if s.0 > x {
+                    gaps.push((x, s.0))
+                }
+                x = std.f64.max(x, s.1)
+            }
+            if x < 1.0 {
+                gaps.push((x, 1.0))
+            }
+        }
+        // those that go on as they were are one
+        let next: Vec<(f64, f64, f64)> = []
+        for o in open {
+            let on = for s in gaps {
+                if std.f64.abs(s.0 - o.0) < 0.000001 && std.f64.abs(s.1 - o.1) < 0.000001 {
+                    break true
+                }
+            } else {
+                false
+            }
+            if on {
+                next.push(o)
+            } else {
+                found.push(Box4 { x0: o.0, y0: o.2, x1: o.1, y1: ys[j] })
+            }
+        }
+        for s in gaps {
+            let known = for o in next {
+                if std.f64.abs(s.0 - o.0) < 0.000001 && std.f64.abs(s.1 - o.1) < 0.000001 {
+                    break true
+                }
+            } else {
+                false
+            }
+            if !known {
+                next.push((s.0, s.1, ys[j]))
+            }
+        }
+        open = next
+    }
+    // they get the shade of what is beside them: a viewer that makes the picture smaller mixes them with it
+    // a line of some pixels says nothing; rows of a slanted edge are lower than that, and count together
+    let whole = list.len() < 4
+    for b in found {
+        if (b.x1 - b.x0) * wide >= 4.0 && (!whole || (b.y1 - b.y0) * high >= 4.0) {
+            out.push(Hole { corners: [Point { x: b.x0, y: b.y0 }, Point { x: b.x1, y: b.y0 }, Point { x: b.x1, y: b.y1 }, Point { x: b.x0, y: b.y1 }], tight: true })
+        }
+    }
+    out
+}
+
+priv fn edges_in_order(list: Vec<f64>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in sorted_order(list.len(), { a, b => list[a] > list[b] }) {
+        if out.len() == 0 || list[i] - out[out.len() - 1] > 0.0000001 {
+            out.push(list[i])
+        }
+    }
+    out
+}

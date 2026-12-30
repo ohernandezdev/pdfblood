@@ -1,0 +1,251 @@
+// What papers of Spain have and those of the United States have not, a closed list: the numbers of identity with their check letter
+// (DNI, NIE, NIF), the number of the Seguridad Social, telephones of nine figures, and "D." before a name. The labels are in
+// pii_labels.blood with the others.
+namespace pdfblood
+
+/// Labels after which these numbers stand.
+const IDENTITY_PHRASES: str = "dni|d n i|nif|n i f|nie|n i e|documento nacional de identidad|numero de identidad de extranjero|numero de identificacion fiscal"
+const SECURITY_PHRASES: str = "seguridad social|afiliacion a la seguridad social|numero de afiliacion|no de afiliacion|afiliacion|nuss|n u s s"
+const TELEPHONE_PHRASES: str = "telefono|telefonos|telefono movil|telefono fijo|telefono de contacto|movil|tfno|tlf|telf|tel|telephone"
+const OTHER_PHRASES: str = "historia clinica|nhc|tarjeta sanitaria|tarjeta sanitaria individual|tarjeta sanitaria europea|poliza"
+/// Small words that stand in no English sentence, three of which make a page Spanish.
+const SPANISH_WORDS: str = "el los las del por para con una su que se al"
+
+/// The letters by the rest of a division by 23, as the Ministerio del Interior gives them.
+const CHECK_LETTERS: str = "TRWAGMYFPDXBNJZSQVHLCKE"
+const MARK_NONE: u8 = 0
+const MARK_RIGHT: u8 = 1
+const MARK_WRONG: u8 = 2
+
+/// Letters and words between a label and its number: "Teléfono de contacto de la familia: 611 204 873".
+const BETWEEN_LETTERS: u64 = 48
+const BETWEEN_WORDS: u64 = 7
+
+/// Whether a page is written in Spanish.
+pub fn is_spanish(tokens: Vec<PiiToken>) -> bool {
+    let seen: Vec<u64> = []
+    for w in tokens {
+        if w.form & (TOKEN_CAPITAL | TOKEN_DIGITS) != 0 || w.to - w.from > 4 || !is_one_of(w.hash, SPANISH_WORDS) {
+            continue
+        }
+        let old = false
+        for h in seen {
+            old = old || h == w.hash
+        }
+        if !old {
+            seen.push(w.hash)
+        }
+        if seen.len() >= 3 {
+            return true
+        }
+    }
+    false
+}
+
+/// The end of a number of identity and what its letter says: 43768122F, 43.768.122-F, X1234567L. The letter can be missing.
+priv fn PiiText.identity(t: PiiText, at: u64) -> Option<(u64, u8)> {
+    let i = at
+    let n: u64 = 0
+    let want: u64 = 8
+    let head = t.byte_at(i) & 0xdf
+    if head >= 'X' && head <= 'Z' {
+        n = (head - 'X').to_u64()
+        want = 7
+        i += 1
+        if t.byte_at(i) == '-' || t.byte_at(i) == ' ' {
+            i += 1
+        }
+    }
+    let count: u64 = 0
+    while count < want {
+        let b = t.byte_at(i)
+        if is_digit(b) {
+            n = 10 * n + (b - '0').to_u64()
+            count += 1
+        } else if !((b == '.' || b == ' ') && count > 0 && is_digit(t.byte_at(i + 1))) {
+            break
+        }
+        i += 1
+    }
+    // the first ones have seven figures and less
+    if count < want && !(want == 8 && count == 7) || is_digit(t.byte_at(i)) {
+        return .None
+    }
+    let sign = t.byte_at(i)
+    let j = if (sign == '-' || sign == ' ' || sign == '/') && is_letter(t.byte_at(i + 1)) { i + 1 } else { i }
+    let letter = t.byte_at(j) & 0xdf
+    if is_letter(t.byte_at(j)) && !is_letter_or_digit(t.byte_at(j + 1)) && t.byte_at(j + 1) != OTHER_LETTER {
+        if letter == CHECK_LETTERS.byte(n % 23) {
+            return .Some((j + 1, MARK_RIGHT))
+        }
+        // "43768122 y" is another word
+        if j == i || sign == '-' {
+            return .Some((j + 1, MARK_WRONG))
+        }
+    }
+    if want == 8 && t.clear_after(i) { .Some((i, MARK_NONE)) } else { .None }
+}
+
+/// The end of a number of the Seguridad Social and whether its last two figures are right: 35/01284477/09, 281234567840.
+priv fn PiiText.affiliation(t: PiiText, at: u64) -> Option<(u64, bool)> {
+    let d: Vec<u64> = []
+    let i = at
+    let signs: u64 = 0
+    while d.len() < 13 {
+        let b = t.byte_at(i)
+        if is_digit(b) {
+            d.push((b - '0').to_u64())
+        } else if (b == ' ' || b == '/' || b == '-') && d.len() > 1 && is_digit(t.byte_at(i + 1)) && signs < 3 {
+            signs += 1
+        } else {
+            break
+        }
+        i += 1
+    }
+    if d.len() != 12 || !t.clear_after(i) {
+        return .None
+    }
+    let own: u64 = 0
+    for k in 2u64..10 {
+        own = 10 * own + d[k]
+    }
+    // the province stands before the eight figures, and before seven where the first of them is nought
+    let whole = own + (10 * d[0] + d[1]) * (if own < 10_000_000 { 10_000_000 } else { 100_000_000 })
+    .Some((i, whole % 97 == 10 * d[10] + d[11]))
+}
+
+/// The end of a Spanish telephone number: 611 204 873, 922 31 45 67, 91 234 56 78, 611204873. `widest` is what may stand between its
+/// groups: in a line that is set to both sides the blanks are as wide as those between columns.
+priv fn PiiText.spanish_phone(t: PiiText, at: u64, widest: u8) -> Option<u64> {
+    if t.byte_at(at) < '6' || t.byte_at(at) > '9' {
+        return .None
+    }
+    let g = t.digits(at, widest)
+    let n: u64 = if g.are([9], widest) { 1 } else if g.are([3, 3, 3], widest) { 3 } else if g.are([3, 2, 2, 2], widest) || g.are([2, 3, 2, 2], widest) { 4 } else if g.are([3, 6], widest) { 2 } else { 0 }
+    if n == 0 || !t.clear_after(g.to[n - 1].to_u64()) { .None } else { .Some(g.to[n - 1].to_u64()) }
+}
+
+/// Whether a label is one of this list.
+pub fn is_spanish_label(phrase: str) -> bool {
+    phrase_is_one_of(phrase, IDENTITY_PHRASES) || phrase_is_one_of(phrase, SECURITY_PHRASES) || phrase_is_one_of(phrase, TELEPHONE_PHRASES) || phrase_is_one_of(phrase, OTHER_PHRASES)
+}
+
+/// What stands at a place after such a label, where the rules for the United States read nothing.
+pub fn PiiSheet.read_spanish(s: PiiSheet, l: PiiLabel, phrase: str, at: u64) -> Option<PiiHit> {
+    let t: PiiText = s.t
+    if phrase_is_one_of(phrase, IDENTITY_PHRASES) {
+        let .Some(found) = t.identity(at) else { return .None }
+        // "nie" is a word in German: that number has a letter before it
+        if is_digit(t.byte_at(at)) && found.1 != MARK_RIGHT && phrase_is_one_of(phrase, "nie|n i e") {
+            return .None
+        }
+        return .Some(PiiHit { from: at.to_u32(), to: found.0.to_u32(), kind: PII_NATIONAL, sure: if found.1 == MARK_RIGHT { SURE_HIGH } else { SURE_MEDIUM }, how: if found.1 == MARK_RIGHT { HOW_CHECK } else if found.1 == MARK_WRONG { HOW_WRONG } else { 0 }, phrase: NO_PHRASE })
+    }
+    if phrase_is_one_of(phrase, SECURITY_PHRASES) {
+        let .Some(found) = t.affiliation(at) else { return .None }
+        return .Some(PiiHit { from: at.to_u32(), to: found.0.to_u32(), kind: PII_NATIONAL, sure: if found.1 { SURE_HIGH } else { SURE_MEDIUM }, how: if found.1 { HOW_CHECK } else { HOW_WRONG }, phrase: NO_PHRASE })
+    }
+    if phrase_is_one_of(phrase, TELEPHONE_PHRASES) && t.spanish_phone(at, SEP_LINE) is .Some(end) {
+        return .Some(PiiHit { from: at.to_u32(), to: end.to_u32(), kind: l.kind, sure: SURE_HIGH, how: 0, phrase: NO_PHRASE })
+    }
+    .None
+}
+
+/// Past the words between such a label and its number, and whether a colon stands among them.
+pub fn PiiSheet.past_words(s: PiiSheet, at: u64) -> Option<(u64, bool)> {
+    let k = s.token_at(at)
+    let words: u64 = 0
+    let colon = false
+    let last = at
+    while k < s.tokens.len() && words < BETWEEN_WORDS {
+        let w = s.tok(k)
+        let from = w.from.to_u64()
+        for i in last..from {
+            let b = s.t.norm[i]
+            if b < ' ' || b == '.' || b == ';' {
+                return .None
+            }
+            colon = colon || b == ':'
+        }
+        if from > at + BETWEEN_LETTERS {
+            return .None
+        }
+        if w.form & TOKEN_DIGITS != 0 {
+            // "el número de la póliza es 700-448219"
+            colon = colon || words > 0 && s.tok(k - 1).hash == word_hash("es")
+            return if words > 0 { .Some((from, colon)) } else { .None }
+        }
+        words += 1
+        last = w.to.to_u64()
+        k += 1
+    }
+    .None
+}
+
+/// Whether a word of a name is in a census, or it has three words that are not all in capitals: "D. Capítulo tercero" is none.
+priv fn PiiSheet.is_likely_name(s: PiiSheet, first: u64, last: u64) -> bool {
+    let written = true
+    for k in first..last + 1 {
+        if s.tok(k).to - s.tok(k).from > 2 && (is_given(s.tok(k).hash) || is_surname(s.tok(k).hash)) {
+            return true
+        }
+        written = written && s.tok(k).form & TOKEN_WORD != 0
+    }
+    written && last >= first + 2
+}
+
+/// Adds what no label of its own tells: numbers of identity whose letter is right, the second of two telephones, and names after "D."
+/// and "D.ª".
+pub fn PiiSheet.spanish(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
+    let labelled = s.speaks_spanish
+    let called = false
+    for l in s.labels {
+        labelled = labelled || l.kind == PII_NATIONAL
+        called = called || l.kind == PII_PHONE && l.to - l.from > 3
+    }
+    called = called && s.speaks_spanish
+    for k in 0..s.own {
+        let w = s.tok(k)
+        let from = w.from.to_u64()
+        let long = w.to - w.from
+        if w.form & TOKEN_DIGITS != 0 && (long == 8 || long == 9) && s.t.clear_before(from) && s.t.identity(from) is .Some(found) && found.1 == MARK_RIGHT {
+            add_hit(mut hits, PiiHit { from: w.from, to: found.0.to_u32(), kind: PII_NATIONAL, sure: if labelled { SURE_MEDIUM } else { SURE_LOW }, how: HOW_CHECK, phrase: NO_PHRASE })
+            continue
+        }
+        // "los teléfonos 628 450 917, del arrendador, y 655 201 384": in groups, on a page that speaks of telephones
+        if called && (long == 3 || long == 2) && w.form & TOKEN_LETTERS == 0 && s.t.clear_before(from) && s.t.spanish_phone(from, SEP_TAB) is .Some(end) {
+            add_hit(mut hits, PiiHit { from: w.from, to: end.to_u32(), kind: PII_PHONE, sure: SURE_MEDIUM, how: HOW_FORM, phrase: NO_PHRASE })
+            continue
+        }
+        // "D. Francisco Suárez Medina", "D.ª Nuria Alonso Vera"
+        if long == 1 && s.speaks_spanish && w.form & TOKEN_CAPITAL != 0 && w.hash == word_hash("d") && s.t.byte_at(w.to.to_u64()) == '.' && s.t.clear_before(from) {
+            let j = k + 1
+            if j < s.own && s.tok(j).from == w.to + 1 && s.tok(j).to == s.tok(j).from + 1 && s.tok(j).hash == word_hash("a") {
+                j += 1
+            }
+            if j + 1 >= s.own || s.tok(j).from > s.tok(j - 1).to + 2 || s.t.norm[s.tok(j).from.to_u64() - 1] != ' ' || s.begins_label(j) {
+                continue
+            }
+            if s.name(x, j, NameForm { strict: false, single: false, comma: false }) is .Some(last) && s.is_likely_name(j, last) {
+                add_hit(mut hits, PiiHit { from: s.tok(j).from, to: s.tok(last).to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_FORM, phrase: NO_PHRASE })
+            }
+        }
+    }
+    // "Teléfonos: 611 204 873 / 922 314 567"
+    for n in 0..hits.len() {
+        let h = hits[n]
+        if h.kind != PII_PHONE || !(s.t.spanish_phone(h.from.to_u64(), SEP_LINE) is .Some(end) && end == h.to.to_u64()) {
+            continue
+        }
+        let at = h.to.to_u64()
+        for _ in 0u64..3 {
+            let i = at
+            while i < at + 4 && (s.t.byte_at(i) == ' ' || s.t.byte_at(i) == '/' || s.t.byte_at(i) == ',' || s.t.byte_at(i) == ';' || s.t.byte_at(i) == '-' || (s.t.byte_at(i) == 'y' || s.t.byte_at(i) == 'o') && s.t.byte_at(i + 1) == ' ') {
+                i += 1
+            }
+            let .Some(next) = s.t.spanish_phone(i, SEP_TAB) else { break }
+            add_hit(mut hits, PiiHit { from: i.to_u32(), to: next.to_u32(), kind: PII_PHONE, sure: h.sure, how: h.how, phrase: h.phrase })
+            at = next
+        }
+    }
+}

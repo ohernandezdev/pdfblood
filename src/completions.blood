@@ -1,0 +1,478 @@
+// The command `completions`: a script that completes commands, options, their values and file names in a shell. The frames are
+// written here; what is in them comes from the table of the help.
+namespace pdfblood
+
+pub const COMPLETIONS_HELP: str = """
+    usage: pdfblood completions bash|zsh|fish|powershell
+
+    Prints a script with which the Tab key completes commands, options, their values and the names of PDFs.
+
+      bash         pdfblood completions bash > ~/.local/share/bash-completion/completions/pdfblood
+      zsh          pdfblood completions zsh > DIR/_pdfblood, where DIR is a folder of $$fpath
+      fish         pdfblood completions fish > ~/.config/fish/completions/pdfblood.fish
+      powershell   pdfblood completions powershell | Out-String | Invoke-Expression, as a line of $$PROFILE
+
+    Print it again after an update. More: https://github.com/ohernandezdev/pdfblood/blob/main/docs/reference.md#completions
+
+    """
+
+/// The script that is asked for, or the help of the command.
+pub fn completions_for(args: Vec<std.bytes.Bytes>) -> str fails { PdfError } {
+    let word: str = if args.len() == 2 { std.text.from_utf8_lossy(args[1].view_of()) } else { "" }
+    for a in args {
+        if same_bytes(a.view_of(), "--help") || same_bytes(a.view_of(), "-h") {
+            return COMPLETIONS_HELP.clone()
+        }
+    }
+    if word == "bash" {
+        return bash_script(help_table())
+    }
+    if word == "zsh" {
+        return zsh_script(help_table())
+    }
+    if word == "fish" {
+        return fish_script(help_table())
+    }
+    if word == "powershell" {
+        return powershell_script(help_table())
+    }
+    fail usage_form("completions takes the name of one shell: bash, zsh, fish or powershell", "pdfblood completions bash")
+}
+
+/// What is offered for the value of an option.
+priv enum Offer {
+    /// Nothing is known of it.
+    Free,
+    Words { words: Vec<str>, listed: bool },
+    Folders,
+    AnyFile,
+    /// Files with these endings, and folders on the way to them.
+    Files { endings: Vec<str> },
+}
+
+/// `FILE` is any file, `FILE.ttf` one with this ending, `DIR` a folder. What is written is a PDF.
+priv fn offer_of(o: HelpOption) -> Offer {
+    if o.words.len() > 0 {
+        return .Words { words: o.words.clone(), listed: o.listed }
+    }
+    if o.value == "DIR" {
+        return .Folders
+    }
+    if o.names.contains("--output") {
+        return .Files { endings: ["pdf"] }
+    }
+    if (try o.value.find(".")) is .Ok(dot) {
+        return .Files { endings: [std.text.lower(o.value[dot + 1..])] }
+    }
+    if o.value == "FILE" { .AnyFile } else { .Free }
+}
+
+/// What a command takes besides options.
+priv fn offer_for(c: HelpCommand) -> Offer {
+    if c.words.len() > 0 {
+        return .Words { words: c.words.clone(), listed: false }
+    }
+    .Files { endings: if is_html_command(c.name) { ["html", "htm"] } else { ["pdf"] } }
+}
+
+/// In single quotes, as bash and zsh read them.
+priv fn sh_quoted(text: str) -> str {
+    "'${text.replace("'", "'\\''")}'"
+}
+
+priv fn fish_quoted(text: str) -> str {
+    "'${text.replace("\\", "\\\\").replace("'", "\\'")}'"
+}
+
+priv fn powershell_quoted(text: str) -> str {
+    "'${text.replace("'", "''")}'"
+}
+
+/// Lines that are the same but for what they are for, each written once.
+priv struct Grouped {
+    lines: Vec<str> = []
+    whose: Vec<Vec<str>> = []
+}
+
+priv fn Grouped.add(mut g: Grouped, line: str, whose: str) {
+    for i in 0..g.lines.len() {
+        if g.lines[i] == line {
+            if !g.whose[i].contains(whose) {
+                g.whose[i].push(whose.clone())
+            }
+            return
+        }
+    }
+    g.lines.push(line.clone())
+    g.whose.push([whose.clone()])
+}
+
+priv fn names_of(c: HelpCommand) -> str {
+    let names: Vec<str> = []
+    for o in c.options {
+        for name in o.names {
+            names.push(name.clone())
+        }
+    }
+    std.text.join(names, " ")
+}
+
+priv fn commands_of(table: Vec<HelpCommand>) -> str {
+    let names: Vec<str> = []
+    for i in 1..table.len() {
+        names.push(table[i].name.clone())
+    }
+    std.text.join(names, " ")
+}
+
+/// `*.pdf` in capitals too, whatever the shell is set to.
+priv fn any_case(ending: str) -> str {
+    let out: str = "*."
+    for b in std.bytes.of_str(ending) {
+        let one = std.text.from_utf8_lossy([b])
+        out.push("[$one${std.text.upper(one)}]")
+    }
+    out
+}
+
+const BASH_FRAME: str = r#"
+# Completions of pdfblood for bash, printed by: pdfblood completions bash
+_pdfblood() {
+    local current=${COMP_WORDS[COMP_CWORD]} before=${COMP_WORDS[COMP_CWORD - 1]}
+    local command='' option='' begin='' words='' files='' options='' listed='' plain='' part at=1
+    COMPREPLY=()
+    while [ "$at" -lt "$COMP_CWORD" ]; do
+        case ${COMP_WORDS[at]} in
+            --stdin-bytes | --stdin-end) at=$((at + 2)) ;;
+            *) command=${COMP_WORDS[at]}; break ;;
+        esac
+    done
+    [ "$at" -le "$COMP_CWORD" ] || return 0
+    # behind -- there are only files
+    for part in "${COMP_WORDS[@]:at:COMP_CWORD - at}"; do
+        [ "$part" != -- ] || plain=1
+    done
+    if [ -z "$plain" ]; then
+        # bash takes --links=web for three words
+        option=$before
+        if [ "$current" = '=' ]; then
+            current=''
+        elif [ "$before" = '=' ] && [ "$COMP_CWORD" -gt 2 ]; then
+            option=${COMP_WORDS[COMP_CWORD - 2]}
+        elif [[ $current == --*=* ]]; then
+            option=${current%%=*}
+            # bash 3 gives one word, and puts what is found behind the sign all the same
+            [[ $COMP_WORDBREAKS == *=* ]] || begin=$option=
+            current=${current#*=}
+        fi
+    fi
+    case "$command $option" in
+@VALUES@
+        *) option='' ;;
+    esac
+    if [ -z "$option" ]; then
+        case $command in
+@COMMANDS@
+            *) return 0 ;;
+        esac
+        if [ -z "$plain" ] && [[ $current == -* ]]; then
+            words=$options files=''
+        fi
+    fi
+    if [ -n "$words" ]; then
+        if [ -n "$listed" ]; then
+            compopt -o nospace 2> /dev/null
+            [[ $current != *,* ]] || begin=$begin${current%,*},
+            current=${current##*,}
+        fi
+        COMPREPLY=($(compgen -P "$begin" -W "$words" -- "$current"))
+        return 0
+    fi
+    [ -n "$files" ] || return 0
+    compopt -o filenames 2> /dev/null
+    while IFS= read -r part; do
+        COMPREPLY+=("$begin$part")
+    done < <(
+        compgen -d -- "$current"
+        # the patterns are for compgen, not for the files here
+        set -f
+        [ "$files" = / ] || for part in $files; do compgen -f -X "!$part" -- "$current"; done
+    )
+}
+if type compopt > /dev/null 2>&1; then
+    complete -F _pdfblood pdfblood
+else
+    # bash 3, as macOS has it
+    complete -o filenames -F _pdfblood pdfblood
+fi
+"#
+
+/// What an offer sets in the script for bash.
+priv fn bash_offer(offer: Offer) -> str {
+    match offer {
+        .Free => ""
+        .Words { words, listed } => "words=${sh_quoted(std.text.join(words, " "))}${if listed { " listed=1" } else { "" }}"
+        .Folders => "files=/"
+        .AnyFile => "files='*'"
+        .Files { endings } => "files='${std.text.join(endings.map { e => any_case(e) }, " ")}'"
+    }
+}
+
+priv fn bash_script(table: Vec<HelpCommand>) -> str {
+    let values = Grouped {}
+    let commands: Vec<str> = []
+    for c in table {
+        let itself = c.name == NO_COMMAND
+        let whose: str = if itself { "" } else { c.name.clone() }
+        for o in c.options {
+            if o.value.len() > 0 {
+                for name in o.names {
+                    values.add(bash_offer(offer_of(o)), sh_quoted("$whose $name"))
+                }
+            }
+        }
+        let takes: str = if itself { "words=${sh_quoted(commands_of(table))}" } else { bash_offer(offer_for(c)) }
+        commands.push("            ${if itself { "''" } else { whose.clone() }}) $takes options=${sh_quoted(names_of(c))} ;;")
+    }
+    let lines: Vec<str> = []
+    for i in 0..values.lines.len() {
+        lines.push("        ${std.text.join(values.whose[i], " | ")}) ${values.lines[i]} ;;")
+    }
+    "${BASH_FRAME.trim()}\n".replace("@VALUES@", std.text.join(lines, "\n")).replace("@COMMANDS@", std.text.join(commands, "\n"))
+}
+
+const ZSH_FRAME: str = r#"
+#compdef pdfblood
+# Completions of pdfblood for zsh, printed by: pdfblood completions zsh
+_pdfblood() {
+    local context state state_descr line
+    local -a commands
+    typeset -A opt_args
+    commands=(
+@COMMANDS@
+    )
+    _arguments -C \
+@ITSELF@
+        '1:command:->command' '*::argument:->argument' && return
+    case $state in
+        command) _describe -t commands command commands ;;
+        argument)
+            case $words[1] in
+@VALUES@
+            esac ;;
+    esac
+}
+if [ "$funcstack[1]" = _pdfblood ]; then
+    _pdfblood "$@"
+else
+    compdef _pdfblood pdfblood
+fi
+"#
+
+/// An action of zsh's `_arguments`.
+priv fn zsh_offer(offer: Offer) -> str {
+    match offer {
+        .Free => " "
+        .Words { words, listed } => if listed { "_values -s , word ${std.text.join(words, " ")}" } else { "(${std.text.join(words, " ")})" }
+        .Folders => "_path_files -/"
+        .AnyFile => "_files"
+        .Files { endings } => {
+            let patterns: Vec<str> = []
+            for e in endings {
+                patterns.push("*.(#i)$e(-.)")
+            }
+            "_path_files -g \"${std.text.join(patterns, " ")} *(-/)\""
+        }
+    }
+}
+
+priv fn zsh_options(c: HelpCommand) -> Vec<str> {
+    let out: Vec<str> = []
+    for o in c.options {
+        let about: str = if o.about.len() > 0 { "[${o.about.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")}]" } else { "" }
+        for name in o.names {
+            // --links web and --links=web
+            let sign: str = if o.value.len() > 0 && name.starts_with("--") && c.name != NO_COMMAND { "=" } else { "" }
+            let value: str = if o.value.len() > 0 { ":${o.value.replace(":", "\\:")}:${zsh_offer(offer_of(o))}" } else { "" }
+            out.push(sh_quoted("*$name$sign$about$value"))
+        }
+    }
+    out
+}
+
+priv fn zsh_script(table: Vec<HelpCommand>) -> str {
+    let commands: Vec<str> = []
+    let values: Vec<str> = []
+    for i in 1..table.len() {
+        let c = table[i].clone()
+        commands.push("        ${sh_quoted("${c.name}:${c.about}")}")
+        let what: str = if c.words.len() > 0 { "word" } else { "file" }
+        values.push("                ${c.name}) _arguments -S \\\n                    ${std.text.join(zsh_options(c), " \\\n                    ")} \\\n                    ${sh_quoted("*:$what:${zsh_offer(offer_for(c))}")} ;;")
+    }
+    let itself: Vec<str> = []
+    for line in zsh_options(table[0]) {
+        itself.push("        $line \\")
+    }
+    "${ZSH_FRAME.trim()}\n".replace("@COMMANDS@", std.text.join(commands, "\n")).replace("@VALUES@", std.text.join(values, "\n")).replace("@ITSELF@", std.text.join(itself, "\n"))
+}
+
+const FISH_FRAME: str = r#"
+# Completions of pdfblood for fish, printed by: pdfblood completions fish
+function __pdfblood_command
+    set -l words (commandline -opc)
+    set -e words[1]
+    while contains -- "$words[1]" --stdin-bytes --stdin-end
+        set -e words[1]
+        set -q words[1]; and set -e words[1]
+    end
+    echo -- $words[1]
+end
+function __pdfblood_on
+    contains -- (__pdfblood_command) $argv
+end
+function __pdfblood_files
+    set -l word (string replace -r -- '^--[a-z-]+=' '' (commandline -ct))
+    __fish_complete_path "$word" | string match -rie -- '(?:/|\.(?:'(string join '|' $argv)'))(?:\t|$)'
+end
+complete -c pdfblood -f
+"#
+
+/// The arguments of fish's `complete` for the value of an option; -x says that there has to be one.
+priv fn fish_offer(offer: Offer) -> str {
+    match offer {
+        .Free => " -x"
+        .Words { words, listed } => if listed { " -x -a ${fish_quoted("(__fish_append , ${std.text.join(words, " ")})")}" } else { " -x -a ${fish_quoted(std.text.join(words, " "))}" }
+        .Folders => " -x -a '(__fish_complete_directories (string replace -r -- \"^--[a-z-]+=\" \"\" (commandline -ct)) \"\")'"
+        .AnyFile => " -r -F"
+        .Files { endings } => " -x -a '(__pdfblood_files ${std.text.join(endings, " ")})'"
+    }
+}
+
+priv fn fish_script(table: Vec<HelpCommand>) -> str {
+    let lines = Grouped {}
+    let out = FISH_FRAME.trim()
+    for c in table {
+        let whose: str = if c.name == NO_COMMAND { "\"\"" } else { c.name.clone() }
+        for o in c.options {
+            let names: str = ""
+            for name in o.names {
+                names.push(if name.starts_with("--") { " -l ${name[2..]}" } else { " -s ${name[1..]}" })
+            }
+            let value: str = if o.value.len() > 0 { fish_offer(offer_of(o)) } else { "" }
+            lines.add("$names$value${if o.about.len() > 0 { " -d ${fish_quoted(o.about)}" } else { "" }}", whose)
+        }
+        if c.name == NO_COMMAND {
+            continue
+        }
+        out.push("\ncomplete -c pdfblood -n '__pdfblood_on \"\"' -a ${c.name} -d ${fish_quoted(c.about)}")
+        lines.add(fish_offer(offer_for(c)).replace(" -x", ""), whose)
+    }
+    for i in 0..lines.lines.len() {
+        out.push("\ncomplete -c pdfblood -n '__pdfblood_on ${std.text.join(lines.whose[i], " ")}'${lines.lines[i]}")
+    }
+    "$out\n"
+}
+
+const POWERSHELL_FRAME: str = r#"
+# Completions of pdfblood for PowerShell, printed by: pdfblood completions powershell
+Register-ArgumentCompleter -Native -CommandName pdfblood, pdfblood.exe -ScriptBlock {
+    param($wordToComplete, $commandAst, $cursorPosition)
+    $current = "$wordToComplete"
+    $given = @($commandAst.CommandElements | Where-Object { $_.Extent.EndOffset -lt $cursorPosition } | ForEach-Object { $_.Extent.Text })
+    $at = 1
+    while ($at -lt $given.Count -and $given[$at] -cin '--stdin-bytes', '--stdin-end') { $at += 2 }
+    if ($at -gt $given.Count) { return }
+    $command = if ($at -lt $given.Count) { $given[$at] } else { '' }
+    # behind -- there are only files
+    $plain = $given -ccontains '--'
+    $option = if ($plain) { '' } else { $given[-1] }
+    $begin = ''
+    if (-not $plain -and $current -cmatch '^(--[a-z-]+)=(.*)$') {
+        $option = $Matches[1]
+        $begin = "$option="
+        $current = $Matches[2]
+    }
+    $words = $null
+    $files = $null
+    $listed = $false
+
+    switch -CaseSensitive ("$command $option") {
+@VALUES@
+        default { $option = '' }
+    }
+    if (-not $option) {
+        switch -CaseSensitive ($command) {
+@COMMANDS@
+            default { return }
+        }
+        if (-not $plain -and $current.StartsWith('-')) {
+            $words = $options
+            $files = $null
+        }
+    }
+    if ($words) {
+        if ($listed -and $current -match '^(.*,)([^,]*)$') {
+            $begin += $Matches[1]
+            $current = $Matches[2]
+        }
+        foreach ($word in $words) {
+            $name, $text = $word -split '\|', 2
+            if ($name.StartsWith($current, [StringComparison]::OrdinalIgnoreCase)) {
+                if (-not $text) { $text = $name }
+                [System.Management.Automation.CompletionResult]::new("$begin$name", $name, 'ParameterValue', $text)
+            }
+        }
+        return
+    }
+    if (-not $files) { return }
+    foreach ($found in [System.Management.Automation.CompletionCompleters]::CompleteFilename($current)) {
+        if ($found.ResultType -eq 'ProviderContainer' -or $found.ToolTip -match $files) {
+            [System.Management.Automation.CompletionResult]::new("$begin$($found.CompletionText)", $found.ListItemText, $found.ResultType, $found.ToolTip)
+        }
+    }
+}
+"#
+
+priv fn powershell_list(words: Vec<str>) -> str {
+    std.text.join(words.map { w => powershell_quoted(w) }, ", ")
+}
+
+priv fn powershell_offer(offer: Offer) -> str {
+    match offer {
+        .Free => ""
+        .Words { words, listed } => "$$words = ${powershell_list(words)}${if listed { "; $$listed = $$true" } else { "" }}"
+        // a pattern that no name has
+        .Folders => "$$files = '(?!)'"
+        .AnyFile => "$$files = '.'"
+        .Files { endings } => "$$files = '\\.(${std.text.join(endings, "|")})$$'"
+    }
+}
+
+priv fn powershell_script(table: Vec<HelpCommand>) -> str {
+    let values = Grouped {}
+    let commands: Vec<str> = []
+    let names: Vec<str> = []
+    for i in 1..table.len() {
+        names.push("${table[i].name}|${table[i].about}")
+    }
+    for c in table {
+        let itself = c.name == NO_COMMAND
+        let whose: str = if itself { "" } else { c.name.clone() }
+        let options: Vec<str> = []
+        for o in c.options {
+            for name in o.names {
+                options.push("$name|${o.about}")
+                if o.value.len() > 0 {
+                    values.add(powershell_offer(offer_of(o)), powershell_quoted("$whose $name"))
+                }
+            }
+        }
+        let takes: str = if itself { "$$words = ${powershell_list(names)}" } else { powershell_offer(offer_for(c)) }
+        commands.push("            ${if itself { "''" } else { powershell_quoted(c.name) }} { $takes; $$options = ${powershell_list(options)} }")
+    }
+    let lines: Vec<str> = []
+    for i in 0..values.lines.len() {
+        lines.push("        { $$_ -cin ${std.text.join(values.whose[i], ", ")} } { ${values.lines[i]} }")
+    }
+    "${POWERSHELL_FRAME.trim()}\n".replace("@VALUES@", std.text.join(lines, "\n")).replace("@COMMANDS@", std.text.join(commands, "\n"))
+}

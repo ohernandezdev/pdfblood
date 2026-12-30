@@ -1,0 +1,881 @@
+// Lines whose fields are parted by signs, as exports print them: "VANDERMEER,MARISOL,19620314,XQW882190456", the segments of X12
+// that insurers send, and those of HL7 that hospitals do. Their fields stand under one another only for who counts the signs. So
+// a page is made of them on which they do: each field is a cell in the column of its number, or stands beside the words for what
+// its segment has there. That page is searched like any other, and what is found is taken back to where it stands.
+namespace pdfblood
+
+/// Lines of one kind that make a table, and signs in each.
+const SIGNED_LINES: u64 = 3
+const LINE_SIGNS: u64 = 3
+const SIGN_WIDTH: f32 = 5.0
+const LINE_STEP: f32 = 24.0
+/// Where the parts of one person stand beside one another.
+const PART_WIDTH: f32 = 260.0
+
+/// What a segment of X12 has in an element, by its first element where that says which: segment, first element or `*`, element, words.
+const X12_PARTS: str = "DMG D8 2 Date of birth|REF 0F 2 Subscriber ID|REF 1L 2 Group number|REF 1W 2 Member ID|REF IG 2 Policy number|REF 6P 2 Group number|REF SY 2 SSN|REF F6 2 Medicare number|REF NQ 2 Medicaid number|REF EA 2 Medical record number|REF EJ 2 Patient account number|REF 23 2 Member ID|REF HPI 2 NPI|REF 0B 2 License number|REF EI 2 EIN|REF TJ 2 EIN|CLM * 1 Patient account number|SBR * 3 Group number|CLP * 7 Patient account number"
+/// What a segment of HL7 has in a field: `name` is surname and first name, `doctor` a number before them, `day` a day with or without its time.
+const HL7_PARTS: str = "PID 2 MRN|PID 3 MRN|PID 4 MRN|PID 5 name|PID 7 day|PID 9 name|PID 11 address|PID 13 Phone|PID 14 Phone|PID 18 Patient account number|PID 19 SSN|PID 20 Driver license number|NK1 2 name|NK1 5 Phone|NK1 6 Phone|NK1 16 day|GT1 3 name|GT1 6 Phone|GT1 7 Phone|GT1 8 day|GT1 12 SSN|IN1 8 Group number|IN1 16 name|IN1 18 day|IN1 36 Subscriber ID|IN1 49 Member ID|IN2 2 SSN|IN2 6 Medicare number|IN2 8 Medicaid number|PV1 7 doctor|PV1 8 doctor|PV1 9 doctor|PV1 17 doctor|PV1 19 Patient account number|PD1 4 doctor|OBR 16 doctor|ORC 12 doctor"
+
+/// Such a page, and of each of its letters the place on the page as it is.
+priv struct SignedPage {
+    t: PiiText = PiiText {}
+    origin: Vec<u32> = []
+    /// Where the next part of the person goes.
+    x: f32 = 40.0
+    y: f32 = 40.0
+    /// The segments of X12 after this one are about a person.
+    person: bool = false
+    /// Names of fields on the page as it is, which name nobody, and parts of days there.
+    names: Vec<(u64, u64)> = []
+    days: Vec<PiiHit> = []
+}
+
+priv fn SignedPage.letter(mut p: SignedPage, b: u8, marks: u8, spot: u32, origin: u32, x: f32) {
+    p.t.norm.push(b)
+    p.t.marks.push(marks)
+    p.t.spot.push(spot)
+    p.t.boxes.push(SmallBox { x0: x, top: p.y, x1: x + SIGN_WIDTH, bottom: p.y + 8.0 })
+    p.origin.push(origin)
+}
+
+priv fn SignedPage.gap(mut p: SignedPage, sign: u8) {
+    if p.t.norm.len() > 0 {
+        p.t.norm.push(sign)
+        p.t.marks.push(0)
+        p.t.spot.push(p.t.whole.len().to_u32())
+        p.t.whole.push(' ')
+        p.t.boxes.push(SmallBox { x0: 0.0, top: 0.0, x1: 0.0, bottom: 0.0 })
+        p.origin.push(std.u32.MAX)
+    }
+}
+
+/// Puts words of ours and then a part of the page at a place.
+priv fn SignedPage.put(mut p: SignedPage, t: PiiText, words: str, from: u64, to: u64, x: f32) {
+    let start = p.t.norm.len()
+    let at = x
+    for b in std.bytes.of_str(words) {
+        let spot = p.t.whole.len().to_u32()
+        p.t.whole.push(b)
+        p.letter(b, 0, spot, std.u32.MAX, at)
+        at += SIGN_WIDTH
+    }
+    for i in from..to {
+        // a value goes on in the next line
+        if t.norm[i] == '\n' {
+            continue
+        }
+        p.letter(if t.norm[i] == '\t' { ' ' } else { t.norm[i] }, t.marks[i], t.spot[i], i.to_u32(), at)
+        at += SIGN_WIDTH
+    }
+    if p.t.norm.len() > start {
+        p.t.runs.push(PiiRun { from: start.to_u32(), to: p.t.norm.len().to_u32(), u0: x, u1: at, v0: p.y, v1: p.y + 8.0, way: 0 })
+    }
+}
+
+/// Takes the text of the page, once there is something to put.
+priv fn SignedPage.begin(mut p: SignedPage, t: PiiText) {
+    if p.t.whole.len() == 0 {
+        p.t.whole = t.whole.clone()
+    }
+}
+
+/// Goes to the next line.
+priv fn SignedPage.next(mut p: SignedPage) {
+    p.gap('\n')
+    p.y += LINE_STEP
+    p.x = 40.0
+}
+
+/// A part of a person beside the ones before it.
+priv fn SignedPage.part(mut p: SignedPage, t: PiiText, words: str, field: (u64, u64)) {
+    if field.1 > field.0 {
+        if p.x > 40.0 {
+            p.gap('\t')
+        }
+        let x = p.x
+        p.put(t, "$words: ", field.0, field.1, x)
+        p.x += PART_WIDTH
+    }
+}
+
+/// The fields between two places, without the blanks and quotes around each; a sign between quotes parts nothing.
+priv fn PiiText.signed_fields(t: PiiText, from: u64, to: u64, sign: u8) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let start = from
+    let quoted = false
+    for i in from..to + 1 {
+        if i < to && t.norm[i] == '"' {
+            quoted = !quoted
+        }
+        if i == to || t.norm[i] == sign && !quoted {
+            let a = start
+            let b = i
+            while a < b && (t.norm[a] <= ' ' || t.norm[a] == '"') {
+                a += 1
+            }
+            while b > a && (t.norm[b - 1] <= ' ' || t.norm[b - 1] == '"') {
+                b -= 1
+            }
+            out.push((a, b))
+            start = i + 1
+        }
+    }
+    out
+}
+
+/// The sign that parts the fields of a line; 0 for none. A comma with blanks after it does so where figures stand in the line,
+/// as in a list of people with their days and numbers.
+priv fn PiiText.sign_of(t: PiiText, from: u64, to: u64) -> u8 {
+    let signs: [u8; 6] = ['|', ';', '^', '~', '*', ',']
+    for sign in signs {
+        let n: u64 = 0
+        let loose: u64 = 0
+        for i in from..to {
+            if t.norm[i] == sign {
+                n += 1
+                loose += if i + 1 < to && t.norm[i + 1] == ' ' { 1 } else { 0 }
+            }
+        }
+        if n >= LINE_SIGNS && (sign != ',' || loose * 5 <= n || t.figures(from, to).len() >= 12) {
+            return sign
+        }
+    }
+    0
+}
+
+/// The name of a segment that begins at a place, as a number, when its sign follows: two or three capitals and figures.
+priv fn PiiText.segment_at(t: PiiText, at: u64, sign: u8) -> str {
+    let n: u64 = 0
+    while n < 4 && at + n < t.norm.len() && is_letter_or_digit(t.norm[at + n]) && (n > 0 || !is_digit(t.norm[at])) {
+        n += 1
+    }
+    if n < 2 || n > 3 || t.byte_at(at + n) != sign && !(t.byte_at(at + n) == ' ' && t.byte_at(at + n + 1) == sign) {
+        return ""
+    }
+    std.text.upper(std.text.from_utf8_lossy(t.norm.view_of()[at..at + n]))
+}
+
+priv fn PiiText.field_is(t: PiiText, field: (u64, u64), words: str) -> bool {
+    if field.1 <= field.0 || field.1 - field.0 > 4 {
+        return false
+    }
+    let own = std.text.upper(std.text.from_utf8_lossy(t.norm.view_of()[field.0..field.1]))
+    for w in words.split(" ") {
+        if w == own {
+            return true
+        }
+    }
+    false
+}
+
+/// What a segment of X12 says of a person.
+priv fn SignedPage.x12(mut p: SignedPage, t: PiiText, name: str, f: Vec<(u64, u64)>) {
+    // the town of a person; that of an office is found by its form or not at all
+    if (name == "N3" || name == "N4") && p.person {
+        let words: [str; 3] = if name == "N3" { ["Street address", "", ""] } else { ["City", "State", "Zip code"] }
+        for k in 1..std.num.min(f.len(), 4) {
+            if words[k - 1].len() > 0 {
+                p.part(t, words[k - 1], f[k])
+            }
+        }
+        return
+    }
+    if name == "N1" || name == "NM1" {
+        p.person = name == "NM1" && f.len() > 3 && t.field_is(f[2], "1")
+    }
+    if name == "NM1" && f.len() > 3 {
+        p.next()
+        if t.field_is(f[2], "1") {
+            p.part(t, "Last name", f[3])
+            if f.len() > 4 {
+                p.part(t, "First name", f[4])
+            }
+        }
+        // the kind of the number and then the number; where empty elements left no trace they stand nearer
+        for k in 5..f.len() {
+            let words = if t.field_is(f[k - 1], "34") { "SSN" } else if t.field_is(f[k - 1], "XX") { "NPI" } else if t.field_is(f[k - 1], "FI 24") { "EIN" } else if t.field_is(f[k - 1], "MR") { "Medicaid number" } else if t.field_is(f[k - 1], "MI II ZZ HN C") { "Member ID" } else { "" }
+            if words.len() > 0 && f[k].1 - f[k].0 >= 5 && t.figures(f[k].0, f[k].1).len() >= 4 {
+                p.part(t, words, f[k])
+                break
+            }
+        }
+        return
+    }
+    if name == "PER" {
+        for k in 3..f.len() {
+            if t.field_is(f[k - 1], "TE HP WP CP") {
+                p.part(t, "Phone", f[k])
+            }
+        }
+        return
+    }
+    if name == "DTP" && f.len() > 3 {
+        p.part(t, "Service date", (f[3].0, std.num.min(f[3].0 + 8, f[3].1)))
+        return
+    }
+    for row in X12_PARTS.split("|") {
+        let w: Vec<str> = []
+        for word in row.split(" ") {
+            w.push(word.clone())
+        }
+        if w[0] != name || f.len() < 2 || w[1] != "*" && !t.field_is(f[1], w[1]) {
+            continue
+        }
+        let k: u64 = if w[2] == "2" { 2 } else if w[2] == "3" { 3 } else if w[2] == "7" { 7 } else { 1 }
+        let words: str = ""
+        for i in 3..w.len() {
+            words.push(if i > 3 { " " } else { "" })
+            words.push(w[i])
+        }
+        if k < f.len() {
+            p.part(t, words, f[k])
+        }
+        return
+    }
+}
+
+/// What a segment of EDIFACT says of a traveler, as airlines send their lists to a border: "NAD+FL+++ROE:JANE", "DTM+329:620314",
+/// "DOC+P:110:111+P7944144".
+priv fn SignedPage.edifact(mut p: SignedPage, t: PiiText, name: str, f: Vec<(u64, u64)>) {
+    if f.len() < 2 {
+        return
+    }
+    let c = t.signed_fields(f[1].0, f[1].1, ':')
+    if name == "NAD" {
+        p.next()
+        let k = f.len()
+        while k > 2 {
+            k -= 1
+            if f[k].1 > f[k].0 + 1 && t.figures(f[k].0, f[k].1).len() == 0 {
+                let n = t.signed_fields(f[k].0, f[k].1, ':')
+                p.part(t, "Last name", n[0])
+                if n.len() > 1 {
+                    p.part(t, "First name", n[1])
+                }
+                break
+            }
+        }
+    } else if name == "DTM" && c.len() > 1 {
+        p.part(t, if t.field_is(c[0], "329") { "Date of birth" } else { "Service date" }, c[1])
+    } else if name == "DOC" && f.len() > 2 {
+        p.part(t, if t.field_is(c[0], "V") { "Visa number" } else { "Passport number" }, t.signed_fields(f[2].0, f[2].1, ':')[0])
+    } else if name == "RFF" && c.len() > 1 && t.field_is(c[0], "AVF ABO SEA") == false && t.figures(c[1].0, c[1].1).len() >= 5 {
+        p.part(t, "Document number", c[1])
+    }
+}
+
+/// What a segment of HL7 says of a person.
+priv fn SignedPage.hl7(mut p: SignedPage, t: PiiText, name: str, f: Vec<(u64, u64)>) {
+    let begun = false
+    // the policy is the last field of its segment, wherever a sender ends it
+    if name == "IN1" && f.len() > 30 && f.len() != 37 && f.len() != 50 && t.figures(f[f.len() - 1].0, f[f.len() - 1].1).len() >= 5 {
+        p.next()
+        begun = true
+        p.part(t, "Member ID", f[f.len() - 1])
+    }
+    for row in HL7_PARTS.split("|") {
+        let w: Vec<str> = []
+        for word in row.split(" ") {
+            w.push(word.clone())
+        }
+        if w[0] != name {
+            continue
+        }
+        let k: u64 = 0
+        for b in std.bytes.of_str(w[1]) {
+            k = 10 * k + (b - '0').to_u64()
+        }
+        if k >= f.len() || f[k].1 <= f[k].0 {
+            continue
+        }
+        if !begun {
+            p.next()
+            begun = true
+        }
+        // the first of several, and of its parts
+        let first = t.signed_fields(f[k].0, f[k].1, '~')[0]
+        let c = t.signed_fields(first.0, first.1, '^')
+        if w[2] == "name" || w[2] == "doctor" {
+            let at: u64 = if w[2] == "name" { 0 } else { 1 }
+            if at == 1 && c[0].1 == c[0].0 + 10 {
+                p.part(t, "NPI", c[0])
+            }
+            if at < c.len() {
+                p.part(t, "Last name", c[at])
+            }
+            if at + 1 < c.len() {
+                p.part(t, "First name", c[at + 1])
+            }
+        } else if w[2] == "address" {
+            let words: [str; 5] = ["Street address", "", "City", "State", "Zip code"]
+            for i in 0..std.num.min(c.len(), 5) {
+                if words[i].len() > 0 {
+                    p.part(t, words[i], c[i])
+                }
+            }
+        } else if w[2] == "day" {
+            p.part(t, "Date of birth", (c[0].0, std.num.min(c[0].0 + 8, c[0].1)))
+        } else {
+            let words: str = ""
+            for i in 2..w.len() {
+                words.push(if i > 2 { " " } else { "" })
+                words.push(w[i])
+            }
+            p.part(t, words, c[0])
+        }
+    }
+}
+
+/// Lines of a record whose fields have places and no sign between them, and the most letters of one.
+const PLACED_LINES: u64 = 4
+const MOST_PLACES: u64 = 400
+
+/// What stands at a place of such a line: 0 nothing, 1 a letter, 2 a figure, 3 a sign.
+priv fn class_of(b: u8) -> u8 {
+    if b <= ' ' { 0 } else if is_digit(b) { 2 } else if is_letter_or_digit(b) || b == OTHER_LETTER { 1 } else { 3 }
+}
+
+/// Adds lines whose letters all stand on one grid and whose fields touch: "VANDERMEER  MARISOL 19620314FXQW882190456". A field
+/// begins where nearly all lines change from figures to letters, after places that are empty in all, and around a day.
+priv fn SignedPage.placed(mut p: SignedPage, t: PiiText, lines: Vec<(u64, u64)>) {
+    // the grid: the least step between two letters of the first line
+    let first = t.boxes[lines[0].0]
+    let step = t.boxes[lines[0].0 + 1].x0 - first.x0
+    if step <= 0.5 {
+        return
+    }
+    let left = first.x0
+    for l in lines {
+        left = std.f32.min(left, t.boxes[l.0].x0)
+    }
+    let grid: Vec<Vec<u32>> = []
+    let wide: u64 = 0
+    for l in lines {
+        let row: Vec<u32> = Vec.filled(MOST_PLACES, std.u32.MAX)
+        for i in l.0..l.1 {
+            if t.norm[i] <= ' ' {
+                continue
+            }
+            let at = (t.boxes[i].x0 - left) / step
+            let k = std.f32.round(at)
+            if std.f32.abs(at - k) > 0.2 || k < 0.0 || k >= MOST_PLACES.to_f32() {
+                return
+            }
+            row[k.to_u64()] = i.to_u32()
+            wide = std.num.max(wide, k.to_u64() + 1)
+        }
+        grid.push(row)
+    }
+    let n = lines.len()
+    let starts: Vec<bool> = Vec.filled(wide + 1, false)
+    let glued = false
+    for k in 1..wide {
+        let empty: u64 = 0
+        let changed: u64 = 0
+        let filled: u64 = 0
+        for row in grid {
+            let a = if row[k - 1] == std.u32.MAX { 0 } else { class_of(t.norm[row[k - 1].to_u64()]) }
+            let b = if row[k] == std.u32.MAX { 0 } else { class_of(t.norm[row[k].to_u64()]) }
+            empty += if a == 0 { 1 } else { 0 }
+            filled += if b != 0 { 1 } else { 0 }
+            // letters right before figures are the first of a number: XQW882190456
+            changed += if b != 0 && a != b && !(a == 1 && b == 2) { 1 } else { 0 }
+        }
+        starts[k] = filled > 0 && (empty == n || filled * 10 >= n * 9 && changed * 10 >= n * 9)
+        glued = glued || starts[k] && empty * 2 < n
+    }
+    // days inside a longer row of figures
+    let k: u64 = 0
+    while k + 8 <= wide {
+        for way in 0..2 {
+            let days: u64 = 0
+            for row in grid {
+                let from = row[k]
+                let whole = from != std.u32.MAX
+                for j in 1u64..8 {
+                    whole = whole && row[k + j] == from + j.to_u32()
+                }
+                days += if whole && t.packed_year(from.to_u64(), from.to_u64() + 8, way) > 0 { 1 } else { 0 }
+            }
+            if days == n {
+                starts[k] = true
+                starts[k + 8] = true
+                for j in 1u64..8 {
+                    starts[k + j] = false
+                }
+                glued = true
+                k += 7
+                break
+            }
+        }
+        k += 1
+    }
+    if !glued {
+        return
+    }
+    p.begin(t)
+    p.next()
+    for row in grid {
+        p.next()
+        let at: u64 = 0
+        let begun = false
+        while at < wide {
+            let end = at + 1
+            while end < wide && !starts[end] {
+                end += 1
+            }
+            // from the first to the last letter of the field
+            let a = at
+            let b = end
+            while a < b && row[a] == std.u32.MAX {
+                a += 1
+            }
+            while b > a && row[b - 1] == std.u32.MAX {
+                b -= 1
+            }
+            if b > a {
+                if begun {
+                    p.gap('\t')
+                }
+                begun = true
+                p.put(t, "", row[a].to_u64(), row[b - 1].to_u64() + 1, 40.0 + SIGN_WIDTH * 3.0 * at.to_f32())
+            }
+            at = end
+        }
+    }
+    p.y += 4.0 * LINE_STEP
+}
+
+/// Looks for lines on one grid that follow one another.
+priv fn SignedPage.records(mut p: SignedPage, t: PiiText, n: u64) {
+    let open: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    for i in 0..n + 1 {
+        if i < n && t.norm[i] != '\n' {
+            continue
+        }
+        // a line of a record has a word of letters and figures that is long
+        let long = false
+        let run: u64 = 0
+        let figures: u64 = 0
+        for k in from..i {
+            let c = class_of(t.norm[k])
+            run = if c == 1 || c == 2 { run + 1 } else { 0 }
+            figures += if c == 2 { 1 } else { 0 }
+            long = long || run >= 12
+        }
+        if long && figures >= 8 && i - from >= 20 {
+            open.push((from, i))
+        }
+        if (!long || i == n) && open.len() > 0 {
+            if open.len() >= PLACED_LINES {
+                p.placed(t, open)
+            }
+            open.clear()
+        }
+        from = i + 1
+    }
+}
+
+/// What a field of a record is in words, by the name that a program gives it: PROP-OWNER-NAME-LAST, PatientBirthDate. The name is in
+/// small letters here, its parts divided by blanks.
+priv fn field_words(name: str) -> str {
+    let has = [false, false, false, false, false, false, false, false]
+    let last: str = ""
+    for w in name.split(" ") {
+        if w.len() == 0 {
+            continue
+        }
+        last = w.clone()
+        has[0] = has[0] || w == "last" || w == "surname" || w == "lname"
+        has[1] = has[1] || w == "first" || w == "given" || w == "fname"
+        has[2] = has[2] || w == "name" || w == "names"
+        has[3] = has[3] || w == "birth" || w == "dob" || w == "birthdate"
+        has[4] = has[4] || w == "acct" || w == "account"
+        has[5] = has[5] || w == "ssn" || w == "taxid" || w == "tin"
+        has[6] = has[6] || w == "patient" || w == "member" || w == "insurance" || w == "plan" || w == "subscriber"
+        has[7] = has[7] || w == "id" || w == "ids" || w == "identification" || w == "number"
+    }
+    if has[0] { return "Last name" }
+    if has[1] { return "First name" }
+    if has[3] {
+        // the year, the month and the day can be three fields
+        return if last == "ccyy" || last == "yyyy" || last == "year" || last == "mm" || last == "month" || last == "dd" || last == "day" { "Birth part" } else { "Date of birth" }
+    }
+    if has[5] { return "Taxpayer ID" }
+    if has[4] { return "Account number" }
+    if has[6] && has[7] { return if name.contains("patient") && !name.contains("insurance") { "Medical record number" } else { "Member ID" } }
+    if name.contains("phone") || name.contains("tel") { return "Phone" }
+    if has[2] { return if name.contains("company") || name.contains("holder") || name.contains("institution") || name.contains("file") { "" } else { "Full name" } }
+    if name.contains("address") || name.contains("addr") { return "Street address" }
+    if last == "city" { return "City" }
+    if last == "state" { return "State" }
+    if last == "zip" { return "Zip code" }
+    if name.contains("date") { return "Service date" }
+    ""
+}
+
+/// A field with a name of its own: its words, where its value stands, and the column of the page that its name begins.
+priv struct ListedField {
+    words: str = ""
+    from: u64 = 0
+    to: u64 = 0
+    x: f32 = 0.0
+}
+
+/// What the elements of DICOM about a person hold, by their numbers in the standard.
+priv fn dicom_words(tag: str) -> str {
+    if tag == "0010,0010" || tag == "0010,1005" || tag == "0010,1060" || tag == "0008,0090" || tag == "0008,1050" || tag == "0040,0006" { return "Last name" }
+    if tag == "0010,0020" { return "Medical record number" }
+    if tag == "0010,0030" { return "Date of birth" }
+    if tag == "0010,1040" { return "Address" }
+    if tag == "0010,1050" { return "Member ID" }
+    if tag == "0010,2154" { return "Phone" }
+    if tag == "0040,0002" || tag == "0008,0020" || tag == "0008,0022" { return "Service date" }
+    ""
+}
+
+/// The name of a field in capitals with dashes or low lines in it, PROP-OWNER-TAXID: where it ends, or 0.
+priv fn PiiText.field_name(t: PiiText, from: u64, to: u64) -> u64 {
+    let k = from
+    let marks: u64 = 0
+    let letters: u64 = 0
+    while k < to && (t.norm[k] >= 'A' && t.norm[k] <= 'Z' || is_digit(t.norm[k]) || t.norm[k] == '-' || t.norm[k] == '_') {
+        marks += if t.norm[k] == '-' || t.norm[k] == '_' { 1 } else { 0 }
+        letters += if t.norm[k] >= 'A' && t.norm[k] <= 'Z' { 1 } else { 0 }
+        k += 1
+    }
+    if marks == 0 || letters < 5 || letters * 2 < k - from || is_digit(t.norm[from]) || k < to && t.norm[k] != ' ' && t.norm[k] != ':' && t.norm[k] != '=' { 0 } else { k }
+}
+
+/// Adds the fields of records that a program lists by the names that it gives them, with the places of each or without:
+/// "PROP-OWNER-TAXID 270-278 407626338", and "(0010,0020) LO [00855043]" as DICOM has it.
+priv fn SignedPage.listing(mut p: SignedPage, t: PiiText, n: u64) {
+    let found: Vec<ListedField> = []
+    let from: u64 = 0
+    // a field whose value has not come yet
+    let open = false
+    let named: u64 = 0
+    let tagged: u64 = 0
+    for i in 0..n + 1 {
+        if i < n && t.norm[i] != '\n' && t.norm[i] != '\t' {
+            continue
+        }
+        let a = from
+        from = i + 1
+        if i <= a {
+            continue
+        }
+        if t.norm[a] == '(' && i > a + 11 && t.norm[a + 5] == ',' && t.norm[a + 10] == ')' {
+            let left = std.bytes.find_byte(t.norm.view_of(), a, i, '[')
+            let right = std.bytes.find_byte(t.norm.view_of(), a, i, ']')
+            if left < right && right < i + 1 && t.norm[left] == '[' {
+                tagged += 1
+                let words = dicom_words(std.text.from_utf8_lossy(t.norm.view_of()[a + 1..a + 10]))
+                found.push(ListedField { words, from: left + 1, to: right, x: 0.0 })
+            }
+            open = false
+            continue
+        }
+        let k = t.field_name(a, i)
+        if k > 0 {
+            named += 1
+            p.names.push((a, k))
+            let words = field_words(std.text.lower(std.text.from_utf8_lossy(t.norm.view_of()[a..k])).replace("-", " ").replace("_", " "))
+            found.push(ListedField { words, from: k, to: k, x: t.boxes[a].x0 })
+            open = true
+        } else if !open || found.len() == 0 {
+            continue
+        } else {
+            k = a
+        }
+        while k < i && !is_letter_or_digit(t.norm[k]) {
+            k += 1
+        }
+        // its places in the record
+        let e = k
+        let dash = false
+        while e < i && (is_digit(t.norm[e]) || t.norm[e] == '-') {
+            dash = dash || t.norm[e] == '-'
+            e += 1
+        }
+        if e > k && (dash && e - k <= 9 || e - k <= 3 && e < i) && (e == i || t.norm[e] == ' ') {
+            p.names.push((k, e))
+            k = e
+            while k < i && t.norm[k] == ' ' {
+                k += 1
+            }
+        }
+        if k < i {
+            let last = found.len() - 1
+            found[last] = ListedField { words: found[last].words.clone(), from: k, to: i, x: found[last].x }
+            open = false
+        }
+        if i < n && t.norm[i] == '\n' {
+            open = false
+        }
+    }
+    let told: u64 = 0
+    for f in found {
+        told += if f.words.len() > 0 { 1 } else { 0 }
+    }
+    if named + tagged < 2 * SIGNED_LINES || told < SIGNED_LINES {
+        p.names.clear()
+        return
+    }
+    p.begin(t)
+    // records can stand side by side: one column after the other
+    let columns: Vec<f32> = []
+    for f in found {
+        let known = false
+        for c in columns {
+            known = known || std.f32.abs(c - f.x) < 12.0
+        }
+        if !known && columns.len() < 12 {
+            columns.push(f.x)
+        }
+    }
+    for c in columns {
+        let seen: Vec<str> = []
+        p.next()
+        for f in found {
+            if std.f32.abs(c - f.x) >= 12.0 || f.words.len() == 0 || f.to <= f.from {
+                continue
+            }
+            // the parts of a day: the page has no day in one piece
+            if f.words.starts_with("Birth") {
+                p.days.push(PiiHit { from: f.from.to_u32(), to: f.to.to_u32(), kind: PII_BIRTH, sure: SURE_HIGH, how: HOW_AFTER, phrase: NO_PHRASE })
+                continue
+            }
+            // the same field again is that of the next record
+            let again = false
+            for w in seen {
+                again = again || w == f.words
+            }
+            if again || seen.len() >= 12 {
+                seen.clear()
+                p.next()
+            }
+            seen.push(f.words.clone())
+            let parts = t.signed_fields(f.from, f.to, '^')
+            p.part(t, f.words, parts[0])
+            if tagged > 0 && f.words == "Last name" && parts.len() > 1 {
+                p.part(t, "First name", parts[1])
+            }
+        }
+    }
+}
+
+/// What an element of X12 holds, by its name in the standard.
+priv fn element_words(name: str) -> str {
+    if name == "NM103" { "Last name" } else if name == "NM104" { "First name" } else if name == "NM109" || name == "REF02" { "Member ID" } else if name == "DMG02" { "Date of birth" } else if name == "DTP03" { "Service date" } else if name == "SBR03" { "Group number" } else if name == "CLM01" { "Patient account number" } else { "" }
+}
+
+/// The page that is made of such lines; it is empty where there are none.
+priv fn signed_page(t: PiiText) -> SignedPage {
+    let p = SignedPage {}
+    let n = t.norm.len()
+    let signs: u64 = 0
+    for i in 0..n {
+        let b = t.norm[i]
+        signs += if b == '|' || b == ';' || b == '^' || b == '~' || b == '*' || b == ',' || b == '+' || b == ':' || b == '>' || b == '!' || b == '\t' { 1 } else { 0 }
+    }
+    p.listing(t, n)
+    if p.t.runs.len() > 0 {
+        return p
+    }
+    let few = signs < SIGNED_LINES * LINE_SIGNS
+    // segments: each begins a line, or stands after the sign that ends the one before
+    let kinds: [u8; 10] = ['*', '|', '^', '+', ':', '>', '!', '~', ';', '\t']
+    for sign in kinds {
+        if few {
+            break
+        }
+        let starts: Vec<u64> = []
+        let ends: u64 = 0
+        let bills: u64 = 0
+        let wards: u64 = 0
+        let border: u64 = 0
+        let i: u64 = 0
+        let begin = true
+        while i < n {
+            let b = t.norm[i]
+            if begin && b > ' ' {
+                let name = t.segment_at(i, sign)
+                if name.len() > 0 {
+                    starts.push(i)
+                    bills += if is_one_of(word_hash(std.text.lower(name)), "nm1 dmg ref dtp ins isa clm per sbr clp") { 1 } else { 0 }
+                    border += if sign == '+' && is_one_of(word_hash(std.text.lower(name)), "nad dtm doc unh unb bgm tdt att loc") { 1 } else { 0 }
+                    wards += if is_one_of(word_hash(std.text.lower(name)), "msh pid in1 in2 pv1 nk1 gt1") { 1 } else { 0 }
+                }
+                begin = false
+            }
+            ends += if b == '~' { 1 } else { 0 }
+            // the number of the line or its loop can stand before it
+            begin = begin || b == '\n' || b == '~' && sign != '~' || b == '\'' || b == ' ' || b == '\t' && sign != '\t'
+            i += 1
+        }
+        // columns and rarer signs part other things as well: more of the segments have to be there
+        let least: u64 = if sign == '*' || sign == '|' || sign == '+' { 2 } else { 6 }
+        if starts.len() < SIGNED_LINES || std.num.max(std.num.max(bills, wards), border) < least {
+            continue
+        }
+        p.begin(t)
+        // where a sign ends each segment, a line that ends does not
+        let closed = bills > wards && ends * 2 >= bills && sign != '~'
+        for at in starts {
+            let end = at
+            while end < n && !(if closed { t.norm[end] == '~' } else { t.norm[end] == '\n' || t.norm[end] == '\'' && border > 0 }) {
+                end += 1
+                // a segment goes on in the next line when that begins with none of its own
+                if !closed && border == 0 && end < n && t.norm[end] == '\n' && end + 1 < n && end - at < 4000 && t.norm[end + 1] > ' ' && t.segment_at(end + 1, sign).len() == 0 && std.bytes.find_byte(t.norm.view_of(), end + 1, n, sign) < std.bytes.find_byte(t.norm.view_of(), end + 1, n, '\n') {
+                    end += 1
+                }
+            }
+            let name = t.segment_at(at, sign)
+            let f = t.signed_fields(at, end, sign)
+            if border > bills + wards {
+                p.edifact(t, name, f)
+            } else if bills > wards {
+                p.x12(t, name, f)
+            } else {
+                p.hl7(t, name, f)
+            }
+        }
+        return p
+    }
+    p.records(t, n)
+    if few || p.t.runs.len() > 0 {
+        return p
+    }
+    // a table of the elements: "NM103", what it is, and the value
+    let parts: Vec<(str, (u64, u64))> = []
+    let at: u64 = 0
+    for i in 0..n + 1 {
+        if i == n || t.norm[i] == '\n' {
+            let f = t.signed_fields(at, i, '\t')
+            let words = if f.len() > 2 && f[0].1 == f[0].0 + 5 { element_words(std.text.upper(std.text.from_utf8_lossy(t.norm.view_of()[f[0].0..f[0].1]))) } else { "" }
+            if words.len() > 0 {
+                parts.push((words, f[f.len() - 1]))
+            }
+            at = i + 1
+        }
+    }
+    if parts.len() >= 2 * SIGNED_LINES {
+        p.begin(t)
+        for one in parts {
+            if one.0 == "Last name" {
+                p.next()
+            }
+            p.part(t, one.0, one.1)
+        }
+        return p
+    }
+    // lines with as many signs as the one before
+    let lines: Vec<(u64, u64, u8, u64)> = []
+    let from: u64 = 0
+    for i in 0..n + 1 {
+        // a record that ends with its sign goes on in the next line
+        if i > from && i + 1 < n && t.norm[i] == '\n' && (t.norm[i - 1] == ',' || t.norm[i - 1] == '|' || t.norm[i - 1] == ';') && t.norm[i + 1] > ' ' && i - from < 6000 {
+            // unless both are whole records with an empty last field
+            let end = std.num.min(std.bytes.find_byte(t.norm.view_of(), i + 1, n, '\n'), n)
+            if t.signed_fields(from, i, t.norm[i - 1]).len() != t.signed_fields(i + 1, end, t.norm[i - 1]).len() {
+                continue
+            }
+        }
+        if i == n || t.norm[i] == '\n' {
+            let sign = t.sign_of(from, i)
+            lines.push((from, i, sign, if sign == 0 { 0 } else { t.signed_fields(from, i, sign).len() }))
+            from = i + 1
+        }
+    }
+    let i: u64 = 0
+    while i < lines.len() {
+        let first = i
+        while i < lines.len() && lines[i].2 == lines[first].2 && lines[i].3 == lines[first].3 {
+            i += 1
+        }
+        if lines[first].2 == 0 || i - first < SIGNED_LINES {
+            continue
+        }
+        let rows: Vec<Vec<(u64, u64)>> = []
+        let widest: Vec<u64> = Vec.filled(lines[first].3, 0u64)
+        for k in first..i {
+            let f = t.signed_fields(lines[k].0, lines[k].1, lines[k].2)
+            for c in 0..f.len() {
+                widest[c] = std.num.max(widest[c], f[c].1 - f[c].0)
+            }
+            rows.push(f)
+        }
+        p.begin(t)
+        p.next()
+        for f in rows {
+            p.next()
+            let x: f32 = 40.0
+            let begun = false
+            for c in 0..f.len() {
+                if f[c].1 > f[c].0 {
+                    if begun {
+                        p.gap('\t')
+                    }
+                    begun = true
+                    p.put(t, "", f[c].0, f[c].1, x)
+                }
+                x += SIGN_WIDTH * widest[c].to_f32() + 40.0
+            }
+        }
+        p.y += 4.0 * LINE_STEP
+    }
+    p
+}
+
+/// Adds what the lines with signs of a page hold.
+pub fn PiiPage.signed(mut p: PiiPage, x: PiiLexicon, dates: bool, years: PiiYears, steps: u64, mut hits: Vec<PiiHit>) {
+    if p.sheets[0].t.boxes.len() == 0 {
+        return
+    }
+    let made = signed_page(p.sheets[0].t)
+    if made.names.len() > 0 {
+        hits.retain { h =>
+            let from = p.place(h, h.from.to_u64())
+            let to = p.place(h, h.to.to_u64() - 1) + 1
+            let free = true
+            for w in made.names {
+                free = free && (to <= w.0 || from >= w.1)
+            }
+            free
+        }
+        let words = NO_PHRASE
+        for i in 0..x.phrases.len() {
+            if x.phrases[i].text == "date of birth" {
+                words = i.to_u32()
+                break
+            }
+        }
+        for h in made.days {
+            add_hit(mut hits, PiiHit { from: h.from, to: h.to, kind: h.kind, sure: h.sure, how: h.how, phrase: words })
+        }
+    }
+    if made.t.runs.len() < 2 {
+        return
+    }
+    let origin = made.origin.clone()
+    let page = PiiPage.new(x, made.t.clone(), steps)
+    let nothing: [Vec<OpenColumn>; 2] = [[], []]
+    let found = page.search(x, dates, mut nothing)
+    page.births_in_columns(x, years, mut found)
+    page.tell_minors(x, years, mut found)
+    for c in page.id_columns(x, years, mut found) {
+        p.columns.push(c.clone())
+    }
+    for h in found {
+        let from = origin[page.place(h, h.from.to_u64())]
+        let last = origin[page.place(h, h.to.to_u64() - 1)]
+        // all of it stands on the page, in one piece
+        if from != std.u32.MAX && last != std.u32.MAX && last >= from && last - from < h.to - h.from + 2 {
+            add_hit(mut hits, PiiHit { from, to: last + 1, kind: h.kind, sure: h.sure, how: h.how, phrase: h.phrase })
+        }
+    }
+    p.settle(mut hits)
+}

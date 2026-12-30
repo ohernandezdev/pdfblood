@@ -11,6 +11,7 @@ scripts/bench.sh          # speed and peak memory, file by file, against pdfplum
 scripts/check_python.sh   # the Python package: types, tests, the examples of docs/python.md; check.sh runs it too
 scripts/check_node.sh     # the library of the npm package: types, tests, the examples of docs/node.md; needs Node.js 22. check.sh runs it too
 scripts/check_wasm.sh     # builds pdfblood as WebAssembly, and compares its library with that of the program; other places than Node.js are named as arguments. check.sh runs it too
+python3 tools/completions_test.py --shells   # presses Tab in bash 5 and 3.2, zsh, fish and PowerShell, each in a container; needs Docker
 scripts/package.sh        # everything that is published, in build/release (see the script for what it needs)
 scripts/package_test.sh   # installs that in clean containers, in every way; see releasing.md
 scripts/package_test_places.sh   # and the npm packages in Next.js, Cloudflare Workers, browsers, AWS Lambda, Alpine, Electron, Deno and bundles
@@ -20,6 +21,12 @@ The scripts use the compiler in `PDFBLOOD_BLOOD_HOME` when that is set, and put 
 limiter) in front of heavy commands.
 
 `scripts/gen_data.py` rewrites the tables under `src/data/` from their publishers' files.
+
+## Help and completions
+
+The texts of `--help` are also the table from which `pdfblood completions` makes its scripts. A new option needs a row in the help and, where the row does not say it, a mark in braces behind it: which commands
+have the option, and which values it takes. The start of `src/help_table.blood` explains the marks; they are not printed. `tools/completions_test.py` compares help, scripts and parser for every
+command and option, and fails when one of them is behind.
 
 ## WebAssembly
 
@@ -64,6 +71,34 @@ python3 tools/readme_test.py     # runs every example of the README and compares
 
 The examples of the README are run by `tools/readme_test.py`, which `scripts/check.sh` calls: if the output changes, the
 check fails until the README says what the program prints.
+
+## Personal data
+
+`src/pii.blood` names the files of the search for personal data and what each does. New labels go into `src/pii_labels.blood`, words that are no names into
+`src/pii_words.blood`; the first names and surnames of `src/data/person_names.blood` are written by `scripts/gen_name_data.py` from files of the US census. No real person's data goes into tests or messages: every name and number is made up.
+
+```sh
+python3 tools/pii_test.py                            # files built for each case, with exact places
+python3 tools/pii_make.py --documents 200 --show 20  # made documents: how much is found, type by type, and what is missed; --seed N for others
+python3 tools/pii_fuzz.py --cases 3000               # labels, numbers and signs put together by chance
+python3 tools/pii_long.py                            # titles, suffixes and labels with a sign, again and again to 100,000 letters, and in tables
+blood build pdfblood.piidump.main -o build/pii_dump && build/pii_dump FILE 1   # how page 1 is parted into cells: look here first when a value under a head is missed
+blood build pdfblood.piitrace.main -o build/pii_trace && build/pii_trace FILE [hipaa]   # which step of the search added, dropped or lowered each find, which columns were refused and why, and what no rule knows. It prints the values
+```
+
+A page is searched twice: by its lines, and by its cells (`src/pii_text.blood`). Most of what is missed in tables is missed because two cells were taken for one, or one for two. A new rule has to hold for papers in
+general: count also what it adds in public documents, where next to nothing should be found.
+
+`src/redact.blood` does the same for `redact`. Whatever it writes anew it writes key by key: what is not known does not come along.
+
+```sh
+python3 tools/redact_test.py                         # a name in every place that is known, and twins: another name has to give the same bytes
+python3 tools/redact_attacks.py                      # the known ways to get a text back from under a mark, and how much a mark tells of who was under it, in bits
+python3 tools/redact_fuzz.py --cases 1500            # damaged files; --qpdf PATH checks the results with qpdf too
+blood build pdfblood.redactprobe.main -o build/redact_proof
+python3 tools/redact_proof_test.py build/redact_proof --cases 4000                        # a text put into any object at random: the proof has to see it
+python3 tools/redact_proof_test.py build/redact_proof --cases 1500 --redact ./pdfblood    # the same before redact: it has to be gone
+```
 
 ## HTML and CSS
 

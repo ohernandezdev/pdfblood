@@ -22,7 +22,7 @@ REPOSITORY = f"{OWNER}/pdfblood"
 LINKED = {"anomalyco/blood", f"{OWNER}/scoop-bucket", "microsoft/winget-pkgs"}
 # what stands before /pdfblood in paths of files
 KINDS = ("linux-x64", "linux-arm64", "darwin-arm64", "win32-x64", "macos-arm64", "windows-x64")
-DIRECTORIES = {"", ".", "..", "bin", "build", "skills", "native", "wasm", "npm", "python", "Programs", "homebrew", "scoop", "pypi", *KINDS, *(f"pdfblood-{k}" for k in KINDS), "scripts", "target", "$target", "linux-$target", "$folder", "pdfblood-$kind"}
+DIRECTORIES = {"", ".", "..", "bin", "build", "skills", "native", "wasm", "npm", "python", "Programs", "homebrew", "scoop", "pypi", "completions", "vendor_completions.d", *KINDS, *(f"pdfblood-{k}" for k in KINDS), "scripts", "target", "$target", "linux-$target", "$folder", "pdfblood-$kind"}
 
 PACKAGE = {
     "author": {"name": "Omar Hernandez", "url": f"https://github.com/{OWNER}"},

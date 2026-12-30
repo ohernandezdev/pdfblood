@@ -1,0 +1,792 @@
+// Names in their parts. A list says `VEXMOOR, QUILLON A` and the paper `Quillon Vexmoor`, `Quillon Ann Vexmoor` or `Last name: Vexmoor  First name:
+// Quillon`: first name and surname have to agree whole, and what stands between or behind them says whether it can be the same person.
+namespace pdfblood
+
+pub struct Person {
+    /// The number of the given text that it is of.
+    source: u32
+    /// The text that counts it, which has the first name before the surname.
+    text: u32
+    given: Vec<u32>
+    last: Vec<u32>
+    /// Middle names or initials, as far as the list has them.
+    middles: Vec<Vec<u32>>
+    /// The parts of a surname that has more than one, by which people are called too.
+    parts: Vec<Vec<u32>>
+    /// The surname begins with a word that is often written small: `de la Cruz`.
+    particle: bool = false
+    /// The list has the surname first, so what a paper has in that order is what was asked for.
+    as_asked: bool = false
+    /// The first letters of the first name, of each part of it where a hyphen parts it, and of the middle names; and those parts.
+    initials: Vec<u32> = []
+    first_parts: Vec<Vec<u32>> = []
+    /// Surnames by which the person is known as well: without `von der`, or the first one of two.
+    cores: Vec<Vec<u32>> = []
+    /// The other ways to write the first name and the middle names, as redact_forms.blood has them; and whether one of them is María, for `Mª`.
+    given_forms: Vec<Vec<u32>> = []
+    middle_forms: Vec<Vec<u32>> = []
+    is_maria: bool = false
+    has_maria: bool = false
+    /// The words of a surname of several, and those of them that are written small.
+    last_words: Vec<Vec<u32>> = []
+    particles: Vec<Vec<u32>> = []
+    double: bool = false
+    /// The first name or the surname is a word of the language too, such as Will Grant.
+    is_wordy: bool = false
+    /// The first name is a word of the language and no first name that is known: `The Boots`.
+    given_is_word: bool = false
+    /// The surname is one of the language, by the longer list.
+    last_is_word: bool = false
+    /// It was given in small letters.
+    is_small: bool = false
+    /// All the texts that are forms of this name.
+    forms: Vec<u32> = []
+    /// The whole name stands in the paper, so its first letter with the surname means the same person there.
+    present: bool = false
+}
+
+/// Words with which forms ask for the parts of a name; one of the first ones has to be there.
+const PART_LABELS: str = "last first given family surname forename maiden lastname firstname nombre nombres apellido apellidos nachname vorname familienname nom prenom cognome nome nazwisko imie prijmeni jmeno apelido sobrenome achternaam voornaam prenoms soyadi vezeteknev keresztnev sukunimi etunimi efternamn fornamn etternavn fornavn efternavn"
+/// The same in other alphabets, and of names whose languages have short words for it: only as labels of a form.
+const FOREIGN_LABELS: str = "ho ten adi ad фамилия имя прізвище ім'я ім’я επώνυμο όνομα اللقب الاسم اسم العائلة פרטי משפחה"
+const OTHER_LABELS: str = "name names middle mi initial initials suffix legal full preferred print printed patient patients client student employee member applicant insured of the del de la el primer segundo paterno materno inicial paciente and y er ro do nd st dem middlename naissance de birth отчество שם الاسم"
+/// Words between two capitals that are no middle name.
+const NO_MIDDLE: str = "and or und et of the an vs for to by with from in on at is was as not aka nee born geb mr mrs ms miss dr prof he she her his they who that which said told de la del van von der den di da dos du le al bin ibn re per via"
+const PERSON_ENDINGS: str = "jr sr ii iii iv md do phd rn np pa dds dmd esq cpa jd mba msw bsn"
+const PERSON_TITLES: str = "mr mrs ms miss mx dr prof rev hon judge sgt capt lt herr frau sr sra srta"
+
+/// Whether a word of `l` begins here.
+pub fn TextLetters.begins_word(l: TextLetters, i: u64) -> bool {
+    i < l.starts.len() && l.starts[i] && (i == 0 || i >= l.marks.len() || l.marks[i] & SIGN_APART != 0 || is_figure(l.codes[i]) != is_figure(l.codes[i - 1]))
+}
+
+pub fn is_figure(c: u32) -> bool {
+    c >= '0' && c <= '9'
+}
+
+/// Where the word that begins here ends.
+pub fn TextLetters.word_end(l: TextLetters, i: u64) -> u64 {
+    let e = i + 1
+    while e < l.codes.len() && !l.begins_word(e) {
+        e += 1
+    }
+    e
+}
+
+pub fn TextLetters.word_before(l: TextLetters, i: u64) -> u64 {
+    let a = i - 1
+    while a > 0 && !l.begins_word(a) {
+        a -= 1
+    }
+    a
+}
+
+/// What stands before a letter.
+pub fn TextLetters.signs_at(l: TextLetters, i: u64) -> u16 {
+    if i < l.marks.len() { l.marks[i] } else { SIGN_WIDE }
+}
+
+pub fn TextLetters.is_large_at(l: TextLetters, i: u64) -> bool {
+    l.signs_at(i) & LETTER_IS_LARGE != 0
+}
+
+/// Whether some letters stand here as whole words.
+pub fn TextLetters.has_at(l: TextLetters, i: u64, letters: Vec<u32>) -> bool {
+    let e = i + letters.len()
+    if e > l.codes.len() || letters.len() == 0 || !l.begins_word(i) || e < l.codes.len() && !l.begins_word(e) {
+        return false
+    }
+    for k in 0..letters.len() {
+        if l.codes[i + k] != letters[k] {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether a word is one of a list of plain ones.
+pub fn TextLetters.word_in(l: TextLetters, a: u64, b: u64, list: str) -> bool {
+    let bytes = std.bytes.of_str(list)
+    let k: u64 = 0
+    while k < bytes.len() {
+        let i: u64 = 0
+        while k + i < bytes.len() && bytes[k + i] != 32 && a + i < b && l.codes[a + i] == bytes[k + i].to_u32() {
+            i += 1
+        }
+        if a + i == b && (k + i == bytes.len() || bytes[k + i] == 32) {
+            return true
+        }
+        while k < bytes.len() && bytes[k] != 32 {
+            k += 1
+        }
+        k += 1
+    }
+    false
+}
+
+/// Whether a first name that ends a column or stands in another cell and a surname with a comma behind it are two people: `Quillon` at the foot of one column,
+/// `Vexmoor, Maren` at the head of another.
+@inline(never)
+pub fn TextLetters.is_of_another(l: TextLetters, i: u64, to: u64) -> bool {
+    let n = l.codes.len()
+    if to >= n || l.signs_at(to) & SIGN_COMMA == 0 || l.signs_at(to) & (SIGN_WIDE | SIGN_ELSE | SIGN_STOP) != 0 || !l.is_large_at(to) || is_figure(l.codes[to]) {
+        return false
+    }
+    let parted = for k in i + 1..to {
+        if l.begins_word(k) && l.signs_at(k) & SIGN_WIDE != 0 {
+            break l.signs_at(k) & SIGN_TURN == 0
+        }
+    } else {
+        false
+    }
+    let e = l.word_end(to)
+    if !parted || e - to < 2 || l.word_in(to, e, PERSON_ENDINGS) || l.word_in(to, e, PERSON_TITLES) || l.word_in(to, e, LIST_PARTS) {
+        return false
+    }
+    // and nothing of a name goes on behind that
+    e >= n || l.signs_at(e) & (SIGN_COMMA | SIGN_STOP | SIGN_COLON | SIGN_ELSE | SIGN_WIDE) != 0 || !l.is_large_at(e) || l.word_end(e) == e + 1
+}
+
+/// Where a surname with the ending of a genitive ends, `Vexmoors` or `Vexmoor's`; none for another word.
+pub fn TextLetters.genitive_end(l: TextLetters, i: u64, last: Vec<u32>) -> Option<u64> {
+    let b = i + last.len()
+    if b >= l.codes.len() || last.len() < 3 || l.codes[b] != 's' || l.signs_at(b) & ~SIGN_APART != 0 || !l.begins_word(i) || b + 1 < l.codes.len() && !l.begins_word(b + 1) {
+        return .None
+    }
+    for k in 0..last.len() {
+        if l.codes[i + k] != last[k] {
+            return .None
+        }
+    }
+    // the sign of the apostrophe is one character, and a blank is none
+    if l.signs_at(b) & SIGN_APART != 0 && l.owners[b].to_u64() != l.owners[b - 1].to_u64() + 2 { .None } else { .Some(b + 1) }
+}
+
+/// Calls `each` with every surname that stands in `l`: from, to, whose, and which part of the surname: `PART_WHOLE`, from `PART_CORE` on one that counts as much,
+/// or the number of a word of it.
+pub fn Wanted.each_surname(w: Wanted, l: TextLetters, each: (u64, u64, u64, u64) -> ()) {
+    let n = l.codes.len()
+    for i in 0..n {
+        if !l.begins_word(i) {
+            continue
+        }
+        for first in 1u64..4 {
+            if i + first > n {
+                break
+            }
+            let .Some(list) = w.surnames.get_view(beginning(l.codes.view_of(), i, first)) else { continue }
+            for one in list {
+                let p = w.people[(one & 0xffffff).to_u64()]
+                let part = (one >> 24).to_u64()
+                let letters = if part == PART_WHOLE { p.last } else if part >= PART_CORE { p.cores[part - PART_CORE] } else { p.parts[part - 1] }
+                if (part == PART_WHOLE || part >= PART_CORE) && l.genitive_end(i, letters) is .Some(e) {
+                    each(i, e, (one & 0xffffff).to_u64(), part)
+                } else if l.has_at(i, letters) {
+                    each(i, i + letters.len(), (one & 0xffffff).to_u64(), part)
+                }
+            }
+        }
+    }
+}
+
+/// Whether a short form stands on a page that would go if the whole name were in the paper.
+@inline(never)
+pub fn Wanted.has_short(w: Wanted, page: PageContent, orders: PageOrders) -> bool {
+    let any = false
+    let l = TextLetters {}
+    for which in 0..std.num.min(orders.lists.len(), 3) {
+        orders.letters_of(page, which, mut l)
+        w.each_name(l) { kind, who, _from, _to => any = any || (kind == DOUBT_INITIAL || kind == NAME_WAITS) && !w.people[who].present }
+        if any {
+            break
+        }
+    }
+    any
+}
+
+/// Marks the people whose whole name was found, by how often each text was; whether there are any that were not known to be there.
+@inline(never)
+pub fn Wanted.note_present(mut w: Wanted, hits: Vec<u64>, spread: Vec<bool>) -> bool {
+    let any = false
+    for k in 0..w.people.len() {
+        let there = for t in w.people[k].forms {
+            let i = t.to_u64()
+            if i < hits.len() && hits[i] > 0 || i < spread.len() && spread[i] {
+                break true
+            }
+        } else {
+            false
+        }
+        if there && !w.people[k].present && w.people[k].given.len() > 1 {
+            w.people[k].present = true
+            any = true
+        }
+    }
+    // `María Vexal Quiñones` is read with one surname and with two: where one of them stands, so does the other
+    let there: Map<u64, bool> = []
+    for p in w.people {
+        if p.present {
+            there.insert(letters_number(p.given.view_of()) ^ p.source.to_u64().wrapping_mul(0x9e3779b97f4a7c15), true)
+        }
+    }
+    for k in 0..w.people.len() {
+        let p = w.people[k]
+        if !p.present && p.given.len() > 1 && there.contains(letters_number(p.given.view_of()) ^ p.source.to_u64().wrapping_mul(0x9e3779b97f4a7c15)) {
+            w.people[k].present = true
+            any = true
+        }
+    }
+    any
+}
+
+/// The same people as in another list of the same sources.
+@inline(never)
+pub fn Wanted.take_present(mut w: Wanted, other: Wanted) {
+    let known: Map<u64, bool> = []
+    for p in other.people {
+        if p.present {
+            known.insert(person_key(p), true)
+        }
+    }
+    for k in 0..w.people.len() {
+        w.people[k].present = known.contains(person_key(w.people[k]))
+    }
+}
+
+priv fn person_key(p: Person) -> u64 {
+    letters_number(p.given.view_of()) ^ letters_number(p.last.view_of()).rotate_left(21) ^ p.source.to_u64().wrapping_mul(0x9e3779b97f4a7c15)
+}
+
+/// Words between two words of one name that are no matter of each other any more.
+const NEAR_WORDS: u64 = 3
+
+/// The last check: calls `each` with every two words of one name that stand within three words of each other, whatever is between them and whatever they are:
+/// first name, middle name, or a part of the surname. Labels do not count.
+@inline(never)
+pub fn Wanted.each_near(w: Wanted, l: TextLetters, each: (u64, u64, u64, u64) -> ()) {
+    let n = l.codes.len()
+    // the last words: where each stands, and whose it is
+    let last: Vec<(u64, u64, u64)> = []
+    let number: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        if !l.begins_word(i) {
+            i += 1
+            continue
+        }
+        if l.signs_at(i) & SIGN_COLUMN != 0 && l.signs_at(i) & SIGN_PIECE != 0 {
+            last.clear()
+        } else if l.signs_at(i) & SIGN_PIECE != 0 {
+            // the text goes on in another column, as far as can be told: only what touches there could be one name all the same
+            last.retain { one => one.2 == number }
+        }
+        let e = l.word_end(i)
+        let label = w.labels.lookup(letters_number(l.codes.view_of()[i..e])) ?? 0
+        if label == 2 || label == 1 && !l.is_large_at(i) {
+            i = e
+            continue
+        }
+        number += 1
+        // names of several words, such as those with a hyphen, are one here
+        let end = e
+        for _ in 0..3 {
+            let key = letters_number(l.codes.view_of()[i..end])
+            if w.name_words.get_view(key) is .Some(list) {
+                for one in last {
+                    if number - one.2 > NEAR_WORDS + 1 {
+                        continue
+                    }
+                    let .Some(others) = w.name_words.get_view(letters_number(l.codes.view_of()[one.0..one.1])) else { continue }
+                    for x in list {
+                        for y in others {
+                            if x & 0xffffff != y & 0xffffff || x == y {
+                                continue
+                            }
+                            let p = w.people[(x & 0xffffff).to_u64()]
+                            let large = l.is_large_at(i) && l.is_large_at(one.0) && !(p.is_wordy && p.is_small)
+                            if large || p.is_small && !p.is_wordy || !p.is_wordy && !l.is_large_at(i) && !l.is_large_at(one.0) || p.particle && (l.is_large_at(i) || l.is_large_at(one.0)) {
+                                each((x & 0xffffff).to_u64(), one.0, one.1, i)
+                            }
+                        }
+                    }
+                }
+                last.push((i, end, number))
+                if last.len() > 12 {
+                    let kept: Vec<(u64, u64, u64)> = last.view_of()[last.len() - 8..].to_vec()
+                    last = kept
+                }
+            }
+            if end >= n {
+                break
+            }
+            end = l.word_end(end)
+        }
+        i = e
+    }
+}
+
+/// Whether a first name has the surname of somebody else right behind it: `Anna Smith` says nothing of Anna Vexmoor.
+priv fn TextLetters.is_with_another(l: TextLetters, a: u64, p: Person) -> bool {
+    let b = p.first_end(l, a) ?? return false
+    if b >= l.codes.len() || !l.is_large_at(b) || l.signs_at(b) & ~(LETTER_IS_LARGE | SIGN_APART | SIGN_TURN | SIGN_LINE | SIGN_WIDE) != 0 || l.signs_at(b) & (SIGN_WIDE | SIGN_TURN) == SIGN_WIDE {
+        return false
+    }
+    let e = l.word_end(b)
+    if e - b < 3 || begins_with_any(l, b, p.last_words) || begins_with_any(l, b, p.middles) {
+        return false
+    }
+    let word: Vec<u8> = []
+    for k in b..e {
+        if l.codes[k] >= 128 {
+            return false
+        }
+        word.push(l.codes[k].to_u8())
+    }
+    is_surname(word_hash(std.text.from_utf8_lossy(word.view_of())))
+}
+
+priv fn begins_with_any(l: TextLetters, a: u64, list: Vec<Vec<u32>>) -> bool {
+    for m in list {
+        if l.has_at(a, m) {
+            return true
+        }
+    }
+    false
+}
+
+pub const GONE_WHOLE: u32 = 0xffffffff
+
+/// Marks the characters of names that go whole in one of the orders.
+@inline(never)
+priv fn Wanted.note_whole(w: Wanted, l: TextLetters, list: Vec<u32>, mut whole: Vec<bool>) {
+    w.each_name(l) { kind, who, from, to =>
+        let _ = who
+        // the surname alone, or a part between labels, is no whole name
+        let words = false
+        for k in from + 1..to {
+            words = words || l.begins_word(k)
+        }
+        for k in from..(if kind == NAME_TAKEN && words { to } else { from }) {
+            let i = list[l.owners[k].to_u64()]
+            if i < MARK_PIECE {
+                whole[i.to_u64()] = true
+            }
+        }
+    }
+}
+
+/// Whose words stay beside one that goes: the surname of a line goes by a rule and the first name before it does not. Where a whole name goes, a word of it
+/// that stands near is one of the next sentence. `gone` has for each character whether it goes, and `GONE_WHOLE` for one of a name over the end of a page.
+@inline(never)
+pub fn Wanted.near_taken(w: Wanted, page: PageContent, orders: PageOrders, gone: Vec<u32>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if w.people.len() == 0 {
+        return out
+    }
+    let l = TextLetters {}
+    let ends: Vec<bool> = gone.map { v => v == GONE_WHOLE }
+    let whole = ends.clone()
+    for which in 1..orders.lists.len() {
+        orders.letters_of(page, which, mut l)
+        w.note_whole(l, orders.lists[which], mut whole)
+    }
+    for which in 1..orders.lists.len() {
+        if which > 2 && which < orders.flows && !orders.turned {
+            continue
+        }
+        orders.letters_of(page, which, mut l)
+        let list = orders.lists[which]
+        if which >= orders.flows {
+            // where the text goes on, a surname that goes with a first name of another line leaves its own beside it
+            whole = ends.clone()
+            w.note_whole(l, list, mut whole)
+        }
+        w.each_near(l) { who, a, _b, i =>
+            let (one, other) = (list[l.owners[a].to_u64()], list[l.owners[i].to_u64()])
+            let source = w.people[who].source
+            if one < MARK_PIECE && other < MARK_PIECE && !whole[one.to_u64()] && !whole[other.to_u64()] && (gone[one.to_u64()] != 0) != (gone[other.to_u64()] != 0) && !out.contains(source) && !l.is_with_another(a, w.people[who]) && !l.is_with_another(i, w.people[who]) {
+                out.push(source)
+            }
+        }
+    }
+    out
+}
+
+/// What of the names still stands on a page, whole or in doubt: each kind for each given text once.
+@inline(never)
+pub fn Wanted.doubts_on(w: Wanted, page: PageContent, orders: PageOrders) -> Vec<(u8, u32)> {
+    let out: Vec<(u8, u32)> = []
+    if w.people.len() + w.dense_names.len() == 0 || page.chars.len() == 0 {
+        return out
+    }
+    let l = TextLetters {}
+    for which in 0..orders.lists.len() {
+        // from the right, along slanted lines and without numbers nothing else stands together
+        if which < 3 || which >= orders.flows || orders.turned {
+            orders.letters_of(page, which, mut l)
+            for d in w.doubts_in(l) {
+                if !(for o in out { if o.0 == d.0 && o.1 == d.1 { break true } } else { false }) {
+                    out.push(d)
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The same in one row of letters. Two words near each other are told only where nothing else was said of the name.
+@inline(never)
+pub fn Wanted.doubts_in(w: Wanted, l: TextLetters) -> Vec<(u8, u32)> {
+    let known: Map<u64, bool> = []
+    let said: Map<u32, bool> = []
+    let out: Vec<(u8, u32)> = []
+    w.each_name(l) { kind, who, _from, _to =>
+        if kind != NAME_TAKEN && kind != NAME_WAITS {
+            let source = w.people[who].source
+            let key = source.to_u64() << 8 | kind.to_u64()
+            if !known.contains(key) {
+                known.insert(key, true)
+                said.insert(source, true)
+                out.push((kind, source))
+            }
+        }
+    }
+    w.each_ending(l) { who, _from, _to =>
+        let source = w.people[who].source
+        if !said.contains(source) {
+            said.insert(source, true)
+            out.push((DOUBT_ENDING, source))
+        }
+    }
+    w.each_stuck(l) { who =>
+        let source = w.people[who].source
+        if !said.contains(source) {
+            said.insert(source, true)
+            out.push((DOUBT_ENDING, source))
+        }
+    }
+    let pieces: Vec<u32> = []
+    w.each_dense(l) { kind, source =>
+        if kind == DOUBT_PIECE {
+            pieces.push(source)
+        } else if !said.contains(source) {
+            said.insert(source, true)
+            out.push((kind, source))
+        }
+    }
+    for source in pieces {
+        if !said.contains(source) {
+            said.insert(source, true)
+            out.push((DOUBT_PIECE, source))
+        }
+    }
+    w.each_apart(l) { who =>
+        let source = w.people[who].source
+        if !said.contains(source) {
+            said.insert(source, true)
+            out.push((DOUBT_NEAR, source))
+        }
+    }
+    w.each_near(l) { who, _a, _b, _c =>
+        let source = w.people[who].source
+        if !said.contains(source) {
+            said.insert(source, true)
+            out.push((DOUBT_NEAR, source))
+        }
+    }
+    out
+}
+
+/// Adds a name in its parts, whose texts are there already: `text` has the first name before the surname, `turned` behind it.
+@inline(never)
+pub fn Wanted.add_person(mut w: Wanted, one: ListedName, source: u32, text: u32, turned: u32, as_asked: bool, forms: Vec<u32>) {
+    let given = folded_letters(std.bytes.of_str(one.given).view_of())
+    let last = folded_letters(std.bytes.of_str(one.last).view_of())
+    if given.len() == 0 || last.len() < 2 || w.people.len() >= 0xffffff {
+        return
+    }
+    for c in given {
+        // in scripts without blanks names have no parts of their own
+        if is_dense(c) || is_figure(c) {
+            return
+        }
+    }
+    let who = w.people.len().to_u32()
+    let person = Person { source, text, given, last, middles: [], parts: [], particle: begins_small(std.bytes.of_str(one.last).view_of()) && !begins_small(std.bytes.of_str(one.given).view_of()) || is_in_list(one.last.split(" ")[0], PARTICLES), as_asked, forms: forms.clone() }
+    for m in one.middles {
+        let letters = folded_letters(std.bytes.of_str(m).view_of())
+        if letters.len() > 0 {
+            person.middles.push(letters)
+        }
+    }
+    for part in one.parts {
+        let letters = folded_letters(std.bytes.of_str(part).view_of())
+        if letters.len() >= 3 && person.parts.len() < 100 {
+            person.parts.push(letters)
+        }
+    }
+    person.given_forms = first_name_forms(one.given)
+    let maria = folded_letters(b"maria")
+    person.is_maria = person.given == maria
+    for m in one.middles {
+        person.has_maria = person.has_maria || folded_letters(std.bytes.of_str(m).view_of()) == maria
+        person.middle_forms.append_move(first_name_forms(m))
+    }
+    for form in surname_forms(one.last) {
+        if form.len() >= 3 {
+            person.cores.push(form.clone())
+        }
+    }
+    // the parts of a first name with a hyphen, and the letters by which it is written short
+    for part in one.given.replace("‐", "-").replace("‑", "-").split("-") {
+        let letters = folded_letters(std.bytes.of_str(part).view_of())
+        if letters.len() > 0 {
+            person.initials.push(letters[0])
+            person.first_parts.push(letters)
+        }
+    }
+    for m in person.middles {
+        person.initials.push(m[0])
+    }
+    let words: Vec<str> = []
+    for part in one.last.replace("’", "'").split(" ") {
+        let small = is_in_list(part, PARTICLES)
+        let letters = folded_letters(std.bytes.of_str(part).view_of())
+        if letters.len() == 0 {
+            continue
+        }
+        person.last_words.push(letters.clone())
+        if small {
+            person.particles.push(letters)
+        } else {
+            words.push(part.clone())
+        }
+    }
+    if words.len() > 0 {
+        let core: str = ""
+        for k in 0..words.len() {
+            core.push(if k > 0 { " " } else { "" })
+            // `d'Aubervexe`
+            let own = words[k]
+            core.push(if own.len() > 4 && own.byte(1) == 39 && (own.byte(0) | 32 == 'd' || own.byte(0) | 32 == 'l') { own[2..].clone() } else { own.clone() })
+        }
+        for form in if one.double && words.len() > 1 { [core, words[0].clone()] } else { [core, ""] } {
+            let letters = folded_letters(std.bytes.of_str(form).view_of())
+            if letters.len() >= 2 && letters != person.last {
+                person.cores.push(letters)
+                for other in surname_forms(form) {
+                    if other.len() >= 3 {
+                        person.cores.push(other.clone())
+                    }
+                }
+            }
+        }
+    }
+    person.double = one.double && words.len() > 1
+    person.is_small = begins_small(std.bytes.of_str(one.given).view_of()) && begins_small(std.bytes.of_str(one.last).view_of())
+    if w.lexicon.len() == 0 {
+        w.lexicon = [PiiLexicon.new()]
+    }
+    person.is_wordy = w.lexicon[0].is_word(word_hash(std.text.lower(one.given))) || w.lexicon[0].is_word(word_hash(std.text.lower(one.last)))
+    person.last_is_word = is_word_of_ours(std.text.lower(one.last), w.lexicon[0])
+    person.given_is_word = is_word_of_ours(std.text.lower(one.given), w.lexicon[0]) && !is_given(word_hash(std.text.lower(one.given)))
+    w.add_surnames(person, who)
+    if w.labels.len() == 0 {
+        for (list, kind) in [(OTHER_LABELS, 1u8), (PART_LABELS, 2u8), (FOREIGN_LABELS, 2u8)] {
+            for word in list.split(" ") {
+                w.labels.insert(letters_number(folded_letters(std.bytes.of_str(word).view_of()).view_of()), kind)
+            }
+        }
+    }
+    w.add_words(person, who)
+    w.plain_names.insert(text, true)
+    for f in forms {
+        w.name_forms.insert(f, true)
+    }
+    w.people.push(person)
+    // `test test` is the same both ways, and no name with the surname first; and a text without a comma goes wherever it stands as it was given, whatever
+    // the parts were taken for: `San Francisco` is no Francisco San
+    if turned != text && (turned != source || as_asked) {
+        let list = w.people_of.remove(turned) ?? []
+        list.push(who)
+        w.people_of.insert(turned, list)
+    }
+}
+
+/// Notes the words of a name for the last check, each with a number of its own.
+@inline(never)
+priv fn Wanted.add_words(mut w: Wanted, p: Person, who: u32) {
+    // every form of a word has the number of that word
+    let words: Vec<(Vec<u32>, u32)> = [(p.given.clone(), 1)]
+    for f in p.given_forms {
+        words.push((f.clone(), 1))
+    }
+    let kind: u32 = 1
+    for m in p.middles {
+        kind += 1
+        words.push((m.clone(), kind))
+    }
+    for f in p.middle_forms {
+        words.push((f.clone(), 2))
+    }
+    kind += 1
+    words.push((p.last.clone(), kind))
+    for f in p.cores {
+        // `d'Aubervexe`, and `Vexmuehle` for Vexmühle
+        words.push((f.clone(), kind))
+    }
+    for one in if p.last_words.len() > 1 { p.last_words.clone() } else { [] } {
+        kind += 1
+        words.push((one.clone(), kind))
+    }
+    for (one, number) in words {
+        let particle = for q in p.particles {
+            if q == one {
+                break true
+            }
+        } else {
+            false
+        }
+        // one letter is said of by itself, and so are `de` and `von`; two of a short form are a word too
+        if one.len() < 2 || particle || is_small_word(one) || number <= 2 && one.len() == 2 && one != p.given {
+            continue
+        }
+        let key = letters_number(one.view_of())
+        let list = w.name_words.remove(key) ?? []
+        if !list.contains(who | number << 24) {
+            list.push(who | number << 24)
+        }
+        w.name_words.insert(key, list)
+    }
+}
+
+/// `del` and `y` within a first name.
+priv fn is_small_word(letters: Vec<u32>) -> bool {
+    let word: str = ""
+    for c in letters {
+        word.push_char(std.text.Char.check(c) ?? ' ')
+    }
+    is_in_list(word, PARTICLES) || word == "y"
+}
+
+/// Notes by which words the search for a person begins.
+@inline(never)
+pub fn Wanted.add_surnames(mut w: Wanted, p: Person, who: u32) {
+    w.add_surname(p.last, who)
+    for k in 0..p.cores.len() {
+        w.add_surname(p.cores[k], who | (PART_CORE + k).to_u32() << 24)
+    }
+    for k in 0..p.parts.len() {
+        w.add_surname(p.parts[k], who | (k + 1).to_u32() << 24)
+    }
+}
+
+priv fn Wanted.add_surname(mut w: Wanted, letters: Vec<u32>, who: u32) {
+    let key = beginning(letters.view_of(), 0, std.num.min(letters.len(), 3))
+    let list = w.surnames.remove(key) ?? []
+    list.push(who)
+    w.surnames.insert(key, list)
+}
+
+/// The name as it is written, with the middle names or without them.
+pub fn ListedName.as_written(n: ListedName, all: bool) -> str {
+    let out = n.given.clone()
+    if all {
+        for m in n.middles {
+            out.push(" ")
+            out.push(m)
+        }
+    }
+    out.push(" ")
+    out.push(n.last)
+    out
+}
+
+/// The same with the surname first.
+pub fn ListedName.with_surname_first(n: ListedName, all: bool) -> str {
+    let out = n.last.clone()
+    out.push(" ")
+    out.push(n.given)
+    if all {
+        for m in n.middles {
+            out.push(" ")
+            out.push(m)
+        }
+    }
+    out
+}
+
+/// Adds what a line of a list says beside its own words, for the text `source`. The numbers of the texts that count for it. Forms with the surname first
+/// go to `others`: files hold them as they are written on a page, if at all.
+@inline(never)
+pub fn Wanted.add_listed(mut w: Wanted, l: ListedText, source: u64, word: str, keep: u64, mut added: Vec<str>, mut others: Vec<str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for p in l.people {
+        let text = w.add_form(p.as_written(false), false, l.reversed, source, word, keep, mut added)
+        let turned = w.add_form(p.with_surname_first(false), true, l.reversed, source, word, keep, mut others)
+        let forms: Vec<u32> = [text.to_u32(), turned.to_u32()]
+        if p.middles.len() > 0 {
+            for one in [w.add_form(p.as_written(true), false, l.reversed, source, word, keep, mut added), w.add_form(p.with_surname_first(true), true, l.reversed, source, word, keep, mut others)] {
+                out.push(one)
+                forms.push(one.to_u32())
+            }
+        }
+        out.push(text)
+        out.push(turned)
+        w.add_person(p, source.to_u32(), text.to_u32(), turned.to_u32(), l.reversed, forms)
+        for one in [text, turned] {
+            if !w.places_of.contains(one.to_u32()) {
+                // it counts what is found within an address, which is not the name itself
+                w.places_of.insert(one.to_u32(), w.texts.len().to_u32())
+                let letters = w.texts[one].letters.clone()
+                w.texts.push(WantedText { letters, anywhere: false, label: word.clone(), keep: 0, counts_only: true })
+            }
+        }
+    }
+    for t in l.turned {
+        out.push(w.add_form(t, true, l.reversed, source, word, keep, mut others))
+    }
+    for t in l.numbers {
+        out.push(w.add_form(t, false, l.reversed, source, word, keep, mut added))
+    }
+    out
+}
+
+/// Adds one form of a name, or finds it among the texts.
+@inline(never)
+priv fn Wanted.add_form(mut w: Wanted, form: str, turned: bool, reversed: bool, source: u64, word: str, keep: u64, mut added: Vec<str>) -> u64 {
+    if w.place_of(form) is .Some(known) {
+        // the given text itself, which has the surname first
+        if turned && reversed && known == source {
+            w.texts[known].turned = true
+        } else if !turned && known >= source {
+            w.texts[known].turned = false
+        }
+        return known
+    }
+    let new = w.texts.len()
+    let _ = w.add(std.bytes.of_str(form).view_of(), word, keep)
+    if w.texts.len() == new {
+        // it has no letters
+        return source
+    }
+    w.texts[new].turned = turned
+    added.push(form.clone())
+    new
+}
+
+/// Whether the name of a file says one of the texts, or the surname or both names of a person.
+@inline(never)
+pub fn Wanted.names_it(w: Wanted, path: std.path.OsPath) -> bool {
+    let whole = shown_path(path)
+    let from: u64 = 0
+    for i in 0..whole.len() {
+        from = if whole.byte(i) == '/' { i + 1 } else { from }
+    }
+    let l = TextLetters {}
+    l.add(std.bytes.of_str(whole)[from..], 0)
+    let found = false
+    w.each(l) { _from, _to, _which => found = true }
+    w.each_surname(l) { _i, _b, _who, part => found = found || part == PART_WHOLE }
+    found
+}

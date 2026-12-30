@@ -59,6 +59,8 @@ COMMANDS = [
     ["text", "--layout", "--set", "x_density=0.02", "--set", "y_density=0.02"],
     ["read"],
     ["read", "--find", "a|line 3"],
+    ["pii", "--profile", "hipaa", "--sure", "low", "--json"],
+    ["redact", "--text", "word line", "--area", "1:0,0,300,300", "--dry-run", "--json"],
 ]
 # what is packed anew is all in memory, and worked on by every processor at once
 SMALLER_COMMANDS = [["compress", "--dry-run"], ["compress", "--dry-run", "--for", "screen"], ["compress", "--dry-run", "--max-size", "20KB"]]
@@ -305,6 +307,17 @@ def repeated_work() -> dict[str, bytes]:
     ]:
         page = b"<< /Type /Page /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << %s >> >> >>" % names
         out[f"fonts-share-{name}"] = pdf([catalog, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>", page, content, stream(shared), *[font] * count, stream(b"1 beginbfchar <41> <0061> endbfchar")])
+    figure = b"70 690 m 90 690 l 95 700 l 90 720 l 70 720 l 65 700 l h "
+    out["covers-in-nested-clips"] = one_page(b"BT /F1 9 Tf 72 700 Td (word line) Tj ET " + (figure + b"W n ") * 20_000 + (figure + b"f ") * 20_000)
+    out["covers-on-covers"] = one_page((b"BT /F1 9 Tf 72 700 Td (word line) Tj ET " + figure + b"f ") * 20_000)
+    # strips that hide only together, each through a mask of 400 boxes
+    mask = b"<< /Type /XObject /Subtype /Form /BBox [0 0 612 792] /Group << /S /Transparency /CS /DeviceGray >>"
+    holes = b"1 g " + b"".join(b"%d %d 40 30 re f " % (10 * k % 600, 13 * k % 780) for k in range(400))
+    strips = b"".join(b"0 %d 612 1 re f " % (k % 792) for k in range(40_000))
+    out["covers-through-masks"] = one_page(b"BT /F1 9 Tf 72 700 Td (word line) Tj ET /G gs " + strips, b"<< /Font << /F1 6 0 R >> /ExtGState << /G << /SMask << /S /Luminosity /G 7 0 R >> >> >> >>",
+                                           [b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>", mask + b" /Length %d >>\nstream\n" % len(holes) + holes + b"\nendstream"])
+    # and outlines that cross each other in every row
+    out["covers-of-many-corners"] = one_page(b"BT /F1 9 Tf 72 700 Td (word line) Tj ET " + (b"0 0 m " + b"".join(b"%d %d l " % (37 * k % 612, 91 * k % 792) for k in range(20_000)) + b"h f ") * 8)
     out["one-string-of-long-texts"] = one_page(b"BT /F1 9 Tf <" + b"0001" * 200_000 + b"> Tj ET", b"<< /Font << /F1 6 0 R >> >>", [type0.replace(b"5 0 R", b"7 0 R"), stream(long)])
     # each page has a font of its own with a name of 20,000 letters, and each page looks at all the fonts so far
     count = 2000

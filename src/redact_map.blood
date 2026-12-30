@@ -1,0 +1,456 @@
+// What of a page nobody sees, whatever hides it: all that is opaque is drawn small, in the order of painting, into a map that keeps for each dot when
+// it was covered last. A letter of which most dots were covered after it was painted is hidden, be it by a box, by strips side by side, by two covers
+// that hide half each, or by a scribble.
+namespace pdfblood
+
+/// Dots for a point, and the most of them on a page.
+const MAP_DOTS: f64 = 3.0
+const MOST_DOTS: f64 = 6_000_000.0
+/// The share of a letter that has to be hidden by several things together, and from which on it is told.
+const MAP_SHARE: f64 = 0.7
+const PART_SHARE: f64 = 0.3
+/// Cells across and down in which letters are looked for.
+const MAP_CELLS: u64 = 48
+
+/// Something opaque that lies over something else: the outlines in all of which it is, and when it was painted.
+pub struct MapPart {
+    parts: Vec<DrawnPath>
+    time: u32
+    /// It is no cover by itself: thin, masked, or a letter.
+    special: bool
+}
+
+/// What a page has under its opaque things so far, for the map.
+pub struct MapNotes {
+    strips: Vec<MapPart> = []
+    /// Letters by where they stand.
+    cells: Vec<Vec<u32>> = []
+    /// Outlines of letters and drawings, the same way.
+    drawn: Vec<Vec<u32>> = []
+    /// For each letter when it was painted, and whether one cover hides it already.
+    times: Vec<u32> = []
+    hidden: Vec<bool> = []
+    picture_times: Vec<u32> = []
+    /// A mask, a mixture or a letter lies over text or pictures, and nobody can tell whether it hides them.
+    unsure: bool = false
+    /// Letters that are hidden in part.
+    partly: bool = false
+}
+
+priv struct CoverMap {
+    x0: f64
+    y0: f64
+    scale: f64
+    wide: u64
+    high: u64
+    /// The page; nothing outside of the map is covered.
+    paper: Box4
+    /// When a dot was covered last, from 1; 0 for never.
+    last: Vec<u32>
+}
+
+/// The ink of a letter that is a block, as far as fonts draw it alike.
+@inline(never)
+pub fn block_of(c: Char, text: [u8]) -> Option<Box4> {
+    let w = c.x1 - c.x0
+    let size = c.bottom - c.top
+    if same_bytes(text, "█") {
+        return .Some(Box4 { x0: c.x0, y0: c.top, x1: c.x1, y1: c.bottom })
+    }
+    if c.direction == 0 && c.upright && (same_bytes(text, "■") || same_bytes(text, "⬛") || same_bytes(text, "◼")) {
+        return .Some(Box4 { x0: c.x0 + 0.06 * w, y0: c.base - 0.65 * size, x1: c.x1 - 0.06 * w, y1: c.base })
+    }
+    if c.direction == 0 && c.upright && (same_bytes(text, "▇") || same_bytes(text, "▆")) {
+        return .Some(Box4 { x0: c.x0, y0: c.base - 0.5 * size, x1: c.x1, y1: c.base })
+    }
+    .None
+}
+
+/// A cell across or down for a place between two edges.
+priv fn map_cell(v: f64, from: f64, to: f64) -> u64 {
+    let side = MAP_CELLS.to_f64()
+    std.f64.clamp(std.f64.floor((v - from) / std.f64.max(to - from, 1.0) * side), 0.0, side - 1.0).to_u64()
+}
+
+/// The cells that a box touches.
+priv fn map_cells(g: PageGeometry, b: Box4) -> (u64, u64, u64, u64) {
+    (map_cell(b.x0, g.box.x0, g.box.x1), map_cell(b.y0, g.box.y0, g.box.y1), map_cell(b.x1, g.box.x0, g.box.x1), map_cell(b.y1, g.box.y0, g.box.y1))
+}
+
+@inline(never)
+pub fn MapNotes.put(mut m: MapNotes, g: PageGeometry, b: Box4, index: u64, outline: bool) {
+    if m.cells.len() == 0 {
+        for _ in 0..MAP_CELLS * MAP_CELLS {
+            m.cells.push([])
+            m.drawn.push([])
+        }
+    }
+    let (a, c, d, e) = map_cells(g, b)
+    for y in c..e + 1 {
+        for x in a..d + 1 {
+            if outline {
+                m.drawn[y * MAP_CELLS + x].push(index.to_u32())
+            } else {
+                m.cells[y * MAP_CELLS + x].push(index.to_u32())
+            }
+        }
+    }
+}
+
+/// Whether anything that was painted before a time lies in a box.
+@inline(never)
+pub fn Redactor.lies_over(mut r: Redactor, g: PageGeometry, box: Box4, time: u32) -> bool {
+    if r.covering.cut {
+        return false
+    }
+    let (a, c, d, e) = map_cells(g, box)
+    let steps: u64 = r.so_far.pictures.len()
+    for k in 0..r.so_far.pictures.len() {
+        if r.map.picture_times[k] < time && overlaps(r.so_far.pictures[k], box) {
+            return true
+        }
+    }
+    let found = false
+    if r.map.cells.len() > 0 {
+        for y in c..e + 1 {
+            for x in a..d + 1 {
+                if found {
+                    break
+                }
+                let at = y * MAP_CELLS + x
+                steps += r.map.cells[at].len() + r.map.drawn[at].len() + 1
+                for i in r.map.cells[at] {
+                    if r.map.times[i.to_u64()] < time && overlaps(r.so_far.letters[i.to_u64()], box) {
+                        found = true
+                        break
+                    }
+                }
+                for i in r.map.drawn[at] {
+                    if r.so_far.times[i.to_u64()] < time && overlaps(r.so_far.outlines[i.to_u64()], box) {
+                        found = true
+                        break
+                    }
+                }
+            }
+        }
+    }
+    let _ = r.covering.take(steps)
+    found
+}
+
+/// Keeps something opaque for the map when it lies over something.
+@inline(never)
+pub fn Redactor.add_strip(mut r: Redactor, page: PageContent, move parts: Vec<DrawnPath>, clip: u32, time: u32, special: bool) {
+    let quick: Option<Box4> = .None
+    for d in parts {
+        if box_of_path(d) is .Some(b) {
+            quick = .Some(if quick is .Some(q) { common_box(q, b) } else { b })
+        }
+    }
+    let box = quick ?? page.geometry.box
+    if box.x1 <= box.x0 || box.y1 <= box.y0 || !r.lies_over(page.geometry, box, time) || !r.covering.take(200 + 4 * corners_of(page, clip)) {
+        return
+    }
+    let .Some(around) = clips_of(page, clip) else {
+        r.map.unsure = true
+        return
+    }
+    for c in around {
+        parts.push(c.clone())
+    }
+    if parts.len() == 0 {
+        parts.push(path_of_box(page.geometry.box))
+    }
+    r.keep_strip(parts, time, special)
+}
+
+/// They are kept, so each counts for more than the time that it takes.
+@inline(never)
+pub fn Redactor.keep_strip(mut r: Redactor, move parts: Vec<DrawnPath>, time: u32, special: bool) {
+    let points: u64 = 0
+    for d in parts {
+        points += d.points.len()
+    }
+    if r.covering.take(10_000 + 100 * points) {
+        r.map.strips.push(MapPart { parts, time, special })
+    }
+}
+
+/// Draws one of them: a dot is covered when its middle is.
+@inline(never)
+priv fn CoverMap.draw(mut m: CoverMap, p: MapPart, mut work: CoverWork) {
+    let top = m.y0
+    let bottom = m.y0 + m.high.to_f64() / m.scale
+    let points: u64 = 0
+    for d in p.parts {
+        let .Some(b) = box_of_path(d) else { return }
+        top = std.f64.max(top, b.y0)
+        bottom = std.f64.min(bottom, b.y1)
+        points += d.points.len()
+    }
+    if bottom <= top {
+        return
+    }
+    let from = std.f64.max(std.f64.ceil((top - m.y0) * m.scale - 0.5), 0.0).to_u64()
+    let to = std.num.min(std.f64.max(std.f64.ceil((bottom - m.y0) * m.scale - 0.5), 0.0).to_u64(), m.high)
+    // so many rows at once that what is kept for them has a bound
+    let some = std.num.max(std.num.min(1_000_000 / (points + 1), 256), 1)
+    let dots: u64 = 0
+    let y = from
+    while y < to {
+        let n = std.num.min(to - y, some)
+        let at = m.y0 + (y.to_f64() + 0.5) / m.scale
+        let now = p.parts[0].rows(at, 1.0 / m.scale, n, mut work) ?? return
+        for i in 1..p.parts.len() {
+            let next = p.parts[i].rows(at, 1.0 / m.scale, n, mut work) ?? return
+            for r in 0..n {
+                if !work.take(now[r].len() * next[r].len()) {
+                    return
+                }
+                now[r] = both_spans(now[r], next[r])
+            }
+        }
+        for r in 0..n {
+            for s in now[r] {
+                let a = std.f64.max(std.f64.ceil((s.0 - m.x0) * m.scale - 0.5), 0.0).to_u64()
+                let b = std.num.min(std.f64.max(std.f64.ceil((s.1 - m.x0) * m.scale - 0.5), 0.0).to_u64(), m.wide)
+                for x in a..std.num.max(a, b) {
+                    let k = (y + r) * m.wide + x
+                    m.last[k] = std.num.max(m.last[k], p.time + 1)
+                }
+                dots += std.num.max(a, b) - a
+            }
+        }
+        y += n
+    }
+    let _ = work.take(dots / 2)
+}
+
+/// The share of a box that was covered after a time.
+priv fn CoverMap.share(m: CoverMap, given: Box4, time: u32) -> f64 {
+    let b = common_box(given, m.paper)
+    if b.x1 <= b.x0 || b.y1 <= b.y0 {
+        return 0.0
+    }
+    let a = std.f64.clamp(std.f64.floor((b.x0 - m.x0) * m.scale), 0.0, m.wide.to_f64()).to_u64()
+    let c = std.f64.clamp(std.f64.ceil((b.x1 - m.x0) * m.scale), 0.0, m.wide.to_f64()).to_u64()
+    let d = std.f64.clamp(std.f64.floor((b.y0 - m.y0) * m.scale), 0.0, m.high.to_f64()).to_u64()
+    let e = std.f64.clamp(std.f64.ceil((b.y1 - m.y0) * m.scale), 0.0, m.high.to_f64()).to_u64()
+    let n: u64 = 0
+    let all = (std.f64.ceil((b.x1 - m.x0) * m.scale) - std.f64.floor((b.x0 - m.x0) * m.scale)) * (std.f64.ceil((b.y1 - m.y0) * m.scale) - std.f64.floor((b.y0 - m.y0) * m.scale))
+    for y in d..std.num.max(d, e) {
+        for x in a..std.num.max(a, c) {
+            n += if m.last[y * m.wide + x] > time + 1 { 1 } else { 0 }
+        }
+    }
+    if all < 1.0 { 0.0 } else { n.to_f64() / all }
+}
+
+/// The parts of a box that were covered after a time and in which a square of so many dots fits, as boxes on the page: thin lines hide no text of a picture.
+@inline(never)
+priv fn CoverMap.solid(m: CoverMap, b: Box4, time: u32, side: u64) -> Vec<Box4> {
+    let a = std.f64.clamp(std.f64.floor((b.x0 - m.x0) * m.scale), 0.0, m.wide.to_f64()).to_u64()
+    let c = std.f64.clamp(std.f64.ceil((b.x1 - m.x0) * m.scale), 0.0, m.wide.to_f64()).to_u64()
+    let d = std.f64.clamp(std.f64.floor((b.y0 - m.y0) * m.scale), 0.0, m.high.to_f64()).to_u64()
+    let e = std.f64.clamp(std.f64.ceil((b.y1 - m.y0) * m.scale), 0.0, m.high.to_f64()).to_u64()
+    let out: Vec<Box4> = []
+    if c < a + side || e < d + side {
+        return out
+    }
+    let w = c - a
+    let h = e - d
+    // the largest square that ends in each dot; then all dots of those that are large enough
+    let ends: Vec<u16> = Vec.filled(w * h, 0u16)
+    for y in 0..h {
+        for x in 0..w {
+            if m.last[(d + y) * m.wide + a + x] > time + 1 {
+                let near: u16 = if x == 0 || y == 0 { 0 } else { std.num.min(std.num.min(ends[(y - 1) * w + x], ends[y * w + x - 1]), ends[(y - 1) * w + x - 1]) }
+                ends[y * w + x] = std.num.min(near + 1, 1000)
+            }
+        }
+    }
+    let full: Vec<u8> = Vec.zeroed_u8(w * h)
+    // how far to the left and up a square reaches from here
+    let left: Vec<u16> = Vec.filled(w * h, 0u16)
+    let y = h
+    while y > 0 {
+        y -= 1
+        let x = w
+        while x > 0 {
+            x -= 1
+            let k = y * w + x
+            let own: u16 = if ends[k] >= side.to_u16() { side.to_u16() } else { 0 }
+            let right: u16 = if x + 1 < w && left[k + 1] > 0 { left[k + 1] - 1 } else { 0 }
+            left[k] = std.num.max(own, right)
+        }
+    }
+    for x in 0..w {
+        // rows that are reached by a square that ends below them
+        let y = h
+        let reach: u64 = 0
+        while y > 0 {
+            y -= 1
+            if left[y * w + x] > 0 {
+                reach = side
+            }
+            if reach > 0 {
+                full[y * w + x] = 1
+                reach -= 1
+            }
+        }
+    }
+    // runs that go on from row to row are one box; a dot less on every side, as the edge of a cover goes through dots
+    let open: Vec<(u64, u64, u64)> = []
+    for y in 0..h + 1 {
+        let runs: Vec<(u64, u64, u64)> = []
+        let x: u64 = 0
+        while y < h && x < w {
+            if full[y * w + x] == 0 {
+                x += 1
+                continue
+            }
+            let from = x
+            while x < w && full[y * w + x] != 0 {
+                x += 1
+            }
+            runs.push((from, x, y))
+        }
+        let k: u64 = 0
+        for o in open {
+            while k < runs.len() && runs[k].0 < o.0 {
+                k += 1
+            }
+            if k < runs.len() && runs[k].0 == o.0 && runs[k].1 == o.1 {
+                runs[k] = o
+            } else {
+                out.push(Box4 { x0: m.x0 + (a + o.0).to_f64() / m.scale, y0: m.y0 + (d + o.2).to_f64() / m.scale, x1: m.x0 + (a + o.1).to_f64() / m.scale, y1: m.y0 + (d + y).to_f64() / m.scale })
+            }
+        }
+        open = runs
+    }
+    out
+}
+
+/// Draws the map of a page when it can say more than the covers that were found one by one, and adds what it shows: letters, outlines and parts of
+/// pictures that nobody sees.
+@inline(never)
+pub fn Redactor.map_covers(mut r: Redactor, g: PageGeometry) {
+    let special = for p in r.map.strips {
+        if p.special {
+            break true
+        }
+    } else {
+        false
+    }
+    if r.map.strips.len() == 0 || r.map.strips.len() == 1 && !special || r.covering.cut {
+        return
+    }
+    // as large as what lies over something, and no larger
+    let around: Option<Box4> = .None
+    for p in r.map.strips {
+        let own = g.box
+        for d in p.parts {
+            own = if box_of_path(d) is .Some(b) { common_box(own, b) } else { Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } }
+        }
+        if own.x1 > own.x0 && own.y1 > own.y0 {
+            around = .Some(if around is .Some(b) { union_of(b, own) } else { own })
+        }
+    }
+    let .Some(all) = around else { return }
+    all = grown_box(all, 1.0)
+    let w = std.f64.max(all.x1 - all.x0, 1.0)
+    let h = std.f64.max(all.y1 - all.y0, 1.0)
+    let scale = std.f64.min(MAP_DOTS, std.f64.sqrt(MOST_DOTS / (w * h)))
+    let wide = std.f64.ceil(w * scale).to_u64() + 1
+    let high = std.f64.ceil(h * scale).to_u64() + 1
+    if !r.covering.take(wide * high / 2) {
+        return
+    }
+    let m = CoverMap { x0: all.x0, y0: all.y0, scale, wide, high, paper: g.box, last: Vec.filled(wide * high, 0u32) }
+    for p in r.map.strips {
+        m.draw(p, mut r.covering)
+    }
+    // letters: those that follow each other on a line are one place
+    let open: Option<(Box4, u64, Vec<Box4>)> = .None
+    let n = r.so_far.letters.len()
+    for i in 0..n + 1 {
+        let hidden = false
+        let b = Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+        if i < n && !r.map.hidden[i] {
+            b = r.so_far.letters[i]
+            if b.x1 > b.x0 {
+                let share = m.share(b, r.map.times[i])
+                hidden = share >= MAP_SHARE + (r.least_hidden - HIDDEN_SHARE)
+                r.map.partly = r.map.partly || !hidden && share >= PART_SHARE
+            }
+        }
+        if hidden && open is .Some(o) && std.f64.abs(o.0.y0 - b.y0) < 0.5 * (b.y1 - b.y0) && b.x0 - o.0.x1 < 2.0 * (b.y1 - b.y0) && b.x0 > o.0.x0 {
+            let boxes = o.2.clone()
+            boxes.push(b)
+            open = .Some((union_of(o.0, b), i, boxes))
+            continue
+        }
+        if i < n && !hidden && b.x1 <= b.x0 {
+            // a blank between two of them
+            continue
+        }
+        if open is .Some(o) {
+            let _ = r.covering.take(1000 * o.2.len())
+            r.covers.push(PageCover { page: r.page, boxes: o.2.clone(), around: o.0, after: (o.1 + 1).to_u32(), over: 0, drawn: 0, time: 0, since: 0, letters: o.2.len(), mapped: true })
+        }
+        open = if hidden { .Some((b, i, [b])) } else { .None }
+    }
+    for k in 0..r.so_far.outlines.len() {
+        let b = r.so_far.outlines[k]
+        if r.so_far.hidden[k] || !r.covering.take(100) {
+            continue
+        }
+        let share = m.share(b, r.so_far.times[k])
+        if share < COVERED_SHARE {
+            continue
+        }
+        // what else lies there goes only where it is hidden too
+        let boxes: Vec<Box4> = if share > 0.999 { [grown_box(b, 0.05)] } else { m.solid(b, r.so_far.times[k], 1) }
+        let clip = r.so_far.clips[k]
+        if clip.0 != 0 {
+            // it may be painted through once more
+            for j in k + 1..r.so_far.outlines.len() {
+                if r.so_far.clips[j].0 == clip.0 && r.so_far.clips[j].1 == clip.1 {
+                    clip = (0, 0)
+                    break
+                }
+            }
+        }
+        if !r.covering.take(1000 * boxes.len()) {
+            continue
+        }
+        r.covers.push(PageCover { page: r.page, boxes, around: grown_box(b, 1.0), after: 0, over: if r.so_far.orders[k] == 0xffffffff { 0 } else { r.so_far.orders[k] + 1 }, drawn: 0, time: r.so_far.times[k] + 1, since: clip.1, outlines: true, mapped: true, hidden_clip: clip.0 })
+    }
+    let side = std.f64.ceil(LEAST_COVER * scale).to_u64()
+    for k in 0..r.so_far.pictures.len() {
+        let b = r.so_far.pictures[k]
+        if b.x1 - b.x0 < LEAST_COVER || b.y1 - b.y0 < LEAST_COVER || !r.covering.take(((b.x1 - b.x0) * (b.y1 - b.y0) * scale * scale * 4.0).to_u64()) {
+            continue
+        }
+        let boxes = m.solid(b, r.map.picture_times[k], side)
+        // what single covers take is known by its real edge
+        let more: f64 = 0.0
+        for one in boxes {
+            let known: f64 = 0.0
+            for c in r.covers {
+                if c.drawn > k.to_u32() && known < 0.9 {
+                    known = std.f64.max(known, c.share_of(one))
+                }
+            }
+            more += if known >= 0.9 { 0.0 } else { (one.x1 - one.x0) * (one.y1 - one.y0) }
+        }
+        if more < 24.0 || boxes.len() == 0 || !r.covering.take(1000 * boxes.len()) {
+            continue
+        }
+        let all = boxes[0]
+        for one in boxes {
+            all = union_of(all, one)
+        }
+        r.covers.push(PageCover { page: r.page, boxes, around: all, after: 0, over: 0, drawn: k.to_u32() + 1, time: r.map.picture_times[k] + 1, since: 0, pictures: true, mapped: true })
+    }
+}

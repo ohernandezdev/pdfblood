@@ -140,12 +140,12 @@ step "Scoop"
 put_in ohernandezdev/scoop-bucket bucket "$release/scoop/pdfblood.json"
 
 if [ -n "$trusted" ]; then
-  step "npm and PyPI: now in the browser"
-  echo "https://github.com/$repository/actions/workflows/release.yml"
-  echo "Run workflow, from the tag v$version, with Publish ticked. Approve it only when its summary shows this checksum:"
+  step "npm and PyPI: now the workflow"
+  echo "It publishes at once and asks nobody again. Without the last two words it only checks:"
+  echo "  gh workflow run release.yml --repo $repository --ref v$version -f publish=true"
+  echo "Its summary shows this checksum:"
   sha256sum < "$release/github/SHA256SUMS" | cut -c 1-64
-  echo "On npmjs.com approve only what has these SHASUMs, and reject anything else:"
-  (cd "$release/npm" && sha1sum -- *.tgz)
+  echo "Afterwards scripts/publish.sh --dry-run --trusted has to say \"0 of 5\" for both"
 fi
 
 step "winget, by hand"

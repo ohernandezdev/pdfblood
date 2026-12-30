@@ -1,0 +1,392 @@
+// From finds of personal data to what `redact` takes away: boxes on pages, parts of strings of the file, and the numbers and
+// names themselves, which go wherever else they stand.
+namespace pdfblood
+
+/// Parts of one string of the file that have to go.
+pub struct StringSpot {
+    /// The whole string, by which it is known when it is written, and characters of it, from and to.
+    text: str
+    spans: Vec<(u64, u64)>
+    /// What stands in their place.
+    label: str
+}
+
+/// The text that a find of a string names: the keys and places from its object down to it.
+@inline(never)
+priv fn text_by_path(mut doc: Document, object: u32, path: str) -> Option<str> {
+    if object.to_u64() >= doc.xref.len() {
+        return .None
+    }
+    let h = doc.load(object.to_u64())
+    for part in path.split("/") {
+        if part.len() == 0 {
+            continue
+        }
+        h = doc.resolve(h)
+        if doc.objs.kind(h) == .Array {
+            let at: Option<u64> = try std.num.parse_u64(part)
+            let .Some(i) = at else { return .None }
+            h = doc.objs.item(h, i)
+            continue
+        }
+        let found: u32 = 0
+        for i in 0..doc.objs.dict_len(h) {
+            if printable(doc.objs.dict_key(h, i), false) == part {
+                found = doc.objs.dict_value(h, i)
+            }
+        }
+        h = found
+    }
+    h = doc.resolve(h)
+    if doc.objs.kind(h) == .Text { .Some(whole_text(doc.objs.bytes(h))) } else if doc.objs.kind(h) == .Stream { .Some(written_value(mut doc, h)) } else { .None }
+}
+
+/// Numbers and addresses that mean one person wherever they stand, names, and birth dates; another date or an age means nothing
+/// by itself. Without `all`, for finds that the user chose, only numbers and names go where no find says it.
+@inline(never)
+priv fn goes_everywhere(kind: u8, value: str, all: bool) -> bool {
+    let known: u64 = 0
+    let blanks = false
+    for b in std.bytes.of_str(value) {
+        known += if is_letter_or_digit(b) || b >= 0xc0 { 1 } else { 0 }
+        blanks = blanks || b == ' '
+    }
+    if kind == PII_NAME || kind == PII_MINOR {
+        return blanks && known >= 6
+    }
+    known >= 6 && (kind <= PII_DEVICE || kind == PII_PHONE || kind == PII_FAX || kind == PII_EMAIL || kind == PII_MAC || all && (kind == PII_BIRTH || kind == PII_ADDRESS || kind == PII_URL || kind == PII_IP))
+}
+
+/// The texts of finds of the type `text`, each once and read as a line of a list, with the number of its find. A list of finds does not say its values:
+/// they are read again where they stand.
+@inline(never)
+pub fn texts_of_finds(mut doc: Document, tree: PageTree, list: Vec<Finding>) -> Vec<(str, ListedText, u64)> {
+    // each way of writing once, with its first find and how often it was found; and by the letters of a text, in whatever order, the ways to write it
+    let ways: Vec<(str, u64, u64)> = []
+    let known: Map<u64, u64> = []
+    let texts: Map<u64, Vec<u64>> = []
+    let order: Vec<u64> = []
+    let reader = FindReader {}
+    for k in 0..list.len() {
+        let f = list[k]
+        // a part of a name says nothing in another place
+        if f.kind != PII_TEXT || f.repeats || f.partly {
+            continue
+        }
+        let value = reader.value_of(mut doc, tree, f).0
+        if !has_letters(value) {
+            continue
+        }
+        let key = std.hash.xxh64(std.bytes.of_str(value).view_of(), 0)
+        if known.lookup(key) is .Some(i) {
+            ways[i].2 += 1
+        } else if order.len() < MOST_TEXTS {
+            known.insert(key, ways.len())
+            let all = letters_in_any_order(value)
+            let own = texts.remove(all) ?? []
+            if own.len() == 0 {
+                order.push(all)
+            }
+            own.push(ways.len())
+            texts.insert(all, own)
+            ways.push((value, k, 1))
+        }
+    }
+    let out: Vec<(str, ListedText, u64)> = []
+    for all in order {
+        // `Vexmoor` over `Quillon` in a form is Quillon Vexmoor, as other places write it
+        let best: Option<u64> = .None
+        for i in texts.lookup(all) ?? [] {
+            if best is .Some(b) && (ways[b].2 > ways[i].2 || ways[b].2 == ways[i].2 && count_blanks(ways[b].0) <= count_blanks(ways[i].0)) {
+                continue
+            }
+            best = .Some(i)
+        }
+        if best is .Some(b) {
+            for one in read_list([ways[b].0.clone()], 1) {
+                out.push((ways[b].0.clone(), one.clone(), ways[b].1))
+            }
+        }
+    }
+    out
+}
+
+/// Less for a name with a comma, and more for one of which each letter is a word.
+priv fn count_blanks(text: str) -> u64 {
+    let n: u64 = if text.contains(",") { 0 } else { 1 }
+    for b in std.bytes.of_str(text) {
+        n += if b == ' ' { 1 } else { 0 }
+    }
+    n
+}
+
+/// A number for the letters of a text whatever their order.
+priv fn letters_in_any_order(text: str) -> u64 {
+    let l = TextLetters {}
+    l.add(std.bytes.of_str(text).view_of(), 0)
+    let sum: u64 = l.codes.len()
+    for c in l.codes {
+        let one = (c.to_u64() + 1).wrapping_mul(0x9e3779b97f4a7c15)
+        sum = sum.wrapping_add((one ^ one >> 29).wrapping_mul(0xbf58476d1ce4e5b9))
+    }
+    sum
+}
+
+priv fn has_letters(text: str) -> bool {
+    let l = TextLetters {}
+    l.add(std.bytes.of_str(text).view_of(), 0)
+    l.codes.len() > 1
+}
+
+/// Reads what a find of a list stands for, one page at a time.
+priv struct FindReader {
+    store: FontStore = FontStore.new()
+    read: Option<(u64, PageContent)> = Option.None
+}
+
+/// The value of a find, and for one outside the letters of a page the whole text that it is a part of.
+@inline(never)
+priv fn FindReader.value_of(mut r: FindReader, mut doc: Document, tree: PageTree, f: Finding) -> (str, Option<str>) {
+    let value = f.value.clone()
+    if f.place == IN_PAGE {
+        if value.len() == 0 && f.page < tree.pages.len() {
+            if !(r.read is .Some(p) && p.0 == f.page) {
+                r.read = .Some((f.page, read_page(mut doc, mut r.store, tree.pages[f.page])))
+            }
+            if r.read is .Some(p) {
+                value = text_in_boxes(p.1, f.boxes)
+            }
+        }
+        return (value, .None)
+    }
+    if f.place == IN_METADATA || f.place == IN_ATTACHMENT || f.place == IN_SCRIPT {
+        return (value, .None)
+    }
+    let text: Option<str> = .None
+    if f.path.starts_with("/Contents/") && f.page < tree.pages.len() {
+        // what the content of a page says its letters read
+        let page = read_page(mut doc, mut r.store, tree.pages[f.page])
+        let spoken: Vec<FileText> = []
+        spoken_texts(page, tree.pages[f.page], f.page, mut spoken)
+        for t in spoken {
+            if t.path == f.path {
+                text = .Some(t.text.clone())
+            }
+        }
+    } else {
+        text = text_by_path(mut doc, f.object, f.path)
+    }
+    if text is .Some(t) && value.len() == 0 {
+        let k: u64 = 0
+        for c in t.chars() {
+            for s in f.spans {
+                if k >= s.0 && k < s.1 {
+                    value.push_char(c)
+                }
+            }
+            k += 1
+        }
+    }
+    (value, text)
+}
+
+/// What stands in some boxes, in the order in which it is read: a name of a script from the right is drawn from the left by many programs.
+@inline(never)
+priv fn text_in_boxes(page: PageContent, boxes: Vec<Box4>) -> str {
+    let out: Vec<u8> = []
+    for b in boxes {
+        let within: Vec<u32> = []
+        let turned = false
+        for i in 0..page.chars.len() {
+            let c = page.chars[i]
+            let x = (c.x0 + c.x1) * 0.5
+            let y = (c.top + c.bottom) * 0.5
+            if x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1 {
+                within.push(i.to_u32())
+                turned = turned || is_turned(page, c)
+            }
+        }
+        if turned {
+            within = from_the_right(page, line_runs_of(page.chars.view_of(), within).members)
+        }
+        for i in within {
+            out.push_bytes(char_text(page, i.to_u64()))
+        }
+        out.push(' ')
+    }
+    std.text.from_utf8_lossy(out.view_of()).trim().clone()
+}
+
+/// A number for the letters and figures of a text, whatever stands between them.
+priv fn letters_key(text: str) -> u64 {
+    let l = TextLetters {}
+    l.add(std.bytes.of_str(text).view_of(), 0)
+    let key: u64 = 17
+    for c in l.codes {
+        key = (key ^ c.to_u64()).wrapping_mul(0x100000001b3)
+    }
+    key
+}
+
+/// A name that a rule found, as a list would have it.
+pub struct RuleName {
+    listed: ListedText
+    label: str
+    keep: u64
+    kind: str
+}
+
+/// Names of several words, each by its letters: those that hold another one with words beside it were read over a gap between columns, and only their
+/// own place goes.
+@inline(never)
+priv fn names_with_more(list: Vec<Finding>) -> Map<u64, bool> {
+    let out: Map<u64, bool> = []
+    let count: Map<u64, u64> = []
+    let words: Vec<(u64, Vec<str>)> = []
+    for f in list {
+        if (f.kind == PII_NAME || f.kind == PII_MINOR) && f.value.contains(" ") {
+            let key = letters_key(f.value)
+            let n = count.lookup(key) ?? 0
+            count.insert(key, n + 1)
+            if n == 0 && words.len() < 20_000 {
+                let own: Vec<str> = []
+                for w in std.text.lower(f.value).split(" ") {
+                    own.push(w.clone())
+                }
+                words.push((key, own))
+            }
+        }
+    }
+    for one in words {
+        let n = one.1.len()
+        for from in 0..n {
+            for to in from + 2..n + 1 {
+                if to - from == n {
+                    continue
+                }
+                let part: str = ""
+                for k in from..to {
+                    part.push(if k == from { "" } else { " " })
+                    part.push(one.1[k])
+                }
+                let other = letters_key(part)
+                if (count.lookup(other) ?? 0) > (count.lookup(one.0) ?? 0) {
+                    out.insert(one.0, true)
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Adds the finds to what is removed. `word` stands in every mark, when the user gave one. `removed` gets the values that the
+/// proof looks for.
+/// `doubtful` are places that stay: a value that stands in one of them goes only where a find says. `all` is false for finds
+/// that the user chose.
+pub fn take_finds(mut doc: Document, tree: PageTree, list: Vec<Finding>, doubtful: Vec<Finding>, all: bool, word: str, mut wanted: Wanted, mut removed: Vec<str>, mut kinds: Vec<str>, mut what: Removal, mut names: Vec<RuleName>) fails { PdfError } {
+    let reader = FindReader {}
+    let stays: Map<u64, bool> = []
+    for d in doubtful {
+        // a name of several words that a rule is sure of means that person in every place: `Quil-` and `lon Vexmoor` around a footnote
+        if !(d.value.contains(" ") && (d.kind == PII_NAME || d.kind == PII_MINOR)) {
+            stays.insert(letters_key(d.value), true)
+        }
+    }
+    let more = names_with_more(list)
+    for f in list {
+        let label: str = if word.len() > 0 { "[$word]" } else if f.kind == PII_TEXT { "[REDACTED]" } else { "[${kind_mark(f.kind)}]" }
+        // of a child the initials stay, where the rule wants that
+        let initials = f.kind == PII_MINOR && f.rest.len() > 0
+        if initials {
+            label = f.rest.clone()
+        }
+        if f.place == IN_PAGE && f.page >= tree.pages.len() {
+            fail PdfError.new(.Usage, "the list of finds names page ${f.page + 1}; the document has ${tree.pages.len()}")
+        }
+        let (value, text) = reader.value_of(mut doc, tree, f)
+        if f.place == IN_PAGE {
+            for b in f.cut {
+                what.spots.push(PageSpot { page: f.page, box: b, label: label.clone(), always: initials, given: true })
+            }
+        } else if text is .Some(t) {
+            what.strings.push(StringSpot { text: t.clone(), spans: f.spans.clone(), label: label.clone() })
+        }
+        if f.kind == PII_MRZ && name_of_passport(value) is .Some(name) && !more.contains(letters_key(name)) {
+            for one in read_list([name.clone()], 1) {
+                names.push(RuleName { listed: one.clone(), label: if word.len() > 0 { "[$word]" } else { "[${kind_mark(PII_NAME)}]" }, keep: 0, kind: kind_name(PII_NAME) })
+            }
+        }
+        if value.len() > 0 && goes_everywhere(f.kind, value, all) && !stays.contains(letters_key(value)) && !more.contains(letters_key(value)) {
+            let keep: u64 = 0
+            if f.rest.len() > 0 && !initials && value.ends_with(f.rest) {
+                for b in std.bytes.of_str(f.rest) {
+                    keep += if is_letter_or_digit(b) { 1 } else { 0 }
+                }
+            }
+            let before = wanted.texts.len()
+            let _ = wanted.add(std.bytes.of_str(value).view_of(), label, keep)
+            if wanted.texts.len() > before {
+                if f.kind == PII_NAME && keep == 0 {
+                    // the same way as a name of a list
+                    for one in read_list([value.clone()], 1) {
+                        names.push(RuleName { listed: one.clone(), label: label.clone(), keep, kind: kind_name(f.kind) })
+                    }
+                }
+                removed.push(value)
+                kinds.push(kind_name(f.kind))
+            }
+        }
+    }
+}
+
+/// `VEXMOOR, QUILLON ANSELM` of `P<USAVEXMOOR<<QUILLON<ANSELM<<<`, or of the last line of an identity card.
+@inline(never)
+priv fn name_of_passport(value: str) -> Option<str> {
+    for line in value.split(" ") {
+        let sides = line.trim().split("<<")
+        if sides.len() < 2 {
+            continue
+        }
+        let last = sides[0].clone()
+        if last.starts_with("P") && last.len() > 5 && (last.byte(1) == '<' || line.len() == 44) {
+            last = last[5..].clone()
+        }
+        let given = sides[1].replace("<", " ").trim().clone()
+        let letters = for b in std.bytes.of_str("$last$given") {
+            if !(b >= 'A' && b <= 'Z' || b == '<' || b == ' ') {
+                break false
+            }
+        } else {
+            true
+        }
+        if letters && last.len() >= 2 && given.len() >= 2 {
+            return .Some("${last.replace("<", " ").trim()}, $given")
+        }
+    }
+    .None
+}
+
+/// `text` without the characters of `spans`, and `label` in the place of each.
+@inline(never)
+pub fn without_spans(text: str, spans: Vec<(u64, u64)>, label: str) -> str {
+    let out: str = ""
+    let k: u64 = 0
+    let open = false
+    for c in text.chars() {
+        let gone = for s in spans {
+            if k >= s.0 && k < s.1 {
+                break true
+            }
+        } else {
+            false
+        }
+        if !gone {
+            out.push_char(c)
+        } else if !open {
+            out.push(label)
+        }
+        open = gone
+        k += 1
+    }
+    out
+}

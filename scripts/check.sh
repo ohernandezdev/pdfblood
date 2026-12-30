@@ -7,6 +7,7 @@ cd "$root"
 [ -x .venv/bin/python ] && [ -d corpus ] || { echo "run scripts/setup.sh first" >&2; exit 1; }
 
 python3 -I tools/addresses.py
+python3 -I scripts/after_release.py --check
 python3 -I benchmark/render.py --check
 $CAP blood check
 $CAP blood lint
@@ -14,6 +15,7 @@ $CAP blood test
 $CAP blood build -o pdfblood
 $CAP python3 -I tools/cases.py
 $CAP python3 -I tools/cli_test.py
+$CAP python3 -I tools/completions_test.py
 $CAP python3 -I tools/read_test.py
 $CAP python3 -I tools/marks_test.py
 $CAP python3 -I tools/links_test.py
@@ -33,6 +35,20 @@ $CAP python3 -I tools/html_made.py build/style_dump --cases 5000
 $CAP python3 -I tools/edit_test.py
 $CAP python3 -I tools/images_test.py
 $CAP python3 -I tools/forms_test.py
+$CAP python3 -I tools/pii_test.py
+$CAP python3 -I tools/pii_make.py --documents 150 --least 0.94
+$CAP python3 -I tools/pii_ledger.py
+$CAP blood build pdfblood.piitrace.main -o build/pii_trace
+$CAP python3 -I tools/pii_fuzz.py --cases 1500
+$CAP python3 -I tools/pii_long.py
+$CAP python3 -I tools/redact_test.py
+$CAP python3 -I tools/redact_attacks.py --people 40
+$CAP python3 -I tools/redact_pages.py --cases 600
+$CAP python3 -I tools/redact_papers.py --papers 1500
+$CAP python3 -I tools/redact_fuzz.py --cases 1500
+$CAP blood build pdfblood.redactprobe.main -o build/redact_proof
+$CAP python3 -I tools/redact_proof_test.py build/redact_proof --cases 4000
+$CAP python3 -I tools/redact_proof_test.py build/redact_proof --cases 1500 --redact ./pdfblood
 $CAP python3 -I tools/lock_test.py
 $CAP python3 -I tools/compress_test.py
 $CAP python3 -I tools/readme_test.py

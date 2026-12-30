@@ -236,7 +236,7 @@ INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT
 NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-## Unicode data: normalisation tables, character properties, and tables inside the Blood standard library (Unicode License V3)
+## Unicode data: normalisation tables, character properties, variants of ideographs, radicals, and tables inside the Blood standard library (Unicode License V3)
 
 ```text
 UNICODE LICENSE V3
@@ -311,6 +311,34 @@ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+## Names of people: United States Census Bureau and New York City
+
+```text
+First names of the 1990 census, from https://www2.census.gov/topics/genealogy/1990surnames/
+(dist.female.first, dist.male.first), and the 20,000 most frequent surnames of the 2010 census,
+from https://www2.census.gov/topics/genealogy/2010surnames/. Works of the federal government of
+the United States, not subject to copyright there (17 U.S.C. 105).
+
+First names of children born in New York City since 2011: Popular Baby Names, Department of
+Health and Mental Hygiene (DOHMH), from https://data.cityofnewyork.us/d/25th-nujf. Provided by
+the City of New York without restrictions on its use (Administrative Code, section 23-502).
+
+Changed: only hashes of the names are kept, without their figures, by scripts/gen_name_data.py.
+```
+
+## Words of the language: Code of Federal Regulations and National Drug Code Directory
+
+```text
+The titles 5, 7, 8, 10, 12, 16, 17, 20, 21, 24, 26 to 29, 34, 38, 42, 45, 48 and 49 of the edition
+of 2025, from https://www.govinfo.gov/bulkdata/CFR/2025/, and the names of medicines in the National
+Drug Code Directory of the Food and Drug Administration, from
+https://www.accessdata.fda.gov/cder/ndctext.zip. Works of the federal government of the United
+States, not subject to copyright there (17 U.S.C. 105).
+
+Changed: only hashes are kept, of the words that the Code writes in small letters and of the names
+of medicines, by scripts/gen_word_data.py.
 ```
 
 ## Blood standard library

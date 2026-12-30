@@ -1,0 +1,189 @@
+// The forms and check digits of numbers against published examples, and what a text by itself gives.
+namespace pdfblood
+
+priv fn figures_of(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in std.bytes.of_str(s) {
+        if is_digit(b) {
+            out.push(b - '0')
+        }
+    }
+    out
+}
+
+/// The finds of a text as `kind:value`, joined by `|`.
+priv fn finds(text: str) -> str {
+    let x = PiiLexicon.new()
+    let page = PiiPage.new(x, string_pii_text(std.bytes.of_str(text).view_of()), 0)
+    let open: [Vec<OpenColumn>; 2] = [[], []]
+    let out: str = ""
+    for h in page.search(x, false, mut open) {
+        if h.sure >= SURE_MEDIUM {
+            out.push(if out.len() > 0 { "|" } else { "" })
+            out.push("${kind_name(h.kind)}:${page.sheets[0].t.value(h.from.to_u64(), h.to.to_u64())}")
+        }
+    }
+    out
+}
+
+test "card numbers that the networks publish for tests pass, one digit off does not" {
+    for number in ["4111111111111111", "5555555555554444", "378282246310005", "6011111111111117", "3530111333300000", "30569309025904", "2223003122003222"] {
+        assert is_card(figures_of(number).view_of())
+    }
+    assert !is_card(figures_of("4111111111111112").view_of())
+    assert !is_card(figures_of("0000000000000000").view_of())
+    assert !is_card(figures_of("9111111111111111").view_of())
+}
+
+test "check digits of NPI, routing number, DEA, VIN and IBAN" {
+    assert is_npi(figures_of("1234567893").view_of())
+    assert !is_npi(figures_of("1234567890").view_of())
+    assert is_routing(figures_of("021000021").view_of())
+    assert is_routing(figures_of("011401533").view_of())
+    assert !is_routing(figures_of("021000022").view_of())
+    assert is_dea(b"AB1234563")
+    assert !is_dea(b"AB1234564")
+    assert vin_check(b"1M8GDM9AXKP042788") == (true, true)
+    assert vin_check(b"11111111111111111") == (false, false)
+    assert vin_check(b"1M8GDM9AYKP042788") == (true, false)
+    assert is_iban(b"GB82WEST12345698765432")
+    assert is_iban(b"DE89370400440532013000")
+    assert !is_iban(b"GB82WEST12345698765433")
+}
+
+test "the example of ICAO 9303 for passports, and an identity card" {
+    assert mrz_line(b"P<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<<<<<<<<<") == MRZ_NAMES
+    assert mrz_line(b"L898902C36UTO7408122F1204159ZE184226B<<<<<10") == MRZ_CHECKED
+    assert mrz_line(b"L898902C46UTO7408122F1204159ZE184226B<<<<<10") == MRZ_WRONG
+    assert mrz_line(b"I<UTOD231458907<<<<<<<<<<<<<<<") == MRZ_CHECKED
+    assert mrz_line(b"7408122F1204159UTO<<<<<<<<<<<6") == MRZ_CHECKED
+    assert mrz_line(b"THE QUICK BROWN FOX JUMPS OVER") == MRZ_NONE
+}
+
+test "ranges of Social Security numbers, ITIN and ATIN" {
+    assert ssn_kind(figures_of("219-09-9999").view_of()) == .Some(PII_SSN)
+    for never in ["000-12-3456", "666-12-3456", "123-00-4567", "123-45-0000", "900-12-3456"] {
+        assert ssn_kind(figures_of(never).view_of()) is .None
+    }
+    assert ssn_kind(figures_of("912-70-3456").view_of()) == .Some(PII_ITIN)
+    assert ssn_kind(figures_of("912-93-3456").view_of()) == .Some(PII_ATIN)
+    assert ssn_kind(figures_of("912-89-3456").view_of()) is .None
+    assert is_ein(figures_of("12-3456789").view_of())
+    assert !is_ein(figures_of("07-3456789").view_of())
+    assert is_mbi(b"1EG4TE5MK73")
+    assert !is_mbi(b"1SG4TE5MK73")
+}
+
+test "a label tells a number that its form does not" {
+    assert finds("MRN: 00482913") == "mrn:00482913"
+    assert finds("the code 00482913") == ""
+    assert finds("Account No. 1234 5678 90") == "account:1234 5678 90"
+    assert finds("Social Security No.: 219099999") == "ssn:219099999"
+    assert finds("Driver's License # V530-5423-1331") == "driver_license:V530-5423-1331"
+    assert finds("Passport No. 512345678") == "passport:512345678"
+}
+
+test "odd blanks, odd dashes and the end of a line do not hide a number" {
+    assert finds("SSN 219\u{2013}09\u{2013}9999") == "ssn:219\u{2013}09\u{2013}9999"
+    assert finds("SSN: 219-09-\n9999") == "ssn:219-09- 9999"
+    assert finds("SSN:\u{a0}219\u{a0}09\u{a0}9999") == "ssn:219 09 9999"
+    assert finds("Phone: (212)\u{a0}555\u{2011}0134") == "phone:(212) 555\u{2011}0134"
+}
+
+test "dates count after their label, and ages over 89" {
+    assert finds("DOB: 03/14/1931") == "birth_date:03/14/1931"
+    assert finds("Date of birth (mm/dd/yyyy): January 5th, 1972") == "birth_date:January 5th, 1972"
+    assert finds("Discharged on March 3, 2024.") == "date:March 3, 2024"
+    assert finds("The report of March 3, 2024") == ""
+    assert finds("Age: 89") == ""
+    assert finds("Age: 90") == "age:90"
+    assert finds("a 97-year-old man") == "age:97"
+    assert finds("97 years ago") == ""
+}
+
+test "names after what announces them, and not the words of forms" {
+    assert finds("Patient Name: Marisol Vandermeer") == "name:Marisol Vandermeer"
+    assert finds("Dear Ms. Vandermeer,") == "name:Vandermeer"
+    assert finds("Name: Vandermeer, Marisol Q.") == "name:Vandermeer, Marisol Q"
+    assert finds("Patient Name: Date of Birth:") == ""
+    assert finds("/s/ Harold J. Whitcombe") == "name:Harold J. Whitcombe"
+    assert finds("JANE ROE,\nPlaintiff") == "name:JANE ROE"
+    assert finds("Employer name: Acme Tools Inc") == ""
+}
+
+test "addresses, and what only looks like one" {
+    assert finds("4100 Orchard Park Road, Suite 12\nSpringfield, IL 62704") == "address:4100 Orchard Park Road, Suite 12 Springfield, IL 62704"
+    assert finds("P.O. Box 12, Santa Fe, New Mexico 87501-1234") == "address:P.O. Box 12, Santa Fe, New Mexico 87501-1234"
+    assert finds("in 12 ways to court") == ""
+}
+
+test "addresses on the net" {
+    assert finds("write to jane.roe@example.com.") == "email:jane.roe@example.com"
+    assert finds("see https://example.org/a/b?c=1, page 3") == "url:https://example.org/a/b?c=1"
+    assert finds("host 192.168.10.44 and 00:1A:2B:3C:4D:5E") == "ip:192.168.10.44|mac:00:1A:2B:3C:4D:5E"
+    assert finds("section 4.2.1.1 at 12:30:45") == ""
+    assert finds("2001:db8:85a3::8a2e:370:7334") == "ip:2001:db8:85a3::8a2e:370:7334"
+}
+
+test "half of a value is hidden" {
+    assert half_hidden(PII_SSN, "219-09-9999") == "***-**-9999"
+    assert half_hidden(PII_MRN, "004829") == "****29"
+    assert half_hidden(PII_PLATE, "7AB") == "***"
+    assert half_hidden(PII_BIRTH, "1962-03-04") == "1962-**-**"
+    assert half_hidden(PII_BIRTH, "03/04/62") == "**/**/**"
+    assert half_hidden(PII_NAME, "Jane Roe") == "J*** R***"
+    assert half_hidden(PII_MRZ, "L898902C36UTO") == "*************"
+}
+
+test "finds come back from their JSON" {
+    let f = Finding { kind: PII_SSN, value: "219-09-9999", rest: "9999", sure: SURE_HIGH, why: "after \"ssn\"", page: 2, boxes: [Box4 { x0: 1.0, y0: 2.0, x1: 3.5, y1: 4.0 }], cut: [Box4 { x0: 1.0, y0: 2.0, x1: 2.5, y1: 4.0 }] }
+    let g = Finding { kind: PII_NAME, value: "Jane Roe", sure: SURE_MEDIUM, why: "", place: IN_METADATA, object: 12, path: "/Author", spans: [(0, 8)] }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"profile\":\"court\",\"sha256\":\"AB\",\"findings\":[")
+    push_finding(mut out, f, 1, false)
+    out.push_str(",")
+    push_finding(mut out, g, 2, false)
+    out.push_str("]}")
+    assert !std.text.from_utf8_lossy(out.view_of()).contains("219-09")
+    let back = read_findings(out.view_of())?
+    assert back.profile == PROFILE_COURT && back.digest == "ab" && back.list.len() == 2
+    assert back.list[0].kind == PII_SSN && back.list[0].page == 2 && back.list[0].cut.len() == 1 && back.list[0].cut[0].x1 == 2.5 && back.list[0].rest == "9999"
+    assert back.list[1].place == IN_METADATA && back.list[1].object == 12 && back.list[1].path == "/Author" && back.list[1].spans == [(0u64, 8u64)]
+}
+
+// ---- Limits ----
+
+test "what a file fills is said with the page" {
+    let c = pdfblood.Carried {}
+    let x = pdfblood.PiiLexicon.new()
+    for i in 0u64..400_002 {
+        assert !c.full || i >= 400_000
+        c.give(x, "id 7${1_000_000 + i}")
+    }
+    assert c.full
+    // five letters for each word, a million of them and one
+    let d = pdfblood.Carried {}
+    let text = std.bytes.Bytes.new()
+    for i in 0u64..1_000_100 {
+        let n = i
+        for _ in 0u64..5 {
+            text.push_byte('a' + (n % 26).to_u8())
+            n = n / 26
+        }
+        text.push_byte(' ')
+    }
+    let sheet = pdfblood.PiiSheet.new(x, pdfblood.string_pii_text(text.view_of()), 0)
+    d.read_words(sheet)
+    assert d.full
+    assert pdfblood.limit_words([2, 0], .None) == .Some("pages 1 and 3 have more text, cells or lines than are compared; some places may be missing")
+    assert pdfblood.limit_words([], .Some(41)) == .Some("from page 42 on the file has more names, numbers or words than are compared; some places may be missing")
+    assert pdfblood.limit_words([4], .Some(pdfblood.NO_PAGE)) == .Some("page 5 has more text, cells or lines than are compared, and the file has more names, numbers or fields than are compared; some places may be missing")
+    assert pdfblood.limit_words([], .None) is .None
+}
+
+test "how many values are near another" {
+    let v = pdfblood.sides_in_order([3.0, 1.0, 2.0, 2.5, 9.0])
+    assert pdfblood.count_near(v, 2.0, 1.0) == 2
+    assert pdfblood.count_near(v, 2.0, 1.1) == 4
+    assert pdfblood.count_near(v, 20.0, 1.0) == 0
+}

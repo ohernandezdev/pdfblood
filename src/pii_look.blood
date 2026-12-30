@@ -1,0 +1,718 @@
+// What a person has to look at beside the finds: what on a page about persons nothing explains, counted by the same test as
+// `--strict`, and the guesses that are left out. It is one line for a page, those with most of it first.
+namespace pdfblood
+
+/// Columns that are followed on one page.
+const MOST_COLUMNS: u64 = 60
+/// Places on one page whose boxes are given.
+const MOST_BOXES: u64 = 2000
+/// Finds that are sure from which on a page is about people.
+const FEW_FINDS: u64 = 3
+/// Whoever is older than this has a birth date that stands out among the dates of a paper.
+const OLD_YEARS: u64 = 12
+
+/// A page with numbers and words that may be personal data and that no find covers.
+pub struct LookPlace {
+    page: u64
+    numbers: u32 = 0
+    words: u32 = 0
+    boxes: Vec<Box4> = []
+    /// Why the rules do not reach this page.
+    beyond: u8 = BEYOND_NOT
+}
+
+pub const BEYOND_NOT: u8 = 0
+/// It is not in English.
+pub const BEYOND_LANGUAGE: u8 = 1
+/// It has more numbers and words that are in no find than nearly all pages in English.
+pub const BEYOND_MANY: u8 = 2
+/// So many. In lists of literature and in tables of things they are nobody's, and few such pages reach that number.
+pub const MANY_PLACES: u32 = 100
+
+/// What `--strict` leaves on a page for one reason, and where.
+pub struct KeptGroup {
+    why: u8
+    count: u32 = 0
+    boxes: Vec<Box4> = []
+}
+
+/// What it leaves on a page, the largest group first.
+pub struct KeptPage {
+    page: u64
+    groups: Vec<KeptGroup> = []
+}
+
+/// A column while its page is read from the top.
+@derive(Copy)
+priv struct LookColumn {
+    u0: f32
+    u1: f32
+    v1: f32
+    height: f32
+    way: u8
+    /// The first cell had no label and no words: the head may stand on the page before.
+    bare: bool
+    /// Its head is a label that says that it is something else.
+    other: bool
+    /// The words of its head, where they say that it is something else.
+    phrase: u32 = NO_PHRASE
+}
+
+/// A column of something else at the foot of a page: it can go on on the next one without a head.
+@derive(Copy)
+pub struct KnownColumn {
+    u0: f32
+    u1: f32
+}
+
+/// Of each letter of the text by lines, one more than the type of the find on it; 255 for a find that is not given.
+priv fn PiiPage.taken_by(p: PiiPage, hits: Vec<PiiHit>, least: u8) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(p.sheets[0].t.norm.len(), 0u8)
+    for h in hits {
+        for k in h.from.to_u64()..h.to.to_u64() {
+            let at = p.place(h, k)
+            if at < out.len() && (out[at] == 0 || out[at] == 255) {
+                out[at] = if h.sure < least { 255 } else { h.kind + 1 }
+            }
+        }
+    }
+    out
+}
+
+priv fn PiiSheet.mark(s: PiiSheet, from: u64, to: u64, phrase: u32, mut taken: Vec<u8>, mut said: Vec<u32>) {
+    for k in from..to {
+        let place = s.t.home[k].to_u64()
+        if place < taken.len() && taken[place] == 0 {
+            taken[place] = 254
+            if place < said.len() {
+                said[place] = phrase
+            }
+        }
+    }
+}
+
+/// Labels for numbers that lead to the papers of a person.
+const CASE_PHRASES: str = "docket no|case no|file no|reference no|document no|doc no|ticket no|citation no|civil action no|contract no|card id|card id no|benefit id|benefits id|icn|dcn|internal control no|report no|referring no"
+/// Labels for what is a number of nobody even on a page about people.
+const PLAIN_PHRASES: str = "omb no|isbn|issn|doi|catalog no|cat no|sku|part no|lot|lot no|batch no|invoice no|check no|chk no|pp|service bulletin|bulletin|directive|version|model|grant no|award no|figure|chapter|trace no|asset tag|asset no|property tag|tag no asset|imo no|bill no|amount|subtotal|qty|quantity|host name|trade name"
+
+/// Which labels count: all; those of nobody; all but those that lead to a person.
+const OTHERS_ALL: u8 = 0
+const OTHERS_PLAIN: u8 = 1
+const OTHERS_NAMED: u8 = 2
+const OTHERS_CASES: u8 = 3
+pub const OTHERS_HARMLESS: u8 = 4
+
+/// Labels that say what a number is: that of a case, a ticket or a member. On a page about persons it is one of theirs.
+const OWN_PHRASES: str = "docket no|case no|file no|ticket no|ticket ref|citation no|civil action no|cause no|report id|candidate no|bag tag no|family id|membership no|membership id"
+/// Labels for the six letters and figures by which an airline finds a journey.
+const JOURNEY_PHRASES: str = "record locator|booking ref|booking reference"
+
+/// Where the next label of a cell begins, one for something of a person, when the value of this one stands before it; the end of the cell for none.
+priv fn PiiSheet.next_label(s: PiiSheet, l: PiiLabel, end: u32) -> u32 {
+    let i = s.label_from(l.to.to_u64())
+    if i < s.labels.len() && s.labels[i].from < end && s.labels[i].kind != LABEL_OTHER && s.t.figures(l.to.to_u64(), s.labels[i].from.to_u64()).len() > 0 { s.labels[i].from } else { end }
+}
+
+/// Marks the letters of cells that a label says to be something else: beside it, or in the column under it.
+pub fn PiiSheet.mark_others(s: PiiSheet, x: PiiLexicon, which: u8, mut taken: Vec<u8>, mut said: Vec<u32>, mut known: Vec<KnownColumn>) {
+    let labelled: Map<u32, u32> = Map.new()
+    for l in s.labels {
+        // the number of a case, a file or a request on a page about people leads to one of them
+        if l.kind != LABEL_OTHER || which == OTHERS_PLAIN && !phrase_is_one_of(x.said(l.phrase), PLAIN_PHRASES) || which == OTHERS_NAMED && (phrase_is_one_of(x.said(l.phrase), CASE_PHRASES) || phrase_is_one_of(x.said(l.phrase), OWN_PHRASES) || phrase_is_one_of(x.said(l.phrase), JOURNEY_PHRASES)) || which == OTHERS_HARMLESS && !phrase_is_one_of(x.said(l.phrase), HARMLESS_PHRASES) || which == OTHERS_CASES && !phrase_is_one_of(x.said(l.phrase), OWN_PHRASES) && !phrase_is_one_of(x.said(l.phrase), JOURNEY_PHRASES) {
+            continue
+        }
+        // "PRICE,GRANT" is somebody
+        if which != OTHERS_ALL && s.t.byte_at(l.to.to_u64()) == ',' {
+            continue
+        }
+        let c = s.cell_at(l.from.to_u64())
+        let end = s.cell(c).to
+        // of a cell with several lines only its own
+        let line = std.num.min(std.bytes.find_byte(s.t.norm.view_of(), l.from.to_u64(), end.to_u64(), '\n'), end.to_u64())
+        let first = s.cell(c).from == l.from || s.t.norm[l.from.to_u64() - 1] == '\n'
+        let several = std.bytes.find_byte(s.t.norm.view_of(), s.cell(c).from.to_u64(), end.to_u64(), '\n') < end.to_u64()
+        // "Lot 0101 Owner: ROE, JANE" is no head of what stands below it
+        let next = if which != OTHERS_PLAIN || !first { end } else { s.next_label(l, end) }
+        if next < end {
+            s.mark(l.from.to_u64(), next.to_u64(), l.phrase, mut taken, mut said)
+        } else if which != OTHERS_ALL && several && first && line > l.to.to_u64() + 2 {
+            s.mark(l.from.to_u64(), line, l.phrase, mut taken, mut said)
+        } else if end - s.cell(c).from <= HEAD_LETTERS {
+            labelled.insert(c.to_u32(), l.phrase)
+        } else {
+            // in a sentence only what follows it
+            s.mark(l.from.to_u64(), std.num.min(end, l.to + 24).to_u64(), l.phrase, mut taken, mut said)
+        }
+    }
+    let open: Vec<LookColumn> = []
+    let next: Vec<KnownColumn> = []
+    let left = false
+    let spoken = NO_PHRASE
+    let last: Option<PiiCell> = .None
+    for row in s.rows {
+        let c = s.cell(row.to_u64())
+        if c.made || c.to <= c.from {
+            continue
+        }
+        let own = labelled.contains(row)
+        let phrase = labelled.lookup(row) ?? NO_PHRASE
+        let at: Option<u64> = .None
+        for i in 0..open.len() {
+            let o = open[i]
+            let both = std.f32.min(o.u1, c.u1) - std.f32.max(o.u0, c.u0)
+            if o.way == c.way && both > 0.3 * std.f32.min(o.u1 - o.u0, c.u1 - c.u0) && c.v0 > o.v1 - 0.5 * c.height && c.v0 - o.v1 < 3.0 * c.height {
+                at = .Some(i)
+                break
+            }
+        }
+        // the value beside its label
+        phrase = if !own && left { spoken } else { phrase }
+        let beside = left && last is .Some(p) && std.f32.abs(p.v0 - c.v0) < 0.5 * c.height
+        spoken = phrase
+        left = own
+        last = .Some(c)
+        let other = own || beside
+        if at is .Some(i) {
+            let o = open[i]
+            other = other || o.other
+            open[i] = LookColumn { u0: o.u0, u1: o.u1, v1: c.v1, height: c.height, way: o.way, bare: o.bare, other: o.other || own, phrase: if own { phrase } else { o.phrase } }
+            phrase = if own || beside { phrase } else { o.phrase }
+        } else {
+            for k in known {
+                other = other || !own && k.u0 < c.u1 && k.u1 > c.u0 && s.t.first_letter(c.from.to_u64(), c.to.to_u64()) is .None
+            }
+            if open.len() < MOST_COLUMNS {
+                add_to(mut open, LookColumn { u0: c.u0, u1: c.u1, v1: c.v1, height: c.height, way: c.way, bare: !own, other, phrase })
+            }
+        }
+        if other {
+            s.mark(c.from.to_u64(), c.to.to_u64(), phrase, mut taken, mut said)
+        }
+    }
+    for o in open {
+        if o.other {
+            add_to(mut next, KnownColumn { u0: o.u0, u1: o.u1 })
+        }
+    }
+    known = next
+}
+
+/// Whether nothing between two places was taken.
+priv fn is_free(taken: Vec<u8>, from: u64, to: u64) -> bool {
+    for i in from..to {
+        if taken[i] != 0 {
+            return false
+        }
+    }
+    true
+}
+
+/// The last word of a number that begins with word `k`: groups of digits with a blank or a dash between them.
+priv fn PiiSheet.loose_number(s: PiiSheet, k: u64) -> Option<u64> {
+    let digits: u64 = 0
+    let letters: u64 = 0
+    let years: u64 = 0
+    let mixed: u64 = 0
+    let j = k
+    while j < s.tokens.len() && j < k + 5 {
+        let w = s.tok(j)
+        if w.form & TOKEN_DIGITS == 0 || j > k && (w.from != s.tok(j - 1).to + 1 || s.t.norm[w.from.to_u64() - 1] != ' ' && s.t.norm[w.from.to_u64() - 1] != '-') {
+            break
+        }
+        for i in w.from.to_u64()..w.to.to_u64() {
+            if is_digit(s.t.norm[i]) {
+                digits += 1
+            } else {
+                letters += 1
+            }
+        }
+        mixed += if w.form & TOKEN_LETTERS != 0 { 1 } else { 0 }
+        let at = w.from.to_u64()
+        years += if w.to - w.from == 4 && (s.t.norm[at] == '1' && s.t.norm[at + 1] == '9' || s.t.norm[at] == '2' && s.t.norm[at + 1] == '0') { 1 } else { 0 }
+        j += 1
+    }
+    // "2026-2027", and the "C9200L-24P" of a maker
+    if j == k || j == k + 2 && years == 2 || mixed > 1 {
+        return .None
+    }
+    let end = s.tok(j - 1).to.to_u64()
+    // "1 80053" is a count and a code, and few digits are a number of anything
+    if j > k + 1 && s.tok(k).to - s.tok(k).from < 2 || letters == 0 && digits < 7 {
+        return .None
+    }
+    // no part of an amount, a time, a path or a longer word
+    // a plate on a page that speaks of vehicles
+    if s.vehicles && j == k + 1 && digits >= 3 && letters >= 2 && letters <= 3 && digits + letters >= 6 && digits + letters <= 7 && s.tok(k).form & TOKEN_ALL_CAPITALS != 0 && s.t.clear_before(s.tok(k).from.to_u64()) && s.t.clear_after(end) {
+        return .Some(k)
+    }
+    let clear = s.t.clear_before(s.tok(k).from.to_u64()) && s.t.clear_after(end)
+    if clear && digits >= 6 && digits <= 16 && letters <= 4 { .Some(j - 1) } else { .None }
+}
+
+/// Whether of the words of a name one is a first name and another a surname, or strange after a common first name, and none a
+/// word for a street or a place.
+priv fn PiiSheet.is_somebody(s: PiiSheet, x: PiiLexicon, k: u64, end: u64) -> bool {
+    let given = false
+    let plain = false
+    let families: u64 = 0
+    for j in k..end + 1 {
+        let h = s.tok(j).hash
+        if j == end && x.has(T_STREET, h) || x.has(T_NO_NAME, h) {
+            return false
+        }
+        plain = plain || x.first_name(h) == 2
+        if !given && is_given(h) {
+            given = true
+        } else if s.tok(j).to - s.tok(j).from > 1 && !x.is_word(h) {
+            families += if is_surname(h) { 2 } else { 1 }
+        }
+    }
+    given && families >= (if plain { 1 } else { 2 })
+}
+
+/// "K7RM2Q" beside "Record locator": six capitals and figures.
+priv fn PiiSheet.journeys(s: PiiSheet, x: PiiLexicon, named: Vec<u32>, mut taken: Vec<u8>) -> Vec<PiiHit> {
+    let out: Vec<PiiHit> = []
+    for w in s.tokens {
+        let from = w.from.to_u64()
+        if w.to - w.from != 6 || from >= named.len() || named[from] == NO_PHRASE || taken[from] != 0 || !phrase_is_one_of(x.said(named[from]), JOURNEY_PHRASES) || !s.t.clear_before(from) || !s.t.clear_after(w.to.to_u64()) {
+            continue
+        }
+        let code = w.form & TOKEN_DIGITS != 0 || !x.is_word(w.hash)
+        for i in from..w.to.to_u64() {
+            code = code && (is_digit(s.t.norm[i]) || s.t.norm[i] >= 'A' && s.t.norm[i] <= 'Z')
+        }
+        if code {
+            out.push(PiiHit { from: w.from, to: w.to, kind: PII_ID, sure: SURE_MEDIUM, how: HOW_NEAR, phrase: named[from] })
+            for i in from..w.to.to_u64() {
+                taken[i] = 1
+            }
+        }
+    }
+    out
+}
+
+/// Whether a page says so much of people that what is left on it is worth a look.
+pub fn is_about_people(hits: Vec<PiiHit>) -> bool {
+    let n: u64 = 0
+    for h in hits {
+        n += if h.sure == SURE_HIGH && h.how & HOW_SAME == 0 && h.kind != PII_URL && h.kind != PII_IP { 1 } else { 0 }
+    }
+    n >= FEW_FINDS
+}
+
+/// Everything on a page about people that no rule took, as guesses, and what its label says to be the number of a case or a journey.
+pub fn PiiPage.open_finds(p: PiiPage, x: PiiLexicon, hits: Vec<PiiHit>, least: u8, carried: Carried, mut known: Vec<KnownColumn>) -> Vec<PiiHit> {
+    let taken = p.taken_by(hits, least)
+    let others: Vec<u8> = Vec.filled(taken.len(), 0u8)
+    let said: Vec<u32> = Vec.filled(taken.len(), NO_PHRASE)
+    let cases: Vec<u8> = []
+    let named: Vec<u32> = []
+    let signs = p.signs_of_persons(x, hits)
+    if p.sheets.len() > 1 {
+        // these are listed too, and said to be something else
+        let before = known.clone()
+        if signs != 0 {
+            let columns = known.clone()
+            cases = Vec.filled(taken.len(), 0u8)
+            named = Vec.filled(taken.len(), NO_PHRASE)
+            p.sheets[1].mark_others(x, OTHERS_CASES, mut cases, mut named, mut columns)
+        }
+        p.sheets[1].mark_others(x, OTHERS_NAMED, mut others, mut said, mut known)
+        // and so are the numbers of things, after all others
+        p.sheets[1].mark_others(x, OTHERS_PLAIN, mut others, mut said, mut before)
+    }
+    let s: PiiSheet = p.sheets[0]
+    let open: Vec<PiiHit> = if named.len() > 0 { s.journeys(x, named, mut taken) } else { [] }
+    let first = open.len()
+    for h in p.open_values(x, carried, signs & 91 != 0, signs & SIGNS_OF_PATIENTS != 0, mut taken) {
+        add_to(mut open, h)
+    }
+    for i in first..open.len() {
+        let at = open[i].from.to_u64()
+        // what its label says to be the number of a case is no guess
+        if signs & SIGNS_OF_PATIENTS != 0 && open[i].kind == PII_ID && named.len() > 0 && cases[at] != 0 && named[at] != NO_PHRASE && others[at] == 0 && s.t.figures(at, open[i].to.to_u64()).len() >= 4 {
+            open[i].sure = SURE_MEDIUM
+            open[i].how = HOW_NEAR
+            open[i].phrase = named[at]
+            continue
+        }
+        open[i].other = others[at] != 0
+        open[i].phrase = said[at]
+    }
+    open
+}
+
+/// Whether a page lists people none of whom was found: old days or names that a census has, and no label that says what they are.
+pub fn PiiPage.lists_people(p: PiiPage, x: PiiLexicon, years: PiiYears, hits: Vec<PiiHit>, least: u8, mut known: Vec<KnownColumn>) -> bool {
+    let taken = p.taken_by(hits, least)
+    let nothing: Vec<u32> = []
+    if p.sheets.len() > 1 {
+        p.sheets[1].mark_others(x, OTHERS_ALL, mut taken, mut nothing, mut known)
+    }
+    let s: PiiSheet = p.sheets[0]
+    // where all days of a file are births, the latest is not that of the paper
+    let now = std.num.max(years.now(), if years.made > 0 { years.made } else { LEAST_YEAR })
+    let dates: u64 = 0
+    let names: u64 = 0
+    let k: u64 = 0
+    while k < s.own && dates < LISTED_DAYS && names < LISTED_SOMEBODY {
+        let w = s.tok(k)
+        let from = w.from.to_u64()
+        let last = k
+        if !is_free(taken, from, w.to.to_u64()) {
+            k += 1
+            continue
+        }
+        if w.form & TOKEN_DIGITS != 0 && x.date(s.t, from, true) is .Some(d) {
+            let year = s.year_of(x, from, d.to)
+            while last + 1 < s.own && s.tok(last + 1).from.to_u64() < d.to {
+                last += 1
+            }
+            // "4.8-5.6 01" is none: a year in full, or a month in letters or between strokes
+            let whole = d.to - from >= 8 && d.year > 1900 || x.date(s.t, from, false) is .Some(_)
+            dates += if whole && year > 1900 && year + OLD_YEARS < now && is_free(taken, from, d.to) { 1 } else { 0 }
+        } else if w.form & TOKEN_DIGITS == 0 && w.form & TOKEN_CAPITAL != 0 && (is_given(w.hash) || is_surname(w.hash) && !x.is_word(w.hash)) {
+            if s.name(x, k, NameForm { strict: true, single: false, comma: true }) is .Some(end) {
+                last = end
+                names += if is_free(taken, from, s.tok(end).to.to_u64()) && s.is_somebody(x, k, end) { 1 } else { 0 }
+            }
+        }
+        k = last + 1
+    }
+    dates >= LISTED_DAYS || names >= LISTED_SOMEBODY
+}
+
+/// Pages after which what stands on each is no longer counted.
+const RUNNING_HEADS: u64 = 2
+
+/// Old days, and names, that make a list of people.
+const LISTED_DAYS: u64 = 3
+const LISTED_SOMEBODY: u64 = 5
+
+/// What is left on a page about persons: what nothing explains, and the guesses that are not listed. None where there is nothing.
+pub fn PiiPage.look_at(p: PiiPage, x: PiiLexicon, left: Vec<PiiHit>, hits: Vec<PiiHit>, limit: u8, page: u64, mut seen: Map<u64, u64>) -> Option<LookPlace> {
+    let look = LookPlace { page }
+    // each value once on a page, and not again where it stood on two pages before
+    let here: Map<u64, bool> = Map.new()
+    for list in [left.clone(), hits.clone()] {
+        for h in list {
+            if h.sure >= limit && h.doubt != DOUBT_OPEN || is_harmless(x, h) {
+                continue
+            }
+            let t: PiiText = p.sheets[h.sheet()].t
+            let key = std.hash.xxh64(t.small(h.from.to_u64(), h.to.to_u64()).view_of(), 11)
+            if here.contains(key) {
+                continue
+            }
+            here.insert(key, true)
+            let before = seen.lookup(key) ?? 0
+            seen.insert(key, before + 1)
+            if before >= RUNNING_HEADS {
+                continue
+            }
+            if h.kind == PII_NAME || h.kind == PII_MINOR || h.kind == PII_UNKNOWN && t.figures(h.from.to_u64(), h.to.to_u64()).len() == 0 {
+                look.words += names_in_row(t, h.from.to_u64(), h.to.to_u64())
+            } else {
+                look.numbers += 1
+            }
+            if look.boxes.len() < MOST_BOXES {
+                t.areas(h.from.to_u64(), h.to.to_u64(), mut look.boxes)
+            }
+        }
+    }
+    if look.numbers + look.words > 0 { .Some(look) } else { .None }
+}
+
+/// How many names a row of words holds: "Roe, Jane" is one, and with two commas or more each piece is one.
+priv fn names_in_row(t: PiiText, from: u64, to: u64) -> u32 {
+    let commas: u32 = 0
+    for i in from..to {
+        commas += if t.norm[i] == ',' { 1 } else { 0 }
+    }
+    if commas < 2 { 1 } else { commas + 1 }
+}
+
+/// What stays on a page and why; none where nothing does.
+pub fn PiiPage.kept_on(p: PiiPage, kept: Vec<KeptThing>, page: u64) -> Option<KeptPage> {
+    let t: PiiText = p.sheets[0].t
+    let groups: Vec<KeptGroup> = []
+    for i in 0..KEPT_REASONS {
+        add_to(mut groups, KeptGroup { why: i.to_u8() })
+    }
+    for k in kept {
+        let i = k.why.to_u64()
+        groups[i].count += 1
+        if groups[i].boxes.len() < MOST_BOXES {
+            t.areas(k.from.to_u64(), k.to.to_u64(), mut groups[i].boxes)
+        }
+    }
+    let keys: Vec<u64> = []
+    for g in groups {
+        add_to(mut keys, ~g.count.to_u64())
+    }
+    let out = KeptPage { page }
+    for i in places_by(keys) {
+        if groups[i.to_u64()].count > 0 {
+            add_to(mut out.groups, groups[i.to_u64()].clone())
+        }
+    }
+    if out.groups.len() > 0 { .Some(out) } else { .None }
+}
+
+/// `14 numbers kept as amounts, measures or times, 9 words kept as words of the language`
+pub fn kept_words(k: KeptPage) -> str {
+    let said: str = ""
+    for g in k.groups {
+        let thing: str = if g.why >= KEPT_WORD { if g.count == 1 { "word" } else { "words" } } else if g.count == 1 { "number" } else { "numbers" }
+        said.push(if said.len() > 0 { "; " } else { "" })
+        said.push("${g.count} $thing kept as ${kept_as(g.why)}")
+    }
+    said
+}
+
+/// `41 numbers and 12 words that may be personal data and are in no find`
+priv fn amounts(numbers: u64, words: u64) -> str {
+    let said = std.bytes.Bytes.new()
+    for part in [(numbers, "number", "numbers"), (words, "word", "words")] {
+        if part.0 > 0 {
+            say(mut said, if said.len() > 0 { " and " } else { "" })
+            say_number(mut said, part.0)
+            say(mut said, " ")
+            say(mut said, if part.0 == 1 { part.1 } else { part.2 })
+        }
+    }
+    say(mut said, if numbers + words == 1 { " that may be personal data and is in no find" } else { " that may be personal data and are in no find" })
+    std.text.from_utf8_lossy(said.view_of())
+}
+
+/// What is to be looked at, in words.
+pub fn look_words(l: LookPlace) -> str {
+    amounts(l.numbers.to_u64(), l.words.to_u64())
+}
+
+/// `7 more pages have one to three such places each`
+pub fn few_words(found: Findings) -> str {
+    let n = found.few.len()
+    let more: str = if found.look.len() > 0 { " more" } else { "" }
+    "$n$more ${if n == 1 { "page has" } else { "pages have" }} one to three places${if n == 1 { "" } else { " each" }} that may be personal data and are in no find"
+}
+
+/// `24 numbers of persons under "Oper. Cred."; nobody can tell what they are`
+pub fn column_words(c: IdColumn) -> str {
+    let under: str = if c.head.len() == 0 { "under no head that says what they are" } else { "under \"${c.head}\"" }
+    "${c.values} numbers of persons $under"
+}
+
+/// Places from which on a page is named. Fewer stand on nearly every page about persons: the name of a street, a make, a word of
+/// another language.
+pub const FEW_PLACES: u32 = 4
+
+/// Puts the pages with most to look at first, and those with few places apart.
+pub fn Findings.order_looks(mut f: Findings) {
+    let named: Vec<LookPlace> = []
+    for l in f.look {
+        if l.numbers + l.words < FEW_PLACES {
+            add_to(mut f.few, l.clone())
+        } else {
+            add_to(mut named, l.clone())
+        }
+    }
+    f.look = named
+    let sizes: Vec<u64> = []
+    for k in f.kept {
+        let n: u64 = 0
+        for g in k.groups {
+            n += g.count.to_u64()
+        }
+        add_to(mut sizes, ~n)
+    }
+    let kept: Vec<KeptPage> = []
+    for i in places_by(sizes) {
+        add_to(mut kept, f.kept[i.to_u64()].clone())
+    }
+    f.kept = kept
+    let keys: Vec<u64> = []
+    for l in f.look {
+        add_to(mut keys, ~(l.numbers.to_u64() + l.words.to_u64()))
+    }
+    let out: Vec<LookPlace> = []
+    for i in places_by(keys) {
+        add_to(mut out, f.look[i.to_u64()].clone())
+    }
+    f.look = out
+}
+
+/// What is said of a long file in which no page has a sure number of a person.
+pub const REPORT_WORDS: str = "the file has many pages and no sure number of a person, so that its lists and letters were not searched for guesses; --sure low does that"
+
+/// Pages that a note names; of more it says how many.
+const NAMED_PAGES: u64 = 12
+/// Pages that get a note of their own.
+const NAMED_LOOKS: u64 = 5
+
+/// "page 3", "pages 1, 4, 9 and 20 more"
+pub fn pages_named(pages: Vec<u64>) -> str {
+    let said = std.bytes.Bytes.new()
+    say(mut said, if pages.len() == 1 { "page " } else { "pages " })
+    let named = if pages.len() > NAMED_PAGES + 1 { NAMED_PAGES } else { pages.len() }
+    for i in 0..named {
+        say(mut said, if i == 0 { "" } else if i + 1 == pages.len() { " and " } else { ", " })
+        say_number(mut said, pages[i] + 1)
+    }
+    if named < pages.len() {
+        say(mut said, " and ")
+        say_number(mut said, pages.len() - named)
+        say(mut said, " more")
+    }
+    std.text.from_utf8_lossy(said.view_of())
+}
+
+/// For one who takes the finds out of a file: what stays in it and has to be looked at by a person.
+/// What to do with a page that the rules do not reach.
+const BEYOND_ADVICE: str = "give the names and numbers with --text-file, or use --strict"
+
+/// Says which pages have numbers and names that the rules do not know; none where there is no such page.
+pub fn beyond_words(found: Findings) -> Option<str> {
+    let others: Vec<u64> = []
+    let many: Vec<u64> = []
+    for l in found.look {
+        if l.beyond == BEYOND_LANGUAGE {
+            others.push(l.page)
+        } else if l.beyond == BEYOND_MANY {
+            many.push(l.page)
+        }
+    }
+    others.sort()
+    many.sort()
+    let said: str = ""
+    if others.len() > 0 {
+        said.push("${pages_named(others)} ${if others.len() == 1 { "has" } else { "have" }} numbers and names that the rules do not know: they are made for papers of the United States in English, and this is another language")
+    }
+    if many.len() > 0 {
+        said.push(if said.len() > 0 { "; " } else { "" })
+        said.push("${pages_named(many)} ${if many.len() == 1 { "has" } else { "have" }} many numbers and names that the rules do not know")
+    }
+    if said.len() == 0 { .None } else { .Some("$said; $BEYOND_ADVICE") }
+}
+
+pub fn look_notes(found: Findings) -> Vec<str> {
+    let out: Vec<str> = []
+    // the pages with most of it by themselves, and the rest in one line
+    let rest: Vec<u64> = []
+    let numbers: u64 = 0
+    let words: u64 = 0
+    for i in 0..found.look.len() {
+        let l = found.look[i]
+        if i < NAMED_LOOKS {
+            out.push("a person has to look at page ${l.page + 1}: ${look_words(l)}")
+        } else {
+            rest.push(l.page)
+            numbers += l.numbers.to_u64()
+            words += l.words.to_u64()
+        }
+    }
+    if rest.len() > 0 {
+        out.push("a person has to look at ${pages_named(rest)}: ${amounts(numbers, words)}")
+    }
+    // with --strict: what stays because something explains it
+    for i in 0..std.num.min(found.kept.len(), NAMED_LOOKS) {
+        out.push("kept as harmless on page ${found.kept[i].page + 1}: ${kept_words(found.kept[i])}")
+    }
+    if found.kept.len() > NAMED_LOOKS {
+        out.push("${found.kept.len() - NAMED_LOOKS} more pages have things that were kept as harmless; pdfblood pii --strict says what, and with --json where")
+    }
+    if found.few.len() > 0 {
+        out.push(few_words(found))
+    }
+    if found.report {
+        out.push(REPORT_WORDS.clone())
+    }
+    let under: Vec<u64> = []
+    for c in found.columns {
+        if under.len() == 0 || under[under.len() - 1] != c.0 {
+            under.push(c.0)
+        }
+    }
+    if under.len() > 0 {
+        let count: u64 = 0
+        for c in found.columns {
+            count += c.1.values
+        }
+        out.push("a person has to look at ${pages_named(under)}: $count numbers of persons in columns there, and no rule knows which they are")
+    }
+    let halves: Vec<u64> = []
+    for f in found.list {
+        if f.partly && f.page != NO_PAGE && f.sure >= SURE_MEDIUM && (halves.len() == 0 || halves[halves.len() - 1] != f.page) {
+            halves.push(f.page)
+        }
+    }
+    if halves.len() > 0 {
+        let list = pages_named(halves)
+        out.push("a person has to look at $list: a name there may go on beside its mark")
+    }
+    let dark: Vec<u64> = []
+    let loose = false
+    for u in found.unread {
+        if u.page == NO_PAGE {
+            loose = true
+        } else if dark.len() == 0 || dark[dark.len() - 1] != u.page {
+            dark.push(u.page)
+        }
+    }
+    if dark.len() > 0 {
+        let list = pages_named(dark)
+        out.push("a person has to look at $list: a scan, a picture or a text there cannot be read, and was not searched")
+    }
+    if loose {
+        out.push("an attached file or another part outside the pages cannot be read, and was not searched")
+    }
+    out
+}
+
+pub fn push_look(mut out: std.bytes.Bytes, l: LookPlace) {
+    say(mut out, "{\"page\":")
+    say_number(mut out, l.page + 1)
+    for part in [("numbers", l.numbers), ("words", l.words)] {
+        say(mut out, ",\"")
+        say(mut out, part.0)
+        say(mut out, "\":")
+        say_number(mut out, part.1.to_u64())
+    }
+    if l.beyond != BEYOND_NOT {
+        say(mut out, if l.beyond == BEYOND_LANGUAGE { ",\"beyond_rules\":\"language\"" } else { ",\"beyond_rules\":\"many\"" })
+    }
+    say(mut out, ",\"boxes\":")
+    push_boxes(mut out, l.boxes)
+    say(mut out, "}")
+}
+
+pub fn push_kept(mut out: std.bytes.Bytes, k: KeptPage) {
+    say(mut out, "{\"page\":")
+    say_number(mut out, k.page + 1)
+    say(mut out, ",\"groups\":[")
+    for i in 0..k.groups.len() {
+        let g = k.groups[i]
+        say(mut out, if i > 0 { ",{\"" } else { "{\"" })
+        say(mut out, if g.why >= KEPT_WORD { "words" } else { "numbers" })
+        say(mut out, "\":")
+        say_number(mut out, g.count.to_u64())
+        say(mut out, ",\"kept_as\":")
+        json_text(mut out, kept_as(g.why))
+        say(mut out, ",\"boxes\":")
+        push_boxes(mut out, g.boxes)
+        say(mut out, "}")
+    }
+    say(mut out, "]}")
+}
+
+pub fn push_column(mut out: std.bytes.Bytes, page: u64, c: IdColumn) {
+    say(mut out, "{\"page\":")
+    say_number(mut out, page + 1)
+    say(mut out, ",\"head\":")
+    json_text(mut out, c.head)
+    say(mut out, ",\"values\":")
+    say_number(mut out, c.values)
+    say(mut out, "}")
+}

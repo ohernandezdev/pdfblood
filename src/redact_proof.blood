@@ -1,0 +1,1244 @@
+// The proof at the end. It knows nothing of what the parts before it did and nothing of places in a PDF: the finished file is
+// read as what it is made of. Its pages are read like any others. All else is bytes: the file between its streams, and each
+// stream unpacked. Where that is text, every name, string, number, word and remark in it is held against what was removed,
+// whatever it is for; where it is not, every run of letters, and the bytes themselves, forwards, backwards, in UTF-16, as
+// hexadecimal figures and in base 64. What says nothing is told by its value (`Vocabulary`) and never by its place.
+// So a file that still says a removed text is not handed out, also when it says it where nobody looked before.
+namespace pdfblood
+
+/// Texts as bytes, in small letters, found at any place of some data.
+priv struct ByteSearch {
+    patterns: Vec<Vec<u8>> = []
+    /// For each: how a letter is written in it, and whether it is more than one word or a number, so that it stands nowhere
+    /// by chance.
+    units: Vec<u8> = []
+    strong: Vec<bool> = []
+    /// Whether its letters count up, such as 123456789. Shades of a picture and tables of a font do so too, and go on.
+    counting: Vec<bool> = []
+    /// By the first four bytes, mixed: which patterns begin so; and whether any does.
+    starts: Map<u32, Vec<u32>> = []
+    quick: Vec<bool> = []
+    known: Map<u64, bool> = []
+}
+
+@inline
+priv fn small(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+}
+
+@inline
+priv fn four(a: u8, b: u8, c: u8, d: u8) -> u32 {
+    a.to_u32() << 24 | b.to_u32() << 16 | c.to_u32() << 8 | d.to_u32()
+}
+
+@inline
+@overflow(wrap)
+priv fn mixed_bits(v: u32) -> u64 {
+    ((v * 2654435761u32) >> 16).to_u64()
+}
+
+const UNIT_BYTE: u8 = 0
+/// Two bytes, the letter in the second or in the first; or two hexadecimal digits.
+const UNIT_WIDE: u8 = 1
+const UNIT_WIDE_BACK: u8 = 2
+const UNIT_HEX: u8 = 3
+/// Letters of a code, which can stand between others.
+const UNIT_WITHIN: u8 = 4
+
+/// Adds bytes to look for; short ones would be found by chance.
+@inline(never)
+priv fn ByteSearch.add(mut s: ByteSearch, bytes: [u8], unit: u8, strong: bool) {
+    if bytes.len() < 6 {
+        return
+    }
+    if s.quick.len() == 0 {
+        s.quick = Vec.filled(65_536, false)
+    }
+    let low: Vec<u8> = []
+    for b in bytes {
+        low.push(small(b))
+    }
+    let own = std.hash.xxh64(low.view_of(), 9)
+    if s.known.contains(own) {
+        return
+    }
+    s.known.insert(own, true)
+    let key = four(low[0], low[1], low[2], low[3])
+    s.quick[mixed_bits(key)] = true
+    let list = s.starts.remove(key) ?? []
+    list.push(s.patterns.len().to_u32())
+    s.starts.insert(key, list)
+    s.patterns.push(low)
+    s.units.push(unit)
+    s.strong.push(strong)
+    s.counting.push(counts_up(bytes, if unit == UNIT_WIDE { 1 } else { 0 }, if unit == UNIT_BYTE { 1 } else { 2 }) && (unit == UNIT_BYTE || unit == UNIT_WIDE || unit == UNIT_WIDE_BACK))
+}
+
+/// Whether the byte at `at`, in the way in which a pattern is written, is a letter: then the word goes on.
+@inline(never)
+priv fn letter_at(d: [u8], at: i64, unit: u8) -> bool {
+    if at < 0 || at.to_u64() + 1 >= d.len() + (if unit == UNIT_BYTE { 1 } else { 0 }) {
+        return false
+    }
+    let i = at.to_u64()
+    if unit == UNIT_BYTE {
+        return is_letter(d[i])
+    }
+    if unit == UNIT_WIDE {
+        return d[i] == 0 && is_letter(d[i + 1])
+    }
+    if unit == UNIT_WIDE_BACK {
+        return d[i + 1] == 0 && is_letter(d[i])
+    }
+    hex_number(d[i..i + 2]) is .Some(v) && is_letter(v.to_u8())
+}
+
+/// A figure or a point before or behind a number makes another number of it.
+priv fn more_figures(d: [u8], at: u64) -> bool {
+    at < d.len() && (is_digit(d[at]) || d[at] == '.')
+}
+
+/// Whether a sign of thousands and a figure stand beside a number, before it or behind it: `250.00` in `1,250.00` and in `1'250.00`.
+priv fn is_behind_comma(d: [u8], comma: i64, step: i64) -> bool {
+    let other = comma + step
+    comma >= 0 && other >= 0 && comma.to_u64() < d.len() && other.to_u64() < d.len() && (d[comma.to_u64()] == ',' || d[comma.to_u64()] == '\'' || d[comma.to_u64()] == 0x92) && is_digit(d[other.to_u64()])
+}
+
+/// Whether what stands at `from` is a part of a name behind its `/`, or a word of the syntax. Those are looked at one by one.
+priv fn is_syntax(d: [u8], from: u64, len: u64) -> bool {
+    let at = from
+    while at > 0 && !is_space(d[at - 1]) && !is_delimiter(d[at - 1]) {
+        at -= 1
+    }
+    if at > 0 && d[at - 1] == '/' {
+        return true
+    }
+    let end = from + len
+    while end < d.len() && !is_space(d[end]) && !is_delimiter(d[end]) {
+        end += 1
+    }
+    is_listed(d[at..end], "endobj stream endstream trailer startxref")
+}
+
+/// `syntax` says that names and words of PDF stand in the data, `drawn` that it is content whose letters are read with the pages,
+/// `raw` that it is no text: what stands beside the letters is no part of their word then.
+@inline(never)
+priv fn ByteSearch.finds(s: ByteSearch, d: [u8], syntax: bool, drawn: bool, raw: bool) -> bool {
+    if s.patterns.len() == 0 || d.len() < 6 {
+        return false
+    }
+    let key = four(0, small(d[0]), small(d[1]), small(d[2]))
+    for i in 3..d.len() {
+        key = (key << 8) | small(d[i]).to_u32()
+        if !s.quick[mixed_bits(key)] {
+            continue
+        }
+        let .Some(list) = s.starts.get_view(key) else { continue }
+        for index in list {
+            let p: [u8] = s.patterns[index.to_u64()].view_of()
+            let from = i - 3
+            if from + p.len() > d.len() {
+                continue
+            }
+            let same = for k in 4..p.len() {
+                if small(d[from + k]) != p[k] {
+                    break false
+                }
+            } else {
+                true
+            }
+            if !same || drawn && !s.strong[index.to_u64()] {
+                continue
+            }
+            let unit = s.units[index.to_u64()]
+            if unit == UNIT_WITHIN {
+                return true
+            }
+            let step: i64 = if unit == UNIT_BYTE { 1 } else { 2 }
+            if s.counting[index.to_u64()] && goes_on_counting(d, from, p.len(), step.to_u64(), if unit == UNIT_WIDE { 1 } else { 0 }) {
+                continue
+            }
+            if !(raw && s.strong[index.to_u64()]) && (letter_at(p, 0, unit) && letter_at(d, from.to_i64() - step, unit) || letter_at(p, p.len().to_i64() - step, unit) && letter_at(d, (from + p.len()).to_i64(), unit)) {
+                continue
+            }
+            if !(syntax && is_syntax(d, from, p.len())) && !(is_digit(p[0]) && from > 0 && (more_figures(d, from - 1) || is_behind_comma(d, from.to_i64() - 1, -1))) && !(is_digit(p[p.len() - 1]) && (more_figures(d, from + p.len()) || is_behind_comma(d, (from + p.len()).to_i64(), 1))) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Whether each letter is the next after the one before it; they stand at `from` and every `step` bytes behind.
+@inline(never)
+priv fn counts_up(d: [u8], from: u64, step: u64) -> bool {
+    let i = from + step
+    while i < d.len() {
+        if d[i].to_u32() != d[i - step].to_u32() + 1 {
+            return false
+        }
+        i += step
+    }
+    true
+}
+
+/// Whether the byte before or behind letters that count up goes on with it.
+priv fn goes_on_counting(d: [u8], from: u64, len: u64, step: u64, off: u64) -> bool {
+    let first = from + off
+    let last = from + len - step + off
+    first >= step && d[first - step].to_u32() + 1 == d[first].to_u32() || last + step < d.len() && d[last + step].to_u32() == d[last].to_u32() + 1
+}
+
+priv fn turned_bytes(d: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i = d.len()
+    while i > 0 {
+        i -= 1
+        out.push(d[i])
+    }
+    out
+}
+
+/// A text in the ways in which files hold it.
+@inline(never)
+priv fn ByteSearch.add_text(mut s: ByteSearch, text: str) {
+    let plain = std.bytes.of_str(text)
+    // Latin letters in one byte each, and all in two, both ways round
+    let latin: Vec<u8> = []
+    let wide: Vec<u8> = []
+    let wide_back: Vec<u8> = []
+    let fits = true
+    for c in text.chars() {
+        let v: u32 = c
+        fits = fits && v < 256
+        latin.push((v & 255).to_u8())
+        if v < 0x10000 {
+            wide.push((v >> 8).to_u8())
+            wide.push((v & 255).to_u8())
+            wide_back.push((v & 255).to_u8())
+            wide_back.push((v >> 8).to_u8())
+        }
+    }
+    let parted = for b in plain {
+        if b < 0x80 && !is_letter_or_digit(b) {
+            break true
+        }
+    } else {
+        false
+    }
+    let strong = plain.len() > 0 && (is_digit(plain[0]) || parted)
+    let forms: Vec<(Vec<u8>, u8)> = [(plain.view_of().to_vec(), UNIT_BYTE), (wide, UNIT_WIDE), (wide_back, UNIT_WIDE_BACK)]
+    if fits {
+        forms.push((latin, UNIT_BYTE))
+    }
+    for form in forms {
+        s.add(form.0.view_of(), form.1, strong)
+        s.add(turned_bytes(form.0.view_of()).view_of(), if form.1 == UNIT_WIDE { UNIT_WIDE_BACK } else if form.1 == UNIT_WIDE_BACK { UNIT_WIDE } else { UNIT_BYTE }, strong)
+        let digits: Vec<u8> = []
+        for b in form.0 {
+            let set = "0123456789abcdef"
+            digits.push(set.byte((b >> 4).to_u64()))
+            digits.push(set.byte((b & 15).to_u64()))
+        }
+        s.add(digits.view_of(), if form.1 == UNIT_BYTE { UNIT_HEX } else { UNIT_BYTE }, true)
+    }
+    let coded = text.replace(" ", "%20")
+    s.add(std.bytes.of_str(coded).view_of(), UNIT_BYTE, strong)
+    let joined = text.replace(" ", "+")
+    s.add(std.bytes.of_str(joined).view_of(), UNIT_BYTE, strong)
+    // in base 64 the same letters look different by where they begin in a group of three; those at the ends depend on others
+    for skip in 0u64..3 {
+        if plain.len() >= skip + 6 {
+            let from = skip
+            let to = from + (plain.len() - from) / 3 * 3
+            s.add_exact(base64_of(plain.view_of()[from..to]).view_of())
+        }
+    }
+}
+
+priv fn base64_of(d: [u8]) -> Vec<u8> {
+    let set = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 3 <= d.len() {
+        let v = d[i].to_u64() << 16 | d[i + 1].to_u64() << 8 | d[i + 2].to_u64()
+        for k in 0u64..4 {
+            out.push(set.byte((v >> (18 - 6 * k).to_u32()) & 63))
+        }
+        i += 3
+    }
+    out
+}
+
+/// The same for bytes that are what they are to the letter, and stand inside others.
+priv fn ByteSearch.add_exact(mut s: ByteSearch, bytes: [u8]) {
+    s.add(bytes, UNIT_WITHIN, true)
+}
+
+/// Where something was found, in words that do not say what.
+pub struct ProofResult {
+    found: Vec<str> = []
+    /// Of the first of these that is on a page: which text it is, the page, and its box.
+    place: Option<(u64, u64, Box4)> = Option.None
+    /// The middle of each letter with which a text can still be read on a page.
+    left: Vec<PageArea> = []
+    /// Pages on which single words of a removed text still stand.
+    words_on: Vec<u64> = []
+    words: u64 = 0
+    /// Longer words in which a removed text or a word of it stands, and their pages.
+    inside: u64 = 0
+    inside_on: Vec<u64> = []
+    /// Texts whose two halves stand near each other: the page of the first.
+    halves_on: Vec<u64> = []
+    halves: u64 = 0
+    /// What stands in bookmarks, notes and other texts beside the pages.
+    outside: OutsideRest = OutsideRest {}
+    /// Names in a spelling without accents that was not asked for.
+    spelled: u64 = 0
+    spelled_on: Vec<u64> = []
+    /// Surnames of names to remove by themselves, and their pages.
+    alone: u64 = 0
+    alone_on: Vec<u64> = []
+    /// Names that can be somebody of the list: why, which text, and on which page.
+    doubts: Vec<(u8, u32, u64)> = []
+    /// Names whose first name and surname are each the name of some part of the file, such as an ink.
+    in_names: u64 = 0
+    /// Drawings that have both words of a name in different lines or cells.
+    drawn: u64 = 0
+    /// Objects that nothing leads to.
+    loose: Vec<u32> = []
+}
+
+/// A number in the groups of figures in which it was written.
+priv struct NumberGroups {
+    whole: u64
+    groups: Vec<u64>
+}
+
+/// What is looked for: the texts, and the words that they are made of.
+pub struct ProofTexts {
+    whole: Wanted
+    words: Wanted = Wanted {}
+    spelled: Wanted = Wanted {}
+    bytes: ByteSearch = ByteSearch {}
+    /// The same without those that count up, such as 123456789: the tables of a font are full of them.
+    uncounted: ByteSearch = ByteSearch {}
+    numbers: Vec<NumberGroups> = []
+    /// By the last eleven bits of a number, whether it can be one of those.
+    likely: Vec<bool> = []
+    vocabulary: Vocabulary
+    /// So many letters has the shortest text: less than so many bytes say none.
+    least: u64 = 1000000
+    /// By two bytes: whether a text can begin with them. Pixels can be letters for as long as a picture is large.
+    pairs: Vec<bool> = []
+}
+
+/// Makes ready what the proof looks for. `texts` are those that were removed as they were written.
+pub fn proof_texts(move whole: Wanted, texts: Vec<str>) -> ProofTexts {
+    let p = ProofTexts { whole: move whole, vocabulary: Vocabulary.new() }
+    p.likely = Vec.filled(2048, false)
+    p.pairs = Vec.filled(65_536, false)
+    let begun: Map<u64, bool> = []
+    for t in p.whole.texts {
+        let first = t.letters[0]
+        // one letter can be written for two, as in "ß"
+        p.least = std.num.min(p.least, (t.letters.len() + 1) / 2)
+        // many names begin with the same two letters
+        let two = first.to_u64() << 32 | (if t.letters.len() > 1 { t.letters[1].to_u64() } else { 0xffffffff })
+        if begun.contains(two) {
+            continue
+        }
+        begun.insert(two, true)
+        for b in 0u32..256 {
+            let sign = b < 128 && is_no_letter(b)
+            if t.letters.len() == 1 || sign || small(b.to_u8()).to_u32() == t.letters[1] {
+                for a in 32u32..127 {
+                    if small(a.to_u8()).to_u32() == first {
+                        p.pairs[(a << 8 | b).to_u64()] = true
+                    }
+                }
+            }
+        }
+    }
+    for text in texts {
+        p.bytes.add_text(text)
+        p.add_number(text)
+        let letters: str = ""
+        let words: Vec<str> = []
+        let word: str = ""
+        for c in text.chars() {
+            let v: u32 = c
+            if is_no_letter(v) {
+                if word.len() > 0 {
+                    words.push(std.mem.replace(mut word, ""))
+                }
+            } else {
+                letters.push_char(c)
+                word.push_char(c)
+            }
+        }
+        if word.len() > 0 {
+            words.push(word)
+        }
+        p.bytes.add_text(letters)
+        if !counts_up(std.bytes.of_str(text).view_of(), 0, 1) {
+            p.uncounted.add_text(text)
+        }
+        if !counts_up(std.bytes.of_str(letters).view_of(), 0, 1) {
+            p.uncounted.add_text(letters)
+        }
+        if words.len() > 1 {
+            for one in words {
+                // initials and small words stand everywhere
+                if one.char_count() >= 3 {
+                    let _ = p.words.add(std.bytes.of_str(one).view_of(), "", 0)
+                }
+            }
+        }
+    }
+    p
+}
+
+/// Whether data is a font by how it begins.
+priv fn is_font_data(d: [u8]) -> bool {
+    d.len() > 4 && (d[0] == 0 && d[1] == 1 && d[2] == 0 && d[3] == 0 || d.starts_with(b"OTTO") || d.starts_with(b"true") || d.starts_with(b"ttcf") || d.starts_with(b"%!") || d[0] == 1 && d[1] == 0 && d[2] >= 4 && d[3] >= 1 && d[3] <= 4)
+}
+
+/// Keeps a text that is a number, to be found among numbers: `123-45-6789` as 123456789 and as 123 45 6789. Short ones stand
+/// among coordinates by chance.
+priv fn ProofTexts.add_number(mut p: ProofTexts, text: str) {
+    let whole: u64 = 0
+    let count: u64 = 0
+    let groups: Vec<u64> = []
+    let open = false
+    for b in std.bytes.of_str(text) {
+        if is_digit(b) {
+            if !open {
+                groups.push(0)
+            }
+            open = true
+            count += 1
+            if count > 18 {
+                return
+            }
+            whole = 10 * whole + (b - '0').to_u64()
+            groups[groups.len() - 1] = 10 * groups[groups.len() - 1] + (b - '0').to_u64()
+        } else if is_letter(b) || b >= 0x80 {
+            return
+        } else {
+            open = false
+        }
+    }
+    if whole < 1_000_000 {
+        return
+    }
+    if groups.len() < 2 || groups.len() == 2 && count < 10 || count < 8 {
+        groups.clear()
+    } else {
+        p.likely[groups[groups.len() - 1] & 2047] = true
+    }
+    p.likely[whole & 2047] = true
+    p.numbers.push(NumberGroups { whole, groups })
+}
+
+// ---- Text in the syntax of PDF ----
+
+/// A text while it is read. Strings wait until it is known whether an operator shows them: then those of a line belong together.
+priv struct SyntaxReader {
+    /// The strings that wait, one behind the other, and where each begins.
+    held: Vec<u8> = []
+    pieces: Vec<u64> = []
+    /// What a line of content shows, as the bytes of its strings.
+    line: Vec<u8> = []
+    /// The numbers read last, each at its count modulo eight.
+    recent: [u64; 8] = [0u64; 8]
+    count: u64 = 0
+    /// Inside the list of `/Differences`, whose names are those of glyphs.
+    glyphs: bool = false
+    /// What was found, in words of ours; empty as long as nothing was.
+    found: str = ""
+}
+
+/// Whether some bytes that are a text say something that was removed: as they are, in the encodings of text strings, backwards.
+@inline(never)
+priv fn ProofTexts.says(t: ProofTexts, bytes: [u8]) -> bool {
+    if bytes.len() == 0 || bytes.len() < t.least {
+        return false
+    }
+    // with a zero for each letter every letter would be a word
+    let wide = bytes[0] >= 0xfe || bytes.len() >= 2 && (bytes[0] == 0 || bytes[1] == 0)
+    if t.bytes.finds(bytes, false, false, false) || !wide && t.whole.is_in(bytes) {
+        return true
+    }
+    let text = whole_text(bytes)
+    if t.whole.is_in(std.bytes.of_str(text).view_of()) {
+        return true
+    }
+    if bytes.len() >= 4 && bytes[1] == 0 && bytes[3] == 0 || bytes[0] == 0xff {
+        // UTF-16 the other way round
+        let turned: Vec<u8> = [0xfe, 0xff]
+        let i: u64 = if bytes[0] == 0xff { 2 } else { 0 }
+        while i + 1 < bytes.len() {
+            turned.push(bytes[i + 1])
+            turned.push(bytes[i])
+            i += 2
+        }
+        if t.whole.is_in(std.bytes.of_str(whole_text(turned.view_of())).view_of()) {
+            return true
+        }
+    }
+    let back: str = ""
+    let letters: Vec<std.text.Char> = []
+    for c in text.chars() {
+        letters.push(c)
+    }
+    while (try letters.pop()).ok() is .Some(c) {
+        back.push_char(c)
+    }
+    t.whole.is_in(std.bytes.of_str(back).view_of())
+}
+
+/// A text string of any length.
+pub fn whole_text(bytes: [u8]) -> str {
+    text_up_to(bytes, std.num.max(bytes.len(), 4))
+}
+
+/// So many thousandths of the size between two words are the room between two cells of a line.
+const CELL_KERN: u64 = 1500
+
+/// Takes a number, with those before it.
+priv fn SyntaxReader.number(mut s: SyntaxReader, t: ProofTexts, v: u64) {
+    s.recent[s.count & 7] = v
+    s.count += 1
+    if !t.likely[v & 2047] {
+        return
+    }
+    for n in t.numbers {
+        let k = n.groups.len()
+        if n.whole == v || k > 0 && k <= std.num.min(s.count, 8) && n.groups[k - 1] == v && (for i in 0..k {
+            if s.recent[(s.count - k + i) & 7] != n.groups[i] {
+                break false
+            }
+        } else {
+            true
+        }) {
+            s.found = "numbers of the file"
+        }
+    }
+}
+
+/// The value of a text that is nothing but figures.
+priv fn plain_figures(text: [u8]) -> Option<u64> {
+    if text.len() == 0 || text.len() > 18 {
+        return .None
+    }
+    let v: u64 = 0
+    for b in text {
+        if !is_digit(b) {
+            return .None
+        }
+        v = 10 * v + (b - '0').to_u64()
+    }
+    .Some(v)
+}
+
+/// The strings that waited were not shown: each is a text by itself.
+priv fn SyntaxReader.let_go(mut s: SyntaxReader, t: ProofTexts) {
+    if s.pieces.len() == 0 {
+        return
+    }
+    for k in 0..s.pieces.len() {
+        let to = if k + 1 < s.pieces.len() { s.pieces[k + 1] } else { s.held.len() }
+        let one: [u8] = s.held.view_of()[s.pieces[k]..to]
+        if s.found.len() == 0 && !is_listed(one, SPOKEN_TEXTS) && t.says(one) {
+            s.found = "a text of the file"
+        }
+        if plain_figures(one) is .Some(v) {
+            s.number(t, v)
+        }
+    }
+    s.held.clear()
+    s.pieces.clear()
+}
+
+/// A line of content ends. `singly` says that its letters are not read with a page, so that single words count too.
+priv fn SyntaxReader.end_line(mut s: SyntaxReader, t: ProofTexts, singly: bool) {
+    if s.line.len() > 0 && s.found.len() == 0 && (t.bytes.finds(s.line.view_of(), false, true, false) || singly && t.says(s.line.view_of())) {
+        s.found = "content"
+    }
+    s.line.clear()
+}
+
+/// Reads a text in the syntax of PDF, or of PostScript, which is much the same: what in it says something that was removed, in
+/// words of ours; empty for nothing.
+@inline(never)
+priv fn ProofTexts.read_syntax(t: ProofTexts, d: [u8], singly: bool) -> str {
+    let s = SyntaxReader {}
+    let name: Vec<u8> = []
+    // the name right before one: two inks can be somebody's together
+    let before: Vec<u8> = []
+    let i: u64 = 0
+    while i < d.len() && s.found.len() == 0 {
+        let c = d[i]
+        if c != '/' && !is_space(c) {
+            before.clear()
+        }
+        if is_space(c) {
+            i += 1
+        } else if c == '(' {
+            s.pieces.push(s.held.len())
+            i = std.num.max(read_literal(d, i + 1, StringRules { keep_escaped: true, normalise_eol: false }, mut s.held).end, i + 1)
+        } else if c == '<' && at(d, i + 1) != '<' {
+            s.pieces.push(s.held.len())
+            i = std.num.max(read_hex(d, i + 1, true, mut s.held).end, i + 1)
+        } else if c == '[' {
+            i += 1
+        } else if c == ']' {
+            s.glyphs = false
+            i += 1
+        } else if is_digit(c) || c == '-' || c == '+' || c == '.' {
+            // coordinates come by the million: only whole numbers are looked at
+            let to = i + 1
+            let v: u64 = if is_digit(c) { (c - '0').to_u64() } else { 0 }
+            let figures: u64 = if is_digit(c) { 1 } else { 0 }
+            while to < d.len() && is_digit(d[to]) {
+                figures += 1
+                if figures <= 18 {
+                    v = 10 * v + (d[to] - '0').to_u64()
+                }
+                to += 1
+            }
+            let whole = c != '.' && figures > 0 && figures <= 18
+            if to < d.len() && d[to] == '.' {
+                to += 1
+                while to < d.len() && is_digit(d[to]) {
+                    whole = whole && d[to] == '0'
+                    to += 1
+                }
+            }
+            if c == '-' && v > 180 && s.pieces.len() > 0 {
+                // as wide as a blank; and as wide as the room between two cells, of which the page says whether they are one name
+                s.held.push(if v >= CELL_KERN && !singly { '\n' } else { ' ' })
+            }
+            if whole {
+                s.number(t, v)
+            }
+            i = to
+        } else if c == '/' {
+            s.let_go(t)
+            name.clear()
+            i = std.num.max(read_name(d, i + 1, mut name), i + 1)
+            if t.vocabulary.has(name.view_of()) {
+                s.glyphs = same_bytes(name.view_of(), "Differences")
+                continue
+            }
+            if t.says(name.view_of()) {
+                let text: Vec<u8> = []
+                let glyph = s.glyphs && (glyph_text(name.view_of(), true, mut text) || glyph_text(name.view_of(), false, mut text))
+                if !glyph && !is_plain_face(name.view_of()) {
+                    s.found = "a name of the file"
+                }
+            }
+            if before.len() > 0 && !s.glyphs {
+                before.push(' ')
+                before.push_bytes(name.view_of())
+                if t.whole.is_in(before.view_of()) {
+                    s.found = "names of the file"
+                }
+            }
+            before = name.clone()
+            if plain_figures(name.view_of()) is .Some(v) {
+                s.number(t, v)
+            }
+        } else if c == '%' {
+            let end = line_end(d, i)
+            if t.says(d[i + 1..end]) {
+                s.found = "a remark in the file"
+            }
+            i = std.num.max(end, i + 1)
+        } else if is_delimiter(c) {
+            s.let_go(t)
+            // the second half of `<<` begins no string
+            i += if c == '<' { 2 } else { 1 }
+        } else {
+            let end = std.num.max(keyword_end(d, i), i + 1)
+            let word: [u8] = d[i..end]
+            i = end
+            let first = word[0]
+            let second = if word.len() == 2 { word[1] } else { 0 }
+            if first == 'T' && (second == 'j' || second == 'J') || word.len() == 1 && (first == 39 || first == 34) {
+                s.line.push_bytes(s.held.view_of())
+                s.held.clear()
+                s.pieces.clear()
+                continue
+            }
+            s.let_go(t)
+            if first == 'T' && (second == 'd' || second == 'D' || second == 'm' || second == '*') || second == 'T' && (first == 'B' || first == 'E') {
+                s.end_line(t, singly)
+            } else if word.len() > 2 && !t.vocabulary.has(word) && t.says(word) {
+                s.found = "a word of the file"
+            }
+        }
+    }
+    s.let_go(t)
+    s.end_line(t, singly)
+    s.found
+}
+
+/// Whether some data is text: nearly all of its beginning can be read.
+priv fn is_written(d: [u8]) -> bool {
+    let n = std.num.min(d.len(), 2000)
+    let good: u64 = 0
+    for b in d[..n] {
+        good += if b >= 32 && b < 127 || is_space(b) && b != 0 { 1 } else { 0 }
+    }
+    10 * good >= 9 * n
+}
+
+/// Runs of letters in other data are looked at from this length on: in shorter ones a short word stands by chance.
+const LEAST_RUN: u64 = 12
+
+/// Whether data that is no text has runs of letters that say something that was removed, one byte or two for each.
+@inline(never)
+priv fn ProofTexts.read_runs(t: ProofTexts, d: [u8]) -> bool {
+    // plain, and with a zero before or behind each letter
+    for step in 1u64..3 {
+        for first in 0..step {
+            // in a run every twelfth letter is one: only there it is worth looking around
+            let i = first + (LEAST_RUN - 1) * step
+            while i < d.len() {
+                if !is_run_letter(d, i, step) {
+                    i += LEAST_RUN * step
+                    continue
+                }
+                let from = i
+                while from >= step && is_run_letter(d, from - step, step) {
+                    from -= step
+                }
+                let to = i + step
+                while to < d.len() && is_run_letter(d, to, step) {
+                    to += step
+                }
+                if (to - from) / step >= LEAST_RUN && t.reads_run(d, from, to, step) {
+                    return true
+                }
+                i = to + LEAST_RUN * step
+            }
+        }
+    }
+    false
+}
+
+@inline
+priv fn is_run_letter(d: [u8], i: u64, step: u64) -> bool {
+    d[i] >= 32 && d[i] < 127 && (step == 1 || i + 1 < d.len() && d[i + 1] == 0)
+}
+
+/// Whether one run says something; letters that count up for as long as a run are none.
+priv fn ProofTexts.reads_run(t: ProofTexts, d: [u8], from: u64, to: u64, step: u64) -> bool {
+    let begins = false
+    let i = from
+    while i < to && !begins {
+        begins = t.pairs[d[i].to_u64() << 8 | (if i + step < to { d[i + step].to_u64() } else { 32 })]
+        i += step
+    }
+    if !begins {
+        return false
+    }
+    let run: Vec<u8> = []
+    let up: u64 = 0
+    i = from
+    while i < to {
+        up = if i > from && d[i].to_u32() == d[i - step].to_u32() + 1 { up + 1 } else { 1 }
+        run.push(d[i])
+        if up >= LEAST_RUN {
+            run.truncate(run.len() - std.num.min(up, run.len()))
+            run.push(' ')
+            up = 0
+            // the rest of it goes on from here
+            while i + step < to && d[i + step].to_u32() == d[i].to_u32() + 1 {
+                i += step
+            }
+        }
+        i += step
+    }
+    t.whole.is_in_data(run.view_of())
+}
+
+@inline(never)
+priv fn not_searched() -> PdfError {
+    PdfError.new(.LimitExceeded, "nothing was written: the new file is more than is read, so nobody can say that the texts are gone from all of it")
+}
+
+/// The objects that the trailer names.
+priv fn Document.root_numbers(doc: Document) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for h in [doc.root, doc.info, doc.encrypt] {
+        doc.objs.add_references(h, 0, mut out)
+    }
+    out
+}
+
+/// The numbers of all objects that a value names.
+@inline(never)
+priv fn Objects.add_references(o: Objects, h: u32, depth: u64, mut out: Vec<u32>) {
+    if depth > 200 {
+        return
+    }
+    match o.kind(h) {
+        .Ref => out.push(o.node(h).a)
+        .Array => {
+            for i in 0..o.array_len(h) {
+                o.add_references(o.item(h, i), depth + 1, mut out)
+            }
+        }
+        .Dict | .Stream => {
+            for i in 0..o.dict_len(h) {
+                o.add_references(o.dict_value(h, i), depth + 1, mut out)
+            }
+        }
+        _ => ()
+    }
+}
+
+/// Notes the names in the syntax of a file that are none of its format's.
+@inline(never)
+priv fn ProofTexts.note_names(t: ProofTexts, d: [u8], mut named: Map<u64, bool>) {
+    if t.whole.people.len() == 0 {
+        return
+    }
+    let name: Vec<u8> = []
+    let i: u64 = 0
+    while i < d.len() {
+        if d[i] != '/' {
+            i += 1
+            continue
+        }
+        name.clear()
+        i = std.num.max(read_name(d, i + 1, mut name), i + 1)
+        if name.len() > 1 && name.len() < 100 && !t.vocabulary.has(name.view_of()) {
+            named.insert(letters_number(folded_letters(name.view_of()).view_of()), true)
+        }
+    }
+}
+
+/// Searches a finished file; its bytes come back in `data`. `bare` are boxes in which nothing may stand, `marked` those of marks.
+pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageArea>, marked: Vec<PageArea>, covered: bool) -> ProofResult fails { PdfError } {
+    let out = ProofResult {}
+    if texts.bytes.finds(data.view_of(), true, false, false) {
+        out.found.push("the bytes of the file")
+    }
+    let doc = Document.empty()
+    let opened = try open_document(std.mem.take(mut data), .None, pii_rules(Rules.better()), mut doc)
+    if opened is .Err(_) {
+        fail PdfError.new(.Internal, "the new file cannot be read again")
+    }
+    doc.says = true
+    let tags = tag_texts(mut doc)
+    let looks = GlyphLooks {}
+    doc.work_left = std.num.max(doc.work_left, LEAST_WORK) * REDACT_WORK
+    let tree = doc.page_tree()
+    if doc.scanned || tree.pages.len() != pages {
+        fail PdfError.new(.Internal, "the new file is not what it should be")
+    }
+    let store = FontStore.new()
+    let ends = PageEnds {}
+    let covering = CoverWork {}
+    let parts = if texts.whole.parts.len() > 0 { texts.whole.parts[0].clone() } else { texts.whole.half_index() }
+    let last_halves = HalvesBefore {}
+    let breaks = TextBreaks {}
+    // the content that is read with its page, by object
+    let read_there: Map<u32, bool> = []
+    for i in 0..tree.pages.len() {
+        let content = doc.objs.lookup(tree.pages[i].dict, "Contents")
+        let list = doc.resolve(content)
+        for k in 0..doc.objs.array_len(list) + 1 {
+            let one = doc.objs.node(if k == 0 { content } else { doc.objs.item(list, k - 1) })
+            if one.kind == .Ref {
+                read_there.insert(one.a, true)
+            }
+        }
+        let page = read_page(mut doc, mut store, tree.pages[i])
+        if page.failed is .Some(e) {
+            fail e.clone()
+        }
+        if page.limit || doc.work_left == 0 {
+            fail not_searched()
+        }
+        let marks: Vec<Box4> = []
+        for m in marked {
+            if m.page == i {
+                marks.push(m.box)
+            }
+        }
+        let lines = line_runs(page.chars.view_of())
+        let orders = marked_orders(page, lines, marks)
+        let spans = said_spans(page, tags, tree.pages[i].dict)
+        let whole = true
+        let readings = readings_of(page, spans, mut looks, mut doc, store, mut whole)
+        if !whole {
+            fail not_searched()
+        }
+        let new = page_ends(page, lines, orders.texts)
+        for one in readings {
+            new.add_reading(one)
+        }
+        let old = std.mem.replace(mut ends, new)
+        let over = false
+        texts.whole.over_pages(old, ends) { _which, _first, _second => over = true }
+        if over {
+            out.found.push("pages $i and ${i + 1}, over the end of the page")
+        }
+        let halves = texts.whole.halves_of(parts, page, lines, [], marks)
+        let near: Map<u64, bool> = []
+        last_halves.next_page(i, move halves) { first, _second, page, _sure => near.insert((i - page) << 32 | first.owners[0].to_u64(), true) }
+        for one in breaks.next_page(texts.whole, page, i, orders.texts, ends, marks) {
+            if !(for d in out.doubts { if d.0 == DOUBT_HALVES && d.1 == one.source && d.2 == i + 1 { break true } } else { false }) {
+                out.doubts.push((DOUBT_HALVES, one.source, i + 1))
+            }
+        }
+        if near.len() > 0 {
+            out.halves += near.len()
+            out.halves_on.push(i + 1)
+        }
+        orders.part_at(page, marks.clone())
+        orders.read(page)
+        let said = false
+        let told: Vec<u32> = []
+        let which: Vec<u32> = []
+        for v in texts.whole.on_readings(page, orders, spans, readings, mut told) {
+            said = said || v != 0
+            which.push(v)
+        }
+        for t in told {
+            said = said || t != 0
+        }
+        for k in 0..(if said { std.num.min(which.len(), page.chars.len()) } else { 0 }) {
+            if which[k] != 0 && !is_blank(char_text(page, k)) {
+                let b = letter_box(page.chars[k])
+                let (w, h) = (0.4 * (b.x1 - b.x0), 0.4 * (b.y1 - b.y0))
+                out.left.push(PageArea { page: i, box: Box4 { x0: b.x0 + w, y0: b.y0 + h, x1: b.x1 - w, y1: b.y1 - h } })
+            }
+        }
+        let where: Option<(u64, Box4)> = .None
+        for list in [which, told] {
+            // the letters of the first one that follow each other
+            let last: u64 = 0
+            for k in 0..std.num.min(list.len(), page.chars.len()) {
+                if list[k] == 0 {
+                    continue
+                }
+                if where is .Some(w) {
+                    if w.0 + 1 == list[k].to_u64() && k == last + 1 {
+                        where = .Some((w.0, union_of(w.1, letter_box(page.chars[k]))))
+                        last = k
+                    }
+                } else {
+                    where = .Some((list[k].to_u64() - 1, letter_box(page.chars[k])))
+                    last = k
+                }
+            }
+        }
+        if marks.len() > 0 && !said {
+            said = texts.whole.is_among_marks(page, orders, mut where)
+        }
+        if out.place is .None && where is .Some(w) {
+            out.place = .Some((w.0, i, w.1))
+        }
+        if said {
+            out.found.push("page ${i + 1}")
+        }
+        let areas: Vec<Box4> = []
+        let moved = false
+        for a in bare {
+            if a.page == i {
+                areas.push(a.box)
+                moved = moved || a.moved
+            }
+        }
+        if areas.len() > 0 && left_in_areas(mut doc, mut store, page, areas, marks, moved, 0) is .Some(what) {
+            out.found.push("page ${i + 1}, in an area: $what")
+        }
+        if covered && left_under_covers(mut doc, page, i, marks, mut covering) is .Some(what) {
+            out.found.push("page ${i + 1}, under something opaque: $what")
+        }
+        let inside = texts.whole.inside_on_page(page, orders, 3) + texts.words.inside_on_page(page, orders, 4)
+        if inside > 0 {
+            out.inside += inside
+            out.inside_on.push(i + 1)
+        }
+        for d in texts.whole.doubts_on(page, orders) {
+            out.doubts.push((d.0, d.1, i + 1))
+        }
+        if texts.spelled.texts.len() > 0 {
+            let before: u32 = 0
+            let count: u64 = 0
+            for v in texts.spelled.on_part(page, orders, false) {
+                count += if v != 0 && v != before { 1 } else { 0 }
+                before = v
+            }
+            if count > 0 {
+                out.spelled += count
+                out.spelled_on.push(i + 1)
+            }
+        }
+        // surnames by themselves, each place once, whatever the order in which it was read
+        let lone: Map<u32, bool> = []
+        let places = texts.whole.alone_on(page, orders, mut lone)
+        if places.len() > 0 {
+            out.alone += places.len()
+            out.alone_on.push(i + 1)
+            let known: Map<u32, bool> = []
+            for one in places {
+                if !known.contains(one.1) {
+                    known.insert(one.1, true)
+                    out.doubts.push((DOUBT_ALONE, one.1, i + 1))
+                }
+            }
+        }
+        if texts.words.texts.len() > 0 {
+            let before: u32 = 0
+            let any = false
+            let found = texts.words.on_page(page, orders)
+            for k in 0..found.len() {
+                // what was told as a surname is no word once more
+                let v = if lone.contains(k.to_u32()) { 0 } else { found[k] }
+                if v != 0 && v != before {
+                    out.words += 1
+                    any = true
+                }
+                before = v
+            }
+            let l = TextLetters {}
+            orders.letters_of(page, 1, mut l)
+            let more = texts.whole.count_endings(l)
+            if orders.turned {
+                let stuck: u64 = 0
+                for k in 0..orders.lists.len() {
+                    orders.letters_of(page, k, mut l)
+                    stuck = std.num.max(stuck, texts.whole.count_stuck(l))
+                }
+                more += stuck
+            }
+            out.words += more
+            if any || more > 0 {
+                out.words_on.push(i + 1)
+            }
+        }
+    }
+    let all = true
+    for j in joined_texts(mut doc, tree, mut all) {
+        if j.says(texts.whole) {
+            out.found.push(if j.kind == JOINED_LABEL { "the label of a page" } else if j.kind == JOINED_FIELD { "the full name of a field" } else if j.kind == JOINED_CHOICE { "a choice of a field" } else { "a note" })
+            break
+        }
+    }
+    out.outside = outside_rest(mut doc, tree, texts.whole, texts.words, mut all)
+    if !all {
+        fail not_searched()
+    }
+    // every stream, whether anything leads to it or not; and where each lies, for what is between them
+    let streams: Vec<(u64, u64)> = []
+    // what each object leads to, in one list, and where each begins in it
+    let leads: Vec<u32> = []
+    let begins: Vec<u64> = [0]
+    // the names of the parts of the file that no format knows
+    let named: Map<u64, bool> = []
+    let roots = doc.root_numbers()
+    for num in 1..doc.xref.len() {
+        begins.push(leads.len())
+        if doc.xref[num].kind != ENTRY_AT && doc.xref[num].kind != ENTRY_PACKED {
+            continue
+        }
+        let scanned = doc.scanned
+        let mark = doc.pass_by()
+        let h = doc.load(num)
+        doc.objs.add_references(h, 0, mut leads)
+        let type = doc.get(h, "Type")
+        if doc.objs.is_name(type, "ObjStm") || doc.objs.is_name(type, "XRef") || doc.objs.is_null(h) {
+            roots.push(num.to_u32())
+        }
+        if doc.xref[num].kind != ENTRY_AT {
+            doc.let_go(mark, scanned)
+            continue
+        }
+        if doc.objs.stream_data(h) is .Some(place) {
+            streams.push((place.start, place.start + place.len))
+            let read = doc.decode_stream(h, doc.limits.stream)
+            // the samples of a large picture unpack to more than is read of anything else; they were counted when it was written, so that nothing stands
+            // behind them, and as text they are looked through as far as they are read
+            let picture = doc.objs.is_name(doc.get(h, "Subtype"), "Image")
+            if !picture && read.status & DECODE_LIMIT != 0 || doc.work_left == 0 {
+                fail not_searched()
+            }
+            // pictures in formats of their own are looked at as they are
+            let bytes: Vec<u8> = if read.status != 0 && read.data.len() == 0 { doc.raw_stream(h, place) } else { std.mem.take(mut read.data) }
+            let apart = false
+            if doc.objs.is_name(type, "ObjStm") {
+                texts.note_names(bytes.view_of(), mut named)
+            }
+            if texts.reads_stream(mut doc, mut store, h, bytes.view_of(), read_there.contains(num.to_u32()), mut apart) is .Some(what) {
+                out.found.push(what)
+            }
+            out.drawn += if apart { 1 } else { 0 }
+        }
+        doc.let_go(mark, scanned)
+    }
+    begins.push(leads.len())
+    // what was not loaded any more has not been looked at
+    if doc.work_left == 0 || doc.limit_hits > 0 || tags.cut || looks.cut {
+        fail not_searched()
+    }
+    let reached: Vec<bool> = Vec.filled(doc.xref.len(), false)
+    loop {
+        let .Some(num) = (try roots.pop()).ok() else { break }
+        let n = num.to_u64()
+        if n == 0 || n >= reached.len() || reached[n] {
+            continue
+        }
+        reached[n] = true
+        for k in begins[n]..begins[n + 1] {
+            roots.push(leads[k])
+        }
+    }
+    for num in 1..doc.xref.len() {
+        if !reached[num] && (doc.xref[num].kind == ENTRY_AT || doc.xref[num].kind == ENTRY_PACKED) {
+            out.loose.push(num.to_u32())
+        }
+    }
+    data = std.mem.take(mut doc.data)
+    let order = sorted_order(streams.len()) { a, b => streams[a].0 > streams[b].0 }
+    let rest: Vec<u8> = []
+    let from: u64 = 0
+    for k in order {
+        if streams[k].0 >= from {
+            rest.push_bytes(data.view_of()[from..streams[k].0])
+            rest.push('\n')
+            from = std.num.min(streams[k].1, data.len())
+        }
+    }
+    rest.push_bytes(data.view_of()[from..])
+    let said = texts.read_syntax(rest.view_of(), true)
+    if said.len() > 0 {
+        out.found.push(said)
+    }
+    texts.note_names(rest.view_of(), mut named)
+    let known: Map<u32, bool> = []
+    for p in texts.whole.people {
+        if p.given.len() > 1 && !known.contains(p.source) && named.contains(letters_number(p.given.view_of())) && named.contains(letters_number(p.last.view_of())) {
+            known.insert(p.source, true)
+            out.in_names += 1
+        }
+    }
+    out
+}
+
+/// The content of a page without the strings that it shows. Those are read with the page, where a word can stand in pieces:
+/// "(Rose) Tj" with "(nberg) Tj" behind it says no Rose. All others stay, as those of marked content do.
+@inline(never)
+priv fn without_shown(d: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    // the strings since the last operator, as places in `out`
+    let strings: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < d.len() {
+        let c = d[i]
+        let start = i
+        if c == '(' {
+            let deep: u64 = 0
+            while i < d.len() {
+                if d[i] == '\\' {
+                    i += 1
+                } else if d[i] == '(' {
+                    deep += 1
+                } else if d[i] == ')' {
+                    deep -= 1
+                    if deep == 0 {
+                        break
+                    }
+                }
+                i += 1
+            }
+            i = std.num.min(i + 1, d.len())
+            strings.push((out.len(), out.len() + i - start))
+        } else if c == '<' && i + 1 < d.len() && d[i + 1] != '<' {
+            while i < d.len() && d[i] != '>' {
+                i += 1
+            }
+            i = std.num.min(i + 1, d.len())
+            strings.push((out.len(), out.len() + i - start))
+        } else if c == '<' {
+            i += 2
+        } else if c == '%' {
+            while i < d.len() && d[i] != '\n' && d[i] != '\r' {
+                i += 1
+            }
+        } else if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == '\'' || c == '"' {
+            while i < d.len() && (d[i] >= 'A' && d[i] <= 'Z' || d[i] >= 'a' && d[i] <= 'z' || d[i] == '\'' || d[i] == '"' || d[i] == '*') {
+                i += 1
+            }
+            let word = d[start..i]
+            if word.len() == 2 && word[0] == 'T' && (word[1] == 'j' || word[1] == 'J') || word.len() == 1 && (c == '\'' || c == '"') {
+                for place in strings {
+                    let (from, to) = place
+                    for k in from..to {
+                        out[k] = ' '
+                    }
+                }
+            } else if word.len() == 2 && word[0] == 'I' && word[1] == 'D' {
+                // the data of a picture, up to its end
+                while i < d.len() && !(d[i - 1] <= ' ' && d[i] == 'E' && i + 1 < d.len() && d[i + 1] == 'I' && (i + 2 == d.len() || d[i + 2] <= ' ')) {
+                    i += 1
+                }
+            }
+            strings.clear()
+        } else if c == '/' {
+            i += 1
+            while i < d.len() && d[i] > ' ' && !(d[i] == '/' || d[i] == '(' || d[i] == '<' || d[i] == '>' || d[i] == '[' || d[i] == ']' || d[i] == '%') {
+                i += 1
+            }
+        } else {
+            i += 1
+        }
+        out.push_bytes(d[start..std.num.min(i, d.len())])
+    }
+    out
+}
+
+/// Searches one stream: what in it says something that was removed.
+@inline(never)
+priv fn ProofTexts.reads_stream(t: ProofTexts, mut doc: Document, mut store: FontStore, h: u32, d: [u8], read_there: bool, mut apart: bool) -> Option<str> {
+    // the strings of a page can have any bytes in them
+    if !read_there && !is_written(d) {
+        let font = is_font_data(d)
+        return if (if font { t.uncounted.finds(d, false, false, true) } else { t.bytes.finds(d, false, false, true) }) || !font && t.read_runs(d) || font && t.uncounted.patterns.len() > 0 && t.read_runs(d) { .Some("a stream of the file") } else { .None }
+    }
+    let said = t.read_syntax(d, !read_there)
+    if said.len() > 0 {
+        return .Some(said)
+    }
+    if t.bytes.finds(d, true, true, false) && (!read_there || t.bytes.finds(without_shown(d).view_of(), true, true, false)) {
+        return .Some("a stream of the file")
+    }
+    // content that brings its own fonts is read by itself, wherever it is used
+    let resources = doc.objs.lookup(h, "Resources")
+    if resources != 0 && std.bytes.find(d, 0, d.len(), b"BT") < d.len() {
+        let box = Box4 { x0: 0.0, y0: 0.0, x1: 1000.0, y1: 1000.0 }
+        let s = read_scene(mut doc, mut store, h, resources, Matrix.identity(), page_geometry(box, 0, doc.rules))
+        if s.page.failed is .Some(_) || s.page.limit {
+            return .Some("a drawing of the file that is too much to look into")
+        }
+        let orders = page_orders(s.page, line_runs(s.page.chars.view_of()))
+        for v in t.whole.on_part(s.page, orders, false) {
+            if v != 0 {
+                if t.whole.is_plainly_on(s.page, orders) {
+                    return .Some("a drawing of the file")
+                }
+                // two words of a name in different lines or cells: the page with its marks said that they are none
+                apart = true
+                break
+            }
+        }
+    }
+    .None
+}

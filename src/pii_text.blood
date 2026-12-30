@@ -1,0 +1,1483 @@
+// Text as the search for personal data reads it: one byte for each letter, digit or sign, plain ones for accents, odd blanks
+// and odd dashes, with the way back to where each stands. A page and a string of the file look the same from here on.
+//
+// Between words stands a blank; between parts of a line that are far apart, as cells are, a tab; between lines a line feed.
+// Letters set one by one in the boxes of a form are put together again (`MARK_COMB`).
+namespace pdfblood
+
+/// A letter that has no plain form, and any other sign that is not ASCII.
+pub const OTHER_LETTER: u8 = 0x80
+pub const OTHER_SIGN: u8 = 0x81
+
+pub const MARK_COMB: u8 = 1
+/// Nobody sees it.
+pub const MARK_UNSEEN: u8 = 2
+/// Its box says little about a line: the text is slanted.
+pub const MARK_SLANTED: u8 = 4
+
+/// A gap of this many heights of the line ends a cell. A blank is a quarter of it, and the widest ones of justified text are
+/// about one; the words of forms take the same measure for their labels.
+const CELL_GAP: f64 = 1.2
+/// Letters in the boxes of a form stand at most this many heights apart.
+const COMB_GAP: f64 = 3.0
+/// So many letters by themselves in a row are a comb.
+const COMB_LETTERS: u64 = 4
+
+@derive(Copy)
+pub struct SmallBox {
+    x0: f32
+    top: f32
+    x1: f32
+    bottom: f32
+}
+
+/// A part of a line without a wide gap: a cell, or a line of a column.
+@derive(Copy)
+pub struct PiiRun {
+    from: u32
+    to: u32
+    /// As its reader holds the page: along the line and down.
+    u0: f32
+    u1: f32
+    v0: f32
+    v1: f32
+    /// Which way it runs; only runs of one way are neighbours.
+    way: u8
+}
+
+pub struct PiiText {
+    norm: Vec<u8> = []
+    marks: Vec<u8> = []
+    /// Of each byte: where its character starts in `whole`, the text as it is.
+    spot: Vec<u32> = []
+    whole: Vec<u8> = []
+    /// On a page.
+    boxes: Vec<SmallBox> = []
+    /// In a string: which character it is.
+    number: Vec<u32> = []
+    runs: Vec<PiiRun> = []
+    /// The same page cell by cell (`by_cells`): of each byte, its place in the text by lines. Empty for that one.
+    home: Vec<u32> = []
+    /// The cells of a text by cells, in the order of the text. Some stand there twice: see `PiiCell.twin`.
+    cells: Vec<PiiCell> = []
+    rules: Rulings = Rulings {}
+    /// There was more than is taken.
+    cut: bool = false
+    /// Where the heads of two cells begin, which come after all others: there every word stands a second time.
+    heads: u32 = 0xffffffff
+    /// A number ends where its digits end, whatever stands behind it (`read_glued`).
+    loose: bool = false
+}
+
+/// The lines and edges that part a page into boxes: of level ones the height and both ends, sorted by height; of upright ones
+/// the place across and both ends, sorted by that.
+pub struct Rulings {
+    level: Vec<(f32, f32, f32)> = []
+    upright: Vec<(f32, f32, f32)> = []
+}
+
+/// The lines of a text that belong together: a cell of a table, a box of a form or a paragraph.
+@derive(Copy)
+pub struct PiiCell {
+    from: u32
+    to: u32
+    u0: f32
+    u1: f32
+    v0: f32
+    v1: f32
+    way: u8
+    /// The height of its first line.
+    height: f32
+    /// The same cell once more, with the words put together that its width has cut; `NO_CELL` when there are none.
+    twin: u32
+    /// It is such a second one, or a head put together of two cells, and has no place of its own.
+    made: bool
+}
+
+pub const NO_CELL: u32 = 0xffffffff
+
+/// Letters of one page that are searched: ten times what the smallest print puts on the largest sheet. A font can spell one of
+/// its letters as a whole book.
+const MOST_LETTERS: u64 = 1_500_000
+
+/// Between two cells of a text by cells: nothing goes on over it.
+pub const CELL_END: u8 = 12
+
+/// Bytes that it holds.
+pub fn PiiText.size(t: PiiText) -> u64 {
+    6 * t.norm.len() + t.whole.len() + 16 * t.boxes.len() + 4 * t.number.len() + 28 * t.runs.len() + 4 * t.home.len() + 40 * t.cells.len() + 12 * (t.rules.level.len() + t.rules.upright.len())
+}
+
+const NOWHERE: SmallBox = SmallBox { x0: 0.0, top: 0.0, x1: 0.0, bottom: 0.0 }
+
+priv fn PiiText.separate(mut t: PiiText, sign: u8, numbered: bool) {
+    t.norm.push(sign)
+    t.marks.push(0)
+    t.spot.push(t.whole.len().to_u32())
+    t.whole.push(if sign == '\n' { '\n' } else { ' ' })
+    if numbered {
+        add_to(mut t.number, std.u32.MAX)
+    } else {
+        t.boxes.push(NOWHERE)
+    }
+}
+
+/// The plain forms of one character that is not ASCII.
+priv fn plain_forms(c: u32, mut out: Vec<u8>) {
+    out.clear()
+    if c == 0xa0 || c >= 0x2000 && c <= 0x200a || c == 0x202f || c == 0x205f || c == 0x3000 || c == 0x1680 {
+        out.push(' ')
+        return
+    }
+    if c == 0x2028 || c == 0x2029 || c == 0x85 {
+        out.push('\n')
+        return
+    }
+    if c >= 0x200b && c <= 0x200f || c >= 0x202a && c <= 0x202e || c >= 0x2060 && c <= 0x206f || c == 0xfeff {
+        return
+    }
+    if c == 0xad || c >= 0x2010 && c <= 0x2015 || c == 0x2043 || c == 0x2212 || c == 0xfe58 || c == 0xfe63 || c == 0xff0d {
+        out.push('-')
+        return
+    }
+    if c >= 0x2018 && c <= 0x201b || c == 0x2032 {
+        out.push('\'')
+        return
+    }
+    if c >= 0x201c && c <= 0x201f || c == 0x2033 {
+        out.push('"')
+        return
+    }
+    // raised and lowered figures are notes and powers
+    if c == 0xb9 || c == 0xb2 || c == 0xb3 || c >= 0x2070 && c <= 0x209f {
+        add_to(mut out, OTHER_SIGN)
+        return
+    }
+    let parts: Vec<u32> = []
+    decompose(layout(), c, 0, mut parts)
+    for p in parts {
+        if p >= 0x300 && p < 0x370 {
+            continue
+        }
+        if p < 0x80 {
+            add_to(mut out, p.to_u8())
+        } else if p == 0xdf {
+            push_text(mut out, "ss")
+        } else if p == 0xd8 || p == 0xf8 {
+            add_to(mut out, if p == 0xd8 { 'O' } else { 'o' })
+        } else if p == 0x141 || p == 0x142 {
+            add_to(mut out, if p == 0x141 { 'L' } else { 'l' })
+        } else {
+            // signs lie between U+2000 and U+2E7F, and among the first letters of Latin-1
+            let sign = p >= 0x2000 && p < 0x2e80 || p < 0xc0 || p == 0xd7 || p == 0xf7 || p >= 0xe000 && p < 0xf900 || p == 0xfffd
+            add_to(mut out, if sign { OTHER_SIGN } else { OTHER_LETTER })
+        }
+    }
+}
+
+/// Adds the characters of a glyph, or of a string when `numbered`; `first` is the number of the first.
+priv fn PiiText.add(mut t: PiiText, text: [u8], box: SmallBox, marks: u8, numbered: bool, first: u32, mut held: Vec<u8>) -> u32 {
+    let i: u64 = 0
+    let number = first
+    while i < text.len() {
+        let b = text[i]
+        let at = t.whole.len().to_u32()
+        let end = i + 1
+        if b < 0x80 {
+            held.clear()
+            held.push(if b == '\r' || b == '\n' { '\n' } else if b < 32 || b == 127 { ' ' } else { b })
+        } else {
+            while end < text.len() && text[end] >= 0x80 && text[end] < 0xc0 {
+                end += 1
+            }
+            plain_forms(if end - i > 4 { 0xfffd } else { first_point(text[i..end]) }, mut held)
+        }
+        for k in i..end {
+            t.whole.push(text[k])
+        }
+        for p in held {
+            t.norm.push(p)
+            t.marks.push(marks)
+            t.spot.push(at)
+            if numbered {
+                t.number.push(number)
+            } else {
+                t.boxes.push(box)
+            }
+        }
+        number += 1
+        i = end
+    }
+    number
+}
+
+/// The code point of one character of UTF-8.
+priv fn first_point(c: [u8]) -> u32 {
+    let n = c.len()
+    let v: u32 = if n == 1 { 0xfffd } else if n == 2 { (c[0] & 31).to_u32() } else if n == 3 { (c[0] & 15).to_u32() } else { (c[0] & 7).to_u32() }
+    if n > 1 {
+        for k in 1..n {
+            v = (v << 6) | (c[k] & 63).to_u32()
+        }
+    }
+    v
+}
+
+priv fn PiiText.close_run(mut t: PiiText, from: u64, box: Box4, way: u8) {
+    if t.norm.len() > from {
+        add_to(mut t.runs, PiiRun { from: from.to_u32(), to: t.norm.len().to_u32(), u0: box.x0.to_f32(), u1: box.x1.to_f32(), v0: box.y0.to_f32(), v1: box.y1.to_f32(), way })
+    }
+}
+
+/// Whether a word only fills room: a line to write on, the dots that lead to a figure, a rule of dashes.
+priv fn only_leads(t: [u8]) -> bool {
+    if t.len() < 3 {
+        return false
+    }
+    // a rule of dashes under the heads of a list
+    let dashes =  (t[0] == '-' || t[0] == '=' || t[0] == '*')
+    for b in t {
+        if b != '_' && b != '.' && !(dashes && b == t[0]) {
+            return false
+        }
+    }
+    true
+}
+
+/// How many words from `k` on are letters by themselves at the steps of a comb, and the smallest step.
+priv fn comb_length(words: WordList, order: [u32], k: u64, to: u64) -> (u64, f64) {
+    let least: f64 = 1000000.0
+    let n: u64 = 0
+    let last = Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+    for i in k..to {
+        let w = words.words[order[i].to_u64()]
+        if w.count != 1 {
+            break
+        }
+        let box = upright_box(w)
+        if i > k {
+            if box.x0 - last.x1 > COMB_GAP * (box.y1 - box.y0) || box.x0 < last.x0 {
+                break
+            }
+            least = std.f64.min(least, 0.5 * (box.x0 + box.x1 - last.x0 - last.x1))
+        }
+        last = box
+        n += 1
+    }
+    (n, least)
+}
+
+/// The text of a page in the order of reading.
+pub fn page_pii_text(page: PageContent, all: Rules) -> PiiText {
+    // what the CropBox hides was marked when the page was read, and is searched
+    let rules = Rules { bits: all.bits & ~RULE_CROP_BOX }
+    let t = PiiText {}
+    let settings = WordSettings {}
+    let words = extract_words(page.chars.view_of(), page.text.view_of(), settings, rules)
+    let lines = reading_lines(page, words, settings.y_tolerance, rules)
+    let order: [u32] = lines.order.view_of()
+    let pool: [u8] = page.text.view_of()
+    let held: Vec<u8> = []
+    t.rules = rulings_of(page)
+    for line in lines.lines {
+        // slanted text comes at the end, as it was drawn
+        if words.words[order[line.from].to_u64()].direction == 4 {
+            continue
+        }
+        if t.norm.len() > 0 {
+            t.separate('\n', false)
+        }
+        let from = t.norm.len()
+        let reach = Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+        let begun = false
+        let way: u8 = 0
+        let comb_end = line.from
+        let step: f64 = 0.0
+        let last = reach
+        for k in line.from..line.to {
+            let w = words.words[order[k].to_u64()]
+            let box = upright_box(w)
+            way = w.direction
+            let height = std.f64.max(box.y1 - box.y0, 1.0)
+            if only_leads(words.text.view_of()[w.at..w.at + w.len]) {
+                // what comes after it belongs to what stands before it
+                last = box
+                let first = words.text[w.at]
+                if first == '_' || first == '.' {
+                    reach.x1 = std.f64.max(reach.x1, box.x1)
+                }
+                continue
+            }
+            let inside = k < comb_end && k > line.from
+            if k >= comb_end {
+                let comb = comb_length(words, order, k, line.to)
+                if comb.0 >= COMB_LETTERS {
+                    comb_end = k + comb.0
+                    step = comb.1
+                }
+            }
+            if begun {
+                let gap = box.x0 - last.x1
+                if inside {
+                    // two boxes with more room between them than the others begin another part
+                    if 0.5 * (box.x0 + box.x1 - last.x0 - last.x1) > 1.6 * step {
+                        t.separate(' ', false)
+                    }
+                } else if gap > CELL_GAP * height || gap < 0.0 - 2.0 * height || way == 0 && t.rules.parts_words(last, box) {
+                    t.close_run(from, reach, way)
+                    t.separate('\t', false)
+                    from = t.norm.len()
+                    begun = false
+                } else if gap > 0.05 * height || gap < -0.3 * height || is_digit(t.norm[t.norm.len() - 1]) || is_digit(words.text[w.at]) {
+                    // two words that touch are one, which a font with narrow pairs of letters tore apart; two figures are two
+                    t.separate(' ', false)
+                }
+            }
+            if !begun {
+                reach = box
+                begun = true
+            }
+            reach.x0 = std.f64.min(reach.x0, box.x0)
+            reach.x1 = std.f64.max(reach.x1, box.x1)
+            reach.y0 = std.f64.min(reach.y0, box.y0)
+            reach.y1 = std.f64.max(reach.y1, box.y1)
+            last = box
+            for m in w.first..w.first + w.count {
+                if t.norm.len() > MOST_LETTERS {
+                    t.cut = true
+                    break
+                }
+                let c = page.chars[words.members[m].to_u64()]
+                let marks: u8 = (if k < comb_end { MARK_COMB } else { 0 }) | (if c.shade & (CHAR_UNSEEN | CHAR_CROPPED) != 0 { MARK_UNSEEN } else { 0 }) | (if c.direction == 4 { MARK_SLANTED } else { 0 })
+                let _ = t.add(pool[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()], SmallBox { x0: c.x0.to_f32(), top: c.top.to_f32(), x1: c.x1.to_f32(), bottom: c.bottom.to_f32() }, marks, false, 0, mut held)
+            }
+        }
+        t.close_run(from, reach, way)
+    }
+    t.part_columns()
+    t.add_slanted(page, pool, mut held)
+    t
+}
+
+/// A blank strip that goes down between the words of several lines.
+@derive(Copy)
+priv struct BlankStrip {
+    /// What is blank in all of its lines.
+    a: f32
+    b: f32
+    lines: u32
+    /// Lines in which the word after it begins at the same place, and in which the one before it ends at the same.
+    starts: u32
+    ends: u32
+    start: f32
+    end: f32
+    /// It was wider than a blank between words in all of its lines; and in so many of them.
+    wide: bool
+    far: u32
+    v: f32
+    /// Whether it began as the room between two cells.
+    room: bool
+    /// Its blanks that are none of the usual width, nor of several of them.
+    odd: u32
+    own: u32
+    /// Its blanks in a typewriter face, and how many of them are wider than one letter.
+    typed: u32
+    double: u32
+}
+
+/// Lines that a strip goes through at least: six where it is as narrow as a blank, as words of prose in a typewriter face stand under
+/// one another by chance in four or five lines. In other faces four that begin at the very same place are enough.
+const STRIP_LINES: u32 = 6
+const WIDE_STRIP_LINES: u32 = 3
+/// What stands in a column differs in length, so that some of its blanks are wide: numbers of houses before their streets are
+/// level as well, with one blank after each.
+/// Blanks of a page that are looked at for this.
+const MOST_STRIP_STEPS: u64 = 3_000_000
+
+/// Whether a blank is no wider than two others between plain words of its run: "2237 Tin Bridge Rd".
+priv fn PiiText.is_plain_blank(t: PiiText, run: PiiRun, at: u64) -> bool {
+    let own = t.boxes[at + 1].x0 - t.boxes[at - 1].x1
+    let alike: u64 = 0
+    for i in run.from.to_u64() + 1..run.to.to_u64() - 1 {
+        if i != at && t.norm[i] == ' ' && is_letter(t.norm[i - 1]) && is_letter(t.norm[i + 1]) && t.boxes[i + 1].x0 - t.boxes[i - 1].x1 > 0.93 * own {
+            alike += 1
+        }
+    }
+    alike >= 2
+}
+
+/// Whether a blank is so wide that no text has it between two words.
+priv fn PiiText.is_far(t: PiiText, i: u64) -> bool {
+    t.boxes[i + 1].x0 - t.boxes[i - 1].x1 > 0.8 * (t.boxes[i + 1].bottom - t.boxes[i + 1].top)
+}
+
+/// The width of a letter in heights of its line, where all letters of a run are as wide as one another; else 0.
+priv fn PiiText.letter_step(t: PiiText, run: PiiRun) -> f32 {
+    let from = run.from.to_u64()
+    let least: f32 = 1000000.0
+    let most: f32 = 0.0
+    let kinds: u64 = 0
+    let last: u8 = 0
+    for i in from..std.num.min(run.to.to_u64(), from + 24) {
+        let b = t.norm[i]
+        if !is_letter_or_digit(b) || t.marks[i] & MARK_COMB != 0 {
+            continue
+        }
+        let w = t.boxes[i].x1 - t.boxes[i].x0
+        least = std.f32.min(least, w)
+        most = std.f32.max(most, w)
+        // figures are alike in most faces: only letters tell
+        if !is_digit(b) && b != last {
+            kinds += 1
+            last = b
+        }
+    }
+    if kinds >= 4 && most > 0.0 && most - least < 0.03 * most { most / std.f32.max(run.v1 - run.v0, 1.0) } else { 0.0 }
+}
+
+/// Whether a gap is no blank and no row of blanks: whoever set the words beside it moved to a place of its own for the second.
+priv fn is_odd_blank(wide: f32, blank: f32) -> bool {
+    let times = std.f32.max(std.f32.round(wide / blank), 1.0)
+    std.f32.abs(wide - times * blank) > 0.22 * blank
+}
+
+/// The width of a blank in heights of its line: the narrowest that one gap in eight has, all but exactly. In a table many more can be
+/// as wide as the room between two columns; 0 where the lines of a page are stretched and no two are alike. `widths` are in order.
+priv fn PiiText.even_blank(t: PiiText, widths: Vec<f32>) -> f32 {
+    let n = widths.len()
+    let k: u64 = 0
+    for i in 0..n {
+        // a damaged file can have any number here
+        if !(widths[i] > 0.1) || !(widths[i] < 10.0) {
+            continue
+        }
+        k = std.num.max(k, i)
+        while k < n && widths[k] <= widths[i] * 1.04 {
+            k += 1
+        }
+        if (k - i) * 8 >= n && k - i >= 3 {
+            return widths[i] * 1.02
+        }
+    }
+    0.0
+}
+
+/// Parts lines into cells where a table has less room between its columns than the words of its lines need to be told apart: where
+/// a blank goes down through many lines, and the words beside it begin or end at the same place.
+priv fn PiiText.part_columns(mut t: PiiText) {
+    let n = t.runs.len()
+    if n < 3 {
+        return
+    }
+    let rows = t.rows()
+    // how wide the blanks of this page are, in heights of its lines
+    let widths: Vec<f32> = []
+    for run in t.runs {
+        // in a typewriter face a blank is as wide as a letter, and says nothing of the other faces of the page
+        if t.letter_step(run) > 0.0 {
+            continue
+        }
+        for i in run.from.to_u64() + 1..run.to.to_u64() - 1 {
+            if t.norm[i] == ' ' && run.way == 0 && t.marks[i - 1] & MARK_COMB == 0 && widths.len() < 20_000 {
+                add_to(mut widths, (t.boxes[i + 1].x0 - t.boxes[i - 1].x1) / std.f32.max(run.v1 - run.v0, 1.0))
+            }
+        }
+    }
+    let raw = widths.clone()
+    widths.clear()
+    let keys: Vec<u64> = []
+    for w in raw {
+        add_to(mut keys, float_key(w))
+    }
+    for i in places_by(keys) {
+        add_to(mut widths, raw[i.to_u64()])
+    }
+    // the blank that words are set with here, as many are just as wide; 0 where they are stretched to fill the lines
+    let blank = t.even_blank(widths)
+    // in a dense table most gaps are those between its columns, so that the middle one says nothing of the blanks
+    let usual: f32 = if blank > 0.0 { blank } else if widths.len() > 0 { widths[widths.len() / 2] } else { 0.25 }
+    // each blank: its strip, and where it is
+    let strips: Vec<BlankStrip> = []
+    let open: Vec<u32> = []
+    let blanks: Vec<(u32, u32)> = []
+    let steps: u64 = 0
+    for r in 0..rows.first.len() - 1 {
+        let kept: Vec<u32> = []
+        let used: Vec<bool> = Vec.filled(open.len(), false)
+        let v: f32 = 0.0
+        let height: f32 = 1.0
+        // the blanks of this line, and the gaps between its cells: these are parted already, and speak for the others
+        let own: Vec<(u32, f32, f32, f32, f32)> = []
+        let list: Vec<u32> = []
+        for k in rows.first[r].to_u64()..rows.first[r + 1].to_u64() {
+            if t.runs[rows.order[k].to_u64()].way == 0 {
+                add_to(mut list, rows.order[k])
+            }
+        }
+        keys.clear()
+        for k in list {
+            add_to(mut keys, float_key(t.runs[k.to_u64()].u0))
+        }
+        let across = places_by(keys)
+        for k in 0..across.len() {
+            across[k] = list[across[k].to_u64()]
+        }
+        list = across
+        for k in 0..list.len() {
+            let run = t.runs[list[k].to_u64()]
+            v = run.v0
+            height = std.f32.max(run.v1 - run.v0, 1.0)
+            let step = t.letter_step(run)
+            let unit = if step > 0.0 { step } else { blank }
+            let least = std.f32.max(0.5, 1.6 * (if step > 0.0 { step } else { usual }))
+            if k > 0 && run.u0 - t.runs[list[k - 1].to_u64()].u1 > 0.8 {
+                add_to(mut own, (NO_CELL, t.runs[list[k - 1].to_u64()].u1, run.u0, unit, least))
+            }
+            for i in run.from.to_u64() + 1..run.to.to_u64() - 1 {
+                if t.norm[i] == ' ' && t.marks[i - 1] & MARK_COMB == 0 && t.boxes[i + 1].x0 - t.boxes[i - 1].x1 >= 0.8 {
+                    add_to(mut own, (i.to_u32(), t.boxes[i - 1].x1, t.boxes[i + 1].x0, unit, least))
+                }
+            }
+        }
+        for one in own {
+            if steps > MOST_STRIP_STEPS {
+                break
+            }
+            let a = one.1
+            let b = one.2
+            let wide = b - a > one.4 * height
+            // in a typewriter face words of a sentence are one blank apart, or two after its end
+            let ended = one.0 != NO_CELL && (t.norm[one.0.to_u64() - 1] == '.' || t.norm[one.0.to_u64() - 1] == ':')
+            let double = wide && !ended && one.0 != NO_CELL && one.3 >= 0.45
+            let gap_is_odd = one.0 != NO_CELL && one.3 > 0.0 && is_odd_blank((b - a) / height, one.3)
+            let found = NO_CELL
+            for j in 0..open.len() {
+                steps += 1
+                let s = strips[open[j].to_u64()]
+                // the room between two cells says where the next one begins, and nothing of the words before it
+                let level = std.f32.abs(s.start - b) < 1.2 || std.f32.abs(s.end - a) < 1.2 && one.0 != NO_CELL && !s.room
+                if !used[j] && level && std.f32.min(s.b, b) - std.f32.max(s.a, a) > 0.7 {
+                    used[j] = true
+                    found = open[j]
+                    break
+                }
+            }
+            if found == NO_CELL {
+                found = strips.len().to_u32()
+                add_to(mut strips, BlankStrip { a, b, lines: 0, starts: 0, ends: 0, start: b, end: a, wide: true, far: 0, v, room: one.0 == NO_CELL, odd: 0, own: 0, typed: 0, double: 0 })
+            }
+            let s = strips[found.to_u64()]
+            strips[found.to_u64()] = BlankStrip { a: std.f32.max(s.a, a), b: std.f32.min(s.b, b), lines: s.lines + 1, starts: s.starts + (if std.f32.abs(s.start - b) < 1.2 { 1 } else { 0 }), ends: s.ends + (if std.f32.abs(s.end - a) < 1.2 { 1 } else { 0 }), start: s.start, end: s.end, wide: s.wide && wide, far: s.far + (if wide { 1 } else { 0 }), v, room: s.room, odd: s.odd + (if gap_is_odd && std.f32.abs(s.start - b) < 0.3 { 1 } else { 0 }), own: s.own + (if one.0 != NO_CELL { 1 } else { 0 }), typed: s.typed + (if one.0 != NO_CELL && one.3 >= 0.45 { 1 } else { 0 }), double: s.double + (if double { 1 } else { 0 }) }
+            if one.0 != NO_CELL {
+                add_to(mut blanks, (one.0, found))
+            }
+            add_to(mut kept, found)
+        }
+        // a strip ends where a word lies over it, and goes on over lines that do not reach it
+        for j in 0..open.len() {
+            if used[j] {
+                continue
+            }
+            let s = strips[open[j].to_u64()]
+            let covered = v - s.v > 6.0 * height
+            for k in rows.first[r].to_u64()..rows.first[r + 1].to_u64() {
+                let run = t.runs[rows.order[k].to_u64()]
+                covered = covered || run.u0 < s.b - 0.5 && run.u1 > s.a + 0.5
+            }
+            if !covered {
+                add_to(mut kept, open[j])
+            }
+        }
+        if kept.len() > 400 {
+            kept.truncate(400)
+        }
+        open = kept
+    }
+    let cut = false
+    for one in blanks {
+        let s = strips[one.1.to_u64()]
+        let same = std.num.max(s.starts, s.ends)
+        // "Roe, Jane D" is not parted because its D stands over a column of the lines around it
+        let i = one.0.to_u64()
+        let run = t.runs[t.run_at(i)]
+        let initial = i + 2 == run.to.to_u64() && is_letter(t.norm[i + 1]) && std.bytes.find_byte(t.norm.view_of(), run.from.to_u64(), i, ',') < i
+        // "(209) 555-0134" is one number however wide its blank is
+        let plain = is_letter_or_digit(t.norm[i - 1]) && is_letter_or_digit(t.norm[i + 1]) || t.norm[i - 1] == '.' || t.norm[i - 1] == ',' || t.norm[i + 1] == '(' || t.norm[i + 1] == '$' || t.norm[i + 1] == '#'
+        let whole = t.norm[i - 1] == ')' && is_digit(t.norm[i + 1]) || t.norm[i - 1] == ',' && is_letter(t.norm[i + 1]) && !t.is_far(i) || t.is_plain_blank(run, i)
+        if !initial && !whole && same * 4 >= s.lines * 3 && (s.lines >= STRIP_LINES && s.far * 5 >= s.lines || s.lines >= 4 && usual < 0.45 && s.starts == s.lines && s.far > 0 || s.wide && plain && s.lines >= WIDE_STRIP_LINES || s.typed == s.own && s.double > 0 && s.lines >= WIDE_STRIP_LINES && s.starts == s.lines && plain || s.odd >= 2 && s.odd == s.own && s.lines >= WIDE_STRIP_LINES && same == s.lines && plain) {
+            t.norm[one.0.to_u64()] = '\t'
+            cut = true
+        }
+    }
+    if !cut {
+        return
+    }
+    let runs: Vec<PiiRun> = []
+    for r in t.runs {
+        let from = r.from.to_u64()
+        for i in r.from.to_u64()..r.to.to_u64() + 1 {
+            if i < r.to.to_u64() && t.norm[i] != '\t' {
+                continue
+            }
+            if i > from {
+                let whole = from == r.from.to_u64() && i == r.to.to_u64()
+                add_to(mut runs, if whole { r } else { PiiRun { from: from.to_u32(), to: i.to_u32(), u0: t.boxes[from].x0, u1: t.boxes[i - 1].x1, v0: r.v0, v1: r.v1, way: r.way } })
+            }
+            from = i + 1
+        }
+    }
+    t.runs = runs
+}
+
+/// Adds the letters that run neither level nor up or down, in the order in which they are drawn: a letter goes on with the one
+/// before it as long as it stands within its reach.
+priv fn PiiText.add_slanted(mut t: PiiText, page: PageContent, pool: [u8], mut held: Vec<u8>) {
+    let last: Option<Char> = .None
+    let from = t.norm.len()
+    for c in page.chars {
+        if c.direction != 4 || c.len == 0 {
+            continue
+        }
+        if t.norm.len() > MOST_LETTERS {
+            t.cut = true
+            break
+        }
+        if last is .Some(p) {
+            let across = 0.5 * (c.x0 + c.x1 - p.x0 - p.x1)
+            let down = 0.5 * (c.top + c.bottom - p.top - p.bottom)
+            let far = std.f64.sqrt(across * across + down * down) / std.f64.max(c.size, 1.0)
+            // the box of a slanted letter is as high as it is long and wide together
+            if far > 2.0 {
+                t.close_run(from, Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, 4)
+                t.separate('\n', false)
+                from = t.norm.len()
+            } else if far > 0.75 {
+                t.separate(' ', false)
+            }
+        } else if t.norm.len() > 0 {
+            t.separate('\n', false)
+            from = t.norm.len()
+        }
+        let marks = MARK_SLANTED | (if c.shade & (CHAR_UNSEEN | CHAR_CROPPED) != 0 { MARK_UNSEEN } else { 0 })
+        let _ = t.add(pool[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()], SmallBox { x0: c.x0.to_f32(), top: c.top.to_f32(), x1: c.x1.to_f32(), bottom: c.bottom.to_f32() }, marks, false, 0, mut held)
+        last = .Some(c)
+    }
+    t.close_run(from, Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, 4)
+}
+
+/// A string as such a text; each of its lines is a run.
+pub fn string_pii_text(text: [u8]) -> PiiText {
+    let t = PiiText {}
+    let held: Vec<u8> = []
+    let _ = t.add(text, NOWHERE, 0, true, 0, mut held)
+    let from: u64 = 0
+    let line: f64 = 0.0
+    for i in 0..t.norm.len() + 1 {
+        if i == t.norm.len() || t.norm[i] == '\n' {
+            if i > from {
+                add_to(mut t.runs, PiiRun { from: from.to_u32(), to: i.to_u32(), u0: 0.0, u1: 1.0, v0: line.to_f32(), v1: (line + 1.0).to_f32(), way: 9 })
+            }
+            from = i + 1
+            line += 2.0
+        }
+    }
+    t
+}
+
+/// The text from `from` to `to` as it is, with one blank for each gap.
+pub fn PiiText.value(t: PiiText, from: u64, to: u64) -> str {
+    let out: Vec<u8> = []
+    let blank = false
+    let last = std.u32.MAX
+    for i in from..to {
+        let b = t.norm[i]
+        if b == ' ' || b == '\n' || b == '\t' || b == CELL_END {
+            blank = true
+            continue
+        }
+        // several plain letters can stand for one character
+        let k = t.spot[i]
+        if k == last {
+            continue
+        }
+        last = k
+        if blank && out.len() > 0 {
+            out.push(' ')
+        }
+        blank = false
+        let end = k.to_u64() + 1
+        while end < t.whole.len() && t.whole[end] >= 0x80 && t.whole[end] < 0xc0 {
+            end += 1
+        }
+        for p in k.to_u64()..end {
+            add_to(mut out, t.whole[p])
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The boxes of the characters from `from` to `to`: one for each part of a line, and one for each character of slanted text.
+pub fn PiiText.areas(t: PiiText, from: u64, to: u64, mut out: Vec<Box4>) {
+    let open = false
+    for i in from..to {
+        let b = t.norm[i]
+        if t.boxes[i].x1 == 0.0 && t.boxes[i].x0 == 0.0 && t.boxes[i].bottom == 0.0 {
+            // a gap between cells or lines: something else may stand there
+            if b != ' ' {
+                open = false
+            }
+            continue
+        }
+        let c = t.boxes[i]
+        let box = Box4 { x0: c.x0.to_f64(), y0: c.top.to_f64(), x1: c.x1.to_f64(), y1: c.bottom.to_f64() }
+        let n = out.len()
+        if open && t.marks[i] & (MARK_SLANTED | MARK_COMB) == 0 {
+            out[n - 1] = Box4 { x0: std.f64.min(out[n - 1].x0, box.x0), y0: std.f64.min(out[n - 1].y0, box.y0), x1: std.f64.max(out[n - 1].x1, box.x1), y1: std.f64.max(out[n - 1].y1, box.y1) }
+        } else {
+            add_to(mut out, box)
+            open = true
+        }
+    }
+}
+
+/// The run that holds a place; `runs` are in the order of the text.
+pub fn PiiText.run_at(t: PiiText, at: u64) -> u64 {
+    let low: u64 = 0
+    let high = t.runs.len()
+    while low + 1 < high {
+        let middle = (low + high) / 2
+        if t.runs[middle].from.to_u64() <= at {
+            low = middle
+        } else {
+            high = middle
+        }
+    }
+    low
+}
+
+/// Whether the blank at a place is wider than those between words, as between two cells whose words nearly touch. Words stand
+/// a quarter of the height of a line apart, half of it in a typewriter face, and cells at least about the whole of it.
+pub fn PiiText.is_wide(t: PiiText, i: u64) -> bool {
+    if t.boxes.len() == 0 || i == 0 || i + 1 >= t.boxes.len() || t.norm[i] != ' ' {
+        return false
+    }
+    let a = t.boxes[i - 1]
+    let b = t.boxes[i + 1]
+    let height = a.bottom - a.top
+    let along = b.x0 - a.x1
+    let down = b.top - a.bottom
+    // lines that run up or down have their gaps the other way
+    std.f32.max(along, down) > 0.72 * height
+}
+
+/// Where a character begins and ends along its line, as the reader holds the page.
+pub fn PiiText.along(t: PiiText, i: u64, way: u8) -> (f32, f32) {
+    if i >= t.boxes.len() {
+        return (0.0, 0.0)
+    }
+    let b = t.boxes[i]
+    if way == 1 {
+        (0.0 - b.bottom, 0.0 - b.top)
+    } else if way == 2 {
+        (0.0 - b.x1, 0.0 - b.x0)
+    } else if way == 3 {
+        (b.top, b.bottom)
+    } else {
+        (b.x0, b.x1)
+    }
+}
+
+/// Lines and edges that are kept of a page. One with more is a drawing.
+const MOST_RULES: u64 = 40_000
+
+priv fn rulings_of(page: PageContent) -> Rulings {
+    let out = Rulings {}
+    for s in page.shapes {
+        let seen = s.paint & PAINT_FILL != 0 && s.paint & (PAINT_FILL_WHITE | PAINT_FILL_CLEAR) == 0 || s.paint & PAINT_STROKE != 0 && s.paint & (PAINT_STROKE_WHITE | PAINT_STROKE_CLEAR) == 0
+        if !seen || s.kind == SHAPE_CURVE || s.paint & PAINT_NOTE != 0 {
+            continue
+        }
+        if out.level.len() + out.upright.len() > MOST_RULES {
+            return Rulings {}
+        }
+        let x0 = std.f64.min(s.x0, s.x1).to_f32()
+        let x1 = std.f64.max(s.x0, s.x1).to_f32()
+        let top = std.f64.min(s.top, s.bottom).to_f32()
+        let bottom = std.f64.max(s.top, s.bottom).to_f32()
+        let wide = x1 - x0
+        let high = bottom - top
+        if wide > 6.0 {
+            add_to(mut out.level, (top, x0, x1))
+            if high > 3.0 && s.kind == SHAPE_RECT {
+                add_to(mut out.level, (bottom, x0, x1))
+            }
+        }
+        if high > 4.0 && (wide < 3.0 || s.kind == SHAPE_RECT) {
+            add_to(mut out.upright, (x0, top, bottom))
+            if wide >= 3.0 {
+                add_to(mut out.upright, (x1, top, bottom))
+            }
+        }
+    }
+    out.level = sorted_rules(out.level)
+    out.upright = sorted_rules(out.upright)
+    out
+}
+
+priv fn sorted_rules(list: Vec<(f32, f32, f32)>) -> Vec<(f32, f32, f32)> {
+    let keys: Vec<u64> = []
+    for r in list {
+        add_to(mut keys, float_key(r.0))
+    }
+    let out: Vec<(f32, f32, f32)> = []
+    for i in places_by(keys) {
+        add_to(mut out, list[i.to_u64()])
+    }
+    out
+}
+
+/// A number whose order among others is that of a length.
+pub fn float_key(v: f32) -> u64 {
+    // no negative zero
+    let b = (v + 0.0).to_bits()
+    (if b >> 31 != 0 { ~b } else { b | 0x80000000 }).to_u64()
+}
+
+/// The places of a list from the least key to the greatest; equal ones stay in their order. All that is sorted here goes
+/// through it, so that its code is there once.
+@inline(never)
+pub fn places_by(keys: Vec<u64>) -> Vec<u32> {
+    let n = keys.len()
+    let from: Vec<u32> = []
+    for i in 0..n {
+        add_to(mut from, i.to_u32())
+    }
+    let into: Vec<u32> = Vec.filled(n, 0u32)
+    let wide: u64 = 1
+    while wide < n {
+        let start: u64 = 0
+        while start < n {
+            let middle = std.num.min(start + wide, n)
+            let end = std.num.min(middle + wide, n)
+            let a = start
+            let b = middle
+            for k in start..end {
+                if a < middle && (b >= end || keys[from[a].to_u64()] <= keys[from[b].to_u64()]) {
+                    into[k] = from[a]
+                    a += 1
+                } else {
+                    into[k] = from[b]
+                    b += 1
+                }
+            }
+            start = end
+        }
+        let last = from
+        from = into
+        into = last
+        wide *= 2
+    }
+    from
+}
+
+/// The first of a sorted list at `least` or after it.
+priv fn rule_from(list: Vec<(f32, f32, f32)>, least: f32) -> u64 {
+    let low: u64 = 0
+    let high = list.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if list[middle].0 < least {
+            low = middle + 1
+        } else {
+            high = middle
+        }
+    }
+    low
+}
+
+/// Whether an upright line stands between two words of a line.
+priv fn Rulings.parts_words(r: Rulings, a: Box4, b: Box4) -> bool {
+    let x0 = a.x1.to_f32() - 1.0
+    let x1 = b.x0.to_f32() + 1.0
+    let y = (0.5 * (b.y0 + b.y1)).to_f32()
+    let k = rule_from(r.upright, x0)
+    let looked: u64 = 0
+    while k < r.upright.len() && r.upright[k].0 <= x1 && looked < 200 {
+        if r.upright[k].1 <= y && r.upright[k].2 >= y {
+            return true
+        }
+        k += 1
+        looked += 1
+    }
+    false
+}
+
+/// Whether a level line lies between two heights over at least half of what is between two sides.
+pub fn Rulings.lies_between(r: Rulings, top: f32, bottom: f32, u0: f32, u1: f32) -> bool {
+    let k = rule_from(r.level, top)
+    let looked: u64 = 0
+    while k < r.level.len() && r.level[k].0 <= bottom && looked < 400 {
+        let over = std.f32.min(u1, r.level[k].2) - std.f32.max(u0, r.level[k].1)
+        if over > 0.5 * (u1 - u0) {
+            return true
+        }
+        k += 1
+        looked += 1
+    }
+    false
+}
+
+/// Lines of a cell are at most this many heights apart, and rows of a table more: the frame and the room inside it lie between.
+const LINE_GAP: f32 = 0.6
+/// Lines set wider count where the lines over and under them in their column are further away.
+const WIDE_LINE_GAP: f32 = 1.1
+/// A line of so many letters is prose, and goes on in the next one.
+const PROSE_LETTERS: u32 = 35
+
+/// Runs in rows from the top down.
+priv struct PiiRows {
+    /// Of each run its row, and of each row where it begins in `order`.
+    row: Vec<u32>
+    order: Vec<u32>
+    first: Vec<u32>
+    /// Of each row whether a day in it breaks off, so that the next line belongs to it: "03/14/" over "1962".
+    broken: Vec<bool> = []
+}
+
+priv fn PiiText.rows(t: PiiText) -> PiiRows {
+    let n = t.runs.len()
+    let keys: Vec<u64> = []
+    for r in t.runs {
+        add_to(mut keys, (r.way.to_u64() << 32) | float_key(r.v0 + r.v1))
+    }
+    let order = places_by(keys)
+    let out = PiiRows { row: Vec.filled(n, 0u32), order: [], first: [] }
+    let middle: f32 = 0.0
+    let way: u8 = 255
+    for k in 0..n {
+        let r = t.runs[order[k].to_u64()]
+        let own = 0.5 * (r.v0 + r.v1)
+        if r.way != way || own - middle > 0.3 * (r.v1 - r.v0) {
+            add_to(mut out.first, k.to_u32())
+            middle = own
+            way = r.way
+        }
+        out.row[order[k].to_u64()] = (out.first.len() - 1).to_u32()
+    }
+    add_to(mut out.first, n.to_u32())
+    out.order = order
+    out.broken = Vec.filled(out.first.len(), false)
+    for i in 0..n {
+        if t.breaks_off(t.runs[i]) {
+            out.broken[out.row[i].to_u64()] = true
+        }
+    }
+    out
+}
+
+/// Whether a run is the beginning of a day and no more: "03/", "03/14/", "14-MAR-".
+priv fn PiiText.breaks_off(t: PiiText, r: PiiRun) -> bool {
+    let n = r.to - r.from
+    if n < 3 || n > 7 || !is_digit(t.norm[r.from.to_u64()]) {
+        return false
+    }
+    let sign = t.norm[r.to.to_u64() - 1]
+    if sign != '/' && sign != '-' {
+        return false
+    }
+    let signs: u64 = 0
+    for i in r.from.to_u64()..r.to.to_u64() {
+        if t.norm[i] == sign {
+            signs += 1
+        } else if !is_letter_or_digit(t.norm[i]) {
+            return false
+        }
+    }
+    signs == 2 || signs == 1 && sign == '/'
+}
+
+/// Of the other runs beside one, how many there are, and how many of them have one of another row right under or over them.
+priv fn PiiText.neighbours(t: PiiText, rows: PiiRows, run: u64, other: u32) -> (u64, u64) {
+    let row = rows.row[run].to_u64()
+    let count: u64 = 0
+    let level: u64 = 0
+    for k in rows.first[row].to_u64()..std.num.min(rows.first[row + 1].to_u64(), rows.first[row].to_u64() + 60) {
+        let i = rows.order[k].to_u64()
+        if i == run {
+            continue
+        }
+        count += 1
+        let a = t.runs[i]
+        for m in rows.first[other.to_u64()].to_u64()..std.num.min(rows.first[other.to_u64() + 1].to_u64(), rows.first[other.to_u64()].to_u64() + 60) {
+            let b = t.runs[rows.order[m].to_u64()]
+            if b.u0 < a.u1 && b.u1 > a.u0 {
+                level += 1
+                break
+            }
+        }
+    }
+    (count, level)
+}
+
+/// Whether the lines under a run go on at one distance for longer than those of a cell do: rows, whatever stands over the first.
+priv fn PiiText.keeps_pace(t: PiiText, below: Vec<u32>, from: u64, pace: f32) -> bool {
+    let at = from
+    for i in 0..4 {
+        if below[at] == NO_CELL {
+            return false
+        }
+        let next = below[at].to_u64()
+        if std.f32.abs(t.runs[next].v0 - t.runs[at].v0 - pace) > 0.1 * pace {
+            return false
+        }
+        at = next
+    }
+    true
+}
+
+/// Whether most of the cells beside a run hold a digit, itself included.
+priv fn PiiText.has_figures(t: PiiText, run: u64) -> bool {
+    let r = t.runs[run]
+    let all: u64 = 0
+    let some: u64 = 0
+    for other in std.num.max(run, 6) - 6..std.num.min(run + 7, t.runs.len()) {
+        let o = t.runs[other]
+        if o.way != r.way || std.f32.abs(o.v0 - r.v0) > 0.5 * (r.v1 - r.v0) {
+            continue
+        }
+        all += 1
+        for i in o.from.to_u64()..o.to.to_u64() {
+            if is_digit(t.norm[i]) {
+                some += 1
+                break
+            }
+        }
+    }
+    some * 2 > all
+}
+
+/// Whether the line under a run is the next row of a table, and not more of the same cell.
+priv fn PiiText.is_next_row(t: PiiText, rows: PiiRows, over: Vec<u32>, below: Vec<u32>, begins: bool, upper: u64, lower: u64) -> bool {
+    let r = t.runs[upper]
+    let s = t.runs[lower]
+    if t.rules.lies_between(r.v1 - 0.25 * (r.v1 - r.v0), s.v0 + 0.25 * (s.v1 - s.v0), std.f32.max(r.u0, s.u0), std.f32.min(r.u1, s.u1)) && r.way == 0 {
+        return true
+    }
+    // "03/14/" over "1962" is one row, and so is all that stands beside them; the next one that breaks off begins another
+    let row = rows.row[upper].to_u64()
+    if rows.row[lower].to_u64() == row + 1 && s.v0 < r.v1 + 0.6 * (r.v1 - r.v0) {
+        if rows.broken[row] {
+            return false
+        }
+        if row > 0 && rows.broken[row - 1] && rows.broken[row + 1] {
+            return true
+        }
+    }
+    // a row begins where the other columns have something too: a line without neighbours goes on with the one over it, and the
+    // next one with them is of the next row. It stands farther off than the lines of one cell: where cells are set at the foot or
+    // in the middle of their row, the first line of one is alone as well
+    let above = if over[upper] != NO_CELL { r.v0 - t.runs[over[upper].to_u64()].v0 } else { 0.0 }
+    if r.way == 0 && s.v0 - r.v0 >= 1.04 * above && t.stands_alone(rows, upper) && t.neighbours(rows, lower, rows.row[lower]).0 >= 2 && t.begins_above(rows, over, upper) && t.begins_level(rows, over, upper, 1.12 * (s.v0 - r.v0)) {
+        return true
+    }
+    // lines of one cell stand closer than those of two: the lines over and under these in the same column tell
+    let own = s.v0 - r.v0
+    let before = if over[upper] != NO_CELL { r.v0 - t.runs[over[upper].to_u64()].v0 } else { 0.0 }
+    let after = if below[lower] != NO_CELL { t.runs[below[lower].to_u64()].v0 - s.v0 } else { 0.0 }
+    // the head of a short table stands as far over its first row as the rows are apart
+    let headed = begins && before > 0.0 && std.f32.abs(before - own) < 0.08 * own && s.v0 > r.v1 + 0.45 * (r.v1 - r.v0) && !t.is_rest(r, s)
+    // where the next line stands nearer than this one, the break is here, whatever title stands over the head
+    let looser = after > 0.0 && after < 0.95 * own
+    let closer = std.f32.max(before, after) > 1.15 * own && !looser && !headed && !t.keeps_pace(below, lower, own)
+    if s.v0 > r.v1 + LINE_GAP * (r.v1 - r.v0) {
+        let near = t.neighbours(rows, upper, rows.row[lower])
+        return !closer || near.0 == 0 || t.is_even(rows, below, upper, before, own, after, near)
+    }
+    if r.to - r.from >= PROSE_LETTERS || s.to - s.from >= PROSE_LETTERS {
+        return false
+    }
+    // a table with lines between its rows has none inside them
+    let tall = r.v1 - r.v0
+    if r.way == 0 && t.rules.lies_between(r.v0 - 8.0 * tall, r.v0 + 0.25 * tall, r.u0, r.u1) && t.rules.lies_between(s.v1 - 0.25 * tall, s.v1 + 8.0 * tall, s.u0, s.u1) {
+        return false
+    }
+    let beside = t.neighbours(rows, upper, rows.row[lower])
+    // the lines of a listing stand in pairs or by threes as well, but no cell of many is as high as all others when they hold figures
+    if (beside.0 >= 4 && beside.1 == beside.0 || beside.0 >= 6 && beside.1 * 10 >= beside.0 * 8) && t.has_figures(upper) && t.has_figures(lower) {
+        return true
+    }
+    if beside.0 == 0 || beside.1 * 10 < beside.0 * 6 {
+        return false
+    }
+    // a short table whose head stands a little higher: every column goes on at the same pace and holds the same kind of thing in
+    // both lines, as the lines of an address do not
+    !closer || t.is_even(rows, below, upper, before, own, after, beside)
+}
+
+/// Whether no other run is on the line of one.
+priv fn PiiText.stands_alone(t: PiiText, rows: PiiRows, run: u64) -> bool {
+    t.neighbours(rows, run, rows.row[run]).0 == 0
+}
+
+/// Whether the highest of the lines that stand over one at no more than a distance from each other has neighbours. Where cells
+/// are set in the middle of their rows, the first line of the first row has none.
+priv fn PiiText.begins_level(t: PiiText, rows: PiiRows, over: Vec<u32>, run: u64, pace: f32) -> bool {
+    let at = run
+    for _ in 0u64..60 {
+        if over[at] == NO_CELL || t.runs[at].v0 - t.runs[over[at].to_u64()].v0 > pace {
+            break
+        }
+        at = over[at].to_u64()
+    }
+    t.neighbours(rows, at, rows.row[at]).0 >= 2
+}
+
+/// Whether a line over this one, with nothing but lines alone between them, has neighbours: the first line of a cell of several.
+priv fn PiiText.begins_above(t: PiiText, rows: PiiRows, over: Vec<u32>, run: u64) -> bool {
+    let at = run
+    for _ in 0u64..5 {
+        if over[at] == NO_CELL {
+            return false
+        }
+        let next = over[at].to_u64()
+        let r = t.runs[next]
+        if t.runs[at].v0 - r.v0 > 2.0 * (r.v1 - r.v0) || r.to - r.from >= PROSE_LETTERS {
+            return false
+        }
+        at = next
+        let n = t.neighbours(rows, at, rows.row[at]).0
+        if n > 0 {
+            return n >= 2
+        }
+    }
+    false
+}
+
+/// Whether a line, the one over it and the one under it stand as the rows of a table do. `beside` are its neighbours.
+priv fn PiiText.is_even(t: PiiText, rows: PiiRows, below: Vec<u32>, upper: u64, before: f32, own: f32, after: f32, beside: (u64, u64)) -> bool {
+    before > own && after > 0.0 && std.f32.abs(after - own) < 0.1 * own && beside.0 >= 2 && beside.1 == beside.0 && t.same_kinds(rows, below, upper)
+}
+
+/// Whether each run on a line has digits when the one under it has, and none when it has none.
+priv fn PiiText.same_kinds(t: PiiText, rows: PiiRows, below: Vec<u32>, run: u64) -> bool {
+    let row = rows.row[run].to_u64()
+    for k in rows.first[row].to_u64()..std.num.min(rows.first[row + 1].to_u64(), rows.first[row].to_u64() + 60) {
+        let i = rows.order[k].to_u64()
+        if below[i] == NO_CELL {
+            continue
+        }
+        let a = t.runs[i]
+        let b = t.runs[below[i].to_u64()]
+        if t.figures(a.from.to_u64(), a.to.to_u64()).len() > 0 != (t.figures(b.from.to_u64(), b.to.to_u64()).len() > 0) {
+            return false
+        }
+    }
+    true
+}
+
+/// The nearest runs over and under each in its column, whatever they hold.
+priv fn PiiText.stacks(t: PiiText, rows: PiiRows) -> (Vec<u32>, Vec<u32>) {
+    let n = t.runs.len()
+    let over: Vec<u32> = Vec.filled(n, NO_CELL)
+    let below: Vec<u32> = Vec.filled(n, NO_CELL)
+    let steps: u64 = 3_000_000
+    for i in 0..n {
+        let index = rows.order[i].to_u64()
+        let r = t.runs[index]
+        let k = rows.first[rows.row[index].to_u64() + 1].to_u64()
+        while k < n && steps > 0 {
+            steps -= 1
+            let other = rows.order[k].to_u64()
+            let s = t.runs[other]
+            k += 1
+            if s.way != r.way || s.v0 > r.v1 + 6.0 * (r.v1 - r.v0) {
+                break
+            }
+            if s.u0 < r.u1 && s.u1 > r.u0 {
+                below[index] = other.to_u32()
+                // the runs come from the top down: the last that meets it is the nearest
+                over[other] = index.to_u32()
+                break
+            }
+        }
+    }
+    (over, below)
+}
+
+/// The same text cell by cell, where a line goes on in the one under it and not in the cell beside it. After all cells come the
+/// made ones: those with cut words put together again, and the heads whose words stand in two cells one over the other.
+pub fn PiiText.by_cells(t: PiiText) -> PiiText {
+    let n = t.runs.len()
+    let rows = t.rows()
+    let stacks = t.stacks(rows)
+    // for each run the one that goes on under it, and whether it is one itself
+    let below: Vec<u32> = Vec.filled(n, NO_CELL)
+    let above: Vec<u32> = Vec.filled(n, NO_CELL)
+    // the one right under it, of whatever cell
+    let under: Vec<u32> = Vec.filled(n, NO_CELL)
+    let steps: u64 = 2_000_000
+    for i in 0..n {
+        let index = rows.order[i].to_u64()
+        let r = t.runs[index]
+        let height = r.v1 - r.v0
+        let k = rows.first[rows.row[index].to_u64() + 1].to_u64()
+        while k < n && steps > 0 {
+            steps -= 1
+            let other = rows.order[k].to_u64()
+            let s = t.runs[other]
+            k += 1
+            if s.way != r.way || s.v0 > r.v1 + WIDE_LINE_GAP * height {
+                break
+            }
+            if s.u0 >= r.u1 || s.u1 <= r.u0 {
+                continue
+            }
+            let tall = s.v1 - s.v0
+            let level = std.f32.abs(s.u0 - r.u0) < 0.8 * height || std.f32.abs(s.u0 + s.u1 - r.u0 - r.u1) < 1.6 * height || std.f32.abs(s.u1 - r.u1) < 0.6 * height
+            if tall < 1.35 * height && height < 1.35 * tall {
+                if s.v0 <= r.v1 + 0.9 * height {
+                    under[index] = other.to_u32()
+                }
+                if level && above[other] == NO_CELL && !t.is_next_row(rows, stacks.0, stacks.1, above[index] == NO_CELL, index, other) {
+                    below[index] = other.to_u32()
+                    above[other] = index.to_u32()
+                }
+            }
+            break
+        }
+    }
+    let out = PiiText { whole: t.whole.clone(), rules: t.rules.clone() }
+    // which cell each run is in, and which run is its first and last
+    let cell_of: Vec<u32> = Vec.filled(n, 0u32)
+    let last_of: Vec<u32> = []
+    let first_of: Vec<u32> = []
+    for first in 0..n {
+        if above[first] != NO_CELL {
+            continue
+        }
+        let at = first
+        let from = out.norm.len()
+        let r = t.runs[first]
+        let cell = PiiCell { from: from.to_u32(), to: 0, u0: r.u0, u1: r.u1, v0: r.v0, v1: r.v1, way: r.way, height: r.v1 - r.v0, twin: NO_CELL, made: false }
+        loop (lines: u64 = 0) {
+            let r = t.runs[at]
+            cell.u0 = std.f32.min(cell.u0, r.u0)
+            cell.u1 = std.f32.max(cell.u1, r.u1)
+            cell.v1 = std.f32.max(cell.v1, r.v1)
+            cell_of[at] = out.cells.len().to_u32()
+            out.copy_run(t, r)
+            let next = below[at]
+            out.end_line(t, r, if next == NO_CELL { CELL_END } else { '\n' })
+            if next == NO_CELL {
+                break
+            }
+            at = next.to_u64()
+            continue(lines + 1)
+        }
+        cell.to = (out.norm.len() - 1).to_u32()
+        add_to(mut first_of, first.to_u32())
+        add_to(mut last_of, at.to_u32())
+        add_to(mut out.cells, cell)
+    }
+    let count = out.cells.len()
+    let sides = t.cut_sides(out.cells, first_of, below)
+    for c in 0..count {
+        out.mend_words(t, c, first_of[c].to_u64(), below, sides)
+    }
+    out.heads = out.norm.len().to_u32()
+    // "Date of" over "Birth" in a row of heads that are all two lines high
+    for c in 0..count {
+        let head = out.cells[c]
+        let next = under[last_of[c].to_u64()]
+        if next == NO_CELL || head.to - head.from > 24 || !out.is_words(head) {
+            continue
+        }
+        let d = cell_of[next.to_u64()].to_u64()
+        let second = out.cells[d]
+        if d == c || second.to - second.from > 24 || !out.is_words(second) || t.rules.lies_between(head.v1 - 0.25 * head.height, second.v0 + 0.25 * head.height, std.f32.max(head.u0, second.u0), std.f32.min(head.u1, second.u1)) && head.way == 0 {
+            continue
+        }
+        let from = out.norm.len()
+        let k = first_of[c]
+        while k != NO_CELL {
+            out.copy_run(t, t.runs[k.to_u64()])
+            out.end_line(t, t.runs[k.to_u64()], '\n')
+            k = below[k.to_u64()]
+        }
+        k = first_of[d]
+        while k != NO_CELL {
+            let r = t.runs[k.to_u64()]
+            k = below[k.to_u64()]
+            out.copy_run(t, r)
+            out.end_line(t, r, if k == NO_CELL { CELL_END } else { '\n' })
+        }
+        add_to(mut out.cells, PiiCell { from: from.to_u32(), to: (out.norm.len() - 1).to_u32(), u0: std.f32.min(head.u0, second.u0), u1: std.f32.max(head.u1, second.u1), v0: head.v0, v1: second.v1, way: head.way, height: head.height, twin: NO_CELL, made: true })
+    }
+    out
+}
+
+priv fn PiiText.copy_run(mut out: PiiText, t: PiiText, r: PiiRun) {
+    let from = out.norm.len()
+    for i in r.from.to_u64()..r.to.to_u64() {
+        out.norm.push(t.norm[i])
+        out.marks.push(t.marks[i])
+        out.spot.push(t.spot[i])
+        out.boxes.push(t.boxes[i])
+        out.home.push(i.to_u32())
+    }
+    out.runs.push(PiiRun { from: from.to_u32(), to: out.norm.len().to_u32(), u0: r.u0, u1: r.u1, v0: r.v0, v1: r.v1, way: r.way })
+}
+
+priv fn PiiText.end_line(mut out: PiiText, t: PiiText, r: PiiRun, sign: u8) {
+    out.norm.push(sign)
+    out.marks.push(0)
+    out.spot.push(if r.to.to_u64() < t.spot.len() { t.spot[r.to.to_u64()] } else { t.whole.len().to_u32() })
+    out.boxes.push(NOWHERE)
+    out.home.push(std.u32.MAX)
+}
+
+/// Whether a cell has letters and no digit.
+pub fn PiiText.is_words(t: PiiText, c: PiiCell) -> bool {
+    let letters = false
+    for i in c.from.to_u64()..c.to.to_u64() {
+        let b = t.norm[i]
+        if is_digit(b) {
+            return false
+        }
+        letters = letters || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z'
+    }
+    letters
+}
+
+/// Cells of one column have this in common: where they begin, and which way they run.
+priv fn side_key(c: PiiCell) -> i64 {
+    // a damaged file can place its letters anywhere
+    (std.f32.round(std.f32.max(std.f32.min(c.u0, 1000000.0), -1000000.0)).to_i64()) * 16 + c.way.to_i64()
+}
+
+/// The right side of the columns whose lines all reach it: they are filled letter by letter, whatever words they cut. Where words
+/// stay whole, the lines end at all kinds of places.
+priv fn PiiText.cut_sides(t: PiiText, cells: Vec<PiiCell>, first_of: Vec<u32>, below: Vec<u32>) -> Map<i64, f32> {
+    let side: Map<i64, f32> = Map.new()
+    for c in cells {
+        let key = side_key(c)
+        side.insert(key, std.f32.max(side.lookup(key) ?? c.u1, c.u1))
+    }
+    // of each column its lines, and those that reach the side
+    let all: Map<i64, f32> = Map.new()
+    let ends: Map<i64, f32> = Map.new()
+    for c in 0..cells.len() {
+        let key = side_key(cells[c])
+        let edge = side.lookup(key) ?? 0.0
+        let k = first_of[c].to_u64()
+        while below[k] != NO_CELL {
+            let r = t.runs[k]
+            let letter = (r.u1 - r.u0) / (r.to - r.from).to_f32()
+            all.insert(key, (all.lookup(key) ?? 0.0) + 1.0)
+            if r.u1 > edge - 1.6 * letter {
+                ends.insert(key, (ends.lookup(key) ?? 0.0) + 1.0)
+            }
+            k = below[k].to_u64()
+        }
+    }
+    let out: Map<i64, f32> = Map.new()
+    for c in cells {
+        let key = side_key(c)
+        let n = all.lookup(key) ?? 0.0
+        if n >= 3.0 && (ends.lookup(key) ?? 0.0) * 10.0 >= n * 8.0 {
+            out.insert(key, side.lookup(key) ?? 0.0)
+        }
+    }
+    out
+}
+
+/// Adds a cell a second time with its cut words whole: a word longer than the cell is wide fills its line to the last letter,
+/// and goes on in the next one without a sign for it.
+priv fn PiiText.mend_words(mut out: PiiText, t: PiiText, c: u64, first: u64, below: Vec<u32>, sides: Map<i64, f32>) {
+    let cell = out.cells[c]
+    if below[first] == NO_CELL || cell.to - cell.from > 400 {
+        return
+    }
+    let wide = cell.u1 - cell.u0
+    let side = sides.lookup(side_key(cell)) ?? 0.0
+    let any = false
+    let k = first
+    while below[k] != NO_CELL {
+        any = any || t.is_cut(k, below[k].to_u64(), wide, side)
+        k = below[k].to_u64()
+    }
+    if !any {
+        return
+    }
+    let from = out.norm.len()
+    k = first
+    loop (lines: u64 = 0) {
+        let r = t.runs[k]
+        let next = below[k]
+        out.copy_run(t, r)
+        if next == NO_CELL {
+            out.end_line(t, r, CELL_END)
+            break
+        }
+        if !t.is_cut(k, next.to_u64(), wide, side) {
+            out.end_line(t, r, '\n')
+        }
+        k = next.to_u64()
+        continue(lines + 1)
+    }
+    out.cells[c].twin = out.cells.len().to_u32()
+    add_to(mut out.cells, PiiCell { from: from.to_u32(), to: (out.norm.len() - 1).to_u32(), u0: cell.u0, u1: cell.u1, v0: cell.v0, v1: cell.v1, way: cell.way, height: cell.height, twin: NO_CELL, made: true })
+}
+
+/// Whether the last word of a line is cut by the width of its cell: it is all of the line, the line is as wide as the cell but
+/// for one letter, and both ends are letters or digits, or signs inside an address on the net.
+priv fn PiiText.is_cut(t: PiiText, upper: u64, lower: u64, wide: f32, side: f32) -> bool {
+    let r = t.runs[upper]
+    let s = t.runs[lower]
+    let a = t.norm[r.to.to_u64() - 1]
+    let b = t.norm[s.from.to_u64()]
+    // two short figures one over the other are two
+    if !can_be_cut(a) || !can_be_cut(b) || r.to - r.from < 3 || r.to - r.from <= 4 && t.is_alike(r, s) {
+        return false
+    }
+    let letter = (r.u1 - r.u0) / (r.to - r.from).to_f32()
+    // in a column that cuts its words anywhere, small letters and digits go on with those before them
+    if side > 0.0 && r.u1 > side - 1.6 * letter && (b >= 'a' && b <= 'z' && !is_digit(a) || is_digit(a) && is_digit(b)) {
+        return true
+    }
+    for i in r.from.to_u64()..r.to.to_u64() {
+        if t.norm[i] == ' ' {
+            return false
+        }
+    }
+    r.u1 - r.u0 > wide - 1.6 * letter && !t.is_alike(r, s)
+}
+
+/// Whether a line looks like the rest of the one over it: it begins small, is much shorter, or that one ends in the middle.
+priv fn PiiText.is_rest(t: PiiText, r: PiiRun, s: PiiRun) -> bool {
+    let end = t.norm[r.to.to_u64() - 1]
+    let head = t.norm[s.from.to_u64()]
+    head >= 'a' && head <= 'z' || head == '@' || end == '-' || end == '@' || end == '.' || end == '_' || end == '/' || end == '&' || end == ',' || 2 * (s.to - s.from) < r.to - r.from
+}
+
+/// Whether two lines have letters and digits at the same places: two numbers of one kind and not one that was cut.
+priv fn PiiText.is_alike(t: PiiText, r: PiiRun, s: PiiRun) -> bool {
+    if r.to - r.from != s.to - s.from {
+        return false
+    }
+    let digits = false
+    for i in 0..(r.to - r.from).to_u64() {
+        let a = t.norm[r.from.to_u64() + i]
+        let b = t.norm[s.from.to_u64() + i]
+        if is_digit(a) != is_digit(b) {
+            return false
+        }
+        digits = digits || is_digit(a)
+    }
+    digits
+}
+
+/// Signs between which a word that is too long for its cell can be cut.
+priv fn can_be_cut(c: u8) -> bool {
+    is_letter_or_digit(c) || c == '@' || c == '.' || c == '_' || c == ':' || c == '/' || c == '<'
+}
