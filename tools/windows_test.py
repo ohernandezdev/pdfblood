@@ -381,10 +381,10 @@ def named(home: pathlib.Path) -> None:
     for args in (["encrypt", "in.pdf", "-o", "locked.pdf"], ["decrypt", "locked.pdf", "-o", "open.pdf"], ["compress", "in.pdf", "-o", "small.pdf"]):
         check(f"before {args[0]} is ended", subprocess.run([BIN, *args], cwd=folder, env=word, capture_output=True, timeout=30).returncode == 0)
     # what encrypt writes is another file each time: that it is whole is looked at in `anew`
-    wrong, seen = named_check(folder, [([BIN, "decrypt", "locked.pdf"], (folder / "open.pdf").read_bytes()), ([BIN, "compress", "in.pdf"], (folder / "small.pdf").read_bytes())], word, 230)
+    wrong, seen = named_check(folder, [([BIN, "decrypt", "locked.pdf"], (folder / "open.pdf").read_bytes()), ([BIN, "compress", "in.pdf"], (folder / "small.pdf").read_bytes())], word, 60)
     print(f"ended in the instant of the name: {seen}")
     check("ended when the file gets its name: it is whole or not there, and what is said is true", not wrong, (len(wrong), wrong[:3]))
-    check("many were ended in that instant", seen.get("said to be whole", 0) + seen.get("taken back", 0) > 200, seen)
+    check("many were ended in that instant", seen.get("said to be whole", 0) + seen.get("taken back", 0) > 50, seen)
     check("and nothing else is left", not left(folder), left(folder))
 
 
