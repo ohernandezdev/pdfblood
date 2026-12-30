@@ -6,11 +6,10 @@ import pathlib
 import re
 import subprocess
 import sys
-import time
 import unicodedata
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from processes import BIN, MADE
+from processes import BIN, MADE, spent
 
 WORK = MADE / "links"
 # Helvetica, from the space to the tilde, in thousandths
@@ -377,9 +376,9 @@ def test_crowd(name: str, data: bytes, seconds: float) -> None:
     path.write_bytes(data)
     bare = None
     for args in (["markdown", "--links", "none"], ["markdown"], ["read"], ["links", "--json"]):
-        start = time.monotonic()
+        start = spent()
         p = subprocess.run([BIN, *args, "--max-memory", "1G", str(path)], capture_output=True, timeout=60)
-        took = time.monotonic() - start
+        took = spent() - start
         check(f"{name} {args}", p.returncode in (0, 6) and took < seconds, (p.returncode, took, p.stderr[-300:]))
         if args[0] == "links":
             json.loads(p.stdout)

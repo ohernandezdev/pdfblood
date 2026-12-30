@@ -10,7 +10,7 @@ import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from cli_test import BIN, WINDOWS, pdf, stream  # noqa: E402
-from processes import MADE  # noqa: E402
+from processes import MADE, spent  # noqa: E402
 
 WORK = MADE / "forms"
 failures: list[str] = []
@@ -245,16 +245,15 @@ def fonts() -> None:
 
 def bounded() -> None:
     """The size of what is drawn is not for a number in the file to decide."""
-    import time
     n = 2000
     def run(name: str, data: bytes, *args: str, status: int, most: int) -> None:
         source, out = WORK / "bounded.pdf", WORK / "bounded-out.pdf"
         source.write_bytes(data)
         out.unlink(missing_ok=True)
-        started = time.monotonic()
+        started = spent()
         r = subprocess.run([BIN, "form", str(source), *args, "-o", str(out)], capture_output=True, text=True, timeout=120)
         check(f"{name}: status", (r.returncode, r.stderr if r.returncode != status else ""), (status, ""))
-        check(f"{name}: time", time.monotonic() - started < 10, True)
+        check(f"{name}: time", spent() - started < 10, True)
         check(f"{name}: size", (out.stat().st_size if out.exists() else 0) <= most, True)
     cells = "/T (f{}) /FT /Tx /Ff 16777216 /MaxLen {} /MK << /BC [0] >> /Rect [0 0 {} 20]"
     run("very many cells", simple([cells.format(i, 32000, 40000) for i in range(n)]), "--flatten", status=0, most=3_000_000)
@@ -297,15 +296,14 @@ def bounded() -> None:
 
 def many() -> None:
     """Large forms take time by their size, not by its square."""
-    import time
     n = 20_000
     def timed(name: str, data: bytes, *args: str, status: int = 0, text: str = "") -> str:
         path = WORK / "many.pdf"
         path.write_bytes(data)
-        started = time.monotonic()
+        started = spent()
         r = subprocess.run([BIN, "form", str(path), *args], input=text, capture_output=True, text=True, timeout=120)
         check(f"{name}: status", r.returncode, status)
-        check(f"{name}: time", time.monotonic() - started < 10, True)
+        check(f"{name}: time", spent() - started < 10, True)
         return r.stdout
     out = ["-o", str(WORK / "many-out.pdf"), "--force"]
     kids = " ".join(f"{7 + i} 0 R" for i in range(n))

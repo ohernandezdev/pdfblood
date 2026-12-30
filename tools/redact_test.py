@@ -13,13 +13,12 @@ import random
 import re
 import struct
 import sys
-import time
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from groups import main  # noqa: E402
 from pdf_reader import Pdf, Ref  # noqa: E402
-from processes import MADE, ran  # noqa: E402
+from processes import MADE, ran, spent  # noqa: E402
 
 WORK = MADE / "redact"
 failures = []
@@ -2042,9 +2041,9 @@ def test_limits():
         for k in range(many):
             m.add(f"f{k}", f"<</FT/Tx/T(a{k})/DA(/A{k} 1 Tf)>>")
         m.write("limit.pdf")
-        began = time.monotonic()
+        began = spent()
         redact("limits: names of fonts", "limit.pdf", "limit.out.pdf", "--text", "Jane Roe")
-        return time.monotonic() - began
+        return spent() - began
     # by their square a fourth of them would take a sixteenth of the time; a busy computer makes a run slow, so the least of three counts then
     took = fonts(20_000)
     if took >= 5:
@@ -2282,9 +2281,9 @@ def test_long_lists():
     names = "\n".join(f"{chr(65 + i % 26)}{chr(97 + i // 26 % 26)}{chr(97 + i // 676 % 26)}moor, {chr(65 + i * 7 % 26)}{chr(97 + i // 5 % 26)}llon {chr(65 + i % 23)}" for i in range(9_990))
     (WORK / "long.txt").write_text(names + "\nVexmoor, Quillon A\n")
     page_doc(lines_of([(72, 700, "Seen today: Quillon Vexmoor, with Brisa Talmoor.")])).write("long.pdf")
-    began = time.monotonic()
+    began = spent()
     r = redact("long lists", "long.pdf", "long.out.pdf", "--text-file", "long.txt")
-    took = time.monotonic() - began
+    took = spent() - began
     check("long lists", took < 20 and "Vexmoor" not in run("text", "long.out.pdf").stdout.decode(), (took, r.stderr[:300]))
 
 

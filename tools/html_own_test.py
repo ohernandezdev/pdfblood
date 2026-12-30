@@ -14,11 +14,10 @@ import signal
 import subprocess
 import sys
 import tempfile
-import time
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from processes import BIN, ROOT, WINDOWS, interrupt, may_link, second_process  # noqa: E402
+from processes import BIN, ROOT, WINDOWS, interrupt, may_link, second_process, spent  # noqa: E402
 
 # the texts that must be there, in this order
 WANT = {
@@ -656,9 +655,9 @@ def main():
         deep = "a word or two " * 9
         for _ in range(30):
             deep = f"<span style='display:inline-block;max-width:95%'>a word or two {deep}</span>"
-        begun = time.monotonic()
+        begun = spent()
         run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<div style='text-wrap:balance'>{deep}</div>".encode())
-        check("balance in balance", time.monotonic() - begun < 5, time.monotonic() - begun)
+        check("balance in balance", spent() - begun < 5, spent() - begun)
         # words in the margins stand around the area in whole pixels
         page = places("<style>@page{size:400.5px 300.5px;margin:40.3px;@bottom-right-corner{content:'c';text-align:left}@bottom-left{content:'l'}}body{margin:0}</style>b")
         check("margin boxes", abs(page["c"][0] - page["l"][0] - 320) < 0.02, page)

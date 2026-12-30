@@ -35,6 +35,28 @@ if WINDOWS:
                     ("threads", wintypes.DWORD), ("parent", wintypes.DWORD), ("priority", wintypes.LONG), ("flags", wintypes.DWORD), ("name", ctypes.c_wchar * 260)]
 
 
+own_job = None
+
+
+def spent() -> float:
+    """Seconds of the processor that all programs started from here have used so far, with those that they started. A limit is set on this and not
+    on the clock, which counts what else the computer does as well. A program that hangs uses none: for that a call has its `timeout`."""
+    global own_job
+    if not WINDOWS:
+        import resource
+        used = resource.getrusage(resource.RUSAGE_CHILDREN)
+        return used.ru_utime + used.ru_stime
+    if own_job is None:
+        # this process and all that it starts from now on
+        own_job = kernel32.CreateJobObjectW(None, None)
+        if not kernel32.AssignProcessToJobObject(own_job, wintypes.HANDLE(-1)):
+            raise ctypes.WinError(ctypes.get_last_error())
+    account = (ctypes.c_uint64 * 6)()
+    if not kernel32.QueryInformationJobObject(own_job, 1, account, 48, None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return (account[0] + account[1]) / 1e7 - time.process_time()
+
+
 class Calls:
     """One process that answers many commands (src/calls.blood), started in `folder`."""
 

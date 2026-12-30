@@ -19,7 +19,7 @@ import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from pdf_reader import Name, Pdf, Ref  # noqa: E402
-from processes import BIN, MADE, ROOT, WINDOWS, end, interrupt, may_link, second_process  # noqa: E402
+from processes import BIN, MADE, ROOT, WINDOWS, end, interrupt, may_link, second_process, spent  # noqa: E402
 
 WORK = MADE / "edit"
 failures = []
@@ -112,16 +112,6 @@ def text_of(file):
 
 def out(file):
     return Pdf((WORK / file).read_bytes())
-
-
-def spent():
-    """Processor time of all programs run so far: unlike the clock, it hardly depends on what else the computer does.
-    Windows does not add it up, so there it is the clock."""
-    if WINDOWS:
-        return time.monotonic()
-    import resource
-    used = resource.getrusage(resource.RUSAGE_CHILDREN)
-    return used.ru_utime + used.ru_stime
 
 
 def gone_soon(what):

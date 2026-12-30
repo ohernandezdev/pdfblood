@@ -8,12 +8,11 @@ import pathlib
 import re
 import subprocess
 import sys
-import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from cli_test import pdf, stream  # noqa: E402
 from groups import main  # noqa: E402
-from processes import BIN, MADE, ROOT, ran  # noqa: E402
+from processes import BIN, MADE, ROOT, ran, spent  # noqa: E402
 
 WORK = MADE / "pii"
 failures: list[str] = []
@@ -737,7 +736,7 @@ LONG_WORDS = (*((w, 400_000) for w in ("A-1", "AB-12", "DR.", "N.a.", "A#", "a/A
 
 def grows_slowly(work, letters: int, enough: float = 8) -> bool:
     """Whether `work` of so many letters is done soon, or takes less than twice as long for each letter as for a fourth of them: by their square it
-    would be four times as long. A busy computer makes a run slow and not the work larger, so the least of three runs counts then."""
+    would be four times as long. A slow computer makes all of them slow, so that this holds there too, and the least of three runs counts."""
     took = work(letters)
     if took < enough:
         return True
@@ -752,9 +751,9 @@ def long_words(part: int = 0) -> None:
 
         def work(many: int) -> float:
             path = save("long-word.pdf", pages(lines((30, 740, "Patient Name: Marisol Vandermeer"), (30, 720, "SSN: 219-09-9998")) + b" BT /F1 .01 Tf 30 700 Td (" + (word * (many // len(word))).encode() + b") Tj ET"))
-            start = time.monotonic()
+            start = spent()
             codes.append(ran(["pii", str(path), "--strict"], seconds=120).returncode)
-            return time.monotonic() - start
+            return spent() - start
         check(f"{letters:,} letters of {word}", (grows_slowly(work, letters), all(c in (0, 6) for c in codes)), (True, True))
 
 
@@ -903,10 +902,10 @@ def limits() -> None:
     for i in range(rows):
         cells += [(30, high - 45 - 10 * i, f"{surnames[i % 15]}, {given[i % 13]}"), (200, high - 45 - 10 * i, born[i]), (330, high - 45 - 10 * i, f"(217) 555-01{i % 100:02d}"), (460, high - 45 - 10 * i, f"W88{1000000 + 7 * i}")]
     path = save("limits-table.pdf", pages(lines(*cells), page=b"/MediaBox [0 0 612 %d]" % high))
-    start = time.monotonic()
+    start = spent()
     found = finds(path)["findings"]
     kinds = collections.Counter(f["type"] for f in found)
-    check("a table of 4,500 patients on one page", ([k for k in ("name", "birth_date", "phone", "health_plan") if kinds[k] < rows], time.monotonic() - start < 20, said(path)[0]), ([], True, 0))
+    check("a table of 4,500 patients on one page", ([k for k in ("name", "birth_date", "phone", "health_plan") if kinds[k] < rows], spent() - start < 20, said(path)[0]), ([], True, 0))
     # the same without heads: dates beside names are told by the column alone
     path = save("limits-dates.pdf", pages(lines(*(c for c in cells[4:] if c[0] < 330)), page=b"/MediaBox [0 0 612 %d]" % high))
     kinds = collections.Counter(f["type"] for f in finds(path)["findings"])
@@ -921,9 +920,9 @@ def limits_said() -> None:
     row = save("limits-row.pdf", pages(b"BT /F1 6 Tf " + b" ".join(b"1 0 0 1 %d 700 Tm (Ro) Tj" % (30 + 20 * i) for i in range(700)) + b" ET", page=b"/MediaBox [0 0 15000 792]"))
     listing = save("limits-listing.pdf", pages(crowded(["Name;SSN;DOB"] + [f"{surnames[i % 15]}, {given[i % 13]};219-09-{1000 + i % 9000};{born[i % rows]}" for i in range(6000)], 0.03)))
     for name, path, want in (("letters", letters, "page 2 has more text, cells or lines than are compared"), ("a row", row, "page 1 has more text, cells or lines than are compared")):
-        start = time.monotonic()
+        start = spent()
         code, words = said(path)
-        check(f"said: {name}", (code, want in words, words.count("than are compared"), time.monotonic() - start < 20), (6, True, 1, True))
+        check(f"said: {name}", (code, want in words, words.count("than are compared"), spent() - start < 20), (6, True, 1, True))
     kinds = collections.Counter(f["type"] for f in finds(listing)["findings"])
     check("a listing of 6,000 lines is read to its end", (kinds["ssn"], kinds["birth_date"] + kinds["date"], said(listing)[0]), (6000, 6000, 0))
     for args in (("--profile", "hipaa"), ("--types", "ssn"), ("--strict", "--profile", "all")):
