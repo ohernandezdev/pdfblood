@@ -1230,6 +1230,62 @@ def test_one_search():
     both_ways("one search: names of a mail", ["Quillon Vexmoor", "Brisa Talmoor", "Ottavian Zedwick"], ("Quillon Vexmoor", "Talmoor", "Zedwick"), ("Vexmoor, Maren",))
 
 
+def test_broken_texts():
+    """A name that is broken by the end of a page or a column, or within one, with everything at the break that is no running text: the table of its kinds.
+    Each by a list, by the finds of `pii` with the list, and by a profile that knows the name from another place."""
+    size, step = 11, 14
+    def lines(x, y, n, first=None, last=None):
+        texts = [RUNNING[k % 3] for k in range(n)]
+        if first:
+            texts[0] = first + " " + " ".join(texts[0].split()[2:])
+        if last:
+            texts[-1] = " ".join(texts[-1].split()[2:]) + " " + last
+        return [(x, y - step * k, size, t) for k, t in enumerate(texts)]
+    table = lambda x, y: [(x + 130 * c, y - step * r, size, t) for r, row in enumerate((("Item", "Sum"), ("Boat", "12"), ("Rope", "7"))) for c, t in enumerate(row)]
+    wide_table = lambda x, y: [(x + 90 * c, y - step * r, size, t) for r, row in enumerate((("Item", "Mast", "Sum"), ("Boat of oak", "one", "12"), ("Rope", "none", "7"), ("Sail", "two", "31"))) for c, t in enumerate(row)]
+    note = lambda x, y: [(x + 6, y, size, "Note to the reader"), (x + 6, y - step, size, "All sums are in pounds.")]
+    caption = lambda x, y: [(x, y, 9, "Figure 2. The harbour in the year of the flood")]
+    small = lambda x, y: [(x, y, 8, "1 A note at the foot, which says where all of this was read"), (x, y - 10, 8, "and by whom it was printed.")]
+    head = lambda x, y: [(x, y, size, "Mr. Tim Lee"), (x + 230, y, size, "Page 2")]
+    person = [(72, 740, size, "Patient Name: Quillon Vexmoor"), (300, 740, size, "DOB 03/14/1962"), (400, 740, size, "SSN 536-22-8147")]
+    end, top = 700 - step * 20, 700
+    # what stands under the last line of a page, on pages between, and over the first line of the next one
+    kinds = {
+        "nothing": ([], [], []), "a table over it": ([], [], table), "a wide table over it": ([], [], wide_table), "a table under it": (table, [], []), "tables on both sides": (table, [], wide_table), "a note in a box under it": (note, [], []), "a note in a box over it": ([], [], note),
+        "a caption": (caption, [], caption), "notes at the foot": (small, [], []), "a head from page 2 on": ([], [], head), "an empty page": ([], [[]], []), "a page with a table": ([], [table(72, 700)], []), "an empty page and a table": ([], [[]], table), "a table, a note and a caption": (table, [], lambda x, y: note(x, y) + caption(x, y - 40)),
+    }
+    at = lambda made, x, y: made(x, y) if callable(made) else []
+    for kind, (under, between, over) in kinds.items():
+        for first, second in (("Quillon", "Vexmoor"), ("Quillon A.", "Vexmoor"), ("Vexmoor,", "Quillon")):
+            what = f"broken: a page, {kind}, {first}"
+            paper(person + lines(72, 700, 20, last=first) + at(under, 72, end - 40), *between, at(over, 72, 740) + lines(72, 740 - 5 * step - 20 if callable(over) else top, 12, first=second))
+            both_ways(what, ["Quillon Vexmoor"], ("Quillon", "Vexmoor"), ("the court then heard",))
+            r = run("redact", "one.pdf", "-o", "one.out.pdf", "--force", "--profile", "hipaa")
+            left = run("text", "one.out.pdf").stdout.decode()
+            check(f"{what}: by a profile, text", r.returncode in (0, 6) and "Quillon" not in left and "Vexmoor" not in left, (r.returncode, left[-900:], r.stderr))
+    # the same in columns: under the last line of the left one, over the first line of the right one, and within the left one
+    for kind, (under, between, over) in kinds.items():
+        if between or kind == "a head from page 2 on":
+            continue
+        for where in ("the end of a column", "within a column"):
+            what = f"broken: {where}, {kind}"
+            if where == "the end of a column":
+                left = lines(40, 700, 20, last="Quillon") + at(under, 40, end - 40)
+                right = at(over, 330, 700) + lines(330, 700 - 5 * step - 20 if callable(over) else 700, 22, first="Vexmoor")
+            else:
+                left = lines(40, 700, 12, last="Quillon") + at(under or over, 40, 700 - 12 * step - 26) + lines(40, 700 - 12 * step - 26 - 5 * step - 20 if callable(under or over) else 700 - 12 * step, 14, first="Vexmoor")
+                right = lines(330, 700, 34)
+            paper(person + left + right)
+            both_ways(what, ["Quillon Vexmoor"], ("Quillon", "Vexmoor"), ("the court then heard",))
+            r = run("redact", "one.pdf", "-o", "one.out.pdf", "--force", "--profile", "hipaa")
+            left = run("text", "one.out.pdf").stdout.decode()
+            check(f"{what}: by a profile, text", r.returncode in (0, 6) and "Quillon" not in left and "Vexmoor" not in left, (r.returncode, left[-900:], r.stderr))
+    # where running text stands between them nobody can tell, and it is never said that the name is nowhere
+    paper(lines(72, 700, 20, last="Quillon"), lines(72, 690, 8, first="Later") + lines(72, 690 - 11 * step, 10, first="Vexmoor"))
+    both_ways("broken: running text between", ["Quillon Vexmoor"], (), ("Quillon", "Vexmoor"), 6, b"in two halves, one at the end of a text")
+    check("broken: running text between, said", b"nowhere" not in redact("broken: said", "one.pdf", "one.out.pdf", "--text", "Quillon Vexmoor", status=6).stderr, "found nowhere")
+
+
 def test_cases_of_letters():
     """A list in capitals, small letters or both, with a comma or without, and the paper in each of them; and a text that is the same word twice."""
     for given in ("Quillon Vexmoor", "QUILLON VEXMOOR", "quillon vexmoor", "Vexmoor, Quillon", "VEXMOOR, QUILLON"):

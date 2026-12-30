@@ -13,13 +13,15 @@ pub struct ListedFinds {
 }
 
 /// How a name that stays can be somebody of the list, by the kinds of doubt.
-pub const DOUBT_WAYS: [str; 6] = [
+pub const DOUBT_WAYS: [str; 8] = [
     "with another middle name or initial than was given",
     "with the first letter of one of its names only",
     "with one of its two surnames only",
     "in two words near each other",
     "with another ending or a small word stuck to it, as many languages have in a sentence,",
-    "with one of its parts and a title only"
+    "with one of its parts and a title only",
+    "in two halves, one at the end of a text and one at the beginning of another,",
+    "with the surname alone"
 ]
 
 priv struct ListedSearch {
@@ -99,6 +101,13 @@ pub fn find_listed(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQue
             seen[own] = true
         }
     }
+    for (_page, list) in doubts.entries() {
+        for d in list {
+            if d.0 == DOUBT_HALVES && d.1.to_u64() < seen.len() {
+                seen[d.1.to_u64()] = true
+            }
+        }
+    }
     for k in 0..seen.len() {
         if !seen[k] {
             out.missing.push(s.numbers[k])
@@ -121,6 +130,8 @@ priv fn ListedSearch.read_pages(mut s: ListedSearch, mut doc: Document, tree: Pa
     let store = FontStore.new()
     let ends: Option<(u64, PageEnds)> = .None
     let before: Vec<PageBefore> = []
+    let breaks = TextBreaks {}
+    let broken: Vec<(u64, u32)> = []
     for index in pages {
         let said = doc.says
         doc.says = true
@@ -154,6 +165,25 @@ priv fn ListedSearch.read_pages(mut s: ListedSearch, mut doc: Document, tree: Pa
         let new = page_ends(page, lines, orders.texts)
         for one in readings {
             new.add_reading(one)
+        }
+        for one in (if first { breaks.next_page(s.wanted, page, index, orders.texts, new, []) } else { [] }) {
+            if !one.sure {
+                broken.push((index, one.source))
+                continue
+            }
+            s.hits[one.text] += 1
+            more.push(given_find("", one.boxes, one.page, true))
+            more.push(half_find(new, one.second.view_of(), index))
+            for i in one.first {
+                if one.page == index {
+                    over[i.to_u64()] = GONE_WHOLE
+                } else if before.len() > 0 && before[0].index == one.page {
+                    before[0].which[i.to_u64()] = GONE_WHOLE
+                }
+            }
+            for i in one.second {
+                over[i.to_u64()] = GONE_WHOLE
+            }
         }
         if ends is .Some(old) && old.0 + 1 == index {
             let halves: Vec<Finding> = []
@@ -197,6 +227,13 @@ priv fn ListedSearch.read_pages(mut s: ListedSearch, mut doc: Document, tree: Pa
         before.push(PageBefore { page, orders, which, index })
     }
     s.tell_doubts(mut before, mut doubts)
+    for one in broken {
+        let list = doubts.lookup(one.0) ?? []
+        if !(for d in list { if d.0 == DOUBT_HALVES && d.1 == one.1 { break true } } else { false }) {
+            list.push((DOUBT_HALVES, one.1))
+        }
+        doubts.insert(one.0, list)
+    }
 }
 
 /// A page that waits for the next one.
@@ -496,4 +533,4 @@ priv fn place_key(f: Finding) -> u64 {
 }
 
 /// The same kinds as a list of finds names them.
-pub const DOUBT_NAMES: [str; 6] = ["middle", "initial", "surname", "near", "ending", "title"]
+pub const DOUBT_NAMES: [str; 8] = ["middle", "initial", "surname", "near", "ending", "title", "halves", "alone"]
