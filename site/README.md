@@ -3,12 +3,12 @@
 From the repository root, run `scripts/site.sh`, then
 `python3 -m http.server 8000 --bind 127.0.0.1 --directory build/site`,
 and open http://127.0.0.1:8000/. Serve .mjs as JavaScript and .wasm as
-application/wasm. No custom response headers are needed.
+application/wasm. Use the rules in _headers to test the production CSP.
 
 The engine is the browser export of pdfblood/wasm from pdfblood@0.5.0.
 It is compiled code, so it is not kept here: `scripts/site.sh` takes it
 from npm, compares it with its checksum and puts it into engine/ with
-its licence. To publish, make the branch gh-pages the content of build/site.
+its licence.
 
 To check the reader, start with an empty browser cache and watch Network.
 No worker, sample, viewer or engine should load until a PDF is selected
@@ -22,8 +22,37 @@ Results stay in the page as text. The command examples use the native
 pdfblood 0.3.0 executable, those of compress and encrypt 0.4.0, that of redact 0.5.0. The sample print order is the same PDF used
 for the Read, Tables, Links and Pictures examples.
 
-The canonical and social URLs use https://ohernandezdev.github.io/pdfblood/.
+The canonical and social URLs use https://pdfblood.com/.
 All page assets, the worker and its engine resolve relative to the site.
+
+## Tool pages and publishing
+
+Run `site/deploy.sh --dry-run` with Python 3, Node.js and Wrangler on PATH.
+This builds the static files, checks the domain, page links, CSP, translations,
+sitemap and size limits, then runs Wrangler without uploading. With no flags
+it does the same. Only `site/deploy.sh --publish` targets the live Worker.
+Set `PDFBLOOD_SITE_ARCHIVE` to a local npm tarball for an offline build.
+The checksum is mandatory either way. The Cloudflare asset directory is
+`build/site`. Keep the credentials, deployment script and config outside it.
+
+`scripts/site_tools.py` generates both languages from the same tool list and
+`scripts/site_tool.html`. Add a tool there, in the worker and in the sitemap
+only when its engine support is available. The worker uses the same npm core
+as the landing page. It receives a compiled module and local files. The Blob
+worker can be terminated and recreated after going offline.
+
+The tool pages install a service worker on idle or file selection. Its version
+covers the public asset manifest, its contents and headers. Only the manifest
+is cached at install, never a request made by a visitor. An open tab can still
+work without persistent storage. The optional landing demo has its own lazy
+download. Use the root origin on localhost for testing, not a subdirectory.
+
+The WebAssembly heap is capped at 100 MiB per job. The 14 MiB read, 10 MiB
+edit and 5 MiB lossless compression limits follow the examples in docs/node.md.
+The HTML input cap is 1 MiB to avoid large synchronous editor updates. Merge
+limits the queue to 50 files to keep it manageable with a keyboard. A file's
+structure can cost more memory than its size suggests. Stop terminates the
+worker, as does a 30 second timeout matching the landing demo.
 
 ## Motion and measurements
 

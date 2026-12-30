@@ -13,6 +13,7 @@ out=build/site
 rm -rf "$out"
 mkdir -p build
 cp -r site "$out"
+rm -f "$out/deploy.sh" "$out/wrangler.jsonc"
 mkdir -p "$out/engine"
 archive=$(mktemp)
 trap 'rm -f "$archive"' EXIT
@@ -24,5 +25,6 @@ fi
 echo "$sha256  $archive" | sha256sum --check --quiet
 tar -xzf "$archive" -C "$out/engine" --strip-components=2 package/wasm/{browser.mjs,core.mjs,pdfblood.wasm}
 tar -xzf "$archive" -C "$out/engine" --strip-components=1 package/{LICENSE,THIRD_PARTY.md}
+python3 scripts/site_tools.py
 touch "$out/.nojekyll"
 echo "the site is in $out, with the engine of pdfblood $version"
