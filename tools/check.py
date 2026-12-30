@@ -68,6 +68,7 @@ STEPS = [
     Step("runner", "tools/check_test.py", EVERY, 8, needs=""),
     Step("addresses", "tools/addresses.py", EVERY, 1, needs=""),
     Step("after", "scripts/after_release.py --check", EVERY, 1, needs=""),
+    Step("publish", "tools/publish_test.py", EVERY, 6, needs=""),
     Step("render", "benchmark/render.py --check", EVERY, 1, needs=""),
     # the compiler
     Step("build", "scripts/built.py pdfblood blood build -o pdfblood", CODE, 20, 5, 2.5, "", "blood"),

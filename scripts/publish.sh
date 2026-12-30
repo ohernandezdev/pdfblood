@@ -4,20 +4,36 @@
 #   scripts/publish.sh --trusted [RELEASE]     GitHub, the tap and the bucket only; .github/workflows/release.yml does npm and PyPI after that
 #   scripts/publish.sh [RELEASE]               all of it from here. RELEASE is build/release when it is not given
 #
-# With --dry-run before the others it checks everything, says what it would do, and changes nothing.
+# With --dry-run it checks everything, says what it would do, and changes nothing.
 #
-# It asks for the version, once, before anything goes out. After that only npm (the second factor, in the browser or as a code) and
+# It asks for the version, once, before anything goes out. Where there is no terminal the version has to come through standard input;
+# without it, and with an option that it does not know, it ends before it asks anybody for anything. After that only npm (the second factor, in the browser or as a code) and
 # twine (the PyPI token, which is typed at its prompt, is not shown, and goes into no file, argument or log) ask for something.
 #
 # When it stops halfway, run it again: it looks at what is out, compares that with the files of the release, and goes on from
 # there. It never replaces anything: when something else is out under one of our names it stops. docs/releasing.md has the rest.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+usage() { printf '%s\n' "publish.sh: $1" "usage: scripts/publish.sh [--dry-run] [--trusted] [RELEASE]" "nothing was published" >&2; exit 2; }
 dry=
 trusted=
-[ "${1:-}" != --dry-run ] || { dry=1; shift; }
-[ "${1:-}" != --trusted ] || { trusted=1; shift; }
-release=$(cd "${1:-build/release}" && pwd)
+release=
+for word in "$@"; do
+  case $word in
+    --dry-run) dry=1 ;;
+    --trusted) trusted=1 ;;
+    -* | "") usage "it does not know '$word'" ;;
+    *) [ -z "$release" ] || usage "one release at a time, not '$release' and '$word'"; release=$word ;;
+  esac
+done
+release=${release:-build/release}
+[ -f "$release/commit" ] || usage "there is no release in $release"
+release=$(cd "$release" && pwd)
+answer=
+if [ -z "$dry" ] && [ ! -t 0 ]; then
+  read -r -t 5 answer || true
+  [ -n "$answer" ] || usage "there is no terminal to ask for the version, and standard input does not give it"
+fi
 repository=ohernandezdev/pdfblood
 twine=twine==7.0.0
 stop() { printf '%s\n' "$@" >&2; exit 1; }
@@ -61,8 +77,8 @@ where="on GitHub, npm, PyPI, in the Homebrew tap and the Scoop bucket"
 [ -z "$trusted" ] || where="on GitHub, in the Homebrew tap and the Scoop bucket"
 
 if [ -z "$dry" ]; then
-  printf '\nThis publishes version %s %s. A version cannot be taken back.\nType the version to go on: ' "$version" "$where"
-  read -r answer
+  printf '\nThis publishes version %s %s. A version cannot be taken back.\n' "$version" "$where"
+  [ -n "$answer" ] || { printf 'Type the version to go on: '; read -r answer; }
   [ "$answer" = "$version" ] || stop "nothing was published"
 fi
 
