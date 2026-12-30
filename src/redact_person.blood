@@ -147,16 +147,28 @@ pub fn TextLetters.is_of_another(l: TextLetters, i: u64, to: u64) -> bool {
     e >= n || l.signs_at(e) & (SIGN_COMMA | SIGN_STOP | SIGN_COLON | SIGN_ELSE | SIGN_WIDE) != 0 || !l.is_large_at(e) || l.word_end(e) == e + 1
 }
 
-/// Where a surname with the ending of a genitive ends, `Vexmoors` or `Vexmoor's`; none for another word.
-pub fn TextLetters.genitive_end(l: TextLetters, i: u64, last: Vec<u32>) -> Option<u64> {
-    let b = i + last.len()
-    if b >= l.codes.len() || last.len() < 3 || l.codes[b] != 's' || l.signs_at(b) & ~SIGN_APART != 0 || !l.begins_word(i) || b + 1 < l.codes.len() && !l.begins_word(b + 1) {
+/// Where a surname with the ending of a genitive or a plural ends, `Vexmoors` or `Vexmoor's`, and with `all` also `THE VEXMOORS` and `the Talmosses`,
+/// which are told and not taken; none for another word.
+pub fn TextLetters.genitive_end(l: TextLetters, i: u64, last: Vec<u32>, all: bool) -> Option<u64> {
+    let n = l.codes.len()
+    if i + last.len() >= n || last.len() < 3 || !l.begins_word(i) {
         return .None
     }
+    let capitals = true
     for k in 0..last.len() {
         if l.codes[i + k] != last[k] {
             return .None
         }
+        capitals = capitals && l.is_large_at(i + k)
+    }
+    let own = SIGN_APART | (if all && capitals { LETTER_IS_LARGE } else { 0 })
+    let b = i + last.len()
+    let end = last[last.len() - 1]
+    if all && (end == 's' || end == 'x' || end == 'z' || end == 'h') && b + 1 < n && l.codes[b] == 'e' && l.codes[b + 1] == 's' && l.signs_at(b) & ~own == 0 && l.signs_at(b + 1) & ~own == 0 && !l.begins_word(b) && !l.begins_word(b + 1) && (b + 2 == n || l.begins_word(b + 2)) {
+        return .Some(b + 2)
+    }
+    if l.codes[b] != 's' || l.signs_at(b) & ~own != 0 || b + 1 < n && !l.begins_word(b + 1) {
+        return .None
     }
     // the sign of the apostrophe is one character, and a blank is none
     if l.signs_at(b) & SIGN_APART != 0 && l.owners[b].to_u64() != l.owners[b - 1].to_u64() + 2 { .None } else { .Some(b + 1) }
@@ -164,7 +176,7 @@ pub fn TextLetters.genitive_end(l: TextLetters, i: u64, last: Vec<u32>) -> Optio
 
 /// Calls `each` with every surname that stands in `l`: from, to, whose, and which part of the surname: `PART_WHOLE`, from `PART_CORE` on one that counts as much,
 /// or the number of a word of it.
-pub fn Wanted.each_surname(w: Wanted, l: TextLetters, each: (u64, u64, u64, u64) -> ()) {
+pub fn Wanted.each_surname(w: Wanted, l: TextLetters, all: bool, each: (u64, u64, u64, u64) -> ()) {
     let n = l.codes.len()
     for i in 0..n {
         if !l.begins_word(i) {
@@ -179,7 +191,7 @@ pub fn Wanted.each_surname(w: Wanted, l: TextLetters, each: (u64, u64, u64, u64)
                 let p = w.people[(one & 0xffffff).to_u64()]
                 let part = (one >> 24).to_u64()
                 let letters = if part == PART_WHOLE { p.last } else if part >= PART_CORE { p.cores[part - PART_CORE] } else { p.parts[part - 1] }
-                if (part == PART_WHOLE || part >= PART_CORE) && l.genitive_end(i, letters) is .Some(e) {
+                if (part == PART_WHOLE || part >= PART_CORE) && l.genitive_end(i, letters, all) is .Some(e) {
                     each(i, e, (one & 0xffffff).to_u64(), part)
                 } else if l.has_at(i, letters) {
                     each(i, i + letters.len(), (one & 0xffffff).to_u64(), part)
@@ -787,6 +799,6 @@ pub fn Wanted.names_it(w: Wanted, path: std.path.OsPath) -> bool {
     l.add(std.bytes.of_str(whole)[from..], 0)
     let found = false
     w.each(l) { _from, _to, _which => found = true }
-    w.each_surname(l) { _i, _b, _who, part => found = found || part == PART_WHOLE }
+    w.each_surname(l, false) { _i, _b, _who, part => found = found || part == PART_WHOLE }
     found
 }

@@ -1105,6 +1105,9 @@ def test_exported_names():
             for k, w in enumerate(stays + stays_with_middle + others):
                 doubt = w in stays or w in stays_with_middle and middle
                 gone = w in stays_with_middle and not middle
+                # a surname with a hyphen is two as well: with both of them the first letter is enough, and somebody else who has both is told
+                if "-" in S:
+                    gone, doubt = gone or w in ("{g}. {S}", "{g}. {m}. {S}"), (doubt or w == "Tomas {S}") and w not in ("{g}. {S}", "{g}. {m}. {S}")
                 r = redact(f"exports: {G}, {name}, {w}", f"way{k}.pdf", "way.out.pdf", "--text-file", "export.txt", status=6 if doubt else 0)
                 left = run("text", "way.out.pdf").stdout.decode()
                 check(f"exports: {G}, {name}, {w}, text", (S not in left) if gone else fill(w) in left and (not doubt or b"page 1" in r.stderr), (left, r.stderr))
@@ -1515,6 +1518,47 @@ def test_lines_stay():
     check("lines: heads with clips", place("lines.out.pdf") == [(249, "Exercised"), (323, "Cancelled"), (402, "Lapsed")], place("lines.out.pdf"))
 
 
+def test_surnames_by_themselves():
+    """A surname of the list that is still there is told, also when it is a word of the language: all but labels, counts, small words and other people."""
+    says = ["Dear Mr. {S},", "Mr. {S} paid the rent.", "Patient: {S}", "Attn: {S}", "{S} paid the rent.", "He met {S} there.", "Mr. {S}: I agree.", "{S}: I agree.", "MR. {U}: I agree.", "{U}: I agree.", "{U}: 12 years ago I came.", "THE WITNESS {U}: I agree.", "Mr. {S} 12", "Mr. {S} 219-09-9999",
+            "{S} 219-09-9999", "{S} 44172209 paid", "{S} (555) 010-0142", "{S} 03/14/1961", "Mr. {S}, 44, paid.", "Patient {S} 1960", "la testigo {S} 12", "Familia {S} 12", "dear mr {s},", "mr. {s} paid", "the witness {s} said so", "the {S}s paid.", "THE {U}S PAID.", "THE {U}S\\222 HOUSE", "NOTICE TO THE {U}S", "{S} & Co", "Lee, {S}, Ross", "Lady {S} 12"]
+    for given in ("Anna Miller", "Mark Price", "Al Miller", "Quillon Vexmoor"):
+        last = given.split()[1]
+        for say in says:
+            for whole in ("The lease ends soon.", f"It was signed by {given} in Boston."):
+                line = say.format(S=last, U=last.upper(), s=last.lower())
+                page_doc(f"BT /H 11 Tf 72 700 Td ({whole}) Tj 0 -30 Td ({line.replace('(', '%s(' % chr(92)).replace(')', '%s)' % chr(92))}) Tj 0 -30 Td (Please call us when it is late.) Tj ET").write("one.pdf")
+                r = run("redact", "one.pdf", "-o", "one.out.pdf", "--force", "--text", given)
+                left = run("text", "one.out.pdf").stdout.decode()
+                check(f"a surname by itself: {line}", r.returncode == 6 or r.returncode == 0 and last.lower() not in left.lower(), (r.returncode, r.stderr, left))
+    paper([(72, 700, 11, "Miller"), (240, 700, 11, "44"), (400, 700, 11, "Boston"), (72, 680, 11, "Carter"), (240, 680, 11, "31"), (400, 680, 11, "Dover")])
+    both_ways("a surname by itself: a row of cells", ["Anna Miller"], (), ("Miller",), 6)
+    for given, line in (("Mark Price", "Price: 12.50"), ("Mark Price", "PRICE: 12"), ("Mark Price", "Price: $1,250,000.00 net"), ("Mark Price", "The price is 12."), ("Mark Price", "Price: 03/14/2024"), ("Anna Page", "Page 3 of 12"), ("Anna May", "May 12, 2024"), ("Anna May", "It may be so."), ("Rose Field", "Field 3"), ("Rose Field", "the field is green")):
+        paper([(72, 700, 11, "The lease ends soon."), (72, 670, 11, line)])
+        r = redact(f"no surname: {line}", "one.pdf", "one.out.pdf", "--text", given)
+        check(f"no surname: {line}", b"alone in" not in r.stderr, r.stderr)
+    # the weak warning says which lines of the list it is about
+    paper([(72, 700, 11, "The price is high. A field is green.")])
+    r = redact("words of lines", "one.pdf", "one.out.pdf", "--text", "Ann Vexmoor", "--text", "Mark Price", "--text", "Rose Field")
+    check("words of lines", b"single words of the removed texts still stand on page 1: number 2, 3 in the order given;" in r.stderr, r.stderr)
+
+
+def test_names_with_a_hyphen():
+    """A surname with a hyphen is one and also two, with every kind of dash on the list, and a first name too."""
+    for dash in ("-", "\u2010", "\u2011", "\u2013", "\u2212", "\u00ad"):
+        for given in (f"Anna Smith{dash}Jones", f"Vexmoor{dash}Talmoor, Anna"):
+            one, two = given.replace(", Anna", "").split()[-1].split(dash)
+            for line in (f"Dear Ms. {one},", f"Dear Ms. {two},", f"{one} paid.", f"He met {two} there.", f"A. {one}", f"Patient: {two}", f"the {one}s", f"{one.upper()}: I agree."):
+                paper([(72, 700, 11, f"It was signed by Anna {one}-{two} in Boston."), (72, 670, 11, line)])
+                r = run("redact", "one.pdf", "-o", "one.out.pdf", "--force", "--text", given)
+                left = run("text", "one.out.pdf").stdout.decode()
+                check(f"a hyphen: {ascii(given)}, {line}", r.returncode == 6 or r.returncode == 0 and one not in left and two not in left, (r.returncode, r.stderr, left))
+                check(f"a hyphen: {ascii(given)}, the whole", "signed by" in left and f"{one}-{two}" not in left, left)
+    paper([(72, 700, 11, "Anne-Marie Vexmoor came."), (72, 670, 11, "Anne Marie Vexmoor came."), (72, 640, 11, "Anne Vexmoor came."), (72, 610, 11, "Quillon Al-Talmoor and Al Orrvik came.")])
+    both_ways("a first name with a hyphen", ["Anne-Marie Vexmoor"], ("Vexmoor",), ("Talmoor",))
+    both_ways("a short piece is no surname", ["Quillon Al-Talmoor"], ("Talmoor",), ("Al Orrvik",))
+
+
 def test_one_number_of_many():
     """A number goes only whole: its figures on both sides of the point stand in many others."""
     amounts = [f"{17 + 13 * i}.{37 * i % 100:02d}" for i in range(40)]
@@ -1920,7 +1964,8 @@ def test_common_words():
     """Common words of a removed text that stand somewhere by chance: small letters at the end of a line, and a word that goes on behind two blanks of other lines."""
     lines = ["a lock of the kind that is made in one piece with the", "body of the nut.", "", "Boots are made with a spring, and with three slots for the", "threads that hold it", "", "Boots again"]
     page_doc("".join(f"BT /H 11 Tf 72 {700 - 14 * i} Td ({t}) Tj ET " for i, t in enumerate(lines))).write("common.pdf")
-    redact("common words", "common.pdf", "common.out.pdf", "--text", "The Boots")
+    # `Boots` at the head of a sentence can be somebody, and is told
+    redact("common words", "common.pdf", "common.out.pdf", "--text", "The Boots", status=6)
     left = run("text", "common.out.pdf").stdout.decode()
     check("common words", left.count("the\n") == 2 and left.count("Boots") == 2, left)
     # letters that are written one by one, and strings that end within a word

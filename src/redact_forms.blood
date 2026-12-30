@@ -347,8 +347,85 @@ pub fn Wanted.is_name_like(w: Wanted, l: TextLetters, a: u64, e: u64) -> bool {
     e - a > 2 && !is_figure(l.codes[a]) && w.lexicon.len() > 0 && !is_word_of_ours(word, w.lexicon[0])
 }
 
-/// Calls `each` with every surname of the list that stands by itself, also as a plural: whose it is, from and to. The surname of somebody who has another first
-/// name beside it is none, and neither is a word of the language: `will grant`, `Grant List`. The last value is false for what is of somebody else or was told
+/// Who somebody is, before the surname, in small letters too: `the witness Miller`, `patient: miller`.
+const ROLE_WORDS: str = "patient patients tenant landlord lessor lessee witness plaintiff defendant petitioner respondent appellant appellee claimant debtor creditor client nurse doctor physician attorney counsel employee applicant borrower decedent deceased victim suspect inmate deponent juror guardian paciente inquilino inquilina arrendador arrendadora arrendatario arrendataria testigo demandante demandado demandada cliente enfermero enfermera acusado acusada denunciante trabajador trabajadora empleado empleada solicitante alumno alumna abogado abogada procurador procuradora deudor deudora acreedor propietario propietaria doctora patientin zeuge zeugin mieter mieterin mandant mandantin patiente temoin locataire"
+/// What a letter begins with, and what somebody is called.
+const GREETING_WORDS: str = "lady lord sister brother father mother uncle aunt dear hi hello hey estimado estimada estimados querido querida hola cher chere liebe lieber geehrte geehrter geehrten hallo attn attention atte"
+
+/// Whether a title, a role, a greeting or a word for a family stands right before a word: then it is a name, however it is written and whatever stands behind it.
+@inline(never)
+priv fn TextLetters.is_called(l: TextLetters, i: u64) -> bool {
+    if i == 0 || l.codes[i - 1] == 0 {
+        return false
+    }
+    let m = l.signs_at(i)
+    if m & (SIGN_QUOTE | SIGN_ELSE | SIGN_HYPHEN | SIGN_PIECE | SIGN_COLUMN) != 0 || m & SIGN_LINE != 0 && m & SIGN_TURN == 0 {
+        return false
+    }
+    let a = l.word_before(i)
+    if m & SIGN_COMMA == 0 && (l.word_in(a, i, SURNAME_TITLES) || l.word_in(a, i, GREETING_WORDS)) {
+        return true
+    }
+    l.word_in(a, i, ROLE_WORDS) && m & SIGN_STOP == 0 || m & (SIGN_COMMA | SIGN_STOP | SIGN_COLON | SIGN_WIDE) == 0 && l.is_large_at(i) && l.word_in(a, i, FAMILY_WORDS)
+}
+
+/// Whether the word from `i` to `b` is proven to be one of the language by what stands behind it: the label of a figure (`Price: 12.50`) or what is counted (`Page 3`,
+/// `May 12`). Where that is a number of somebody it is none, and neither is a word in capitals that begins a line before what somebody says.
+@inline(never)
+priv fn TextLetters.is_label(l: TextLetters, i: u64, b: u64) -> bool {
+    let n = l.codes.len()
+    if b >= n || !is_figure(l.codes[b]) {
+        return false
+    }
+    let m = l.signs_at(b)
+    let colon = m & SIGN_COLON != 0
+    if m & (SIGN_LINE | SIGN_PIECE | SIGN_COLUMN | SIGN_QUOTE) != 0 || !colon && m & (SIGN_COMMA | SIGN_STOP | SIGN_WIDE) != 0 {
+        // `Miller | 44` is a row of people
+        return false
+    }
+    // the figures behind it, and what stands between them
+    let figures: u64 = 0
+    let groups: Vec<u64> = [0]
+    let amount = false
+    let other = false
+    let k = b
+    while k < n && is_figure(l.codes[k]) && figures < 40 {
+        let s = l.signs_at(k)
+        if k > b && (s != 0 || l.begins_word(k)) {
+            if s & (SIGN_COLON | SIGN_QUOTE | SIGN_WIDE | SIGN_LINE | SIGN_PIECE) != 0 {
+                break
+            }
+            amount = amount || s & (SIGN_COMMA | SIGN_STOP) != 0
+            other = other || s & (SIGN_COMMA | SIGN_STOP) == 0
+            groups.push(0)
+        }
+        groups[groups.len() - 1] += 1
+        figures += 1
+        k += 1
+    }
+    let date = groups.len() == 3 && (groups[0] <= 2 && groups[1] <= 2 && (groups[2] == 4 || groups[2] == 2) || groups[0] == 4 && groups[1] <= 2 && groups[2] <= 2)
+    if figures >= 6 && !(amount && !other && !date) && !(colon && date) {
+        // a number of a person, of a telephone, or the day of a birth
+        return false
+    }
+    if colon && b - i >= 2 && (i == 0 || l.codes[i - 1] == 0 || l.signs_at(i) & SIGN_LINE != 0) {
+        let capitals = for j in i..b {
+            if !l.is_large_at(j) {
+                break false
+            }
+        } else {
+            true
+        }
+        // `MILLER: 12 years ago`
+        if capitals && k < n && l.codes[k] != 0 && l.signs_at(k) & ~(SIGN_APART | LETTER_IS_LARGE) == 0 && !l.is_large_at(k) {
+            return false
+        }
+    }
+    true
+}
+
+/// Calls `each` with every surname of the list that stands by itself, also as a plural: whose it is, from and to. All are told, but for the few that are proven to be
+/// something else: that of somebody who has another first name beside it, a word of the language in small letters without a title, and a label or what is counted. The last value is false for what is of somebody else or was told
 /// as something else: another order of reading may not know that, where a line ends between.
 @inline(never)
 pub fn Wanted.each_alone(w: Wanted, l: TextLetters, each: (u64, u64, u64, bool) -> ()) {
@@ -362,7 +439,7 @@ pub fn Wanted.each_alone(w: Wanted, l: TextLetters, each: (u64, u64, u64, bool) 
     }
     let known: Map<u64, bool> = []
     let places: Vec<(u64, u64, u64, u64)> = []
-    w.each_surname(l) { i, b, who, part => places.push((i, b, who, part)) }
+    w.each_surname(l, true) { i, b, who, part => places.push((i, b, who, part)) }
     for (at, b, who, part) in places {
         let p = w.people[who]
         // the surname without its particle: `Tomas de la Cruz` is read as Cruz too
@@ -373,14 +450,18 @@ pub fn Wanted.each_alone(w: Wanted, l: TextLetters, each: (u64, u64, u64, bool) 
             }
         }
         let large = l.is_large_at(at) || p.particle
-        if !(part == PART_WHOLE || part >= PART_CORE) || p.source.to_u64() >= FOUND_BY_RULE || known.contains(i) || !large && p.last_is_word {
+        if !(part == PART_WHOLE || part >= PART_CORE) || p.source.to_u64() >= FOUND_BY_RULE || known.contains(i) {
+            continue
+        }
+        let called = l.is_called(i)
+        if !large && p.last_is_word && !called {
             continue
         }
         if said.contains(i) {
             each(who, i, b, false)
             continue
         }
-        if l.is_small_text(i) && !large {
+        if l.is_small_text(i) && !large && !called {
             // `quinn.vexmoor@example.org`
             continue
         }
@@ -388,7 +469,7 @@ pub fn Wanted.each_alone(w: Wanted, l: TextLetters, each: (u64, u64, u64, bool) 
         let a = if before { l.word_before(i) } else { i }
         let behind = b < n && l.codes[b] != 0 && l.signs_at(b) & (SIGN_COLON | SIGN_ELSE | SIGN_QUOTE | SIGN_PIECE | SIGN_STOP) == 0 && !is_cell(l.signs_at(b))
         let e = if behind { l.word_end(b) } else { b }
-        if large && before && l.is_large_at(a) && !l.word_in(a, i, SURNAME_TITLES) {
+        if large && before && !called && l.is_large_at(a) && !l.word_in(a, i, SURNAME_TITLES) {
             // `Ann Vexmoor` and `B. Vexmoor` are other people; `Q. Vexmoor` was told of before
             // of other scripts nobody can say which words are names
             let other = i - a > 1 && l.codes[a] < 0x370 && !l.word_in(a, i, FAMILY_WORDS) && w.is_name_like(l, a, i) && p.first_start(l, i) is .None || i - a == 1 && l.codes[a] != p.initials[0]
@@ -397,27 +478,26 @@ pub fn Wanted.each_alone(w: Wanted, l: TextLetters, each: (u64, u64, u64, bool) 
                 continue
             }
         }
-        if large && behind && e > b && l.is_large_at(b) && p.first_end(l, b) is .None {
-            // `Vexmoor, Ann`, and `James Talmoor` for the surname James
-            if l.signs_at(b) & SIGN_COMMA != 0 && w.is_name_like(l, b, e) && !l.word_in(b, e, PERSON_TITLES) || l.signs_at(b) & (SIGN_COMMA | SIGN_LINE) == 0 && l.is_known_word(i, false) && e - b > 1 {
+        if large && behind && !called && e > b && l.is_large_at(b) && p.first_end(l, b) is .None {
+            // `Vexmoor, Ann`, and `James Talmoor` for the surname James; but in `Lee, Vexmoor, Ross` it is one of several
+            let row = i > 0 && l.codes[i - 1] != 0 && l.signs_at(i) & SIGN_COMMA != 0 && l.is_large_at(l.word_before(i))
+            if l.signs_at(b) & SIGN_COMMA != 0 && !row && w.is_name_like(l, b, e) && !l.word_in(b, e, PERSON_TITLES) || l.signs_at(b) & (SIGN_COMMA | SIGN_LINE) == 0 && l.is_known_word(i, false) && e - b > 1 {
                 each(who, i, b, false)
                 continue
             }
         }
-        if large && behind && e == b + 1 && l.is_large_at(b) && !is_figure(l.codes[b]) && l.codes[b] != p.initials[0] && (e == n || l.signs_at(e) & SIGN_STOP != 0) {
+        if large && behind && !called && e == b + 1 && l.is_large_at(b) && !is_figure(l.codes[b]) && l.codes[b] != p.initials[0] && (e == n || l.signs_at(e) & SIGN_STOP != 0) {
             // `Vexnai K.`
             each(who, i, b, false)
             continue
         }
-        if p.last_is_word && b < n && l.codes[b] != 0 && l.signs_at(b) & SIGN_LINE == 0 && (l.signs_at(b) & SIGN_COLON != 0 || is_figure(l.codes[b])) {
-            // a capital says that it is a name, but for a label and what is counted: `Price: 12`, `Page 3`, `May 12`
+        if p.last_is_word && !called && l.is_label(i, b) {
             continue
         }
-        if p.last_is_word && p.given_is_word && (!before || l.signs_at(i) & (SIGN_STOP | SIGN_LINE) != 0) {
-            // `Boots are made` begins a sentence, and `The Boots` may be nobody
-            continue
+        // `Smith-Jones` is one surname and not two more
+        for k in i..b {
+            known.insert(k, true)
         }
-        known.insert(i, true)
         each(who, i, b, true)
     }
 }
@@ -563,7 +643,7 @@ pub fn Wanted.each_apart(w: Wanted, l: TextLetters, each: (u64) -> ()) {
         return
     }
     let surnames: Map<u64, Vec<u32>> = []
-    w.each_surname(l) { i, _b, who, part =>
+    w.each_surname(l, false) { i, _b, who, part =>
         if part == PART_WHOLE || part >= PART_CORE {
             let list = surnames.remove(i) ?? []
             list.push(who.to_u32())

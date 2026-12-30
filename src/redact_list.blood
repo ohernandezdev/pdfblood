@@ -912,6 +912,50 @@ priv fn account_of_iban(text: str) -> Option<str> {
     if packed.len() > from + 4 && is_iban(packed.view_of()[from..]) { .Some(std.text.from_utf8_lossy(packed.view_of()[from + 4..]).clone()) } else { .None }
 }
 
+/// All kinds of hyphens and dashes that a name can have.
+const HYPHENS: str = "\u{2010}\u{2011}\u{2012}\u{2013}\u{2014}\u{2015}\u{2212}\u{2043}\u{fe58}\u{fe63}\u{ff0d}\u{ad}"
+
+/// Reads names with a hyphen a second time as if they had a blank in its place: of Anna Smith-Jones a paper says Ms. Smith and Ms. Jones too.
+@inline(never)
+priv fn ListedText.add_unhyphened(mut l: ListedText, from: u64) {
+    for k in from..l.people.len() {
+        let p = l.people[k].clone()
+        let first: Vec<str> = []
+        for one in p.given.split("-") {
+            if one.len() > 0 {
+                first.push(one.clone())
+            }
+        }
+        for m in p.middles {
+            for one in m.split("-") {
+                if one.len() > 0 {
+                    first.push(one.clone())
+                }
+            }
+        }
+        let last: Vec<str> = []
+        for word in p.last.split(" ") {
+            for one in word.split("-") {
+                if one.len() > 0 {
+                    last.push(one.clone())
+                }
+            }
+        }
+        if first.len() == 0 || last.len() == 0 || !p.given.contains("-") && !p.last.contains("-") && !(for m in p.middles { if m.contains("-") { break true } } else { false }) {
+            continue
+        }
+        let whole = ListedName { given: first[0].clone(), middles: first.view_of()[1..].to_vec(), last: one_name(last), parts: p.parts.clone(), double: p.last.contains("-") && last[0].char_count() >= 3 && !is_in_list(last[0], PARTICLES) }
+        l.people.push(whole)
+        let end = last[last.len() - 1]
+        if p.last.contains("-") && last.len() > 1 && end.char_count() >= 3 {
+            for word in last.view_of()[..last.len() - 1] {
+                first.push(word.clone())
+            }
+            l.people.push(ListedName { given: first[0].clone(), middles: first.view_of()[1..].to_vec(), last: end.clone(), parts: [] })
+        }
+    }
+}
+
 /// Reads texts that are to be removed. Those from `typed` on are the lines of a list, whose first ones can be headings.
 @inline(never)
 pub fn read_list(texts: Vec<str>, typed: u64) -> Vec<ListedText> {
@@ -943,6 +987,13 @@ pub fn read_list(texts: Vec<str>, typed: u64) -> Vec<ListedText> {
             continue
         }
         let line = texts[k].clone()
+        for sign in HYPHENS.chars() {
+            let one: str = ""
+            one.push_char(sign)
+            if line.contains(one) {
+                line = line.replace(one, "-")
+            }
+        }
         if account_of_iban(line) is .Some(number) {
             one.numbers.push(number)
         }
@@ -966,6 +1017,7 @@ pub fn read_list(texts: Vec<str>, typed: u64) -> Vec<ListedText> {
                     read_piece(name, own, k >= typed, turned, mut other)
                 }
             }
+            other.add_unhyphened(0)
             if other.people.len() > 0 {
                 out.push(other)
                 continue
@@ -978,6 +1030,7 @@ pub fn read_list(texts: Vec<str>, typed: u64) -> Vec<ListedText> {
                 read_piece(name, own, k >= typed, turned, mut one)
             }
         }
+        one.add_unhyphened(0)
         out.push(one)
     }
     out
