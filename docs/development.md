@@ -94,7 +94,7 @@ python3 tools/pii_make.py --documents 200 --show 20  # made documents: how much 
 python3 tools/pii_fuzz.py --cases 3000               # labels, numbers and signs put together by chance
 python3 tools/pii_long.py                            # titles, suffixes and labels with a sign, again and again to 100,000 letters, and in tables
 blood build pdfblood.piidump.main -o build/pii_dump && build/pii_dump FILE 1   # how page 1 is parted into cells: look here first when a value under a head is missed
-blood build pdfblood.piitrace.main -o build/pii_trace && build/pii_trace FILE [hipaa]   # which step of the search added, dropped or lowered each find, which columns were refused and why, and what no rule knows. It prints the values
+blood build pdfblood.probes.main -o build/probes && build/probes trace FILE [hipaa]   # which step of the search added, dropped or lowered each find, which columns were refused and why, and what no rule knows. It prints the values
 ```
 
 A page is searched twice: by its lines, and by its cells (`src/pii_text.blood`). Most of what is missed in tables is missed because two cells were taken for one, or one for two. A new rule has to hold for papers in
@@ -106,26 +106,24 @@ general: count also what it adds in public documents, where next to nothing shou
 python3 tools/redact_test.py                         # a name in every place that is known, and twins: another name has to give the same bytes
 python3 tools/redact_attacks.py                      # the known ways to get a text back from under a mark, and how much a mark tells of who was under it, in bits
 python3 tools/redact_fuzz.py --cases 1500            # damaged files; --qpdf PATH checks the results with qpdf too
-blood build pdfblood.redactprobe.main -o build/redact_proof
-python3 tools/redact_proof_test.py build/redact_proof --cases 4000                        # a text put into any object at random: the proof has to see it
-python3 tools/redact_proof_test.py build/redact_proof --cases 1500 --redact ./pdfblood    # the same before redact: it has to be gone
+blood build pdfblood.probes.main -o build/probes
+python3 tools/redact_proof_test.py build/probes --cases 4000                        # a text put into any object at random: the proof has to see it
+python3 tools/redact_proof_test.py build/probes --cases 1500 --redact ./pdfblood    # the same before redact: it has to be gone
 ```
 
 ## HTML and CSS
 
 ```sh
-blood build pdfblood.htmltree.main -o build/html_dump
-python3 tools/html_tree_test.py build/html_dump build/html-tree     # the parser against the tests that browsers use
-blood build pdfblood.htmlstyle.main -o build/style_dump
-python3 tools/style_test.py build/style_dump CHROMIUM PAGE...       # the style of every element beside that in Chromium
+blood build pdfblood.probes.main -o build/probes      # src/probes.blood says what else it has
+python3 tools/html_tree_test.py build/probes build/html-tree     # the parser against the tests that browsers use
+python3 tools/style_test.py build/probes CHROMIUM PAGE...       # the style of every element beside that in Chromium
 python3 tools/html_compare.py pdfblood CHROMIUM PAGE...             # both prints: how far words are apart, and pictures side by side
 python3 tools/html_own_test.py                                      # the pages of tests/html and the messages, without a browser
 python3 tools/html_fuzz.py --cases 2000                             # hostile pages
 blood build pdfblood.probe.main -o build/type_probe
 python3 tools/encoding_test.py --indexes build/data-cache --chromium CHROMIUM    # every character of every encoding, and damaged text beside a browser
-blood build pdfblood.htmlshort.main -o build/html_short
-python3 tools/html_made.py build/style_dump --cases 20000            # selectors choose the same elements with and without ::before, markers and the like
-python3 tools/html_short.py build/html_short --cases 100000         # very short ones, where the text ends in the middle of things
+python3 tools/html_made.py build/probes --cases 20000            # selectors choose the same elements with and without ::before, markers and the like
+python3 tools/html_short.py build/probes --cases 100000         # very short ones, where the text ends in the middle of things
 ```
 
 The names of elements, attributes, properties and words have fixed numbers in `src/html_atoms.blood`, which `scripts/gen_html_data.py` writes.
@@ -136,7 +134,7 @@ The start of `src/layout_html.blood` names the files of the layout engine and wh
 a browser and without fonts, as they set text in squares:
 
 ```sh
-blood build pdfblood.layoutdump.main -o build/layout_dump
+blood build pdfblood.probes.main -o build/probes
 python3 tools/html_net.py --cases 20000    # random pages: text that is seen without page breaks has to be on some page
 python3 tools/html_layout.py               # every box and word of the cases in tests/html_layout, as Chromium places them
 python3 tools/html_widths.py PLACES.json AHEM.TTF    # 36,400 combinations of content, widths and containers; `--record` first

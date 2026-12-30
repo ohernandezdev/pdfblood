@@ -1,0 +1,56 @@
+// How long the search for personal data takes for each of many files, without a process for each. Standard input holds the files one behind
+// the other, each after its length in eight bytes, the lowest first. For each a line: nanoseconds of the processor, and 0, or 6 where the
+// command would say that something could not be looked at. `tools/pii_long.py` runs it.
+namespace pdfblood.piimany
+
+/// The time that this thread had a processor, as Linux counts it; elsewhere what the clock says, which is never less.
+priv fn worked(clock: std.time.Timer) -> u64 needs { std.sys.Fs, std.sys.Clock } {
+    let told = try std.sys.Fs.read("/proc/thread-self/schedstat")
+    if told is .Ok(text) {
+        let n: u64 = 0
+        for b in text {
+            if b < '0' || b > '9' {
+                return n
+            }
+            n = 10 * n + (b - '0').to_u64()
+        }
+    }
+    clock.elapsed_ns()
+}
+
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?
+    let data: [u8] = input.view_of()
+    let clock = std.time.Timer.start()
+    let q = pdfblood.PiiQuery {}
+    if args.len() > 0 && args[0] == "strict" {
+        q.strict = true
+    }
+    let at: u64 = 0
+    while at + 8 <= data.len() {
+        let size: u64 = 0
+        for k in 0u64..8 {
+            size = size | (data[at + k].to_u64() << (8 * k))
+        }
+        at += 8
+        if size > data.len() - at {
+            return 4
+        }
+        let before = worked(clock)
+        let doc = pdfblood.Document.empty()
+        let opened = try pdfblood.open_document(data[at..at + size].to_vec(), .None, pdfblood.Rules.better(), mut doc)
+        if opened is .Err(_) {
+            return 4
+        }
+        let tree = doc.page_tree()
+        let every: Vec<u64> = []
+        for i in 0..tree.pages.len() {
+            every.push(i)
+        }
+        let found = pdfblood.find_personal(mut doc, tree, every, q)
+        let status: u8 = if found.problems.len() > 0 { 6 } else { 0 }
+        std.sys.Stdio.write_out(std.bytes.of_str("${worked(clock) - before} $status\n").view_of())?
+        at += size
+    }
+    0
+}

@@ -2,8 +2,8 @@
 """Asks every predefined character map for every code of one to four bytes, and every map from CIDs to characters for every CID, and
 compares the answers with tests/cmaps.txt: for each map how many codes it has, and a digest of what they stand for.
 
-  blood build pdfblood.cmapdump.main -o build/cmap_dump
-  python3 -I tools/cmap_test.py build/cmap_dump [--record]
+  blood build pdfblood.probes.main -o build/probes
+  python3 -I tools/cmap_test.py build/probes [--record]
 
 --record writes the file anew, for a new version of Adobe's data: look at the difference before you believe it.
 """
@@ -18,7 +18,7 @@ PARTS = 4
 
 
 def part(k: int) -> list[str]:
-    return subprocess.run([sys.argv[1], str(k), str(PARTS)], capture_output=True, text=True, check=True, timeout=300).stdout.splitlines()
+    return subprocess.run([sys.argv[1], "cmaps", str(k), str(PARTS)], capture_output=True, text=True, check=True, timeout=300).stdout.splitlines()
 
 
 def main() -> int:

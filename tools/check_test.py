@@ -13,6 +13,8 @@ import tempfile
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.path.insert(1, str(pathlib.Path(__file__).resolve().parent.parent / "scripts"))
+import built
 import check
 import groups
 
@@ -162,7 +164,7 @@ def with_the_real_table() -> None:
     asks = lambda *files: set(check.chosen(list(files))[0])
     for file in ("src/document.blood", "src/keeper.blood", "src/a_new_one.blood", "package.blood", ".blood-version", "scripts/env.sh", "scripts/check.sh", "tools/check.py", "tools/processes_of_mine/x", "requirements.txt", "a_new_folder/file", "blood-lint.json"):
         expect(f"{file} asks for everything", asks(file) == every, every - asks(file))
-    for file, some, none in (("src/pii_find.blood", "build test pii redact pfuzz long1 long6", "lock compress edit"), ("src/redact_cells.blood", "redact attacks proof long1", "lock layout"), ("src/layout_html_grid.blood", "layout own", "redact lock"),
+    for file, some, none in (("src/pii_find.blood", "build test pii redact pfuzz long1 long6", "lock compress edit"), ("src/redact_cells.blood", "redact attacks proof screen", "lock layout long1"), ("src/layout_html_grid.blood", "layout own", "redact lock"),
                              ("src/lock.blood", "lock compress", "layout redact"), ("README.md", "readme addresses render", "redact lock"), ("docs/releasing.md", "addresses", "build readme"), ("tools/redact_test.py", "redact attacks proof", "lock pii"), ("tools/pdf_reader.py", "redact lock edit compress", "pii")):
         got = asks(file)
         expect(f"{file} asks for {some}", set(some.split()) & every <= got and not set(none.split()) & got, sorted(got))
@@ -172,6 +174,9 @@ def with_the_real_table() -> None:
     expect("needs are asked for too", all(set(s.needs.split()) <= set(check.with_needs({s.name: ""})) for s in check.STEPS))
     text = "def a():\n    pass\ndef b():\n    pass\ndef c(x):\n    pass\ndef d():\n    pass\nd()\n"
     expect("a group that nothing runs is found", groups.forgotten(text, ["a"]) == ["b"], groups.forgotten(text, ["a"]))
+    tracked = subprocess.run(["git", "ls-files", "*.blood"], cwd=check.ROOT, capture_output=True, text=True).stdout.split()
+    loose = [f for f in tracked if not any(f == s or f.startswith(f"{s}/") for s in built.sources())]
+    expect("a build that is kept is known by every source", tracked and not loose, loose)
     code, out = call("--plan", "--only", "attacks")
     expect("a plan runs nothing", code == 0 and "attacks" in out and "build" in out, out)
 

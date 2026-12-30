@@ -12,6 +12,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 WINDOWS = sys.platform == "win32"
 # where a test writes; scripts/check.sh gives each a folder of its own
 MADE = pathlib.Path(os.environ.get("PDFBLOOD_TEST_WORK", ROOT / "build"))
+# the program of pdfblood.probes.main, which tells what the inside of pdfblood does
+PROBES = os.environ.get("PDFBLOOD_PROBES", str(ROOT / "build" / ("probes.exe" if sys.platform == "win32" else "probes")))
 BIN = os.environ.get("PDFBLOOD_BIN", str(ROOT / ("pdfblood.exe" if WINDOWS else "pdfblood")))
 
 if WINDOWS:

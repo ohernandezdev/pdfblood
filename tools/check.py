@@ -58,10 +58,6 @@ class Step:
         return ["python3", "-I", *words] if words[0].endswith(".py") else words
 
 
-def probe(name: str, module: str, areas: str, seconds: float = 4) -> Step:
-    return Step(name, f"blood build pdfblood.{module}.main -o build/{name}", areas, seconds, 4, 1.5, "build", "blood")
-
-
 EVERY, CODE = "every", "code"
 STEPS = [
     Step("table", "tools/check.py --look", EVERY, 2, needs=""),
@@ -70,17 +66,12 @@ STEPS = [
     Step("after", "scripts/after_release.py --check", EVERY, 1, needs=""),
     Step("render", "benchmark/render.py --check", EVERY, 1, needs=""),
     # the compiler
-    Step("build", "blood build -o pdfblood", CODE, 30, 5, 2.5, "", "blood"),
+    Step("build", "scripts/built.py pdfblood blood build -o pdfblood", CODE, 30, 5, 2.5, "", "blood"),
     Step("types", "blood check", CODE, 8, 2, 1, "build", "blood"),
     Step("lint", "blood lint", CODE, 3, 2, 1, "build", "blood"),
     Step("test", "blood test", CODE, 18, 4, 2, "build", "blood"),
-    probe("cmap_dump", "cmapdump", "fonts"),
-    probe("layout_dump", "layoutdump", "html"),
-    probe("html_dump", "htmltree", "html"),
-    probe("html_short", "htmlshort", "html"),
-    probe("style_dump", "htmlstyle", "html"),
-    probe("pii_trace", "piitrace", "pii"),
-    probe("redact_proof", "redactprobe", "redact", 8),
+    # what tells the tests of the inside. Without optimizing it is built six seconds sooner, and then takes three to five times as long
+    Step("probes", "scripts/built.py build/probes blood build pdfblood.probes.main -o build/probes", "fonts html pii redact", 15, 4, 1.5, "build", "blood"),
     # the command line, and what is so quick that any change can have it
     Step("cases", "tools/cases.py", CODE, 3),
     Step("completions", "tools/completions_test.py", CODE, 4),
@@ -90,17 +81,17 @@ STEPS = [
     Step("read", "tools/read_test.py", "reading", 2),
     Step("links", "tools/links_test.py", "reading links", 3),
     Step("emphasis", "tools/emphasis_test.py", "reading", 3),
-    Step("cmap", "tools/cmap_test.py build/cmap_dump", "fonts", 11, needs="cmap_dump"),
+    Step("cmap", "tools/cmap_test.py build/probes", "fonts", 11, needs="probes"),
     Step("oracle", f"{VENV} -I tools/oracle.py --jobs 4", "reading", 60, 4, 2, ""),
     Step("parity", f"{VENV} -I tools/parity.py --expect tools/expected.json", "reading", 3, 2, 1, "build oracle"),
     # HTML
-    Step("layout", "tools/html_layout.py", "html", 8, 2, needs="build layout_dump"),
+    Step("layout", "tools/html_layout.py", "html", 8, 2, needs="build probes"),
     Step("fromhtml", "tools/from_html_test.py", "html", 3),
     Step("own", "tools/html_own_test.py", "html", 15, 2, 1),
-    Step("tree", "tools/html_tree_test.py build/html_dump build/html-tree --show 3", "html", 2, 2, needs="html_dump"),
+    Step("tree", "tools/html_tree_test.py build/probes build/html-tree --show 3", "html", 2, 2, needs="probes"),
     Step("hfuzz", "tools/html_fuzz.py --cases 1500", "html", 20, 4, 1),
-    Step("short", "tools/html_short.py build/html_short --cases 40000", "html", 20, 4, 1, "html_short"),
-    Step("made", "tools/html_made.py build/style_dump --cases 5000", "html", 11, 4, 1, "style_dump"),
+    Step("short", "tools/html_short.py build/probes --cases 40000", "html", 20, 4, 1, "probes"),
+    Step("made", "tools/html_made.py build/probes --cases 5000", "html", 11, 4, 1, "probes"),
     # what writes a file
     Step("edit", "tools/edit_test.py", "edit", 20, 4, 1.5),
     Step("images", "tools/images_test.py", "images", 3),
@@ -112,15 +103,16 @@ STEPS = [
     Step("pii", "tools/pii_test.py --jobs 4", "pii", 30, 4, 2),
     Step("make", "tools/pii_make.py --documents 150 --least 0.94", "pii", 2, 2),
     Step("ledger", "tools/pii_ledger.py", "pii", 2, 2),
-    Step("pfuzz", "tools/pii_fuzz.py --cases 1500", "pii", 31, 4, 1, "build pii_trace"),
-    *(Step(f"long{k}", f"tools/pii_long.py --part {k}/6 --jobs 2", "pii", 100, 2) for k in range(1, 7)),
+    Step("pfuzz", "tools/pii_fuzz.py --cases 1500", "pii", 31, 4, 1, "build probes"),
+    *(Step(f"long{k}", f"tools/pii_long.py --part {k}/6 --jobs 2", "rules", 100, 2) for k in range(1, 7)),
+    Step("screen", "tools/pii_long.py --screen build/probes --jobs 4", "pii", 60, 4, 1, "build probes", unless="long1"),
     Step("redact", "tools/redact_test.py --jobs 4", "redact", 22, 4, 1),
     Step("attacks", "tools/redact_attacks.py --people 40", "redact", 11, 2),
     Step("rpages", "tools/redact_pages.py --cases 600", "redact", 12, 2),
     Step("rpapers", "tools/redact_papers.py --papers 1500", "redact", 55, 2),
     Step("rfuzz", "tools/redact_fuzz.py --cases 1500", "redact", 4, 4),
-    Step("proof", "tools/redact_proof_test.py build/redact_proof --cases 4000", "redact", 5, 4, needs="build redact_proof"),
-    Step("proof2", "tools/redact_proof_test.py build/redact_proof --cases 1500 --redact ./pdfblood", "redact", 5, 4, needs="build redact_proof"),
+    Step("proof", "tools/redact_proof_test.py build/probes --cases 4000", "redact", 5, 4, needs="build probes"),
+    Step("proof2", "tools/redact_proof_test.py build/probes --cases 1500 --redact ./pdfblood", "redact", 5, 4, needs="build"),
     # the packages
     Step("python", "scripts/check_python.sh", CODE + " python", 20, 4, 2),
     Step("node", "scripts/check_node.sh", CODE + " node", 33, 4, 2),
@@ -143,9 +135,10 @@ ALL = "*"
 # `--look` compares this with the sources, and fails when one uses what another has and its area is not here.
 SOURCES = [
     ("src/*_tests.blood", CODE),
+    ("src/probes.blood", "fonts html pii redact"),
     ("src/cmap_dump.blood", "fonts"),
     ("src/html_dump.blood src/html_short.blood src/layout_html_dump.blood src/style_dump.blood", "html"),
-    ("src/pii_trace.blood", "pii"),
+    ("src/pii_trace.blood src/pii_many.blood", "pii"),
     ("src/redact_probe.blood", "redact"),
     # started by hand
     ("src/pii_dump.blood src/layout_html_probe.blood src/type_probe.blood", CODE),
@@ -158,7 +151,7 @@ SOURCES = [
     ("src/content.blood src/layout.blood src/text.blood src/said.blood src/emphasis.blood", "reading *"),
     ("src/output.blood", "edit *"),
     ("src/inputs.blood", "cli *"),
-    ("src/pii*.blood pdfdata/src/person_names.blood", "pii redact"),
+    ("src/pii*.blood pdfdata/src/person_names.blood", "pii rules redact"),
     ("pdfdata/src/safe_words.blood src/type_words.blood", "pii redact html"),
     ("src/redact*.blood", "redact pii"),
     ("src/compress*.blood", "compress lock edit"),
@@ -564,7 +557,7 @@ def verdict(folder: pathlib.Path, others: bool = False) -> int:
     if plan["kind"] == "full":
         print(f"all {len(plan['steps'])} checks passed: {told(now)}" + ("" if not now["loose"] else ". A release needs them on a commit"))
     else:
-        print(f"{len(plan['steps'])} of {len(STEPS)} checks passed, chosen by {plan['why']}: {told(now)}. A release needs --full")
+        print(f"{len(plan['steps'])} of {len(every_step())} checks passed, chosen by {plan['why']}: {told(now)}. A release needs --full")
     return 0
 
 
@@ -608,7 +601,7 @@ def main() -> int:
     if a.plan:
         for name, reason in steps.items():
             print(f"{name:12} {next(s.seconds for s in STEPS if s.name == name):4.0f} s  {reason}")
-        print(f"{len(steps)} of {len(STEPS)} steps" + (f"; hostile files with {commands}" if commands else ""))
+        print(f"{len(steps)} of {len(every_step())} steps" + (f"; hostile files with {commands}" if commands else ""))
         return 0
     sources = sources_now()
     plan = {"kind": kind, "why": why, "steps": list(steps), "commands": commands, "sources": sources}
@@ -630,7 +623,7 @@ def main() -> int:
         elif there != plan:
             print(f"the run {a.share} is of {told(there['sources'])}, {len(there['steps'])} steps; this is {told(sources)}, {len(steps)} steps", file=sys.stderr)
             return 1
-    print(f"{len(steps)} of {len(STEPS)} steps, {a.threads:g} threads, {a.memory:g} GB: {told(sources)}", flush=True)
+    print(f"{len(steps)} of {len(every_step())} steps, {a.threads:g} threads, {a.memory:g} GB: {told(sources)}", flush=True)
     began = time.monotonic()
     Run(folder, plan, a.threads, a.memory, a.seconds, a.stop).go()
     code = verdict(folder, others=bool(a.share))

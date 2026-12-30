@@ -1,6 +1,6 @@
 """How much room things ask for: every kind of content with every kind of width in every kind of container, against Chromium.
 
-    blood build pdfblood.layoutdump.main -o build/layout_dump
+    blood build pdfblood.probes.main -o build/probes
     python3 tools/html_widths.py --record CHROMIUM AHEM.TTF PLACES.json    # needs playwright; about a minute
     python3 tools/html_widths.py PLACES.json AHEM.TTF [--show N] [--only TEXT]
 
@@ -181,7 +181,7 @@ def record(chromium: str, font: str, to: str, only: str) -> None:
 
 
 def ours(html: str, fonts: str) -> list[dict]:
-    p = subprocess.run([DUMP, "800", "600"], input=html.encode(), capture_output=True, timeout=60, env=os.environ | {"PDFBLOOD_FONTS": fonts})
+    p = subprocess.run([*DUMP, "800", "600"], input=html.encode(), capture_output=True, timeout=60, env=os.environ | {"PDFBLOOD_FONTS": fonts})
     if p.returncode != 0:
         raise SystemExit(f"status {p.returncode}: {p.stderr.decode(errors='replace')[:300]}")
     return sections(json.loads(p.stdout))
