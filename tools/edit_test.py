@@ -1193,6 +1193,17 @@ def test_same_instant():
         check(f"a directory made in the same instant, {command}", r.returncode == 0 and (command == "images" or len(os.listdir(WORK / "made")) == 2), r.stderr)
 
 
+def test_spent():
+    """The measure that the limits of time are set on: work counts, also that of a program which another one starts, and waiting does not."""
+    work = "import time\nwhile time.process_time() < 1: pass"
+    begun = spent()
+    subprocess.run([sys.executable, "-I", "-c", f"import subprocess, sys; subprocess.run([sys.executable, '-I', '-c', {work!r}], check=True)"], check=True, timeout=120)
+    worked = spent() - begun
+    subprocess.run([sys.executable, "-I", "-c", "import time; time.sleep(1)"], check=True, timeout=120)
+    waited = spent() - begun - worked
+    check("work is measured, and waiting is not", 0.95 < worked < 3 and 0 <= waited < 0.7, (worked, waited))
+
+
 def test_removal_that_fails():
     """The system refuses for a moment to take away the name under which a part was written; strace has it do so, three times in a row."""
     tracer = shutil.which("strace")
