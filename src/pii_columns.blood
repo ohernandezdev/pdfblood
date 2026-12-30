@@ -1,0 +1,423 @@
+// What a column says when part of it was read. A column under a head for a day holds days in whatever way they are written; one
+// in which most cells are names, or numbers of one kind, holds the same in the others, though a surname is a word or a number
+// has an odd form.
+namespace pdfblood
+
+/// Words of the head of a column of days.
+const DAY_WORDS: str = "data datum dato giorno jour date dates dt dte fecha day eff effective term termination terminated start started end ended begin from thru through until issued expires expiration expiry exp hired hire admitted admit admission discharge discharged dos doa dod arrival departure arrived departed visit seen entry entered since enrolled withdrawn completed signed served paid posted due received returned sent opened closed renewal renewed last next"
+/// Months of other languages, which are names and words as well: they count only between a day and a year.
+const FOREIGN_MONTHS: str = "enero febrero marzo abril mayo junio julio agosto septiembre setiembre octubre noviembre diciembre janvier fevrier mars avril mai juin juillet aout septembre octobre novembre decembre januar februar marz juni juli oktober dezember"
+/// Cells of a page that are read as days, and names or numbers that make a column.
+pub const MOST_DAYS: u64 = 4000
+const FEW_ALIKE: u64 = 4
+
+/// The end of a time after a day: " 1200", " 10:00", "T10:00:00"; the place itself where there is none.
+priv fn PiiText.pass_time(t: PiiText, at: u64) -> u64 {
+    let i = at
+    if t.byte_at(i) != ' ' && t.byte_at(i) != 'T' && t.byte_at(i) != '\n' {
+        return at
+    }
+    i += 1
+    let figures: u64 = 0
+    while figures < 6 && (is_digit(t.byte_at(i)) || t.byte_at(i) == ':' && figures > 0) {
+        figures += if is_digit(t.byte_at(i)) { 1 } else { 0 }
+        i += 1
+    }
+    let colon = std.bytes.find_byte(t.norm.view_of(), at, i, ':') < i
+    if (figures == 4 || figures == 6 || colon && figures >= 3) && !is_letter_or_digit(t.byte_at(i)) { i } else { at }
+}
+
+/// A day that its form alone tells beside people: 20260314, 03142026, 14MAR26, 2026 Mar 14, 14 de marzo de 2026. The end of it.
+pub fn PiiSheet.day_by_form(s: PiiSheet, x: PiiLexicon, k: u64) -> u64 {
+    let w = s.tok(k)
+    let from = w.from.to_u64()
+    let to = w.to.to_u64()
+    if w.form & TOKEN_DIGITS == 0 || !s.t.clear_before(from) {
+        return 0
+    }
+    if to - from == 8 && w.form & TOKEN_LETTERS == 0 {
+        let whole = s.t.packed_year(from, to, 0) > 0 || s.t.packed_year(from, to, 1) > 0
+        // "20260314-20260320"
+        let paired = s.t.byte_at(to) == '-' && s.t.packed_year(to + 1, to + 9, 1) > 0
+        return if whole && (paired || s.t.clear_after(to) || s.t.byte_at(to) == ',') { to } else { 0 }
+    }
+    if to - from == 7 && s.t.is_short_day(x, from) && s.t.clear_after(to) {
+        return to
+    }
+    if w.form & TOKEN_LETTERS != 0 || to - from > 4 {
+        return 0
+    }
+    // a month in words after it, with "de" or a full stop between them
+    let j = k + 1
+    while j < s.tokens.len() && j < k + 3 && s.tok(j).from.to_u64() <= to + 6 && s.tok(j).hash == word_hash("de") {
+        j += 1
+    }
+    if j >= s.tokens.len() || s.tok(j).from.to_u64() > to + 6 {
+        return 0
+    }
+    let m = s.tok(j)
+    let n = j + 1
+    while n < s.tokens.len() && n < j + 3 && s.tok(n).hash == word_hash("de") {
+        n += 1
+    }
+    if n >= s.tokens.len() || s.tok(n).from > m.to + 5 || s.tok(n).form & TOKEN_LETTERS != 0 {
+        return 0
+    }
+    let last = s.tok(n)
+    let a = s.t.figures(from, to)
+    let b = s.t.figures(last.from.to_u64(), last.to.to_u64())
+    let foreign = is_one_of(m.hash, FOREIGN_MONTHS)
+    let year = if a.len() == 4 { a.clone() } else { b.clone() }
+    let day = if a.len() == 4 { b.clone() } else { a.clone() }
+    let right = year.len() == 4 && (year[0] == 1 && year[1] == 9 || year[0] == 2 && year[1] == 0) && (day.len() == 1 || day.len() == 2 && day[0] <= 3)
+    if right && (foreign && a.len() < 4 || a.len() == 4 && x.has(T_MONTH, m.hash)) && s.t.clear_after(last.to.to_u64()) { last.to.to_u64() } else { 0 }
+}
+
+/// Whether the head over a column asks for a day.
+priv fn PiiSheet.asks_for_days(s: PiiSheet, x: PiiLexicon, head: Vec<PiiCell>) -> bool {
+    for o in head {
+        let k = s.token_at(o.from.to_u64())
+        while k < s.tokens.len() && s.tok(k).from < o.to {
+            let words = x.words_in(s.t, s.tok(k))
+            words.push(s.tok(k).hash)
+            for h in words {
+                if is_one_of(h, DAY_WORDS) {
+                    return true
+                }
+            }
+            k += 1
+        }
+    }
+    false
+}
+
+/// The days of a page about people that stand in cells of their own under such a head: 031426, 03/2026 and March 14 are days there.
+pub fn PiiPage.days_under_heads(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) -> bool {
+    if p.sheets.len() < 2 || p.sheets[0].t.norm.len() > MOST_LISTED {
+        return false
+    }
+    let s: PiiSheet = p.sheets[1]
+    let free: Vec<bool> = Vec.filled(p.sheets[0].t.norm.len(), true)
+    for h in hits {
+        if h.kind == PII_DATE && h.sure == SURE_LOW {
+            continue
+        }
+        for k in h.from.to_u64()..h.to.to_u64() {
+            let at = p.place(h, k)
+            if at < free.len() {
+                free[at] = false
+            }
+        }
+    }
+    // of each side of a column what its head says
+    let heads: Map<u64, bool> = Map.new()
+    let added: u64 = 0
+    let read: u64 = 0
+    for r in s.rows {
+        let c = s.cell(r.to_u64())
+        let from = c.from.to_u64()
+        while from < c.to.to_u64() && read < MOST_DAYS {
+            let end = std.num.min(std.bytes.find_byte(s.t.norm.view_of(), from, c.to.to_u64(), '\n'), c.to.to_u64())
+            let line = from
+            from = end + 1
+            let k = s.token_at(line)
+            if end - line < 4 || end - line > 24 || k >= s.tokens.len() || !(is_digit(s.t.norm[line]) || x.has(T_MONTH, s.tok(k).hash)) {
+                continue
+            }
+            let stop: u64 = if x.date(s.t, line, true) is .Some(d) { d.to } else { s.t.month_year(line) }
+            stop = if stop > 0 { s.t.pass_time(stop) } else { 0 }
+            if stop != end {
+                continue
+            }
+            let home = s.t.home[line].to_u64()
+            if home >= free.len() || !free[home] {
+                continue
+            }
+            read += 1
+            let side = float_key(std.f32.round(s.t.boxes[line].x0 * 0.5))
+            if heads.lookup(side) is .None {
+                heads.insert(side, s.asks_for_days(x, s.head_of_codes(c, free)))
+            }
+            if heads.lookup(side) ?? false {
+                add_hit(mut hits, PiiHit { from: line.to_u32(), to: end.to_u32(), kind: PII_DATE, sure: SURE_MEDIUM, how: HOW_COLUMN, phrase: NO_PHRASE, cells: true })
+                added += 1
+            }
+        }
+    }
+    added > 0
+}
+
+/// A line of a cell that can be of a column: where it stands, and what it was found to be, 0 for nothing.
+@derive(Copy)
+priv struct ColumnLine {
+    from: u32
+    to: u32
+    /// The type of the find on it and one more; 0 when it is free and can be such a value; 255 when it is something else.
+    kind: u8
+    side: f32
+    top: f32
+    height: f32
+}
+
+/// Whether the words between two places can be a name: capitals or small words of names, and no figures.
+pub fn PiiSheet.can_be_name(s: PiiSheet, x: PiiLexicon, from: u64, to: u64) -> bool {
+    let k = s.token_at(from)
+    let n: u64 = 0
+    while k < s.tokens.len() && s.tok(k).from.to_u64() < to {
+        let w = s.tok(k)
+        if w.form & TOKEN_DIGITS != 0 || !(w.form & TOKEN_CAPITAL != 0 || x.has(T_PARTICLE, w.hash)) || x.has(T_NO_NAME, w.hash) && !is_given(w.hash) && !is_surname(w.hash) || x.has(T_STREET, w.hash) && !is_surname(w.hash) {
+            return false
+        }
+        n += 1
+        k += 1
+    }
+    for i in from..to {
+        let b = s.t.norm[i]
+        if !(is_letter_or_digit(b) || b == ' ' || b == '-' || b == '\'' || b == '.' || b == ',' || b == '\n' || b == OTHER_LETTER) {
+            return false
+        }
+    }
+    n >= 1 && n <= 5
+}
+
+/// Whether all lines of a cell begin with a number, as those of several people do that were taken for one cell.
+priv fn PiiSheet.begins_each(s: PiiSheet, c: PiiCell) -> bool {
+    let from = c.from.to_u64()
+    while from < c.to.to_u64() {
+        let end = std.num.min(std.bytes.find_byte(s.t.norm.view_of(), from, c.to.to_u64(), '\n'), c.to.to_u64())
+        let k = s.token_at(from)
+        // the other half of a name after a comma
+        let rest = from > c.from.to_u64() && from >= 2 && s.t.norm[from - 2] == ','
+        if !rest && (k >= s.tokens.len() || s.pass_code(k, end) == k) {
+            return false
+        }
+        from = end + 1
+    }
+    true
+}
+
+/// The cell right under a line, that begins at most a few letters farther in.
+priv fn PiiSheet.cell_below(s: PiiSheet, l: ColumnLine) -> Option<PiiCell> {
+    for k in s.first_row(l.top + 0.7 * l.height)..s.rows.len() {
+        let c = s.cell(s.rows[k].to_u64())
+        if c.v0 > l.top + 1.8 * l.height {
+            break
+        }
+        if c.way == 0 && c.u0 > l.side - 2.0 && c.u0 < l.side + 4.0 * l.height && c.to - c.from <= 24 {
+            return .Some(c)
+        }
+    }
+    .None
+}
+
+/// Whether nothing was found on a cell.
+priv fn kinds_free(kinds: Vec<u8>, s: PiiSheet, c: PiiCell) -> bool {
+    for i in c.from.to_u64()..c.to.to_u64() {
+        let home = s.t.home[i].to_u64()
+        if home < kinds.len() && kinds[home] != 0 {
+            return false
+        }
+    }
+    true
+}
+
+/// Kinds of numbers whose columns are filled up.
+priv fn fills_up(kind: u8) -> bool {
+    kind == PII_DRIVER || kind == PII_PASSPORT || kind == PII_VISA || kind == PII_HEALTH_PLAN || kind == PII_MEDICAID || kind == PII_MRN || kind == PII_LICENSE || kind == PII_GREEN_CARD || kind == PII_ACCOUNT
+}
+
+/// Fills up the columns of which most was found: the rest of a column of names are names, and that of one of passports passports.
+pub fn PiiPage.fill_up(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) -> bool {
+    if p.sheets.len() < 2 || p.sheets[0].t.norm.len() > MOST_LISTED || hits.len() < FEW_ALIKE {
+        return false
+    }
+    let s: PiiSheet = p.sheets[1]
+    let kinds: Vec<u8> = Vec.filled(p.sheets[0].t.norm.len(), 0u8)
+    let people: Vec<SmallBox> = []
+    let halves: Vec<bool> = Vec.filled(p.sheets[0].t.norm.len(), false)
+    // under a head for children
+    let kids: Vec<bool> = Vec.filled(p.sheets[0].t.norm.len(), false)
+    for h in hits {
+        // what is a name only because it is one elsewhere says nothing of its head
+        let echo = h.repeats()
+        let half = !echo && h.phrase != NO_PHRASE && half_of(x.said(h.phrase)) != 0
+        let kid = !echo && h.phrase != NO_PHRASE && phrase_is_one_of(x.said(h.phrase), "children|child")
+        if h.sure >= SURE_MEDIUM && (h.kind == PII_NAME || h.kind == PII_MINOR || h.kind == PII_BIRTH || h.kind == PII_EMAIL) {
+            add_to(mut people, p.box_of(h, h.from.to_u64()))
+        }
+        for k in h.from.to_u64()..h.to.to_u64() {
+            let at = p.place(h, k)
+            if at < kinds.len() {
+                halves[at] = halves[at] || half
+                kids[at] = kids[at] || kid
+                // a guess gives way
+                kinds[at] = if h.sure >= SURE_MEDIUM { h.kind + 1 } else { kinds[at] }
+            }
+        }
+    }
+    let levels = levels_of(people)
+    let lines: Vec<ColumnLine> = []
+    let sides: Vec<u64> = []
+    for r in s.rows {
+        let c = s.cell(r.to_u64())
+        if c.way != 0 || lines.len() > MOST_LONE {
+            continue
+        }
+        let from = c.from.to_u64()
+        // a name or a number over several lines of a narrow cell is one value: only a cell whose lines all begin anew, with a
+        // number of their own, has several
+        let single = std.bytes.find_byte(s.t.norm.view_of(), from, c.to.to_u64(), '\n') < c.to.to_u64() && !s.begins_each(c)
+        // nor has one of which a line is a number that was found: two rows were taken for one cell there
+        for i in c.from.to_u64()..c.to.to_u64() {
+            let home = s.t.home[i].to_u64()
+            single = single && !(home < kinds.len() && kinds[home] > 0 && fills_up(kinds[home] - 1))
+        }
+        // "CKG4G0048" over the place that gave it
+        let line = std.bytes.find_byte(s.t.norm.view_of(), from, c.to.to_u64(), '\n')
+        if single && s.t.norm[line - 1] != '-' && s.code_in(x, r, (from, line)) is .Some(_) && s.t.figures(line, c.to.to_u64()).len() == 0 {
+            single = false
+        }
+        while from < c.to.to_u64() {
+            let end = std.num.min(std.bytes.find_byte(s.t.norm.view_of(), from, c.to.to_u64(), '\n'), c.to.to_u64())
+            let first = s.token_at(from)
+            let next = end + 1
+            if single {
+                end = c.to.to_u64()
+                next = end
+            }
+            if first >= s.tokens.len() || s.tok(first).from.to_u64() >= end {
+                from = next
+                continue
+            }
+            // "K241963 Barrientos,": the name after a number of its own
+            let k = s.pass_code(s.pass_number(first, end), end)
+            let start = s.tok(k).from.to_u64()
+            // and its other half in the next line
+            if s.t.norm[end - 1] == ',' && next < c.to.to_u64() {
+                end = std.num.min(std.bytes.find_byte(s.t.norm.view_of(), next, c.to.to_u64(), '\n'), c.to.to_u64())
+                next = end + 1
+            }
+            let found: u8 = 0
+            for i in start..end {
+                let home = s.t.home[i].to_u64()
+                if home < kinds.len() && kinds[home] != 0 {
+                    found = if found == 0 { kinds[home] } else { found }
+                }
+            }
+            // of a value that goes over lines nothing is left to fill up when a part of it was found
+            let b = s.t.boxes[start]
+            let kind: u8 = if found != 0 { found } else if s.can_be_name(x, start, end) || s.code_in(x, r, (from, end)) is .Some(_) { 0 } else { 255 }
+            lines.push(ColumnLine { from: start.to_u32(), to: end.to_u32(), kind, side: b.x0, top: b.top, height: b.bottom - b.top })
+            add_to(mut sides, float_key(b.x0))
+            from = next
+        }
+    }
+    let order = places_by(sides)
+    let i: u64 = 0
+    let added = false
+    while i < order.len() {
+        let side = lines[order[i].to_u64()].side
+        let column: Vec<u64> = []
+        while i < order.len() && lines[order[i].to_u64()].side - side <= 2.0 {
+            add_to(mut column, order[i].to_u64())
+            i += 1
+        }
+        if column.len() < FEW_ALIKE {
+            continue
+        }
+        let counts: Vec<u64> = Vec.filled(256, 0u64)
+        let all: u64 = 0
+        for n in column {
+            let kind = lines[n].kind
+            // a child is a name as well
+            counts[(if kind == PII_MINOR + 1 { PII_NAME + 1 } else { kind }).to_u64()] += 1
+            all += 1
+        }
+        let best: u8 = 0
+        for k in 1u64..255 {
+            if counts[k] > counts[best.to_u64()] || best == 0 {
+                best = k.to_u8()
+            }
+        }
+        let names = best == PII_NAME + 1
+        let n = counts[best.to_u64()]
+        // under a head for a first name or a surname fewer of them have to be read
+        let under: u64 = 0
+        let young: u64 = 0
+        for m in column {
+            let home = s.t.home[lines[m].from.to_u64()].to_u64()
+            under += if home < halves.len() && halves[home] { 1 } else { 0 }
+            young += if home < kids.len() && kids[home] { 1 } else { 0 }
+            // the head itself, however far over them
+            let head = s.tok(s.token_at(lines[m].from.to_u64()))
+            young += if head.to >= lines[m].to && is_one_of(head.hash, "children child kids") { 2 } else { 0 }
+        }
+        let halved = names && (under * 2 > n || young >= 2)
+        if n < FEW_ALIKE || counts[0] == 0 || n * 10 < all * (if halved { 4 } else { 6 }) || !names && !fills_up(best - 1) {
+            continue
+        }
+        // where nearly all are of one word, only words by themselves are
+        let singles: u64 = 0
+        let children: u64 = 0
+        let top: f32 = 1000000.0
+        let bottom: f32 = 0.0
+        for m in column {
+            let l = lines[m]
+            if l.kind == best || names && l.kind == PII_MINOR + 1 {
+                children += if l.kind == PII_MINOR + 1 { 1 } else { 0 }
+                singles += if std.bytes.find_byte(s.t.norm.view_of(), l.from.to_u64(), l.to.to_u64(), ' ') >= l.to.to_u64() { 1 } else { 0 }
+                top = std.f32.min(top, l.top)
+                bottom = std.f32.max(bottom, l.top)
+            }
+        }
+        for m in column {
+            let l = lines[m]
+            // between the first and the last of them, or on the line of somebody
+            let inside = l.top >= top && l.top <= bottom
+            if l.kind != 0 || !inside && !has_level(levels, l.top, 0.6 * l.height) || s.label_at(l.from) {
+                continue
+            }
+            // "Barrientos," over "Leobardo", which stands farther in and so in a cell of its own
+            let broken = names && s.t.norm[l.to.to_u64() - 1] == ','
+            if broken && s.cell_below(l) is .Some(c) && s.can_be_name(x, c.from.to_u64(), c.to.to_u64()) && kinds_free(kinds, s, c) {
+                add_hit(mut hits, PiiHit { from: c.from, to: s.end_of(c.from, c.to), kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_COLUMN, phrase: NO_PHRASE, cells: true })
+            }
+            let alone = !broken && std.bytes.find_byte(s.t.norm.view_of(), l.from.to_u64(), l.to.to_u64(), ' ') >= l.to.to_u64()
+            let word = s.tok(s.token_at(l.from.to_u64())).hash
+            // one word among full names is a remark, and so is a word of the language among single ones that are none
+            // and one that no list knows counts only where nearly all of many are names
+            let listed = is_given(word) || is_surname(word)
+            let many = n >= 10 && n * 10 >= all * 7 && l.to - l.from > 4 && !x.is_word(word)
+            let odd = alone && !halved && !(children * 2 > n) && (singles * 2 < n || !listed && !many)
+            // the end of a number that its line breaks
+            let rest = !names && l.from >= 2 && s.t.norm[l.from.to_u64() - 1] == '\n' && s.t.norm[l.from.to_u64() - 2] == '-'
+            // "Mrs" and "Ethiopia" are no names among names
+            let place = names && alone && (x.has(T_TITLE, word) || x.has(T_STATE, word) || x.has(T_COUNTRY, word))
+            let fits = !rest && !place && if names { !odd && s.can_be_name(x, l.from.to_u64(), l.to.to_u64()) } else { s.t.figures(l.from.to_u64(), l.to.to_u64()).len() >= 4 }
+            if fits {
+                add_hit(mut hits, PiiHit { from: l.from, to: s.end_of(l.from, l.to), kind: if names { if children * 2 > n { PII_MINOR } else { PII_NAME } } else { best - 1 }, sure: SURE_MEDIUM, how: HOW_COLUMN, phrase: NO_PHRASE, cells: true })
+                added = true
+            }
+        }
+    }
+    added
+}
+
+/// Past a number of an employee or a record before a name: letters and figures, five of them or more.
+pub fn PiiSheet.pass_code(s: PiiSheet, k: u64, end: u64) -> u64 {
+    if k + 1 >= s.tokens.len() || s.tok(k + 1).from.to_u64() >= end {
+        return k
+    }
+    let w = s.tok(k)
+    let next = s.tok(k + 1)
+    let code = w.form & TOKEN_DIGITS != 0 && w.to - w.from >= 5 && w.to - w.from <= 10 && s.t.byte_at(w.to.to_u64()) == ' ' && next.from == w.to + 1 && next.form & TOKEN_CAPITAL != 0 && next.form & TOKEN_DIGITS == 0
+    if code { k + 1 } else { k }
+}
+
+/// Fills up the columns, and tells the children among the new names.
+pub fn PiiPage.filled(p: PiiPage, x: PiiLexicon, years: PiiYears, mut hits: Vec<PiiHit>) {
+    if p.fill_up(x, mut hits) {
+        p.settle(mut hits)
+        p.tell_minors(x, years, mut hits)
+    }
+}

@@ -1,0 +1,202 @@
+// What the new file still has under the areas of a page, read anew from it: letters, outlines, and the pixels of each picture; and the same
+// in the masks and patterns that the page chooses, as they lie on this page. Another page can use them with other areas, or with none.
+namespace pdfblood
+
+/// What is left of what the areas should have taken; none when they are bare. `marks` are boxes that redact drew itself. With `moved` lines were set
+/// anew, so that words which stay can stand there.
+@inline(never)
+pub fn left_in_areas(mut doc: Document, mut store: FontStore, page: PageContent, areas: Vec<Box4>, marks: Vec<Box4>, moved: bool, depth: u64) -> Option<str> {
+    if areas.len() == 0 {
+        return .None
+    }
+    if depth > MOST_NESTED || !doc.spend(1000 + areas.len() * (page.chars.len() + page.shapes.len()) / 8) {
+        return .Some("it is too much to look into")
+    }
+    if !moved && text_in_boxes(page, areas).trim().len() > 0 {
+        return .Some("letters")
+    }
+    for s in page.shapes {
+        if moved || s.kind != SHAPE_CURVE || is_level(page, s) {
+            continue
+        }
+        let box = Box4 { x0: s.x0, y0: s.top, x1: s.x1, y1: s.bottom }
+        // the mark of a slanted line has four sides, and lies where no area does
+        let own = s.count <= 5 && (for m in marks {
+            if box_holds(grown_box(m, 1.0), box) && !(for a in areas {
+                if box_holds(grown_box(a, 0.01), m) {
+                    break true
+                }
+            } else {
+                false
+            }) {
+                break true
+            }
+        } else {
+            false
+        })
+        for a in areas {
+            // what only touches an area is beside it
+            if !own && overlaps(grown_box(a, -0.05), box) {
+                return .Some("an outline")
+            }
+        }
+    }
+    let g = page.geometry
+    for d in page.drawn {
+        if d.object == 0 || d.seen.x1 <= d.seen.x0 {
+            continue
+        }
+        let holes = holes_under(areas, g, d.matrix)
+        if holes.len() > 0 && !is_bare_picture(mut doc, d.object, holes, 3.0) {
+            return .Some("pixels")
+        }
+    }
+    for one in page.asides {
+        let inside = areas.clone()
+        let matrix = one.matrix
+        if one.pattern {
+            let own = doc.get(one.object, "Matrix")
+            let place = (doc.matrix(own) ?? Matrix.identity()).then(matrix)
+            // one that is shown too often to be a picture is not painted over an area
+            let .Some(list) = areas_in_cell(mut doc, one.object, place, g, areas) else { continue }
+            inside = list
+        }
+        if inside.len() == 0 {
+            continue
+        }
+        let s = read_scene(mut doc, mut store, one.object, one.resources, matrix, g)
+        if s.page.failed is .Some(_) || s.page.limit {
+            return .Some("it is too much to look into")
+        }
+        if left_in_areas(mut doc, mut store, s.page, inside, [], moved, depth + 1) is .Some(what) {
+            return .Some(if one.pattern { "$what of a pattern" } else { "$what of a mask" })
+        }
+    }
+    .None
+}
+
+/// What the new file still has under what is opaque in it: found anew, as on the page that came in.
+@inline(never)
+pub fn left_under_covers(mut doc: Document, page: PageContent, index: u64, marks: Vec<Box4>, mut work: CoverWork) -> Option<str> {
+    let r = Redactor.new(Wanted {}, MarkStyle {}, [])
+    r.page = index
+    // a letter of which just less than half was hidden stayed, and can be off by some hundredths now
+    r.least_hidden = HIDDEN_SHARE + 0.1
+    r.covering = work.clone()
+    r.dry = true
+    r.find_covers(mut doc, page)
+    r.find_alike(mut doc, page.geometry)
+    r.map_covers(page.geometry)
+    work = r.covering.clone()
+    if work.cut {
+        return .Some("it is too much to look into")
+    }
+    let others: Vec<PageCover> = []
+    for c in r.covers {
+        // a mark lies where a text was, and can reach over the end of a word beside it
+        let own = for m in marks {
+            if box_holds(grown_box(m, 1.0), c.around) {
+                break true
+            }
+        } else {
+            false
+        }
+        if !own {
+            others.push(c.clone())
+        }
+    }
+    for c in others {
+        if c.letters > 0 {
+            return .Some("letters")
+        }
+    }
+    for k in 0..page.drawn.len() {
+        let d = page.drawn[k]
+        if d.object == 0 || d.seen.x1 <= d.seen.x0 {
+            continue
+        }
+        // all at once, as the picture has to be unpacked for it
+        let holes: Vec<Hole> = []
+        for c in others {
+            if c.drawn > k.to_u32() {
+                holes.append_copy(holes_under(c.boxes, page.geometry, d.matrix))
+            }
+        }
+        if !work.take(others.len() + 1000 * holes.len()) {
+            return .Some("it is too much to look into")
+        }
+        // blocks of a JPEG at the edge hold what is seen beside them
+        if holes.len() > 0 && !is_bare_picture(mut doc, d.object, holes, 20.0) {
+            return .Some("pixels")
+        }
+    }
+    .None
+}
+
+/// Whether a shape has sides along the page alone, and as few as a box: those stay beside an area, and may cross it.
+priv fn is_level(page: PageContent, s: Shape) -> bool {
+    if s.count > 5 {
+        return false
+    }
+    for k in 1..std.num.max(s.count.to_u64(), 1) {
+        let a = page.points[s.first.to_u64() + k - 1]
+        let b = page.points[s.first.to_u64() + k]
+        if std.f64.abs(a.x - b.x) > 0.02 && std.f64.abs(a.y - b.y) > 0.02 {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether a picture, and its mask, have one and the same value all over each hole. A pixel at its edge can be of what is beside it.
+@inline(never)
+priv fn is_bare_picture(mut doc: Document, object: u32, holes: Vec<Hole>, edge: f64) -> bool {
+    for key in ["SMask", "Mask"] {
+        let mask = doc.get(object, key)
+        if doc.objs.kind(mask) == .Stream && !has_bare_samples(mut doc, mask, holes, edge) {
+            return false
+        }
+    }
+    has_bare_samples(mut doc, object, holes, edge)
+}
+
+@inline(never)
+priv fn has_bare_samples(mut doc: Document, object: u32, holes: Vec<Hole>, edge: f64) -> bool {
+    let raw: Vec<u8> = if doc.objs.stream_data(object) is .Some(info) { doc.raw_stream(object, info) } else { [] }
+    let made = try recipe_of(mut doc, object, raw, 0, 1)
+    let .Ok(recipe) = move made else { return false }
+    let left = MAX_MADE * 4
+    let read = try samples_of(recipe, mut left)
+    let .Ok(s) = move read else { return false }
+    let _ = doc.spend(s.data.len() / 16)
+    let step = s.parts * s.bits
+    let stride = (s.width * step + 7) / 8
+    for hole in holes {
+        let first: Vec<u8> = []
+        for y in 0..s.height {
+            // the span is a pixel wider than the hole on every side: what is inside of it for the row above and the one below as well
+            let .Some((x0, x1)) = hole_span(hole, s.width, s.height, y.to_f64(), (y + 1).to_f64()) else { continue }
+            if hole_span(hole, s.width, s.height, y.to_f64() + 1.0 - edge, y.to_f64() + 2.0 - edge) is .None || hole_span(hole, s.width, s.height, y.to_f64() + edge - 1.0, y.to_f64() + edge) is .None {
+                continue
+            }
+            let from = std.f64.max(std.f64.ceil(x0) + edge, 0.0).to_u64()
+            let to = std.num.min(std.f64.max(std.f64.floor(x1) - edge, 0.0).to_u64(), s.width)
+            for x in from..std.num.max(from, to) {
+                for k in 0..s.parts {
+                    let bit = x * step + k * s.bits
+                    let at = y * stride + bit / 8
+                    if at >= s.data.len() {
+                        return false
+                    }
+                    let v = if s.bits >= 8 { s.data[at] } else { (s.data[at] >> (8 - s.bits - bit % 8).to_u8()) & ((1u8 << s.bits.to_u8()) - 1) }
+                    if first.len() < s.parts {
+                        first.push(v)
+                    } else if std.num.max(v, first[k]) - std.num.min(v, first[k]) > (if s.bits >= 8 { 2 } else { 0 }) {
+                        return false
+                    }
+                }
+            }
+        }
+    }
+    true
+}

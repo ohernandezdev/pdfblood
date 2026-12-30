@@ -1,0 +1,864 @@
+// The search over a whole document: each page and each string by itself, then all of them again for the names and numbers
+// that were found, and at last what the query wants of it.
+namespace pdfblood
+
+/// Texts are kept for the second round up to this many bytes; the pages beyond it are read again.
+const KEPT_TEXTS: u64 = 100_000_000
+/// Work of looking at one run of a page, in bytes read.
+const STEP_WORK: u64 = 32
+
+/// A page or a string and what was found in it.
+priv struct PiiPart {
+    /// Empty when there was no room to keep it.
+    sheet: Option<PiiPage>
+    hits: Vec<PiiHit>
+    place: u8
+    page: u64
+    object: u32 = 0
+    path: str = ""
+    /// Bytes at its beginning that are a label of ours, and characters of the string before it.
+    skip: u64 = 0
+    before: u64 = 0
+    /// Another reading of a page: what it says like the first one is not said again.
+    again: bool = false
+}
+
+/// Reads a page for this: with the layers that are off and what lies outside the CropBox.
+priv fn read_sheet(mut doc: Document, mut store: FontStore, x: PiiLexicon, info: PageRef) -> PiiPage {
+    let page = read_page(mut doc, mut store, info)
+    weigh_page(mut doc, mut page)
+    charge_crowd(mut doc, page)
+    PiiPage.new(x, page_pii_text(page, doc.rules), 0)
+}
+
+/// The parts of a page that a person has to look at.
+priv fn look_for_unread(mut doc: Document, page: PageContent, info: PageRef, number: u64, mut out: Findings) {
+    let seen = inspect_page(mut doc, page, info.dict, false)
+    let boxes: Vec<Box4> = []
+    for a in seen.areas {
+        let why: str = if a.reason == REASON_UNDECODABLE { "undecodable" } else if a.reason == REASON_DRAWN { "drawn_text" } else if a.reason == REASON_DAMAGED { "damaged" } else if seen.kind == "scan" || a.reason == REASON_LAYER { "scan" } else { "picture" }
+        add_to(mut boxes, a.box)
+        add_to(mut out.unread, UnreadPlace { page: number, box: .Some(a.box), why })
+    }
+    for image in seen.large {
+        let known = false
+        for b in boxes {
+            known = known || b.x0 <= image.box.x0 + 1.0 && b.y0 <= image.box.y0 + 1.0 && b.x1 >= image.box.x1 - 1.0 && b.y1 >= image.box.y1 - 1.0
+        }
+        if !known {
+            add_to(mut boxes, image.box)
+            // a picture as large as the page with text over it is a scan that has been read once
+            add_to(mut out.unread, UnreadPlace { page: number, box: .Some(image.box), why: if image.share >= PAGE_SHARE { "scan" } else { "picture" } })
+        }
+    }
+    for box in small_pictures(page) {
+        let known = false
+        for b in boxes {
+            known = known || b.x0 <= box.x0 + 1.0 && b.y0 <= box.y0 + 1.0 && b.x1 >= box.x1 - 1.0 && b.y1 >= box.y1 - 1.0
+        }
+        if !known {
+            add_to(mut out.unread, UnreadPlace { page: number, box: .Some(box), why: "picture" })
+        }
+    }
+}
+
+/// Pictures of a page that are listed at most, and the least size in points in which a word can be read.
+const MOST_PICTURES: u64 = 200
+const PICTURE_WIDE: f64 = 24.0
+const PICTURE_HIGH: f64 = 6.0
+
+/// The pictures that are large enough for a word, those that touch as one: a scanned signature, a number pasted in as a picture.
+priv fn small_pictures(page: PageContent) -> Vec<Box4> {
+    let out: Vec<Box4> = []
+    let frame = page.geometry.box
+    for picture in page.images {
+        let seen = Box4 { x0: std.f64.max(picture.seen.x0, frame.x0), y0: std.f64.max(picture.seen.y0, frame.y0), x1: std.f64.min(picture.seen.x1, frame.x1), y1: std.f64.min(picture.seen.y1, frame.y1) }
+        if !(seen.x1 > seen.x0 && seen.y1 > seen.y0) {
+            continue
+        }
+        if out.len() > 0 {
+            let last = out[out.len() - 1]
+            if seen.x0 <= last.x1 + 1.0 && seen.x1 >= last.x0 - 1.0 && seen.y0 <= last.y1 + 1.0 && seen.y1 >= last.y0 - 1.0 {
+                out[out.len() - 1] = union_of(last, seen)
+                continue
+            }
+        }
+        if out.len() >= 20 * MOST_PICTURES {
+            break
+        }
+        add_to(mut out, seen)
+    }
+    out.retain { b =>
+        let wide = b.x1 - b.x0
+        let high = b.y1 - b.y0
+        std.f64.max(wide, high) >= PICTURE_WIDE && std.f64.min(wide, high) >= PICTURE_HIGH
+    }
+    if out.len() > MOST_PICTURES {
+        out.truncate(MOST_PICTURES)
+    }
+    out
+}
+
+/// The year in which the file says that it was made or changed; 0 for none.
+priv fn made_year(mut doc: Document) -> u64 {
+    if doc.info == 0 {
+        return 0
+    }
+    let info = doc.resolve(doc.info)
+    if doc.objs.kind(info) != .Dict {
+        return 0
+    }
+    let h = doc.get(info, "CreationDate")
+    let text: [u8] = doc.objs.bytes(h)
+    let year: u64 = 0
+    let n: u64 = 0
+    for i in 0..std.num.min(text.len(), 12) {
+        if n < 4 && is_digit(text[i]) {
+            year = 10 * year + (text[i] - '0').to_u64()
+            n += 1
+        } else if n > 0 {
+            break
+        }
+    }
+    if n == 4 && year >= 1990 && year < 2100 { year } else { 0 }
+}
+
+/// Everything in the document that the query asks for: page by page in the order of reading, then what is in no page. `pages`
+/// count from 0; when they are not all of them, what belongs to no page is left out.
+pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, asked: PiiQuery) -> Findings {
+    let q = asked.clone()
+    // --strict is the search for guesses, and adds to it what nothing explains
+    if q.strict {
+        q.least = SURE_LOW
+        q.kept = SURE_LOW
+    }
+    let out = Findings {}
+    let x = PiiLexicon.new()
+    let rules = doc.rules
+    doc.rules = pii_rules(rules)
+    let store = FontStore.new()
+    let parts: Vec<PiiPart> = []
+    let kept: u64 = 0
+    let dates = q.profile == PROFILE_HIPAA && q.wants(PII_DATE)
+    let carried = Carried {}
+    fill_words(mut carried.office, OFFICE_WORDS, true)
+    fill_words(mut carried.houses, ORGANISATION_WORDS, true)
+    for text in q.texts {
+        carried.give(x, text)
+    }
+    // what the fields of a form say of themselves
+    let labels: Map<u32, str> = Map.new()
+    let values = filled_values(mut doc, tree, x, mut labels)
+    let spoken: Vec<FileText> = []
+    let limited = false
+    let open: [Vec<OpenColumn>; 2] = [[], []]
+    let years = PiiYears { made: made_year(mut doc) }
+    // whether the file has numbers of persons, and is no report
+    let persons = false
+    // pages with something of a person on them
+    let about: Map<u64, bool> = Map.new()
+    let tags = tag_texts(mut doc)
+    let looks = GlyphLooks {}
+    // the other readings have as much work as the first one, and take none from it: a page is never left out for them
+    let others_left = doc.work_left
+    for index in pages {
+        // redact asks for finds between its own readings, which need it on
+        let said = doc.says
+        doc.says = true
+        let page = read_page(mut doc, mut store, tree.pages[index])
+        doc.says = said
+        if doc.wants_more() {
+            doc.rules = rules
+            return out
+        }
+        // what other programs copy from it, where that is not what its fonts say
+        let whole = true
+        let own_left = doc.work_left
+        doc.work_left = others_left
+        let others = readings_of(page, said_spans(page, tags, tree.pages[index].dict), mut looks, mut doc, store, mut whole)
+        others_left = doc.work_left
+        doc.work_left = own_left
+        limited = limited || !whole
+        weigh_page(mut doc, mut page)
+        charge_crowd(mut doc, page)
+        spoken_texts(page, tree.pages[index], index, mut spoken)
+        look_for_unread(mut doc, page, tree.pages[index], index, mut out)
+        out.unseen.look(mut looks, page, index, mut doc, store)
+        // it is searched like the rest
+        page.outside_crop = 0
+        for note in page_notes(page) {
+            out.said.add(index + 1, note)
+        }
+        if page_problem(page, .None) is .Some(e) {
+            out.said.add(index + 1, PageNote.error(e))
+            add_to(mut out.problems, e)
+        }
+        // what stands under what is work as well
+        let steps = std.num.min(SHEET_STEPS, doc.work_left / STEP_WORK)
+        let sheet = PiiPage.new(x, page_pii_text(page, doc.rules), steps)
+        sheet.trace = q.trace
+        let hits = sheet.search(x, dates, mut open)
+        if q.trace {
+            sheet.compare("settle", sheet.raw, hits, index, mut out.trace)
+        }
+        sheet.signed(x, dates, years, steps, mut hits)
+        for s in sheet.sheets {
+            let _ = doc.spend(STEP_WORK * (steps - s.steps))
+            limited = limited || s.steps == 0 && steps > 0 || s.t.cut
+        }
+        sheet.fill(values, index, mut hits)
+        sheet.births_in_columns(x, years, mut hits)
+        // here, so that whoever speaks or bears a passport is looked for in the rest of the file
+        let spoken = sheet.speakers(x, carried, mut hits)
+        let over = sheet.names_over_births(x, carried, mut hits)
+        if sheet.names_of_bearer(mut hits) || spoken || over {
+            sheet.settle(mut hits)
+        }
+        years.read(x, sheet, hits)
+        sheet.tell_minors(x, years, mut hits)
+        carried.read_words(sheet.sheets[0])
+        carried.learn_firms(x, sheet.sheets[0])
+        persons = persons || is_of_persons(x, sheet, hits)
+        kept += sheet.size()
+        // what is followed is chosen when all words of the file are known; only a page that is not kept has to say it now
+        if kept > KEPT_TEXTS {
+            carried.learn(x, sheet, hits, parts.len().to_u32())
+        }
+        let known: Map<u64, bool> = Map.new()
+        for h in hits {
+            known.insert(sheet.key_of_hit(h), true)
+        }
+        add_to(mut parts, PiiPart { sheet: if kept <= KEPT_TEXTS { .Some(move sheet) } else { .None }, hits, place: IN_PAGE, page: index })
+        for r in others {
+            let other = PiiPage.new(x, page_pii_text(r.page, doc.rules), std.num.min(SHEET_STEPS, others_left / STEP_WORK))
+            let nothing: [Vec<OpenColumn>; 2] = [[], []]
+            let more = other.search(x, dates, mut nothing)
+            more.retain { h => !known.contains(other.key_of_hit(h)) }
+            for h in more {
+                known.insert(other.key_of_hit(h), true)
+            }
+            if more.len() > 0 {
+                kept += other.size()
+                add_to(mut parts, PiiPart { sheet: .Some(move other), hits: more, place: IN_PAGE, page: index, again: true })
+            }
+        }
+    }
+    out.unseen.unread = looks.unread_letters()
+    let all = pages.len() >= tree.pages.len()
+    let texts = file_texts(mut doc, tree, pages)
+    for u in texts.unread {
+        add_to(mut out.unread, u.clone())
+    }
+    if texts.limited {
+        add_to(mut out.problems, PdfError.new(.LimitExceeded, "the file holds more text outside its pages than is searched; some of it was not looked at"))
+    }
+    for t in texts.list {
+        add_to(mut spoken, t.clone())
+    }
+    for f in spoken {
+        if !all && f.page == NO_PAGE {
+            continue
+        }
+        let before: str = if f.label.len() > 0 { "${f.label}: " } else { "" }
+        let whole: str = if before.len() > 0 { "$before${f.text}" } else { f.text.clone() }
+        let sheet = PiiPage.new(x, string_pii_text(std.bytes.of_str(whole).view_of()), 0)
+        let skip: u64 = 0
+        while skip < sheet.sheets[0].t.spot.len() && sheet.sheets[0].t.spot[skip].to_u64() < before.len() {
+            skip += 1
+        }
+        let nothing: [Vec<OpenColumn>; 2] = [[], []]
+        let hits = sheet.search(x, dates, mut nothing)
+        // XMP names vocabularies, versions and programs, which look like addresses
+        let packet = f.place == IN_METADATA && f.path.len() == 0
+        hits.retain { h => h.from.to_u64() >= skip && !(packet && (h.kind == PII_URL || h.kind == PII_IP)) && !(h.kind == PII_NAME && f.place == IN_FIELD && f.path.ends_with("/T")) }
+        if f.place == IN_FIELD && (f.path.ends_with("V") || f.path.ends_with("/DV")) {
+            let value = PiiSheet.new(x, string_pii_text(std.bytes.of_str(f.text).view_of()), 0)
+            let label: str = labels.lookup(f.object) ?? f.label
+            if read_field(x, label, value) is .Some(h) {
+                add_hit(mut hits, PiiHit { from: h.from + skip.to_u32(), to: h.to + skip.to_u32(), kind: h.kind, sure: h.sure, how: h.how, phrase: h.phrase })
+                sheet.settle(mut hits)
+            }
+        }
+        kept += sheet.size()
+        if kept > 2 * KEPT_TEXTS && hits.len() == 0 {
+            continue
+        }
+        add_to(mut parts, PiiPart { sheet: .Some(move sheet), hits, place: f.place, page: f.page, object: f.object, path: f.path.clone(), skip, before: f.before })
+    }
+    let report = !persons && pages.len() >= REPORT_PAGES
+    // whoever asks for guesses gets those of a long file too
+    out.report = report && !q.wants_guesses()
+    carried.persons = persons && !report
+    let wholes: Vec<Vec<PiiHit>> = []
+    for i in 0..parts.len() {
+        if parts[i].sheet is .Some(s) {
+            let hits = parts[i].hits.clone()
+            let none: Map<u64, u64> = Map.new()
+            s.whole_names(x, carried, mut hits, mut none)
+            wholes.push(hits.clone())
+            carried.doubt(x, s, report && !s.stands_out(x, hits), mut hits)
+            carried.learn(x, s, hits, i.to_u32())
+            carried.learn_ssns(s, hits)
+        } else {
+            wholes.push(parts[i].hits.clone())
+        }
+    }
+    for i in 0..parts.len() {
+        parts[i].hits = wholes[i].clone()
+    }
+    // which find of the list each hit is, for those that follow it
+    let numbers: Map<u64, u64> = Map.new()
+    let columns: Vec<KnownColumn> = []
+    let seen: Map<u64, u64> = Map.new()
+    let follows: Vec<(u64, u64)> = []
+    for i in 0..parts.len() {
+        let read: Option<PiiPage> = .None
+        if parts[i].sheet is .None {
+            read = .Some(read_sheet(mut doc, mut store, x, tree.pages[parts[i].page]))
+        }
+        let origins: Map<u64, u64> = Map.new()
+        let hits = parts[i].hits.clone()
+        // where each stood at first, by its letters: of several at one place the first
+        let places: [Map<u64, u64>; 2] = [Map.new(), Map.new()]
+        for n in 0..hits.len() {
+            let h = hits[hits.len() - 1 - n]
+            places[if h.cells { 1 } else { 0 }].insert((h.from.to_u64() << 32) | h.to.to_u64(), hits.len() - 1 - n)
+        }
+        // what is less sure stays, but for guesses on a page of patients when that profile is asked for
+        let limit = std.num.max(q.least, q.kept)
+        if parts[i].sheet is .Some(s) {
+            limit = parts[i].finish(x, mut carried, years, s, q, persons, report, dates, mut hits, mut origins, mut about, mut columns, mut seen, mut out)
+        } else if read is .Some(s) {
+            limit = parts[i].finish(x, mut carried, years, s, q, persons, report, dates, mut hits, mut origins, mut about, mut columns, mut seen, mut out)
+        }
+        for h in hits {
+            if h.from.to_u64() < parts[i].skip {
+                continue
+            }
+            // a number that nobody knows can be what is asked for
+            let maybe: u8 = 0
+            if !q.wants(h.kind) {
+                maybe = if parts[i].sheet is .Some(s) { q.may_want(s, h) } else if read is .Some(s) { q.may_want(s, h) } else { 0 }
+                if maybe == 0 {
+                    continue
+                }
+            }
+            if q.trace && h.how == 0 && parts[i].sheet is .Some(s) && parts[i].place == IN_PAGE {
+                out.trace.push("${parts[i].page + 1}\topen\t${if h.other { "labelled " } else { "" }}${if h.other && h.phrase != NO_PHRASE { "[${x.said(h.phrase)}] " } else { "" }}${rule_name(h.rule)}\t${kind_name(h.kind)}\tlow\t${s.sheets[h.sheet()].t.value(h.from.to_u64(), h.to.to_u64())}")
+            }
+            // what a label says to be something else is not taken without being asked for
+            // and neither is what a rule refused
+            let own = if h.other || h.doubt != DOUBT_NONE && h.sure == SURE_LOW { std.num.max(q.least, q.kept) } else { limit }
+            if h.sure < q.least && h.sure < own {
+                out.unsure += 1
+                continue
+            }
+            let f = if parts[i].sheet is .Some(s) { finding_of(x, s, h, parts[i], q) } else if read is .Some(s) { finding_of(x, s, h, parts[i], q) } else { continue }
+            f.taken = h.sure >= own
+            if maybe > 0 {
+                f.why.push(", may be of a type that is asked for")
+                f.maybe = true
+                f.sure = SURE_LOW
+                f.taken = f.taken && maybe == 2
+            }
+            if parts[i].again && out.has_on_page(f) {
+                continue
+            }
+            let number = out.list.len() + 1
+            if h.how & HOW_SAME != 0 && origins.lookup(origin_key(h.from, h.cells)) is .Some(o) {
+                add_to(mut follows, (number - 1, o))
+            }
+            if places[if h.cells { 1 } else { 0 }].lookup((h.from.to_u64() << 32) | h.to.to_u64()) is .Some(n) {
+                numbers.insert((i << 32) | n, number)
+            }
+            add_to(mut out.list, f)
+        }
+    }
+    for f in follows {
+        out.list[f.0].follows = numbers.lookup(f.1) ?? 0
+    }
+    if report {
+        out.quiet_heads(q.least)
+    }
+    out.order_looks()
+    out.short = limited || carried.steps == 0 || texts.limited || doc.work_left == 0
+    if limited || carried.steps == 0 {
+        add_to(mut out.problems, PdfError.new(.LimitExceeded, "a page has more text or cells, or the file more names, than are compared; some places may be missing"))
+    }
+    for e in file_problems(doc, tree) {
+        add_to(mut out.problems, e.clone())
+    }
+    doc.rules = rules
+    out
+}
+
+/// Whether a find of a page is in the list, by its text and its place, or is a part of one there.
+priv fn Findings.has_on_page(f: Findings, one: Finding) -> bool {
+    let k = f.list.len()
+    if one.boxes.len() == 0 {
+        return false
+    }
+    let letters = folded_letters(std.bytes.of_str(one.value).view_of())
+    let b = one.boxes[0]
+    while k > 0 && f.list[k - 1].page == one.page {
+        k -= 1
+        let old = f.list[k]
+        let names = (old.kind == PII_NAME || old.kind == PII_MINOR) && (one.kind == PII_NAME || one.kind == PII_MINOR)
+        if old.kind != one.kind && !names || old.place != IN_PAGE {
+            continue
+        }
+        for o in old.boxes {
+            // on the same line, and at least half of it over the other
+            let both = std.f64.min(o.x1, b.x1) - std.f64.max(o.x0, b.x0)
+            if std.f64.abs(o.y0 - b.y0) < 0.5 * (o.y1 - o.y0) && both > 0.5 * (b.x1 - b.x0) && holds_letters(folded_letters(std.bytes.of_str(old.value).view_of()), letters) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Whether a text is a part of another, or the same but for a letter in four that looks like another one.
+priv fn holds_letters(all: Vec<u32>, part: Vec<u32>) -> bool {
+    if part.len() > all.len() {
+        return false
+    }
+    if part.len() == all.len() {
+        let same: u64 = 0
+        for i in 0..all.len() {
+            same += if all[i] == part[i] { 1 } else { 0 }
+        }
+        return 4 * same >= 3 * all.len()
+    }
+    for i in 0..all.len() - part.len() + 1 {
+        let k: u64 = 0
+        while k < part.len() && all[i + k] == part[k] {
+            k += 1
+        }
+        if k == part.len() {
+            return true
+        }
+    }
+    false
+}
+
+/// Kinds of numbers that offices form in their own ways: nobody can tell one from another by its looks.
+priv fn is_of_office(kind: u8) -> bool {
+    kind == PII_ACCOUNT || kind == PII_MEDICAID || kind == PII_HEALTH_PLAN || kind == PII_MRN || kind == PII_LICENSE || kind == PII_DRIVER || kind == PII_PASSPORT || kind == PII_VISA || kind == PII_GREEN_CARD || kind == PII_DEVICE || kind == PII_PLATE || kind == PII_ID
+}
+
+/// Whether a find of another type can be of one that is asked for: 0 no; 1 a choice of types only says so; 2 it counts as asked for. A
+/// child has a name; nine figures in the form of a Social Security number are one, whatever their label; and what no rule knows can be
+/// anything.
+priv fn PiiQuery.may_want(q: PiiQuery, p: PiiPage, h: PiiHit) -> u8 {
+    if q.types.len() == 0 {
+        return 0
+    }
+    if h.kind == PII_UNKNOWN {
+        return 2
+    }
+    if h.kind == PII_MINOR && q.types[PII_NAME.to_u64()] {
+        return 2
+    }
+    if h.kind == PII_NAME && q.types[PII_MINOR.to_u64()] || h.kind == PII_DATE && h.phrase == NO_PHRASE && q.types[PII_BIRTH.to_u64()] || h.kind == PII_BIRTH && q.types[PII_DATE.to_u64()] || h.kind == PII_PHONE && q.types[PII_FAX.to_u64()] || h.kind == PII_FAX && q.types[PII_PHONE.to_u64()] {
+        return 1
+    }
+    if !is_of_office(h.kind) && h.kind > PII_NPI {
+        return 0
+    }
+    let t: PiiText = p.sheets[h.sheet()].t
+    let own = t.figures(h.from.to_u64(), h.to.to_u64())
+    let packed = t.packed(h.from.to_u64(), h.to.to_u64())
+    let bare = own.len() == packed.len()
+    let sure: u8 = if h.kind == PII_ID { 2 } else { 1 }
+    if own.len() == 9 && packed.len() <= 11 && is_digit(packed[0]) {
+        if ssn_kind(own.view_of()) is .Some(kind) && q.types[kind.to_u64()] {
+            return 2
+        }
+        if q.types[PII_EIN.to_u64()] && is_ein(own.view_of()) || q.types[PII_ROUTING.to_u64()] && bare {
+            return sure
+        }
+    }
+    if is_of_office(h.kind) {
+        for i in 0..PII_KINDS {
+            if q.types[i] && is_of_office(i.to_u8()) && i.to_u8() != PII_ID {
+                return sure
+            }
+        }
+    }
+    if h.kind != PII_ID {
+        return 0
+    }
+    if q.types[PII_NPI.to_u64()] && bare && own.len() == 10 || q.types[PII_CARD.to_u64()] && bare && own.len() >= 13 && own.len() <= 19 || (q.types[PII_PHONE.to_u64()] || q.types[PII_FAX.to_u64()]) && bare && (own.len() == 10 || own.len() == 7) || q.types[PII_MEDICARE.to_u64()] && packed.len() == 11 || q.types[PII_DEA.to_u64()] && packed.len() == 9 && !bare || q.types[PII_VIN.to_u64()] && packed.len() == 17 || q.types[PII_IBAN.to_u64()] && packed.len() >= 15 && !bare { 2 } else { 0 }
+}
+
+/// Whether a string of the tags is one that somebody hears or reads: another text, a title. The rest are the names that tags have for
+/// one another, such as `node00000035` in files printed by Chrome.
+priv fn is_tag_text(path: str) -> bool {
+    if path.starts_with("/Contents/") {
+        return true
+    }
+    for key in ["/Alt", "/ActualText", "/E", "/T", "/Summary", "/Contents"] {
+        if path.ends_with(key) {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether a person is found on a page, by name or by what only a person has.
+priv fn has_somebody(hits: Vec<PiiHit>) -> bool {
+    // or several that may be one
+    let maybe: u64 = 0
+    for h in hits {
+        maybe += if h.kind == PII_NAME || h.kind == PII_MINOR { 1 } else { 0 }
+        if maybe >= 3 {
+            return true
+        }
+        if h.sure >= SURE_MEDIUM && (h.kind == PII_NAME || h.kind == PII_MINOR || h.kind == PII_BIRTH || h.kind == PII_SSN || h.kind == PII_MRN || h.kind == PII_DRIVER) {
+            return true
+        }
+    }
+    false
+}
+
+/// All that is done with one text once the whole file is known. Gives how sure a find has to be there. `large`: the file has many
+/// pages and no sure number of a person, so that only those of its pages are searched to the end that are about persons by themselves.
+priv fn PiiPart.finish(part: PiiPart, x: PiiLexicon, mut carried: Carried, years: PiiYears, s: PiiPage, q: PiiQuery, persons: bool, large: bool, every: bool, mut hits: Vec<PiiHit>, mut origins: Map<u64, u64>, mut about: Map<u64, bool>, mut columns: Vec<KnownColumn>, mut seen: Map<u64, u64>, mut out: Findings) -> u8 {
+    let limit = std.num.max(q.least, q.kept)
+    let page = part.place == IN_PAGE
+    // names and places alone are in every book: there the columns are read, and the rest only where one of them has numbers of persons
+    let book = large && !(page && s.stands_out(x, hits))
+    let all = q.wants_guesses()
+    let report = book && !(page && (all || s.is_about_persons(x, hits)))
+    let first = hits.clone()
+    carried.spread(x, s, mut hits, mut origins)
+    s.whole_names(x, carried, mut hits, mut origins)
+    carried.doubt(x, s, book, mut hits)
+    if q.trace && page {
+        out.trace.push("${part.page + 1}\tabout\t${s.signs_of_persons(x, hits)}")
+        s.compare("doubt", first, hits, part.page, mut out.trace)
+        // what the words of the page switched on
+        let o: PiiSheet = s.sheets[0]
+        let on: str = ""
+        for one in [("personal", o.personal), ("insured", o.insured), ("travels", o.travels), ("schools", o.schools), ("vehicles", o.vehicles), ("streets", o.streets), ("accounts", o.accounts), ("codes", o.codes), ("banks", o.subjects.0), ("doctors", o.subjects.1)] {
+            on.push(if one.1 { " ${one.0}" } else { "" })
+        }
+        out.trace.push("${part.page + 1}\twords$on")
+    }
+    let before = hits.clone()
+    let ids = part.complete(x, carried, years, s, q.wants(PII_DATE), q.wants(PII_BIRTH) && q.types.len() > 0, every, report, mut hits, mut about, mut out.trace)
+    if q.trace && page {
+        s.compare("complete", before, hits, part.page, mut out.trace)
+        for c in ids {
+            if c.refused.len() > 0 {
+                out.trace.push("${part.page + 1}\trefused\tcolumn\tid\t${c.refused}\t${c.head}: ${c.sample}")
+            }
+        }
+        ids.retain { c => c.refused.len() == 0 }
+    }
+    let whole = !report && page && !part.again && !(book && ids.len() == 0 && !all)
+    let doubtful = false
+    if whole {
+        let people = s.is_about_persons(x, hits)
+        if q.profile == PROFILE_HIPAA && !q.asked && s.is_of_patients(x, hits) {
+            limit = SURE_LOW
+        }
+        // in doubt it is one about persons
+        doubtful = people || persons || is_about_people(hits) || s.asks_for_somebody() || has_somebody(hits) || s.lists_people(x, years, hits, limit, mut columns)
+        if people {
+            let rest = s.open_finds(x, hits, limit, carried, mut columns)
+            if rest.len() >= MOST_OPEN {
+                add_to(mut out.problems, PdfError.new(.LimitExceeded, "page ${part.page + 1} has more numbers, dates and names that no rule knows than are listed"))
+            }
+            for h in rest {
+                add_hit(mut hits, h)
+            }
+            s.widen_names(x, mut hits)
+        }
+        s.small_halves(mut hits)
+        if people {
+            s.keep_taken(s.raw, mut hits)
+            s.keep_taken(first, mut hits)
+            s.keep_taken(before, mut hits)
+        }
+        for c in ids {
+            add_to(mut out.columns, (part.page, c.clone()))
+        }
+    }
+    s.keep_late(mut hits)
+    // with --strict all pages are searched, and what no page shows, whatever the file is about
+    let spoken = part.place == IN_FIELD || part.place == IN_NOTE || part.place == IN_BOOKMARK || part.place == IN_TAGS && is_tag_text(part.path) || part.place == IN_ATTACHMENT
+    if doubtful || q.strict && (whole || spoken) {
+        // what no rule knows and guesses for names are weighed by the ledger, where they are not listed
+        let counted = hits.clone()
+        counted.retain { h => h.sure >= limit || !(h.sure == SURE_LOW && (h.kind == PII_NAME || h.kind == PII_MINOR) && !s.is_open_name(x, carried, h) || h.rule != 0) }
+        let ledger = s.ledger(x, carried, counted)
+        if q.trace {
+            s.say_states(ledger, part.page, mut out.trace)
+        }
+        if ledger.left.len() >= MOST_UNEXPLAINED {
+            add_to(mut out.problems, PdfError.new(.LimitExceeded, "a page has more numbers and words that nothing explains than are listed"))
+        }
+        if q.strict {
+            if whole && s.kept_on(ledger.kept, part.page) is .Some(k) {
+                add_to(mut out.kept, k)
+            }
+        } else if s.look_at(x, ledger.left, counted, limit, part.page, mut seen) is .Some(l) {
+            add_to(mut out.look, l)
+        }
+        // numbers, days and names of two words are guesses in the ordinary way too; single words are only counted there
+        let rest: Vec<PiiHit> = []
+        let words: Vec<PiiHit> = []
+        for h in ledger.left {
+            if h.kind != PII_UNKNOWN || s.sheets[0].t.figures(h.from.to_u64(), h.to.to_u64()).len() > 0 {
+                add_hit(mut rest, h)
+            } else {
+                add_hit(mut words, h)
+            }
+        }
+        s.keep_taken(rest, mut hits)
+        // the rule for courts asks for no names but those of minors
+        if q.strict && q.profile != PROFILE_COURT {
+            s.keep_taken(words, mut hits)
+        }
+    }
+    s.tell_kinds(x, carried, mut hits)
+    limit
+}
+
+/// Adds the dates of a page about a person, and those of the fields that lie on it.
+priv fn PiiPart.complete(part: PiiPart, x: PiiLexicon, carried: Carried, years: PiiYears, s: PiiPage, dates: bool, births: bool, every: bool, report: bool, mut hits: Vec<PiiHit>, mut about: Map<u64, bool>, mut out: Vec<str>) -> Vec<IdColumn> {
+    let last = if s.trace { hits.clone() } else { [] }
+    let ids: Vec<IdColumn> = []
+    if part.place == IN_PAGE {
+        // names that were found only now, by what other pages say
+        s.tell_minors(x, years, mut hits)
+        s.told("minors", hits, part.page, mut last, mut out)
+        if !report && !part.again {
+            // what is left of a column that was read goes with it, before and after the columns that nobody knows
+            if s.births_by_age(x, years, mut hits) {
+                s.settle(mut hits)
+            }
+            s.told("births by age", hits, part.page, mut last, mut out)
+            if s.rest_of_columns(mut hits) {
+                s.settle(mut hits)
+            }
+            s.filled(x, years, mut hits)
+            s.told("rest of columns", hits, part.page, mut last, mut out)
+            ids = s.id_columns(x, years, mut hits)
+            s.filled(x, years, mut hits)
+            s.told("columns", hits, part.page, mut last, mut out)
+        }
+        if !report {
+            let _ = s.numbers_beside_persons(s.is_about_persons(x, hits), mut hits)
+            s.told("nine figures", hits, part.page, mut last, mut out)
+            if s.phones_in_columns(mut hits) || s.codes_in_rows(x, mut hits) {
+                let _ = s.codes_in_rows(x, mut hits)
+                s.settle(mut hits)
+            }
+            let _ = s.short_phones(mut hits)
+            s.told("telephones and codes in rows", hits, part.page, mut last, mut out)
+            let _ = s.addresses_in_column(mut hits)
+            if s.join_over_signs(x, mut hits) {
+                s.settle(mut hits)
+            }
+            s.told("joined over signs", hits, part.page, mut last, mut out)
+            let _ = s.first_names_beside(x, mut hits)
+            s.told("first names beside surnames", hits, part.page, mut last, mut out)
+            let _ = s.names_under_heads(x, mut hits)
+            s.told("under heads for names", hits, part.page, mut last, mut out)
+            let _ = s.between_parts(x, mut hits)
+            s.told("between parts", hits, part.page, mut last, mut out)
+            let _ = s.initials_in_column(mut hits)
+            s.told("initials", hits, part.page, mut last, mut out)
+            let _ = s.flats_in_boxes(mut hits)
+            s.told("flats", hits, part.page, mut last, mut out)
+            if s.is_about_persons(x, hits) && s.names_before(x, mut hits) {
+                s.settle(mut hits)
+            }
+            let split = s.names_in_brackets(x, mut hits)
+            if s.third_names(x, mut hits) || split {
+                s.settle(mut hits)
+            }
+            s.told("names before", hits, part.page, mut last, mut out)
+            let _ = s.numbers_in_boxes(mut hits)
+            s.told("figures in boxes", hits, part.page, mut last, mut out)
+        }
+    }
+    if part.place == IN_PAGE && is_about_person(x, hits) {
+        about.insert(part.page, true)
+    }
+    // where births are asked for, any day can be one
+    if (dates || births) && (part.place == IN_PAGE || part.place == IN_FIELD) && about.contains(part.page) {
+        s.dates_of_person(x, mut hits)
+    } else if every && part.place == IN_PAGE && !report && s.days_beside_names(x, mut hits) {
+        s.settle(mut hits)
+    }
+    let doubted: Vec<PiiHit> = []
+    if part.place == IN_PAGE && !report && s.births_after_names(x, years, mut hits, mut doubted) {
+        s.settle(mut hits)
+        s.tell_minors(x, years, mut hits)
+    }
+    s.keep_taken(doubted, mut hits)
+    if !dates {
+        carried.births_under_labels(x, s, mut hits)
+    }
+    ids
+}
+
+/// A file of so many pages without a number of a person is a report.
+const REPORT_PAGES: u64 = 20
+/// Pages on which a value has to stand at the same place to be a running head.
+const HEAD_PAGES: u32 = 5
+
+/// Whether a page has numbers or birth dates of persons, or names its patient.
+priv fn is_of_persons(x: PiiLexicon, page: PiiPage, hits: Vec<PiiHit>) -> bool {
+    let births: u64 = 0
+    for h in hits {
+        if h.sure != SURE_HIGH || !tells_person(x, h) {
+            continue
+        }
+        if h.kind != PII_BIRTH {
+            return true
+        }
+        births += if is_digit(page.sheets[h.sheet()].t.norm[h.from.to_u64()]) { 1 } else { 0 }
+    }
+    // one can be the date in the margin of a leaflet
+    births > 1
+}
+
+/// In a report, what only repeats and stands at the same place of page after page is its running head: a guess, and not said again
+/// for each of them. In papers about persons the running head is the patient, and stays.
+priv fn Findings.quiet_heads(mut f: Findings, least: u8) {
+    let places: Map<u64, u32> = Map.new()
+    let keys: Vec<u64> = []
+    for one in f.list {
+        let key: u64 = 0
+        if one.repeats && one.place == IN_PAGE && one.boxes.len() > 0 {
+            let b = one.boxes[0]
+            // left and right pages have it on either side: only its height counts
+            key = std.hash.xxh64(std.bytes.of_str(std.text.lower(one.value)).view_of(), one.kind.to_u64() + 64 * std.f64.round(std.f64.max(std.f64.min(b.y0, 100000.0), 0.0) / 4.0).to_u64())
+            places.insert(key, (places.lookup(key) ?? 0) + 1)
+        }
+        add_to(mut keys, key)
+    }
+    // the new number of each find that stays
+    let number: Vec<u64> = [0]
+    let list: Vec<Finding> = []
+    let old: Vec<u64> = []
+    for i in 0..f.list.len() {
+        let one = f.list[i].clone()
+        if keys[i] != 0 && (places.lookup(keys[i]) ?? 0) >= HEAD_PAGES {
+            one.sure = SURE_LOW
+        }
+        if one.sure < least {
+            f.unsure += 1
+            add_to(mut number, 0)
+            continue
+        }
+        add_to(mut old, one.follows)
+        add_to(mut list, one)
+        add_to(mut number, list.len())
+    }
+    for i in 0..list.len() {
+        list[i].follows = number[old[i]]
+    }
+    f.list = list
+}
+
+/// Where the part that stays begins and ends, from the start of the find: the last digits, or the year. Equal when nothing does.
+priv fn kept_part(t: PiiText, h: PiiHit, q: PiiQuery) -> (u64, u64) {
+    let from = h.from.to_u64()
+    let to = h.to.to_u64()
+    let rest = profile_rest(q.profile, h.kind)
+    let last: u64 = if q.keep_last is .Some(n) { if h.kind <= PII_DEVICE || h.kind == PII_PHONE || h.kind == PII_FAX { n } else { 0 } } else if rest == REST_LAST { 4 } else { 0 }
+    if last > 0 {
+        let known: u64 = 0
+        for i in from..to {
+            known += if is_letter_or_digit(t.norm[i]) { 1 } else { 0 }
+        }
+        // of a short number the last four would be nearly all
+        if known < 2 * last {
+            return (to, to)
+        }
+        let i = to
+        let left = last
+        while left > 0 {
+            i -= 1
+            left -= if is_letter_or_digit(t.norm[i]) { 1 } else { 0 }
+        }
+        return (i, to)
+    }
+    if rest == REST_YEAR && q.keep_last is .None {
+        let at = from + year_in(t.norm.view_of()[from..to])
+        if at < to {
+            return (at, at + 4)
+        }
+    }
+    (to, to)
+}
+
+priv fn finding_of(x: PiiLexicon, page: PiiPage, h: PiiHit, part: PiiPart, q: PiiQuery) -> Finding {
+    let s: PiiSheet = page.sheets[h.sheet()]
+    let t: PiiText = s.t
+    let from = h.from.to_u64()
+    let to = h.to.to_u64()
+    let f = Finding { kind: h.kind, value: t.value(from, to), sure: h.sure, why: hit_words(x, h), place: part.place, page: part.page, object: part.object, path: part.path.clone(), repeats: h.repeats(), partly: h.partly }
+    let stays = kept_part(t, h, q)
+    if stays.0 < stays.1 {
+        f.rest = t.value(stays.0, stays.1)
+    }
+    if h.kind == PII_MINOR && profile_rest(q.profile, h.kind) == REST_INITIALS {
+        for k in s.token_at(from)..s.tokens.len() {
+            if s.tok(k).to.to_u64() > to {
+                break
+            }
+            let head = t.norm[s.tok(k).from.to_u64()]
+            f.rest.push(if f.rest.len() > 0 { " " } else { "" })
+            f.rest.push(if head == OTHER_LETTER { "_." } else { "${std.text.from_utf8_lossy([head])}." })
+        }
+    }
+    let gone: [(u64, u64); 2] = [(from, stays.0), (stays.1, to)]
+    if part.place == IN_PAGE {
+        t.areas(from, to, mut f.boxes)
+        for g in gone {
+            if g.0 < g.1 {
+                t.areas(g.0, g.1, mut f.cut)
+            }
+        }
+        let unseen = true
+        for i in from..to {
+            unseen = unseen && (t.marks[i] & MARK_UNSEEN != 0 || t.norm[i] == ' ' || t.norm[i] == '\n' || t.norm[i] == '\t' || t.norm[i] == CELL_END)
+        }
+        f.unseen = unseen
+        return f
+    }
+    // characters of the string, without those of the label before it
+    let first = if part.skip < t.number.len() { t.number[part.skip].to_u64() } else { 0 }
+    for g in gone {
+        if g.0 < g.1 {
+            add_to(mut f.spans, (t.number[g.0].to_u64() - first + part.before, t.number[g.1 - 1].to_u64() + 1 - first + part.before))
+        }
+    }
+    f
+}
+
+/// Bytes that it holds.
+/// What a hit says and of which kind it is, as a number.
+priv fn PiiPage.key_of_hit(p: PiiPage, h: PiiHit) -> u64 {
+    let t: [u8] = p.sheets[h.sheet()].t.norm.view_of()
+    let key = h.kind.to_u64()
+    for c in folded_letters(t[h.from.to_u64()..std.num.min(h.to.to_u64(), t.len())]) {
+        key = (key ^ c.to_u64()).wrapping_mul(0x100000001b3)
+    }
+    key
+}
+
+priv fn PiiPage.size(p: PiiPage) -> u64 {
+    let n: u64 = 0
+    for s in p.sheets {
+        n += s.t.size() + 32 * s.tokens.len() + 24 * s.labels.len()
+    }
+    n
+}

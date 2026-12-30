@@ -1,0 +1,570 @@
+// The whole of a redacted file: its pages one after another, and what of the rest is known to be safe.
+namespace pdfblood
+
+/// Pages under one node of the page tree.
+const PAGES_IN_NODE: u64 = 32
+
+/// What goes on one page besides the texts: boxes of the user, in output coordinates.
+pub struct PageArea {
+    page: u64
+    box: Box4
+    /// Lines of the page moved: words that stay can stand there now.
+    moved: bool = false
+}
+
+/// A place on a page that a find names.
+pub struct PageSpot {
+    page: u64
+    box: Box4
+    label: str
+    /// The mark shows the label also where marks are black.
+    always: bool = false
+    /// It is of a list of finds that the user gave.
+    given: bool = false
+    /// It is of a name that goes on over the end of a page.
+    half: bool = false
+    /// It is one letter of the text with this number, from 1, that was found on the page with all its notes.
+    letter_of: u32 = 0
+}
+
+pub struct Removal {
+    areas: Vec<PageArea> = []
+    spots: Vec<PageSpot> = []
+    strings: Vec<StringSpot> = []
+    /// What is opaque, and has to have nothing under it.
+    covers: Vec<PageCover> = []
+}
+
+/// What became of a page, for the report.
+pub struct PageOutcome {
+    page: u64
+    marks: u64
+}
+
+/// Finds out what of a scene goes, and what becomes of the rest.
+@inline(never)
+pub fn Redactor.plan_scene(mut r: Redactor, mut s: Scene, mut doc: Document, store: FontStore, place: u32, index: u64, what: Removal) {
+    r.check_scene(mut doc, store, s)
+    r.hiding.clear()
+    for a in what.areas {
+        if a.page == index {
+            r.hiding.push(a.box)
+        }
+    }
+    r.halves_here.clear()
+    for spot in what.spots {
+        if spot.page == index && spot.half && r.halves_here.len() < 1_000 {
+            r.halves_here.push(spot.box)
+        }
+    }
+    let gone = r.search(mut s, mut doc, store, place)
+    let words = r.words_for_marks()
+    let numbers: Map<u32, u32> = []
+    while r.spots_met.len() < what.spots.len() {
+        r.spots_met.push(false)
+    }
+    for which in 0..what.spots.len() {
+        let spot = what.spots[which]
+        if spot.page != index {
+            continue
+        }
+        // letters of one text have one number
+        let known = numbers.lookup(spot.letter_of)
+        if known is .None {
+            words.push(if r.look.labels || spot.always { spot.label.clone() } else { "" })
+            if spot.letter_of != 0 {
+                numbers.insert(spot.letter_of, words.len().to_u32())
+            }
+        }
+        let number = known ?? words.len().to_u32()
+        let b = spot.box
+        let taken: Vec<u64> = []
+        for i in 0..s.page.chars.len() {
+            let c = s.page.chars[i]
+            let x = (c.x0 + c.x1) * 0.5
+            let y = (c.top + c.bottom) * 0.5
+            if x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1 {
+                taken.push(i)
+            }
+        }
+        // the letters of a field are not among those of its page
+        r.spots_met[which] = r.spots_met[which] || taken.len() > 0
+        // a sign that stands apart from the value is that of the label before it, as in `DL #`
+        let from: u64 = 0
+        while from + 1 < taken.len() && is_only_sign(char_text(s.page, taken[from])) && !follows_on(s.page.chars[taken[from]], s.page.chars[taken[from + 1]]) {
+            from += 1
+        }
+        for i in taken.view_of()[from..] {
+            if spot.letter_of == 0 || gone[i] == 0 {
+                if gone[i] == 0 {
+                    s.by_place.push(i.to_u32())
+                }
+                gone[i] = number
+            }
+        }
+    }
+    let areas: Vec<Box4> = []
+    for a in what.areas {
+        if a.page == index {
+            areas.push(a.box)
+        }
+    }
+    s.plan = make_plan(s.page, s.trace, gone, words, areas, MarkStyle { labels: r.look.labels, fixed: r.look.fixed || r.held.contains(index), around: r.around })
+    r.reach_ink(mut doc, mut s)
+    r.clear_drawings(mut s)
+    if what.covers.len() > 0 {
+        let covers: Vec<PageCover> = []
+        for c in what.covers {
+            if c.page == index {
+                covers.push(c.clone())
+            }
+        }
+        s.lay_covers(covers, r.before, mut r.covering)
+    }
+    if r.muted {
+        s.index()
+        r.note_pieces(mut s, gone, index, what)
+        return
+    }
+    r.before = SceneCounts { letters: r.before.letters + s.page.chars.len().to_u32(), shapes: r.before.shapes + s.page.shapes.len().to_u32(), pictures: r.before.pictures + s.page.drawn.len().to_u32(), time: r.before.time + s.page.time() }
+    if s.plan.measured {
+        note_page(mut r.measured_on, index)
+        for b in s.plan.measured_at {
+            r.measured_at.push(PageArea { page: index, box: b })
+        }
+    }
+    if s.plan.running {
+        note_page(mut r.running_on, index)
+    }
+    s.index()
+    r.note_pieces(mut s, gone, index, what)
+}
+
+/// A part of a text that went from a drawing.
+pub struct TextPiece {
+    text: str
+    label: str
+}
+
+/// Notes the letters that go, as they follow one another: the value of a field and the words of a note say them too, and
+/// often each of them holds only a part of a number.
+@inline(never)
+priv fn Redactor.note_pieces(r: Redactor, mut s: Scene, gone: Vec<u32>, index: u64, what: Removal) {
+    let known = r.wanted.texts.len()
+    let open = false
+    for i in 0..s.plan.deeds.len() {
+        let text = char_text(s.page, i)
+        if s.plan.deeds[i] != DEED_DROP {
+            open = open && is_blank(text)
+            continue
+        }
+        if !open {
+            // nothing stands for what was under an area
+            let label: str = ""
+            let g = gone[i].to_u64()
+            if g > 0 && g <= known {
+                label = r.wanted.texts[g - 1].label.clone()
+            } else if g > known {
+                let k = known
+                for spot in what.spots {
+                    k += if spot.page == index { 1 } else { 0 }
+                    if k == g {
+                        label = spot.label.clone()
+                        break
+                    }
+                }
+            }
+            s.pieces.push(TextPiece { text: "", label: label.clone() })
+        }
+        open = true
+        s.pieces[s.pieces.len() - 1].text.push(std.text.from_utf8_lossy(text))
+    }
+}
+
+/// Reads and plans a page. The same in both passes.
+@inline(never)
+priv fn Redactor.page_scene(mut r: Redactor, mut doc: Document, mut store: FontStore, info: PageRef, index: u64, what: Removal) -> Scene {
+    let trace: Vec<Trace> = []
+    let visits: Vec<Visit> = []
+    let page = read_page_with(mut doc, mut store, info, true, mut trace, mut visits)
+    charge_crowd(mut doc, page)
+    r.unify_fonts(mut doc, store, mut page)
+    let s = Scene { page, trace, visits }
+    r.plan_scene(mut s, mut doc, store, info.dict, index, what)
+    s
+}
+
+/// GlyphLooks for texts that began on the page before this one.
+@inline(never)
+priv fn Redactor.look_over(mut r: Redactor, s: Scene, index: u64) {
+    let page = s.page
+    r.look_for_halves(s, index)
+    let new = page_ends(page, r.last_lines, r.last_texts)
+    for one in r.last_readings {
+        new.add_reading(one)
+    }
+    let broken: Vec<(u64, u64, Box4)> = []
+    for one in r.breaks.next_page(r.wanted, page, index, r.last_texts, new, []) {
+        if one.sure {
+            for b in one.boxes {
+                broken.push((one.text, one.page, b))
+            }
+            for i in one.second {
+                broken.push((one.text, index, new.boxes[i.to_u64()]))
+            }
+        }
+    }
+    r.short_search = r.short_search || r.breaks.cut
+    r.take_over(broken)
+    let old = std.mem.replace(mut r.ends, new)
+    if index == 0 {
+        return
+    }
+    r.shorts = r.shorts || r.wanted.has_short_over(old, r.ends)
+    let found: Vec<(u64, u64, Box4)> = []
+    r.wanted.over_pages(old, r.ends) { which, first, second =>
+        for i in first {
+            if i != NO_CHAR {
+                found.push((which, index - 1, old.boxes[i.to_u64()]))
+            }
+        }
+        for i in second {
+            if i != NO_CHAR {
+                found.push((which, index, r.ends.boxes[i.to_u64()]))
+            }
+        }
+    }
+    r.take_over(found)
+}
+
+/// Texts whose halves end a page, a column or a box and begin another, whatever stands between.
+@inline(never)
+priv fn Redactor.look_for_halves(mut r: Redactor, s: Scene, index: u64) {
+    if r.wanted.parts.len() == 0 {
+        return
+    }
+    let by = r.wanted.parts[0]
+    let gone: Vec<bool> = []
+    for d in s.plan.deeds {
+        gone.push(d == DEED_DROP)
+    }
+    // what a find names can be a half itself: the rest of it is looked for all the same
+    for i in s.by_place {
+        if i.to_u64() < gone.len() {
+            gone[i.to_u64()] = false
+        }
+    }
+    let new = r.wanted.halves_of(by, s.page, r.last_lines, gone, [])
+    let boxes: Vec<Box4> = []
+    for c in s.page.chars {
+        // the middle of it, so that it means no other
+        let (x, y) = ((c.x0 + c.x1) * 0.5, (c.top + c.bottom) * 0.5)
+        let (w, h) = (0.2 * (c.x1 - c.x0), 0.2 * (c.bottom - c.top))
+        boxes.push(Box4 { x0: x - w, y0: y - h, x1: x + w, y1: y + h })
+    }
+    let found: Vec<(u64, u64, Box4)> = []
+    if index > 0 {
+        join_halves(r.last_halves, new, true) { first, second, sure =>
+            if sure {
+                for i in first.owners {
+                    found.push((first.text.to_u64(), index - 1, r.last_boxes[i.to_u64()]))
+                }
+                for i in second.owners {
+                    found.push((first.text.to_u64(), index, boxes[i.to_u64()]))
+                }
+            }
+        }
+    }
+    join_halves(new, new, false) { first, second, sure =>
+        if sure {
+            for i in first.owners {
+                found.push((first.text.to_u64(), index, boxes[i.to_u64()]))
+            }
+            for i in second.owners {
+                found.push((first.text.to_u64(), index, boxes[i.to_u64()]))
+            }
+        }
+    }
+    r.short_search = r.short_search || new.cut
+    r.last_halves = new
+    r.last_boxes = boxes
+    r.take_over(found)
+}
+
+/// Keeps places that are to go when the pages are read once more.
+@inline(never)
+priv fn Redactor.take_over(mut r: Redactor, found: Vec<(u64, u64, Box4)>) {
+    for f in found {
+        let known = for o in r.over {
+            if o.page == f.1 && o.box.x0 == f.2.x0 && o.box.y0 == f.2.y0 {
+                break true
+            }
+        } else {
+            false
+        }
+        if !known {
+            r.over.push(PageSpot { page: f.1, box: f.2, label: r.wanted.texts[f.0].label.clone(), half: true })
+            r.over_texts.push(f.0)
+        }
+    }
+}
+
+/// All marks of a scene that was written.
+@inline(never)
+pub fn Scene.all_marks(s: Scene) -> Vec<HideMark> {
+    let marks: Vec<HideMark> = []
+    for m in s.plan.marks {
+        marks.push(HideMark { box: m.box, label: m.label.clone(), cut: m.cut, corners: m.corners })
+    }
+    for m in s.found {
+        marks.push(HideMark { box: grown_box(m.box, 0.5), label: "" })
+    }
+    marks
+}
+
+/// Notes marks for the report and the proof.
+@inline(never)
+pub fn Redactor.note_marks(mut r: Redactor, marks: Vec<HideMark>, s: Scene, index: u64) {
+    for m in marks {
+        r.marked.push(PageArea { page: index, box: m.box })
+        r.changed_on.insert(index, true)
+    }
+    r.kept_places += s.plan.kept
+}
+
+/// Writes one page under the number it was given.
+priv fn Redactor.page(mut r: Redactor, mut doc: Document, mut store: FontStore, info: PageRef, index: u64, what: Removal, parent: u32, number: u32, mut form: FormUse, mut outcomes: Vec<PageOutcome>) {
+    r.page = index
+    r.before = SceneCounts {}
+    r.so_far = PaintedSoFar {}
+    r.map = MapNotes {}
+    r.ground = GroundNotes {}
+    let s = r.page_scene(mut doc, mut store, info, index, what)
+    if r.dry && r.wanted.texts.len() > 0 {
+        r.look_over(s, index)
+    }
+    let reader = new_interpreter(Matrix.identity(), doc.limits)
+    let active: Vec<u32> = []
+    let scratch = PageContent.empty(s.page.geometry)
+    let data = reader.page_stream(mut doc, info.dict, mut active, mut scratch)
+    let pen = write_visit(mut r, mut doc, mut store, mut s, 0, data.view_of(), s.page.geometry.matrix, true, NewNames {})
+    for a in s.plan.areas {
+        r.bare.push(PageArea { page: index, box: a, moved: s.plan.bands.len() > 0 })
+    }
+    let marks = s.all_marks()
+    r.note_marks(marks, s, index)
+    let content: Vec<u8> = []
+    if marks.len() > 0 {
+        if pen.out.len() > 0 {
+            put(mut content, "q\n")
+            content.push_bytes(pen.out.view_of())
+            put(mut content, "Q\n")
+        }
+        r.put_marks(marks, s.page.geometry, s.page.geometry.matrix, mut pen.names, mut content)
+    } else {
+        content = std.mem.take(mut pen.out)
+    }
+    let body: Vec<u8> = []
+    put(mut body, "<</Type/Page/Parent")
+    put_ref(mut body, parent)
+    put_sides(mut body, "MediaBox", info.media)
+    if info.has_crop {
+        put_sides(mut body, "CropBox", info.crop)
+    }
+    for key in ["BleedBox", "TrimBox", "ArtBox"] {
+        r.box_entry(mut doc, info.dict, key, mut body)
+    }
+    if info.rotate != 0 {
+        put(mut body, "/Rotate")
+        put_int(mut body, info.rotate)
+    }
+    if doc.get_number(info.dict, "UserUnit") is .Some(unit) {
+        put(mut body, "/UserUnit")
+        put_number(mut body, unit)
+    }
+    r.group_entry(mut doc, info.dict, mut body)
+    put(mut body, "/Resources")
+    pen.names.write(content.view_of(), mut body)
+    if content.len() > 0 {
+        let stream = r.w.reserve()
+        if !r.dry {
+            r.w.add_stream(stream, [], content.view_of())
+        }
+        put(mut body, "/Contents")
+        put_ref(mut body, stream)
+    }
+    let count = marks.len()
+    let notes = r.notes(mut doc, mut store, info, index, what, s, number, mut form, mut count)
+    if r.dry {
+        // whoever takes out a part of a page by its place has looked at it
+        if !(for a in what.areas { if a.page == index { break true } } else { false }) {
+            r.note_scan(s.page.geometry)
+            r.note_shapes(mut doc, s.page)
+        }
+        r.find_alike(mut doc, s.page.geometry)
+        r.map_covers(s.page.geometry)
+        if r.map.unsure {
+            note_page(mut r.unsure_on, index)
+        }
+        if r.map.partly {
+            note_page(mut r.partly_on, index)
+        }
+    }
+    if count > 0 {
+        outcomes.push(PageOutcome { page: index, marks: count })
+    }
+    if notes.len() > 0 {
+        put(mut body, "/Annots[")
+        body.push_bytes(notes.view_of())
+        put(mut body, "]")
+    }
+    put(mut body, ">>")
+    if !r.dry {
+        r.w.add(number, body.view_of())
+    }
+}
+
+@inline(never)
+priv fn put_sides(mut out: Vec<u8>, key: str, b: Box4) {
+    put_key(mut out, key)
+    out.push('[')
+    for v in [b.x0, b.y0, b.x1, b.y1] {
+        put_number(mut out, v)
+    }
+    out.push(']')
+}
+
+/// The names under which the fonts of marks stand, which no other names are.
+const MARK_FONT: u64 = 1_000_000_007
+
+/// Draws marks over the finished content; `ctm` leads from its space to the device.
+@inline(never)
+pub fn Redactor.put_marks(mut r: Redactor, marks: Vec<HideMark>, g: PageGeometry, ctm: Matrix, mut names: NewNames, mut out: Vec<u8>) {
+    let back = ctm.inverse() ?? Matrix.identity()
+    let up = g.height + g.y_shift
+    for m in marks {
+        if m.cut {
+            continue
+        }
+        let a = at_matrix(back, m.box.x0 - g.x_shift, up - m.box.y0)
+        let b = at_matrix(back, m.box.x1 - g.x_shift, up - m.box.y1)
+        let start = out.len()
+        put(mut out, if m.label.len() > 0 { "q 0.85 g" } else { "q 0 g" })
+        for v in [std.f64.min(a.x, b.x), std.f64.min(a.y, b.y), std.f64.abs(b.x - a.x), std.f64.abs(b.y - a.y)] {
+            put_number(mut out, fine(v))
+        }
+        put(mut out, " re f\n")
+        if m.corners is .Some(c) {
+            // the box was written in vain
+            out.truncate(start)
+            put(mut out, if m.label.len() > 0 { "q 0.85 g" } else { "q 0 g" })
+            for k in 0u64..4 {
+                let q = at_matrix(back, c[k].x - g.x_shift, up - c[k].y)
+                put_number(mut out, fine(q.x))
+                put_number(mut out, fine(q.y))
+                put(mut out, if k == 0 { " m" } else { " l" })
+            }
+            put(mut out, " f\nQ\n")
+            continue
+        }
+        if m.label.len() > 0 {
+            let text = m.label
+            // the longer side runs along the line
+            let w = m.box.x1 - m.box.x0
+            let h = m.box.y1 - m.box.y0
+            let turned = h > w
+            let size = std.f64.min(LABEL_SIZE * (if turned { w } else { h }), (if turned { h } else { w }) / (label_width(text) + 0.05))
+            let along = ((if turned { h } else { w }) - label_width(text) * size) * 0.5
+            let across = ((if turned { w } else { h }) - 0.72 * size) * 0.5
+            // from the lower left corner on the screen, or the lower right one of a line that runs up
+            let at = if turned { at_matrix(back, m.box.x1 - across - g.x_shift, up - m.box.y1 + along) } else { at_matrix(back, m.box.x0 + along - g.x_shift, up - m.box.y1 + across) }
+            let turn = if turned { Matrix { a: 0.0, b: 1.0, c: -1.0, d: 0.0, e: 0.0, f: 0.0 } } else { Matrix.identity() }
+            let look = turn.then(Matrix { a: back.a, b: back.b, c: back.c, d: back.d, e: 0.0, f: 0.0 })
+            put(mut out, "0 g BT ")
+            let value = (b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>").to_vec()
+            let ref: Vec<u8> = []
+            put_ref(mut ref, r.add_once(value))
+            names.put(NAME_FONT, MARK_FONT, ref.view_of(), mut out)
+            put_number(mut out, fine(size))
+            put(mut out, " Tf 0 Tr 0 Tc 0 Tw 100 Tz 0 Ts\n")
+            for v in [look.a, look.b, look.c, look.d, fine(at.x), fine(at.y)] {
+                put_number(mut out, v)
+            }
+            put(mut out, " Tm")
+            put_string(mut out, std.bytes.of_str(text).view_of())
+            put(mut out, "Tj ET\n")
+        }
+        put(mut out, "Q\n")
+    }
+}
+
+/// Goes through the document once: to find out, or to write.
+@inline(never)
+pub fn Redactor.go_through(mut r: Redactor, mut doc: Document, mut store: FontStore, tree: PageTree, what: Removal, mut outcomes: Vec<PageOutcome>) {
+    let root = r.w.reserve()
+    let pages = r.w.reserve()
+    let count = tree.pages.len()
+    r.page_numbers.clear()
+    r.page_at.clear()
+    for i in 0..count {
+        r.page_numbers.push(r.w.reserve())
+        let num = tree.pages[i].num
+        if num != 0 && !r.page_at.contains(num) {
+            r.page_at.insert(num, i.to_u32())
+        }
+    }
+    let form = FormUse {}
+    r.find_places(mut doc)
+    let nodes: Vec<(u32, u64)> = []
+    let i: u64 = 0
+    while i < count && r.problem is .None {
+        let end = std.num.min(i + PAGES_IN_NODE, count)
+        let node = if count <= PAGES_IN_NODE { pages } else { r.w.reserve() }
+        let kids: Vec<u8> = []
+        for k in i..end {
+            if r.problem is .None {
+                put_ref(mut kids, r.page_numbers[k])
+                r.page(mut doc, mut store, tree.pages[k], k, what, node, r.page_numbers[k], mut form, mut outcomes)
+            }
+        }
+        let body: Vec<u8> = []
+        put(mut body, "<</Type/Pages/Count")
+        put_int(mut body, (end - i).to_i64())
+        if node != pages {
+            put(mut body, "/Parent")
+            put_ref(mut body, pages)
+        }
+        put(mut body, "/Kids[")
+        body.push_bytes(kids.view_of())
+        put(mut body, "]>>")
+        if !r.dry {
+            r.w.add(node, body.view_of())
+        }
+        nodes.push((node, end - i))
+        i = end
+    }
+    if r.problem is .Some(_) {
+        return
+    }
+    if count > PAGES_IN_NODE && !r.dry {
+        let body: Vec<u8> = []
+        put(mut body, "<</Type/Pages/Count")
+        put_int(mut body, count.to_i64())
+        put(mut body, "/Kids[")
+        for n in nodes {
+            put_ref(mut body, n.0)
+        }
+        put(mut body, "]>>")
+        r.w.add(pages, body.view_of())
+    }
+    let body: Vec<u8> = []
+    put(mut body, "<</Type/Catalog/Pages")
+    put_ref(mut body, pages)
+    r.catalog_entries(mut doc, form, count, mut body)
+    r.write_fonts(mut doc, mut store)
+    put(mut body, ">>")
+    if !r.dry {
+        r.w.add(root, body.view_of())
+        r.w.finish(root, 0, [])
+    }
+}

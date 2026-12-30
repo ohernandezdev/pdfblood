@@ -20,7 +20,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 BIN = str(pathlib.Path(os.environ.get("PDFBLOOD_BIN", ROOT / "pdfblood")).resolve())
 PDF = str(ROOT / "tests" / "cases" / "A3-invoice.pdf")
 SHELLS = ["bash", "zsh", "fish", "powershell"]
-READING = ["read", "text", "words", "tables", "chars", "markdown", "links", "inspect", "info", "images"]
+READING = ["read", "text", "words", "tables", "chars", "markdown", "links", "inspect", "info", "images", "pii"]
 # Taken by the parser and without any effect, so not offered.
 NO_USE = {("info", "--pages"), ("images", "--jobs")}
 # Named in the general help, for commands that have their own.
@@ -108,10 +108,13 @@ def against_the_program() -> "tuple[dict[str, set[str]], dict[tuple[str, str], l
 
         # every value that is offered is taken, and another is not
         for (command, option), words in closed.items():
-            for word in [*words, "no-such-word"]:
+            # any other word is a mark too
+            for word in words if option == "--mark" else [*words, "no-such-word"]:
                 more = ["-o", str(pathlib.Path(place, "out.pdf")), "--force"] if command not in READING else []
+                if command == "redact":
+                    more += ["--area", "1:0,0,9,9"]
                 answer = run(command, PDF, option, word, *more, place=place)
-                wrong = answer.returncode == 2 and re.search(rf"{option}( takes|: unknown)", answer.stderr) is not None
+                wrong = answer.returncode == 2 and re.search(rf"{option}( takes|: unknown| does not know)", answer.stderr) is not None
                 # `explicit` needs settings too, and says so
                 check(f"{command} {option} {word}", wrong == (word == "no-such-word"), answer.stderr)
 

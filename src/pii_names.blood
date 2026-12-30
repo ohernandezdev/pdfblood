@@ -1,0 +1,545 @@
+// Names of people. No rule tells a name, and no model is in the program: names are taken from the places that say so, such as
+// `Patient:`, `Dear Mr.`, the lines under a letter or the head of a court case. All of them are proposals.
+namespace pdfblood
+
+const NAME_WORDS: u64 = 6
+/// Pieces that are read of a name that begins in the middle of a row of words with dashes, and of particles and endings in any.
+const NAME_PIECES: u64 = 24
+/// Places in such a row from which it is read to its end.
+const ROW_STARTS: u64 = 8
+/// Places in it that can give no name before it is read in pieces.
+const ROW_FAILURES: u64 = 64
+/// Words that end the name of an organisation.
+const FIRM_WORDS: str = "hmo ppo epo pharmaceuticals laboratories technologies airlines lines courier freight transit borough township gmbh ag plc pvt pty sarl bv nv lp inc llc llp corp corporation company co ltd bank hospital university college school center centre clinic department agency association institute foundation county city state services group insurance court pharmacy partners trust fund committee church realty properties mortgage lending logistics consulting electric plumbing construction associates enterprises holdings solutions systems industries supply motors foods hotel farms productions"
+/// Parties of a case: the name can stand before the word.
+/// Words that are heads of a column or a box and nothing else.
+pub const HEAD_PHRASES: str = "family|given|last|first|middle|subject|born|party|person|individual|date|from|to|through"
+const PARTY_WORDS: str = "plaintiffs|defendants|petitioners|respondents|appellant|appellee|plaintiff|defendant|petitioner|respondent|claimant|debtor|affiant|deponent|declarant|decedent|minor"
+/// Phrases of one word after which a surname alone is a name.
+const TITLE_PHRASES: str = "hi|hello|mr|mrs|ms|miss|dr|hon|honorable"
+/// Phrases that ask for one part of a name.
+const PART_PHRASES: str = "family|given|surnames|apellidos|apellido|nombre|nombres|first given name|primary name|preferred name|forename|forenames|last|first|middle|lname|lastname|firstname|nm103|nm104|cognome|cognomi|nachname|familienname|zuname|achternaam|sobrenome|efternamn|efternavn|etternavn|nazwisko|nome|vorname|vornamen|voornaam|voornamen|fornamn|fornavn|imie|prenom|prenoms|nom de famille|fname|last names|first name|last name|middle name|surname|family name|maiden name|given name|given names|mothers maiden name|your first name and middle initial|your first name and initial|employees first name and initial|spouses first name|maiden"
+const DOCTOR_PHRASES: str = "attending|attending physician|physician|surgeon|pcp|prescriber|doctor|referring physician|ordering physician|primary care physician|physician name|treating physician"
+/// Words that stand before a name and are no part of it, and words after it.
+const LEAD_WORDS: str = "mbr dn dk dq name or and i thanks hi hello dear attn attention re by insured patient"
+const TAIL_WORDS: str = "grade gr age dob sex date etal et etux ttee trustee trs est estate dec"
+/// Whether a phrase asks for one part of a name, be it that of a child or of a driver.
+pub fn is_part_phrase(phrase: str) -> bool {
+    phrase_is_one_of(phrase, PART_PHRASES) || phrase.ends_with(" last name") || phrase.ends_with(" first name") || phrase.ends_with(" middle name") || phrase.ends_with(" given name") || phrase.ends_with("s surname")
+}
+
+/// Common words that are followed only where a colon stands after them.
+const PROSE_PHRASES: str = "by|from|to|cc|re|parent|child|member|son|daughter|brother|sister|husband|wife|beneficiary|recipient"
+const CLOSING_PHRASES: str = "thanks|thank you|many thanks|best|cheers|sincerely|respectfully|respectfully submitted|very truly yours|yours truly|sincerely yours|regards|best regards|kind regards|signature"
+
+@derive(Copy)
+pub struct NameForm {
+    /// After a word that is no clear label: every word has to look like one of a name.
+    strict: bool
+    /// One word is enough.
+    single: bool
+    /// A comma can stand after the surname, with the first name behind it.
+    comma: bool
+    /// A row of words with dashes between them is read to its end, wherever in it the name begins. Whoever asks for it goes on behind
+    /// the name, or asks for a few places of a row only: from each place to the end is a time that grows with the square.
+    whole: bool = false
+}
+
+/// The row of words with dashes that somebody goes along from name to name, and how many of its places gave none.
+pub struct DashedRow {
+    end: u64 = 0
+    failures: u64 = 0
+}
+
+/// Whether a row can be read to its end from word `k`; the words come one after the other.
+pub fn DashedRow.is_new(mut r: DashedRow, s: PiiSheet, k: u64) -> bool {
+    if k >= r.end {
+        r.failures = 0
+        r.end = k + 1
+        while s.is_dashed(r.end - 1) {
+            r.end += 1
+        }
+    }
+    r.failures < ROW_FAILURES
+}
+
+/// Whether nothing but a dash stands between a word and the next.
+priv fn PiiSheet.is_dashed(s: PiiSheet, k: u64) -> bool {
+    k + 1 < s.tokens.len() && s.tok(k + 1).from == s.tok(k).to + 1 && s.t.norm[s.tok(k).to.to_u64()] == '-'
+}
+
+/// Whether a word is one of the first in its row of words with dashes.
+priv fn PiiSheet.begins_row(s: PiiSheet, k: u64) -> bool {
+    let i = k
+    while i > 0 && k - i < ROW_STARTS && s.is_dashed(i - 1) {
+        i -= 1
+    }
+    k - i < ROW_STARTS
+}
+
+/// Whether all words from `k` to `last` are titles.
+priv fn PiiSheet.is_all_titles(s: PiiSheet, x: PiiLexicon, k: u64, last: u64) -> bool {
+    for j in k..last + 1 {
+        if !x.has(T_TITLE, s.tok(j).hash) {
+            return false
+        }
+    }
+    true
+}
+
+@inline(never)
+pub fn phrase_is_one_of(phrase: str, list: str) -> bool {
+    // letter by letter: this is asked of nearly every label
+    let long = phrase.len()
+    let at: u64 = 0
+    let same = true
+    for i in 0..list.len() {
+        let b = list.byte(i)
+        if b == '|' {
+            if same && at == long {
+                return true
+            }
+            at = 0
+            same = true
+        } else {
+            same = same && at < long && phrase.byte(at) == b
+            at += 1
+        }
+    }
+    same && at == long
+}
+
+/// The last word of a name that begins with word `k`.
+pub fn PiiSheet.name(s: PiiSheet, x: PiiLexicon, k: u64, form: NameForm) -> Option<u64> {
+    let n = s.tokens.len()
+    let j = k
+    let words: u64 = 0
+    // halves of words with a dash in them, and surnames that are a particle elsewhere: "Le Tuan"
+    let halves: u64 = 0
+    let lone: u64 = 0
+    let letters: u64 = 0
+    let doubtful: u64 = 0
+    let commas: u64 = 0
+    let last: Option<u64> = .None
+    // words behind a dash, and whether a long row of them is read to its end
+    let dashed: u64 = 0
+    let whole = true
+    while j < n && words < NAME_WORDS {
+        // halves, particles and endings do not count as words, so that only this ends "Mr-Mr-Mr-". What was read so far is the name
+        if j > k && s.is_dashed(j - 1) {
+            dashed += 1
+        }
+        if j - k >= NAME_PIECES {
+            if j - k == NAME_PIECES {
+                whole = form.whole || s.begins_row(k)
+            }
+            if !whole || j - k - dashed >= NAME_PIECES {
+                break
+            }
+        }
+        let w = s.tok(j)
+        let long = (w.to - w.from).to_u64()
+        if j > k {
+            let from = s.tok(j - 1).to.to_u64()
+            let gap = s.t.norm.view_of()[from..w.from.to_u64()]
+            // `Roe#` is two words side by side
+            if gap.len() == 0 || gap.len() > 3 {
+                break
+            }
+            let broken = false
+            // a cell whose lines are the name and nothing else
+            // "Rafael A." at the end of a line has its surname in the next
+            let initial = gap[gap.len() - 1] == '\n' && s.t.home.len() > 0 && words > 0 && s.tok(j - 1).to - s.tok(j - 1).from == 1 && w.form & TOKEN_CAPITAL != 0 && commas == 0
+            let line = initial || gap[gap.len() - 1] == '\n' && s.t.home.len() > 0 && (words == 1 || gap[0] == ',' || words == 2 && s.ends_cell(j) && s.t.byte_at(w.to.to_u64()) < ' ') && s.ends_cell(j)
+            let comma = false
+            // "Roe Jane (D": a note, where a short name would have its second bracket
+            if std.bytes.find_byte(gap, 0, gap.len(), '(') < gap.len() && (long < 3 || s.t.byte_at(w.to.to_u64()) != ')' || x.first_name(w.hash) == 0 && (x.first_name(s.tok(j - 1).hash) == 0 && s.tok(j - 1).to - s.tok(j - 1).from > 1 || x.is_word(w.hash) || w.form & TOKEN_CAPITAL == 0)) || x.has(T_TAIL, w.hash) {
+                break
+            }
+            for b in gap {
+                comma = comma || b == ','
+                broken = broken || !(b == ' ' || b == ',' || b == '.' || b == '-' || b == '\'' || b == '"' || b == '(' || b == ')') && !(b == '\n' && (gap[0] == '-' || line))
+            }
+            // a full stop after more than a short form ends a sentence
+            let stop = gap[0] == '.' && s.tok(j - 1).to - s.tok(j - 1).from > 2 && !x.has(T_ENDING, s.tok(j - 1).hash)
+            // "Part C - Roe" is no name with a dash in it
+            let apart = std.bytes.find_byte(gap, 0, gap.len(), '-') < gap.len() && gap[0] != '-'
+            if broken || stop || apart {
+                break
+            }
+            // "Jane Roe, MD Date of Birth"
+            if words >= 2 && s.tok(j - 1).to - s.tok(j - 1).from > 1 && last == .Some(j - 1) && x.has(T_ENDING, s.tok(j - 1).hash) && !comma && !x.has(T_ENDING, w.hash) {
+                break
+            }
+            if comma {
+                if x.has(T_ENDING, w.hash) {
+                    last = .Some(j)
+                    j += 1
+                    continue
+                }
+                commas += 1
+                // "Roe, Jane": one comma, after the surname
+                // "Doe Smith, Jane", but not "Jane Roe, Chief Editor" and not two people
+                // "López Ruiz, María Fernanda": a first name comes after the comma, and none stood before it
+                let turned = x.first_name(w.hash) == 2 && (x.first_name(s.tok(k).hash) != 2 || words == 2 && is_surname(s.tok(k).hash)) && (j + 1 >= n || s.tok(j + 1).to - s.tok(j + 1).from == 1 || is_given(s.tok(j + 1).hash) || !s.goes_on(j))
+                let another = !turned && j + 1 < n && s.gap(j) == 0 && s.tok(j + 1).form & TOKEN_CAPITAL != 0 && s.tok(j + 1).to - s.tok(j + 1).from > 1
+                // "Deshawn Pacheco, El Paso": the first name stands first already
+                if commas > 1 || words + halves > 2 && !turned || words == 2 && !turned && x.first_name(s.tok(k).hash) == 2 && s.t.byte_at(s.tok(k).to.to_u64()) != '-' && !x.has(T_ENDING, s.tok(j - 1).hash) && !x.has(T_PARTICLE, s.tok(k).hash) || !form.comma || words == 2 && another {
+                    break
+                }
+            }
+        }
+        if w.form & TOKEN_LETTERS == 0 || w.form & TOKEN_DIGITS != 0 {
+            break
+        }
+        if j > k && x.has(T_ENDING, w.hash) && w.form & TOKEN_CAPITAL != 0 && words + halves >= 2 {
+            last = .Some(j)
+            j += 1
+            continue
+        }
+        if x.has(T_PARTICLE, w.hash) && w.form & TOKEN_CAPITAL == 0 && words > 0 {
+            j += 1
+            continue
+        }
+        // "Eun-woo Yoon": the second half of a first name is small
+        if j > k && w.form & (TOKEN_CAPITAL | TOKEN_DIGITS) == 0 && long > 1 && s.t.norm[s.tok(j - 1).to.to_u64()] == '-' && (w.from == s.tok(j - 1).to + 1 || w.from == s.tok(j - 1).to + 2 && s.t.norm[w.from.to_u64() - 1] == '\n' && s.t.home.len() > 0) && s.tok(j - 1).form & TOKEN_CAPITAL != 0 && last == .Some(j - 1) {
+            last = .Some(j)
+            j += 1
+            continue
+        }
+        // "van der Merwe": of two small words the second is looked at with the first
+        let second = if j == k && j + 2 < n && x.has(T_PARTICLE, w.hash) && s.gap(j) == 0 && x.has(T_PARTICLE, s.tok(j + 1).hash) { j + 2 } else { j + 1 }
+        if j == k && second == j + 2 && w.form & TOKEN_CAPITAL == 0 && s.gap(j + 1) == 0 && s.tok(j + 1).form & TOKEN_CAPITAL == 0 && s.tok(second).form & TOKEN_CAPITAL != 0 && s.tok(second).form & TOKEN_DIGITS == 0 && (form.single || form.comma && s.t.byte_at(s.tok(second).to.to_u64()) == ',' || s.goes_on(second) && (!form.strict || x.first_name(s.tok(second + 1).hash) == 2)) {
+            j += 2
+            continue
+        }
+        // "von Hagen, Florian", "d'Aubigny, Bastien" under a head for names
+        if j == k && w.form & TOKEN_CAPITAL == 0 && j + 1 < n && s.gap(j) == 0 && s.tok(j + 1).form & TOKEN_CAPITAL != 0 && (x.has(T_PARTICLE, w.hash) || w.hash == word_hash("ap")) && (!form.strict && (s.t.byte_at(s.tok(j + 1).to.to_u64()) == ',' && form.comma || form.single || s.goes_on(j + 1)) || form.strict && s.goes_on(j + 1) && x.first_name(s.tok(j + 2).hash) == 2) {
+            j += 1
+            continue
+        }
+        // "Roe, Jane March 14, 2017"
+        if j > k && x.has(T_MONTH, w.hash) && j + 1 < n && s.tok(j + 1).form & TOKEN_LETTERS == 0 && s.tok(j + 1).from - w.to <= 2 {
+            break
+        }
+        // "House No" announces a number
+        if w.form & TOKEN_CAPITAL == 0 || w.hash == word_hash("no") || w.hash == word_hash("number") {
+            break
+        }
+        // "First Name Jane D.O.B. 03/14/1962"
+        if long == 1 && j > k && s.begins_label(j) {
+            break
+        }
+        if long > 1 {
+            if x.has(T_FIRM, w.hash) {
+                return .None
+            }
+            // "Alonzo St. Clair"
+            if w.hash == word_hash("st") && j + 1 < n && s.gap(j) == 0 && s.tok(j + 1).form & (TOKEN_WORD | TOKEN_ALL_CAPITALS) != 0 && s.tok(j + 1).form & TOKEN_CAPITAL != 0 && s.t.byte_at(w.to.to_u64()) == '.' {
+                j += 1
+                continue
+            }
+            // "Cannery Ave"
+            if words > 0 && x.street_word(w.hash) == .Some(true) && !x.has(T_COMMON, w.hash) && !is_surname(w.hash) {
+                return .None
+            }
+            if j > k && s.ends_words(j) {
+                break
+            }
+            // "Van Houten" is no van
+            let joint = x.has(T_PARTICLE, w.hash) && j + 1 < n && s.gap(j) == 0 && (s.t.byte_at(w.to.to_u64()) == ' ' || s.t.byte_at(w.to.to_u64()) == '-') && s.tok(j + 1).form & TOKEN_CAPITAL != 0 && s.tok(j + 1).to - s.tok(j + 1).from > 1
+            // "WASHINGTON DC", but not "RAMON DE LA CRUZ" and "FAISAL AL-HARBI"
+            if !joint && long == 2 && w.form & TOKEN_ALL_CAPITALS != 0 && x.state_word(w.hash) == .Some(true) && words > 0 {
+                return .None
+            }
+            if x.has(T_NO_NAME, w.hash) && !joint {
+                // "April Jones", "Grant Wood": one such word in a name that a label announces
+                // "Mark Green": words that are names as well count as such after a clear label, and one of them elsewhere
+                let name = x.has(T_COMMON, w.hash)
+                if form.strict && !name || x.has(T_MONTH, w.hash) && words > 0 {
+                    break
+                }
+                doubtful += if name && !form.strict { 0 } else { 1 }
+                if doubtful > 1 {
+                    break
+                }
+            }
+            letters = std.num.max(letters, long)
+        }
+        // "DEL TORO, CASPER": the particle and the word after it are one surname
+        let particle = long > 1 && x.has(T_PARTICLE, w.hash) && s.t.byte_at(w.to.to_u64()) != ',' && j + 1 < n && s.gap(j) == 0 && s.tok(j + 1).form & TOKEN_CAPITAL != 0 && s.tok(j + 1).to - s.tok(j + 1).from > 1
+        let half = j > k && w.from == s.tok(j - 1).to + 1 && s.t.norm[w.from.to_u64() - 1] == '-' && last == .Some(j - 1) && !x.has(T_PARTICLE, s.tok(j - 1).hash)
+        halves += if half { 1 } else { 0 }
+        lone += if particle && j == k && is_one_of(w.hash, "le van di da do du mac") { 1 } else { 0 }
+        words += if particle || half { 0 } else { 1 }
+        last = .Some(j)
+        j += 1
+    }
+    let .Some(end) = last else { return .None }
+    if end - k + 1 >= NAME_PIECES && s.is_all_titles(x, k, end) {
+        return .None
+    }
+    // "Puerto Rico", "New York"
+    if end > k && s.state(x, k) is .Some(own) && own == end || end == k + 1 && x.has(T_PLACE, pair_hash(s.tok(k).hash, s.tok(end).hash)) {
+        return .None
+    }
+    // what goes on in small letters is a sentence or a title
+    if words + halves + (if form.strict { 0 } else { lone }) < 2 && !form.single || letters < 2 || words + halves <= doubtful {
+        return .None
+    }
+    // FAA, USDA
+    if words == 1 && s.tok(k).form & TOKEN_ALL_CAPITALS != 0 && letters <= 4 && form.strict {
+        return .None
+    }
+    .Some(end)
+}
+
+/// Whether another word with a capital stands right after word `k`: "de la Cruz Ramon".
+priv fn PiiSheet.goes_on(s: PiiSheet, k: u64) -> bool {
+    k + 1 < s.tokens.len() && s.gap(k) == 0 && s.t.byte_at(s.tok(k).to.to_u64()) == ' ' && s.tok(k + 1).form & TOKEN_CAPITAL != 0 && s.tok(k + 1).form & TOKEN_DIGITS == 0
+}
+
+/// Places of two words of which one is a name as well.
+const PLACE_PAIRS: str = "hong kong|monte carlo|saudi arabia|sierra leone|sri lanka|costa rica|puerto rico|santa fe|santa monica|santa barbara|santa ana|santa clara|san diego|san jose|san juan|san antonio|san francisco|las vegas|los angeles|el paso|baton rouge|des moines|del rio|la paz|great britain|middle east|lake charles|palo alto|ann arbor|virginia beach|jordan israel|israel jordan|white house|wall street|santo domingo|buenos aires"
+
+/// One number for two words.
+pub fn pair_hash(a: u64, b: u64) -> u64 {
+    a.wrapping_mul(31) ^ b
+}
+
+/// Remembers them.
+pub fn PiiLexicon.read_places(mut x: PiiLexicon) {
+    let lists: [(str, u32); 5] = [(COUNTRY_WORDS, T_COUNTRY), (FIRM_WORDS, T_FIRM), (LEAD_WORDS, T_LEAD), (TAIL_WORDS, T_TAIL), (KIN_BEFORE, T_KIN)]
+    for list in lists {
+        for word in list.0.split(" ") {
+            x.learn_topic(word_hash(word), list.1)
+        }
+    }
+    for pair in PLACE_PAIRS.split("|") {
+        let first: u64 = 0
+        for word in pair.split(" ") {
+            first = if first == 0 { word_hash(word) } else { pair_hash(first, word_hash(word)) }
+        }
+        x.learn_topic(first, T_PLACE)
+    }
+}
+
+/// Whether at most two words with capitals are left in the cell from word `k` on.
+pub fn PiiSheet.ends_cell(s: PiiSheet, k: u64) -> bool {
+    let j = k
+    let most = k + 3
+    while j < s.tokens.len() && j < most {
+        // the second half of "Seung-min" is small
+        let half = j > k && s.tok(j).from == s.tok(j - 1).to + 1 && s.t.norm[s.tok(j).from.to_u64() - 1] == '-'
+        if s.tok(j).form & TOKEN_CAPITAL == 0 && !half || s.tok(j).form & TOKEN_DIGITS != 0 {
+            return false
+        }
+        let end = s.tok(j).to.to_u64()
+        let b = s.t.byte_at(end)
+        if b == CELL_END || (b == '.' || b == '"' || b == ')') && s.t.byte_at(end + 1) == CELL_END {
+            return true
+        }
+        most += if half { 1 } else { 0 }
+        j += 1
+    }
+    false
+}
+
+/// Whether the word before `Dr` makes a street of it.
+pub fn PiiSheet.is_drive(s: PiiSheet, k: u64) -> bool {
+    k > 0 && s.gap(k - 1) == 0 && s.t.norm[s.tok(k - 1).to.to_u64()] == ' ' && s.tok(k - 1).form & TOKEN_CAPITAL != 0
+}
+
+/// Names that stand before what tells them: the parties of a case, and "Jane Roe, a minor".
+pub fn PiiSheet.names_before(s: PiiSheet, x: PiiLexicon, l: PiiLabel, first: u64, mut hits: Vec<PiiHit>) {
+    let phrase = x.said(l.phrase)
+    if !phrase_is_one_of(phrase, PARTY_WORDS) || first == 0 {
+        return
+    }
+    let last = first - 1
+    // "a minor", "the Plaintiff": only the first is said of the name before it
+    if s.tok(last).hash == word_hash("a") && last > 0 {
+        last -= 1
+    }
+    let gap = s.t.norm.view_of()[s.tok(last).to.to_u64()..l.from.to_u64()]
+    if gap.len() > 6 || std.bytes.find_byte(gap, 0, gap.len(), ',') >= gap.len() {
+        return
+    }
+    // from the start of the line it is on, or of the sentence
+    let k = last
+    while k > 0 && last - k < NAME_WORDS + 1 && s.gap(k - 1) == 0 {
+        k -= 1
+    }
+    while k <= last {
+        if s.tok(k).form & TOKEN_CAPITAL != 0 && s.name(x, k, NameForm { strict: true, single: false, comma: true }) is .Some(end) {
+            if end == last {
+                add_hit(mut hits, PiiHit { from: s.tok(k).from, to: s.tok(end).to, kind: if phrase == "minor" { PII_MINOR } else { PII_NAME }, sure: SURE_MEDIUM, how: HOW_BEFORE, phrase: l.phrase })
+                return
+            }
+        }
+        k += 1
+    }
+}
+
+/// `/s/ Jane Roe`: what courts take for a signature.
+pub fn PiiSheet.signatures(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
+    for k in 0..s.own {
+        let w = s.tok(k)
+        if w.to - w.from != 1 || w.hash != word_hash("s") || w.from == 0 || s.t.norm[w.from.to_u64() - 1] != '/' || s.t.byte_at(w.to.to_u64()) != '/' || k + 1 >= s.tokens.len() {
+            continue
+        }
+        if s.tok(k + 1).from - w.to > 6 {
+            continue
+        }
+        if s.name(x, k + 1, NameForm { strict: false, single: false, comma: true }) is .Some(end) {
+            add_hit(mut hits, PiiHit { from: s.tok(k + 1).from, to: s.tok(end).to, kind: PII_NAME, sure: SURE_HIGH, how: HOW_SIGNED, phrase: NO_PHRASE })
+        }
+    }
+}
+
+/// Names over a street address or a post office box, as on an envelope: all of the line is the name.
+pub fn PiiSheet.addressees(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
+    if s.t.cells.len() == 0 {
+        return
+    }
+    let n = hits.len()
+    for i in 0..n {
+        let h = hits[i]
+        if h.kind != PII_ADDRESS || h.sure < SURE_MEDIUM {
+            continue
+        }
+        let first = s.token_at(h.from.to_u64())
+        // a city alone stands under a street
+        if first >= s.tokens.len() || s.tok(first).form & TOKEN_DIGITS == 0 && s.tok(first).hash != word_hash("p") && s.tok(first).hash != word_hash("po") {
+            continue
+        }
+        let c = s.cell_at(h.from.to_u64())
+        let cell = s.cell(c)
+        let from: u64 = 0
+        let end = h.from.to_u64()
+        if h.from > cell.from {
+            if s.t.norm[end - 1] != '\n' {
+                continue
+            }
+            // the line before it in the same cell
+            end -= 1
+            from = end
+            while from > cell.from.to_u64() && s.t.norm[from - 1] != '\n' {
+                from -= 1
+            }
+        } else {
+            let .Some(over) = s.cell_over(cell, 1.3 * cell.height) else { continue }
+            let o = s.cell(over)
+            if std.f32.abs(o.u0 - cell.u0) > 2.0 * cell.height {
+                continue
+            }
+            end = o.to.to_u64()
+            from = end
+            while from > o.from.to_u64() && s.t.norm[from - 1] != '\n' {
+                from -= 1
+            }
+        }
+        let k = s.token_at(from)
+        while k + 1 < s.tokens.len() && x.has(T_TITLE, s.tok(k).hash) && s.tok(k).to.to_u64() < end {
+            k += 1
+        }
+        if k < s.tokens.len() && s.tok(k).from.to_u64() < end && s.name(x, k, NameForm { strict: true, single: false, comma: true }) is .Some(last) {
+            let to = s.tok(last).to.to_u64()
+            let tail = last + 1 < s.tokens.len() && x.has(T_TAIL, s.tok(last + 1).hash) || s.t.byte_at(to + 1) == '&'
+            if to <= end && (tail || s.t.first_letter(to, end) is .None) {
+                add_hit(mut hits, PiiHit { from: s.tok(k).from, to: s.tok(last).to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_ABOVE, phrase: NO_PHRASE })
+                s.partner(x, last, end, mut hits)
+            }
+        }
+    }
+}
+
+/// Whether one of these words means something else as well.
+pub fn PiiSheet.holds_word(s: PiiSheet, x: PiiLexicon, k: u64, last: u64) -> bool {
+    for j in k..last + 1 {
+        if x.is_word(s.tok(j).hash) {
+            return true
+        }
+    }
+    false
+}
+
+/// Names over a telephone number, as in lists of contacts: the line before it in its cell is the name and nothing else.
+pub fn PiiSheet.callers(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
+    if s.t.cells.len() == 0 {
+        return
+    }
+    let n = hits.len()
+    for i in 0..n {
+        let h = hits[i]
+        if h.kind != PII_PHONE || h.sure < SURE_MEDIUM {
+            continue
+        }
+        let cell = s.cell(s.cell_at(h.from.to_u64()))
+        // "C:(555) 555-0134": at most a short word before it on its line
+        let from = h.from.to_u64()
+        while from > cell.from.to_u64() && s.t.norm[from - 1] != '\n' {
+            from -= 1
+        }
+        if h.from.to_u64() - from > 8 || from <= cell.from.to_u64() {
+            continue
+        }
+        let end = from - 1
+        from = end
+        while from > cell.from.to_u64() && s.t.norm[from - 1] != '\n' {
+            from -= 1
+        }
+        let k = s.pass_number(s.token_at(from), end)
+        if k < s.tokens.len() && s.tok(k).from.to_u64() < end && s.name(x, k, NameForm { strict: true, single: false, comma: true }) is .Some(last) {
+            let to = s.tok(last).to.to_u64()
+            if to <= end && s.t.first_letter(to, end) is .None && (s.person(x, k, last) >= 2 || s.personal && last > k && !s.holds_word(x, k, last)) {
+                add_hit(mut hits, PiiHit { from: s.tok(k).from, to: s.tok(last).to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_ABOVE, phrase: NO_PHRASE })
+            }
+        }
+    }
+}
+
+/// E-mail addresses of a page that are compared with its names.
+const MOST_MAILED: u64 = 50
+
+/// Names of which a word of four letters or more is in an e-mail address of the page: Marisol Vandermeer, mvandermeer@example.com.
+pub fn PiiSheet.owners_of_mail(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
+    let owners: Vec<Vec<u8>> = []
+    for h in hits {
+        if h.kind == PII_EMAIL && owners.len() < MOST_MAILED {
+            let to = std.bytes.find_byte(s.t.norm.view_of(), h.from.to_u64(), h.to.to_u64(), '@')
+            add_to(mut owners, s.t.small(h.from.to_u64(), to))
+        }
+    }
+    if owners.len() == 0 {
+        return
+    }
+    let k: u64 = 0
+    let row = DashedRow {}
+    while k < s.own {
+        let first = k
+        k += 1
+        if s.tok(first).form & TOKEN_CAPITAL == 0 || x.has(T_TITLE, s.tok(first).hash) || x.has(T_LEAD, s.tok(first).hash) {
+            continue
+        }
+        let .Some(last) = s.name(x, first, NameForm { strict: true, single: false, comma: true, whole: row.is_new(s, first) }) else {
+            row.failures += 1
+            continue
+        }
+        k = last + 1
+        for j in first..last + 1 {
+            let word = s.t.small(s.tok(j).from.to_u64(), s.tok(j).to.to_u64())
+            if word.len() < 4 {
+                continue
+            }
+            let owned = false
+            for o in owners {
+                owned = owned || std.bytes.find(o.view_of(), 0, o.len(), word.view_of()) < o.len()
+            }
+            if owned {
+                add_hit(mut hits, PiiHit { from: s.tok(first).from, to: s.tok(last).to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_MAILED, phrase: NO_PHRASE })
+                break
+            }
+        }
+    }
+}

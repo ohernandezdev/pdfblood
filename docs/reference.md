@@ -15,6 +15,8 @@ Every command, its output, and how pdfblood decides. The [README](../README.md) 
 - [links](#links)
 - [images](#images)
 - [form](#form)
+- [pii](#pii)
+- [redact](#redact)
 - [merge, split, rotate, pages](#merge-split-rotate-pages)
 - [compress](#compress)
 - [encrypt, decrypt](#encrypt-decrypt)
@@ -89,8 +91,10 @@ pdfblood links    FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX]
 pdfblood inspect  FILE... [--pages SPEC] [--json|--jsonl] [--look]
 pdfblood info     FILE... [--jsonl]
 pdfblood images   FILE... -o DIR [--pages SPEC] [--min-size N|WxH] [--force] [--json|--jsonl]
+pdfblood pii      FILE... [--profile hipaa|court|all] [--types LIST] [--text WORDS]... [--text-file FILE] [--sure LEVEL] [--strict] [--show] [--pages SPEC] [--json|--jsonl]
 pdfblood form     FILE [--json]
 pdfblood form     FILE [--set NAME=VALUE]... [--fill DATA.json] [--font FILE.ttf] [--flatten] -o OUT [--force] [--json]
+pdfblood redact   FILE [--text WORDS]... [--text-file FILE] [--profile hipaa|court|all] [--types LIST] [--sure LEVEL] [--strict] [--from FINDS.json] [--area PAGE:BOX]... [--mark black|label|WORD] [--keep-last N] [--keep-places] -o OUT|--dry-run [--force] [--json]
 pdfblood merge    FILE [--pages SPEC] FILE [--pages SPEC]... -o OUT [--force] [--json]
 pdfblood split    FILE -o DIR [--every N|--ranges SPEC|--bookmarks] [--pages SPEC] [--force] [--json]
 pdfblood rotate   FILE --by 90|180|270 [--pages SPEC] -o OUT [--force] [--json]
@@ -523,6 +527,379 @@ beyond that, by one long value in thousands of places for instance, is refused w
 checked; a note says whether its rules allow the change. `--flatten` rewrites the file, and its signatures are gone.
 
 A file whose list of pages is damaged is listed but not filled; `pdfblood pages FILE --keep 1-z -o copy.pdf` makes a sound copy first.
+
+## pii
+
+```sh
+pdfblood pii chart.pdf                               # one line for each find: place, type, value, how sure, why
+pdfblood pii chart.pdf --profile hipaa --json > finds.json
+pdfblood pii filing.pdf --profile court --types ssn,birth_date
+pdfblood pii filing.pdf --text-file names.txt        # one name on each line; - is standard input
+```
+
+Lists the personal data in a file, for documents of the United States. Everything happens on this computer: no network, no log, no
+temporary file. Values are shown half hidden (`***-**-6789`); `--show` shows them as they are. It helps a person who checks a file and does not
+take that person's place: it misses things, and takes some for what they are not. Nothing it says means that a file meets a law.
+
+**Options**
+
+| | |
+|---|---|
+| `--profile NAME` | `all` (default), `hipaa` or `court`: which types, and what of them may stay; see below |
+| `--types LIST` | only these, and what was found under another type and may be one of them: a number in the form of a Social Security number under any label, the name of a minor for `name`, numbers of offices for one another. They keep the type that they were found as, are `low` and have `"may_be_asked_for": true`; `redact` takes the first two and those of type `id`, and leaves the rest: `ssn`, `itin`, `atin`, `ein`, `card`, `account`, `routing`, `iban`, `medicare`, `medicaid`, `health_plan`, `mrn`, `npi`, `dea`, `license`, `driver_license`, `passport`, `green_card`, `visa`, `mrz`, `vin`, `plate`, `device`, `birth_date`, `date`, `age`, `name`, `minor`, `address`, `phone`, `fax`, `email`, `url`, `ip`, `mac`, `id`. Other usual names, such as `dob` or `credit_card`, work too |
+| `--text WORDS` | a name or other words to find as well, in all the forms in which [redact](#redact) takes them; can be given again. What is given so stays in the history of the shell: `--text-file FILE`, with one on each line, or `-` for standard input, does not |
+| `--sure LEVEL` | the least that is listed: `low`, `medium` (default) or `high`. The rest is counted. With `--profile hipaa` and without this option guesses are taken too on pages that are clearly about people, see [below](#guesses) |
+| `--strict` | all that `--sure low` lists, and on every page also everything that [nothing explains](#strict), a word by itself as well: for whoever gives a paper away and would rather lose a number too many |
+| `--show` | values whole |
+| `--pages SPEC` | only these pages, and of the rest of the file only what belongs to them |
+
+**What tells a value**
+
+- *A check digit*: cards (known networks, Luhn), routing numbers, NPI, DEA, VIN, IBAN, and the lines at the foot of passports, visas and identity cards. A wrong
+  check digit after a clear label is still listed, and said.
+- *The form and the words beside it*: a label before it, over it, at the left of its row, at the head of its column (also when the table goes on on the next page), or that of a form
+  field. Heads of columns are read with their usual short forms (`Pt`, `Acct`, `Mbr`), over two or three lines, and with two things in one head (`DL #/State`). Numbers that every office forms in its own way (accounts, records, licences, plates, serial numbers) are found by their label.
+  The formats of the driver's licences of each state are not checked.
+- Social Security numbers that are never given are not listed; an SSN without a label counts when it is written with dashes, also behind a label for a file, a case or the like; behind one for a bulletin, a part, a form or a section it is a guess. Nine figures without dashes that can be one, on the line of a name and a birth date, or of a name on a page about people, get the type `id`; elsewhere on such a page they are a guess.
+- *The rest of its column*: where most cells of a column have a right check digit for a routing number or an NPI, or are names, the column needs no head.
+- *A column that no rule knows*: codes of letters and figures or of one length, no two alike, each on the line of a name or a birth date, are numbers of these persons, whatever the head says. Nobody can tell
+  from that whether they are licences, plans or passports: they get the type `id`, `medium`, or `low` where they are figures alone under a head that says nothing, or numbers of employees or customers on a page that says nothing else of these people. A head for something else (order, invoice, lot, room, case and the like)
+  keeps its column out. Such columns are named in lines of type `column`. In the same way first names by themselves under one another, each beside a surname or a birth date, are found as names or minors.
+- *A column that was read in part*: where most of a column are names, or numbers of one kind, the rest of it goes with them. Under a head for a day (`Effective Date`, `TERM DT`) every way to write one counts, such as `031426`, `03/2026` or `March 14`.
+- *A table that nothing known supports*, because its heads are in another language or a code and no list has the names: words with capitals beside birth dates, Social Security numbers or e-mail addresses are names; without them they are
+  guesses (`low`), and the page is named as one where a person has to look. The usual heads for names and birth dates are also known in Spanish, French, Italian, German, Portuguese, Dutch, Polish and the Nordic languages.
+- Dates count when a label says whose they are (birth, admission, discharge, death, service and the like), and all full dates on a page that has a number, a birth date or the like of a person; with `hipaa`
+  also those of a column beside names, and every other full date is listed as `low`. Ages count from 90.
+- What a label told is looked for in the rest of the file, where nothing announces it: numbers of five digits and more, telephones and addresses however they are divided, and a birth date in any spelling. Such a find has
+  `"repeats": true`.
+- A value that is written together with something else (`412-55-7093-01`, `DOB: 03/14/1961/M`) counts up to the sign between them, `medium` after its label; an SSN without a label is a guess then.
+- A number ends with its line, unless a dash at the end of the line says that it goes on: what stands under a record number is something else.
+- Exports are read as well: heads without blanks (`SUBSCRNBR`, `dateOfBirth`), lines with a comma, a stroke or another sign between the fields, the segments of X12 (`NM1*IL*1*...`) and HL7 (`PID|1|...`), lists of travelers in EDIFACT,
+  records whose fields have fixed places and touch, listings of a record by the names of its fields (`OWNER-TAXID 270-278 ...`), and the elements of DICOM (`(0010,0010) PN [...]`). A segment or a record that goes on in the next line is read as one.
+- Addresses with the code before the town (`Dorpsstraat 12, 3511 AB Utrecht`) or without a state (`5438 S Ridgeline St, Albany 31705`) are found by their form as well.
+- *Rows and boxes*: a day beside an age that it fits (`84 M 25JUL42` in a paper of 2026) is a birth date, and what stands before it a name. Figures in boxes of their own are read as one number or day. The short boxes between two parts of a name or an address (the initial, the state, the flat) go with them. A column of numbers that
+  a line of other things parts goes on after it where side and form are the same. A name after or before a word for a relative (`his wife ...`, `(sister, ...)`) is found, and so are the last figures of an account (`account ending in 5794`).
+- *Parts with signs between them*: an address or a name over the fields of an export (`"760 FERRY ST","KEARNY","NJ"`, `JAHANGIRI*AZADEH`) is one find. First names in a column beside surnames, children under a head for students, and telephones without an area among others with one are found with their column.
+- *What kind a number is*: the numbers of a case or claim, of an employee, a student or a badge, and of a member of an airline's club get the type `id`; those of a customer stay `account`. A licence is one to drive only on a page
+  about drivers or births, and one to work where the page names licensees or a board that renews. Where a label fits two kinds and the page does not tell which (`ID No.`, `CIN`), or only the form speaks (`A98045319` on a page that says nothing of immigration), the type is `id`.
+  A number that is a Social Security number elsewhere in the file is one everywhere.
+- *Numbers that lead to a person*: on a page with at least three finds that only people have, or two heads for such, a number beside or under `Case No.`, `Docket No.`, `Citation No.`, `Ticket No.` or `Membership No.` is an `id`, `medium`, and so are the six letters and figures beside
+  `Record locator` or `Booking ref.` on any page about people. Elsewhere such a number is a guess or left out.
+- *Birth dates that nothing announces*: a day right after a name in line after line, where the years lie at least 15 apart and at least half are those of grown people, unless the page speaks of seniority or service; the days after the names of children under a label for them; and a day at least 12 years before the paper right beside a Social Security number.
+- *Other forms of names*: `Roe, Jane, Ann` under a head for the last, first and middle name, `ROE/JANE` on a paper about flights, a second name in brackets or after `fmly`, `fka` or `nee`, and `ROE,BOY` for a child without a name yet.
+- *Names that the form of a line tells*: whoever speaks, before a colon and behind a day or a time in line after line (`[11/02/26, 10:19] Quillon Vexmoor: hi`), or a first name and surname of the census before a colon in three lines; a surname in capitals over a first name before a birth date; the words of the lines at the foot of a passport elsewhere on its page.
+  A number behind a label for a person changes nothing (`Parent/Guardian 2`).
+- *Short signs before a number*: `S/N`, a state with `DL` (`NVDL 5671928938`), a word for a vehicle with a state (`VEH NV 745-DGE`).
+- Values are put together again over the end of a line, over cells and tabs, from the boxes of a form, from letters drawn one by one, and with any kind of blank or dash.
+
+**Names** follow no rule, and there is no language model in the program. A name is taken from places that say so: labels (`Patient:`), form fields,
+`Dear Mr.`, the lines under a letter, `/s/`, the parties at the head of a case, an author in the metadata, the line over a postal address or a telephone number, and words like the e-mail
+address beside them; and from lines and columns that hold nothing but names, which lists of names help to tell: first names of the US census of 1990 and of children born in New York City since 2011, and the 20,000 most usual surnames of the census of 2010. From there it is followed through the whole file: in full either way round, with initials, in capitals, cut at the end of a line, and the surname alone.
+A surname that is also a word (`Brown`, `May`), a surname that only a doubtful place gave, a first name alone, and a name whose words the file also writes in small letters, each by itself, are `low`. Behind a label or a title a name of a person stays one whatever the file writes small, and `jane roe` in small letters goes with `Jane Roe`. But in a file with numbers or birth
+dates of persons a surname or a first name alone is taken for the person that has it. What is `low` is only counted, and `redact` leaves it where it is, unless `--sure low` or, on [some pages](#guesses), `--profile hipaa` asks for it.
+
+Where a table has a column for surnames and one for first names, both are taken in every row, whatever words they are. The words beside each name are looked at once more: initials, `Jr.`, the other half of a double surname, `de la` and `van der`, and first names and surnames of the lists go with it. Where a word only may be a part of it, the find says so
+(`may be a part of a longer name`).
+
+A file of 20 pages and more without a number of a person is read as a report: a value that stands at the same place of page after page is its running head there, and is listed once.
+
+**A name in a sentence is found only when lists of names know it**: a first name and a surname that are no other words, with nothing beside them that makes a street, a firm or a place of them; on a page about
+a person one of the two is enough. `my neighbour Hiroshi, who called` and names that the lists do not have are missed. Whoever knows the names, a person or an agent that has read the file, gives
+them, one on each line, and they are found in all the forms in which `redact` takes them. Given texts that are nowhere are told by their numbers, and so are names that may be meant and that only a person can judge:
+
+```sh
+pdfblood text letter.pdf                                   # read it, and note who is named
+pdfblood pii letter.pdf --text-file names.txt              # or: ... | pdfblood pii letter.pdf --text-file -
+```
+
+A name is that of a minor where the file says so (`minor child:`, `Jane Roe, a minor`), under the head of a list of pupils or children, and beside an age, a grade or a birth date of less than 18 years ago. All names are proposals.
+
+**Where it looks**: the pages, with text that is invisible, outside the page or on layers that are off; values and defaults of form fields; notes, bookmarks, the information
+dictionary and XMP; alternate text and ActualText; links and scripts; attached files that are text; and every other string that the catalog leads to. Scans, all pictures in which a word has room
+(24 by 6 points) and attached files of other kinds are listed as `unread`: their text cannot be read here, and a person has to look.
+
+**Where a person has to look.** On a page about persons, and in doubt every page with a person or a label for one is such, each number, day and word ends as one of four things: in a find, a guess, explained, or unexplained. What is explained is harmless by its form (an amount, a time, a measure, a span
+of years, fewer than five figures), by the word before it (a section of a law, a form, a page), by its label or the head of its column (a price, a quantity, a version, a catalogue number), or because the word is one of the language, of forms, of a state or of an organisation that the paper names. What is not gets a line of type `look`,
+the page with most of it first:
+
+```
+page 3	look			41 numbers and 12 words that may be personal data and are in no find
+```
+
+A guess that is left out and that something explains, such as a number under the head `Model`, is not among them: the note on less sure finds counts it. A row of words is one place, and with two commas or more each piece is one. With `--json` each entry of `look` has `page`, `numbers`, `words` and the `boxes` of their places. The words of the language are those that the [Code of Federal Regulations](https://www.govinfo.gov/bulkdata/CFR/2025/) writes in small letters.
+
+A column of numbers of type `id` is named by its head, so that a person can tell what it is:
+
+```
+page 1	column			24 numbers of persons under "Oper. Cred."
+```
+
+<a id="guesses"></a>**On a page about people what no rule took is listed as well.** A page is about people when it has three finds that only people have (a birth date, a licence, a record number and the like) or three others that are sure, a list of five names, or heads for two such things. There every number of five digits and more, every
+date and every word that looks like a name gets a line of its own when `--sure low` is given: `id`, `date` or `name`, `low`, with the reason `no rule knows it, on a page about people`; nine figures that can be a Social Security number are `ssn`. Where a label says that it is something else, such as a confirmation number, the reason names the label; so does what stands after or under a label for a thing (a lot, a model, an invoice, a trace number, an asset tag), which the line of type `look` does not count. What a rule had and took out again, and what stands after a clear label and has not its form (`SSN: 912-45-6789`), is a guess too, and its reason says so. From 20,000 such places on a page on the rest is left out, with an error and status 6. On a page that lists literature no names are guessed. Numbers of cases, files and requests are among them, also where a label names them; `--profile court` leaves them alone unless `--sure low` is given. Most of these guesses are nobody's: they are what the
+program is not sure of, for a person who checks.
+
+With `--profile hipaa`, in `pii` and in `redact`, such guesses are taken without being asked for, on pages with three finds that only people have, with heads for two such things, or with names, an address or telephone and an NPI. What a label says to be something else is not among them. On 4,756 public pages that makes 41 finds more among 57,800. `--sure medium` leaves them out, `--sure low` takes them on all pages.
+
+With `--sure low` everything that is unexplained and is a number, a day or a name of two words is listed as well, with the reason `nothing says that it is harmless`; numbers get the type `unknown` there. A single word is only counted. `redact` names the same pages for what it leaves.
+A page without such a line can still have a miss: a name that is a word of the language as well, or a number of few digits.
+
+<a id="strict"></a>**`--strict` turns the question round**: what is not known to be harmless goes. It lists everything that `--sure low` lists, whatever `--sure` says, and adds what nothing explains, single words as well. It searches every page, also those about nobody and all of a long file, and form fields, notes, bookmarks, tags and attached texts. A find keeps its type; what has none is `unknown`, `low`, with the reason `nothing says that it is harmless`. It is meant for papers that print codes, or
+nothing, in place of heads, where no rule can tell whose number it is. Amounts, times, measures, small numbers, sections of laws, numbers of forms, words of the language and names of organisations stay, so that the page can still be read, unless a rule has a guess for them. Papers about nobody and papers in other languages than English lose much with it.
+
+With `--strict` there are no lines of type `look`. Lines of type `kept` say what stays on each page and why, the largest group first, so that a person can look over what the option takes for harmless:
+
+```
+page 3	kept			14 numbers kept as amounts, measures or times; 3 words kept as words of the language; 1 word kept as short forms
+```
+
+Counted are numbers and codes of three signs and more, and words with a capital that a census has for a name or that no list knows; other words of the language and the words of labels are not. With `--json` the key `kept` has for each page its `groups`, each with `numbers` or `words`, `kept_as` and the `boxes` of their places, 2,000 at most.
+
+What stays: numbers of fewer than five figures, codes of fewer than five letters and figures, names of three or four letters that no list knows (`Ulv`), names in small letters by themselves, and names that are words of the language and stand where no name is expected (`Then Baker left`). With `--profile court` words by themselves stay, since that rule asks for the names of minors only.
+
+**Profiles**, after the official texts as read on 28 December 2026:
+
+- `hipaa`: the identifiers of [45 CFR 164.514(b)(2)(i)](https://www.ecfr.gov/current/title-45/subtitle-A/subchapter-C/part-164/subpart-E/section-164.514) (eCFR, up to date as of
+  22 December 2026). All types, since the list ends with "any other unique identifying number, characteristic, or code". Of dates the year may stay, but for birth dates, whose year
+  can tell an age over 89. The rule lets states and some three-digit ZIP codes stay; here the whole address is listed. Fingerprints, voices and photographs of faces are not recognised: pictures are listed as `unread`.
+  The rule also asks that nobody knows of another way to tell who is meant (164.514(b)(2)(ii)); no program can say that.
+- `court`: [Rule 5.2(a) of the Federal Rules of Civil Procedure](https://www.law.cornell.edu/rules/frcp/rule_5.2). Social Security and other taxpayer numbers, cards, accounts and IBAN, and numbers of type `id`, which can be any of these; the last four digits stay;
+  birth dates, of which the year stays; names of minors, of which the initials stay; and the lines at the foot of passports, which hold a birth date. The exemptions of 5.2(b) and what a court orders are not known to the program.
+- `all`: all types, and nothing stays.
+
+**`--json`** gives one object, `{"profile", "sha256", "values", "findings", "unread", "look", "look_few", "columns", "less_sure"}`, with `--strict` also `kept`, and with given texts, where there are such, `not_found` (their numbers) and `doubts` (`text`, `page` and `kind`: `middle`, `initial`, `surname`, `near`, `ending`, `title`, `halves`, `alone`, `part` or `second`, as [redact](#redact) explains them); with several files one line for each, with `file`.
+`sha256` is that of the file. Where more than one thing is wrong, `errors` has all of them and `error` the first. With `--jsonl` the record of no page has `sha256`, `profile`, `less_sure` and `errors`.
+In a file of 20 pages and more without a sure number of a person, a page is searched for guesses only when it is about persons by itself; a note says so, and `--sure low` and `--strict` search all.
+
+A find has:
+
+| Field | |
+|---|---|
+| `id` | its number in the list, from 1 |
+| `type` | one of the names above, or `text` for what was given |
+| `value` | half hidden, or whole with `--show` |
+| `sure` | `high`: a check digit or a rare form with words that say the same, a clear label, or what was given; `medium`: right more often than not; `low`: a guess |
+| `why` | what speaks for it, in words of pdfblood: `right check digit, after "routing no"` |
+| `in`, `page` | `page`, `field`, `note`, `bookmark`, `metadata`, `attachment`, `tags`, `link`, `script` or `other`; the page is `null` for what is on none |
+| `boxes`, `remove` | on a page: all of the value, and what the profile wants gone, a box (`x0, top, x1, bottom`) for each line; what lies in it for more than half belongs to it |
+| `object`, `path`, `remove` | elsewhere: the object, the keys down to the text (none for the data of a stream), and which of its characters have to go, from and to. `/Contents/ActualText/2` of a page is the third string in its marked content |
+| `keeps` | what the profile lets stand, such as the last four digits |
+| `same_as` | the find whose name this repeats |
+| `repeats` | nothing at this place speaks for it but that the same was found elsewhere |
+| `incomplete` | a name beside a word that may be a part of it, which nothing decides; `redact` names the page. Of a given text it is one part, such as the surname behind its label or the half before the end of a page |
+| `unseen` | nobody sees it on the page |
+
+An entry of `look` has the `page`, how many `numbers` and `words` it is about, and their `boxes`, 2,000 at most; `look_few` has the pages with one to three such places. An entry of `columns` has the `head` of a column of type `id`, empty where it has none, and how many `values` it has.
+
+The same value is listed once for each place, so a form field is there twice: as text of the field and on the page. `--jsonl` prints one record per page, with `findings`,
+`unread` and `look` in `result`, and one with `"page": null` for the rest of the file. The exit status does not depend on whether something was found.
+
+**How well it works.** Counted on 221 made documents of 55 kinds (claim forms, rolls, statements, court and travel papers) with 20,170 invented values. They were drawn with other programs than ours from public forms, and nobody
+who wrote the rules has seen them; only their totals were looked at while the rules were made.
+
+| | whole and under their type | found at all, also as `id` or another type |
+|---|---|---|
+| SSN, EIN, cards, IBAN, NPI, DEA, passport lines, Medicare, immigration numbers, IP and MAC addresses | 100 % | 100 % |
+| routing numbers, record numbers, accounts, telephones, plates | 98 to 99 % | 98 to 100 % |
+| birth dates, dates, licences, names, addresses, devices, VIN, e-mail | 90 to 97 % | 93 to 100 % |
+| visa numbers | 83 % | 92 % |
+| ages over 89 | 75 % | 75 % |
+| passport numbers | 65 % | 87 % |
+| minors | 62 % | 95 %, with a word more or as a name |
+| numbers of health plans | 51 % | 93 % |
+| driver's licences | 20 % | 97 %, most of them under another type |
+| all | 92 % | 97 % |
+
+Of 100 values fewer than one is given in part. That is on kinds of papers for which the rules were made.
+
+**On papers of other kinds it finds less.** On 20 papers made last, each of a kind that was not used before (3,291 values), 72 % was found whole and under its type and 80 % at all, and in none of the 20 was everything found:
+
+| | found at all |
+|---|---|
+| visas, immigration and Medicare numbers, VIN, plates, telephones, e-mail | 100 % |
+| dates 95 %, passports 92 %, birth dates 85 %, driver's licences 85 % | 85 to 95 % |
+| minors 78 %, names 76 %, addresses 63 %, health plans 62 % | 62 to 78 % |
+| Social Security numbers | 58 % |
+| record numbers 31 %, accounts 26 %, NPI 5 % | 5 to 31 % |
+
+That was counted before the rules learned from these 20 papers. They find most of it now, which says nothing about the next kind of paper. What changed for all papers is that a value on a page about people is seldom left without a word: it is at least a guess, and the page is named.
+
+So on a paper of a kind that you have not tried, expect misses, also of Social Security numbers, and have a person read it. Not every find of type `id` is a licence, a plan or a passport: numbers of
+employees and customers get it too. The lines of type `look` help: of 139 made papers with a miss 138 had one. They also stand on most papers about people without a miss (238 of 260),
+and on 321 of 4,756 public pages. Those without a line missed a name that no list knows, a part of an address or a date. In 4,756 pages of public documents no number with
+a check digit was false but one that passes by chance; about one in eight of the different names listed there is no person (a guess from 75 of them, by eye). `tools/pii_make.py` makes documents and counts.
+
+## redact
+
+```sh
+pdfblood redact chart.pdf --text-file names.txt -o clean.pdf           # one name or other text on each line; - is standard input
+pdfblood redact filing.pdf --profile court -o clean.pdf                # what pdfblood pii finds, as far as Rule 5.2 wants it gone
+pdfblood redact chart.pdf --types ssn,phone --mark label -o clean.pdf  # marks read [SSN] and [PHONE]
+pdfblood redact scan.pdf --area 1:72,90,300,110 -o clean.pdf           # all in a box, pixels of pictures too
+pdfblood redact chart.pdf --profile hipaa --dry-run                    # how many marks, on which pages; nothing is written
+```
+
+Writes a new file without what is named. The text itself goes, not only its look: the letters leave the content of the page, and the same text goes from everywhere else in
+the file. The new file is then read again and searched. If anything of what was to go is still there, nothing is written and the status is 4. The original is
+never changed. Everything happens on this computer: no network, no log, and no temporary file but the finished output on its way to its name.
+
+**A person has to look at the result.** pdfblood removes what it is told and what it finds. It cannot know what else tells who is meant, and it does not read pictures. With `--profile` or `--types` it names the pages on which numbers, names or
+dates that no rule knows stay, or went as guesses, and those with a scan or a picture: look at these first, and then at the others.
+
+To choose by hand, let `pii` make a list, take lines out of it, and give it back. The list has places, not values:
+
+```sh
+pdfblood pii chart.pdf --profile hipaa --json > finds.json
+pdfblood redact chart.pdf --from finds.json -o clean.pdf
+```
+
+**Options**
+
+| | |
+|---|---|
+| `--text-file FILE` | texts to remove, one on each line, in UTF-8 or UTF-16. Lists with the surname first are understood, see below |
+| `--text WORDS` | one text; can be given again. It stays in the history of the shell and other users of the computer can see it while the command runs: a file or `-` does neither |
+| `--profile NAME`, `--types LIST`, `--sure LEVEL` | personal data as [pii](#pii) finds it, from `medium` on, with `hipaa` also [guesses](#guesses) on pages about people; what is less sure is counted and stays |
+| `--strict` | all guesses and what [nothing explains](#strict), the same list as `pii --strict` |
+| `--from FINDS.json` | the finds of `pii --json`, or what you left of them. A list of another file is refused. What has the type `text` goes wherever it stands, as with `--text-file`: a place alone is for `--area` |
+| `--everywhere` | also the places where a value that was found may mean something else, and longer words that hold a given text, see below |
+| `--area PAGE:X0,TOP,X1,BOTTOM` | a box in points from the upper left corner of the page before cropping, in the coordinates of `words`; `2-5:0,0,612,60` for several pages |
+| `--under-boxes` | all that lies under something opaque that was drawn over it: for files that were blacked out by drawing, see below |
+| `--mark black`, `label` or a word | black (default), the kind such as `[SSN]`, or your word in all of them |
+| `--keep-last N` | 1 to 4 figures or letters at the end of each text stay |
+| `--keep-places` | nothing else on the page moves; see below |
+| `--dry-run` | says what would go, and writes nothing |
+
+**What counts as the same text.** Case, accents, blanks and signs do not matter: `123-45-6789` also is `123 45 6789`, and `José Núñez` is `JOSE NUNEZ`. A text is found over the end of a line, a column or
+a page, also with footnotes, heads and feet, a figure, a table, a note in a box or an empty page between its halves, and a name also with an initial or one or two middle names there, over fields and notes, letter by letter, on slanted lines, and hidden under other things. A name is found with the surname first too (`Roe, Jane`), and with more or fewer middle names than were given, see below. Words count only
+whole: `Roe` does not touch `Monroe`, nor `the Roes`; such longer words are counted and told with their pages, and `--everywhere` takes them. `12` is not a part of `12.5` or `12A`. In scripts that put no blanks between words, such as Chinese, Japanese, Korean and Thai, a text goes wherever its letters stand.
+Letters that look like others, such as a Cyrillic `а`, count as those, and ideographs in their old, new and simplified forms are one (`高橋` and `髙橋`). In addresses of mail and pages, in names of files and in the lines for machines of a passport (`P<USAROE<<JANE<ANN`) a name is found as `jroe`, `jane.a.roe`, `Roe_J` and `janeroe` too. What only a reader puts together counts as well: the full name of a form field (`Jane.Roe`), the label of a page from its prefix and number, a choice with what is shown for it. What marks in the file say of the letters (`ActualText`, also in pieces) is read as well as the letters. A number of six figures or more goes also from inside a longer one. **A surname or a first name alone is not found by `--text`**: `Roe said` needs
+`Roe` as a text of its own. A surname that still stands alone, also as `the Roes`, is told with the pages and the status 6. It goes behind a title (`Dear Ms. Roe`) when the paper has the whole name as well. A surname with the first name of somebody else, and one that is also a word and is written small, are not counted. Other single words of a removed text are told in a warning, with the pages, or with the bookmarks, notes and fields.
+Signs around a text go with it when they belong to nothing else: the brackets of `(555) 010-0199`, a `#` before a number.
+
+**Lists of names.** Lists come from other programs, and papers write names in their own ways. Of `ROE, JANE M`, `Roe<tab>Jane<tab>M`, `"Roe, Jane M." <jane@example.org>`, `Dr. Jane M. Roe, MD`, `Jane "Jay" Roe`, `Name: Jane Roe` or `Jane Roe (DOB 03/14/1961)` the program
+takes the first name, the surname and the middle names, and looks for them in every order. Columns can be parted by commas, semicolons, tabs, pipes or blanks, and a first line such as `Last Name, First Name, MI` says what they hold. Titles, degrees, endings such as `Jr.`, counters and what somebody is (`- plaintiff`) are left off, two people on a
+line are two, and a number of six figures or more beside a name, or an address, is looked for by itself. Notes say how many lines were read so, and which have other parts that were not looked for alone. When less than half of a list is found, that is said.
+
+| the list has | the paper has | |
+|---|---|---|
+| `Roe, Jane M` | `Jane Roe`, `Jane M. Roe`, `Jane Mary Roe`, `Roe, Jane` | goes |
+| `Jane Roe` | `Jane M. Roe`, `Roe, Jane Mary`, `Jane (Jay) Roe` | goes |
+| either | `Last name: Roe  First name: Jane`, on one line, on two, in cells beside or below each other, or in two fields of a form that are called so | both go |
+| `Roe, Jane M` | `Jane X. Roe`, `Roe, Jane Xenia` | stays, and is told: status 6 |
+| either | `J. Roe`, `J. M. Roe`, `Roe, J`, and the whole name somewhere in the same paper | goes |
+| either | `J. Roe` or `Roe, J` alone, with the whole name nowhere in the paper | stays, and is told: status 6 |
+| `Jana Vexnerová` | `Jany Vexnerové`, as Polish, Czech, Russian, Greek, Hungarian, Finnish and other languages say it in a sentence | stays, and is told: status 6 |
+| `Jane Roe` | `Jane Roe's file`, `die Akte Jane Roes` | goes |
+| `Jane Roe` and `Adam Roe` | `Jane and Adam Roe`, `ROE, JANE & ADAM`, `Jane/Adam Roe` | all goes. With one of them on the list that one goes, where the other name is clearly a first name; else it is told: status 6 |
+| `José María Vexal de la Roca` | `VEXAL DE LA ROCA, J. M.`, `José María Vexal`, `J. Mª Vexal` | goes |
+| `María Ángeles Vexal`, `Francisco Vexal` | `Mª de los Ángeles Vexal`, `D.ª M.ª Ángeles Vexal`, `Fco. Vexal`, `Fca.` for Francisca; and the other way round | goes |
+| `Jürgen Vexmühle` | `Juergen Vexmuehle`, `J. Vexmuehle`; and the other way round | goes, with `ae`, `oe`, `ue` and `aa` |
+| `Jane Roe` | `Jane Roe-Lee`, `Jane Roe/Lee` | goes with the second surname |
+| `Jane Roe` | `Jane Roe (Lee)`, `Jane Roe y Lee`, `Jane Roe née Lee` | the name goes, the second surname stays and is told: status 6 |
+| `Jane Roe` | `Mr. Roe`, `Dr. Roe`, `Sra. Roe`, `Herr Roe`, and the whole name somewhere in the same paper | goes |
+| `Jane Roe` | `Roe` alone, `the Roes` | stays, and is told: status 6 |
+| an IBAN | the account number in it, without country and check digits | goes |
+| either | `Jane and Roe`, both words within three words of each other in any other way, or one that stays so near another that goes | stays, and is told: status 6 |
+| `Jane Roe` | `Adam Roe, Jane Lee` | two other people: stays, and is told: status 6 |
+| either | `jane.roe@example.org`, `Roe_Jane.pdf` | goes, but does not count as the name itself: when that is all that was found, a warning says so |
+
+A letter and a surname alone can be somebody else, so they are for a person to judge: give `J. Roe` as a text where it is the same one. Where the paper has the whole name as well, it is taken for the same person, also when two people of the list share the letter and the surname. Names that `--profile` or `--types` find are looked for in the same ways, and so are those of `--from`.
+
+Names are looked for in these forms in languages with Latin letters, and with their labels in English, Spanish, French, German, Portuguese, Italian, Dutch, Polish, Czech, Turkish, Hungarian, Vietnamese and the Nordic languages; in Russian, Ukrainian, Greek, Arabic and Hebrew as far as words of a form and initials go. In all other languages the name as it was given is found,
+and of its parts only what a person has to look at is told, with the status 6: in Chinese, Japanese and Korean the surname and the first name near each other (`姓：山田　名：飛楠`), one of them with a title or a role (`山田さん`, `被告王`), or a surname or first name of two signs and more by itself, in Arabic and Hebrew a name behind a small word that is written with it (`لشرة`). Put such a form on the list as well where it has to go.
+
+**What was personal once is personal everywhere.** With `--profile` and `--types`, a value that was found in one place, such as a number behind its label, goes from every other place too, where nothing says what it is.
+How many places that were is said. Some values can be innocent elsewhere: a birth date that is also the date of a letter, or a surname that is also a word. These stay, and standard error says how many there are, on which pages, and that
+`--everywhere` takes them too.
+
+**What lies under a box.** A black box over a name hides it from the eye and from nothing else. With `--under-boxes` everything goes that lies under something opaque: boxes of any colour and size, other shapes, thick strokes, pictures,
+signs that are blocks (■ █), what hides only together, such as strips side by side, a hatch or a scribble, what is painted through a mask that is all white there, stamps, annotations such as the black square of a viewer, and the places of redactions that were proposed and never carried out. The cover stays as it was drawn, and so does what stands on it. What went is said with page and place, and `covers` in `--json`
+lists it; `--dry-run` shows it before anything is written, since a white box can also be the ground of a new line, and a picture can lie over text that belongs to it. Without the option nothing of this goes, and a warning says where such covers are.
+Of what a cover hides in part, letters go of which it hides half or more (seven tenths where several things do it together), pixels go under its outline, and other drawings stay whole until next to nothing of them is seen; a warning names the pages, and the status is 6. One thing that is half clear, or what lies on a layer that is off, or is a hidden
+annotation covers nothing, and what is mixed with the colours under it covers only when it is black. Of other masks, of paint that is seen through letters, and of other mixtures the program cannot tell whether they hide something: when one lies over text or pictures, a warning names the page, and with the option the status is 6. Where drawings alone lie under a cover there is no warning without the option: most charts are made so.
+
+
+**Letters in the colour of their ground.** Whoever chooses black as the colour behind a name in a word processor gets a black bar, and the letters lie on it, not under it. With `--under-boxes` such letters go as well: black on black, white on a white box, a name that was painted once more on top of its box, a field over a black
+bar, and letters under so many half clear layers that nothing is left to see. Colours count as one when their contrast is below 1.25 to 1 (1.08 for letters larger than 24 points), or when both are nearly black. A yellow or light grey marker under black letters hides nothing, and nothing goes. White letters on the bare paper are told with their
+place and stay, with the status 6: `--area` takes them. Without the option a warning names all these places, whatever else was asked for.
+
+Parts of pictures that no page shows go always: what a frame cuts off, and what a mask makes transparent.
+
+**What goes besides**
+
+- *On the page*: the letters, also where they are invisible, clipped, outside the page or on a layer that is off, in forms, patterns, masks and fonts made of drawings; underlines and shades as wide as the text; blanks at the ends of its line; dots that lead from it to a number;
+  `ActualText`; links, highlights and notes that lie over it. Pixels under an area or under a removed text on a scan go from the data of the picture and its mask; the others stay as they were, in a JPEG too.
+- *In forms*: the text in values, defaults, choices, captions and names. When a number is spread over several fields, each of them loses its part. Of a choice that changed the other choices go too. A box over a field takes its value, and one over a tick the tick.
+- *Always, as it could hold anything*: title, author and other metadata, attachments, scripts, XFA, private data of programs, tags for accessibility, signatures, thumbnails, boxes that only propose a redaction, links to other files, older versions of the file, and objects that nothing
+  uses. All that was there is named on standard error. Encryption goes as well.
+- *In bookmarks, page labels and names of layers*: only the text; the rest of them stays.
+
+**What the rest could tell.** The place of the next word says how wide a removed name was, often enough to pick it out of a list ([Bland, Iyer and Levchenko, 2022](https://arxiv.org/abs/2206.02285)). So a line where something goes is set anew: marks have one of three
+widths, by the room there is and not by the text, or that of their label, and what follows moves up to them. What is set to the right or in the middle stays so, and in a table each cell is set by itself: what stands in the others does not move.
+Fonts keep only the letters that are still in use, under new numbers. Their names are written anew from a list of known typefaces, and one that is not in it becomes `Font`: a name can stand there too.
+What a font says of the height of its letters is that of the whole font.
+
+`tools/redact_attacks.py` tries what is known to bring a text back: to take a mark away, to read under it, in older versions of the file, in thumbnails, in rows of a picture that are not shown, behind the end of its data, and to measure the gap. What it and other
+measurements say, each with the same page made again with other names:
+
+- 52 ways to set a line by hand, 200 names, numbers and dates each: in 43 all give the same bytes, so nothing is told. Three of the others tell less than half a bit of the 7.6 that a name out of 200 has.
+- 80 layouts from eight programs (Chrome, LibreOffice from HTML and from its own files, Typst, ReportLab, fpdf2, WeasyPrint and pdfblood), 32 names each: in 36 all give the same bytes, the others tell between a fifth of a bit and three of five, but for two that tell nearly all,
+  and say so.
+- 4,000 lines set at random, with up to three other things such as frames, clips, rules, links, fields or leading dots beside the name, eight names each: in 84 of 100 all give the same bytes. In about one of 100 something was told and not said, half a bit or one in most, and two bits or more
+  in some 15 of the 4,000, most of them on pages with a line that runs up the page and a note beside it.
+
+So a warning that a width stands in the file can be trusted, and that there is none is no proof that nothing does. Some things still tell something:
+
+| what stays | what it tells |
+|---|---|
+| marks on scans and over letters drawn as shapes, and with `--keep-places` | they are as wide as the text was. That is enough to pick a name out of 300. pdfblood says so when it occurs |
+| what stands beside, around or below a removed text and kept its place or its size because of it: a column or a frame as wide as what stood in it, a rule that ends with the line, things beside a line that runs up the page, a text far behind it that no other line explains, a name that was scaled to fill a width, a line that begins where the text ended, a line of which nothing says how it is set or that ends at a margin by chance | the same. A warning names the place, as an `--area` that takes it out too. The width of a number says nothing, as all of its kind are as wide |
+| a frame, a tag, a picture, a note or a field beside the text, which moves along with the line | at which half of a point it ends, which is one bit at most. Not said |
+| where the lines of a paragraph break | roughly how long the text was. **It adds up**: in one test with 300 names a letter that has the name in one paragraph told 1.1 bits of 8.2, with 12 mentions 3.6 and with 40 mentions 5.6, and then one name in nine could be told from all others. Said in a note |
+| how many marks there are, and what the words around them say | nobody can hide that |
+
+**What it cannot do**
+
+- Text in pictures and scans is not read. A text that was recognised in a scan goes with the pixels under it, but only where the recognition was right. Pages with pictures are named: a person has to look. When something was looked for and a page is a picture without any text, or a scan (four fifths of the page and more) whose
+  text stands in less than a quarter of its rows, the status is 6.
+- Text drawn as shapes, without letters, is not known as text. `--area` removes it. When a text that nobody sees stands over the shapes, as programs put it there, the shapes go with it.
+- Halves of a word that stand near each other in no order in which a page goes on are told, with the status 6, and stay. So is a name whose first half ends a text and whose second half begins one, up to two pages further, with other running text between them. Whole words of a name that stand further apart than three words are told as single words, but for those behind the labels of one form.
+- Two words of a name in different cells or lines of a drawing are told, with the status 6: the page says that they are no name, and the drawing by itself does not.
+- A page with thousands of things that lie over each other is looked at up to a limit. With `--under-boxes` such a file is refused; without it a warning says that not everything was looked at.
+- Small pictures that are written into the content of a page, and not beside it, keep what a frame cuts off from them. Under an area, a removed text or, with `--under-boxes`, a cover they lose their pixels like others.
+- A font can draw other letters than all of its tables say, as some protections against copying do. No table of the file shows that, so such a text is not found.
+- When a program writes two cells of a table as one string without a blank, as LaTeX does where they touch, the name in it is a part of a longer word: that is said, and `--everywhere` takes it.
+- A piece of a text that a narrow cell, a column of a report, stars or dots cut off goes when it has six letters or figures or more and is not a part of one word alone, such as `536-22-81**`. Less than that is told, and stays.
+- `Mueller` is not `Müller`, but for the lines of a passport (`MUELLER<<JOHANN`), and a letter O is no zero. Where such a spelling stands, that is told.
+- In Chinese, Japanese and Korean a name of one or two signs also goes from inside a longer one. How often that was is said.
+- Texts are not looked for in codes that a person has to undo: letters put in the place of others, base 64 beyond the usual, `&nbsp;` or `\u0041` printed on the page.
+- In Khmer and Burmese the signs that hang on letters do not count, as files give them in different ways: a name with other vowels and the same letters goes as well.
+- Initials, nicknames and descriptions of a removed person stay: `JR` in a circle beside the name, "the plaintiff's sister".
+- Letters whose font does not say what they are cannot be compared. They are counted, their pages named, and the status is 6, whatever was asked for; for signs that never have a letter beside them, in a font without letters, as formulas, arrows and bullets have them, there is a warning only. Papers that were printed to PostScript and made into a PDF from that are often so on every page: what is left of a letter there is its outline and a number. Then a
+  sentence of its own says that most letters of the page cannot be read. Such a paper has to be printed anew, or its text recognised, before it is redacted.
+- A text under an `--area` goes from that place only. Name it with `--text-file` too when it stands elsewhere.
+- The new file has no tags, so screen readers have less to go by.
+- A text that is found nowhere is said in a warning, by its number in the list. The file is written all the same, and the status is 0, unless both words of a name stand near each other.
+- When common words are removed, those that stay can come to stand beside each other and read like a removed text. Then the page is set anew without moving anything, and what still reads so goes as well. Where that does not help, as in a drawing beside the pages, nothing is written; the message says which text it is, by its number or its kind, and where it stands.
+- Two people who are named together can lose more than they should: the surname at the end of one line and the first name on the next may be two. Where a list is long and its names are words, look at the marks.
+
+**Before you send it**
+
+- Give the surname a line of its own when letters say `Dear Ms. Roe`, and nicknames.
+- Redact all copies with the same list. Two copies of one paper from which different things went show together what each of them hides.
+- Redact last: rotate, merge, or drop pages first. Every part that is merged in later brings its own title, attachments and texts, a cover sheet too. After that only compress and encrypt. Do not make pictures small before (`--for screen`): in them a person sees less of what has to go.
+- Call the new file something that does not say the name. A warning comes when it does.
+- Read the errors and warnings, which stand first, and then look at each page.
+
+**Exit status**: 0 when the file was written; 6 when it was written but something has to be looked at: letters that cannot be told, content that could not be read, a page that is only a picture, somebody who may be the person of a list, two halves of a word near each other, and with `--under-boxes` letters that are hidden in part or stand white on the paper; 4 when it was not written. A search that reaches a limit, of work, memory, depth or number, is never taken for a whole one: then nothing is written, or the status is 6. Standard error and `notes` in `--json` say why, errors before warnings and warnings before notes. A file is refused with the kind of text that still stands and its place, never with the text. `--json` gives
+`output`, `bytes`, `pages`, `marks`, `marked_pages`, `types` (how many finds of each kind), `covers` (with `colour`: `ground` for letters in the colour of what lies under them, `paper` for those on the bare paper) and `notes`. Neither has a value in it.
+
+**How it was tested.** In 2,056 redacted files nothing of what was removed could be read again, with nine readers (pdfblood, MuPDF, pypdf, pdfminer, pdfplumber, PDFium, Poppler, Ghostscript, and all objects, names and streams
+unpacked with qpdf's library): 1,500 made documents from three programs with 55,446 invented values, and 556 runs over public test files, many of them odd or damaged, from which words and numbers were removed at random.
+What the readers did report was looked at one by one: words that came to stand beside each other by chance, and names of the PDF format, and two words at the top of a list that were taken for its heading, which is said. Of 352 public files that were written anew with nothing to remove, 325 look the same to the
+pixel in PDFium, 328 in MuPDF, and 348 give the same text; most of the others are damaged, held attachments or signatures, or use a font that is not in the file, for which a viewer takes another one now that its name is gone. Pictures with transparent
+parts can differ by a shade at their edges, since the colour of what nobody sees is gone.
+Of 1,500 files with a name put into an object at random, none kept it. A document of 352 pages takes 1.1 seconds, one of 309 pages full of Japanese 1.4. `tools/redact_test.py` holds the cases that were found on the way.
 
 ## merge, split, rotate, pages
 

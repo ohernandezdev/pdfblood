@@ -1,0 +1,447 @@
+// A TrueType file of a PDF with only the glyphs that stay in use, numbered anew. The instructions of the glyphs stay, so
+// that they look as before on every screen; all that could tell of other glyphs goes: names, limits, dates, widths.
+namespace pdfblood.fonts
+
+/// A subtable of `cmap` of the new file: its platform and encoding, and which code stands for which of the new glyphs.
+pub struct NewMap {
+    platform: u32
+    encoding: u32
+    codes: Vec<(u32, u32)> = []
+}
+
+/// A subtable of `cmap` as it lies in the file.
+@derive(Copy)
+pub struct OldMap {
+    platform: u32
+    encoding: u32
+    at: u64
+    format: u32
+}
+
+pub fn read_maps(d: [u8], cmap: Table) -> Vec<OldMap> {
+    let out: Vec<OldMap> = []
+    for i in 0..std.num.min(u16_at(d, cmap.at + 2).to_u64(), 64) {
+        let row = cmap.at + 4 + 8 * i
+        let at = cmap.at + u32_at(d, row + 4).to_u64()
+        if cmap.len > 0 && at < d.len() {
+            out.push(OldMap { platform: u16_at(d, row), encoding: u16_at(d, row + 2), at, format: u16_at(d, at) })
+        }
+    }
+    out
+}
+
+/// Whether this is a format of the standard for characters that is read here.
+pub fn OldMap.is_known(m: OldMap) -> bool {
+    m.format == 0 || m.format == 2 || m.format == 4 || m.format == 6 || m.format == 10 || m.format == 12 || m.format == 13
+}
+
+/// The glyph of a code in one subtable, 0 when it has none.
+@inline(never)
+pub fn OldMap.glyph(m: OldMap, d: [u8], code: u32) -> u32 {
+    if m.format == 0 {
+        return if code < 256 { u8_at(d, m.at + 6 + code.to_u64()) } else { 0 }
+    }
+    if m.format == 2 {
+        // codes of one and of two bytes, by the first of them
+        let lead = if code < 256 { code } else { code >> 8 }
+        let k = u16_at(d, m.at + 6 + 2 * lead.to_u64()).to_u64() / 8
+        if (code < 256) != (k == 0) || lead > 255 {
+            return 0
+        }
+        let row = m.at + 518 + 8 * k
+        let first = u16_at(d, row)
+        let low = code & 255
+        if low < first || low >= first + u16_at(d, row + 2) {
+            return 0
+        }
+        let g = u16_at(d, row + 6 + u16_at(d, row + 6).to_u64() + 2 * (low - first).to_u64())
+        return if g == 0 { 0 } else { (g + u16_at(d, row + 4)) & 0xffff }
+    }
+    let f = Face { map: m.at, map_format: m.format }
+    f.mapped(d, code)
+}
+
+/// The glyph that `post` gives a name, 0 when there is none.
+pub fn glyph_by_name(d: [u8], post: Table, name: [u8], roman: u32) -> u32 {
+    // the 226 names that every such table knows stand in the order of the codes of the Mac, but for the one that is no letter
+    let usual = if roman >= 128 { roman - 30 } else if roman >= 32 { roman - 29 } else { 0 }
+    if post.len >= 4 && u32_at(d, post.at) == 0x10000 {
+        return usual
+    }
+    if post.len < 34 || u32_at(d, post.at) != 0x20000 {
+        return 0
+    }
+    let count = u16_at(d, post.at + 32).to_u64()
+    for g in 0..(if usual > 0 { count } else { 0 }) {
+        if u16_at(d, post.at + 34 + 2 * g) == usual {
+            return g.to_u32()
+        }
+    }
+    let end = post.at + post.len
+    let strings = post.at + 34 + 2 * count
+    // the names of the file's own, one behind the other
+    let index: u64 = 0
+    let at = strings
+    while at < end && index < 65_536 {
+        let n = u8_at(d, at).to_u64()
+        if n == name.len() && at + 1 + n <= d.len() && std.bytes.eq(d[at + 1..at + 1 + n], name) {
+            for g in 0..count {
+                if u16_at(d, post.at + 34 + 2 * g).to_u64() == 258 + index {
+                    return g.to_u32()
+                }
+            }
+        }
+        at += 1 + n
+        index += 1
+    }
+    0
+}
+
+pub fn glyph_count(d: [u8]) -> u32 {
+    let t = table_of(d, tag("maxp"))
+    if t.len >= 6 { u16_at(d, t.at + 4) } else { 0 }
+}
+
+/// Where a table lies in a file of one font.
+@inline(never)
+pub fn table_of(d: [u8], name: u32) -> Table {
+    for i in 0..u16_at(d, 4).to_u64() {
+        let row = 12 + 16 * i
+        if u32_at(d, row) == name {
+            let at = u32_at(d, row + 8).to_u64()
+            if at <= d.len() {
+                return Table { at, len: std.num.min(u32_at(d, row + 12).to_u64(), d.len() - at) }
+            }
+        }
+    }
+    Table {}
+}
+
+priv fn put_map(m: NewMap) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let order = pdfblood.sorted_order(m.codes.len()) { a, b => m.codes[a].0 > m.codes[b].0 }
+    if m.platform == 1 {
+        // 256 numbers of glyphs
+        out.push_u16_be(6)
+        out.push_u16_be(10 + 512)
+        out.push_u16_be(0)
+        out.push_u16_be(0)
+        out.push_u16_be(256)
+        let list: Vec<u32> = Vec.filled(256, 0u32)
+        for c in m.codes {
+            if c.0 < 256 {
+                list[c.0.to_u64()] = c.1
+            }
+        }
+        for g in list {
+            out.push_u16_be(g.to_u16())
+        }
+        return out
+    }
+    let wide = m.platform == 3 && m.encoding == 10 || m.platform == 0 && m.encoding >= 4
+    if wide {
+        out.push_u16_be(12)
+        out.push_u16_be(0)
+        out.push_u32_be((16 + 12 * m.codes.len()).to_u32())
+        out.push_u32_be(0)
+        out.push_u32_be(m.codes.len().to_u32())
+        for i in order {
+            out.push_u32_be(m.codes[i].0)
+            out.push_u32_be(m.codes[i].0)
+            out.push_u32_be(m.codes[i].1)
+        }
+        return out
+    }
+    // a segment for each code, and the last one that the format wants
+    let codes: Vec<(u32, u32)> = []
+    for i in order {
+        if m.codes[i].0 < 0xffff {
+            codes.push(m.codes[i])
+        }
+    }
+    codes.push((0xffff, 0))
+    let n = codes.len()
+    out.push_u16_be(4)
+    out.push_u16_be((16 + 8 * n).to_u16())
+    out.push_u16_be(0)
+    out.push_u16_be((2 * n).to_u16())
+    let power: u64 = 1
+    let log: u32 = 0
+    while 2 * power <= n {
+        power *= 2
+        log += 1
+    }
+    out.push_u16_be((2 * power).to_u16())
+    out.push_u16_be(log.to_u16())
+    out.push_u16_be((2 * n - 2 * power).to_u16())
+    for c in codes {
+        out.push_u16_be(c.0.to_u16())
+    }
+    out.push_u16_be(0)
+    for c in codes {
+        out.push_u16_be(c.0.to_u16())
+    }
+    for c in codes {
+        out.push_u16_be(if c.0 == 0xffff { 1 } else { ((c.1 + 0x10000 - c.0) & 0xffff).to_u16() })
+    }
+    for _ in codes {
+        out.push_u16_be(0)
+    }
+    out
+}
+
+/// What `maxp` says of the glyphs.
+@derive(Copy)
+priv struct GlyphLimits {
+    points: u32 = 0
+    contours: u32 = 0
+    program: u32 = 0
+    parts: u32 = 0
+    depth: u32 = 0
+}
+
+/// How many points and contours a glyph has, with its parts.
+@inline(never)
+priv fn measure(d: [u8], face: Face, glyph: u32, depth: u32, mut left: u64) -> GlyphLimits {
+    let o = drawing_of(d, face, glyph)
+    let m = GlyphLimits {}
+    if o.len < 10 || depth > 8 || left == 0 {
+        return m
+    }
+    left -= 1
+    let contours = i16_at(d, o.at)
+    if contours >= 0 {
+        m.contours = contours.to_u32()
+        if contours > 0 {
+            m.points = u16_at(d, o.at + 8 + 2 * contours.to_u64()) + 1
+        }
+        m.program = u16_at(d, o.at + 10 + 2 * contours.to_u64())
+        return m
+    }
+    let i = o.at + 10
+    while i + 4 <= o.at + o.len {
+        let flags = u16_at(d, i)
+        let one = measure(d, face, u16_at(d, i + 2), depth + 1, mut left)
+        m.points += one.points
+        m.contours += one.contours
+        m.parts += 1
+        m.depth = std.num.max(m.depth, one.depth + 1)
+        if flags & PART_MORE == 0 {
+            break
+        }
+        i += part_size(flags)
+    }
+    m
+}
+
+/// The outline of a glyph. In some subsets the glyphs lie in another order than their numbers: the next place is then before
+/// this one, and viewers read as far as the outline goes.
+@inline(never)
+priv fn drawing_of(d: [u8], face: Face, glyph: u32) -> Table {
+    let o = face.outline(d, glyph)
+    let g = glyph.to_u64()
+    if o.len > 0 || glyph >= face.glyphs || (if face.long_loca { 4 * g + 8 } else { 2 * g + 4 }) > face.loca.len {
+        return o
+    }
+    let from = if face.long_loca { u32_at(d, face.loca.at + 4 * g).to_u64() } else { 2 * u16_at(d, face.loca.at + 2 * g).to_u64() }
+    let to = if face.long_loca { u32_at(d, face.loca.at + 4 * g + 4).to_u64() } else { 2 * u16_at(d, face.loca.at + 2 * g + 2).to_u64() }
+    if to < from && from < face.glyf.len { Table { at: face.glyf.at + from, len: face.glyf.len - from } } else { o }
+}
+
+/// The file with the glyphs `glyphs`, in this order; the first is the one for what is missing. Parts of glyphs come behind
+/// them. None when it has no outlines of this kind.
+@inline(never)
+pub fn cut_truetype(d: [u8], glyphs: [u32], maps: Vec<NewMap>) -> Option<Vec<u8>> {
+    let .Some(face) = Face.read_tables(d, 0) else { return .None }
+    let head = table_of(d, tag("head"))
+    let old = table_of(d, tag("maxp"))
+    if face.glyf.len == 0 || head.len < 54 || old.len < 32 || u32_at(d, 0) == tag("ttcf") {
+        return .None
+    }
+    let list: Vec<u32> = glyphs.to_vec()
+    let numbers: Map<u32, u32> = Map.new()
+    for i in 0..glyphs.len() {
+        if !numbers.contains(glyphs[i]) {
+            numbers.insert(glyphs[i], i.to_u32())
+        }
+    }
+    let i: u64 = 0
+    while i < list.len() {
+        parts_of_glyph(d, drawing_of(d, face, list[i])) { g =>
+            if !numbers.contains(g) && list.len() < 65535 {
+                numbers.insert(g, list.len().to_u32())
+                list.push(g)
+            }
+        }
+        i += 1
+    }
+    let n = list.len()
+    let glyf: Vec<u8> = []
+    let places: Vec<u32> = [0]
+    let metrics: Vec<u8> = []
+    let most = GlyphLimits {}
+    let joint = GlyphLimits {}
+    let widest: u32 = 0
+    let box: (i32, i32, i32, i32) = (0, 0, 0, 0)
+    let drawn = false
+    let left: u64 = 4_000_000
+    for g in list {
+        let o = drawing_of(d, face, g)
+        if o.len >= 10 {
+            let m = measure(d, face, g, 0, mut left)
+            let x0 = i16_at(d, o.at + 2)
+            let y0 = i16_at(d, o.at + 4)
+            let x1 = i16_at(d, o.at + 6)
+            let y1 = i16_at(d, o.at + 8)
+            box = if drawn { (std.num.min(box.0, x0), std.num.min(box.1, y0), std.num.max(box.2, x1), std.num.max(box.3, y1)) } else { (x0, y0, x1, y1) }
+            drawn = true
+            if i16_at(d, o.at) >= 0 {
+                most.points = std.num.max(most.points, m.points)
+                most.contours = std.num.max(most.contours, m.contours)
+                most.program = std.num.max(most.program, m.program)
+                let len = simple_length(d, o)
+                glyf.push_bytes(d[o.at..o.at + if len > 0 { len } else { o.len }])
+            } else {
+                joint.points = std.num.max(joint.points, m.points)
+                joint.contours = std.num.max(joint.contours, m.contours)
+                joint.parts = std.num.max(joint.parts, m.parts)
+                joint.depth = std.num.max(joint.depth, m.depth)
+                let from = glyf.len()
+                glyf.push_bytes(d[o.at..o.at + o.len])
+                let at: u64 = 10
+                let flags: u32 = PART_MORE
+                while flags & PART_MORE != 0 && at + 4 <= o.len {
+                    flags = u16_at(d, o.at + at)
+                    glyf.put_u16_be(from + at + 2, (numbers.lookup(u16_at(d, o.at + at + 2)) ?? 0).to_u16())
+                    at += part_size(flags)
+                }
+                if flags & PART_PROGRAM != 0 {
+                    let program = u16_at(d, o.at + at)
+                    most.program = std.num.max(most.program, program)
+                    at += 2 + program.to_u64()
+                }
+                glyf.truncate(from + std.num.min(at, o.len))
+            }
+        }
+        while glyf.len() % 4 != 0 {
+            glyf.push(0)
+        }
+        places.push(glyf.len().to_u32())
+        let wide = face.advance(d, g).to_u32()
+        widest = std.num.max(widest, wide)
+        metrics.push_u16_be(wide.to_u16())
+        metrics.push_u16_be(face.bearing(d, g).to_u16())
+    }
+    let long = glyf.len() > 131_070
+    let loca: Vec<u8> = []
+    for p in places {
+        if long {
+            loca.push_u32_be(p)
+        } else {
+            loca.push_u16_be((p / 2).to_u16())
+        }
+    }
+    let new_head = d[head.at..head.at + 54].to_vec()
+    new_head.put_u32_be(4, 0x10000)
+    new_head.put_u32_be(8, 0)
+    for k in 0u64..2 {
+        // always the first day of 2000
+        new_head.put_u32_be(20 + 8 * k, 0)
+        new_head.put_u32_be(24 + 8 * k, 0xb492f400)
+    }
+    new_head.put_u16_be(36, box.0.to_u16())
+    new_head.put_u16_be(38, box.1.to_u16())
+    new_head.put_u16_be(40, box.2.to_u16())
+    new_head.put_u16_be(42, box.3.to_u16())
+    new_head.put_u16_be(50, if long { 1 } else { 0 })
+    let hhea: Vec<u8> = []
+    hhea.push_u32_be(0x10000)
+    hhea.push_u16_be(face.ascent.to_u16())
+    hhea.push_u16_be(face.descent.to_u16())
+    hhea.push_u16_be(face.line_gap.to_u16())
+    hhea.push_u16_be(widest.to_u16())
+    for _ in 0..3 {
+        hhea.push_u16_be(0)
+    }
+    hhea.push_u16_be(1)
+    for _ in 0..7 {
+        hhea.push_u16_be(0)
+    }
+    hhea.push_u16_be(n.to_u16())
+    let maxp = d[old.at..old.at + 32].to_vec()
+    for v in [(4u64, n.to_u32()), (6u64, most.points), (8u64, most.contours), (10u64, joint.points), (12u64, joint.contours), (26u64, most.program), (28u64, joint.parts), (30u64, joint.depth)] {
+        maxp.put_u16_be(v.0, v.1.to_u16())
+    }
+    let cmap: Vec<u8> = []
+    if maps.len() > 0 {
+        cmap.push_u16_be(0)
+        cmap.push_u16_be(maps.len().to_u16())
+        let bodies: Vec<u8> = []
+        for m in maps {
+            cmap.push_u16_be(m.platform.to_u16())
+            cmap.push_u16_be(m.encoding.to_u16())
+            cmap.push_u32_be((4 + 8 * maps.len() + bodies.len()).to_u32())
+            bodies.push_bytes(put_map(m).view_of())
+        }
+        cmap.push_bytes(bodies.view_of())
+    }
+    // in the order of their names
+    let tables: Vec<(u32, Vec<u8>)> = []
+    if cmap.len() > 0 {
+        tables.push((tag("cmap"), cmap))
+    }
+    for name in ["cvt ", "fpgm"] {
+        let t = table_of(d, tag(name))
+        if t.len > 0 {
+            tables.push((tag(name), d[t.at..t.at + t.len].to_vec()))
+        }
+    }
+    tables.push((tag("glyf"), glyf))
+    tables.push((tag("head"), new_head))
+    tables.push((tag("hhea"), hhea))
+    tables.push((tag("hmtx"), metrics))
+    tables.push((tag("loca"), loca))
+    tables.push((tag("maxp"), maxp))
+    let prep = table_of(d, tag("prep"))
+    if prep.len > 0 {
+        tables.push((tag("prep"), d[prep.at..prep.at + prep.len].to_vec()))
+    }
+    .Some(put_tables(tables))
+}
+
+priv fn put_tables(tables: Vec<(u32, Vec<u8>)>) -> Vec<u8> {
+    let n = tables.len()
+    let power: u64 = 1
+    let log: u32 = 0
+    while 2 * power <= n {
+        power *= 2
+        log += 1
+    }
+    let out: Vec<u8> = []
+    out.push_u32_be(0x10000)
+    out.push_u16_be(n.to_u16())
+    out.push_u16_be((16 * power).to_u16())
+    out.push_u16_be(log.to_u16())
+    out.push_u16_be((16 * (n - power)).to_u16())
+    let at = 12 + 16 * n
+    let head_at: u64 = 0
+    for t in tables {
+        out.push_u32_be(t.0)
+        out.push_u32_be(checksum(t.1))
+        out.push_u32_be(at.to_u32())
+        out.push_u32_be(t.1.len().to_u32())
+        if t.0 == tag("head") {
+            head_at = at
+        }
+        at += (t.1.len() + 3) / 4 * 4
+    }
+    for t in tables {
+        out.push_bytes(t.1.view_of())
+        while out.len() % 4 != 0 {
+            out.push(0)
+        }
+    }
+    let sum = checksum(out)
+    out.put_u32_be(head_at + 8, std.u32.wrapping_sub(0xb1b0afba, sum))
+    out
+}

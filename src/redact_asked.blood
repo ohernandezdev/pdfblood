@@ -1,0 +1,114 @@
+// The texts that somebody asks for, ready to be looked for: each as it was given, and the name in it in both orders, with and without the middle names, and
+// as the lines for machines spell it. `redact`, `redact --from` and `pii` look for them with this and nothing else.
+namespace pdfblood
+
+/// Numbers from here on are those of finds in a list of finds, and below it those of texts in the order given.
+pub const OF_FINDS: u64 = 0x100000000
+
+pub struct AskedTexts {
+    wanted: Wanted = Wanted {}
+    /// The same for the last check, each under its number.
+    same: Wanted = Wanted { apart: true }
+    /// Other spellings, which are only told.
+    spelled: Wanted = Wanted {}
+    /// All forms as they are written, and those with the surname first that nobody gave so.
+    removed: Vec<str> = []
+    turned_forms: Vec<str> = []
+    /// The first of `wanted` are the given texts; each other form of one of them, and which it is.
+    turned: Vec<(u64, u64)> = []
+    /// For each given text the number by which a message calls it.
+    numbers: Vec<u64> = []
+}
+
+pub fn number_label(number: u64) -> str {
+    if number >= OF_FINDS { "@${number - OF_FINDS + 1}" } else { "#${number + 1}" }
+}
+
+/// `order` has the number of each text.
+pub fn asked_texts(texts: Vec<str>, listed: Vec<ListedText>, order: Vec<u64>, word: str, keep: u64, everywhere: bool) -> AskedTexts fails { PdfError } {
+    let out = AskedTexts {}
+    let rows: Vec<u64> = []
+    for k in 0..texts.len() {
+        if listed[k].heading {
+            continue
+        }
+        let text = texts[k]
+        let before = out.wanted.texts.len()
+        if !out.wanted.add(std.bytes.of_str(text).view_of(), word, keep) {
+            fail PdfError.new(.Usage, "a text to remove has no letters or figures")
+        }
+        // the proof calls a text by its number, never by what it says
+        let _ = out.same.add(std.bytes.of_str(text).view_of(), number_label(order[k]), 0)
+        out.removed.push(text.clone())
+        if out.wanted.texts.len() > before {
+            rows.push(k)
+            out.numbers.push(order[k])
+        }
+    }
+    // `Roe, Jane` is Jane Roe in every list of names; found so, it counts for the text that was given
+    for k in 0..rows.len() {
+        let l = listed[rows[k]]
+        out.add_spellings(l, k, word)
+        out.wanted.add_dense(texts[rows[k]], k.to_u32())
+        out.same.add_dense(texts[rows[k]], k.to_u32())
+        let plain = plain_spelling(texts[rows[k]])
+        if plain.len() > 0 {
+            let _ = out.spelled.add(std.bytes.of_str(plain).view_of(), "", 0)
+        }
+        for t in misread_numbers(texts[rows[k]]) {
+            let _ = out.spelled.add(std.bytes.of_str(t).view_of(), "", 0)
+        }
+        let nothing: Vec<str> = []
+        let none: Vec<str> = []
+        let _ = out.same.add_listed(l, k, number_label(out.numbers[k]), 0, mut nothing, mut none)
+        for other in out.wanted.add_listed(l, k, word, keep, mut out.removed, mut out.turned_forms) {
+            if other != k {
+                out.turned.push((k, other))
+            }
+        }
+    }
+    if everywhere {
+        // a surname alone, and longer words with it
+        for k in 0..rows.len() {
+            for p in listed[rows[k]].people {
+                let last = p.last.clone()
+                if last.char_count() >= 3 {
+                    let bytes = std.bytes.of_str(last)
+                    if out.wanted.add(bytes.view_of(), word, 0) {
+                        let _ = out.same.add(bytes.view_of(), number_label(out.numbers[k]), 0)
+                        out.removed.push(last)
+                    }
+                }
+            }
+        }
+        out.wanted.loose = true
+        out.same.loose = true
+    }
+    out
+}
+
+/// The lines of a passport, and the same in other places, which is told.
+@inline(never)
+priv fn AskedTexts.add_spellings(mut a: AskedTexts, l: ListedText, k: u64, word: str) {
+    for p in l.people {
+        for t in [p.with_surname_first(true), p.with_surname_first(false)] {
+            let plain = plain_spelling(t)
+            if plain.len() == 0 {
+                continue
+            }
+            let (new, other) = (a.wanted.texts.len(), a.same.texts.len())
+            let _ = a.wanted.add(std.bytes.of_str(plain).view_of(), word, 0)
+            let _ = a.same.add(std.bytes.of_str(plain).view_of(), number_label(a.numbers[k]), 0)
+            if a.wanted.texts.len() > new && a.same.texts.len() > other {
+                a.wanted.texts[new].machine = true
+                a.same.texts[other].machine = true
+                a.turned.push((k, new))
+            }
+            let _ = a.spelled.add(std.bytes.of_str(plain).view_of(), "", 0)
+        }
+        let plain = plain_spelling(p.as_written(false))
+        if plain.len() > 0 {
+            let _ = a.spelled.add(std.bytes.of_str(plain).view_of(), "", 0)
+        }
+    }
+}

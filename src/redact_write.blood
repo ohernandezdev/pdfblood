@@ -1,0 +1,1410 @@
+// The new file that `redact` makes: what its streams use, and how that is written. Only what is known is written, key by
+// key; what is not known stays behind.
+namespace pdfblood
+
+/// What does not come along, to be told.
+@derive(Copy)
+pub struct RedactLeft {
+    metadata: bool = false
+    tags: bool = false
+    attachments: u64 = 0
+    scripts: bool = false
+    xfa: bool = false
+    signatures: u64 = 0
+    threads: bool = false
+    media: u64 = 0
+    /// Annotations and links that lay over something that went, or named it.
+    notes: u64 = 0
+    links: u64 = 0
+    /// Links that lead to other files or start programs.
+    outside: u64 = 0
+    /// Texts changed in fields, notes, bookmarks and other places beside the pages.
+    texts: u64 = 0
+}
+
+pub struct Redactor {
+    w: PdfWriter
+    wanted: Wanted
+    /// The first pass writes nothing: it finds out what is there and which letters of each font stay in use.
+    dry: bool = true
+    look: MarkStyle = MarkStyle {}
+    /// The box of the annotation whose drawing is at hand: text in it is set by its sides.
+    around: Option<Box4> = Option.None
+    fonts: Vec<FontUse> = []
+    font_queue: Vec<u64> = []
+    /// For each font of the document the first that is the same, and those by what they are.
+    same_fonts: Vec<u32> = []
+    font_keys: Map<u64, u32> = []
+    stream_keys: Map<u32, u64> = []
+    /// Objects that are copied as they are, forms that nothing changes, and pictures: by object, the number in the new file.
+    plain: Map<u32, u32> = []
+    forms: Map<u32, u32> = []
+    pictures: Map<u32, u32> = []
+    /// Tables of scans that hold drawings of letters of a page that lost some.
+    lost_tables: Map<u32, bool> = []
+    patterns: Map<u32, u32> = []
+    states: Map<u64, StateUse> = []
+    /// Masks in which nothing goes wherever they lie, by their group.
+    clean_masks: Map<u32, u32> = []
+    layers: Vec<(u32, u32)> = []
+    layer_at: Map<u32, u32> = []
+    /// Resources that were looked for, by dictionary, category and name.
+    found: Map<u64, u32> = []
+    layer_sets: Map<u32, u32> = []
+    /// How many sets of layers are being written, one inside the other.
+    layer_depth: u64 = 0
+    /// By what is in a stream: two that are the same become one.
+    same: Map<u64, u32> = []
+    shapes_gone: u64 = 0
+    said_gone: u64 = 0
+    /// Drawings that reached out of an area and went whole.
+    reached: u64 = 0
+    /// Pictures that lost pixels, that could not be read and went whole, and that were left as they are.
+    pictures_changed: u64 = 0
+    pictures_gone: u64 = 0
+    pictures_kept: u64 = 0
+    /// Texts found in drawings that repeat, in glyphs and masks.
+    asides_gone: u64 = 0
+    /// Something of the file could not be read, so it is not in the new one either.
+    unread: u64 = 0
+    /// Characters whose font does not say what they are.
+    nameless: u64 = 0
+    /// Pages with such characters, and pages with pictures that may show text.
+    nameless_on: Vec<u64> = []
+    /// Pages of which most letters are such.
+    dark_on: Vec<u64> = []
+    /// Letters of fonts whose own word about them cannot be right, and their pages.
+    doubted: u64 = 0
+    doubted_on: Vec<u64> = []
+    pictures_on: Vec<u64> = []
+    /// Of these the pages that are nothing but pictures, and those whose text says only a small part of what a scan shows.
+    bare_on: Vec<u64> = []
+    thin_on: Vec<u64> = []
+    /// Pages whose letters are drawn as shapes, and those that have such letters beside their text.
+    shaped_on: Vec<u64> = []
+    part_shaped_on: Vec<u64> = []
+    /// Pages with pictures that are drawn so small that nobody can read them.
+    tiny_on: Vec<u64> = []
+    /// What is seen of each picture, in its unit square, by all its drawings.
+    shown: Map<u32, Vec<Box4>> = []
+    /// What was painted so far on the page at hand, what somebody drew over it, and how much of the page the scenes before this one are.
+    so_far: PaintedSoFar = PaintedSoFar {}
+    covers: Vec<PageCover> = []
+    before: SceneCounts = SceneCounts {}
+    /// Where the masks of pictures are opaque.
+    opaque: Map<u32, Vec<Box4>> = []
+    /// Pages on which a drawing reaches out from under a cover and stays whole.
+    reaching_on: Vec<u64> = []
+    /// The scene at hand is not seen: another state of the same button is.
+    muted: bool = false
+    covering: CoverWork = CoverWork {}
+    /// What lies over what on this page, and the pages on which nobody can tell it or letters are hidden in part.
+    map: MapNotes = MapNotes {}
+    /// With what the page is painted, and the letters of all pages that are white on the bare paper.
+    ground: GroundNotes = GroundNotes {}
+    on_paper: Vec<PageCover> = []
+    /// The colours of pictures that are of one.
+    plain_pictures: Map<u32, u32> = []
+    /// The annotations of the page, where they were.
+    note_boxes: Vec<Box4> = []
+    unsure_on: Vec<u64> = []
+    partly_on: Vec<u64> = []
+    under_boxes: bool = false
+    /// The labels of pages say something that has to go, with their numbers.
+    no_labels: bool = false
+    /// The share of a letter that has to lie under a cover for it to go.
+    least_hidden: f64 = HIDDEN_SHARE
+    /// The areas of the scene at hand, and the covers of all pages, for what is seen of pictures.
+    hiding: Vec<Box4> = []
+    laid: Vec<PageCover> = []
+    /// Of a mask: the box in which something is painted through it.
+    window: Option<Box4> = Option.None
+    /// Pictures that lost pixels, and that are written with all that is seen of them: each with a page.
+    cut_pictures: Map<u32, u64> = []
+    kept_pictures: Map<u32, u64> = []
+    /// Pictures of which nobody sees anything, that lost what nobody sees, and that could not lose it.
+    pictures_unseen: u64 = 0
+    pictures_trimmed: u64 = 0
+    pictures_untrimmed: u64 = 0
+    page: u64 = 0
+    /// Scenes that were searched, and for each of the first pass whether nothing was found; the lines of the last one.
+    searches: u64 = 0
+    /// The last picture that was looked at for ink.
+    scan: Option<ScanView> = Option.None
+    /// By the number of a spot: some letter was in its box.
+    spots_met: Vec<bool> = []
+    nothing_in: Vec<u64> = []
+    last_lines: LineRuns = LineRuns {}
+    last_texts: PageTexts = PageTexts {}
+    /// What the tags say of the letters, what letters look like, and other readings of the last scene.
+    tags: TagTexts = TagTexts {}
+    looks: GlyphLooks = GlyphLooks {}
+    last_readings: Vec<OtherReading> = []
+    /// Boxes in which nothing may be read in the new file: areas on pages on which no line moved.
+    bare: Vec<PageArea> = []
+    /// All marks, by their pages.
+    marked: Vec<PageArea> = []
+    /// Letters that went where nothing could be set anew: on scans, which show them, and in slanted text.
+    kept_places: u64 = 0
+    /// Pages on which something goes, from the first pass.
+    changed_on: Map<u64, bool> = []
+    /// Pages on which something keeps a measure of what went.
+    measured_on: Vec<u64> = []
+    measured_at: Vec<PageArea> = []
+    /// Pages on which the beginning of a text stands cut off.
+    cut_on: Vec<u64> = []
+    /// Pages with running text from which something goes.
+    running_on: Vec<u64> = []
+    /// The end of the page before, and places of texts that go on over the end of a page: known when all pages are read.
+    ends: PageEnds = PageEnds {}
+    /// Names of which a word stays beside another that goes: as `ProofResult.doubts`.
+    near: Vec<(u8, u32, u64)> = []
+    /// Pages of names that went and have a further first name, one for each place.
+    further: Vec<u64> = []
+    /// The same for texts in two halves with other lines between them.
+    /// Names of one or two signs that went from inside a row of signs without blanks, and the pages.
+    dense: u64 = 0
+    dense_on: Vec<u64> = []
+    last_halves: PageHalves = PageHalves {}
+    /// Where halves of names over the end of a page stand on this page.
+    halves_here: Vec<Box4> = []
+    /// Texts that ended and may go on.
+    breaks: TextBreaks = TextBreaks {}
+    last_boxes: Vec<Box4> = []
+    over: Vec<PageSpot> = []
+    over_texts: Vec<u64> = []
+    /// Pages on which nothing moves.
+    held: Vec<u64> = []
+    /// A first letter with a surname of the list stands somewhere.
+    shorts: bool = false
+    /// How often each text was found.
+    hits: Vec<u64> = []
+    /// How deep patterns, masks and glyphs are nested.
+    depth: u64 = 0
+    problem: Option<PdfError> = Option.None
+    /// The pages in the new file, and by object which page it is.
+    page_numbers: Vec<u32> = []
+    page_at: Map<u32, u32> = []
+    /// Named destinations: the digest of a name and what it stands for.
+    places: Map<u64, u32> = []
+    left: RedactLeft = RedactLeft {}
+    /// Fonts that the styles of fields name with words of their own.
+    style_fonts: Vec<Vec<u8>> = []
+    /// Where each is among them.
+    style_places: Map<u64, u32> = []
+    /// Fields that an area covers on one of the pages that show them.
+    covered_fields: Map<u32, bool> = []
+    /// More ends of lines or blocks than are compared: a name in two halves can be left.
+    short_search: bool = false
+    /// Bookmarks beyond those that are kept.
+    bookmarks_cut: bool = false
+    /// Which colour profiles say a text that has to go.
+    profiles: Map<u32, bool> = []
+    /// Strings of the file of which parts have to go, by a digest of the whole.
+    strings: Map<u64, Vec<StringSpot>> = []
+    /// What the drawings of a field lost, by the object that has its value: from the first pass, for both.
+    lost: Map<u32, Vec<TextPiece>> = []
+    /// The same for the annotation at hand, and whether its drawings show any letters.
+    pieces: Vec<TextPiece> = []
+    shows_text: bool = false
+}
+
+/// Writes content once.
+pub fn Redactor.add_content(mut r: Redactor, entries: Vec<u8>, data: [u8]) -> u32 {
+    r.add_stream_once(entries, data, false)
+}
+
+/// A graphics state: what stays of its dictionary, the font size it sets, and whether it has a mask.
+priv struct StateUse {
+    value: Vec<u8>
+    size: Option<f64>
+    masks: bool
+}
+
+/// Drawings inside drawings; more are left out.
+const MOST_NESTED: u64 = 12
+
+@inline(never)
+pub fn Redactor.new(move wanted: Wanted, look: MarkStyle, strings: Vec<StringSpot>) -> Redactor {
+    let r = Redactor { w: PdfWriter.new(PdfWriterOptions {}), wanted: move wanted, look: MarkStyle { labels: look.labels, fixed: look.fixed } }
+    for s in strings {
+        let key = std.hash.xxh64(std.bytes.of_str(s.text).view_of(), 6)
+        let list = r.strings.remove(key) ?? []
+        list.push(s.clone())
+        r.strings.insert(key, list)
+    }
+    r
+}
+
+/// Whether a text says something that has to go.
+@inline(never)
+pub fn Redactor.is_told(r: Redactor, text: str) -> bool {
+    r.strings.contains(std.hash.xxh64(std.bytes.of_str(text).view_of(), 6)) || r.wanted.is_in(std.bytes.of_str(text).view_of())
+}
+
+/// Makes ready for the pass that writes, with what the first one found out about the fonts.
+pub fn Redactor.begin_writing(mut r: Redactor) {
+    r.dry = false
+    r.w = PdfWriter.new(PdfWriterOptions {})
+    r.plain.clear()
+    r.forms.clear()
+    r.pictures.clear()
+    r.patterns.clear()
+    r.states.clear()
+    r.clean_masks.clear()
+    r.layers.clear()
+    r.layer_at.clear()
+    r.layer_sets.clear()
+    r.same.clear()
+    r.font_queue.clear()
+    r.places.clear()
+    r.left = RedactLeft {}
+    r.shapes_gone = 0
+    r.said_gone = 0
+    r.reached = 0
+    r.pictures_changed = 0
+    r.pictures_gone = 0
+    r.asides_gone = 0
+    r.unread = 0
+    r.nameless = 0
+    r.nameless_on.clear()
+    r.dark_on.clear()
+    r.pictures_unseen = 0
+    r.pictures_trimmed = 0
+    r.pictures_untrimmed = 0
+    // what was found holds, and is laid over the pages once more
+    r.covering = CoverWork { cut: r.covering.cut }
+    r.hits.clear()
+    r.searches = 0
+    r.bare.clear()
+    r.marked.clear()
+    r.kept_places = 0
+    r.measured_on.clear()
+    r.measured_at.clear()
+    r.running_on.clear()
+    for i in 0..r.fonts.len() {
+        r.fonts[i].number = 0
+        r.fonts[i].stream = 0
+    }
+}
+
+/// Writes an object once: another with the same content gets its number.
+@inline(never)
+pub fn Redactor.add_once(mut r: Redactor, body: Vec<u8>) -> u32 {
+    let key = std.hash.xxh64(body.view_of(), 1) ^ body.len()
+    if r.same.lookup(key) is .Some(known) {
+        return known
+    }
+    let number = r.w.reserve()
+    r.same.insert(key, number)
+    if !r.dry {
+        r.w.add(number, body.view_of())
+    }
+    number
+}
+
+@inline(never)
+pub fn Redactor.add_stream_once(mut r: Redactor, entries: Vec<u8>, data: [u8], encoded: bool) -> u32 {
+    let key = std.hash.xxh64(data, std.hash.xxh64(entries.view_of(), 2)) ^ data.len()
+    if r.same.lookup(key) is .Some(known) {
+        return known
+    }
+    let number = r.w.reserve()
+    r.same.insert(key, number)
+    if !r.dry {
+        if encoded {
+            r.w.add_encoded(number, entries.view_of(), data)
+        } else {
+            r.w.add_stream(number, entries.view_of(), data)
+        }
+    }
+    number
+}
+
+// ---- Values that are copied ----
+
+/// The keys of colour spaces, shadings, functions, halftones and transfer functions (ISO 32000-2, §7.10, §8.6, §8.7, §10).
+const PLAIN_KEYS: str = "FunctionType Domain Range Size BitsPerSample Order Encode Decode C0 C1 N Functions Bounds ShadingType ColorSpace Background BBox AntiAlias Coords Extend Function Matrix BitsPerCoordinate BitsPerComponent BitsPerFlag VerticesPerRow WhitePoint BlackPoint Gamma Alternate Colorants Process Components MixingHints Solidities DotGain PrintingOrder Subtype HalftoneType Frequency Angle SpotFunction AccurateScreens TransferFunction Width Height Width2 Height2 Xsquare Ysquare Default Cyan Magenta Yellow Black Gray Red Green Blue"
+
+const MOST_PLAIN: u64 = 40
+
+/// Names of colours, families, modes and filters that the standard gives, and which say nothing of anybody.
+const OWN_WORDS: str = "DeviceGray DeviceRGB DeviceCMYK CalGray CalRGB Lab ICCBased Indexed Separation DeviceN NChannel Pattern Cyan Magenta Yellow Black Red Green Blue Gray All None Default Identity Normal Compatible Multiply Screen Overlay Darken Lighten ColorDodge ColorBurn HardLight SoftLight Difference Exclusion Hue Saturation Color Luminosity Perceptual AbsoluteColorimetric RelativeColorimetric Round Diamond Ellipse Square Cross Line"
+
+pub fn is_own_word(name: [u8]) -> bool {
+    is_listed(name, OWN_WORDS)
+}
+
+/// Whether the descriptions in a colour profile say a text that has to go.
+@inline(never)
+pub fn Redactor.names_somebody(mut r: Redactor, mut doc: Document, profile: u32) -> bool {
+    if r.wanted.texts.len() == 0 || doc.objs.kind(profile) != .Stream {
+        return false
+    }
+    if r.profiles.lookup(profile) is .Some(known) {
+        return known
+    }
+    let read = doc.decode_stream(profile, doc.limits.stream)
+    let data: [u8] = read.data.view_of()
+    let count = pdfblood.fonts.u32_at(data, 128).to_u64()
+    let told = false
+    for i in 0..std.num.min(count, 200) {
+        let row = 132 + 12 * i
+        let name = pdfblood.fonts.u32_at(data, row)
+        let at = pdfblood.fonts.u32_at(data, row + 4).to_u64()
+        let len = pdfblood.fonts.u32_at(data, row + 8).to_u64()
+        for t in ["desc", "cprt", "dmnd", "dmdd", "vued", "targ"] {
+            if pdfblood.fonts.tag(t) == name && at + len <= data.len() {
+                // two bytes for each letter in some: without the empty ones they read the same
+                let said: Vec<u8> = []
+                for b in data[at..at + len] {
+                    if b != 0 {
+                        said.push(if b < 0x80 { b } else { ' ' })
+                    }
+                }
+                told = told || r.wanted.is_in(said.view_of())
+            }
+        }
+    }
+    r.profiles.insert(profile, told)
+    told
+}
+
+/// Copies a value of which only known keys are kept; the names of inks are keys of the file's own. False when something of it
+/// cannot be copied.
+@inline(never)
+pub fn Redactor.copy_plain(mut r: Redactor, mut doc: Document, h: u32, named: bool, depth: u64, mut out: Vec<u8>) -> bool {
+    // a thing that is not there is not copied, nor what needs it
+    if depth > MOST_PLAIN || depth == 0 && doc.objs.is_null(doc.resolve(h)) {
+        return false
+    }
+    let node = doc.objs.node(h)
+    match node.kind {
+        .Null => put_null(mut out)
+        .Bool => put_bool(mut out, node.v != 0)
+        .Int => put_int(mut out, node.v.to_i64())
+        .Real => put_number(mut out, std.f64.from_bits(node.v))
+        .Name => {
+            // the name of an ink can be anything
+            let name = doc.objs.bytes(h)
+            if is_own_word(name) || !r.wanted.is_in(name) {
+                put_name(mut out, name)
+            } else {
+                put(mut out, "/Ink")
+            }
+        }
+        // the colours of a table
+        .Text => put_hex(mut out, doc.objs.bytes(h))
+        .Array => {
+            // a profile that names somebody is not copied: the colours are those of the device then
+            let profile = if doc.objs.is_name(doc.item(h, 0), "ICCBased") { doc.item(h, 1) } else { 0 }
+            if profile != 0 && r.names_somebody(mut doc, profile) {
+                let parts = doc.get_int(profile, "N") ?? 3
+                put(mut out, if parts == 1 { "/DeviceGray" } else if parts == 4 { "/DeviceCMYK" } else { "/DeviceRGB" })
+                return true
+            }
+            out.push('[')
+            // the names of two inks can be somebody's together
+            let inks: str = ""
+            for i in 0..doc.objs.array_len(h) {
+                let item = doc.item(h, i)
+                if doc.objs.kind(item) == .Name && !is_own_word(doc.objs.bytes(item)) {
+                    inks.push(std.text.from_utf8_lossy(doc.objs.bytes(item)))
+                    inks.push(" ")
+                }
+            }
+            let together = inks.len() > 0 && r.wanted.is_in(std.bytes.of_str(inks).view_of())
+            for i in 0..doc.objs.array_len(h) {
+                let item = doc.objs.item(h, i)
+                if together && doc.objs.kind(doc.resolve(item)) == .Name && !is_own_word(doc.objs.bytes(doc.resolve(item))) {
+                    put(mut out, "/Ink${i + 1}")
+                    continue
+                }
+                if !r.copy_plain(mut doc, item, false, depth + 1, mut out) {
+                    return false
+                }
+            }
+            out.push(']')
+        }
+        .Dict => {
+            put(mut out, "<<")
+            if !r.copy_entries(mut doc, h, named, depth, mut out) {
+                return false
+            }
+            put(mut out, ">>")
+        }
+        .Stream => return false
+        .Ref => {
+            if r.plain.lookup(node.a) is .Some(known) {
+                if known == 0 {
+                    return false
+                }
+                put_ref(mut out, known)
+                return true
+            }
+            let target = doc.resolve(h)
+            let kind = doc.objs.kind(target)
+            if kind != .Stream && kind != .Dict && kind != .Array {
+                return r.copy_plain(mut doc, target, named, depth + 1, mut out)
+            }
+            // a value that leads to itself is none
+            r.plain.insert(node.a, 0)
+            let body: Vec<u8> = []
+            let number: u32 = 0
+            if kind == .Stream {
+                if !r.copy_entries(mut doc, target, false, depth, mut body) {
+                    return false
+                }
+                let read = doc.decode_stream(target, doc.limits.stream)
+                if read.status != 0 {
+                    return false
+                }
+                number = r.add_stream_once(body, read.data.view_of(), false)
+            } else {
+                if !r.copy_plain(mut doc, target, named, depth + 1, mut body) {
+                    return false
+                }
+                number = r.add_once(body)
+            }
+            r.plain.insert(node.a, number)
+            put_ref(mut out, number)
+        }
+    }
+    true
+}
+
+@inline(never)
+priv fn Redactor.copy_entries(mut r: Redactor, mut doc: Document, h: u32, named: bool, depth: u64, mut out: Vec<u8>) -> bool {
+    let counts = last_ones(doc.objs, h)
+    for i in 0..counts.len() {
+        let value = doc.objs.dict_value(h, i)
+        let target = doc.resolve(value)
+        if doc.objs.is_null(target) {
+            // an entry without a value is none
+            continue
+        }
+        let key = doc.objs.dict_key(h, i)
+        if !counts[i] || !(named || is_listed(key, PLAIN_KEYS)) {
+            continue
+        }
+        let inks = !named && (same_bytes(key, "Colorants") || same_bytes(key, "Solidities") || same_bytes(key, "DotGain"))
+        put_name(mut out, key)
+        if !r.copy_plain(mut doc, value, inks, depth + 1, mut out) {
+            return false
+        }
+    }
+    true
+}
+
+/// A value of the resources by its name, copied and named anew. Where one resource is an object its number tells it apart.
+@inline(never)
+priv fn Redactor.plain_name(mut r: Redactor, mut doc: Document, resources: u32, kind: u64, name: [u8], mut names: NewNames, mut line: Vec<u8>) -> bool {
+    let entry = r.resource_of(mut doc, resources, NAME_KINDS[kind], name)
+    if entry == 0 {
+        return false
+    }
+    let value: Vec<u8> = []
+    if !r.copy_plain(mut doc, entry, false, 0, mut value) {
+        r.unread += 1
+        return false
+    }
+    names.put(kind, std.hash.xxh64(value.view_of(), 3), value.view_of(), mut line)
+    true
+}
+
+/// Names of colour spaces that are no resources.
+const OWN_SPACES: str = "DeviceGray DeviceRGB DeviceCMYK Pattern"
+
+pub fn Redactor.space_name(mut r: Redactor, mut doc: Document, resources: u32, name: Vec<u8>, mut names: NewNames, mut line: Vec<u8>) -> bool {
+    if is_listed(name.view_of(), OWN_SPACES) {
+        put_name(mut line, name.view_of())
+        return true
+    }
+    r.plain_name(mut doc, resources, NAME_SPACE, name.view_of(), mut names, mut line)
+}
+
+/// What the colours of the device are on this page, when its resources say so.
+pub fn Redactor.default_spaces(mut r: Redactor, mut doc: Document, resources: u32, mut out: Vec<u8>) {
+    let spaces = doc.get(doc.resolve(resources), "ColorSpace")
+    for key in ["DefaultGray", "DefaultRGB", "DefaultCMYK"] {
+        let h = doc.objs.lookup(spaces, key)
+        let value: Vec<u8> = []
+        if h != 0 && r.copy_plain(mut doc, h, false, 0, mut value) {
+            put_key(mut out, key)
+            put_value(mut out, value.view_of())
+        }
+    }
+}
+
+pub fn Redactor.shading_name(mut r: Redactor, mut doc: Document, resources: u32, name: Vec<u8>, mut names: NewNames, mut line: Vec<u8>) -> bool {
+    r.plain_name(mut doc, resources, NAME_SHADING, name.view_of(), mut names, mut line)
+}
+
+/// Whether a shading can carry a drawing: a mesh, or a function of two numbers, which can be a picture. Those that run from
+/// one place to another cannot.
+priv fn shading_draws(mut doc: Document, shading: u32) -> bool {
+    let kind = doc.get_int(shading, "ShadingType") ?? 0
+    kind != 2 && kind != 3
+}
+
+@inline(never)
+pub fn Redactor.is_drawn_shading(mut r: Redactor, mut doc: Document, resources: u32, name: Vec<u8>) -> bool {
+    let entry = r.resource_of(mut doc, resources, "Shading", name.view_of())
+    shading_draws(mut doc, doc.resolve(entry))
+}
+
+/// Which tiles of a pattern a box of the page meets: the first and the last across, and up.
+@inline(never)
+priv fn tiles_of(back: Matrix, g: PageGeometry, cell: Box4, wide: f64, high: f64, b: Box4) -> (f64, f64, f64, f64) {
+    let up = g.height + g.y_shift
+    let p = at_matrix(back, b.x0 - g.x_shift, up - b.y0)
+    let q = at_matrix(back, b.x1 - g.x_shift, up - b.y0)
+    let t = at_matrix(back, b.x0 - g.x_shift, up - b.y1)
+    let u = at_matrix(back, b.x1 - g.x_shift, up - b.y1)
+    let first = std.f64.floor((min4(p.x, q.x, t.x, u.x) - cell.x1) / wide) + 1.0
+    let last = std.f64.ceil((max4(p.x, q.x, t.x, u.x) - cell.x0) / wide) - 1.0
+    let low = std.f64.floor((min4(p.y, q.y, t.y, u.y) - cell.y1) / high) + 1.0
+    let top = std.f64.ceil((max4(p.y, q.y, t.y, u.y) - cell.y0) / high) - 1.0
+    (first, last, low, top)
+}
+
+/// The areas of a page as they lie on the first cell of a pattern; none when it is drawn more than some times, for then what
+/// is in it stands beside the area as well. `place` leads from the pattern to the page.
+@inline(never)
+pub fn areas_in_cell(mut doc: Document, object: u32, place: Matrix, g: PageGeometry, areas: Vec<Box4>) -> Option<Vec<Box4>> {
+    let out: Vec<Box4> = []
+    let .Some(back) = place.inverse() else { return .Some(out) }
+    let sides = doc.get(object, "BBox")
+    let .Some(cell) = rectangle(mut doc, sides) else { return .None }
+    let wide = std.f64.abs(doc.get_number(object, "XStep") ?? 0.0)
+    let high = std.f64.abs(doc.get_number(object, "YStep") ?? 0.0)
+    wide = if wide > 0.001 { wide } else { cell.x1 - cell.x0 }
+    high = if high > 0.001 { high } else { cell.y1 - cell.y0 }
+    if wide <= 0.001 || high <= 0.001 {
+        return .None
+    }
+    let all = tiles_of(back, g, cell, wide, high, Box4 { x0: 0.0, y0: 0.0, x1: g.width, y1: g.height })
+    if (all.1 - all.0 + 1.0) * (all.3 - all.2 + 1.0) > MOST_TILES {
+        return .None
+    }
+    for a in areas {
+        let c = tiles_of(back, g, cell, wide, high, a)
+        let i = c.0
+        while i <= c.1 {
+            let j = c.2
+            while j <= c.3 {
+                let dx = i * wide * place.a + j * high * place.c
+                let dy = i * wide * place.b + j * high * place.d
+                out.push(Box4 { x0: a.x0 - dx, y0: a.y0 + dy, x1: a.x1 - dx, y1: a.y1 + dy })
+                j += 1.0
+            }
+            i += 1.0
+        }
+    }
+    .Some(out)
+}
+
+/// A pattern that a page shows so often or less can be a picture of its own; one that it shows more often is a ground.
+const MOST_TILES: f64 = 4.0
+
+/// A pattern: a shading, or a drawing that repeats, on content that begins with the matrix `base`. `drawn` tells that what an area covers
+/// of it could not be taken out: then what is painted with it goes.
+pub fn Redactor.pattern_name(mut r: Redactor, mut doc: Document, mut store: FontStore, resources: u32, name: Vec<u8>, base: Matrix, s: Scene, given: Vec<Box4>, mut names: NewNames, mut line: Vec<u8>, mut drawn: bool) -> bool {
+    let entry = r.resource_of(mut doc, resources, "Pattern", name.view_of())
+    let object = doc.resolve(entry)
+    if doc.objs.dict_of(object) == 0 {
+        return false
+    }
+    let number: u32 = 0
+    let tiling = doc.objs.kind(object) == .Stream
+    let own = doc.get(object, "Matrix")
+    let place = (doc.matrix(own) ?? Matrix.identity()).then(base)
+    let areas: Vec<Box4> = []
+    if given.len() > 0 {
+        if !tiling {
+            let shading = doc.get(object, "Shading")
+            drawn = shading_draws(mut doc, shading)
+        } else if areas_in_cell(mut doc, object, place, s.page.geometry, given) is .Some(list) {
+            areas = list
+        } else {
+            drawn = true
+        }
+    }
+    if areas.len() == 0 && r.patterns.lookup(object) is .Some(known) {
+        number = known
+    } else {
+        if areas.len() == 0 {
+            r.patterns.insert(object, 0)
+        }
+        let body: Vec<u8> = []
+        if tiling {
+            put(mut body, "/Type/Pattern/PatternType 1")
+            for key in ["PaintType", "TilingType"] {
+                put_key(mut body, key)
+                put_int(mut body, std.num.clamp(doc.get_int(object, key) ?? 1, 1, 3))
+            }
+            r.box_entry(mut doc, object, "BBox", mut body)
+            r.numbers_entry(mut doc, object, "Matrix", 6, mut body)
+            for key in ["XStep", "YStep"] {
+                if doc.get_number(object, key) is .Some(v) {
+                    put_key(mut body, key)
+                    put_number(mut body, v)
+                }
+            }
+            let clean = false
+            // the matrix of a pattern leads to the page, where that of a form leads to what draws it
+            number = r.aside(mut doc, mut store, object, resources, if areas.len() > 0 { .Some((base, s.page.geometry, areas.clone())) } else { .None }, mut body, mut clean)
+        } else {
+            put(mut body, "<</Type/Pattern/PatternType 2/Shading")
+            let shading = doc.objs.lookup(object, "Shading")
+            if r.copy_plain(mut doc, shading, false, 0, mut body) {
+                r.numbers_entry(mut doc, object, "Matrix", 6, mut body)
+                put(mut body, ">>")
+                number = r.add_once(body)
+            } else {
+                r.unread += 1
+            }
+        }
+        if areas.len() == 0 {
+            r.patterns.insert(object, number)
+        }
+    }
+    if number == 0 {
+        return false
+    }
+    let value: Vec<u8> = []
+    put_ref(mut value, number)
+    names.put(NAME_PATTERN, number.to_u64(), value.view_of(), mut line)
+    true
+}
+
+/// `key` with as many numbers as it has to have, when it does.
+@inline(never)
+pub fn Redactor.numbers_entry(mut r: Redactor, mut doc: Document, dict: u32, key: str, count: u64, mut out: Vec<u8>) {
+    let list = doc.get(dict, key)
+    if doc.objs.array_len(list) != count {
+        return
+    }
+    let body: Vec<u8> = []
+    for i in 0..count {
+        let .Some(v) = doc.objs.number(doc.item(list, i)) else { return }
+        put_number(mut body, v)
+    }
+    put_key(mut out, key)
+    out.push('[')
+    out.push_bytes(body.view_of())
+    out.push(']')
+}
+
+@inline(never)
+pub fn Redactor.box_entry(mut r: Redactor, mut doc: Document, dict: u32, key: str, mut out: Vec<u8>) {
+    r.numbers_entry(mut doc, dict, key, 4, mut out)
+}
+
+/// The box of a form. One that is as wide as a line that was set anew is as wide as that is now. `m` leads from the form to the page.
+@inline(never)
+priv fn Redactor.fitted_entry(mut r: Redactor, mut doc: Document, form: u32, s: Scene, m: Matrix, mut out: Vec<u8>) {
+    let sides = doc.get(form, "BBox")
+    if s.plan.bands.len() > 0 && rectangle(mut doc, sides) is .Some(b) && m.inverse() is .Some(back) && std.f64.abs(m.b) + std.f64.abs(m.c) < 0.0001 {
+        let g = s.page.geometry
+        let up = g.height + g.y_shift
+        let p = at_matrix(m, b.x0, b.y0)
+        let q = at_matrix(m, b.x1, b.y1)
+        let box = g.output(std.f64.min(p.x, q.x), std.f64.min(p.y, q.y), std.f64.max(p.x, q.x), std.f64.max(p.y, q.y))
+        if box_around(s.page, s.plan, box) is .Some(new) {
+            let t = at_matrix(back, new.x0 - g.x_shift, up - new.y0)
+            let u = at_matrix(back, new.x1 - g.x_shift, up - new.y1)
+            put_sides(mut out, "BBox", Box4 { x0: fine(std.f64.min(t.x, u.x)), y0: fine(std.f64.min(t.y, u.y)), x1: fine(std.f64.max(t.x, u.x)), y1: fine(std.f64.max(t.y, u.y)) })
+            return
+        }
+    }
+    r.box_entry(mut doc, form, "BBox", mut out)
+}
+
+/// The group of a page or form: how it is mixed with what lies under it.
+@inline(never)
+pub fn Redactor.group_entry(mut r: Redactor, mut doc: Document, dict: u32, mut out: Vec<u8>) {
+    let group = doc.get(dict, "Group")
+    if !doc.objs.is_name(doc.get(group, "S"), "Transparency") {
+        return
+    }
+    put(mut out, "/Group<</S/Transparency")
+    for key in ["I", "K"] {
+        if doc.objs.boolean(doc.get(group, key)) ?? false {
+            put_key(mut out, key)
+            put(mut out, " true")
+        }
+    }
+    let space = doc.objs.lookup(group, "CS")
+    let value: Vec<u8> = []
+    if space != 0 && r.copy_plain(mut doc, space, false, 0, mut value) {
+        put(mut out, "/CS")
+        put_value(mut out, value.view_of())
+    }
+    put(mut out, ">>")
+}
+
+/// The entries of a graphics state that say how to draw, but for its font and mask.
+const STATE_KEYS: str = "LW LC LJ ML D RI OP op OPM BG BG2 UCR UCR2 TR TR2 HT FL SM SA BM CA ca AIS TK UseBlackPtComp"
+
+pub fn Redactor.state_name(mut r: Redactor, mut doc: Document, mut store: FontStore, resources: u32, name: Vec<u8>, ctm: Matrix, scene: Scene, areas: Vec<Box4>, mut names: NewNames, mut line: Vec<u8>, mut size: Option<f64>, mut masks: bool) -> bool {
+    let entry = r.resource_of(mut doc, resources, "ExtGState", name.view_of())
+    let dict = doc.resolve(entry)
+    if doc.objs.kind(dict) != .Dict {
+        return false
+    }
+    // a mask lies where it was chosen
+    let key: u64 = dict.to_u64()
+    if doc.objs.kind(doc.get(dict, "SMask")) == .Dict {
+        // what goes from it depends on that place, on the page and on what goes there, and on the resources that it may borrow
+        let g = scene.page.geometry
+        let parts: Vec<u8> = []
+        put_ref(mut parts, dict)
+        put_ref(mut parts, resources)
+        for v in [ctm.a, ctm.b, ctm.c, ctm.d, ctm.e, ctm.f, g.width, g.height, g.x_shift, g.y_shift] {
+            put_number(mut parts, fine(v))
+        }
+        for a in areas {
+            for v in [a.x0, a.y0, a.x1, a.y1] {
+                put_number(mut parts, fine(v))
+            }
+        }
+        if seen_through(scene.page, doc.get(doc.get(dict, "SMask"), "G"), ctm) is .Some(w) {
+            put(mut parts, "/W")
+            for v in [w.x0, w.y0, w.x1, w.y1] {
+                put_number(mut parts, fine(v))
+            }
+        }
+        key = std.hash.xxh64(parts.view_of(), 8) | 0x8000000000000000
+    }
+    if !r.states.contains(key) {
+        let value: Vec<u8> = []
+        let s = StateUse { value: [], size: .None, masks: false }
+        put(mut value, "<<")
+        for key in STATE_KEYS.split(" ") {
+            let h = doc.objs.lookup(dict, key)
+            let one: Vec<u8> = []
+            if h != 0 && !doc.objs.is_null(doc.resolve(h)) && r.copy_plain(mut doc, h, false, 0, mut one) {
+                put_key(mut value, key)
+                put_value(mut value, one.view_of())
+            }
+        }
+        let pair = doc.get(dict, "Font")
+        if doc.objs.array_len(pair) == 2 {
+            s.size = doc.objs.number(doc.item(pair, 1))
+        }
+        let mask = doc.get(dict, "SMask")
+        if doc.objs.kind(mask) == .Name {
+            put(mut value, "/SMask/None")
+        } else if doc.objs.kind(mask) == .Dict {
+            let group = doc.get(mask, "G")
+            let number = if doc.objs.kind(group) == .Stream { r.mask_group(mut doc, mut store, group, resources, ctm, scene, areas) } else { 0 }
+            if number != 0 {
+                s.masks = true
+                put(mut value, "/SMask<</S")
+                put(mut value, if doc.objs.is_name(doc.get(mask, "S"), "Luminosity") { "/Luminosity/G" } else { "/Alpha/G" })
+                put_ref(mut value, number)
+                for key in ["BC", "TR"] {
+                    let h = doc.objs.lookup(mask, key)
+                    let one: Vec<u8> = []
+                    if h != 0 && r.copy_plain(mut doc, h, false, 0, mut one) {
+                        put_key(mut value, key)
+                        put_value(mut value, one.view_of())
+                    }
+                }
+                put(mut value, ">>")
+            }
+        }
+        put(mut value, ">>")
+        s.value = value
+        r.states.insert(key, s)
+    }
+    if r.states.get_view(key) is .Some(s) {
+        size = s.size
+        masks = s.masks
+        // one that says nothing any more
+        if s.value.len() <= 4 {
+            return false
+        }
+        names.put(NAME_STATE, std.hash.xxh64(s.value.view_of(), 4), s.value.view_of(), mut line)
+        return true
+    }
+    false
+}
+
+/// The box in which a page paints through a mask that it chooses at `ctm`; none when that is not known.
+@inline(never)
+priv fn seen_through(page: PageContent, group: u32, ctm: Matrix) -> Option<Box4> {
+    let out: Option<Box4> = .None
+    let known = false
+    for a in page.asides {
+        let m = a.matrix
+        if a.object == group && !a.pattern && std.f64.abs(m.a - ctm.a) + std.f64.abs(m.b - ctm.b) + std.f64.abs(m.c - ctm.c) + std.f64.abs(m.d - ctm.d) + std.f64.abs(m.e - ctm.e) + std.f64.abs(m.f - ctm.f) < 0.001 {
+            known = true
+            if a.seen is .Some(b) {
+                out = .Some(if out is .Some(old) { union_of(old, b) } else { b })
+            }
+        }
+    }
+    if known { .Some(out ?? Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }) } else { .None }
+}
+
+/// The group of a mask. It is read where it lies on the page, so that the same goes from it as from the page.
+priv fn Redactor.mask_group(mut r: Redactor, mut doc: Document, mut store: FontStore, group: u32, resources: u32, ctm: Matrix, scene: Scene, areas: Vec<Box4>) -> u32 {
+    // "clean" says that nothing goes from it on a page without areas: with them it is looked at where it lies
+    let seen = seen_through(scene.page, group, ctm)
+    if areas.len() == 0 && !r.dry && r.clean_masks.lookup(group) is .Some(known) {
+        return known
+    }
+    let body: Vec<u8> = []
+    put(mut body, "/Type/XObject/Subtype/Form")
+    r.box_entry(mut doc, group, "BBox", mut body)
+    r.numbers_entry(mut doc, group, "Matrix", 6, mut body)
+    r.group_entry(mut doc, group, mut body)
+    let clean = false
+    let window = r.window
+    r.window = seen
+    let number = r.aside(mut doc, mut store, group, resources, .Some((ctm, scene.page.geometry, areas.clone())), mut body, mut clean)
+    r.window = window
+    if clean {
+        r.clean_masks.insert(group, number)
+    }
+    number
+}
+
+// ---- Layers ----
+
+const LAYER_EVENTS: [str; 3] = ["View", "Print", "Export"]
+const LAYER_STATES: [str; 3] = ["ViewState", "PrintState", "ExportState"]
+
+/// The number of a layer or of a set of layers in the new file; 0 for anything else.
+@inline(never)
+pub fn Redactor.layer(mut r: Redactor, mut doc: Document, h: u32) -> u32 {
+    let group = doc.resolve(h)
+    if doc.objs.kind(group) != .Dict {
+        return 0
+    }
+    if !doc.objs.is_name(doc.get(group, "Type"), "OCMD") {
+        if r.layer_at.lookup(group) is .Some(known) {
+            return known
+        }
+        if r.layers.len() >= MAX_LAYERS {
+            return 0
+        }
+        let number = r.w.reserve()
+        r.layers.push((group, number))
+        r.layer_at.insert(group, number)
+        let body: Vec<u8> = []
+        put(mut body, "<</Type/OCG/Name")
+        let name = whole_text(doc.objs.bytes(doc.get(group, "Name")))
+        put_text(mut body, r.clean_text(name))
+        // some are only for the screen or only for paper
+        let usage = doc.get(group, "Usage")
+        let states: Vec<u8> = []
+        for k in 0u64..3 {
+            let state = doc.get(doc.get(usage, LAYER_EVENTS[k]), LAYER_STATES[k])
+            if is_listed(doc.objs.bytes(state), "ON OFF") {
+                put_key(mut states, LAYER_EVENTS[k])
+                put(mut states, "<<")
+                put_key(mut states, LAYER_STATES[k])
+                put_name(mut states, doc.objs.bytes(state))
+                put(mut states, ">>")
+            }
+        }
+        if states.len() > 0 {
+            put(mut body, "/Usage<<")
+            body.push_bytes(states.view_of())
+            put(mut body, ">>")
+        }
+        put(mut body, ">>")
+        if !r.dry {
+            r.w.add(number, body.view_of())
+        }
+        return number
+    }
+    if r.layer_sets.lookup(group) is .Some(known) {
+        return known
+    }
+    if r.layer_depth >= MAX_LAYER_DEPTH {
+        return 0
+    }
+    // a set that has itself in it has nothing there
+    r.layer_sets.insert(group, 0)
+    r.layer_depth += 1
+    let body: Vec<u8> = []
+    put(mut body, "<</Type/OCMD/OCGs[")
+    let groups = doc.get(group, "OCGs")
+    if doc.objs.kind(groups) == .Array {
+        // many sets can share one long list, and a list can say the same layer again and again
+        let count = std.num.min(doc.objs.array_len(groups), 10_000)
+        let said: Map<u32, bool> = []
+        for i in 0..(if doc.spend(count) { count } else { 0 }) {
+            let one = r.layer(mut doc, doc.objs.item(groups, i))
+            if one != 0 && !said.contains(one) {
+                said.insert(one, true)
+                put_ref(mut body, one)
+            }
+        }
+    } else {
+        let one = r.layer(mut doc, groups)
+        if one != 0 {
+            put_ref(mut body, one)
+        }
+    }
+    put(mut body, "]")
+    let policy = doc.get(group, "P")
+    if is_listed(doc.objs.bytes(policy), "AllOn AnyOn AnyOff AllOff") {
+        put(mut body, "/P")
+        put_name(mut body, doc.objs.bytes(policy))
+    }
+    let expression = doc.get(group, "VE")
+    if doc.objs.array_len(expression) > 0 {
+        put(mut body, "/VE")
+        r.layer_rule(mut doc, expression, 0, mut body)
+    }
+    put(mut body, ">>")
+    let number = r.add_once(body)
+    r.layer_depth -= 1
+    r.layer_sets.insert(group, number)
+    number
+}
+
+@inline(never)
+priv fn Redactor.layer_rule(mut r: Redactor, mut doc: Document, h: u32, depth: u64, mut out: Vec<u8>) {
+    out.push('[')
+    let word = doc.item(h, 0)
+    put(mut out, if doc.objs.is_name(word, "Not") { "/Not" } else if doc.objs.is_name(word, "Or") { "/Or" } else { "/And" })
+    for i in 1..std.num.min(doc.objs.array_len(h), 1000) {
+        let item = doc.objs.item(h, i)
+        let one = doc.resolve(item)
+        if doc.objs.kind(one) == .Array {
+            if depth < MAX_LAYER_DEPTH {
+                r.layer_rule(mut doc, one, depth + 1, mut out)
+            }
+        } else {
+            let number = r.layer(mut doc, item)
+            if number != 0 {
+                put_ref(mut out, number)
+            }
+        }
+    }
+    out.push(']')
+}
+
+/// A resource by its name, looked for once: a stream can name the same one a million times, among as many others.
+@inline(never)
+pub fn Redactor.resource_of(mut r: Redactor, mut doc: Document, resources: u32, category: str, name: [u8]) -> u32 {
+    let key = std.hash.xxh64(name, resources.to_u64() << 8 | category.byte(0).to_u64() ^ category.len() << 4)
+    if r.found.lookup(key) is .Some(known) {
+        return known
+    }
+    let h = resource(mut doc, resources, category, name)
+    r.found.insert(key, h)
+    h
+}
+
+/// The number of the layer that a stream names; 0 for anything else.
+pub fn Redactor.layer_named(mut r: Redactor, mut doc: Document, resources: u32, name: Vec<u8>) -> u32 {
+    let entry = r.resource_of(mut doc, resources, "Properties", name.view_of())
+    r.layer(mut doc, entry)
+}
+
+/// `/OC` of a form, picture or annotation.
+@inline(never)
+pub fn Redactor.layer_entry(mut r: Redactor, mut doc: Document, dict: u32, mut out: Vec<u8>) {
+    let h = doc.objs.lookup(dict, "OC")
+    let number = if h != 0 { r.layer(mut doc, h) } else { 0 }
+    if number != 0 {
+        put(mut out, "/OC")
+        put_ref(mut out, number)
+    }
+}
+
+// ---- Texts ----
+
+/// A text for a person with marks for what has to go.
+@inline(never)
+pub fn Redactor.clean_text(mut r: Redactor, given: str) -> str {
+    let text = given.clone()
+    if r.strings.get_view(std.hash.xxh64(std.bytes.of_str(given).view_of(), 6)) is .Some(list) {
+        let spans: Vec<(u64, u64)> = []
+        let label: str = ""
+        for s in list {
+            if s.text == given {
+                for one in s.spans {
+                    spans.push(one)
+                }
+                label = s.label.clone()
+            }
+        }
+        text = without_spans(given, spans, label)
+        r.left.texts += 1
+    }
+    if r.wanted.cleaned(text) is .Some(new) {
+        r.left.texts += 1
+        let found: Vec<u64> = []
+        let l = TextLetters {}
+        l.add(std.bytes.of_str(text).view_of(), 0)
+        r.wanted.each(l) { _from, _to, which => found.push(which) }
+        for which in found {
+            r.count_hit(which)
+        }
+        return new
+    }
+    text.clone()
+}
+
+/// `text` without the pieces that a drawing of it lost; an empty one is all of it. `whole` says that all of it goes when one of them is not in it, as
+/// then nobody can tell what the drawing showed.
+@inline(never)
+pub fn Redactor.without_pieces(mut r: Redactor, text: str, pieces: Vec<TextPiece>, whole: bool) -> str {
+    // a long value can have lost the same texts a hundred times: each is looked for once, and all in one go
+    let w = Wanted {}
+    let known: Map<str, bool> = []
+    for p in pieces {
+        if known.contains(p.text) {
+            continue
+        }
+        known.insert(p.text.clone(), true)
+        if w.add(std.bytes.of_str(p.text).view_of(), p.label, 0) {
+            let last = w.texts.len() - 1
+            w.texts[last].anywhere = true
+        } else if p.text.len() == 0 && whole {
+            r.left.texts += 1
+            return p.label.clone()
+        }
+    }
+    if w.texts.len() == 0 {
+        return text.clone()
+    }
+    if whole {
+        let l = TextLetters {}
+        l.add(std.bytes.of_str(text).view_of(), 0)
+        let found: Vec<bool> = Vec.filled(w.texts.len(), false)
+        w.each(l) { _from, _to, which => found[which] = true }
+        for k in 0..found.len() {
+            if !found[k] {
+                r.left.texts += 1
+                return w.texts[k].label.clone()
+            }
+        }
+    }
+    if w.cleaned(text) is .Some(new) {
+        r.left.texts += 1
+        return new
+    }
+    text.clone()
+}
+
+/// `/ActualText` in the properties of marked content, in place or by name.
+pub fn Redactor.actual_text(mut r: Redactor, mut doc: Document, resources: u32, t: Interpreter, value: Operand, data: [u8]) -> Option<str> {
+    let dict: u32 = 0
+    if value.kind == OPERAND_NAME {
+        let entry = r.resource_of(mut doc, resources, "Properties", t.name_at(value))
+        dict = doc.resolve(entry)
+    } else if value.kind == OPERAND_OTHER && value.len > 0 {
+        let parser = Parser.new(value.at.to_u64())
+        dict = parser.value(data, mut doc.objs)
+    }
+    let said = doc.get(dict, "ActualText")
+    if doc.objs.kind(said) == .Text { .Some(whole_text(doc.objs.bytes(said))) } else { .None }
+}
+
+/// Notes the place of a character whose tag said a text that goes.
+@inline(never)
+pub fn Redactor.swallow(mut r: Redactor, mut found: Vec<HideMark>, box: Box4) {
+    let n = found.len()
+    if n > 0 {
+        let b = found[n - 1].box
+        // letters of one line become one mark
+        if std.f64.abs(b.y1 - box.y1) < 0.5 * (box.y1 - box.y0) && box.x0 - b.x1 < box.y1 - box.y0 {
+            found[n - 1].box = union_of(b, box)
+            return
+        }
+    }
+    found.push(HideMark { box, label: "" })
+}
+
+// ---- Forms and other streams ----
+
+/// The decoded content of a stream, as the interpreter reads it.
+@inline(never)
+priv fn content_of(mut doc: Document, h: u32, mut page: PageContent) -> Vec<u8> {
+    let it = new_interpreter(Matrix.identity(), doc.limits)
+    let out: Vec<u8> = []
+    let _ = it.decode(mut doc, h, mut out, mut page)
+    out
+}
+
+/// A form as one drawing of it leaves it. 0 when nothing of it is left.
+pub fn Redactor.form(mut r: Redactor, mut doc: Document, mut store: FontStore, mut s: Scene, visit: u32, entry: u32, object: u32, ctm: Matrix) -> u32 {
+    // what the tags of this page say of its marks holds for this page
+    let clean = s.plan.is_empty() && s.told.len() == 0
+    if clean && r.forms.lookup(object) is .Some(known) {
+        return known
+    }
+    let data = content_of(mut doc, object, mut s.page)
+    let own = doc.get(object, "Matrix")
+    let inner = (doc.matrix(own) ?? Matrix.identity()).then(ctm)
+    let pen = write_visit(mut r, mut doc, mut store, mut s, visit, data.view_of(), inner, false, NewNames {})
+    let number: u32 = 0
+    if pen.drew {
+        let body: Vec<u8> = []
+        put(mut body, "/Type/XObject/Subtype/Form")
+        r.fitted_entry(mut doc, object, s, inner, mut body)
+        r.numbers_entry(mut doc, object, "Matrix", 6, mut body)
+        r.group_entry(mut doc, object, mut body)
+        r.layer_entry(mut doc, object, mut body)
+        put(mut body, "/Resources")
+        pen.names.write(pen.out.view_of(), mut body)
+        number = r.add_content(body, pen.out.view_of())
+    }
+    if clean {
+        r.forms.insert(object, number)
+    }
+    number
+}
+
+/// Reads a stream by itself: a pattern, a mask, a glyph or an appearance.
+@inline(never)
+pub fn read_scene(mut doc: Document, mut store: FontStore, object: u32, resources: u32, ctm: Matrix, geometry: PageGeometry) -> Scene {
+    let page = PageContent.empty(geometry)
+    let it = new_interpreter(ctm, doc.limits)
+    it.traces = true
+    let frames: Vec<Frame> = []
+    let active: Vec<u32> = []
+    it.enter(mut doc, object, resources, mut frames, mut active, mut page)
+    it.run(mut doc, mut store, mut frames, mut active, mut page)
+    Scene { page, trace: std.mem.take(mut it.trace), visits: std.mem.take(mut it.visits) }
+}
+
+/// Writes a stream that is drawn as a part of something else, without the texts that have to go. `body` has the entries of
+/// its dictionary, and gets its resources. `place` tells where it lies, on what page, and which areas of that go, when it is drawn in
+/// one place; `clean` whether nothing went from it and nothing would elsewhere.
+@inline(never)
+priv fn Redactor.aside(mut r: Redactor, mut doc: Document, mut store: FontStore, object: u32, resources: u32, place: Option<(Matrix, PageGeometry, Vec<Box4>)>, mut body: Vec<u8>, mut clean: bool) -> u32 {
+    if r.depth >= MOST_NESTED {
+        r.unread += 1
+        return 0
+    }
+    r.depth += 1
+    let ctm = Matrix.identity()
+    let geometry = page_geometry(Box4 { x0: 0.0, y0: 0.0, x1: 1000.0, y1: 1000.0 }, 0, doc.rules)
+    let areas: Vec<Box4> = []
+    if place is .Some(p) {
+        ctm = p.0
+        geometry = p.1
+        areas = p.2.clone()
+    }
+    let s = read_scene(mut doc, mut store, object, resources, ctm, geometry)
+    r.unify_fonts(mut doc, store, mut s.page)
+    let number: u32 = 0
+    if s.visits.len() > 0 {
+        r.check_scene(mut doc, store, s)
+        let hiding = std.mem.replace(mut r.hiding, if place is .Some(_) { areas.clone() } else { [] })
+        let gone = r.search(mut s, mut doc, store, 0)
+        r.hiding = hiding
+        let any = false
+        for g in gone {
+            any = any || g != 0
+        }
+        r.asides_gone += if any { 1 } else { 0 }
+        clean = !any && areas.len() == 0
+        s.plan = make_plan(s.page, s.trace, gone, r.words_for_marks(), areas, MarkStyle { fixed: place is .None || r.look.fixed })
+        if s.plan.measured || s.plan.kept > 0 {
+            note_page(mut r.measured_on, r.page)
+        }
+        s.index()
+        let data = content_of(mut doc, object, mut s.page)
+        let own = doc.get(object, "Matrix")
+        let matrix = (doc.matrix(own) ?? Matrix.identity()).then(ctm)
+        let pen = write_visit(mut r, mut doc, mut store, mut s, 0, data.view_of(), matrix, false, NewNames {})
+        put(mut body, "/Resources")
+        pen.names.write(pen.out.view_of(), mut body)
+        number = r.add_content(body, pen.out.view_of())
+    } else {
+        r.unread += 1
+    }
+    r.depth -= 1
+    number
+}
+
+/// The words for marks, by the texts that are looked for.
+@inline(never)
+pub fn Redactor.words_for_marks(r: Redactor) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in r.wanted.texts {
+        out.push(if r.look.labels { t.label.clone() } else { "" })
+    }
+    out
+}
+
+/// For each character of a scene the text it belongs to, from 1, or 0. The marks that say one are noted in the scene.
+/// `place` is the page, as the tags name it, or 0.
+@inline(never)
+pub fn Redactor.search(mut r: Redactor, mut s: Scene, mut doc: Document, store: FontStore, place: u32) -> Vec<u32> {
+    // both passes read the same scenes in the same order: where nothing was found in the first, nothing is in the second
+    let turn = r.searches
+    r.searches += 1
+    if r.dry {
+        r.note_hidden(mut doc, s, place != 0)
+    }
+    // told apart by what they say, not by their turn alone
+    let own = std.hash.xxh64(s.page.text.view_of(), place.to_u64()) | 1
+    if !r.dry && turn < r.nothing_in.len() && r.nothing_in[turn] == own {
+        return Vec.filled(s.page.chars.len(), 0u32)
+    }
+    if has_too_many_letters(s.page) {
+        if r.problem is .None {
+            r.problem = .Some(too_many_letters())
+        }
+        r.last_lines = LineRuns {}
+        r.last_texts = PageTexts {}
+        return Vec.filled(s.page.chars.len(), 0u32)
+    }
+    let lines = line_runs(s.page.chars.view_of())
+    let orders = page_orders(s.page, lines)
+    orders.read(s.page)
+    let spans = said_spans(s.page, r.tags, place)
+    let whole = true
+    let readings = readings_of(s.page, spans, mut r.looks, mut doc, store, mut whole)
+    if !whole && r.problem is .None {
+        r.problem = .Some(PdfError.new(.LimitExceeded, "the marks in this file say more than is read, so nobody can say what is in the rest"))
+    }
+    let told: Vec<u32> = []
+    let out = r.wanted.on_readings(s.page, orders, spans, readings, mut told)
+    take_hanging(s.page, orders, mut out)
+    if r.dry && r.wanted.short_cuts(s.page, orders) > 0 {
+        note_page(mut r.cut_on, r.page)
+    }
+    if r.dry && !r.shorts && r.wanted.people.len() > 0 {
+        r.shorts = r.wanted.has_short(s.page, orders)
+    }
+    let any = false
+    for k in 0..spans.len() {
+        if told[k] != 0 {
+            any = true
+            let letters = false
+            for range in spans[k].ranges {
+                letters = letters || range.1 > range.0
+            }
+            if !letters {
+                r.count_hit(told[k].to_u64() - 1)
+            }
+            for m in spans[k].marks {
+                s.told.insert(m.0.to_u64() << 32 | m.1.to_u64(), letters)
+            }
+        }
+    }
+    r.last_readings = readings
+    if r.dry {
+        for v in out {
+            any = any || v != 0
+        }
+        // what it says, as a number, or 0 when something was found
+        r.nothing_in.push(if any { 0 } else { own })
+        if any && place != 0 {
+            // halves of a name over the end of a page go by their places
+            let gone = out.clone()
+            for i in 0..(if r.halves_here.len() > 0 { s.page.chars.len() } else { 0 }) {
+                let c = s.page.chars[i]
+                let (x, y) = ((c.x0 + c.x1) * 0.5, (c.top + c.bottom) * 0.5)
+                for b in r.halves_here {
+                    if x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1 {
+                        gone[i] = GONE_WHOLE
+                    }
+                }
+            }
+            for source in r.wanted.near_taken(s.page, orders, gone) {
+                r.near.push((DOUBT_NEAR, source, r.page + 1))
+            }
+            for source in r.wanted.seconds_on(s.page, orders) {
+                r.near.push((DOUBT_SECOND, source, r.page + 1))
+            }
+            for _ in r.wanted.further_on(s.page, orders) {
+                r.further.push(r.page)
+            }
+            r.count_dense(s.page, lines, out)
+        }
+        r.last_lines = move lines
+        r.last_texts = std.mem.replace(mut orders.texts, PageTexts {})
+    }
+    let found = false
+    for v in out {
+        if v != 0 {
+            r.count_hit(v.to_u64() - 1)
+            found = true
+        }
+    }
+    if found {
+        r.wanted.note_covered(s.page, orders, out, mut r.hits)
+    }
+    out
+}
+
+/// Counts short names in scripts without blanks that have other signs right beside them: `李明` in `李明华` is somebody else.
+@inline(never)
+priv fn Redactor.count_dense(mut r: Redactor, page: PageContent, lines: LineRuns, out: Vec<u32>) {
+    for one in lines.runs {
+        let k = one.from.to_u64()
+        while k < one.to.to_u64() {
+            let v = out[lines.members[k].to_u64()]
+            let from = k
+            k += 1
+            while k < one.to.to_u64() && out[lines.members[k].to_u64()] == v {
+                k += 1
+            }
+            if v == 0 || k - from > 2 {
+                continue
+            }
+            let beside = from > one.from.to_u64() && is_dense_sign(page, lines.members[from - 1].to_u64()) || k < one.to.to_u64() && is_dense_sign(page, lines.members[k].to_u64())
+            if beside && is_dense_sign(page, lines.members[from].to_u64()) {
+                r.dense += 1
+                note_page(mut r.dense_on, r.page)
+            }
+        }
+    }
+}
+
+@inline(never)
+priv fn Redactor.count_hit(mut r: Redactor, text: u64) {
+    while r.hits.len() < r.wanted.texts.len() {
+        r.hits.push(0)
+    }
+    r.hits[text] += 1
+}
+
+/// Fewer letters than this that nobody can read are no page that nobody can read.
+const LEAST_DARK: u64 = 20
+
+/// Notes what could not be read of a scene: nobody can say whether it is clean.
+@inline(never)
+pub fn Redactor.check_scene(mut r: Redactor, mut doc: Document, store: FontStore, s: Scene) {
+    if r.problem is .None {
+        if s.page.failed is .Some(e) {
+            r.problem = .Some(e.clone())
+        } else if s.page.limit {
+            r.problem = .Some(PdfError.new(.LimitExceeded, "the content of this file is more than is read, so nobody can say what is in the rest"))
+        }
+    }
+    if s.page.damaged || s.page.unknown_cmap {
+        r.unread += 1
+    }
+    let unnamed = r.looks.unnamed(s.page, mut doc, store, if r.dry { .Some(r.page) } else { .None })
+    if r.dry {
+        r.looks.tally(s.page, store, r.page)
+    }
+    if unnamed > 0 {
+        r.nameless += unnamed
+        if r.nameless_on.len() == 0 || r.nameless_on[r.nameless_on.len() - 1] != r.page + 1 {
+            r.nameless_on.push(r.page + 1)
+        }
+        let letters: u64 = 0
+        for i in 0..s.page.chars.len() {
+            letters += if is_blank(char_text(s.page, i)) { 0 } else { 1 }
+        }
+        if 2 * unnamed >= letters && unnamed >= LEAST_DARK {
+            note_page(mut r.dark_on, r.page)
+        }
+    }
+}

@@ -82,6 +82,8 @@ COMMANDS = [
     ["links"],
     ["read"],
     ["read", "--find", "word|line 3"],
+    ["pii", "--profile", "hipaa", "--sure", "low", "--text", "word line"],
+    ["redact", "--text", "word line", "--area", "1:0,0,300,300", "--dry-run"],
 ]
 PICTURE_COMMANDS = [["inspect", "--look"], ["inspect", "--look"], ["inspect", "--look"], ["read"], ["inspect"]]
 DRAWN_COMMANDS = [
@@ -1325,7 +1327,7 @@ def worker(arguments) -> tuple[int, list, float, int, collections.Counter]:
         path.write_bytes(make_case(docs, seed, i))
         files.append(str(path))
     base = [*command, "--jsonl"]
-    if command[0] == "read":
+    if command[0] in ("read", "redact"):
         # one file at a time, and no records
         out = pathlib.Path(keep) / f"out-{os.getpid()}"
         fails, slowest, most, codes = [], 0.0, 0, collections.Counter()
