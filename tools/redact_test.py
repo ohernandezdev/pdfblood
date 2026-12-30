@@ -1230,6 +1230,22 @@ def test_one_search():
     both_ways("one search: names of a mail", ["Quillon Vexmoor", "Brisa Talmoor", "Ottavian Zedwick"], ("Quillon Vexmoor", "Talmoor", "Zedwick"), ("Vexmoor, Maren",))
 
 
+def test_cases_of_letters():
+    """A list in capitals, small letters or both, with a comma or without, and the paper in each of them; and a text that is the same word twice."""
+    for given in ("Quillon Vexmoor", "QUILLON VEXMOOR", "quillon vexmoor", "Vexmoor, Quillon", "VEXMOOR, QUILLON"):
+        for shown in ("Quillon Vexmoor", "QUILLON VEXMOOR", "quillon vexmoor"):
+            paper([(72, 700, 11, f"it was said by {shown}, as nobody knew"), (72, 686, 11, "and that was all")])
+            both_ways(f"cases of letters: {given}, {shown}", [given], (shown,), ("as nobody knew",))
+    for twice in ("test test", "Quillon Quillon"):
+        paper([(72, 700, 11, f"Hello, {twice}. Then he went")])
+        both_ways(f"cases of letters: {twice}", [twice], (twice,), ("Then he went",))
+    # behind a wide gap in a line of running text, over its end, and in centred lines
+    paper([(56, 700, 10, "that the officials filed in their"), (260, 700, 10, "offices and nobody came. Quillon"), (56, 687, 10, "Vexmoor sat down, and the clerk went on to read the letter"), (56, 674, 10, "and so on until the noon of that day came")])
+    both_ways("cases of letters: behind a wide gap", ["Quillon Vexmoor"], ("Quillon", "Vexmoor"), ("sat down",))
+    paper([(180, 700, 11, "In the matter of the estate of Quillon"), (230, 686, 11, "Vexmoor, deceased"), (72, 600, 11, "and that was all")])
+    both_ways("cases of letters: centred", ["Quillon Vexmoor"], ("Quillon", "Vexmoor"), ("deceased",))
+
+
 def test_forms_side_by_side():
     """Forms of two people beside each other: the parts of one go, and those of two others stay and are told."""
     row = lambda y, *cells: [(56 + 244 * k, y, 10, t) for k, t in enumerate(cells)]

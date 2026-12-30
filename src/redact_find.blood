@@ -836,7 +836,7 @@ pub fn Wanted.each_place(w: Wanted, l: TextLetters, inside: bool, each: (u64, u6
                     continue
                 }
                 if same && whole {
-                    if !inside && w.people_of.contains(index) && !w.is_stacked_name(l, i, to, index) {
+                    if !inside && w.people_of.contains(index) && !w.plain_names.contains(index) && !w.is_stacked_name(l, i, to, index) {
                         // `Vexmoor, Quillon B` is not the Quillon A of the list: the search for people says so
                         continue
                     }
@@ -1064,6 +1064,8 @@ pub struct PageOrders {
     turned: bool = false
     /// The text of each size in the order in which it is read, for the ends of the page.
     texts: PageTexts = PageTexts {}
+    /// The characters that are in one of the lists from `flows` on: of the others nobody else says what goes on behind them.
+    known: Vec<bool> = []
     /// The letters of each, once they are read.
     letters: Vec<TextLetters> = []
 }
@@ -1094,7 +1096,25 @@ pub fn PageOrders.read(mut o: PageOrders, page: PageContent) {
         let list = o.lists[k]
         let l = TextLetters { flows: k >= o.flows }
         order_letters(page, list, mut l)
+        o.join_unknown(k, mut l)
         o.letters.push(l)
+    }
+}
+
+/// Another part of the page parts a name only where the text is known to go on in another place: small print can be in none of the orders of the text.
+@inline(never)
+priv fn PageOrders.join_unknown(o: PageOrders, which: u64, mut l: TextLetters) {
+    if which >= o.flows {
+        return
+    }
+    let list = o.lists[which]
+    for k in 0..l.codes.len() {
+        if l.marks[k] & SIGN_PIECE != 0 {
+            let i = list[l.owners[k].to_u64()]
+            if i >= MARK_PIECE || i.to_u64() >= o.known.len() || !o.known[i.to_u64()] {
+                l.marks[k] = l.marks[k] & ~SIGN_PIECE
+            }
+        }
     }
 }
 
@@ -1106,6 +1126,7 @@ pub fn PageOrders.letters_of(o: PageOrders, page: PageContent, which: u64, mut l
     } else {
         l.flows = which >= o.flows
         order_letters(page, o.lists[which], mut l)
+        o.join_unknown(which, mut l)
         l.flows = false
     }
 }
@@ -1393,12 +1414,17 @@ pub fn marked_orders(page: PageContent, lines: LineRuns, marks: Vec<Box4>) -> Pa
     }
     out.flows = out.lists.len()
     out.turned = turns
+    out.known = Vec.filled(chars.len(), false)
     out.texts = texts_of_page(page, with_gutters(cells, false, marks))
     for k in 0..std.num.min(out.texts.list.len(), MOST_FLOWS) {
+        // also where it is the order across the page: that one parts what stands behind a wide gap, and this one knows that the text goes on
         let list = out.texts.list[k].1
-        if turns || list.len() < lines.members.len() || list.contains(NEXT_PIECE) {
-            out.lists.push(if turns { from_the_right(page, list) } else { list.clone() })
+        for i in list {
+            if i < MARK_PIECE {
+                out.known[i.to_u64()] = true
+            }
         }
+        out.lists.push(if turns { from_the_right(page, list) } else { list.clone() })
     }
     out
 }
@@ -1765,6 +1791,24 @@ const NARROW_BLANK: f64 = 0.09
 /// A gap from here on, in sizes, is one between cells, and not a blank.
 const WIDE_SPACE: f64 = 0.7
 
+/// Whether the line that begins at a place of an order stands under the one that runs from `start` to `end`, as centred lines do wherever they begin.
+@inline(never)
+priv fn stands_under(page: PageContent, order: Vec<u32>, k: u64, start: f64, end: f64) -> bool {
+    let first = page.chars[order[k].to_u64()]
+    let (from, to, base) = line_place(first)
+    let i = k + 1
+    while i < order.len() && order[i] < MARK_PIECE {
+        let c = page.chars[order[i].to_u64()]
+        let p = line_place(c)
+        if c.direction != first.direction || std.f64.abs(p.2 - base) > SAME_LINE * em_of(c) || p.0 - to > WIDE_SPACE * em_of(c) {
+            break
+        }
+        to = std.f64.max(to, p.1)
+        i += 1
+    }
+    std.f64.min(end, to) - std.f64.max(start, from) > 0.5 * std.f64.min(end - start, to - from)
+}
+
 /// Whether a line goes on in the next one: a cell of a table is shorter.
 priv fn is_full_line(long: f64, size: f64, words: u64) -> bool {
     long > LONG_LINE * size || words >= LINE_WORDS && long > SHORT_LINE * size
@@ -1834,7 +1878,7 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
                 l.signs |= if far { SIGN_WIDE } else { 0 }
                 let down = (b.2 - a.2) / std.f64.max(em_of(c), 0.1)
                 // the next line of the same column, and not one of a column beside it
-                let below = l.flows || std.f64.abs(b.0 - part) < INDENT * em_of(c)
+                let below = l.flows || std.f64.abs(b.0 - part) < INDENT * em_of(c) || stands_under(page, order, k, part, a.1)
                 l.signs |= if c.direction == last.direction && down > SAME_LINE && down < NEXT_LINE && below && is_full_line(a.1 - begins, em_of(c), words) { SIGN_TURN } else { 0 }
                 l.signs |= if !below && std.f64.abs(b.2 - a.2) > SAME_LINE * em_of(c) && is_full_line(a.1 - part, em_of(c), words - before_part) { SIGN_PIECE } else { 0 }
                 if c.direction != last.direction || std.f64.abs(b.2 - a.2) > SAME_LINE * em_of(c) {
