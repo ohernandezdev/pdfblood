@@ -236,6 +236,10 @@ def main() -> int:
     kept = check.STEPS[:], check.ROOT, check.RUNS
     with tempfile.TemporaryDirectory(prefix="check-") as folder:
         os.environ["PDFBLOOD_BUILD_CACHE"] = str(pathlib.Path(folder) / "cache")
+        # A whole run gives this to its steps, and this test is one of them. It is set here also when the test runs by itself, so that
+        # the next line is missed at once and not first in a whole run: the runs below begin without it
+        os.environ["BLOOD_NO_VERDICT_CACHE"] = "1"
+        del os.environ["BLOOD_NO_VERDICT_CACHE"]
         check.ROOT = pathlib.Path(folder) / "repository"
         check.RUNS = check.ROOT / "build" / "check"
         check.ROOT.mkdir()
