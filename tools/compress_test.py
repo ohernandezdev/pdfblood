@@ -123,6 +123,8 @@ def group_gone():
     r = run("compress", "gone.pdf", "--dry-run", "--json")
     dry = json.loads(r.stdout)
     check("--dry-run", dry["bytes"] == j["bytes"] and "output" not in dry and set(os.listdir(WORK)) == before, dry)
+    r = run("compress", "gone.pdf", "j.pdf", "gone.pdf", "--dry-run", "--json")
+    check("--dry-run of several", r.returncode == 0 and [f["bytes"] for f in json.loads(r.stdout)["files"]][::2] == [j["bytes"]] * 2 and set(os.listdir(WORK)) == before, r)
     r = run("compress", "gone.pdf", "-o", "-")
     check("the same bytes every time", r.stdout == (WORK / "j.pdf").read_bytes(), len(r.stdout))
     r = run("compress", "-", "-o", "in.pdf", stdin=(WORK / "gone.pdf").read_bytes())
