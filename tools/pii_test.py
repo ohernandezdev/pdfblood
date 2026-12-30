@@ -659,6 +659,19 @@ def small_letters() -> None:
         check(f"the sender of a mail {args}", names(patient, "quillon vexmoor <qv@example.org>", args=args), ["Quillon Vexmoor", "quillon vexmoor"])
         check(f"small letters alone, behind a label {args}", names(patient, "please ask quillon, and then ask vexmoor again", args=args), ["Quillon Vexmoor"])
         check(f"behind a title {args}", names("Dear Mr. Vexmoor,", "please ask vexmoor.", "Quillon Vexmoor", args=args), ["Vexmoor", "Quillon Vexmoor"])
+    # an address is no part of a name, and a salutation ends with its line
+    def all_of(*texts, args: tuple[str, ...] = ()):
+        return brief(finds(save("small.pdf", pages(lines(*((30, 740 - 20 * k, t) for k, t in enumerate(texts))))), *args))
+    letter = ("Dear Mr. Okonjo,", "bill.okonjo@example.org wrote.", "bill okonjo", "Okonjo, Bill")
+    for args in ((), hipaa):
+        found = all_of(*letter, args=args)
+        check(f"the address under a salutation {args}", [f for f in found if f.startswith("email")], ["email:bill.okonjo@example.org"])
+        check(f"the names around it {args}", [f for f in ("name:Okonjo", "name:bill okonjo", "name:Okonjo, Bill") if f not in found], [])
+    check("only addresses", all_of(*letter, args=("--types", "email")), ["email:bill.okonjo@example.org"])
+    check("the next line of a salutation", names("Dear Mr. Field,", "Joy Stone", "Attorney: Joy Stone", "Patient: Joy Field", "joy field and a stone and a field"), ["Field", "Joy Stone", "Joy Stone", "Joy Field", "joy field"][:4])
+    # what a label said once is a name in capitals, with an initial and the other way round, whatever stands small
+    check("a name that a label said", names("Patient: Tamsin Banks", "TAMSIN BANKS", "Banks, Tamsin", "banks and tamsin", "tamsin q. banks"), ["Tamsin Banks", "TAMSIN BANKS", "Banks, Tamsin", "tamsin q. banks"])
+    check("a surname that is small only beside its first name", names("Patient: Maria Talmoor", "talmoor, maria", "Talmoor", "SSN: 536-22-8147"), ["Maria Talmoor", "talmoor, maria", "Talmoor"])
     check("a name of two words of the language", names("Patient: Will Grant  DOB: 03/14/1961  SSN: 536-22-8147", "the clinic will grant this"), ["Will Grant"])
     check("what is no name", names("Name: Previous Page", "see the previous page, and the page after the previous one"), [])
 

@@ -162,6 +162,24 @@ priv fn Carried.add_name(mut c: Carried, x: PiiLexicon, s: PiiSheet, from: u64, 
             mark = mark.wrapping_mul(31) ^ words[i].hash
         }
     }
+    // a label says it more clearly than the place that said it first
+    if clear && c.known.contains(mark) {
+        let i = carried_at(c.surnames, surname.hash)
+        for _ in 0..100 {
+            if i == 0 {
+                break
+            }
+            let same = c.names[i.to_u64() - 1].given.len() == given.len()
+            for g in 0..(if same { given.len() } else { 0 }) {
+                same = same && c.names[i.to_u64() - 1].given[g].hash == given[g].hash
+            }
+            if same {
+                c.names[i.to_u64() - 1].clear = true
+                break
+            }
+            i = c.next_surname[i.to_u64() - 1]
+        }
+    }
     // "Mrs. Roe" after "Jane Roe" says nothing new
     if surname.long < 2 || c.known.contains(mark) || given.len() == 0 && carried_at(c.surnames, surname.hash) > 0 {
         return
@@ -207,8 +225,11 @@ pub fn Carried.read_words(mut c: Carried, s: PiiSheet) {
     for k in 0..s.tokens.len() {
         let w = s.tok(k)
         // an initial can stand between them
+        if small && k == last + 1 && w.to - w.from == 1 && w.form & TOKEN_DIGITS == 0 && s.beside(last) {
+            continue
+        }
         let whole = w.form & (TOKEN_CAPITAL | TOKEN_DIGITS) == 0 && w.to - w.from > 2
-        if small && whole && s.beside(last) && c.small_pairs.len() < MOST_WORDS {
+        if small && whole && s.beside(k - 1) && c.small_pairs.len() < MOST_WORDS {
             let key = pair_key(s.tok(last).hash, w.hash)
             carry_set(mut c.small_pairs, key, carried_at(c.small_pairs, key) + 1)
         }
@@ -267,7 +288,10 @@ priv fn Carried.is_plain(c: Carried, x: PiiLexicon, s: PiiSheet, k: u64, last: u
     if long.len() == 0 {
         return true
     }
-    let person = if long.len() == 1 { titled && unknown } else { unknown || is_given(long[0]) && is_surname(long[long.len() - 1]) }
+    if long.len() == 1 && c.is_only_beside(long[0]) {
+        return false
+    }
+    let person = if long.len() == 1 { titled && (unknown || is_surname(long[0])) } else { unknown || is_given(long[0]) && is_surname(long[long.len() - 1]) || is_surname(long[0]) && is_given(long[long.len() - 1]) }
     if !person {
         return true
     }
@@ -290,7 +314,42 @@ priv fn Carried.is_plain(c: Carried, x: PiiLexicon, s: PiiSheet, k: u64, last: u
 /// Whether the surname of a name is a word of the language of the file too. Where a label or a title said that it is a name, only a word that the program
 /// knows as one is.
 priv fn Carried.is_word_too(c: Carried, x: PiiLexicon, n: CarriedName) -> bool {
-    c.is_common(n.surname.hash) && !(n.clear && !in_a_list(x, c, n.surname.hash))
+    c.is_common(n.surname.hash) && !c.is_only_beside(n.surname.hash) && !((n.clear || c.has_clear(n.surname.hash)) && !in_a_list(x, c, n.surname.hash))
+}
+
+/// Whether a surname that a label or a title said stands in small letters only beside the first name of its bearer: `talmoor, maria`.
+@inline(never)
+priv fn Carried.is_only_beside(c: Carried, surname: u64) -> bool {
+    let beside: u64 = 0
+    let clear = false
+    let i = carried_at(c.surnames, surname)
+    for _ in 0..100 {
+        if i == 0 {
+            break
+        }
+        let n = c.names[i.to_u64() - 1]
+        clear = clear || n.clear
+        for g in n.given {
+            beside += carried_at(c.small_pairs, pair_key(surname, g.hash)).to_u64()
+        }
+        i = c.next_surname[i.to_u64() - 1]
+    }
+    clear && carried_at(c.lower, surname).to_u64() <= beside
+}
+
+/// Whether a label or a title named somebody with this surname.
+priv fn Carried.has_clear(c: Carried, surname: u64) -> bool {
+    let i = carried_at(c.surnames, surname)
+    for _ in 0..100 {
+        if i == 0 {
+            return false
+        }
+        if c.names[i.to_u64() - 1].clear {
+            return true
+        }
+        i = c.next_surname[i.to_u64() - 1]
+    }
+    false
 }
 
 /// Whether a census knows one of these words for a name.
@@ -303,9 +362,40 @@ priv fn PiiSheet.holds_known(s: PiiSheet, k: u64, last: u64) -> bool {
     false
 }
 
+/// Whether words are the first name and the surname of somebody whom a label or a title named in another place.
+@inline(never)
+priv fn Carried.is_said(c: Carried, s: PiiSheet, k: u64, last: u64) -> bool {
+    for j in k..last + 1 {
+        let i = carried_at(c.surnames, s.tok(j).hash)
+        while i != 0 {
+            let n = c.names[i.to_u64() - 1]
+            if n.clear {
+                for g in n.given {
+                    for m in k..last + 1 {
+                        if m != j && s.tok(m).hash == g.hash {
+                            return true
+                        }
+                    }
+                }
+            }
+            i = c.next_surname[i.to_u64() - 1]
+        }
+    }
+    false
+}
+
 /// Whether a title stands right before a word: `Mr. Vexmoor`.
-priv fn PiiSheet.has_title(s: PiiSheet, x: PiiLexicon, k: u64) -> bool {
+pub fn PiiSheet.has_title(s: PiiSheet, x: PiiLexicon, k: u64) -> bool {
     k > 0 && x.has(T_TITLE, s.tok(k - 1).hash) && s.tok(k - 1).form & TOKEN_CAPITAL != 0 && s.beside(k - 1)
+}
+
+/// Whether a name that begins here is that of a salutation: `Dear Mr. Vexmoor`.
+pub fn PiiSheet.is_greeted(s: PiiSheet, x: PiiLexicon, k: u64) -> bool {
+    let j = k
+    for _ in 0..3 {
+        j -= if s.has_title(x, j) { 1 } else { 0 }
+    }
+    j > 0 && is_one_of(s.tok(j - 1).hash, "dear hi hello") && s.beside(j - 1)
 }
 
 /// Lowers names that say what the file says in small letters elsewhere: "Previous Page" under "Name".
@@ -340,7 +430,7 @@ pub fn Carried.doubt(c: Carried, x: PiiLexicon, page: PiiPage, report: bool, mut
         }
         // "LE" under "Last name" is short, and no doubt a name
         let short = last == k && k < s.tokens.len() && s.tok(k).to - s.tok(k).from == 2 && h.phrase != NO_PHRASE && is_part_phrase(x.said(h.phrase)) && !c.is_common(s.tok(k).hash)
-        if k < s.tokens.len() && (c.is_plain(x, s, k, last, h.phrase != NO_PHRASE && h.how & (HOW_AFTER | HOW_UNDER) != 0, s.has_title(x, k) || h.phrase != NO_PHRASE && phrase_is_one_of(x.said(h.phrase), TITLE_PHRASES)) && !short || report && h.sure == SURE_MEDIUM && h.how & (HOW_AFTER | HOW_UNDER) != 0 && !s.holds_known(k, last)) {
+        if k < s.tokens.len() && (c.is_plain(x, s, k, last, h.phrase != NO_PHRASE && h.how & (HOW_AFTER | HOW_UNDER) != 0 || h.how & HOW_SAME != 0 && c.is_said(s, k, last), s.has_title(x, k) || h.phrase != NO_PHRASE && phrase_is_one_of(x.said(h.phrase), TITLE_PHRASES)) && !short || report && h.sure == SURE_MEDIUM && h.how & (HOW_AFTER | HOW_UNDER) != 0 && !s.holds_known(k, last)) {
             hits[i].sure = SURE_LOW
         }
     }
@@ -430,6 +520,7 @@ pub fn Carried.spread(mut c: Carried, x: PiiLexicon, page: PiiPage, mut hits: Ve
     for h in found {
         add_hit(mut hits, h)
     }
+    page.free_letters(x, mut hits)
     page.settle(mut hits)
 }
 
@@ -647,9 +738,15 @@ pub fn PiiSheet.is_hyphen(s: PiiSheet, k: u64) -> bool {
 priv fn PiiSheet.is_small_pair(s: PiiSheet, x: PiiLexicon, c: Carried, from: u64, to: u64, name: CarriedName) -> bool {
     for k in from..to {
         let gap = s.t.norm[s.tok(k).to.to_u64()]
-        if gap != ' ' && gap != ',' && gap != '\n' {
+        if gap != ' ' && gap != ',' && gap != '\n' && !(gap == '.' && s.tok(k).to - s.tok(k).from == 1 && s.t.byte_at(s.tok(k).to.to_u64() + 1) == ' ') {
             return false
         }
+    }
+    // `bill q. bishop`, and `bill bishop` when that is all of a line: words of the language do not stand so
+    let begin = s.tok(from).from.to_u64()
+    let end = s.tok(to).to.to_u64()
+    if from + 1 < to && s.tok(from + 1).to - s.tok(from + 1).from == 1 || (begin == 0 || s.t.norm[begin - 1] < ' ') && s.t.byte_at(end) < ' ' {
+        return true
     }
     from < to && !(in_a_list(x, c, name.surname.hash) && (for g in name.given { if in_a_list(x, c, g.hash) { break true } } else { false }))
 }
@@ -685,7 +782,7 @@ priv fn PiiSheet.around(s: PiiSheet, c: Carried, x: PiiLexicon, first: u64, end:
             own = own && s.tok(i).hash != p.hash
         }
         // a middle initial that the first place did not have
-        let initial = p.to - p.from == 1 && p.form & TOKEN_CAPITAL != 0
+        let initial = p.to - p.from == 1 && (p.form & TOKEN_CAPITAL != 0 || w.form & TOKEN_CAPITAL == 0 && s.t.byte_at(p.to.to_u64()) == '.')
         if own {
             matched += 1
             written += if p.to - p.from > 1 { 1 } else { 0 }
@@ -711,6 +808,10 @@ priv fn PiiSheet.around(s: PiiSheet, c: Carried, x: PiiLexicon, first: u64, end:
             }
             let initial = p.to - p.from == 1 && p.form & TOKEN_CAPITAL != 0 && matched > 0
             if !own && !initial {
+                break
+            }
+            // a salutation ends with its line: "Dear Mr. Roe," over "jane.roe@example.org" or "Jane Poe"
+            if s.t.norm[p.from.to_u64() - 1] == '\n' && s.is_greeted(x, k) {
                 break
             }
             // the next line is about somebody else when more words follow in it: "Ana Roe" over "Jane Poe"
@@ -758,7 +859,7 @@ priv fn PiiSheet.around(s: PiiSheet, c: Carried, x: PiiLexicon, first: u64, end:
         let own = c.persons && !next && name.given.len() > 0 && name.surname.long > 2 && !x.has(T_NO_NAME, name.surname.hash) && !c.is_word_too(x, name) && !s.begins_sentence(from) && s.tok(last).form & TOKEN_WORD != 0
         if own {
             SURE_MEDIUM
-        } else if next || !name.clear || c.is_word_too(x, name) || name.surname.long < 3 || name.surname.long < 5 && w.form & TOKEN_ALL_CAPITALS != 0 && !s.all_capitals(from) || x.has(T_COMMON, name.surname.hash) || x.has(T_NO_NAME, name.surname.hash) { SURE_LOW } else { SURE_MEDIUM }
+        } else if next || !(name.clear || c.has_clear(name.surname.hash)) || c.is_word_too(x, name) || name.surname.long < 3 || name.surname.long < 5 && w.form & TOKEN_ALL_CAPITALS != 0 && !s.all_capitals(from) || x.has(T_COMMON, name.surname.hash) || x.has(T_NO_NAME, name.surname.hash) { SURE_LOW } else { SURE_MEDIUM }
     }
     // the parent of a child has its surname, and is none
     let kind: u8 = if name.kind == PII_MINOR && (relative || titled) { PII_NAME } else { name.kind }

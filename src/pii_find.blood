@@ -1898,9 +1898,67 @@ pub fn PiiPage.search(mut p: PiiPage, x: PiiLexicon, dates: bool, mut open: [Vec
             add_hit(mut p.late, one)
         }
     }
+    p.free_letters(x, mut hits)
     p.raw = hits.clone()
     p.settle(mut hits)
     hits
+}
+
+/// Whether a find has letters that no name can have: an address of mail or a page, or a number that something speaks for.
+priv fn PiiPage.is_no_name(p: PiiPage, h: PiiHit) -> bool {
+    if h.sure < SURE_MEDIUM || h.how & HOW_WRONG != 0 {
+        return false
+    }
+    h.kind == PII_EMAIL || h.kind == PII_URL || h.kind == PII_IP || (h.kind <= PII_DEVICE || h.kind == PII_PHONE || h.kind == PII_FAX) && h.how & (HOW_FORM | HOW_CHECK | HOW_AFTER | HOW_UNDER) != 0 && p.sheets[h.sheet()].t.figures(h.from.to_u64(), h.to.to_u64()).len() >= 4
+}
+
+/// Names end where an address or a number begins that was found, and the name of a salutation ends with its line: `Dear Mr. Roe,` over `jane.roe@example.org`
+/// or over `Jane Poe` says nothing of a Jane Roe.
+@inline(never)
+pub fn PiiPage.free_letters(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) {
+    let held: Vec<bool> = Vec.filled(p.sheets[0].t.norm.len(), false)
+    for h in hits {
+        for k in h.from.to_u64()..(if p.is_no_name(h) { h.to.to_u64() } else { h.from.to_u64() }) {
+            let at = p.place(h, k)
+            if at < held.len() {
+                held[at] = true
+            }
+        }
+    }
+    let gone: Vec<bool> = Vec.filled(hits.len(), false)
+    for i in 0..hits.len() {
+        let h = hits[i]
+        if h.kind != PII_NAME && h.kind != PII_MINOR || h.how & HOW_GIVEN != 0 {
+            continue
+        }
+        let s: PiiSheet = p.sheets[h.sheet()]
+        let from = h.from.to_u64()
+        let end = h.to.to_u64()
+        let k = s.token_at(from)
+        let greeted = k < s.tokens.len() && (s.is_greeted(x, k) || h.phrase != NO_PHRASE && x.said(h.phrase) == "dear")
+        for at in from..h.to.to_u64() {
+            let place = p.place(h, at)
+            let over = greeted && s.t.norm[at] == ',' && at + 1 < h.to.to_u64() && s.t.norm[at + 1] == '\n'
+            if place < held.len() && held[place] || over {
+                end = at
+                break
+            }
+        }
+        while end > from && !is_letter_or_digit(s.t.norm[end - 1]) && s.t.norm[end - 1] != OTHER_LETTER {
+            end -= 1
+        }
+        if end == h.to.to_u64() {
+            continue
+        }
+        // what is left is a name when a whole word of it is
+        gone[i] = end < from + 2
+        hits[i].to = end.to_u32()
+    }
+    let n: u64 = 0
+    hits.retain { _h =>
+        n += 1
+        !gone[n - 1]
+    }
 }
 
 /// Which of the two texts a find is in.
