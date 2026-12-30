@@ -1252,6 +1252,8 @@ Installed fonts are those of all users and those that you installed for yourself
 
 - Ligatures, kerning, marks and text to the left work as in browsers for Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic, Chinese,
   Japanese, Korean, the scripts of India (Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada, Malayalam) and a few more.
+  The scripts of India are compared with what HarfBuzz makes of real text, and nobody who reads them has looked at the pages yet: if you do,
+  [tell us what is wrong, or that it is right](https://github.com/ohernandezdev/pdfblood/issues/new?template=letters.yml).
   Thai and Lao break only at spaces. Text in another script, such as Khmer or Burmese, is set with its letters perhaps in the wrong places; a
   warning says so, and the exit status is then 6.
 - Arabic letters need a font that joins them the OpenType way. One that has only the tables of Apple, such as Geeza Pro of macOS, is passed
