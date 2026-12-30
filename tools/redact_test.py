@@ -1329,6 +1329,9 @@ def test_cases_of_letters():
         for shown in ("Quillon Vexmoor", "QUILLON VEXMOOR", "quillon vexmoor"):
             paper([(72, 700, 11, f"it was said by {shown}, as nobody knew"), (72, 686, 11, "and that was all")])
             both_ways(f"cases of letters: {given}, {shown}", [given], (shown,), ("as nobody knew",))
+    for given in ("San Francisco", "De Luca", "Santa Clara"):
+        paper([(72, 700, 11, f"at the Hilton {given} Union Square, 78 Layoff"), (72, 686, 11, "and that was all")])
+        both_ways(f"cases of letters: {given}", [given], (given.split()[-1],), ("Hilton", "Union Square"))
     for twice in ("test test", "Quillon Quillon"):
         paper([(72, 700, 11, f"Hello, {twice}. Then he went")])
         both_ways(f"cases of letters: {twice}", [twice], (twice,), ("Then he went",))

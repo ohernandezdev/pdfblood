@@ -20,6 +20,8 @@ priv struct RunBlock {
     running: bool
     /// Its lines have cells.
     cells: bool
+    /// Its last line is a sentence or a part of one, and no word or two.
+    prose: bool
     first: TextLetters
     last: TextLetters
 }
@@ -44,6 +46,7 @@ priv struct OpenEnd {
     letters: TextLetters
     boxes: Vec<Box4>
     cells: bool
+    prose: bool
     /// Running text stood behind it.
     passed: bool
 }
@@ -148,6 +151,10 @@ priv fn text_blocks(page: PageContent, texts: PageTexts, lines: PageLines, other
             let one = lines.lines[first.line.to_u64()]
             let head = end_letters(page, list.view_of()[first.from..std.num.min(first.to, first.from + END_CHARS)].to_vec(), false)
             let foot = end_letters(page, list.view_of()[(if last.to - last.from > END_CHARS { last.to - END_CHARS } else { last.from })..last.to].to_vec(), true)
+            let words: u64 = 0
+            for i in 0..foot.codes.len() {
+                words += if foot.begins_word(i) { 1 } else { 0 }
+            }
             let least = std.f64.max(RUNNING_WIDTH * width, RUNNING_LEAST * size)
             let wide = first.end - first.start > least || e - k > 2 && all[k + 1].end - all[k + 1].start > least
             let run = LineRun { direction: 0, from: 0, to: 0, start: last.start, end: last.end, base: last.base, size, line: last.line }
@@ -157,6 +164,7 @@ priv fn text_blocks(page: PageContent, texts: PageTexts, lines: PageLines, other
                     size,
                     running: wide && !first.cells,
                     cells: first.cells,
+                    prose: wide || is_full_line(last.end - last.start, size, words),
                     first: if lies_at_mark(marks, begin, false) { TextLetters {} } else { head },
                     last: if lies_at_mark(marks, run, true) { TextLetters {} } else { foot }
                 })
@@ -212,7 +220,7 @@ pub fn TextBreaks.next_page(mut b: TextBreaks, w: Wanted, page: PageContent, ind
                     if another && t.passed {
                         return
                     }
-                    let name = BrokenName { text: w.people[who].text.to_u64(), source: w.people[who].source, sure: !t.passed && !(t.cells && one.cells) && !another, page: t.page, first: [], boxes: [], second: l.owners.view_of()[n..to].to_vec() }
+                    let name = BrokenName { text: w.people[who].text.to_u64(), source: w.people[who].source, sure: !t.passed && t.prose && !(t.cells && one.cells) && !another, page: t.page, first: [], boxes: [], second: l.owners.view_of()[n..to].to_vec() }
                     for i in from..n {
                         name.first.push(l.owners[i])
                         name.boxes.push(t.boxes[i])
@@ -232,7 +240,7 @@ pub fn TextBreaks.next_page(mut b: TextBreaks, w: Wanted, page: PageContent, ind
             let boxes: Vec<Box4> = one.last.owners.map { i => ends.boxes[i.to_u64()] }
             let letters = one.last.again()
             letters.signs = one.last.signs
-            b.open.push(OpenEnd { page: index, size: one.size, letters, boxes, cells: one.cells, passed: false })
+            b.open.push(OpenEnd { page: index, size: one.size, letters, boxes, cells: one.cells, prose: one.prose, passed: false })
         }
     }
     b.lines = ends.lines.clone()
