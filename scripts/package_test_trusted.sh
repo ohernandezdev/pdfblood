@@ -49,7 +49,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost -addext su
 cat > "$work/server.py" << 'PY'
 import base64, hashlib, http.server, json, pathlib, re, ssl, sys, urllib.parse
 work, secure = pathlib.Path(sys.argv[1]), sys.argv[2] == "https"
-seen = set()
+seen, late = set(), {}
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def say(self, status, data):
@@ -75,10 +75,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             file = work / asked.get(path.path.removeprefix("/repos/ohernandezdev/pdfblood/"), "nothing")
             assert self.headers["Authorization"] == "Bearer read-only"
             return self.say(200, file.read_bytes()) if file.is_file() else self.say(404, {})
+        name = urllib.parse.unquote(path.path[1:])
+        if name in seen or name in late:  # what `npm install` reads: it comes later than the answer to `npm publish`
+            assert "install-v1" in self.headers["Accept"]
+            late[name] = late.get(name, 0) + 1
+            hidden = work / "hidden"
+            shown = late[name] > (2 if name == "pdfblood-linux-x64" else 1) and not (hidden.is_file() and hidden.read_text().strip() == name)
+            if shown:
+                self.note(f"shown {name}")
+            return self.say(200, {"versions": {"9.9.8": {}, **({"9.9.9": {}} if shown else {})}})
         if path.path.endswith("/visibility"):
             self.note("npm is about to make a provenance")
         if path.path == "/forget":
             seen.clear()
+            late.clear()
             return self.say(200, {})
         if path.path == "/token":
             assert self.headers["Authorization"].lower() == "bearer of-the-runner"
@@ -141,7 +151,7 @@ chmod +x "$work/bin/docker"
 
 run() { # WHAT [SUMS]: trusted.sh as the workflow runs it
   : > "$work/output"; : > "$work/summary"; : > "$work/log"
-  (cd "$repo" && env PATH="$work/bin:$PATH" PDFBLOOD_RELEASES="$http/releases" npm_config_registry="$http/" npm_config_cache="$work/npm-cache" \
+  (cd "$repo" && env PATH="$work/bin:$PATH" PDFBLOOD_RELEASES="$http/releases" PDFBLOOD_NPM="$http" PDFBLOOD_NPM_LIMIT="${limit:-20}" npm_config_registry="$http/" npm_config_cache="$work/npm-cache" \
     GITHUB_ACTIONS=true GITHUB_REF_TYPE="${ref_type:-tag}" GITHUB_REF_NAME="${ref:-v9.9.9}" GITHUB_REPOSITORY=ohernandezdev/pdfblood GITHUB_REPOSITORY_OWNER=ohernandezdev \
     GITHUB_WORKFLOW_REF=ohernandezdev/pdfblood/.github/workflows/release.yml@refs/tags/v9.9.9 GITHUB_EVENT_NAME=workflow_dispatch \
     GITHUB_API_URL="$http" GH_TOKEN=read-only GITHUB_OUTPUT="$work/output" GITHUB_STEP_SUMMARY="$work/summary" ACTIONS_ID_TOKEN_REQUEST_URL="$http/token?api=1" ACTIONS_ID_TOKEN_REQUEST_TOKEN=of-the-runner \
@@ -173,8 +183,14 @@ same "$(grep -c '^npm ' "$work/log") $(grep -c 'npm did not take pdfblood-linux-
 rm "$work/refused"
 curl --fail --silent --output /dev/null "$http/forget"
 run npm "$sums" || { tail -n 30 "$work/said"; exit 1; }
-same "$(cut -d ' ' -f 2- "$work/log")" "$(cd "$work/release/npm" && sha256sum pdfblood-{linux-x64,linux-arm64,darwin-arm64}-9.9.9.tgz ohernandezdev-pdfblood-win32-x64-9.9.9.tgz pdfblood-9.9.9.tgz | sed 's/ .*/ public latest/')" \
+same "$(grep -n shown "$work/log" | cut -d : -f 1 | tr '\n' ' ')$(tail -n 1 "$work/log" | cut -c 1-4)" "5 6 7 8 npm " "pdfblood goes out only once npm shows the four others"
+same "$(grep '^npm ' "$work/log" | cut -d ' ' -f 2-)" "$(cd "$work/release/npm" && sha256sum pdfblood-{linux-x64,linux-arm64,darwin-arm64}-9.9.9.tgz ohernandezdev-pdfblood-win32-x64-9.9.9.tgz pdfblood-9.9.9.tgz | sed 's/ .*/ public latest/')" \
   "npm gets the five files to the byte, pdfblood last, without provenance"
+curl --fail --silent --output /dev/null "$http/forget"
+echo pdfblood-darwin-arm64 > "$work/hidden"
+if limit=2 run npm "$sums"; then echo "FAIL  a package that npm does not show is not told"; failed=1; fi
+same "$(grep -c '^npm ' "$work/log") $(grep -c 'does not show them after .*: pdfblood-darwin-arm64$' "$work/said") $(grep -c 'pdfblood itself was not sent' "$work/said")" "4 1 1" "npm never shows one: it is told, and pdfblood stays back"
+rm "$work/hidden"
 run pypi "$sums" || { tail -n 30 "$work/said"; exit 1; }
 same "$(cut -d ' ' -f 2 "$work/log" | sort)" "$(cd "$work/release/pypi" && sha256sum -- * | cut -c 1-64 | sort)" "PyPI gets its five files to the byte"
 
