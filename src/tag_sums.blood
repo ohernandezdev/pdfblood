@@ -1,0 +1,90 @@
+// What a picture or a drawing is, as one number: two are the same when that is.
+namespace pdfblood
+
+/// More of one picture than this is not looked at, beside its data.
+const MOST_SUMMED: u64 = 4000
+/// Where a thing is and what belongs to a thing round it, which says nothing of what it is.
+const NO_PART_OF_IT: [str; 9] = ["Parent", "P", "Pg", "StructParent", "StructParents", "Metadata", "Length", "PieceInfo", "OC"]
+
+/// Takes an object with all that it refers to: of a picture its data, its colours and its mask.
+@inline(never)
+pub fn Document.sum_up(mut doc: Document, h: u32, mut sum: std.hash.Xxh64) {
+    let stack: Vec<(u32, u64)> = [(h, 0u64)]
+    let count: u64 = 0
+    while stack.try_pop() is .Some(at) {
+        count += 1
+        if count > MOST_SUMMED || at.1 > 8 {
+            continue
+        }
+        let one = doc.resolve(at.0)
+        let node = doc.objs.node(one)
+        match node.kind {
+            .Name | .Text => {
+                sum.update(b"(")
+                sum.update(doc.objs.bytes(one))
+            }
+            .Int | .Real => {
+                sum.update(std.bytes.of_str("${doc.objs.number(one) ?? 0.0} "))
+            }
+            .Bool => sum.update(if doc.objs.boolean(one) ?? false { b"t" } else { b"f" })
+            .Array => {
+                sum.update(b"[")
+                for i in 0..std.num.min(doc.objs.array_len(one), MOST_SUMMED) {
+                    stack.push((doc.objs.item(one, i), at.1 + 1))
+                }
+            }
+            .Dict | .Stream => {
+                sum.update(b"<")
+                for i in 0..std.num.min(doc.objs.dict_len(one), MOST_SUMMED) {
+                    let key = doc.objs.dict_key(one, i).to_vec()
+                    if NO_PART_OF_IT.any({ k => same_bytes(key, k) }) {
+                        continue
+                    }
+                    sum.update(b"/")
+                    sum.update(key)
+                    stack.push((doc.objs.dict_value(one, i), at.1 + 1))
+                }
+                if doc.objs.stream_data(one) is .Some(info) {
+                    let _ = doc.spend(info.len / 64)
+                    sum.update(doc.raw_stream(one, info))
+                }
+            }
+            _ => sum.update(b"0")
+        }
+    }
+}
+
+/// What a figure is: the objects of its pictures, and what the content says to draw the rest, with the colours set before it. `known` keeps the
+/// sums of the pictures.
+@inline(never)
+pub fn Document.sum_of_figure(mut doc: Document, t: PageTrace, f: TagFigure, mut known: Map<u32, u64>) -> u64 {
+    let sum = std.hash.Xxh64.new(f.key)
+    for step in f.steps {
+        let i = (step - 1).to_u64()
+        let s = t.steps[i]
+        if s.kind == STEP_IMAGE && s.inner != 0 {
+            let own = known.lookup(s.inner) ?? 0
+            if own == 0 {
+                let picture = std.hash.Xxh64.new(1)
+                doc.sum_up(doc.load(s.inner.to_u64()), mut picture)
+                own = picture.finish()
+                known.insert(s.inner, own)
+            }
+            sum.update(std.bytes.of_str("$own "))
+            continue
+        }
+        // the colours are set between, or before lines and grounds that are no part of it; not before the last text
+        let from = s.from.to_u64()
+        let k = i
+        while k > 0 && i - k < 50 && t.steps[k - 1].visit == s.visit && t.steps[k - 1].to.to_u64() <= from {
+            from = t.steps[k - 1].to.to_u64()
+            if step != f.steps[0] || t.steps[k - 1].kind == STEP_TEXT {
+                break
+            }
+            from = t.steps[k - 1].from.to_u64()
+            k -= 1
+        }
+        sum.update(t.streams[t.visits[s.visit.to_u64()].data.to_u64()].view_of()[from..s.to.to_u64()])
+    }
+    sum.finish()
+}

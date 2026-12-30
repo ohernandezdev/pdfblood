@@ -78,6 +78,19 @@ priv fn letters_over(sums: Vec<u32>, page: Box4, b: Box4) -> u32 {
     sums[r1 * w + c1] + sums[r0 * w + c0] - sums[r0 * w + c1] - sums[r1 * w + c0]
 }
 
+@inline(never)
+priv fn set_keys(mut out: Vec<TagFigure>, page: Box4) {
+    for f in 0..out.len() {
+        // where it is; `Tagger.page` adds what it is
+        let sum = std.hash.Xxh64.new(0)
+        let b = out[f].box
+        for v in [b.x0 - page.x0, b.y0 - page.y0, b.x1 - page.x0, b.y1 - page.y0] {
+            sum.update(std.bytes.of_str("${std.f64.round(v)} "))
+        }
+        out[f].key = sum.finish()
+    }
+}
+
 /// Finds the pictures and drawings of a page. `tables` are the boxes of its tables, whose rules and grounds are no drawings; `page` is the
 /// box of the page, and `letters` are where letters are drawn as shapes. Boxes are those of the page as it is read. `plain` tells that the file's own marks for decoration do not count.
 @inline(never)
@@ -197,6 +210,7 @@ pub fn find_figures(steps: Vec<ContentStep>, looks: Vec<StepLook>, tables: Vec<B
         groups[g.to_u64()] = one
     }
     let out: Vec<TagFigure> = []
+    let rows: Vec<u64> = []
     let figure_of: Vec<u64> = Vec.filled(groups.len(), std.u64.MAX)
     for g in 1..groups.len() {
         let one = groups[g]
@@ -204,28 +218,52 @@ pub fn find_figures(steps: Vec<ContentStep>, looks: Vec<StepLook>, tables: Vec<B
         let drawn = wide >= LEAST_DRAWING && high >= LEAST_DRAWING && (one.curves >= 3 || one.areas >= 4) && area_of(one.box) >= GROUND_POINTS * letters_over(sums, page, one.box).to_f64() * 0.25
         // letters that are drawn as shapes say something, however small they are
         let written = letters.any { a => holds_point(a, (one.box.x0 + one.box.x1) * 0.5, (one.box.y0 + one.box.y1) * 0.5) }
-        if !one.used || !(one.pictures > 0 || drawn || written) {
+        // a few shapes with nothing on them: a box to write in, an ornament, a bar of a chart
+        let simple = !(one.pictures > 0 || drawn || written)
+        if !one.used || simple && !(wide >= LEAST_DRAWING && high >= LEAST_DRAWING && one.curves + one.areas > 0 && letters_over(sums, page, one.box) == 0) {
             continue
         }
+        if simple {
+            // bars that stand on one line, or begin at one, are a chart
+            rows.push(g)
+        }
         figure_of[g] = out.len()
-        out.push(TagFigure { box: one.box, shown: one.box, steps: [], drawing: one.pictures == 0, key: 0 })
+        out.push(TagFigure { box: one.box, shown: one.box, steps: [], drawing: one.pictures == 0, simple, key: 0 })
     }
+    for k in 0..std.num.min(rows.len(), 200) {
+        let first = figure_of[rows[k]]
+        if !out[first].simple {
+            continue
+        }
+        let b = out[first].box
+        for upright in [true, false] {
+            let same: Vec<u64> = []
+            for j in k..rows.len() {
+                let c = groups[rows[j]].box
+                if out[figure_of[rows[j]]].simple && (if upright { std.f64.abs(c.y1 - b.y1) < 1.5 } else { std.f64.abs(c.x0 - b.x0) < 1.5 }) {
+                    same.push(rows[j])
+                }
+            }
+            if same.len() >= 3 {
+                for one in same {
+                    out[first].box = union_of(out[first].box, groups[one].box)
+                    figure_of[one] = first
+                }
+                out[first].shown = out[first].box
+                out[first].simple = false
+                break
+            }
+        }
+    }
+    // those that went into another one have no steps
     for k in 0..taken.len() {
         let f = figure_of[group_of[k].to_u64()]
         if f != std.u64.MAX {
             out[f].steps.push(taken[k] + 1)
         }
     }
-    for f in 0..out.len() {
-        // the same picture at the same place, whatever is on the page beside it
-        let sum = std.hash.Xxh64.new(0)
-        let b = out[f].box
-        for v in [b.x0 - page.x0, b.y0 - page.y0, b.x1 - page.x0, b.y1 - page.y0] {
-            sum.update(std.bytes.of_str("${std.f64.round(v)} "))
-        }
-        sum.update(std.bytes.of_str("${steps[(out[f].steps[0] - 1).to_u64()].inner} ${out[f].steps.len()}"))
-        out[f].key = sum.finish()
-    }
+    out = out.filter { f => f.steps.len() > 0 }
+    set_keys(mut out, page)
     out
 }
 

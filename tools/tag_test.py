@@ -348,6 +348,37 @@ def questions():
         check(f"answers {bad} are refused", r.returncode == 2 and not (WORK / "bad.pdf").exists(), r)
 
 
+def all_is_read():
+    """Lines at the edge of a page that look like heads and numbers of pages, and are not."""
+    def pages(*heads, size=20, font="B", foot=""):
+        out = []
+        for n, head in enumerate(heads):
+            body = "".join(line(72, 650 - 14 * i, f"Line {'abcdef'[i]} of part {'abcdef'[n]}: the boats went out in the morning and came home late.") for i in range(5))
+            out.append((line(72, 720, head, size, font) if head else "") + body + (line(72, 40, foot % (n + 1)) if foot else ""))
+        return out
+
+    file("letter.pdf", line(72, 730, "12 May 2026") + prose(690)[0] + line(480, 60, "EUR 1,250.00"), info="<</Title(A letter)>>")
+    cases = {"letter.pdf": ["12 May 2026", "EUR 1,250.00"]}
+    for name, heads, more in (("chapters", ["Chapter 1", "Chapter 2", "Chapter 3"], {}), ("years", ["Year 2024", "Year 2025", "Year 2026"], {}),
+                              ("dose", [f"Patient {n}: dose {5 * n} mg" for n in (1, 2, 3)], {"size": 11, "font": "F"}), ("due", ["", "", ""], {"foot": "Total due: %d20 euros"}),
+                              ("twice", ["The boats of the town", "The boats of the town", "Something else"], {})):
+        file(f"{name}.pdf", *pages(*heads, **more), info="<</Title(Boats)>>")
+        cases[f"{name}.pdf"] = [h for h in heads if h] or [more["foot"] % n for n in (1, 2, 3)]
+    file("note1.pdf", prose(700)[0] + line(72, 40, "1 Do not take this medicine with alcohol.", 9), info="<</Title(A note)>>")
+    cases["note1.pdf"] = ["1 Do not take this medicine with alcohol."]
+    for name, texts in cases.items():
+        t, j = tagged(name, "--lang", "en", status=6)
+        check(f"{name}: all is read", all(t.line.count(x) == texts.count(x) for x in texts) and not j["left_out"], (t.line, j["left_out"]))
+    # drawings and pictures at the same place, of which each is another
+    for name, draw in (("charts", "q {} 0 0 rg 100 398 240 2 re f 100 400 40 50 re f 160 400 40 90 re f 220 400 40 70 re f 280 400 40 30 re f Q\n"), ("inline", "q 200 0 0 150 72 400 cm BI /W 1 /H 1 /BPC 8 /CS /G /F /AHx ID {}0> EI Q\n")):
+        file(f"{name}.pdf", *[prose(700)[0].replace("house", f"house {n}") + draw.format(n) for n in (1, 2, 1)], info="<</Title(Pictures)>>")
+        t, j = tagged(f"{name}.pdf", "--lang", "en", status=6)
+        check(f"{name}: each that is another is asked for", [a["page"] for a in j["open"]] == [1, 2] and j["left_out"] == [{"kind": "picture_again", "pages": [3]}], (j["open"], j["left_out"]))
+    file("shape.pdf", prose(700)[0] + "0 0 1 rg 100 400 80 50 re f\n", info="<</Title(A shape)>>")
+    j = json.loads(run("tag", "shape.pdf", "--json").stdout)
+    check("shapes that are taken for decoration are told", j["left_out"] == [{"kind": "shape", "pages": [1]}] and not [a for a in j["open"] if a["kind"] == "drawing"], j)
+
+
 def ruled(x, y, widths, rows, height=20, bold=1, one_go=False):
     """A table with rules, its first `bold` rows in the bold face; with `one_go` each row is one array of strings."""
     out, right, low = "0.5 w\n", x + sum(widths), y - height * len(rows)
@@ -480,8 +511,9 @@ def heads_and_feet():
     pages = [line(72, 760, "Report of the Town", 9) + prose(650)[0] + prose(450)[0] + line(300, 30, f"{n + 1}", 9) for n in range(4)]
     file("pages.pdf", *pages, info="<</Title(Report)>>")
     t, j = tagged("pages.pdf", status=6)
-    check("running heads and feet are decoration", t.decoration == [x for n in range(4) for x in ("Report of the Town", f"{n + 1}")] and "Report" not in t.line, (t.decoration, t.line))
-    check("paragraphs of all pages", j["tags"]["paragraphs"] == 8, j["tags"])
+    check("running heads and feet are decoration", t.decoration == [x for n in range(4) for x in (("Report of the Town", f"{n + 1}") if n else ("1",))] and t.line.count("Report") == 1, (t.decoration, t.line))
+    check("paragraphs of all pages", j["tags"]["paragraphs"] == 9, j["tags"])
+    check("what is not read is told", j["left_out"] == [{"kind": "page_number", "pages": [1, 2, 3, 4]}, {"kind": "again", "text": "Report of the Town", "pages": [2, 3, 4]}] or sorted(x["kind"] for x in j["left_out"]) == ["again", "page_number"], j["left_out"])
     # a paragraph that goes on over the page
     open_ = PROSE[:2] + ["the matter is closed for now. What follows is what was said about the owner and by"]
     file("over.pdf", prose(200, open_)[0], prose(720, ["the people of the town, who had seen the house in the year of the flood."] + PROSE)[0], info="<</Title(Over)>>")
@@ -534,7 +566,7 @@ def forms():
     head = ("<</Type/XObject/Subtype/Form/BBox[0 0 612 792]/Resources<</Font<</F{f}>>>>>>", line(72, 760, "Report of the Town", 9).encode())
     file("head.pdf", *[f"/X Do\n{prose(650)[0]}" for _ in range(3)], resources="/XObject<</X{x}>>", more={"x": head}, info="<</Title(Head)>>")
     t, j = tagged("head.pdf", status=6)
-    check("a form that is decoration is marked from outside", t.decoration == ["#"] * 3, t.decoration)
+    check("a form that is decoration is marked from outside", t.decoration == ["#"] * 2 and t.line.count("P('#')") == 1, (t.decoration, t.line))
     # two drawings that call each other: each is read once, and a copy of one would call the other again
     font, call = "/Resources<</Font<</F{f}>>/XObject<</X{%s}>>>>", "\nq .5 0 0 .5 0 0 cm /X Do Q\n"
     more = {k: ("<</Type/XObject/Subtype/Form/BBox[0 0 612 792]" + font % other + ">>", (line(72, y, text) + "0 0 m\n" + line(72, y - 60, text + " again") + call).encode()) for k, other, y, text in (("x", "y", 700, "First"), ("y", "x", 500, "Second"))}
@@ -600,7 +632,7 @@ def main():
     WORK.mkdir(parents=True, exist_ok=True)
     for f in WORK.iterdir():
         f.unlink()
-    for test in (plain_text, blanks, questions, tables, links, heads_and_feet, forms, marks_there, tags_there, refused):
+    for test in (plain_text, blanks, questions, all_is_read, tables, links, heads_and_feet, forms, marks_there, tags_there, refused):
         try:
             test()
         except Exception as e:  # noqa: BLE001

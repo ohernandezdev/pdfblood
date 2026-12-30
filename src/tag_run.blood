@@ -32,11 +32,17 @@ pub struct Tagger {
     replaces: bool
     /// Words with a hyphen inside, as the pages so far write them.
     compounds: Map<u64, bool> = []
+    /// What the pictures are, by the number of their object.
+    pictures: Map<u32, u64> = []
     /// Fields that got the words beside them, which are in `suggestion`.
     taken: Vec<Ask> = []
     /// Pages with tables that have no head, with several things drawn in one go, and with text that only OCR could read.
     headless: Vec<u64> = []
     joined: Vec<u64> = []
+    /// Pages with text that was found at no place, and is read last.
+    loose: Vec<u64> = []
+    /// What is not read aloud: its text, if it was read on an earlier page, what it is, and on which pages.
+    left: Vec<(str, u8, Vec<u64>)> = []
     /// Pages with tables that were drawn row by row.
     rowed: Vec<u64> = []
     unread: Vec<u64> = []
@@ -314,8 +320,14 @@ pub fn Tagger.page(mut g: Tagger, mut s: Source, mut w: PdfWriter, move given: P
     }
     for f in find_figures(t.steps, t.looks, tables, shapes, t.box, g.replaces) {
         let one = f.clone()
+        one.key = s.doc.sum_of_figure(t, one, mut g.pictures)
         // what comes again on other pages at the same place is told once
         if g.flow.seen.contains(one.key) {
+            g.leave_out("", LEFT_PICTURE, number)
+            continue
+        }
+        if one.simple {
+            g.leave_out("", LEFT_SHAPE, number)
             continue
         }
         g.flow.seen.insert(one.key, true)
@@ -347,6 +359,15 @@ pub fn Tagger.page(mut g: Tagger, mut s: Source, mut w: PdfWriter, move given: P
     b.compounds = std.mem.take(mut g.compounds)
     b.build(d, profile, mut g.flow)
     g.compounds = std.mem.take(mut b.compounds)
+    for one in b.aside {
+        g.leave_out(one.text, if one.number { LEFT_NUMBER } else { LEFT_AGAIN }, number)
+    }
+    if t.steps.any({ s => s.kind == STEP_TEXT && s.aside && s.letters }) {
+        g.leave_out("", LEFT_ASIDE, number)
+    }
+    if b.loose {
+        g.loose.push(number)
+    }
     if b.headless > 0 {
         g.headless.push(number)
     }
@@ -832,6 +853,31 @@ pub fn Tagger.place_notes(mut g: Tagger, mut s: Source, mut w: PdfWriter, b: Pag
 @inline(never)
 priv fn put_field_words(mut s: Source, f: FormField, said: Vec<u8>) {
     s.c.set(f.nodes[0].1, "TU", said.view_of())
+}
+
+/// What is left out: a line that was read before, the number of a page, a picture that was there before, and a few shapes.
+pub const LEFT_AGAIN: u8 = 0
+pub const LEFT_NUMBER: u8 = 1
+pub const LEFT_PICTURE: u8 = 2
+pub const LEFT_SHAPE: u8 = 3
+/// Text that the file itself marks as decoration.
+pub const LEFT_ASIDE: u8 = 4
+
+/// Notes what is not read aloud on a page.
+@inline(never)
+pub fn Tagger.leave_out(mut g: Tagger, text: str, kind: u8, page: u64) {
+    for i in 0..g.left.len() {
+        if g.left[i].1 == kind && (kind != LEFT_AGAIN || g.left[i].0 == text) {
+            let n = g.left[i].2.len()
+            if g.left[i].2[n - 1] != page {
+                g.left[i].2.push(page)
+            }
+            return
+        }
+    }
+    if g.left.len() < 10_000 {
+        g.left.push((if kind == LEFT_AGAIN { text.clone() } else { "" }, kind, [page]))
+    }
 }
 
 /// A question about the whole document comes before those about its pages.

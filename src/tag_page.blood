@@ -36,6 +36,8 @@ pub struct TagFigure {
     shown: Box4
     steps: Vec<u32>
     drawing: bool
+    /// It is taken for decoration, which is told and not asked.
+    simple: bool = false
     /// By which the same one is known on other pages.
     key: u64
     element: u32 = 0
@@ -81,6 +83,8 @@ pub struct PageFlow {
     right: f64 = 0.0
     /// The text of the head of that table.
     head: Vec<u8> = []
+    /// What stood at the edge of earlier pages.
+    heads: Map<u64, bool> = []
     /// Pictures that were on earlier pages.
     seen: Map<u64, bool> = []
     /// Some text of the document, for its language, and its best title.
@@ -109,6 +113,9 @@ pub struct PageBuild {
     compounds: Map<u64, bool> = []
     breaks: Vec<u32> = []
     kept_breaks: Vec<u32> = []
+    /// What is not read aloud, and whether some text was found at no place and is read last.
+    aside: Vec<LeftOut> = []
+    loose: bool = false
     /// Tables without a head that could be told.
     headless: u64 = 0
     /// Tables whose rows are paragraphs, as each was drawn in one go.
@@ -314,12 +321,12 @@ priv fn mark_kind(t: [u8]) -> u64 {
 @inline(never)
 pub fn PageBuild.build(mut b: PageBuild, d: PageDraft, profile: Profile, mut flow: PageFlow) {
     for k in 0..d.layers.len() {
-        b.margin(d.layers[k].sheet, if k == 0 { d.arranged.header } else { d.arranged.side_header }, OWNER_HEADER, profile, d.index)
+        b.margin(d.layers[k].sheet, if k == 0 { d.arranged.header } else { d.arranged.side_header }, OWNER_HEADER, profile, d.index, mut flow)
     }
     let lists: Vec<OpenList> = []
     b.walk(d, 0, d.arranged.reading, d.blocks, mut flow, mut lists, true)
     for k in 0..d.layers.len() {
-        b.margin(d.layers[k].sheet, if k == 0 { d.arranged.footer } else { d.arranged.side_footer }, OWNER_FOOTER, profile, d.index)
+        b.margin(d.layers[k].sheet, if k == 0 { d.arranged.footer } else { d.arranged.side_footer }, OWNER_FOOTER, profile, d.index, mut flow)
     }
     // what runs up the page or lies over it, such as a stamp
     for layer in d.layers {
@@ -342,41 +349,84 @@ pub fn PageBuild.build(mut b: PageBuild, d: PageDraft, profile: Profile, mut flo
     }
 }
 
-/// The rows at the edge of a page: running heads and feet are no content. One that says something of its own is, as nobody who listens would
-/// know of it otherwise.
+/// The rows at the edge of a page. What stands there on several pages is read once and is decoration from then on, and so is the number of the
+/// page; all else is content, as nobody who listens would know of it otherwise. What is left out is noted in `aside`.
 @inline(never)
-pub fn PageBuild.margin(mut b: PageBuild, sheet: Sheet, reading: Reading, owner: u32, profile: Profile, page: u64) {
+pub fn PageBuild.margin(mut b: PageBuild, sheet: Sheet, reading: Reading, owner: u32, profile: Profile, page: u64, mut flow: PageFlow) {
     for row in reading.rows {
-        let to = if speaks(sheet, reading, row, profile, page) { b.add(1, .Paragraph) } else { owner }
+        let text: Vec<u8> = []
+        let links: Vec<LinkSpan> = []
+        row_text(sheet, reading.order.view_of(), row, mut text, mut links)
+        let kind = edge_kind(sheet, reading, row, text, profile, page)
+        let key = text_key(text.view_of())
+        if kind == EDGE_AGAIN && !flow.heads.contains(key) {
+            flow.heads.insert(key, true)
+            kind = EDGE_TEXT
+        }
+        if kind != EDGE_TEXT && text.len() > 0 {
+            b.aside.push(LeftOut { text: std.text.from_utf8_lossy(text), number: kind == EDGE_NUMBER })
+        }
+        let to = if kind == EDGE_TEXT { b.add(1, .Paragraph) } else { owner }
         for k in row.first..row.first + row.count {
             b.put_word(sheet, sheet.pieces[reading.order[k].to_u64()].at, to)
         }
     }
 }
 
-/// Whether a row at the edge of a page is more than its number and what other pages have there too: a line of a table of contents, `see the
-/// next page`.
+/// Something that is not read aloud: the number of a page, or what an earlier page had already.
+pub struct LeftOut {
+    text: str
+    number: bool
+}
+
+const EDGE_TEXT: u8 = 0
+const EDGE_NUMBER: u8 = 1
+const EDGE_AGAIN: u8 = 2
+/// On how many other pages a line has to stand at the same height to be more than a sentence that is there twice.
+const LEAST_AGAIN: u64 = 2
+
+/// What a row at the edge of a page is. A number is that of the page only when it goes with it: an amount, a year and the number of a note
+/// do not. Words with a number come again when only the number of the page in them changes, not that of a chapter or a dose.
 @inline(never)
-priv fn speaks(sheet: Sheet, reading: Reading, row: Row, profile: Profile, page: u64) -> bool {
-    let text: Vec<u8> = []
-    let links: Vec<LinkSpan> = []
-    row_text(sheet, reading.order.view_of(), row, mut text, mut links)
-    if text.len() == 0 {
-        return false
+priv fn edge_kind(sheet: Sheet, reading: Reading, row: Row, text: [u8], profile: Profile, page: u64) -> u8 {
+    if text.len() == 0 || std.bytes.find(text, 0, text.len(), b".....") < text.len() {
+        return EDGE_TEXT
     }
-    if std.bytes.find(text, 0, text.len(), b".....") < text.len() {
-        return true
-    }
-    if is_page_number(text.view_of()) || letters_and_figures(text.view_of()).0 < 4 || has_outer_number(sheet, reading.order.view_of(), row) {
-        return false
-    }
-    let key = text_key(text.view_of())
+    let exact = exact_key(text)
+    let key = text_key(text)
+    let number = number_in(text)
+    let same: u64 = 0
+    let steady = number == page + 1 && row.size <= 1.15 * sheet.body_size
     for m in profile.marks {
-        if m.page != page && m.text == key {
-            return false
+        if m.page == page {
+            continue
         }
+        same += if m.exact == exact && std.f64.abs(m.y - row.top) < 4.0 { 1 } else { 0 }
+        steady = steady || m.text == key && number > 0 && m.number + page == number + m.page
     }
-    true
+    let (letters, figures) = letters_and_figures(text)
+    let plain = for c in text {
+        if c == ',' || c == '.' || c == '$' || c == '%' || c >= 0x80 {
+            break false
+        }
+    } else {
+        true
+    }
+    if letters == 0 && figures > 0 {
+        return if plain && steady { EDGE_NUMBER } else if same >= LEAST_AGAIN { EDGE_AGAIN } else { EDGE_TEXT }
+    }
+    if figures == 0 && is_page_number(text) {
+        return EDGE_NUMBER
+    }
+    if same >= LEAST_AGAIN {
+        return EDGE_AGAIN
+    }
+    // `Page 3 of 10`, and `132 Name of the author` in the type of the text: a title goes on from chapter to chapter
+    let small = !row.bold && row.size <= 1.15 * sheet.body_size
+    if small && steady && (is_page_number(text) || has_outer_number(sheet, reading.order.view_of(), row)) {
+        return if is_page_number(text) { EDGE_NUMBER } else { EDGE_AGAIN }
+    }
+    EDGE_TEXT
 }
 
 /// The blocks of one part of the page. `main` is the text of the page itself, which goes on from the page before.
@@ -1202,23 +1252,18 @@ pub fn PageBuild.after(b: PageBuild, one: u32, other: u32) -> bool {
     p.y0 > q.y0
 }
 
-/// Text in a table that no cell has said it holds, such as the title of a group of rows, goes to the cell it lies in.
+/// Text that none of the blocks has: in a cell where it lies in one, else as a paragraph at the end. Nothing that is seen goes without being
+/// read, but for letters that are drawn a second time to look bold.
 @inline(never)
 pub fn PageBuild.put_rest(mut b: PageBuild) {
-    if b.cells.len() == 0 {
-        return
-    }
     let work: u64 = 0
+    let last: u64 = 0
+    let paragraph: u32 = 0
     for i in 0..b.owner.len() {
         if b.votes[i] != 0 || b.looks[i].count == 0 || b.owner[i] != OWNER_NONE {
             continue
         }
         let (x, y) = middle(b.looks[i].box)
-        work += b.cells.len()
-        if work > 20_000_000 {
-            break
-        }
-        // letters that are drawn a second time to look bold are there already
         let twice = for k in (if i > 64 { i - 64 } else { 0 })..std.num.min(i + 64, b.owner.len()) {
             let (p, q) = (b.looks[i].box, b.looks[k].box)
             if b.votes[k] > 0 && std.f64.abs(p.x0 - q.x0) < 1.5 && std.f64.abs(p.y0 - q.y0) < 1.5 && std.f64.abs(p.x1 - q.x1) < 1.5 {
@@ -1230,11 +1275,24 @@ pub fn PageBuild.put_rest(mut b: PageBuild) {
         if twice {
             continue
         }
-        for c in b.cells {
-            if holds_point(c.box, x, y) {
-                b.put_step(c.element, i.to_u32() + 1, b.looks[i].count)
-                break
+        work += b.cells.len()
+        let cell = if work > 20_000_000 { 0 } else {
+            for c in b.cells {
+                if holds_point(c.box, x, y) {
+                    break c.element
+                }
+            } else {
+                0u32
             }
         }
+        if cell == 0 {
+            // what was shown one behind the other stays together
+            if paragraph == 0 || i > last + 2 {
+                paragraph = b.add(1, .Paragraph)
+            }
+            last = i
+            b.loose = true
+        }
+        b.put_step(if cell != 0 { cell } else { paragraph }, i.to_u32() + 1, b.looks[i].count)
     }
 }
