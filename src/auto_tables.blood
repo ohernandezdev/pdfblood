@@ -1300,6 +1300,8 @@ priv struct Looks {
     blank: u64
     /// Rows at the top without a figure.
     heads: u64
+    /// One row at least has a text in every column.
+    complete: bool
     /// A column of words says the same again and again: of its cells no more than half are different.
     repeats: bool
     /// Its first drawn row names the columns: a short text over each, the labels of the rows aside.
@@ -2082,7 +2084,7 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
         part_at_edges(ink, mut area)
     }
     let height = median_height(area.atoms)
-    looks = Looks { rows: 0, cols: 0, cells: 0, filled: 0, values: 0, full_rows: 0, longest: 0, chars: 0, lines: area.lines.len(), covered: covered / ((box.x1 - box.x0) * (box.y1 - box.y0)), aligned: 1.0, numbering: 0, tangled: 0, prose: 0, segs: area.segs.len(), head: 0.0, bullets: 0, items: 0, marks: 0, bands: 0, lumps: 0, blank: 0, heads: 0, repeats: false, headed: false }
+    looks = Looks { rows: 0, cols: 0, cells: 0, filled: 0, values: 0, full_rows: 0, longest: 0, chars: 0, lines: area.lines.len(), covered: covered / ((box.x1 - box.x0) * (box.y1 - box.y0)), aligned: 1.0, numbering: 0, tangled: 0, prose: 0, segs: area.segs.len(), head: 0.0, bullets: 0, items: 0, marks: 0, bands: 0, lumps: 0, blank: 0, heads: 0, complete: false, repeats: false, headed: false }
     let same: Vec<Member> = []
     for m in members {
         same.push(Member { group: same.len().to_u32(), x0: m.x0, top: m.top, x1: m.x1, bottom: m.bottom })
@@ -2595,6 +2597,9 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
     }
     looks.cols = columns
     looks.repeats = says_again(mut said, columns)
+    for n in filled_in {
+        looks.complete = looks.complete || n == columns
+    }
     while first_cut + looks.heads < valued_in.len() && valued_in[first_cut + looks.heads] == 0 {
         looks.heads += 1
     }
@@ -4286,8 +4291,8 @@ priv fn is_ruled_table(l: Looks, open: bool, shaded: bool) -> bool {
     if l.covered < 0.8 {
         return false
     }
-    // a frame around paragraphs is layout
-    if l.longest > 600 && l.filled < 8 && !l.headed {
+    // a frame around paragraphs is layout, but not one with rules between four columns and a text in each of them
+    if l.longest > 600 && l.filled < 8 && !l.headed && (open || shaded || l.cols < 4 || !l.complete) {
         return false
     }
     // one frame around everything, or boxes side by side, say nothing of rows: what holds for text alone holds here
@@ -6035,7 +6040,7 @@ priv fn banded(box: Box4, horizontal: Vec<Edge>) -> Vec<Member> {
 // ---- All together ----
 
 priv fn no_looks() -> Looks {
-    Looks { rows: 0, cols: 0, cells: 0, filled: 0, values: 0, full_rows: 0, longest: 0, chars: 0, lines: 0, covered: 0.0, aligned: 0.0, numbering: 0, tangled: 0, prose: 0, segs: 0, head: 0.0, bullets: 0, items: 0, marks: 0, bands: 0, lumps: 0, blank: 0, heads: 0, repeats: false, headed: false }
+    Looks { rows: 0, cols: 0, cells: 0, filled: 0, values: 0, full_rows: 0, longest: 0, chars: 0, lines: 0, covered: 0.0, aligned: 0.0, numbering: 0, tangled: 0, prose: 0, segs: 0, head: 0.0, bullets: 0, items: 0, marks: 0, bands: 0, lumps: 0, blank: 0, heads: 0, complete: false, repeats: false, headed: false }
 }
 
 /// Further out than any page: the largest is 14,400 points wide. Beyond it a point more or less is lost in rounding.
@@ -7114,6 +7119,99 @@ priv fn fill_table(page: PageContent, leaders: Vec<bool>, mut centres: Centres, 
     found.tables.push(Table { rows: tops.len(), cols, cells: out, box, lefts, tops })
 }
 
+/// The left sides of the cells of a region, each once.
+priv fn left_sides(cells: Vec<Member>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for m in cells {
+        let known = for x in out {
+            if std.f64.abs(x - m.x0) < 1.0 {
+                break true
+            }
+        } else {
+            false
+        }
+        if !known {
+            out.push(m.x0)
+        }
+    }
+    out.sort_by { a, b => order_of(a, b) }
+    out
+}
+
+/// Joins regions, one below the other, with their columns at the same places and nothing but less than a line of bare page between them:
+/// the rows of one table whose cells are drawn apart from each other, each with its own border.
+priv fn join_spaced(area: Region, parts: Vec<Vec<Member>>) -> Vec<Vec<Member>> {
+    if parts.len() < 2 {
+        return parts.clone()
+    }
+    let sides: Vec<Vec<f64>> = []
+    let boxes: Vec<Box4> = []
+    let order: Vec<u64> = []
+    for i in 0..parts.len() {
+        sides.push(left_sides(parts[i]))
+        boxes.push(box_of(parts[i].view_of()))
+        order.push(i)
+    }
+    order.sort_by { a, b => order_of(boxes[a].y0, boxes[b].y0) }
+    let gone: Vec<bool> = Vec.filled(parts.len(), false)
+    let out: Vec<Vec<Member>> = []
+    for a in 0..order.len() {
+        let first = order[a]
+        if gone[first] {
+            continue
+        }
+        let made = parts[first].clone()
+        let bottom = boxes[first].y1
+        for b in a + 1..order.len() {
+            let next = order[b]
+            if gone[next] || sides[first].len() < 2 || sides[next].len() != sides[first].len() || std.f64.abs(boxes[next].x1 - boxes[first].x1) >= 1.0 {
+                continue
+            }
+            let same = true
+            for k in 0..sides[first].len() {
+                same = same && std.f64.abs(sides[first][k] - sides[next][k]) < 1.0
+            }
+            if !same || !is_bare_strip(area, boxes[first].x0, boxes[first].x1, bottom, boxes[next].y0) {
+                continue
+            }
+            // the strip goes to the row above it
+            for i in 0..made.len() {
+                if std.f64.abs(made[i].bottom - bottom) < 1.0 {
+                    made[i].bottom = boxes[next].y0
+                }
+            }
+            for m in parts[next] {
+                made.push(m)
+            }
+            bottom = boxes[next].y1
+            gone[next] = true
+        }
+        out.push(made)
+    }
+    out
+}
+
+/// Whether less than a line stands between two heights, and no text.
+priv fn is_bare_strip(area: Region, x0: f64, x1: f64, top: f64, bottom: f64) -> bool {
+    if bottom - top <= 0.0 {
+        return false
+    }
+    let line: f64 = 0.0
+    for s in area.segs {
+        if s.x1 <= x0 || s.x0 >= x1 {
+            continue
+        }
+        let y = (s.top + s.bottom) * 0.5
+        if y > top && y < bottom {
+            return false
+        }
+        if s.bottom <= top + 3.0 {
+            line = s.bottom - s.top
+        }
+    }
+    bottom - top < line
+}
+
 /// The tables that the given edges enclose. `shaded` tells that they include the sides of filled
 /// areas.
 priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, edges: Edges, settings: TableSettings, shaded: bool, mut frames: Vec<Member>) -> Vec<Candidate> fails { PdfError } {
@@ -7161,7 +7259,12 @@ priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, edg
             boxes.push(box_of(members[span.from..span.to]))
         }
     }
-    for part in split_at_titles(ink, whole, edges.vertical, members, grouped.1) {
+    let parts = split_at_titles(ink, whole, edges.vertical, members, grouped.1)
+    // shaded areas side by side are often parts of a wider table
+    if !shaded {
+        parts = join_spaced(whole, parts)
+    }
+    for part in parts {
         let trimmed = drop_captions(ink, whole, edges.vertical, part.view_of())
         extend_rows(ink, whole, prose, boxes, mut trimmed)
         begin_at_ground(page, whole, edges.vertical, mut trimmed)

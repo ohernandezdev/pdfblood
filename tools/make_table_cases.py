@@ -738,5 +738,45 @@ def flat() -> None:
     write("A36-flat", p)
 
 
-for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills, bare, notes, words, drawn, parts_in_grid, halves, skewed, half_drawn, flat):
+def spaced() -> None:
+    """Rows drawn as boxes with a little room between them are one table; with a title or an empty line between them they are two. Then a
+    row with a passage in one of its four drawn cells."""
+    pages = []
+    for gap, title in ((4, ""), (30, "Others")):
+        p = Page()
+        y = 700
+        for i, line in enumerate((("Name", "Rate", "Fields"), ("Ana North", "$350", "Trade"), ("Ben South", "$300", "Farms"), ("Cy West", "$450", "Ships"), ("Di East", "$275", "Trade"))):
+            y -= (gap if i == 3 else 4) + 16
+            for x, t in zip((72, 192, 262), line):
+                for a, b in (((x, y), (x + {72: 120, 192: 70, 262: 120}[x], y)), ((x, y + 16), (x + {72: 120, 192: 70, 262: 120}[x], y + 16)), ((x, y), (x, y + 16)), ((x + {72: 120, 192: 70, 262: 120}[x], y), (x + {72: 120, 192: 70, 262: 120}[x], y + 16))):
+                    p.rule(*a, *b)
+                p.text(x + 4, y + 4, t)
+            if i == 2 and title:
+                p.text(72, y - 18, title)
+        pages.append(p)
+    write("A37-spaced", *pages)
+
+
+def passages() -> None:
+    """Four columns between rules under a strip, a long passage in some: a table where a row has a text in each, a page's layout where none has."""
+    pages = []
+    for strip, xs, cells in ((("Focus: new ways", 120), (72, 112, 332, 442, 540), ("T4", LEFT, ["Trials", "Platforms"], "People")), (("35", 520), (72, 82, 292, 512, 540), ("", LEFT, RIGHT, ""))):
+        p = Page()
+        for y in (740, 720, 160):
+            p.rule(72, y, 540, y)
+        for x in (72, 540):
+            p.rule(x, 740, x, 160)
+        for x in xs[1:-1]:
+            p.rule(x, 720, x, 160)
+        p.text(strip[1], 726, strip[0])
+        for x, cell in zip(xs, cells):
+            lines = [cell] if isinstance(cell, str) else cell
+            for i in range(38 if len(lines) == 5 else len(lines)):
+                if lines[i % len(lines)]:
+                    p.text(x + 4, 706 - 14 * i, lines[i % len(lines)][:33])
+        pages.append(p)
+    write("A38-passages", *pages)
+
+
+for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills, bare, notes, words, drawn, parts_in_grid, halves, skewed, half_drawn, flat, spaced, passages):
     case()

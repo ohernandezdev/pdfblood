@@ -569,6 +569,11 @@ def found_table_cases() -> None:
     check("A35 a passage in a tall cell", half[1] == [[[passage if i == 0 else None, *f] for i, f in enumerate(figures)]], half[1])
     check("A35 the second line of a label is no row", len(half[2]) == 1 and not any(row[0] == "forests" for row in half[2][0]), half[2])
     found("A36-flat")
+    people = [["Name", "Rate", "Fields"], ["Ana North", "$350", "Trade"], ["Ben South", "$300", "Farms"], ["Cy West", "$450", "Ships"], ["Di East", "$275", "Trade"]]
+    found("A37-spaced", people, people[:3], people[3:])
+    code, out, _ = run("A38-passages", "tables", "--json")
+    passages = [[[[(c or "")[:9] for c in row] for row in t] for t in p["tables"]] for p in json.loads(out)["pages"]]
+    check("A38 long passages in four drawn columns", passages == [[[["Focus: ne", "", "", ""], ["T4", "The first", "Trials\nPl", "People"]]], []], passages)
     # code in a frame, numbered titles, the boxes of a diagram, a grid of marks, the values over bars, prose and lists in frames, and a title that runs down beside lines
     found("A25-no-tables")
     found("A17-side-bar")
