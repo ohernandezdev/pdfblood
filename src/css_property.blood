@@ -1845,14 +1845,19 @@ priv fn Draft.set_one(mut d: Draft, prop: u32, css: Css, mut r: Span, z: Sizing,
             d.touched |= TOUCHED_ITEM
         }
         W_GRID_TEMPLATE_COLUMNS | W_GRID_TEMPLATE_ROWS | W_GRID_AUTO_COLUMNS | W_GRID_AUTO_ROWS => {
-            if word == W_SUBGRID || word == W_MASONRY {
+            if word == W_MASONRY || word == W_SUBGRID && prop is W_GRID_AUTO_COLUMNS | W_GRID_AUTO_ROWS {
                 r.from = r.to
                 return .Some(.Unsupported)
             }
+            let sub = word == W_SUBGRID
             let from = styles.tracks.len().to_u32()
             let names = styles.grid_names.len().to_u32()
             if word == W_NONE {
                 r.from = next
+            } else if sub {
+                r.from = next
+                let line: u32 = 1
+                read_line_names(css, mut r, z, mut styles, mut atoms, mut line, 0)?
             } else {
                 let line: u32 = 1
                 read_tracks(css, mut r, z, mut styles, mut atoms, mut line, 0)?
@@ -1866,12 +1871,14 @@ priv fn Draft.set_one(mut d: Draft, prop: u32, css: Css, mut r: Span, z: Sizing,
                     d.item.column_count = count
                     d.item.column_names = names
                     d.item.column_name_count = name_count
+                    d.item.sub_columns = sub
                 }
                 W_GRID_TEMPLATE_ROWS => {
                     d.item.rows = from
                     d.item.row_count = count
                     d.item.row_names = names
                     d.item.row_name_count = name_count
+                    d.item.sub_rows = sub
                 }
                 W_GRID_AUTO_COLUMNS => {
                     d.item.auto_columns = from
@@ -2236,6 +2243,50 @@ priv fn read_track_size(css: Css, mut r: Span, z: Sizing, mut styles: Styles, mu
     let s = read_box_size(css, mut r, Sizing { quirks: false, ..z }, false, mut styles)?
     if s.kind == .None { .None } else { .Some(s) }
 }
+
+/// The names of the lines of a subgrid: `[a] [b c] repeat(3, [d])`.
+priv fn read_line_names(css: Css, mut r: Span, z: Sizing, mut styles: Styles, mut atoms: Atoms, mut line: u32, depth: u64) -> Option<()> {
+    while r.from < r.to {
+        let t = css.token(r.from)
+        if t.kind == .OpenSquare {
+            let end = css.skip(r.from, r.to)
+            for i in r.from + 1..end {
+                let n = css.token(i)
+                if n.kind == .Ident {
+                    styles.grid_names.push(GridName { name: css.exact(n, mut atoms), line })
+                }
+            }
+            line += 1
+            r.from = css.solid(end, r.to)
+        } else if t.kind == .Function && t.word == W_REPEAT && depth == 0 {
+            let inside = read_inside(css, mut r)
+            if read_word_if(css, mut inside, W_AUTO_FILL) {
+                // how often depends on the grid around; once is right for the usual single line
+                if !read_sign(css, mut inside, ',') {
+                    return .None
+                }
+                read_line_names(css, mut inside, z, mut styles, mut atoms, mut line, 1)?
+                continue
+            }
+            let n = read_whole(css, mut inside, z)?
+            if n < 1 || !read_sign(css, mut inside, ',') {
+                return .None
+            }
+            for _ in 0..std.num.min(n.to_u64(), MOST_TRACKS) {
+                let again = inside
+                if styles.grid_names.len() < MOST_LINE_NAMES {
+                    read_line_names(css, mut again, z, mut styles, mut atoms, mut line, 1)?
+                }
+            }
+        } else {
+            return if t.kind == .Delim && t.flag == '/' { .Some(()) } else { .None }
+        }
+    }
+    .Some(())
+}
+
+/// Names of lines that a page may give in all its lists.
+const MOST_LINE_NAMES: u64 = 1_000_000
 
 /// Reads tracks up to the end of `r` or a slash, and the names of the lines between them. `line` is the number of the next line.
 priv fn read_tracks(css: Css, mut r: Span, z: Sizing, mut styles: Styles, mut atoms: Atoms, mut line: u32, depth: u64) -> Option<()> {

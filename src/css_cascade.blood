@@ -1361,6 +1361,9 @@ pub fn Cascade.finish(mut c: Cascade, mut doc: Doc, mut d: Draft, parent: u32, s
                 c.find_line(mut d, k, pitem, doc.atoms)
             }
         }
+        if d.item.sub_columns || d.item.sub_rows {
+            c.lines_around(mut d.item, pitem)
+        }
         s.item = c.styles.items.len().to_u32()
         c.styles.items.push(d.item)
     }
@@ -1453,6 +1456,48 @@ pub fn Cascade.find_line(mut c: Cascade, mut d: Draft, k: u64, grid: ItemStyle, 
         1 => d.item.column_end = found
         2 => d.item.row_start = found
         _ => d.item.row_end = found
+    }
+}
+
+/// A subgrid has the names of the lines around it too, behind its own. Only where it stands at lines that are given: elsewhere its place is
+/// not known before layout.
+priv fn Cascade.lines_around(mut c: Cascade, mut own: ItemStyle, grid: ItemStyle) {
+    for columns in [true, false] {
+        if !(if columns { own.sub_columns } else { own.sub_rows }) {
+            continue
+        }
+        let from = if columns { own.column_start } else { own.row_start }
+        let to = if columns { own.column_end } else { own.row_end }
+        let .Line { n: first } = from else { continue }
+        if first < 1 {
+            continue
+        }
+        let last = match to {
+            .Line { n } => if n > first { n } else { std.i32.MAX }
+            .Span { n } => first + std.num.min(n, 10_000).to_i32()
+            .Auto => first + 1
+        }
+        let start = c.styles.grid_names.len().to_u32()
+        let mine = if columns { (own.column_names, own.column_name_count) } else { (own.row_names, own.row_name_count) }
+        let theirs = if columns { (grid.column_names, grid.column_name_count) } else { (grid.row_names, grid.row_name_count) }
+        for i in mine.0.to_u64()..(mine.0 + mine.1).to_u64() {
+            let name = c.styles.grid_names[i]
+            c.styles.grid_names.push(name)
+        }
+        for i in theirs.0.to_u64()..(theirs.0 + theirs.1).to_u64() {
+            let name = c.styles.grid_names[i]
+            if name.line.to_i32() >= first && name.line.to_i32() <= last {
+                c.styles.grid_names.push(GridName { line: name.line - first.to_u32() + 1, ..name })
+            }
+        }
+        let count = c.styles.grid_names.len().to_u32() - start
+        if columns {
+            own.column_names = start
+            own.column_name_count = count
+        } else {
+            own.row_names = start
+            own.row_name_count = count
+        }
     }
 }
 

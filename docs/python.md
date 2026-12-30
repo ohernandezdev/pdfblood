@@ -450,6 +450,8 @@ invoice.pdf 1 [['Oak shelf', '129.50'], ['Brackets', '12.00']]
 
 - A string is the path of a page; the page itself is given as bytes. Escape what you put into it: `html.escape(name)`.
 - `paper="letter"`, `landscape=True` and `margin="20mm"` win over the `@page` rules of the page.
+- `scale=0.8` prints the content smaller, from 0.1 to 2. `header` and `footer` are pieces of HTML for the top and the foot of every page, over its margins: elements with the class
+  `pageNumber`, `totalPages`, `title` or `date` are filled in, and each text needs a `font-size`.
 - `tagged=True` writes the structure of the page into the PDF, for screen readers. `pdf_ua=True` also keeps to PDF/UA-1, the standard that laws on
   accessibility ask for; a page that lacks what this needs, such as a `<title>`, is refused, and the exception says what.
 - Pictures, fonts and style sheets are read from the folder of the page and below it, and from the folders of `allow`. For a page given as

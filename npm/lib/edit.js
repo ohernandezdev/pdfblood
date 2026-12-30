@@ -421,7 +421,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
   /** @param {string | Uint8Array | { file: string | URL }} page @param {RunOptions & Output & import('./index').HtmlOptions} [options] */
   async function fromHtml (page, options = {}) {
     if (typeof page === 'string' && !page.includes('<')) throw new TypeError("fromHtml takes the page itself, and this has no tag in it; a file is given as { file: 'page.html' }")
-    const { paper, landscape, margin, tagged, pdfUa, base, allow, files, fonts } = options
+    const { paper, landscape, margin, scale, header, footer, tagged, pdfUa, base, allow, files, fonts } = options
     /** @type {Source} */
     const source = typeof page === 'string' ? bytesFrom(page) : 'file' in page ? page.file : page
     if (files !== undefined && base !== undefined) throw new UsageError('fromHtml takes one of base and files', 'usage')
@@ -430,6 +430,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
     if (paper !== undefined) args.push('--paper', paper)
     if (landscape) args.push('--landscape')
     if (margin !== undefined) args.push('--margin', margin)
+    if (scale !== undefined) args.push('--scale', String(scale))
     if (tagged) args.push('--tagged')
     if (pdfUa) args.push('--pdf-ua')
     // A page that is not a file has no folder. Without one that the caller names it gets none, not the one this process
@@ -446,6 +447,8 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
       // a page is a hundred times smaller than what it takes to print it, so to look at it costs nothing
       const text = call.input ?? await fs.promises.readFile(file)
       if (waitsForScripts(textOf(text))) more.push({ partial: true, code: null, text: FINISH_FIRST })
+      if (header !== undefined) args.push('--header', await call.hold(bytesFrom(header), 'header.html'))
+      if (footer !== undefined) args.push('--footer', await call.hold(bytesFrom(footer), 'footer.html'))
       if (files !== undefined) args.push('--base', await call.holdAll('page', Object.entries(files), 'files'))
       if (fonts !== undefined) call.fonts = await call.holdAll('fonts', [...fonts].map((font, i) => [`${i}.${fontEnding(font)}`, font]), 'fonts')
       if (lost) call.explain = (text) => text.replace(/ was not loaded: no such file/, '$&: the page has no folder; `base` names one')
