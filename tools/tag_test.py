@@ -578,6 +578,15 @@ def forms():
     t, j = tagged("form.pdf", "--lang", "en", status=6)
     check("fields stand behind their words", "'Your name:' Form(@)" in t.line and "'Your town:' Form(@)" in t.line, t.line)
     names = [t.pdf[a].get("TU") for a in t.pdf[t.pdf.pages[0]]["Annots"]]
+    # a scrap beside a field, and words that several boxes have, are no description
+    boxes = "".join(line(90, 700 - 20 * i, t) for i, t in enumerate(("Single resident", "Married resident")))
+    radio = "<</Type/Annot/Subtype/Widget/Parent{g}/Rect[72 %d 84 %d]/F 4/AS/Off/AP<</N<</Off{e}/%s{e}>>>>>>"
+    more = {"g": ("<</FT/Btn/Ff 49152/T(status)/Kids[{a}{b}]>>",), "a": (radio % (698, 710, "one"),), "b": (radio % (678, 690, "two"),), "e": ("<</Type/XObject/Subtype/Form/BBox[0 0 12 12]>>", b""),
+            "s": (widget % ("street", "140 595 300 612", ""),)}
+    file("radio.pdf", boxes + line(100, 600, "See the back of"), page="/Annots[{a}{b}{s}]", root="/AcroForm<</Fields[{g}{s}]>>", more=more, info="<</Title(A form)>>")
+    t, r_ = tagged("radio.pdf", "--lang", "en", status=6)
+    said = [t.pdf[a].get("TU") for a in t.pdf[t.pdf.pages[0]]["Annots"]]
+    check("a doubtful label is asked for and not made up", r_["taken"] == [] and sum(a["kind"] == "field" for a in r_["open"]) >= 2 and said == [None] * 3, (said, r_["taken"], r_["open"]))
     # one that is seen on paper only is asked for, one that is hidden is not
     for flag, count in ((36, 1), (6, 0)):
         file("unseen.pdf", prose(700)[0], page="/Annots[{x}]", root="/AcroForm<</Fields[{x}]>>", more={"x": ((widget % ("extra", "400 300 500 320", "")).replace("/F 4", f"/F {flag}"),)}, info="<</Title(A form)>>")

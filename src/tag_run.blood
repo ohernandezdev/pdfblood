@@ -553,9 +553,11 @@ pub fn Tagger.ask(mut g: Tagger, mut b: PageBuild, mut doc: Document, t: PageTra
         let field = b.notes[k].role == .Field
         if answer is .Some(words) && words.len() > 0 {
             b.notes[k].suggestion = words.clone()
-        } else if !field || b.notes[k].suggestion.len() == 0 {
+        } else if !field || b.notes[k].suggestion.len() == 0 || !g.is_sure_label(b.notes[k].num, b.notes[k].suggestion) {
+            // what stands beside it is only a guess when it is a scrap, or when other fields have the same
+            let guess = if field { b.notes[k].suggestion.clone() } else { "" }
             b.notes[k].suggestion = ""
-            g.asks.push(Ask { kind: if field { .Field } else { .Note }, number: g.number, page: number, box: b.notes[k].box, name: b.notes[k].name.clone(), sum })
+            g.asks.push(Ask { kind: if field { .Field } else { .Note }, number: g.number, page: number, box: b.notes[k].box, name: b.notes[k].name.clone(), suggestion: guess, sum })
         } else {
             g.taken.push(Ask { kind: .Field, number: g.number, page: number, box: b.notes[k].box, name: b.notes[k].name.clone(), suggestion: b.notes[k].suggestion.clone(), sum })
         }
@@ -868,6 +870,33 @@ pub fn Tagger.place_notes(mut g: Tagger, mut s: Source, mut w: PdfWriter, b: Pag
 @inline(never)
 priv fn put_field_words(mut s: Source, f: FormField, said: Vec<u8>) {
     s.c.set(f.nodes[0].1, "TU", said.view_of())
+}
+
+/// Whether the words beside a field are its label for sure: they begin as a label does and end with a colon, all letters can be read, and no other
+/// field has the same. Without the colon they can be the end of a sentence, or the label of what stands above. The boxes that exclude each
+/// other are a field with several widgets, and need words for each.
+@inline(never)
+pub fn Tagger.is_sure_label(g: Tagger, num: u32, label: str) -> bool {
+    let .Some(k) = g.field_of.lookup(num) else { return false }
+    let own = g.form.fields[k]
+    let c = if label.len() > 0 { label.byte(0) } else { 0 }
+    if own.widgets.len() > 1 || own.kind == FIELD_RADIO || label.contains("(cid:") || !label.ends_with(":") || !(c >= 'A' && c <= 'Z' || c >= 0x80 || is_digit(c)) {
+        return false
+    }
+    // a bracket that is only closed or only opened: a part of something longer
+    let open: i64 = 0
+    for i in 0..label.len() {
+        open += if label.byte(i) == '(' { 1 } else if label.byte(i) == ')' { -1 } else { 0 }
+    }
+    if open != 0 {
+        return false
+    }
+    for i in 0..g.form.fields.len() {
+        if i != k && g.form.fields[i].label == own.label {
+            return false
+        }
+    }
+    true
 }
 
 /// What is left out: a line that was read before, the number of a page, a picture that was there before, and a few shapes.
