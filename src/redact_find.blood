@@ -678,6 +678,8 @@ pub fn TextLetters.is_written_so(l: TextLetters, i: u64, letters: Vec<u32>, way:
     if way.len() != letters.len() || i + letters.len() > l.codes.len() {
         return false
     }
+    // drawn with room between all its letters, as in the boxes of a form
+    let spread = letters.len() > 3 && (for k in 1..letters.len() { if l.is_near(i + k) { break false } } else { true })
     for k in 0..letters.len() {
         if l.codes[i + k] != letters[k] {
             return false
@@ -690,6 +692,9 @@ pub fn TextLetters.is_written_so(l: TextLetters, i: u64, letters: Vec<u32>, way:
         // two cells, or the end of one text and the beginning of another, are not the writing of the list
         let m = l.signs_at(i + k)
         let apart = m & (SIGN_COLUMN | SIGN_PIECE) != 0 || m & SIGN_LINE != 0 && m & SIGN_TURN == 0
+        if spread && !apart && here & NUMBER_SIGNS == way[k] & NUMBER_SIGNS {
+            continue
+        }
         if !same || apart || here & SIGN_LINE == 0 && here & SIGN_WIDE != way[k] & SIGN_WIDE {
             return false
         }
@@ -703,6 +708,11 @@ pub fn TextLetters.is_free_at(l: TextLetters, i: u64) -> bool {
         return true
     }
     l.starts[i] && !l.is_joint(i) && !(l.is_near(i) && l.signs_at(i) & ~LETTER_IS_LARGE == 0)
+}
+
+/// Whether no other figure stands right before the one at `i`, with a sign between them or without.
+pub fn TextLetters.is_clean_at(l: TextLetters, i: u64) -> bool {
+    i == 0 || i >= l.codes.len() || !is_figure(l.codes[i]) || !is_figure(l.codes[i - 1]) || !l.is_near(i)
 }
 
 /// Whether some figures of a page are parted as those of a short number or an amount can be: `12.50` is neither `12 | 50` in two cells nor `1250`.
@@ -1044,6 +1054,17 @@ const WHOLE_NUMBER: u64 = 9
 /// Whether some figures are the end of one number and the beginning of another, or stand in two lines without a sign between.
 @inline(never)
 priv fn TextLetters.is_joined_of_others(l: TextLetters, i: u64, to: u64, ways: Vec<Vec<u16>>) -> bool {
+    let spread = for k in i + 1..to {
+        if l.is_near(k) {
+            break false
+        }
+    } else {
+        true
+    }
+    if spread {
+        // each figure by itself, in boxes or one below the other
+        return false
+    }
     let within = !l.starts[i] || to < l.codes.len() && !l.starts[to]
     for k in i + 1..to {
         let m = l.signs_at(k)
@@ -1124,7 +1145,7 @@ pub fn Wanted.each_place(w: Wanted, l: TextLetters, inside: bool, each: (u64, u6
         let known: Map<u64, bool> = []
         let days = w.days_in(l)
         w.each_given(l, inside) { from, to, which =>
-            if !l.raw && w.dates.len() > 0 && w.is_no_day_of_list(l, days, from, to, which) {
+            if !l.raw && w.dates.len() > 0 && w.how_day_stands(l, days, from, to, which) != DAY_STANDS {
                 return
             }
             known.insert(from << 32 | to, true)
@@ -1141,6 +1162,24 @@ pub fn Wanted.each_place(w: Wanted, l: TextLetters, inside: bool, each: (u64, u6
     }
     if !inside && w.people.len() > 0 {
         w.each_person(l, each)
+    }
+}
+
+/// Calls `each` with every day of the list whose figures stand on a page in a way that can be chance.
+@inline(never)
+pub fn Wanted.each_doubtful_day(w: Wanted, l: TextLetters, each: (u64) -> ()) {
+    if w.dates.len() == 0 || l.raw {
+        return
+    }
+    let days = w.days_in(l)
+    w.each_given(l, false) { from, to, which =>
+        if w.how_day_stands(l, days, from, to, which) == DAY_IN_DOUBT {
+            for d in w.dates {
+                if d.text.to_u64() == which {
+                    each(d.source.to_u64())
+                }
+            }
+        }
     }
 }
 
@@ -1185,7 +1224,7 @@ priv fn Wanted.each_given(w: Wanted, l: TextLetters, inside: bool, each: (u64, u
                 } else {
                     true
                 }
-                if same && !plain && !t.strict && t.ways.len() > 0 && t.letters.len() < WHOLE_NUMBER && l.is_joined_of_others(i, to, t.ways) {
+                if same && !plain && !t.strict && t.ways.len() > 0 && t.letters.len() < WHOLE_NUMBER && !w.is_day_text(index.to_u64()) && l.is_joined_of_others(i, to, t.ways) {
                     continue
                 }
                 // the last part of a syllable of Korean makes another one of it

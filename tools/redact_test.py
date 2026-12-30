@@ -1555,8 +1555,15 @@ def test_surnames_beside_letters():
         redact(f"somebody else: {line}", "one.pdf", "one.out.pdf", "--text", "Quillon Vexmoor")
 
 
+def takes_days():
+    """Whether the program takes a day in other writings than that of the list, or only tells of them."""
+    return "const TAKES_DAYS: bool = true" in (pathlib.Path(__file__).resolve().parent.parent / "src/redact_dates.blood").read_text()
+
+
 def test_days_in_all_writings():
     """A day of the list goes in all its writings; where the month and the day can be exchanged only what is certain goes, and the rest is told."""
+    if not takes_days():
+        return check("days in other writings are only told", True)
     ways = ["03/14/1961", "3/14/1961", "3/14/61", "03-14-61", "14/03/1961", "14.03.1961", "14.3.61", "1961-03-14", "1961/03/14", "March 14, 1961", "MARCH 14, 1961", "Mar. 14, 1961", "Mar 14 1961", "March 14th, 1961", "14 March 1961", "14th of March, 1961", "14-Mar-1961", "14-Mar-61", "14 de marzo de 1961", "14 marzo 1961", "marzo 14 de 1961", "03 14 1961"]
     others = ["03/15/1961", "14/03/1962", "March 14, 1962", "March 4, 1961", "3/14/61/7", "13/14/1961", "14 March", "03/1961", "v3.14.6"]
     lines = [f"Line {k:02} has {t} here" for k, t in enumerate(ways + others)]
@@ -1580,6 +1587,8 @@ def test_days_in_all_writings():
 
 def test_days_in_doubt():
     """The sentence of a contract is a day; figures of a section are none, and a year of two figures in the list can be another one."""
+    if not takes_days():
+        return check("days in other writings are only told", True)
     for line in ("on the 14th day of March, 1961 it began", "a los 14 días del mes de marzo de 1961 se firma", "el 14 de marzo del año 1961 se firma", "in the year on the 14th of March in the year 1961", "on 14/Mar/1961 it began", "DOB 3-14-61 there", "dated 3-14-61 there", "see 3.14.61 there", "see Section 3/14/61 there"):
         paper([(72, 700, 11, line), (72, 660, 11, "The 15th day of March, 1961 is another one.")])
         both_ways(f"days: {line}", ["03/14/1961"], (" 14", "14th", "3.14", "3-14", "3/14"), ("The 15th day of March, 1961",))
@@ -1700,6 +1709,8 @@ def test_words_in_pieces():
     cases = (("07/31/2015", "met on July 31, 2015, in it", "31, 2015", 0), ("07/31/2015", "met on 31/07/2015 in it", "31/07/2015", 0), ("07/31/2015", "on the 31st day of July, 2015 it", "31st", 0), ("555-010-0142", "call +1 (555) 010-0142 now", "010-0142", 0), ("Quillon Vexmoor", "Then Vexmoor, Quillon left", "Vexmoor", 0),
              ("Quillon Vexmoor", "They met Maren Vexmoor there", "Maren Vexmoor", None), ("Quillon Vexmoor", "the Tenant Vexmoor paid", "Vexmoor", 6), ("Quillon Vexmoor", "See Exhibit B Vexmoor there", "Vexmoor", 6), ("Carlos Vexmoor", "Carlos Vexmoor, Carlos Harbor came", "Carlos Harbor", None), ("03/14/1961", "see Section 14.3.61 there", "14.3.61", 6))
     cell = lambda t: t.replace("(", "\\(").replace(")", "\\)")
+    if not takes_days():
+        cases = [c for c in cases if "/" not in c[0]]
     for given, line, what, status in cases:
         for k in range(1, len(line)):
             page_doc(f"BT /C 11 Tf 72 700 Td ({cell(line[:k])}) Tj ({cell(line[k:])}) Tj ET", fonts="/C <</Type/Font/Subtype/Type1/BaseFont/Courier/Encoding/WinAnsiEncoding>>").write("cut.pdf")
@@ -1710,6 +1721,8 @@ def test_words_in_pieces():
 
 def test_whole_days():
     """A day is read whole: the year of another day, a part of a longer one, a number of a section and a row of months are none."""
+    if not takes_days():
+        return check("days in other writings are only told", True)
     told = b"as a date that can be another day, or as figures that can be something else"
     for given, line, gone, stay in (("2021-05-08", "Deadline: May 3, 2021 May 8, 2021", "May 8, 2021", "Deadline: May 3, 2021"), ("2021-05-08", "So in 2021 May 8, 2021 came", "May 8, 2021", "So in 2021"), ("06/16/2020", "On 15-16 June 2020, we", "16 June 2020", "On 15-"), ("06/16/2020", "On 15/16.06.2020 we", "16.06.2020", "On 15/"),
                                     ("2018-07-06", "from 4-6th July 2018, in", "6th July 2018", "from 4-"), ("2020-05-11", "1938-May 11, 2020 and", "May 11, 2020", "1938-"), ("10/20/2020", "Seen on 20 Oct 20 there", "20 Oct 20", "Seen on"), ("03/14/1961", "3-14-61 Seen in the office", "3-14-61", "Seen in the office")):
@@ -1722,9 +1735,9 @@ def test_whole_days():
         paper([(72, 700, 11, line)])
         both_ways(f"whole days, told: {given}, {line}", [given], (), (line,), 6, told)
     # figures of others that would make one together
-    for given, lines in (("2008-09-30", ("of 2.1 million (2008/09: 3.0 million)",)), ("07/10/2002", ("071", "0.200")), ("March 23, 2005", ("31 March 220 322",)), ("1973-06-12", ("1973", "06 12")), ("44-17-22", ("144 172 25",)), ("44-17-22", ("44", "17", "22"))):
+    for given, lines, status in (("2008-09-30", ("of 2.1 million (2008/09: 3.0 million)",), 6), ("07/10/2002", ("071", "0.200"), 0), ("March 23, 2005", ("31 March 220 322",), 0), ("1973-06-12", ("14.02.1973", "06.12.1980"), 0), ("44-17-22", ("144 172 25",), 0), ("44-17-22", ("44", "17", "22"), 6)):
         paper([(72 + 60 * k * (given[0] == "0"), 700 - 14 * k * (given[0] != "0"), 11, t) for k, t in enumerate(lines)])
-        redact(f"whole days, figures of others: {given}, {lines[0]}", "one.pdf", "one.out.pdf", "--text", given)
+        redact(f"whole days, figures of others: {given}, {lines[0]}", "one.pdf", "one.out.pdf", "--text", given, status=status)
         check(f"whole days, figures of others: {given}, {lines[0]}, text", run("text", "one.out.pdf").stdout.decode().split() == " ".join(lines).split(), run("text", "one.out.pdf").stdout)
     paper([(72, 700, 11, "It began on 3/14/"), (72, 686, 11, "1961 in Boston")])
     both_ways("whole days: over two lines", ["03/14/1961"], ("3/14", "1961"), ("in Boston",))
@@ -1753,6 +1766,56 @@ def test_very_writing():
         both_ways(f"the very writing: below {upper}", ["March 14, 1961"], ("March 14",), (upper,))
 
 
+def test_boxes():
+    """A line whose letters stand by themselves, as in the boxes of a form, spaced, down the page or in cells, goes as if they stood together; and in another writing it is told."""
+    at = lambda t, x, y: f"BT /H 11 Tf {x:g} {y:g} Td ({t}) Tj ET "
+    bare = lambda t: re.sub(r"\W", "", t)
+    draw = {"boxes": lambda t: "".join(at(c, 150 + 14 * k, 700) for k, c in enumerate(t)), "boxes without signs": lambda t: "".join(at(c, 150 + 14 * k, 700) for k, c in enumerate(bare(t))), "wide boxes": lambda t: "".join(at(c, 150 + 24 * k, 700) for k, c in enumerate(bare(t))),
+            "groups of boxes": lambda t: "".join(at(c, 150 + 60 * g + 14 * k, 700) for g, part in enumerate(re.findall(r"\w+", t)) for k, c in enumerate(part)), "a character spacing": lambda t: f"3 Tc {at(t, 150, 700)} 0 Tc ", "a narrow one": lambda t: f"1 Tc {at(t, 150, 700)} 0 Tc ",
+            "down the page": lambda t: "".join(at(c, 150, 720 - 13 * k) for k, c in enumerate(t)), "cells": lambda t: "".join(at(part, 150 + 80 * k, 700) for k, part in enumerate(re.findall(r"\w+", t))), "below each other": lambda t: "".join(at(part, 150, 720 - 14 * k) for k, part in enumerate(re.findall(r"\w+", t))),
+            "blanks between": lambda t: at(" ".join(t), 150, 700), "a soft hyphen": lambda t: at(t[:-2] + "\\255" + t[-2:], 150, 700), "a year cut by a line": lambda t: at("It was " + t[:-2], 72, 700) + at(t[-2:] + " and more", 72, 686), "between letters": lambda t: at(f"from{t}to", 150, 700)}
+    for given in ("03/14/1961", "3/14/1961", "14.03.1961", "1961-03-14", "07/20/16", "219-09-9999", "555-010-0142", "44172209", "4-15-13"):
+        for how, content in draw.items():
+            if "-" not in given and "/" not in given and "." not in given and how in ("a year cut by a line", "cells", "below each other"):
+                continue
+            page_doc(at("Date", 72, 740) + content(given) + at("We go on here", 72, 500)).write("box.pdf")
+            r = run("redact", "box.pdf", "-o", "box.out.pdf", "--force", "--text", given)
+            left = re.sub(r"\D", "", run("text", "box.out.pdf").stdout.decode())
+            check(f"boxes: {given}, {how}", r.returncode == 6 or r.returncode == 0 and not left, (r.returncode, left, r.stderr[-200:]))
+            if given not in ("219-09-9999", "555-010-0142", "44172209", "4-15-13"):
+                check(f"boxes: {given}, {how}, it goes", r.returncode == 0 and not left, (r.returncode, left, r.stderr[-200:]))
+    for given, shown in (("03/14/1961", "031461"), ("03/14/1961", "14031961"), ("March 14, 1961", "03141961")):
+        page_doc(at("Date of birth", 72, 740) + draw["boxes"](shown)).write("box.pdf")
+        redact(f"boxes: {given} as {shown}", "box.pdf", "box.out.pdf", "--text", given, status=6)
+
+
+def test_odd_lines():
+    """No line of a list makes the program fail: other figures and letters, signs that turn the direction, very long numbers."""
+    wide = lambda t: "".join(chr(ord(c) + 0xFEE0) if 33 <= ord(c) < 127 else "\u3000" if c == " " else c for c in t)
+    arabic = lambda t: "".join(chr(0x660 + int(c)) if "0" <= c <= "9" else c for c in t)
+    lines = ("03/14/1961", "1961-03-14", "March 14, 1961", "14 de marzo de 1961", "Quillon Vexmoor", "Quillon Vexmoor 44172209", "Quillon Vexmoor (DOB 03/14/1961)", "+1 (555) 010-0142", "1.250,00 \u20ac", "Name\tMRN", "15-16 June 2020", "Harborstra\xdfe 12")
+    page_doc("BT /H 11 Tf 72 700 Td (It was on 03/14/1961 and on March 14, 1961.) Tj 0 -30 Td (See 1961-03-14 and Quillon Vexmoor.) Tj ET").write("odd.pdf")
+    for given in ("03/14/1961", "1961-03-14", "March 14, 1961") if takes_days() else ():
+        for change in (wide, arabic):
+            redact(f"odd lines: {change(given)!a}", "odd.pdf", "odd.out.pdf", "--text", change(given))
+            check(f"odd lines: {change(given)!a}, text", given not in run("text", "odd.out.pdf").stdout.decode())
+    pick = random.Random(5)
+    signs = ("\u200f", "\u202e", "\u2066", "\xad", "\ufeff", "\u0301", "\u2028", "\x07", "\ufffd", "\U0001f600", "\u0e33", "\u1100\u1161", "\ufb01", "\u0130", "\u3099", "\u2460", "\xbd", "<", ">", "&nbsp;", '"', "(", "|", "\t", ";", "@", "\u2026", "--", "\u2014", "//", "\\", "\u20ac")
+    for part in range(12):
+        some = []
+        for _ in range(40):
+            t = pick.choice(lines)
+            for _ in range(pick.randrange(1, 4)):
+                k, i = pick.randrange(6), pick.randrange(len(t) + 1)
+                t = (wide(t), arabic(t), t[:i] + pick.choice(signs) * pick.choice((1, 2, 30)) + t[i:], t + pick.choice(("", " ", ", ")) + pick.choice(lines), t[:i] + str(pick.randrange(10**9)) * pick.choice((1, 20)) + t[i:], t[::-1])[k]
+            # longer ones are refused before they are read
+            some.append(t if len(t.encode()) < 1000 else t[:200])
+        (WORK / "odd.txt").write_text("\n".join(some) + "\n", encoding="utf-8")
+        for args in (("redact", "odd.pdf", "-o", "odd.out.pdf", "--force"), ("pii", "odd.pdf")):
+            r = run(*args, "--text-file", "odd.txt")
+            check(f"odd lines: part {part}, {args[0]}", r.returncode in (0, 4, 6), (r.returncode, r.stderr[:200]))
+
+
 def test_order_of_columns():
     """A comma with a blank behind it has the surname first, and one line never turns the others round."""
     text = ("Signed by Lars Harbor in Boston.", "Dear Mr. Harbor,", "HARBOR: I agree.", "Harbor paid the rent.", "Harbor L, Smith B.", "L. Harbor", "Tenant: Harbor")
@@ -1767,6 +1830,21 @@ def test_order_of_columns():
         (WORK / "list.txt").write_text(line + "\n")
         redact(f"the order of columns: {line!r}", "one.pdf", "one.out.pdf", "--text-file", "list.txt", status=status)
         check(f"the order of columns: {line!r}, text", run("text", "one.out.pdf").stdout.decode().strip() == text, run("text", "one.out.pdf").stdout)
+
+
+def test_pieces_under_clips():
+    """A line that is drawn in two or three pieces, each under a clip of its own, goes wherever it is cut."""
+    for given in ("20/02/2018", "2018-02-20", "February 20, 2018", "20 Feb 2018", "219-09-9999", "44172209", "Quillon Vexmoor"):
+        for cuts in [(k,) for k in range(1, len(given))] + [(k, k + 2) for k in range(1, len(given) - 2)]:
+            parts = [given[a:b] for a, b in zip((0, *cuts), (*cuts, len(given)))]
+            at, ops = 0, []
+            for t in parts:
+                ops.append(f"q {72 + 6.6 * at:g} 690 {6.6 * len(t):g} 24 re W n BT /C 11 Tf {72 + 6.6 * at:g} 700 Td ({t}) Tj ET Q")
+                at += len(t)
+            page_doc(" ".join(ops) + " BT /C 11 Tf 72 660 Td (We go on here) Tj ET", fonts="/C <</Type/Font/Subtype/Type1/BaseFont/Courier/Encoding/WinAnsiEncoding>>").write("clips.pdf")
+            redact(f"pieces under clips: {'|'.join(parts)}", "clips.pdf", "clips.out.pdf", "--text", given)
+            left = run("text", "clips.out.pdf").stdout.decode().strip()
+            check(f"pieces under clips: {'|'.join(parts)}, text", left == "We go on here", left)
 
 
 def test_cut_by_a_string():

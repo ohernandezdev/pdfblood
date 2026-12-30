@@ -29,7 +29,14 @@ priv struct NetWriting {
     way: Vec<u16>
     /// It is an amount or another number: with a point or a comma and more figures beside it, it is another one.
     number: bool
+    /// How many figures it has. With six or more it is looked for without blanks and signs as well.
+    figures: u64
+    /// It is a day: `4-15-13` has five of them.
+    day: bool
 }
+
+/// So many figures in a row, whatever stands between them, are hardly those of others.
+const ROW_FIGURES: u64 = 6
 
 /// The lines of a list by their words.
 pub struct ListNet {
@@ -73,6 +80,31 @@ priv fn net_words(text: str) -> Vec<(u64, u64, bool, str)> {
     out
 }
 
+/// Notes a line, or a number or a day in it, as the list writes it.
+@inline(never)
+priv fn ListNet.add_writing(mut n: ListNet, k: u64, text: str) {
+    let whole = TextLetters {}
+    whole.add(std.bytes.of_str(text).view_of(), 0)
+    if whole.codes.len() < 3 {
+        return
+    }
+    let count: u64 = 0
+    for c in whole.codes {
+        count += if is_figure(c) { 1 } else { 0 }
+    }
+    let key = beginning(whole.codes.view_of(), 0, 3)
+    let list = n.begin.remove(key) ?? []
+    for at in list {
+        if n.writings[at.to_u64()].text == k.to_u32() && n.writings[at.to_u64()].letters == whole.codes && n.writings[at.to_u64()].way == whole.written_way() {
+            n.begin.insert(key, list)
+            return
+        }
+    }
+    list.push(n.writings.len().to_u32())
+    n.begin.insert(key, list)
+    n.writings.push(NetWriting { text: k.to_u32(), letters: whole.codes.clone(), way: whole.written_way(), number: count == whole.codes.len() && !is_whole_date(text), figures: count, day: is_whole_date(text) })
+}
+
 /// Makes the net of the given texts, of which `listed` says how each was read.
 @inline(never)
 pub fn net_of_list(texts: Vec<str>, listed: Vec<ListedText>) -> ListNet {
@@ -82,15 +114,12 @@ pub fn net_of_list(texts: Vec<str>, listed: Vec<ListedText>) -> ListNet {
         if listed[k].heading || texts[k].len() > 400 {
             continue
         }
-        let whole = TextLetters {}
-        whole.add(std.bytes.of_str(texts[k].trim()).view_of(), 0)
-        if whole.codes.len() >= 3 {
-            let figures = for c in whole.codes { if !is_figure(c) { break false } } else { true }
-            let key = beginning(whole.codes.view_of(), 0, 3)
-            let list = net.begin.remove(key) ?? []
-            list.push(net.writings.len().to_u32())
-            net.begin.insert(key, list)
-            net.writings.push(NetWriting { text: k.to_u32(), letters: whole.codes.clone(), way: whole.written_way(), number: figures && !is_whole_date(texts[k].trim()) })
+        net.add_writing(k, texts[k].trim().clone())
+        for t in listed[k].numbers {
+            net.add_writing(k, t)
+        }
+        for d in listed[k].dates {
+            net.add_writing(k, d.0)
         }
         let line = NetLine { text: k.to_u32(), columned: listed[k].columned }
         let any = false
@@ -132,6 +161,16 @@ pub fn net_of_list(texts: Vec<str>, listed: Vec<ListedText>) -> ListNet {
     net
 }
 
+/// Whether some letters stand from `i` on in a row, with any blanks and signs between them, and no figure is joined to them on either side.
+priv fn TextLetters.is_row_of(l: TextLetters, i: u64, letters: Vec<u32>) -> bool {
+    for k in 0..letters.len() {
+        if l.codes[i + k] != letters[k] {
+            return false
+        }
+    }
+    l.is_clean_at(i) && l.is_clean_at(i + letters.len())
+}
+
 /// Looks for the words of the lines on a page, in some of the orders in which it can be read.
 @inline(never)
 pub fn ListNet.look(n: ListNet, page: PageContent, orders: PageOrders, index: u64, mut out: NetFinds) {
@@ -139,20 +178,27 @@ pub fn ListNet.look(n: ListNet, page: PageContent, orders: PageOrders, index: u6
         return
     }
     let l = TextLetters {}
-    for which in 0..std.num.min(orders.lists.len(), 3) {
+    for which in 0..orders.lists.len() {
         orders.letters_of(page, which, mut l)
         for i in 0..l.codes.len() - std.num.min(l.codes.len(), 2) {
             let .Some(list) = n.begin.get_view(beginning(l.codes.view_of(), i, 3)) else { continue }
             for at in list {
                 let t = n.writings[at.to_u64()]
                 let to = i + t.letters.len()
-                if to > l.codes.len() || !l.is_free_at(i) || !l.is_free_at(to) || t.number && (l.is_joined_at(i) || l.is_joined_at(to)) || !l.is_written_so(i, t.letters, t.way) {
+                if to > l.codes.len() || t.number && (l.is_joined_at(i) || l.is_joined_at(to)) {
+                    continue
+                }
+                let written = l.is_free_at(i) && l.is_free_at(to) && l.is_written_so(i, t.letters, t.way)
+                if !written && !((t.figures >= ROW_FIGURES || t.day && t.figures + 1 == ROW_FIGURES && !l.is_near(i + 1)) && l.is_row_of(i, t.letters)) {
                     continue
                 }
                 if !out.still.contains((t.text, index + 1)) {
                     out.still.push((t.text, index + 1))
                 }
             }
+        }
+        if which >= 3 {
+            continue
         }
         let last: Vec<(u64, u64)> = []
         let number: u64 = 0
