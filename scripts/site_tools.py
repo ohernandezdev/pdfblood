@@ -108,7 +108,8 @@ TOOLS = {
 
 # Add a tool to this set after checking both languages in all three engines.
 # Preview builds exercise the rest without making them public.
-CHECKED = {'merge', 'compress', 'markdown', 'html'}
+CHECKED = {'merge', 'compress', 'markdown', 'html', 'photo', 'render', 'split',
+           'rotate', 'keep', 'drop', 'images', 'tables', 'forms'}
 if os.environ.get('PDFBLOOD_SITE_PREVIEW') != 'all':
     TOOLS = {key: value for key, value in TOOLS.items() if key in CHECKED}
 
@@ -313,7 +314,7 @@ def build():
     static = ['style.css', 'tools.css', 'tools.js', 'proofs.js', 'grain.svg', 'mark.svg', 'b.svg',
               'page.js', 'intake.js', 'ink.js', 'press.js', 'motion.js', 'invoice.png',
               'engine/tools.js', 'engine/pdfblood.wasm']
-    # Only the JPG renderer needs the viewer. Keep it out of other tool downloads.
+    # Only JPEG export and tools with a page preview need the renderer.
     optional = ['/render.mjs', '/viewer/pdf.min.mjs', '/viewer/pdf.worker.min.mjs']
     static.extend('fonts/' + f.name for f in sorted((OUT / 'fonts').glob('*.woff2')))
     paths = [url[len(ROOT)-1:] for url in urls] + ['/' + f for f in static]

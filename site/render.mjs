@@ -52,7 +52,7 @@ self.onmessage = async ({ data: { sources, preview, token } }) => {
     }
     if (!preview) postMessage({ outputs, notes: [] }, outputs.map(file => file.data.buffer))
   } catch (e) {
-    postMessage({ error: e.name === 'PasswordException' ? 'encrypted' : e instanceof RangeError ? 'limit_exceeded' : 'invalid' })
+    postMessage({ token, error: e.name === 'PasswordException' ? 'encrypted' : e instanceof RangeError ? 'limit_exceeded' : 'invalid' })
   } finally { await task?.destroy() }
 }
 postMessage({ ready: true })

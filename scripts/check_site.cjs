@@ -94,7 +94,7 @@ pdfblood('form', form, '--set', 'Paper=Ivory', '-o', 'forms.pdf', '--force')
 const samples = { photo, tables: table, forms: form, images: picture, split: joined, keep: joined, drop: joined, rotate: joined }
 const routes = [...fs.readFileSync('build/site/sitemap.xml', 'utf8').matchAll(/<loc>https:\/\/pdfblood\.com(.*?)<\/loc>/g)]
   .map(match => match[1]).filter(page => !['/', '/tools/', '/es/herramientas/'].includes(page) && !page.startsWith('/docs/'))
-assert(routes.length >= 8)
+assert(routes.length >= 26)
 
 async function checkRace(page) {
   await page.goto(origin + '/#proof')
@@ -139,14 +139,14 @@ async function exercise(context, width) {
     await page.waitForSelector('#offline[data-ready]', { timeout: 18000 })
     await page.evaluate(() => document.fonts.ready)
     if (route === routes[0]) {
-      const cached = await page.evaluate(() => Boolean(navigator.serviceWorker?.controller))
-      if (cached) {
-        await offline(true)
-        await page.reload()
-        await page.waitForSelector('#offline[data-ready]')
-        await page.evaluate(() => document.fonts.ready)
-        console.log(width, 'offline reload OK')
-      } else console.log(width, 'open tab only')
+      // The open-tab fallback is useful with storage disabled. In these fresh,
+      // storage-enabled profiles a failed cache installation must fail the test.
+      await page.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 20000 })
+      await offline(true)
+      await page.reload()
+      await page.waitForSelector('#offline[data-ready]')
+      await page.evaluate(() => document.fonts.ready)
+      console.log(width, 'offline reload OK')
     }
     const tool = await page.locator('body').getAttribute('data-tool')
     const label = width + '-' + route.split('/').at(-2)
@@ -166,6 +166,13 @@ async function exercise(context, width) {
       await file.setInputFiles(path.join(out, 'a.html'))
       await page.waitForFunction(source => document.querySelector('#html').value === source, html)
       await page.waitForSelector('#draft canvas')
+      // Editing must not move the caret by collapsing the preview column.
+      const oldProof = await page.locator('#draft canvas').elementHandle()
+      await page.fill('#html', html + ' ')
+      assert(await oldProof.evaluate(canvas => canvas.isConnected))
+      await page.waitForFunction(canvas => !canvas.isConnected, oldProof)
+      await page.fill('#html', html)
+      await page.waitForSelector('#draft:not([aria-busy]) canvas')
       await run.press('Enter')
     } else if (tool === 'merge') {
       await file.setInputFiles([{ name: 'b.pdf', mimeType: 'application/pdf', buffer: fs.readFileSync(b) }, { name: '<img src=x>.pdf', mimeType: 'application/pdf', buffer: fs.readFileSync(a) }])

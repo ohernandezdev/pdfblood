@@ -54,6 +54,7 @@ const proofs = (() => {
     clearTimeout(deadline)
     draft?.terminate()
     draft = null
+    get('draft')?.removeAttribute('aria-busy')
     if (drawing) {
       drawing.onmessage = null
       drawing = null
@@ -63,24 +64,33 @@ const proofs = (() => {
     cancelDraft()
     const token = revision
     const proof = get('draft')
-    proof.replaceChildren()
-    if (editor.hidden || editor.value.length > 200000 || !editor.value.trim()) return
+    // Keep the editor at the same width while preparing the next proof. Long
+    // documents can still be printed without copying them on each keystroke.
+    if (editor.hidden || editor.value.length > 200000 || !editor.value.trim()) return proof.replaceChildren()
+    proof.setAttribute('aria-busy', 'true')
+    function discard() {
+      if (token !== revision) return
+      cancelDraft()
+      proof.replaceChildren()
+    }
     draftTimer = setTimeout(async () => {
       const ready = await prepare()
-      if (token !== revision || !ready?.preview) return
-      if (editor.value.length > 200000) return
+      if (token !== revision || !ready?.preview) return discard()
       const task = draft = new Worker(ready.url)
-      task.onerror = () => { if (token === revision) cancelDraft() }
-      deadline = setTimeout(cancelDraft, 10000)
+      task.onerror = discard
+      deadline = setTimeout(discard, 10000)
       task.onmessage = ({ data }) => {
         if (token !== revision || data.step) return
-        clearTimeout(deadline)
         task.terminate()
         draft = null
-        if (!data.outputs) return
+        if (!data.outputs) return discard()
         const renderer = drawing = ready.preview
         renderer.onmessage = ({ data }) => {
-          if (token !== revision || data.token !== token || !data.image) return
+          if (token !== revision || data.token !== token) return
+          if (data.error) return discard()
+          if (!data.image) return
+          clearTimeout(deadline)
+          proof.removeAttribute('aria-busy')
           const caption = document.createElement('figcaption')
           caption.textContent = tr('First page', 'Primera página') + ' · 1 / ' + data.count
           const picture = document.createElement('canvas')
