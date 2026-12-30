@@ -428,6 +428,13 @@ def touching_strings():
     p.text(54, 440, "the lower of line one or the ")
     p.text(170.7, 440, "smaller ", 10, "F2")
     p.text(207.6, 440, "of line two")
+    # the second string starts over two words of the first; and two strings with a third one over the end of the first
+    p.text(54, 460, "this applies only if ")
+    p.text(112.5, 460, "both ")
+    p.text(134.0, 460, "of them were residents")
+    p.text(54, 480, "meals, lodging, etc., that ")
+    p.text(101.0, 480, "did not ")
+    p.text(160.0, 480, "involve overnight travel")
     # one word whose halves overlap, on a line that draws its blanks; a stroke through a letter
     p.text(54, 240, "one regi")
     p.text(88.0, 240, "ster of all")

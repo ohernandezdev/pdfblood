@@ -107,6 +107,16 @@ python3 tools/readme_test.py     # runs every example of the README and compares
 The examples of the README are run by `tools/readme_test.py`, which `scripts/check.sh` calls: if the output changes, the
 check fails until the README says what the program prints.
 
+## Words
+
+A drawn string must not come apart in the words: two glyphs that a page draws one behind the other stand side by side in what is read. After a change to `src/words.blood` compare the build with the last release over
+all the files there are; the check fails if a string is torn that was whole.
+
+```sh
+blood build pdfblood.stringorder.main -o build/string_order    # once in a checkout of the release, once here
+python3 tools/string_order.py OLD/build/string_order build/string_order LIST   # LIST: a file with the path of a PDF on each line
+```
+
 ## Personal data
 
 `src/pii.blood` names the files of the search for personal data and what each does. New labels go into `src/pii_labels.blood`, words that are no names into

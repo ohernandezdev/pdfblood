@@ -50,6 +50,9 @@ pub struct WordList {
     members: Vec<u32> = []
     /// Whether the words know their lines; otherwise lines are told from the words' tops.
     lined: bool = false
+    /// The lines in which a string was put behind the one that it starts over (`keep_strings`), going up: their words are not
+    /// ordered by where they start.
+    strung: Vec<u32> = []
     /// While words are made: whether accents and letters written right to left can occur.
     marks: bool = false
     turns: bool = false
@@ -487,6 +490,8 @@ priv struct Survey {
     lines: Vec<Seen> = []
     /// Some glyph lies on the one before it: a double, an overlaid text, a covered blank.
     over: bool = false
+    /// Some line was not drawn in one go from the left, or has a letter on a letter: only then can its strings be shuffled.
+    crossed: bool = false
     /// Sizes jump within a line.
     jumps: bool = false
 }
@@ -517,9 +522,13 @@ priv fn survey(run: [Placed]) -> Survey {
             let empty = run[i].blank
             let under = u1 - b0
             if under > 0.0 {
+                // strings that touch; a kerned pair has numbers that follow each other
+                let (last, next) = (run[i - 1].index, run[i].index)
+                out.crossed = out.crossed || next < last || next - last > 2
                 if under > 0.4 * std.f64.min(u1 - u0, b1 - b0) {
                     out.over = true
                     plain = false
+                    out.crossed = out.crossed || !empty && !blank
                 }
             } else if !empty && !blank && 0.0 - under > TOUCHING * em {
                 plain = false
@@ -539,7 +548,7 @@ priv fn survey(run: [Placed]) -> Survey {
                     first = em
                 }
             }
-            if b0 < u0 || run[i].script || run[i].mark || run[i].follows {
+            if b0 < u0 || run[i].script || run[i].mark || run[i].follows || run[i].begins {
                 plain = false
             }
             u0 = b0
@@ -1071,8 +1080,9 @@ priv struct Stroke {
 /// put behind the first.
 ///
 /// They follow each other when the second starts before the last letter of the first does, or over it with a blank drawn between
-/// them, and goes on past it, and when less than half of either is covered. What covers more is another text on the same spot; a line that has more of those is left to `untangle`. A letter
-/// by itself is an accent or a stroke through another one, and what is written from the right is drawn in other ways.
+/// them, and goes on past it, and when less than half of either is covered. What covers more is another text on the same spot,
+/// and is left to `untangle`, as is all that touches it. A letter by itself is an accent or a stroke through another one, and
+/// what is written from the right is drawn in other ways. The letters of a string that stand side by side always stay so.
 priv fn keep_strings(mut run: Vec<Placed>, chars: [Char], pool: [u8]) -> bool {
     let moved = false
     let n = run.len()
@@ -1140,49 +1150,108 @@ priv fn follow_on(mut run: Vec<Placed>, from: u64, to: u64, chars: [Char], pool:
         }
         strokes[strokes.len() - 1] = s
     }
+    let drawn = strokes.clone()
     strokes = strokes.filter { s => s.visible >= 2 }
     strokes.sort_by { a, b => if a.u0 != b.u0 { compare_f64(a.u0, b.u0) } else { a.from.cmp(b.from) } }
+    let keys: Vec<f64> = []
+    for i in from..to {
+        keys.push(run[i].key)
+    }
+    let moved = false
+    let first: u64 = 0
+    while first < strokes.len() {
+        // what touches in a row, without a gap from end to end
+        let end = first + 1
+        let reach = strokes[first].u1
+        while end < strokes.len() && strokes[end].u0 < reach {
+            reach = std.f64.max(reach, strokes[end].u1)
+            end += 1
+        }
+        if end - first > 1 && link_strokes(mut run, order, strokes, first, end, spaced, chars, pool) {
+            moved = true
+        }
+        first = end
+    }
+    if moved && tears_strokes(run, order, drawn, from, to) {
+        for i in from..to {
+            run[i].key = keys[i - from]
+            run[i].follows = false
+            run[i].begins = false
+        }
+        return false
+    }
+    moved
+}
+
+/// Puts the strokes `from..to`, which touch in a row, behind each other where the end of one and the start of the next are
+/// shuffled. Nothing is changed unless each of them only touches the one before it and the one after it: with a third text on
+/// the same spot, or one within another, nothing says which goes on with which. Where the letters are in order as they lie,
+/// they stay so, and a blank drawn between two of them only parts them.
+priv fn link_strokes(mut run: Vec<Placed>, order: Vec<u64>, strokes: Vec<Stroke>, from: u64, to: u64, spaced: bool, chars: [Char], pool: [u8]) -> bool {
     let pairs: Vec<u64> = []
-    let stacked: u64 = 0
-    for i in 1..strokes.len() {
+    // where two of them only touch, in order as they lie
+    let seams: Vec<u64> = []
+    let earlier: Option<f64> = .None
+    for i in from + 1..to {
         let a = strokes[i - 1]
         let b = strokes[i]
         let em = std.f64.min(run[order[a.last]].em, run[order[b.from]].em)
+        if earlier is .Some(u1) && u1 - b.u0 > 0.0 {
+            return false
+        }
+        earlier = .Some(if earlier is .Some(u1) { std.f64.max(u1, a.u1) } else { a.u1 })
         let shared = std.f64.min(a.u1, b.u1) - b.u0
         // a blank between them says that they are two words, wherever the second starts
         let blank = blank_between(run, order, a, b)
         let (end, start) = (run[order[a.last]], run[order[b.from]])
         // drawn in one go and in one font, a blank under letters that touch can be one that a program hides in a word
         let one = b.from == a.to && same_font(chars, end, start)
-        if shared < (if !blank { 0.2 } else if one { 0.04 } else { 0.005 }) * em {
-            continue
-        }
         if b.u1 <= a.u1 || shared > 0.5 * std.f64.min(a.u1 - a.u0, b.u1 - b.u0) {
-            stacked += 1
+            return false
+        }
+        if shared < (if !blank { 0.2 } else if one { 0.04 } else { 0.005 }) * em {
+            // drawn at another time, it is another word even so
+            if shared > 0.005 * em && start.index != end.index + 1 && b.u0 >= a.last_u0 {
+                seams.push(i)
+            }
             continue
         }
         if (blank || b.u0 < a.last_u0) && in_word(run, order, a, a.last, true) && in_word(run, order, b, b.from, false) {
             pairs.push(i)
+        } else if b.u0 >= a.last_u0 {
+            seams.push(i)
         }
     }
-    // texts laid over each other, such as the labels of a chart, touch in all ways by chance
-    if stacked > pairs.len() {
-        return false
-    }
+    let moved = false
     for i in pairs {
         let a = strokes[i - 1]
         let b = strokes[i]
         let end = run[order[a.last]]
+        let head = b.from
+        while run[order[head]].blank {
+            head += 1
+        }
+        let blank = blank_between(run, order, a, b)
+        // the places in the line as the glyphs lie
+        let lowest = order[b.from]
+        for k in b.from..head + 1 {
+            lowest = std.num.min(lowest, order[k])
+        }
+        let highest = order[a.last]
+        for k in a.last..a.to {
+            highest = std.num.max(highest, order[k])
+        }
+        if lowest > highest {
+            run[order[head]].begins = blank
+            continue
+        }
+        moved = true
         // steps far smaller than any letter keep the order
         let step = 0.0001 * end.em
         let key = end.key
         for k in a.last + 1..a.to {
             key += step
             run[order[k]].key = key
-        }
-        let head = b.from
-        while run[order[head]].blank {
-            head += 1
         }
         for k in b.from..b.to {
             key += step
@@ -1192,18 +1261,68 @@ priv fn follow_on(mut run: Vec<Placed>, from: u64, to: u64, chars: [Char], pool:
             }
             key = run[m].key
         }
-        let p = run[order[head]]
-        let (t, next) = (text_of(pool, chars[end.index.to_u64()]), text_of(pool, chars[p.index.to_u64()]))
-        // drawn on without a blank: a small letter goes on with the word after a capital, and after a small one in a line that
-        // has blanks
-        let capital = t.len() == 1 && t[0] >= 'A' && t[0] <= 'Z'
-        let goes_on = p.index == end.index + 1 && is_small_letter(next) && (capital || spaced && is_small_letter(t))
         run[order[head]].follows = true
-        // `resident,` and `go`; a point can also stand inside an address
-        let stop = t.len() == 1 && (t[0] == ',' || t[0] == ';' || t[0] == ':' || t[0] == '!' || t[0] == '?' || t[0] == ')')
-        run[order[head]].begins = blank_between(run, order, a, b) || (is_lettered(t) || stop) && is_lettered(next) && !goes_on
+        run[order[head]].begins = blank || starts_word(run, order, a, head, spaced, chars, pool)
     }
-    pairs.len() > 0
+    if moved {
+        for i in seams {
+            let head = strokes[i].from
+            while run[order[head]].blank {
+                head += 1
+            }
+            run[order[head]].begins = starts_word(run, order, strokes[i - 1], head, spaced, chars, pool)
+        }
+    }
+    moved
+}
+
+/// Whether the glyph `head`, the first of a stroke drawn over the end of `a` without a blank, starts another word. It mostly does:
+/// the halves of one word do not overlap that far.
+priv fn starts_word(run: Vec<Placed>, order: Vec<u64>, a: Stroke, head: u64, spaced: bool, chars: [Char], pool: [u8]) -> bool {
+    let (end, p) = (run[order[a.last]], run[order[head]])
+    let (t, next) = (text_of(pool, chars[end.index.to_u64()]), text_of(pool, chars[p.index.to_u64()]))
+    // drawn on without a blank: a small letter goes on with the word after its capital, and after a small one in a line that has
+    // blanks
+    let capital = is_capital(t) && (a.last == a.from || !is_capital(text_of(pool, chars[run[order[a.last - 1]].index.to_u64()])))
+    if p.index == end.index + 1 && a.u1 - p.u0 < 0.8 * p.em && is_small_letter(next) && (capital || spaced && is_small_letter(t)) {
+        return false
+    }
+    if t.len() > 4 && t[0] == '(' {
+        // `(cid:3)`: nobody knows which sign it is, and it may be a blank
+        return is_lettered(next)
+    }
+    if t.len() == 1 && t[0] == '.' {
+        // a point can also stand inside a number or an address
+        return is_capital(next) || next.len() == 1 && next[0] == '('
+    }
+    let stop = t.len() == 1 && (t[0] == ',' || t[0] == ';' || t[0] == ':' || t[0] == '!' || t[0] == '?' || t[0] == ')')
+    (is_lettered(t) || stop) && (is_lettered(next) || next.len() == 1 && next[0] == '(')
+}
+
+priv fn is_capital(t: [u8]) -> bool {
+    t.len() == 1 && t[0] >= 'A' && t[0] <= 'Z'
+}
+
+/// Whether the new keys of the line `from..to` part two glyphs of a stroke that stood side by side.
+priv fn tears_strokes(run: Vec<Placed>, order: Vec<u64>, strokes: Vec<Stroke>, from: u64, to: u64) -> bool {
+    let line: Vec<u64> = []
+    for i in from..to {
+        line.push(i)
+    }
+    line.sort_by { a, b => if run[a].key != run[b].key { compare_f64(run[a].key, run[b].key) } else { run[a].index.cmp(run[b].index) } }
+    let place: Vec<u64> = Vec.filled(to - from, 0u64)
+    for i in 0..line.len() {
+        place[line[i] - from] = i
+    }
+    for s in strokes {
+        for k in s.from + 1..s.to {
+            let (a, b) = (order[k - 1], order[k])
+            if b == a + 1 && place[b - from] != place[a - from] + 1 {
+                return true
+            }
+        }
+    }
+    false
 }
 
 /// Whether a blank was drawn right behind `a` or right before `b`.
@@ -2203,9 +2322,7 @@ pub fn extract_words(chars: [Char], pool: [u8], settings: WordSettings, rules: R
             if seen.over && rules.has(RULE_FAKE_BOLD) {
                 drop_doubles(mut run, chars, pool)
             }
-            if seen.over && frame < 4 {
-                let _ = keep_strings(mut run, chars, pool)
-            }
+            let strung = seen.over && seen.crossed && frame < 4 && keep_strings(mut run, chars, pool)
             if seen.over {
                 drop_covered_blanks(mut run, chars, pool)
             }
@@ -2238,6 +2355,9 @@ pub fn extract_words(chars: [Char], pool: [u8], settings: WordSettings, rules: R
             let simple = rules.has(RULE_GAP) && !settings.x_tolerance_set && settings.x_tolerance_ratio is .None && !settings.keep_blank_chars && punctuation.len() == 0 && frame != 5
             for l in seen.lines {
                 let slice = run.view_of()[l.from..l.to]
+                if strung && slice.any({ p => p.follows }) {
+                    list.strung.push(line)
+                }
                 if simple && l.plain {
                     cut_at_blanks(mut list, slice, line, chars, pool, settings.expand_ligatures)
                 } else {
@@ -2278,6 +2398,23 @@ pub fn extract_words(chars: [Char], pool: [u8], settings: WordSettings, rules: R
         let _ = cut_words(mut list, run.view_of(), placed, 0, chars, pool, settings, rules, punctuation, mut gaps)
     }
     list
+}
+
+/// The line of a word, from 1, if it is a strung one (`WordList.strung`), else 0.
+pub fn strung_line(words: WordList, w: Word) -> u32 {
+    let (from, to) = (0u64, words.strung.len())
+    while from < to {
+        let middle = (from + to) / 2
+        if words.strung[middle] == w.line {
+            return w.line + 1
+        }
+        if words.strung[middle] < w.line {
+            from = middle + 1
+        } else {
+            to = middle
+        }
+    }
+    0
 }
 
 /// Cuts a plain line into words: at its blanks and nowhere else.
@@ -2354,7 +2491,7 @@ priv fn cut_words(mut list: WordList, run: [Placed], frame: u8, line: u32, chars
             }
             // lines made by baselines are lines already
             let new_line = !list.lined && std.f64.abs(p.v0 - previous.v0) > across_tolerance + slack
-            let split = if p.follows {
+            let split = if p.follows || p.begins {
                 p.begins
             } else if non_upright {
                 p.u0 < previous.u0 || p.u0 > previous.u1 + settings.y_tolerance + slack || std.f64.abs(p.v0 - previous.v0) > gap + slack
