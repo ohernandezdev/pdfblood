@@ -1230,6 +1230,15 @@ def test_one_search():
     both_ways("one search: names of a mail", ["Quillon Vexmoor", "Brisa Talmoor", "Ottavian Zedwick"], ("Quillon Vexmoor", "Talmoor", "Zedwick"), ("Vexmoor, Maren",))
 
 
+def test_forms_side_by_side():
+    """Forms of two people beside each other: the parts of one go, and those of two others stay and are told."""
+    row = lambda y, *cells: [(56 + 244 * k, y, 10, t) for k, t in enumerate(cells)]
+    paper(row(700, "Last name: Vexmoor", "Last name: Talmoor") + row(685, "First name: Quillon", "First name: Brisa"))
+    both_ways("side by side: one of them", ["Quillon Vexmoor"], ("Vexmoor", "Quillon"), ("Talmoor", "Brisa"))
+    paper(row(700, "Last name: Talmoor", "Last name: Vexmoor") + row(685, "First name: Quillon", "First name: Brisa"))
+    both_ways("side by side: none of them", ["Quillon Vexmoor"], (), ("Talmoor", "Brisa", "Quillon", "Vexmoor"), 6, b"in two words near each other")
+
+
 def test_forms_of_a_name():
     """How a name can stand in a paper beside the way it was given."""
     whole = "Seen: Quillon Vexmoor"

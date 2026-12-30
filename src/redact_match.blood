@@ -384,6 +384,9 @@ priv fn Person.with_labels(p: Person, l: TextLetters, i: u64, b: u64, labels: Ma
             if back && e == 0 || !back && e >= l.codes.len() || l.codes[if back { e - 1 } else { e }] == 0 {
                 break
             }
+            if l.signs_at(e) & SIGN_COLUMN != 0 {
+                break
+            }
             let a = if back { l.word_before(e) } else { e }
             let to = if back { e } else { l.word_end(e) }
             let own: Option<(u64, u64)> = .None
@@ -419,7 +422,7 @@ priv fn Person.with_labels(p: Person, l: TextLetters, i: u64, b: u64, labels: Ma
             }
             e = if back { a } else { to }
         }
-        if first && asked {
+        if first && asked && l.are_of_one_form(i, out[out.len() - 1].0, labels) {
             return out
         }
     }
@@ -429,6 +432,42 @@ priv fn Person.with_labels(p: Person, l: TextLetters, i: u64, b: u64, labels: Ma
 /// `Q Vexmoor, Quillon V.` are two short forms of one name; `a` is the word before the surname, and the first name ends at `to`.
 priv fn Person.are_two_short(p: Person, l: TextLetters, a: u64, i: u64, to: u64) -> bool {
     i - a == 1 && l.codes[a] == p.given[0] && to < l.codes.len() && l.signs_at(to) & (SIGN_COMMA | SIGN_COLON | SIGN_ELSE | SIGN_WIDE | SIGN_STOP) == 0 && l.word_end(to) == to + 1 && l.codes[to] == p.last[0] && l.is_large_at(to)
+}
+
+/// Whether two parts of a name in different lines belong together: where forms of two people stand side by side, the second `Last name` of a line goes with
+/// the second `First name` of the next.
+@inline(never)
+priv fn TextLetters.are_of_one_form(l: TextLetters, a: u64, b: u64, labels: Map<u64, u8>) -> bool {
+    let apart = for k in std.num.min(a, b) + 1..std.num.max(a, b) + 1 {
+        if l.begins_word(k) && l.signs_at(k) & SIGN_LINE != 0 {
+            break true
+        }
+    } else {
+        false
+    }
+    !apart || l.label_number(a, labels) == l.label_number(b, labels)
+}
+
+/// How often the label before a word stood in its line before.
+@inline(never)
+priv fn TextLetters.label_number(l: TextLetters, i: u64, labels: Map<u64, u8>) -> u64 {
+    let label: Option<u64> = .None
+    let n: u64 = 0
+    let e = i
+    for _ in 0..4 * WORDS_BESIDE {
+        if e == 0 || l.codes[e - 1] == 0 || l.signs_at(e) & SIGN_LINE != 0 {
+            break
+        }
+        let a = l.word_before(e)
+        let word = letters_number(l.codes.view_of()[a..e])
+        if label is .Some(own) {
+            n += if own == word { 1 } else { 0 }
+        } else if (labels.lookup(word) ?? 0) == 2 {
+            label = .Some(word)
+        }
+        e = a
+    }
+    n
 }
 
 /// Whether a surname at `i` has a first name of its own before it, and the first name that ends at `to` a surname behind it: `Adam Smith, John Roe` has
