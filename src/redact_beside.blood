@@ -50,7 +50,7 @@ priv fn is_joined_at(page: PageContent, box: Box4, x: f64) -> bool {
 
 /// Whether a rule across the page ends at this place whose other end stands beside the text as well: then the two are sides of a frame around it.
 @inline(never)
-priv fn is_side_of(page: PageContent, b: LineBand, x: f64) -> bool {
+pub fn is_side_of(page: PageContent, b: LineBand, x: f64) -> bool {
     let size = b.old.y1 - b.old.y0
     let near: Vec<(f64, f64)> = [(b.old.x0, b.old.x1)]
     for g in b.gone {
@@ -115,6 +115,51 @@ priv fn held_sides(page: PageContent, b: LineBand, box: Box4, l: f64, r: f64) ->
         end = std.f64.max(end, std.f64.min(o.x1, box.x1))
     }
     (left, right, end)
+}
+
+/// Whether something that is drawn beside a line set anew, and is no part of its text, begins or ends by where that text ended: it keeps its place, and tells
+/// how long the text was.
+@inline(never)
+pub fn stands_by(page: PageContent, b: LineBand, box: Box4) -> bool {
+    let shifts = false
+    if box_beside(page, b, box, false, mut shifts) is .Some(new) {
+        let around = !shifts && box.x0 < b.old.x1 && box.x1 > b.old.x0
+        return !around && !is_frame_line(page, b, box) && (std.f64.abs(new.x0 - box.x0) > 0.01 || std.f64.abs(new.x1 - box.x1) > 0.01)
+    }
+    false
+}
+
+/// Whether something is an upright side of a frame of four lines around a text.
+pub fn is_frame_line(page: PageContent, b: LineBand, box: Box4) -> bool {
+    box.x1 - box.x0 < 2.0 && box.y1 - box.y0 > b.old.y1 - b.old.y0 && is_side_of(page, b, (box.x0 + box.x1) * 0.5)
+}
+
+/// Whether something is an upright side of a frame of four lines around the text of one of the lines set anew.
+pub fn frames_text(page: PageContent, plan: ScenePlan, box: Box4) -> bool {
+    for b in plan.bands {
+        if box.y0 < b.old.y1 && box.y1 > b.old.y0 && is_frame_line(page, b, box) {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether a level rule is the upper or the lower side of a frame: an upright one stands at each of its ends. Then it is no underline, however close it is.
+@inline(never)
+pub fn is_level_side(page: PageContent, box: Box4) -> bool {
+    if box.y1 - box.y0 > 2.0 || box.x1 - box.x0 < 6.0 {
+        return false
+    }
+    let left = false
+    let right = false
+    for s in page.shapes {
+        if s.x1 - s.x0 < 2.0 && s.bottom - s.top > 6.0 && s.top < box.y1 + 1.0 && s.bottom > box.y0 - 1.0 {
+            let x = (s.x0 + s.x1) * 0.5
+            left = left || std.f64.abs(x - box.x0) < 1.0
+            right = right || std.f64.abs(x - box.x1) < 1.0
+        }
+    }
+    left && right
 }
 
 /// Where a box goes that belongs to a line set anew; none when it does not, or stays. `shifts` tells that it only moves.
