@@ -599,5 +599,18 @@ def notes() -> None:
     write("A29-notes", p)
 
 
-for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills, bare, notes):
+def skewed() -> None:
+    """A grid whose letters are drawn with a rounding error in their matrix: they stand as upright as any."""
+    p = Page()
+    for y in (700, 684, 668, 652):
+        p.rule(72, y, 372, y)
+    for x in (72, 172, 272, 372):
+        p.rule(x, 700, x, 652)
+    for y, row in ((688, ("Month", "Paid", "Seen")), (672, ("June", "222", "16")), (656, ("July", "518", "48"))):
+        for x, t in zip((76, 180, 280), row):
+            p.ops.append(f"BT /F1 10 Tf 0.9 0.000000003 0.000000002 1 {x} {y} Tm ({t}) Tj ET")
+    write("A34-skewed", p)
+
+
+for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills, bare, notes, skewed):
     case()
