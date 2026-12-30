@@ -999,7 +999,7 @@ metadata, language and viewer settings are those of the first file. Tags for acc
 document are there, in a merged file too.
 
 The metadata may claim PDF/A or PDF/UA, or say that the file is an electronic invoice. What is known to be false afterwards goes out of the metadata, with a note: PDF/UA when tags are left out, and then a PDF/A-3a
-claims 3u; PDF/A-2 when files are added that it does not allow; the invoice when its XML is left out or a second invoice is added. What may be false, because a file without that claim is added, stays, and a note says so.
+claims 3u; PDF/A-2 when files are added that it does not allow; the invoice when its XML is left out or a second invoice is added. What may be false, because a file without that claim or with another colour profile is added, stays, and a note says so.
 Files inside that belong to the document stay so (`/AF`).
 
 Bookmarks and named destinations that lead to none of the pages taken are left out with those pages; a bookmark that stands

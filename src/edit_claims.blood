@@ -22,6 +22,8 @@ pub struct Kept {
     no_archive: bool = false
     no_access: bool = false
     no_invoice: bool = false
+    /// The colour profile that the first document names for PDF/A, by a digest; 0 for none.
+    profile: Option<u64> = Option.None
     /// The metadata is to be written at the end, when it is known what holds.
     owed: bool = false
 }
@@ -106,6 +108,25 @@ pub fn Assembly.weigh(mut a: Assembly, s: Source, untagged: bool) {
     let rank: u8 = if s.claims.part == 0 { 3 } else { rank_of(s.claims.level) }
     a.kept.least = std.num.min(a.kept.least, if untagged { std.num.min(rank, 2) } else { rank })
     a.dropped.archival = a.dropped.archival || s.claims.part == 0 || own == 1 && s.claims.part > 1
+}
+
+/// Weighs the colour profile of a document that claims PDF/A. That of the first one is kept and counts for all pages, so with another one the
+/// colours of the pages may have none that fits.
+pub fn Assembly.weigh_profile(mut a: Assembly, mut s: Source) {
+    let list = s.doc.get(s.doc.catalog(), "OutputIntents")
+    let own: u64 = 0
+    for i in 0..s.doc.objs.array_len(list) {
+        let profile = s.doc.get(s.doc.item(list, i), "DestOutputProfile")
+        if own == 0 && s.doc.objs.kind(profile) == .Stream {
+            own = std.hash.xxh64(s.doc.decode_stream(profile, MOST_METADATA).data.view_of(), 0)
+        }
+    }
+    if a.kept.profile is .Some(first) {
+        // a document without a profile has no colours that need one
+        a.dropped.archival = a.dropped.archival || own != 0 && own != first
+    } else {
+        a.kept.profile = .Some(own)
+    }
 }
 
 /// Weighs the files that a document brings: `count` of them, `named` of those as files that belong to it.
