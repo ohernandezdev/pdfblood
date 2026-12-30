@@ -134,6 +134,9 @@ priv fn Person.side_before(p: Person, l: TextLetters, i: u64) -> Option<NameSide
         let cell = is_cell(m)
         if e >= p.given.len() && l.has_at(e - p.given.len(), p.given) {
             let from = e - p.given.len()
+            if strange > 1 && l.ends_with_two_people(e, i) {
+                return .None
+            }
             letters.reverse()
             let fits = if p.middles.len() == 0 { letters.len() + strange <= 3 } else { strange == 0 && p.has_letters(letters, 1) }
             return .Some(NameSide { from, to: i, whole: true, short: false, other: !fits })
@@ -184,6 +187,33 @@ priv fn Person.side_before(p: Person, l: TextLetters, i: u64) -> Option<NameSide
     let fits = p.has_letters(some, 0) || p.middles.len() == 0 && p.initials[0] == some[0]
     // the first letter and a middle name whole say as much as the first name
     .Some(NameSide { from: s.0, to: i, whole: known > 0 && fits && strange == 0 && !beyond, short: fits && strange == 0 && !beyond, other: !fits || strange > 0 || beyond })
+}
+
+/// Whether a line ends between two unknown words of which the one can be a surname and the other a first name: `by Jane Smith` and `Anna Roe came` below it.
+@inline(never)
+priv fn TextLetters.ends_with_two_people(l: TextLetters, from: u64, to: u64) -> bool {
+    let a = from
+    while a < to {
+        let b = l.word_end(a)
+        if b < to && l.signs_at(b) & SIGN_LINE != 0 && l.is_known_word(a, true) && l.is_known_word(b, false) {
+            return true
+        }
+        a = b
+    }
+    false
+}
+
+/// Whether a word is a surname of the census, or a first name of it.
+priv fn TextLetters.is_known_word(l: TextLetters, i: u64, last: bool) -> bool {
+    let word: Vec<u8> = []
+    for k in i..l.word_end(i) {
+        if l.codes[k] >= 128 {
+            return false
+        }
+        word.push(l.codes[k].to_u8())
+    }
+    let h = word_hash(std.text.from_utf8_lossy(word.view_of()))
+    if last { is_surname(h) } else { is_given(h) }
 }
 
 /// Whether a word is the middle name of which the list has only the letter.
@@ -386,6 +416,11 @@ priv fn Person.with_labels(p: Person, l: TextLetters, i: u64, b: u64, labels: Ma
     []
 }
 
+/// `Q Vexmoor, Quillon V.` are two short forms of one name; `a` is the word before the surname, and the first name ends at `to`.
+priv fn Person.are_two_short(p: Person, l: TextLetters, a: u64, i: u64, to: u64) -> bool {
+    i - a == 1 && l.codes[a] == p.given[0] && to < l.codes.len() && l.signs_at(to) & (SIGN_COMMA | SIGN_COLON | SIGN_ELSE | SIGN_WIDE | SIGN_STOP) == 0 && l.word_end(to) == to + 1 && l.codes[to] == p.last[0] && l.is_large_at(to)
+}
+
 /// Whether a surname at `i` has a first name of its own before it, and the first name that ends at `to` a surname behind it: `Adam Smith, John Roe` has
 /// no John Smith.
 @inline(never)
@@ -403,8 +438,7 @@ priv fn Person.are_two(p: Person, l: TextLetters, i: u64, to: u64) -> bool {
     if !l.is_large_at(a) || is_figure(l.codes[a]) {
         return false
     }
-    if i - a == 1 && l.codes[a] == p.given[0] && l.signs_at(to) & (apart | SIGN_STOP) == 0 && l.word_end(to) == to + 1 && l.codes[to] == p.last[0] && l.is_large_at(to) {
-        // `Q Vexmoor, Quillon V.` are two short forms
+    if p.are_two_short(l, a, i, to) {
         return true
     }
     if p.as_asked || l.signs_at(to) & (apart | SIGN_STOP | SIGN_QUOTE) != 0 {
@@ -424,14 +458,7 @@ priv fn Person.are_two(p: Person, l: TextLetters, i: u64, to: u64) -> bool {
 
 /// Whether a word is a first name of the census.
 priv fn TextLetters.is_first_name(l: TextLetters, i: u64) -> bool {
-    let word: Vec<u8> = []
-    for k in i..l.word_end(i) {
-        if l.codes[k] >= 128 {
-            return false
-        }
-        word.push(l.codes[k].to_u8())
-    }
-    is_given(word_hash(std.text.from_utf8_lossy(word.view_of())))
+    l.is_known_word(i, false)
 }
 
 /// `A. Vexmoor, Rosalind`: the first letter counts a line of a list, and the surname is that of somebody else.
@@ -492,7 +519,11 @@ pub fn Wanted.each_name(w: Wanted, l: TextLetters, each: (u8, u64, u64, u64) -> 
         if large && p.side_behind(l, b) is .Some(s) {
             let first = l.first_behind(b, p)
             if p.are_two(l, i, first) {
-                // two people, or two short forms
+                // two people, or two short forms of the one who stands there whole elsewhere
+                if i > 0 && p.present && !bare && p.are_two_short(l, l.word_before(i), i, first) {
+                    each(NAME_TAKEN, who, l.word_before(i), first + 1)
+                    taken = true
+                }
             } else if s.whole && !s.other {
                 if strong {
                     each(NAME_TAKEN, who, i, s.to)
