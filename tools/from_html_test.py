@@ -179,6 +179,12 @@ def main() -> None:
             p = Page(binary, folder, f"<style>{kind}</style><p style='font-weight:{weight}'>Weight", f"outlines of CFF2, weight {weight}")
             box = b"".join(map(operand, (50, 0))) + b"\x15" + b"".join(map(operand, (wide, 0, 0, 500, -wide, 0))) + b"\x05\x0e"
             p.check("the outlines are those of the weight", p.status == 0 and p.text == "Weight" and p.fonts == ["PdfbloodTest"] and len(p.font_files) == 1 and p.font_files[0].count(box) >= 6)
+        tables = tables_of(with_cff2(plain_font))
+        # the place of the list of parts, behind that of the glyphs in the top dictionary
+        tables[b"CFF2"] = tables[b"CFF2"][:12] + bytes(4) + tables[b"CFF2"][16:]
+        (folder / "second" / "partless.ttf").write_bytes(font_of(tables))
+        p = Page(binary, folder, "<style>@font-face{font-family:Partless;src:url(second/partless.ttf)}body{font-family:Partless}</style><p>Weight", "outlines of CFF2 without the list of parts")
+        p.check("the message says that the text is lost", p.status == 6 and "cannot be embedded" in p.said)
         p = Page(binary, folder, "<style>body{font-family:PdfbloodTest}</style><p>Weight", "outlines of CFF2 in a font that is installed", {"PDFBLOOD_FONTS": str(folder / "second")})
         p.check("the font has the text", p.status == 0 and p.text == "Weight" and p.fonts == ["PdfbloodTest"] and len(p.font_files) == 1)
 
