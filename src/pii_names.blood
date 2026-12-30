@@ -294,6 +294,76 @@ pub fn PiiSheet.name(s: PiiSheet, x: PiiLexicon, k: u64, form: NameForm) -> Opti
     .Some(end)
 }
 
+/// Whether a label asks for the name of a person in so many words, or is that of a patient.
+pub fn PiiSheet.asks_for_name(s: PiiSheet, phrase: str) -> bool {
+    phrase.contains("name") || phrase.contains("nombre") || phrase.contains("apellido") || phrase_is_one_of(phrase, "patient|paciente|surname|surnames|nome|cognome|prenom|nachname|vorname")
+}
+
+/// Words that such a name has in small letters, at most.
+const SMALL_WORDS: u64 = 5
+/// Spanish words that begin or end no name.
+const SPANISH_NO_NAMES: str = "el los las un una que se no con por para sin su este esta en al es"
+
+/// The last word of a name in small letters that is all that stands behind its label: "john smith", "maría de la cruz", "john Smith".
+/// `part`: the label asks for one part, and one word is enough; `clear`: it has a colon. Ordinary words make none, and one at least has
+/// to be nothing but a name, or a word that no list has.
+pub fn PiiSheet.small_name(s: PiiSheet, x: PiiLexicon, k: u64, part: bool, clear: bool) -> Option<u64> {
+    let j = k
+    let words: u64 = 0
+    let strong: u64 = 0
+    let small: u64 = 0
+    let initials: u64 = 0
+    let first_names: u64 = 0
+    let last = k
+    while j < s.tokens.len() && words < SMALL_WORDS {
+        let w = s.tok(j)
+        let long = w.to - w.from
+        if j > k {
+            let from = s.tok(j - 1).to.to_u64()
+            let to = w.from.to_u64()
+            let sign = s.t.norm[from]
+            let near = to == from + 1 && (sign == ' ' || sign == '-') || to == from + 2 && (sign == ',' || sign == '.' && s.tok(j - 1).to - s.tok(j - 1).from <= 2) && s.t.norm[from + 1] == ' '
+            if !near || sign == ' ' && s.t.is_wide(from) || s.begins_label(j) {
+                break
+            }
+        }
+        if w.form & TOKEN_DIGITS != 0 {
+            break
+        }
+        let given = x.first_name(w.hash) == 2
+        let named = is_given(w.hash) || is_surname(w.hash)
+        let plain = is_safe_word(w.hash) || x.is_word(w.hash)
+        if long == 1 {
+            // "j. r. tolkien"
+            if s.t.byte_at(w.to.to_u64()) != '.' && j == k {
+                return .None
+            }
+        } else if x.has(T_PARTICLE, w.hash) && j > k {
+            last = j
+            j += 1
+            continue
+        } else if long < 2 || is_one_of(w.hash, SPANISH_NO_NAMES) || x.has(T_FIRM, w.hash) || x.has(T_MONTH, w.hash) && !named || plain && !named {
+            return .None
+        }
+        first_names += if given && long > 3 { 1 } else { 0 }
+        strong += if given || !plain && long > 2 { 1 } else { 0 }
+        small += if w.form & TOKEN_CAPITAL == 0 && long > 1 { 1 } else { 0 }
+        words += if long > 1 { 1 } else { 0 }
+        initials += if long == 1 { 1 } else { 0 }
+        last = j
+        j += 1
+    }
+    // what is written large has its own rule
+    if small == 0 || strong == 0 || words == 0 || words + initials < 2 && !part || !clear && first_names == 0 || x.has(T_PARTICLE, s.tok(last).hash) {
+        return .None
+    }
+    // and nothing else stands behind it
+    let end = s.tok(last).to.to_u64()
+    let sign = s.t.byte_at(end)
+    let ends = sign < ' ' || sign == ' ' && (s.t.is_wide(end) || last + 1 < s.tokens.len() && s.tok(last + 1).from.to_u64() == end + 1 && (s.begins_label(last + 1) || s.tok(last + 1).form & TOKEN_DIGITS != 0) || s.t.byte_at(end + 1) == '(') || (sign == ',' || sign == ';' || sign == '|' || sign == '.') && s.t.byte_at(end + 1) <= ' '
+    if ends { .Some(last) } else { .None }
+}
+
 /// Whether another word with a capital stands right after word `k`: "de la Cruz Ramon".
 priv fn PiiSheet.goes_on(s: PiiSheet, k: u64) -> bool {
     k + 1 < s.tokens.len() && s.gap(k) == 0 && s.t.byte_at(s.tok(k).to.to_u64()) == ' ' && s.tok(k + 1).form & TOKEN_CAPITAL != 0 && s.tok(k + 1).form & TOKEN_DIGITS == 0

@@ -150,3 +150,40 @@ test "finds come back from their JSON" {
     assert back.list[0].kind == PII_SSN && back.list[0].page == 2 && back.list[0].cut.len() == 1 && back.list[0].cut[0].x1 == 2.5 && back.list[0].rest == "9999"
     assert back.list[1].place == IN_METADATA && back.list[1].object == 12 && back.list[1].path == "/Author" && back.list[1].spans == [(0u64, 8u64)]
 }
+
+// ---- Limits ----
+
+test "what a file fills is said with the page" {
+    let c = pdfblood.Carried {}
+    let x = pdfblood.PiiLexicon.new()
+    for i in 0u64..400_002 {
+        assert !c.full || i >= 400_000
+        c.give(x, "id 7${1_000_000 + i}")
+    }
+    assert c.full
+    // five letters for each word, a million of them and one
+    let d = pdfblood.Carried {}
+    let text = std.bytes.Bytes.new()
+    for i in 0u64..1_000_100 {
+        let n = i
+        for _ in 0u64..5 {
+            text.push_byte('a' + (n % 26).to_u8())
+            n = n / 26
+        }
+        text.push_byte(' ')
+    }
+    let sheet = pdfblood.PiiSheet.new(x, pdfblood.string_pii_text(text.view_of()), 0)
+    d.read_words(sheet)
+    assert d.full
+    assert pdfblood.limit_words([2, 0], .None) == .Some("pages 1 and 3 have more text, cells or lines than are compared; some places may be missing")
+    assert pdfblood.limit_words([], .Some(41)) == .Some("from page 42 on the file has more names, numbers or words than are compared; some places may be missing")
+    assert pdfblood.limit_words([4], .Some(pdfblood.NO_PAGE)) == .Some("page 5 has more text, cells or lines than are compared, and the file has more names, numbers or fields than are compared; some places may be missing")
+    assert pdfblood.limit_words([], .None) is .None
+}
+
+test "how many values are near another" {
+    let v = pdfblood.sides_in_order([3.0, 1.0, 2.0, 2.5, 9.0])
+    assert pdfblood.count_near(v, 2.0, 1.0) == 2
+    assert pdfblood.count_near(v, 2.0, 1.1) == 4
+    assert pdfblood.count_near(v, 20.0, 1.0) == 0
+}

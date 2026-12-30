@@ -11,7 +11,7 @@ pub fn tells_person(x: PiiLexicon, h: PiiHit) -> bool {
         let phrase: str = x.said(h.phrase)
         return phrase.contains("patient") || phrase.contains("decedent") || phrase.contains("insured") || phrase.contains("subscriber")
     }
-    h.kind == PII_SSN || h.kind == PII_ITIN || h.kind == PII_MEDICARE || h.kind == PII_MEDICAID || h.kind == PII_MRN || h.kind == PII_BIRTH || h.kind == PII_DRIVER || h.kind == PII_PASSPORT || h.kind == PII_HEALTH_PLAN || h.kind == PII_CARD || h.kind == PII_GREEN_CARD || h.kind == PII_VISA || h.kind == PII_MINOR
+    h.kind == PII_SSN || h.kind == PII_ITIN || h.kind == PII_NATIONAL || h.kind == PII_MEDICARE || h.kind == PII_MEDICAID || h.kind == PII_MRN || h.kind == PII_BIRTH || h.kind == PII_DRIVER || h.kind == PII_PASSPORT || h.kind == PII_HEALTH_PLAN || h.kind == PII_CARD || h.kind == PII_GREEN_CARD || h.kind == PII_VISA || h.kind == PII_MINOR
 }
 
 /// Whether what was found on a page says that it is about a person.
@@ -44,8 +44,78 @@ priv fn PiiPage.broken_days(p: PiiPage, x: PiiLexicon) -> Vec<(u32, u32)> {
     out
 }
 
-/// Adds every full date of a page about a person.
-pub fn PiiPage.dates_of_person(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) {
+/// Months that are words as well: they count behind a word that a day has before it.
+const DOUBTFUL_MONTHS: str = "may march mar jan"
+const DAY_LEADS: str = "on by since until till from before after through thru to between of and for the this next last starting beginning ending due"
+/// Months in Spanish, which are written small.
+const SPANISH_MONTHS: str = "enero febrero marzo abril mayo junio julio agosto septiembre setiembre octubre noviembre diciembre"
+
+/// The end of a day without its year that begins with a word: "September 14", "Sept. 3rd", "September 14-16", "14 September",
+/// "14 de septiembre".
+priv fn PiiSheet.day_without_year(s: PiiSheet, x: PiiLexicon, k: u64) -> Option<u64> {
+    let w = s.tok(k)
+    if k + 1 >= s.tokens.len() {
+        return .None
+    }
+    if x.has(T_MONTH, w.hash) {
+        if w.form & TOKEN_CAPITAL == 0 || is_one_of(w.hash, DOUBTFUL_MONTHS) && !(k > 0 && s.tok(k - 1).to + 1 == w.from && is_one_of(s.tok(k - 1).hash, DAY_LEADS)) {
+            return .None
+        }
+        let at = w.to.to_u64() + (if s.t.byte_at(w.to.to_u64()) == '.' { 1 } else { 0 })
+        if s.t.byte_at(at) != ' ' && s.t.byte_at(at) != '\n' {
+            return .None
+        }
+        let end = s.t.day_number(at + 1)
+        // a month and a year have no day, and a day behind the dash is the end of the stay
+        if end > 0 && (s.t.byte_at(end) == '-' || s.t.byte_at(end) == OTHER_SIGN) && s.t.day_number(end + 1) > 0 {
+            end = s.t.day_number(end + 1)
+        }
+        return if end > 0 && s.t.clear_after(end) && !s.is_counted(end) { .Some(end) } else { .None }
+    }
+    let day = s.t.day_number(w.from.to_u64())
+    if day == 0 || day != w.to.to_u64() || s.t.byte_at(day) != ' ' {
+        return .None
+    }
+    let j = k + 1
+    let spanish = s.tok(j).hash == word_hash("de") && s.tok(j).from == w.to + 1
+    if s.tok(j).hash == word_hash("of") || spanish {
+        j += 1
+    }
+    if j >= s.tokens.len() || s.tok(j).from != s.tok(j - 1).to + 1 {
+        return .None
+    }
+    let month = if spanish { is_one_of(s.tok(j).hash, SPANISH_MONTHS) } else { x.has(T_MONTH, s.tok(j).hash) && s.tok(j).form & TOKEN_CAPITAL != 0 && s.tok(j).to - s.tok(j).from > 2 && (!is_one_of(s.tok(j).hash, DOUBTFUL_MONTHS) || j > k + 1) }
+    if month { .Some(s.tok(j).to.to_u64()) } else { .None }
+}
+
+/// The end of a number from 1 to 31 that stands at a place, with "st" or "th" behind it; 0 for none.
+priv fn PiiText.day_number(t: PiiText, at: u64) -> u64 {
+    let i = at
+    let n: u64 = 0
+    while i < at + 3 && is_digit(t.byte_at(i)) {
+        n = 10 * n + (t.byte_at(i) - '0').to_u64()
+        i += 1
+    }
+    if i == at || i > at + 2 || n == 0 || n > 31 {
+        return 0
+    }
+    let a = t.byte_at(i) | 32
+    let b = t.byte_at(i + 1) | 32
+    if (a == 's' && b == 't' || a == 'n' && b == 'd' || a == 'r' && b == 'd' || a == 't' && b == 'h') && !is_letter_or_digit(t.byte_at(i + 2)) {
+        i += 2
+    }
+    if is_letter_or_digit(t.byte_at(i)) { 0 } else { i }
+}
+
+/// Whether a number counts what stands behind it: "May 12 patients".
+priv fn PiiSheet.is_counted(s: PiiSheet, end: u64) -> bool {
+    let k = s.token_at(end)
+    k < s.tokens.len() && s.tok(k).from.to_u64() == end + 1 && s.t.norm[end] == ' ' && is_one_of(s.tok(k).hash, "patients people persons percent mg ml kg lb lbs units tablets pages")
+}
+
+/// Adds every full date of a page about a person, and with `all_parts` the days without a year: the rule for health data counts all
+/// parts of a date but the year.
+pub fn PiiPage.dates_of_person(p: PiiPage, x: PiiLexicon, all_parts: bool, mut hits: Vec<PiiHit>) {
     let s: PiiSheet = p.sheets[0]
     let found = false
     let k: u64 = 0
@@ -65,7 +135,17 @@ pub fn PiiPage.dates_of_person(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>)
         if !s.t.clear_before(from) || !(w.form & TOKEN_DIGITS != 0 && is_digit(s.t.norm[from]) && w.to - w.from <= 9 || x.has(T_MONTH, w.hash)) {
             continue
         }
-        let .Some(d) = x.date(s.t, from, false) else { continue }
+        let .Some(d) = x.date(s.t, from, false) else {
+            // "On September 14 he walked"
+            if all_parts && s.day_without_year(x, k - 1) is .Some(end) {
+                add_hit(mut hits, PiiHit { from: w.from, to: end.to_u32(), kind: PII_DATE, sure: SURE_MEDIUM, how: HOW_PERSON, phrase: NO_PHRASE })
+                found = true
+                while k < s.tokens.len() && s.tok(k).from.to_u64() < end {
+                    k += 1
+                }
+            }
+            continue
+        }
         add_hit(mut hits, PiiHit { from: w.from, to: d.to.to_u32(), kind: PII_DATE, sure: SURE_MEDIUM, how: HOW_PERSON, phrase: NO_PHRASE })
         found = true
         while k < s.tokens.len() && s.tok(k).from.to_u64() < d.to {
@@ -132,7 +212,7 @@ pub fn PiiPage.births_after_names(p: PiiPage, x: PiiLexicon, years: PiiYears, mu
     let first: u64 = 3000
     let last: u64 = 0
     let k: u64 = 0
-    while k < s.own && days.len() < MOST_DATES {
+    while k < s.own {
         let w = s.tok(k)
         let from = w.from.to_u64()
         k += 1
@@ -181,13 +261,22 @@ pub fn PiiPage.births_after_names(p: PiiPage, x: PiiLexicon, years: PiiYears, mu
             add_to(mut alone, d)
         }
     }
+    // the days that a guess or another rule had there give way
+    let born: Vec<bool> = Vec.filled(if alone.len() > 0 && !service { s.t.norm.len() } else { 0 }, false)
+    for d in (if service { [] } else { alone.clone() }) {
+        for i in d.0.to_u64()..d.1.to_u64() {
+            born[i] = true
+        }
+    }
+    if born.len() > 0 {
+        hits.retain { h => !(h.kind == PII_DATE && p.place(h, h.from.to_u64()) < born.len() && born[p.place(h, h.from.to_u64())]) }
+    }
     for d in alone {
         // a list of those who serve can have the days since when they do
         if service {
             add_hit(mut doubted, PiiHit { from: d.0, to: d.1, kind: PII_BIRTH, sure: SURE_LOW, how: HOW_PERSON, phrase: NO_PHRASE, doubt: DOUBT_WORDS })
             continue
         }
-        hits.retain { h => !(h.kind == PII_DATE && p.place(h, h.from.to_u64()) >= d.0.to_u64() && p.place(h, h.from.to_u64()) < d.1.to_u64()) }
         add_hit(mut hits, PiiHit { from: d.0, to: d.1, kind: PII_BIRTH, sure: SURE_MEDIUM, how: HOW_PERSON, phrase: NO_PHRASE })
     }
     alone.len() > 0 && !service
@@ -285,7 +374,6 @@ pub const LEAST_YEAR: u64 = 2026
 
 /// Dates that stand under one another, and how many of them make a column.
 const FEW_DATES: u64 = 4
-const MOST_DATES: u64 = 2000
 
 /// Years that a list of grown people goes back, and those between the oldest and the youngest. Days of other events are of the
 /// last years.
@@ -337,12 +425,13 @@ pub fn PiiPage.births_in_columns(p: PiiPage, x: PiiLexicon, years: PiiYears, mut
     if named.len() < FEW_DATES {
         return
     }
+    let levels = levels_of(named)
     let dates: Vec<(u32, u32, u64, bool)> = []
     let keys: Vec<u64> = []
     let packed: Vec<(u32, u32)> = []
     let sides: Vec<u64> = []
     let k: u64 = 0
-    while k < s.own && dates.len() < MOST_DATES {
+    while k < s.own {
         let w = s.tok(k)
         let from = w.from.to_u64()
         k += 1
@@ -424,12 +513,7 @@ pub fn PiiPage.births_in_columns(p: PiiPage, x: PiiLexicon, years: PiiYears, mut
             let day = if d.3 { p.sheets[1].token_of(d.0).hash ^ d.2 } else if d.1 - d.0 == 8 && is_digit(s.t.norm[d.0.to_u64() + 2]) && is_digit(s.t.norm[d.0.to_u64() + 4]) && is_digit(s.t.norm[d.0.to_u64() + 5]) { s.token_of(d.0).hash } else { x.day_of(s.t, d.0.to_u64(), d.1.to_u64()) }
             alike += if seen.contains(day) { 1 } else { 0 }
             seen.insert(day, true)
-            for o in named {
-                if std.f32.abs(o.top - b.top) < 0.6 * (b.bottom - b.top) {
-                    beside += 1
-                    break
-                }
-            }
+            beside += if count_near(levels, b.top, 0.6 * (b.bottom - b.top)) > 0 { 1 } else { 0 }
             i += 1
         }
         let n = i - first

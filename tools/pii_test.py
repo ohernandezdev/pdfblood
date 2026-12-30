@@ -764,6 +764,134 @@ def long_lists() -> None:
     check("a row of titles is no name", seen("Mr-" * 60), 0)
 
 
+CHECK_LETTERS = "TRWAGMYFPDXBNJZSQVHLCKE"
+
+
+def dni(number: int, head: str = "") -> str:
+    """A made number of identity of Spain with the letter that belongs to it."""
+    return f"{head}{number:0{7 if head else 8}d}{CHECK_LETTERS[('XYZ'.index(head) * 10**7 if head else 0) + number - ((('XYZ'.index(head) * 10**7 if head else 0) + number) // 23) * 23]}"
+
+
+def affiliation(province: int, number: int) -> str:
+    whole = number + province * (10**7 if number < 10**7 else 10**8)
+    return f"{province:02d}/{number:08d}/{whole % 97:02d}"
+
+
+def ordinary_papers() -> None:
+    """What people write in letters, web forms and notes: names in small letters, days without a year, a number over the end of a line."""
+    def page(*rows, args: tuple[str, ...] = ("--profile", "hipaa")):
+        return brief(finds(save("ordinary.pdf", pages(lines(*((30, 740 - 14 * i, r) for i, r in enumerate(rows))))), *args))
+    for row, want in (("Name: john smith", ["john smith"]), ("Name: quillon vexmoor", ["quillon vexmoor"]), ("Patient: maria lopez garcia", ["maria lopez garcia"]), ("name: John smith", ["John smith"]), ("Name: smith, john", ["smith, john"]), ("Patient name: j. r. vexmoor", ["j. r. vexmoor"]),
+                      ("First name: quillon  Last name: vexmoor", ["quillon", "vexmoor"]), ("Nombre: juan p\u00e9rez garc\u00eda", ["juan p\u00e9rez garc\u00eda"]), ("Paciente: luc\u00eda hern\u00e1ndez", ["luc\u00eda hern\u00e1ndez"]), ("Name: maria de la cruz", ["maria de la cruz"]), ("Surname: vexmoor", ["vexmoor"])):
+        for profile in ("hipaa", "all"):
+            check(f"{row}, {profile}", page(row, args=("--profile", profile)), [f"name:{w}" for w in want])
+    for row in ("Name: previous page", "Name: not applicable", "Name: see below", "First name: required", "Name: string value", "Patient: denies chest pain", "Name: page", "Patient: presented with fever", "Nombre: el mismo", "Last name: optional", "Name: file upload", "Paciente: refiere dolor"):
+        check(f"no name: {row}", page(row), [])
+    who = "Patient Marisol Vandermeer, DOB 03/14/1962, MRN 5518204."
+    for row, want in (("On September 14 he walked.", "September 14"), ("Seen September 24 at 2:15 pm.", "September 24"), ("Seen Sept. 3rd and gone.", "Sept. 3rd"), ("Home from September 14-16 again.", "September 14-16"), ("The 14 September visit.", "14 September"), ("Visto el 14 de septiembre en casa.", "14 de septiembre"), ("Seen on May 5 again.", "May 5")):
+        check(f"a day without a year: {row}", page(who, row)[3:], [f"date:{want}"])
+        check(f"only with hipaa: {row}", [v for v in page(who, row, args=("--profile", "court")) if v.startswith("date:")] + [v for v in page(who, row, args=()) if v == f"date:{want}" and "Seen" not in row], [])
+    for row in ("In March he left.", "In May 12 patients came.", "He may 5 times.", "March 5 miles daily.", "September 2025 was dry.", "Section May 7"):
+        check(f"no day: {row}", [v for v in page(who, row) if v.startswith("date:")], [])
+    check("a page about nobody has no such days", page("On September 14 the shop opens."), [])
+    for rows, want in ((("Please pay to account 5527 1090", "34."), "5527 1090 34"), (("Please pay to account 5527 1090", "34 before Friday."), "5527 1090 34"), (("Account 5527 1090", "12 Main Street"), "5527 1090"), (("Water lien acct 40-2218-00", "508. Medicaid lien"), "40-2218-00")):
+        check(f"an account over two lines: {rows[1]}", [v for v in page(*rows, args=()) if v.startswith("account:")], [f"account:{want}"])
+
+
+def spain() -> None:
+    """The closed list for papers of Spain."""
+    def page(*rows, args: tuple[str, ...] = ()):
+        return finds(save("spain.pdf", pages(lines(*((30, 740 - 14 * i, r) for i, r in enumerate(rows))))), *args)["findings"]
+    one, two, foreign = dni(43768122), dni(12345678), dni(1234567, "X")
+    for row, want in ((f"DNI {one}", f"national_id:{one}:high"), (f"con DNI {one}, representado", f"national_id:{one}:high"), (f"NIF: {one}", f"national_id:{one}:high"), (f"NIE {foreign}", f"national_id:{foreign}:high"), (f"D.N.I. n.\u00ba 12.345.678-{two[-1]}", f"national_id:12.345.678-{two[-1]}:high"), ("DNI 43768122A", "national_id:43768122A:medium"), ("DNI: 43768122", "national_id:43768122:medium"),
+                      (f"Seguridad Social: {affiliation(28, 12345678)}", f"national_id:{affiliation(28, 12345678)}:high"), (f"N.\u00ba de afiliaci\u00f3n: {affiliation(35, 1284477)}", f"national_id:{affiliation(35, 1284477)}:high"),
+                      ("Tel\u00e9fono: 611 204 873", "phone:611 204 873:high"), ("Tel. 922 31 45 67", "phone:922 31 45 67:high"), ("M\u00f3vil 611204873", "phone:611204873:high"), ("Tel\u00e9fono de contacto de la familia: 611 204 873.", "phone:611 204 873:high"),
+                      ("N.\u00ba de historia cl\u00ednica 551980", "mrn:551980:medium"), ("Historia cl\u00ednica n.\u00ba 551980", "mrn:551980:high"), ("Tarjeta sanitaria: CANR520423901017", "health_plan:CANR520423901017:high"), ("P\u00f3liza n.\u00ba HS-2291-0045", "account:HS-2291-0045:high"), ("El n\u00famero de la p\u00f3liza es 700-448219.", "account:700-448219:high")):
+        check(f"Spain: {row}", [f"{f['type']}:{f['value']}:{f['sure']}" for f in page(row)], [want])
+    for row in ("Tel\u00e9fono 1234", "La Seguridad Social pag\u00f3 1200 euros", "sie war nie 12345678 hier", f"part {one} in stock", "Appendix D. General Provisions"):
+        check(f"Spain, nothing: {row}", page(row), [])
+    lease = page("Los tel\u00e9fonos son 628 450 917, del arrendador, y 659 731 204, de la arrendataria, para los avisos.", "De una parte, D. Francisco Su\u00e1rez Medina, y de la otra D.\u00aa I\u00f1aki Go\u00f1i Etxeberria, por la vivienda.")
+    check("both telephones of a sentence, and names after D.", [v for v in brief({"findings": lease}) if v.startswith("phone:")], ["phone:628 450 917", "phone:659 731 204"])
+    check("names after D. and D.\u00aa", [w for w in ("Su\u00e1rez Medina", "Go\u00f1i Etxeberria") if not any(w in f["value"] and f["type"] == "name" and f["sure"] != "low" for f in lease)], [])
+    # set to both sides of the page, with wide blanks
+    path = save("spain-wide.pdf", pages(b"6 Tw " + lines((30, 740, "Los tel\\351fonos son 628 450 917, del arrendador, y 659 731 204, para los avisos."))))
+    check("telephones in a line with wide blanks", [v for v in brief(finds(path)) if v.startswith("phone:")], ["phone:628 450 917", "phone:659 731 204"])
+    path = save("spain-court.pdf", pages(lines((30, 740, f"DNI {one}"), (30, 720, "Tel. 611 204 873"))))
+    check("a court keeps the last four figures", [(f["type"], f.get("keeps")) for f in finds(path, "--profile", "court")["findings"]], [("national_id", one[-4:])])
+    check("by its other names", [[f["type"] for f in finds(path, "--types", t)["findings"]] for t in ("dni", "nif", "national_id", "phone")], [["national_id"]] * 3 + [["phone"]])
+
+
+SPANISH = ("Informe de alta del paciente Marisol Vandermeer, que nació el 14 de marzo de 1962 y vive con su hija.", "La paciente acude a urgencias por fiebre de tres días, con tos y dolor en el costado derecho.", "Se inicia tratamiento y la fiebre cede a las pocas horas; camina por la planta sin ayuda desde ayer.",
+           "Firman el doctor Zubizarreta y la doctora Etxeberria, del hospital de San Telmo, y recibe copia Goikoetxea.", "Debe volver a la consulta de Arrizabalaga en una semana para una nueva radiografía de control.")
+
+
+def beyond_the_rules() -> None:
+    """A page that is not in English, or has very many numbers and names in no find: `pii` says so, and `redact` by a profile ends with 6."""
+    def redact(path, *args) -> tuple[int, str]:
+        r = subprocess.run([BIN, "redact", str(path), *args, "-o", str(WORK / "beyond-out.pdf"), "--force"], capture_output=True, timeout=60)
+        return r.returncode, r.stderr.decode()
+    spanish = save("beyond.pdf", pages(lines(*((30, 740 - 14 * i, r) for i, r in enumerate(SPANISH)))))
+    found = finds(spanish, "--profile", "hipaa")
+    check("another language", [(x["page"], x.get("beyond_rules")) for x in found["look"]], [(1, "language")])
+    for args in (("--profile", "hipaa"), ("--types", "name,phone")):
+        code, said = redact(spanish, *args)
+        check(f"redact {args[0]} on it", (code, "page 1 has numbers and names that the rules do not know" in said, "--text-file" in said and "--strict" in said), (6, True, True))
+    check("not with --strict", redact(spanish, "--profile", "hipaa", "--strict")[0], 0)
+    names = WORK / "beyond-names.txt"
+    names.write_text("Marisol Vandermeer\n", encoding="utf-8")
+    check("and not by a list", redact(spanish, "--text-file", str(names))[0], 0)
+    english = save("beyond-not.pdf", pages(lines((30, 740, "Patient Marisol Vandermeer, born on March 14, 1962, lives with her daughter and came to the hospital."), (30, 726, "She had a fever for three days, with a cough and pain in the right side of the chest, and was given"), (30, 712, "medicine by vein. Doctor Zubizarreta and Doctor Etxeberria of Quillfeather signed, and Goikoetxea and"), (30, 698, "Arrizabalaga have a copy. She has to come back in a week for another picture of the chest."))))
+    check("a page in English", ([x.get("beyond_rules") for x in finds(english, "--profile", "hipaa")["look"]], redact(english, "--profile", "hipaa")[0]), ([None], 0))
+    roster = save("beyond-roster.pdf", pages(lines((30, 740, "STAFF ROSTER"), (30, 726, "SSN 219-09-9998"), *((30 + 180 * (i % 3), 700 - 14 * (i // 3), f"VEXMOOR{chr(65 + i)} QUILLON") for i in range(12)))))
+    check("a list of strange names in English", [x.get("beyond_rules") for x in finds(roster, "--profile", "hipaa")["look"]], [None])
+    many = save("beyond-many.pdf", pages(lines((30, 755, "Patient Name: Marisol Vandermeer"), (300, 755, "SSN: 219-09-9998"), (30, 742, "DOB: 03/14/1962"), *((30 + 95 * (i % 6), 720 - 14 * (i // 6), f"Q{chr(65 + i % 26)}{7731904 + 37 * i}-{i % 7}") for i in range(210)))))
+    check("very many numbers", ([x.get("beyond_rules") for x in finds(many, "--profile", "court", "--sure", "high")["look"]], redact(many, "--types", "ssn")[0]), (["many"], 6))
+
+
+def limits() -> None:
+    """No limit ends a rule in silence. What a long table can reach has none any more, and the rest is said with the page."""
+    def said(path, *args) -> tuple[int, str]:
+        r = subprocess.run([BIN, "pii", str(path), "--json", *args], capture_output=True, timeout=120)
+        return r.returncode, r.stderr.decode()
+    # 4,500 patients on one page: more dates, days, cells and pieces than were compared once
+    rows = 4500
+    surnames = "Johnson Davis Garcia Wilson Moore Taylor Lopez Rodriguez Martinez Hernandez Gonzalez Perez Sanchez Ramirez Torres".split()
+    given = "Robert Linda James Patricia Michael Susan Karen Nancy Betty Helen Sandra Donna Carol".split()
+    high = 10 * rows + 100
+    cells = [(30, high - 30, "Name"), (200, high - 30, "Date of birth"), (330, high - 30, "Telephone"), (460, high - 30, "Member No")]
+    born = [f"{1 + i % 12:02d}/{1 + i % 28:02d}/{1940 + i % 60}" for i in range(rows)]
+    for i in range(rows):
+        cells += [(30, high - 45 - 10 * i, f"{surnames[i % 15]}, {given[i % 13]}"), (200, high - 45 - 10 * i, born[i]), (330, high - 45 - 10 * i, f"(217) 555-01{i % 100:02d}"), (460, high - 45 - 10 * i, f"W88{1000000 + 7 * i}")]
+    path = save("limits-table.pdf", pages(lines(*cells), page=b"/MediaBox [0 0 612 %d]" % high))
+    start = time.monotonic()
+    found = finds(path)["findings"]
+    kinds = collections.Counter(f["type"] for f in found)
+    check("a table of 4,500 patients on one page", ([k for k in ("name", "birth_date", "phone", "health_plan") if kinds[k] < rows], time.monotonic() - start < 20, said(path)[0]), ([], True, 0))
+    # the same without heads: dates beside names are told by the column alone
+    path = save("limits-dates.pdf", pages(lines(*(c for c in cells[4:] if c[0] < 330)), page=b"/MediaBox [0 0 612 %d]" % high))
+    kinds = collections.Counter(f["type"] for f in finds(path)["findings"])
+    check("and without heads", kinds["birth_date"] + kinds["date"] >= rows, True)
+    def crowded(words: list[str], step: float = 0.01) -> bytes:
+        return b"BT /F1 %.3f Tf 30 700 Td %.3f TL " % (step, 2 * step) + b" ".join(b"(%s) '" % w.encode() for w in words) + b" ET"
+    # more letters on a page than are compared, more pieces in a row, a long listing, and more fields. The
+    # memory for a file is tried in src/pii_tests.blood: a file that fills it has eight thousand pages
+    plain = lines((30, 740, "Nothing is here."))
+    letters = save("limits-letters.pdf", pages(plain, crowded(["the quick brown fox jumps over the lazy dog " * 200] * 70)))
+    row = save("limits-row.pdf", pages(b"BT /F1 6 Tf " + b" ".join(b"1 0 0 1 %d 700 Tm (Ro) Tj" % (30 + 20 * i) for i in range(700)) + b" ET", page=b"/MediaBox [0 0 15000 792]"))
+    listing = save("limits-listing.pdf", pages(crowded(["Name;SSN;DOB"] + [f"{surnames[i % 15]}, {given[i % 13]};219-09-{1000 + i % 9000};{born[i % rows]}" for i in range(6000)], 0.03)))
+    for name, path, want in (("letters", letters, "page 2 has more text, cells or lines than are compared"), ("a row", row, "page 1 has more text, cells or lines than are compared")):
+        start = time.monotonic()
+        code, words = said(path)
+        check(f"said: {name}", (code, want in words, words.count("than are compared"), time.monotonic() - start < 20), (6, True, 1, True))
+    kinds = collections.Counter(f["type"] for f in finds(listing)["findings"])
+    check("a listing of 6,000 lines is read to its end", (kinds["ssn"], kinds["birth_date"] + kinds["date"], said(listing)[0]), (6000, 6000, 0))
+    fields = save("limits-fields.pdf", pages(b"", extra=b"/AcroForm << /Fields [4 0 R] >>", more=[b"<< /FT /Tx /T (list) /Kids [%s] >>" % b" ".join(b"%d 0 R" % (5 + i) for i in range(200_100))] + [b"<< /Parent 4 0 R /T (SSN) /V (219-09-%04d) /Subtype /Widget /Rect [1 1 9 9] /P 3 0 R >>" % (1000 + i % 9000) for i in range(200_100)], page=b"/Annots [%s]" % b" ".join(b"%d 0 R" % (5 + i) for i in range(200_100))))
+    check("two hundred thousand fields", (said(fields)[0], "limit" in said(fields)[1]), (6, True))
+    for args in (("--profile", "hipaa"), ("--types", "ssn"), ("--strict", "--profile", "all")):
+        r = subprocess.run([BIN, "redact", str(row), *args, "-o", str(WORK / "limits-out.pdf"), "--force"], capture_output=True, timeout=120)
+        check(f"redact {args[0]} and a limit", (r.returncode, b"page 1 has more text" in r.stderr), (6, True))
+
+
 def speakers() -> None:
     """Names that the form of a line tells: in chats and transcripts, in rosters, over the lines of a passport, and behind numbered labels."""
     def page(name: str, *rows):
@@ -840,7 +968,7 @@ def documents() -> None:
     check("a number over three fields", [b["type"] + ":" + b["value"] for b in finds(path)["findings"] if b["in"] == "field"], ["ssn:219", "ssn:09", "ssn:9998", "name:Marisol Vandermeer"])
 
 
-for part in (layouts, profiles, elsewhere, names, documents, tables, looks, columns, halves, sentences, again, output, guesses, dumps, rows_and_boxes, exports_and_heads, types, refused, small_letters, strict, long_words, long_lists, speakers, nothing_lost):
+for part in (layouts, profiles, elsewhere, names, documents, tables, looks, columns, halves, sentences, again, output, guesses, dumps, rows_and_boxes, exports_and_heads, types, refused, small_letters, strict, long_words, long_lists, ordinary_papers, spain, beyond_the_rules, limits, speakers, nothing_lost):
     part()
 print("\n".join("FAILED " + f for f in failures))
 print(f"{checks} checks, {len(failures)} failed")
