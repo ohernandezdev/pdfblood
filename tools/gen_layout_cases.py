@@ -417,6 +417,10 @@ def touching_strings():
     p.text(88.5, 360, "ouring_car")
     p.text(54, 380, "the smaller ")
     p.text(105.2, 380, "of two")
+    # a long overlap of long strings, on a line where another string lies over the end of a third
+    p.text(54, 400, "Do not ")
+    p.text(82.0, 400, "include the meals and entertainment of others in ")
+    p.text(268.0, 400, "the amount on line three of the worksheet")
     # one word whose halves overlap, on a line that draws its blanks; a stroke through a letter
     p.text(54, 240, "one regi")
     p.text(88.0, 240, "ster of all")

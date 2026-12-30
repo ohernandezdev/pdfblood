@@ -1061,15 +1061,12 @@ priv struct Stroke {
     visible: u64
 }
 
-/// The widest overlap of two strings that follow each other, in sizes.
-const FOLLOWS: f64 = 2.0
-
 /// Keeps strings whole that follow each other and overlap a little, as where a form was filled in with a wider font than it was
 /// made for: read glyph by glyph from the left, the end of the one and the start of the other would be shuffled. The second is
 /// put behind the first.
 ///
 /// They follow each other when the second starts before the last letter of the first does, or over it with a blank drawn between
-/// them, and goes on past it, and when less than half of either is covered. What covers more is another text on the same spot, and its line is left to `untangle`. A letter
+/// them, and goes on past it, and when less than half of either is covered. What covers more is another text on the same spot; a line that has more of those is left to `untangle`. A letter
 /// by itself is an accent or a stroke through another one, and what is written from the right is drawn in other ways.
 priv fn keep_strings(mut run: Vec<Placed>, chars: [Char], pool: [u8]) -> bool {
     let moved = false
@@ -1141,6 +1138,7 @@ priv fn follow_on(mut run: Vec<Placed>, from: u64, to: u64, chars: [Char], pool:
     strokes = strokes.filter { s => s.visible >= 2 }
     strokes.sort_by { a, b => if a.u0 != b.u0 { compare_f64(a.u0, b.u0) } else { a.from.cmp(b.from) } }
     let pairs: Vec<u64> = []
+    let stacked: u64 = 0
     for i in 1..strokes.len() {
         let a = strokes[i - 1]
         let b = strokes[i]
@@ -1151,12 +1149,17 @@ priv fn follow_on(mut run: Vec<Placed>, from: u64, to: u64, chars: [Char], pool:
         if shared < (if blank { 0.04 } else { 0.2 }) * em {
             continue
         }
-        if b.u1 <= a.u1 || shared > FOLLOWS * em || shared > 0.5 * std.f64.min(a.u1 - a.u0, b.u1 - b.u0) {
-            return false
+        if b.u1 <= a.u1 || shared > 0.5 * std.f64.min(a.u1 - a.u0, b.u1 - b.u0) {
+            stacked += 1
+            continue
         }
         if (blank || b.u0 < a.last_u0) && in_word(run, order, a, a.last, true) && in_word(run, order, b, b.from, false) {
             pairs.push(i)
         }
+    }
+    // texts laid over each other, such as the labels of a chart, touch in all ways by chance
+    if stacked > pairs.len() {
+        return false
     }
     for i in pairs {
         let a = strokes[i - 1]
