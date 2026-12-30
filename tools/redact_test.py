@@ -1334,6 +1334,10 @@ def test_cases_of_letters():
         both_ways(f"cases of letters: {given}", [given], (given.split()[-1],), ("Hilton", "Union Square"))
         paper([(72, 700, 11, f"at the Hilton {given} Union Square {given} 78")])
         both_ways(f"cases of letters: {given} twice", [given], (given.split()[-1],), ("Hilton", "Union Square"))
+    for given in ("Al Vexmoor", "Ben Vexmoor", "Van Vexmoor"):
+        first = given.split()[0]
+        paper([(72, 700 - 14 * k, 11, t) for k, t in enumerate((f"then {given} came", f"Vexmoor, {first}", f"{first} Q. Vexmoor", "and that was all"))])
+        both_ways(f"cases of letters: {given}", [given], ("Vexmoor", first), ("then", "came"))
     for twice in ("test test", "Quillon Quillon"):
         paper([(72, 700, 11, f"Hello, {twice}. Then he went")])
         both_ways(f"cases of letters: {twice}", [twice], (twice,), ("Then he went",))
