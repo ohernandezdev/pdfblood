@@ -116,6 +116,8 @@ pub struct PageBuild {
     /// What is not read aloud, and whether some text was found at no place and is read last.
     aside: Vec<LeftOut> = []
     loose: bool = false
+    /// The order of reading can be wrong.
+    doubtful: bool = false
     /// Tables without a head that could be told.
     headless: u64 = 0
     /// Tables whose rows are paragraphs, as each was drawn in one go.
@@ -1235,6 +1237,69 @@ pub fn PageBuild.table(mut b: PageBuild, sheet: Sheet, found: Tables, index: u64
             flow.head = if head > 0 { title } else { [] }
         }
     }
+}
+
+/// Whether the order of reading can be wrong: text comes after some that stands below it in the same column, the order goes to and fro between
+/// two sides that lie beside each other, or one cell has much of the text of the page, as when a page is taken for a table.
+@inline(never)
+pub fn PageBuild.is_doubtful(b: PageBuild) -> bool {
+    let n = b.elements.len()
+    let none = StepLook {}
+    let own: Vec<StepLook> = Vec.filled(n, none)
+    let all: u64 = 0
+    for i in 0..b.owner.len() {
+        let e = b.owner[i].to_u64()
+        if b.looks[i].count == 0 || e < 2 || e >= n {
+            continue
+        }
+        own[e].box = union_of(if own[e].count > 0 { own[e].box } else { b.looks[i].box }, b.looks[i].box)
+        own[e].count += b.looks[i].count
+        all += b.looks[i].count.to_u64()
+    }
+    let texts: Vec<u64> = []
+    let cells: Map<u32, u64> = []
+    let parts: Map<u32, u64> = []
+    for e in 2..n {
+        if own[e].count == 0 {
+            continue
+        }
+        // what it stands in; notes are read where they belong, not where they stand
+        let at = e.to_u32()
+        let plain = true
+        while at > 1 {
+            let one = b.elements[at.to_u64()]
+            if one.node.role == .Cell || one.node.role == .HeadCell {
+                let count = (cells.lookup(at) ?? 0) + own[e].count.to_u64()
+                cells.insert(at, count)
+                parts.insert(one.parent, 1)
+                if count > 400 && count * 3 > all {
+                    return true
+                }
+            }
+            plain = plain && !(one.node.role == .Cell || one.node.role == .HeadCell || one.node.role == .Note)
+            at = one.parent
+        }
+        if plain && own[e].count >= 3 {
+            texts.push(e)
+        }
+    }
+    let order = sorted_order(texts.len(), { x, y => b.elements[texts[x]].rank > b.elements[texts[y]].rank })
+    let sides: u64 = 0
+    for k in 1..order.len() {
+        let p = own[texts[order[k - 1]]].box
+        let q = own[texts[order[k]]].box
+        if q.y1 < p.y0 + 1.0 && shared_width(p, q) > 0.5 {
+            return true
+        }
+        if k + 1 < order.len() {
+            let r = own[texts[order[k + 1]]].box
+            let beside = std.f64.min(p.y1, q.y1) - std.f64.max(p.y0, q.y0) > 0.5 * std.f64.min(p.y1 - p.y0, q.y1 - q.y0)
+            if beside && shared_width(p, q) == 0.0 && r.y0 >= p.y1 - 1.0 && shared_width(p, r) > 0.5 && shared_width(q, r) == 0.0 {
+                sides += 1
+            }
+        }
+    }
+    sides >= 3
 }
 
 /// Whether one step stands under another, or right of it in the same line.

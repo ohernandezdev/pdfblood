@@ -660,6 +660,12 @@ def tags_there():
     check("a sound file is not told to have its tags made anew", b"--replace" not in r.stdout + r.stderr, r)
     t, j = tagged("alt.pdf", "--replace")
     check("--replace keeps the description", "Figure[A red boat]" in t.line and (j["descriptions_kept"], j["descriptions_lost"]) == (1, 0) and j["open"] == [], (t.line, j))
+    # what is not certain is not passed over, though a checker finds nothing
+    (WORK / "merged.html").write_text("<!DOCTYPE html><html lang=en><title>Cells</title><style>td,th{border:1px solid;padding:4px 20px}</style><h1>Title of it</h1><p>Some text for the page, which is as long as a line of it or longer, so that it is taken for a paragraph.</p><table><tr><th>Region<th colspan=2>Sales in the year<tr><td>North<td>120<td>80<tr><td>South<td>95<td>70<tr><td>West<td>15<td>30</table>")
+    check("from-html with merged cells", run("from-html", "merged.html", "-o", "merged.pdf", "--pdf-ua").returncode == 0)
+    _, j = tagged("merged.pdf", "--replace", status=6)
+    check("merged cells are told and are no status 0", j["checker"] == "passes" and any("page 1: a table has cells over several" in x for x in j["look_at"]), j)
+    t, j = tagged("page.pdf", "--replace")
     check("the claim is there", b"<pdfuaid:part>1</pdfuaid:part>" in t.pdf[t.pdf.root["Metadata"]].data())
     text = prose(700)[0]
     file("empty.pdf", text, root="/MarkInfo<</Marked true>>/StructTreeRoot{s}", more={"s": ("<</Type/StructTreeRoot>>",)})
