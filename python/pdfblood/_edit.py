@@ -563,14 +563,14 @@ def fill_form(
 @overload
 def from_html(
     source: Source, output: None = None, *, paper: Optional[str] = None, landscape: bool = False, margin: Optional[str] = None,
-    tagged: bool = False, pdf_ua: bool = False, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
+    scale: Optional[float] = None, header: Optional[str] = None, footer: Optional[str] = None, tagged: bool = False, pdf_ua: bool = False, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
 ) -> bytes: ...  # fmt: skip
 
 
 @overload
 def from_html(
     source: Source, output: StrPath, *, paper: Optional[str] = None, landscape: bool = False, margin: Optional[str] = None,
-    tagged: bool = False, pdf_ua: bool = False, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
+    scale: Optional[float] = None, header: Optional[str] = None, footer: Optional[str] = None, tagged: bool = False, pdf_ua: bool = False, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
 ) -> pathlib.Path: ...  # fmt: skip
 
 
@@ -581,6 +581,9 @@ def from_html(
     paper: Optional[str] = None,
     landscape: bool = False,
     margin: Optional[str] = None,
+    scale: Optional[float] = None,
+    header: Optional[str] = None,
+    footer: Optional[str] = None,
     tagged: bool = False,
     pdf_ua: bool = False,
     base: Optional[StrPath] = None,
@@ -594,6 +597,10 @@ def from_html(
     for a page given as bytes (without it, the current directory), and from the folders of `allow`. Nothing comes from the
     network, and scripts do not run.
 
+    `scale` prints the content larger or smaller, from 0.1 to 2. `header` and `footer` are pieces of HTML for the top and the foot of
+    every page, over its margins: elements with the class `pageNumber`, `totalPages`, `title` or `date` are filled in, and each text
+    needs a `font-size`.
+
     `tagged` writes the structure of the page into the PDF, for screen readers. `pdf_ua` does the same and keeps to the standard
     PDF/UA-1: a page that lacks what this needs, such as a title, is refused, and the exception says why."""
     if isinstance(source, str) and source.lstrip("\ufeff \t\r\n").startswith("<"):
@@ -605,6 +612,8 @@ def from_html(
         arguments.append("--landscape")
     if margin is not None:
         arguments += ["--margin", margin]
+    if scale is not None:
+        arguments += ["--scale", str(scale)]
     if tagged:
         arguments.append("--tagged")
     if pdf_ua:
@@ -615,4 +624,7 @@ def from_html(
         arguments += ["--allow", os.path.abspath(folder)]
     with _Run(None) as run:
         run.reasons = pdf_ua
+        for name, piece in (("header", header), ("footer", footer)):
+            if piece is not None:
+                arguments += [f"--{name}", run.hold(piece.encode(), f"{name}.html")]
         return _write(run, ["from-html", run.source(source), *arguments], output, overwrite, lost="warning")

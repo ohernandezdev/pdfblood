@@ -662,7 +662,75 @@ def main():
         # words in the margins stand around the area in whole pixels
         page = places("<style>@page{size:400.5px 300.5px;margin:40.3px;@bottom-right-corner{content:'c';text-align:left}@bottom-left{content:'l'}}body{margin:0}</style>b")
         check("margin boxes", abs(page["c"][0] - page["l"][0] - 320) < 0.02, page)
-        for wrong in (["a.html"], ["a.html", "-o"], ["-o", "x.pdf"], ["a", "b", "-o", "c"], ["a", "-o", "b", "--paper", "huge"], ["a", "-o", "b", "--margin", "9in"], ["a", "-o", "b", "--what"]):
+        # media queries see the whole sheet, less the margins that the user names and never those of the page, over the scale
+        steps = "<style>%s" + "".join(f"@media (min-width:{n}px){{b::after{{content:'w{n}'}}}}" for n in (300, 602, 603, 720, 721, 794, 796, 1122, 1588, 1592)) + "</style><b></b>"
+        for how, rule, want in (([], "", 794), ([], "@page{margin:3cm;size:A5}", 794), (["--margin", "1in"], "", 602), (["--margin", "0.4in"], "@page{margin:1in}", 720), (["--landscape"], "", 1122), (["--scale", "0.5"], "", 1588), (["--margin", "1in", "--scale", "0.8"], "", 721)):
+            check(f"the width that media queries see {how} {rule}", list(places(steps % rule, *how)) == [f"w{want}"], places(steps % rule, *how))
+        # the content is printed larger or smaller, the margins stay
+        half, full = (places("<style>body{margin:0}p{margin:0;height:100px}div{width:100%;text-align:right}</style><p>one</p><p>two</p><div>right</div>", "--margin", "1in", "--scale", n) for n in ("0.5", "1"))
+        check("half as large", abs(half["one"][0] - full["one"][0]) < 0.02 and abs((half["two"][1] - half["one"][1]) * 2 - (full["two"][1] - full["one"][1])) < 0.1, (half, full))
+        # a background that shows only through the letters: they are cut out of it, and can be read once
+        title = "background:linear-gradient(90deg,red,blue);-webkit-background-clip:text;"
+        for name, style in (("clear", "color:transparent"), ("clear fill", "-webkit-text-fill-color:transparent"), ("half", "color:rgba(0,0,0,.5)"), ("covered", "color:red")):
+            run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<h1 style='{title}{style}'>Big title</h1>".encode())
+            text = run(args.binary, "text", folder / "o.pdf").stdout.decode()
+            check(f"letters over a gradient, {name}", text.split() == ["Big", "title"], text)
+            content = b"".join(unpacked((folder / "o.pdf").read_bytes()))
+            check(f"the gradient in the letters, {name}", (b" sh" in content) == (name != "covered") and (b"3 Tr" in content) == name.startswith("clear"), name)
+        # lines after the last one that is asked for are not there, and an ellipsis says so
+        some = " ".join(f"w{n}" for n in range(40))
+        cut = places(f"<div style='width:120px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden'>{some}</div>after")
+        rows = {round(at[1]) for w, at in cut.items() if w != "after"}
+        check("clamped lines", len(rows) == 2 and any(w.endswith("\u2026") for w in cut) and "w39" not in cut and "after" in cut, cut)
+        # it goes to the next page as a whole
+        clamp = "display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;width:120px"
+        for extra, wanted in ((0, 1), (30, 2)):
+            run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<style>@page{{size:300px 200px;margin:0}}body{{margin:0;font:16px/20px serif}}</style><div style='height:{140 + extra}px'></div><div style='{clamp}'>{some}</div>".encode())
+            pages = json.loads(run(args.binary, "words", "--json", folder / "o.pdf").stdout)["pages"]
+            check(f"clamped lines at the end of a page, {extra}", [bool(p["words"]) for p in pages] == [True] * (wanted == 1) + [False, True] * (wanted == 2), pages)
+        # rules and lengths that go by the size of a container: styles are worked out until they fit the sizes that they lead to
+        boxes = "<style>@page{size:800px 600px;margin:0}body{margin:0;font:10px serif}p{margin:0}.c{container-type:inline-size}%s</style>%s"
+        for name, rules, inside, wanted in (
+            ("its width", "@container (min-width:300px){p{margin-left:50px}}", "<div class=c style='width:300px'><p>a</div><div class=c style='width:299px'><p>b</div><p>c", {"a": 50, "b": 0, "c": 0}),
+            ("names", ".n{container-name:x y}@container y (width>10px){p{margin-left:50px}}@container z (width>10px){p{margin-left:70px}}", "<div class='c n'><div class=c><p>a</div></div><div class=c><p>b</div>", {"a": 50, "b": 0}),
+            ("one in the other", ".d{width:400px}@container (min-width:500px){.d{width:200px}}@container (max-width:200px){.e{width:100px}}@container (max-width:100px){p{margin-left:50cqw}}", "<div class=c><div class='c d'><div class='c e'><p>a</div></div></div>", {"a": 50}),
+            ("nested rules", "@container (min-width:100px){div{& p{margin-left:10px}@container (min-width:300px){& p{margin-left:20px}}}}", "<div class=c style='width:200px'><p>a</div><div class=c style='width:400px'><p>b</div>", {"a": 10, "b": 20}),
+            ("what stands before", ".c::before{content:'x'}@container (min-width:300px){.c::before{margin-left:30px}}", "<div class=c style='width:300px'></div><div style='position:absolute;top:50px;left:0' class=c>b</div>", {"x": 30, "xb": 0}),
+            ("heights", ".s{container-type:size;height:80px}@container (min-height:80px){p{margin-left:10cqh}}", "<div class='c s'><p>a</div><div class=c style='height:90px'><p>b</div>", {"a": 8, "b": 0}),
+            ("its content does not count", ".f{display:flex}@container (min-width:1px){p{margin-left:50px}}", "<div class=f><div class=c><p>a</div><i>b</i></div>", {"ab": 0}),
+        ):
+            found = places(boxes % (rules, inside))
+            check(f"containers: {name}", all(abs(found.get(w, (-1,))[0] - x) < 0.1 for w, x in wanted.items()), found)
+        deep = "<p>a"
+        for _ in range(40):
+            deep = f"<div class=c>{deep}</div>"
+        check("containers forty deep", "a" in places(boxes % ("@container (min-width:1px){.c{margin-left:1px}}", deep)))
+        # the containers are measured first; what there is to say about the text is said all the same, and once
+        plain = "<div class=c><p>a\U0010fffd</p></div><p>\U0010fffd\u1c5a"
+        told = []
+        for rules in ("", "@container (min-width:1px){p{margin-left:9px}}", "@container (min-width:9000px){p{margin-left:9px}}"):
+            r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=("<!DOCTYPE html><meta charset=utf-8>" + boxes % (rules, plain)).encode())
+            told.append((r.returncode, sorted(r.stderr.splitlines())))
+        check("containers: characters that no font has", told[0][0] == 6 and len(told[0][1]) == 2 and told[0] == told[1] == told[2], told)
+        # a header and a footer from HTML: on every page, over what stands there, with its number and in its size
+        (folder / "h.html").write_text("<div class='q' style='font-size:10px'>H <b class=pageNumber>x</b>/<b class='z totalPages'></b> <i class=title></i> <i class=date></i> <img src=no.png></div><div>")
+        (folder / "f.html").write_text("<style>.q{color:red}</style><p style='font-size:12px;width:100%;text-align:right'>F<a href='https://example.com/a'>oot</a> &amp; <span class=pageNumber></span></p>")
+        body = "<title>T&lt;1&gt;</title><style>p{margin:0;break-after:page}</style><p>one<p>two<div>three</div>"
+        for extra in ([], ["--tagged"], ["--scale", "0.5"]):
+            r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", "--margin", "1in", "--header", folder / "h.html", "--footer", folder / "f.html", *extra, data=body.encode())
+            pages = json.loads(run(args.binary, "words", "--json", folder / "o.pdf").stdout)["pages"]
+            for n, page in enumerate(pages, 1):
+                found = [w["text"] for w in page["words"]]
+                top = [w for w in page["words"] if w["text"] == f"{n}/3"]
+                check(f"header and footer on page {n} {extra}", len(pages) == 3 and "T<1>" in found and str(n) in found and re.search(r"20\d\d-\d\d-\d\d", " ".join(found)) and len(top) == 1 and 15 < top[0]["top"] < 30, found)
+            check(f"what a header lacks {extra}", r.returncode == 6 and r.stderr.count(b"no.png") == 1 and b"in the header or footer" in r.stderr, r.stderr)
+            check(f"links of a footer {extra}", run(args.binary, "links", folder / "o.pdf").stdout.count(b"example.com/a") == (0 if "--tagged" in extra else 3), extra)
+        same = folder / "h.html"
+        r = run(args.binary, "from-html", "-", "-o", same, "--force", "--header", same, data=b"a")
+        check("the header is not written over", r.returncode == 2 and b"H <b" in same.read_bytes(), r.stderr)
+        r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", "--footer", folder / "none.html", data=b"a")
+        check("a footer that is not there", r.returncode not in (0, 6), r.stderr)
+        for wrong in (["a.html"], ["a.html", "-o"], ["-o", "x.pdf"], ["a", "b", "-o", "c"], ["a", "-o", "b", "--paper", "huge"], ["a", "-o", "b", "--margin", "9in"], ["a", "-o", "b", "--scale", "3"], ["a", "-o", "b", "--scale", "x"], ["a", "-o", "b", "--what"]):
             check(" ".join(wrong), run(args.binary, "from-html", *wrong).returncode == 2, "exit status")
     for f in failures:
         print("FAIL", f)

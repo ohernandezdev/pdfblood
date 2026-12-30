@@ -232,8 +232,17 @@ priv fn Taken.grow(mut t: Taken, across: u64) {
     t.across = across
 }
 
-/// Gives every item its place. Returns the first column and row, 0 or below, and how many there are.
-priv fn place_items(s: Styles, l: Layout, it: ItemStyle, mut items: Vec<GridItem>, columns: i64, rows: i64) -> (i64, i64, i64, i64) {
+/// The lines of an item in an axis that has no more tracks than `count`.
+priv fn kept_inside(at: Option<i64>, span: i64, count: i64) -> (Option<i64>, i64) {
+    let n = std.num.min(span, count)
+    match at {
+        .Some(v) => (.Some(std.num.clamp(v, 0, count - n)), n)
+        .None => (.None, n)
+    }
+}
+
+/// Gives every item its place; with `only_columns` and `only_rows` there are no tracks but the explicit ones. Returns the first column and row, 0 or below, and how many there are.
+priv fn place_items(s: Styles, l: Layout, it: ItemStyle, mut items: Vec<GridItem>, columns: i64, rows: i64, only_columns: bool, only_rows: bool) -> (i64, i64, i64, i64) {
     let column = it.flow_column
     // along `major` the flow goes on, along `minor` it wraps
     let majors: Vec<Option<i64>> = []
@@ -248,6 +257,16 @@ priv fn place_items(s: Styles, l: Layout, it: ItemStyle, mut items: Vec<GridItem
         let own = s.item(l.style(s, x.box))
         let (c, cn) = lines_of(own.column_start, own.column_end, columns)
         let (r, rn) = lines_of(own.row_start, own.row_end, rows)
+        if only_columns {
+            let (at, span) = kept_inside(c, cn, columns)
+            c = at
+            cn = span
+        }
+        if only_rows {
+            let (at, span) = kept_inside(r, rn, rows)
+            r = at
+            rn = span
+        }
         let major = if column { c } else { r }
         let minor = if column { r } else { c }
         let high = if column { cn } else { rn }
@@ -389,6 +408,23 @@ priv fn place_items(s: Styles, l: Layout, it: ItemStyle, mut items: Vec<GridItem
         }
     }
     let wide = taken.across.to_i64()
+    for i in 0..items.len() {
+        // what finds no free place stands in the last track
+        if only_columns && items[i].c1 > columns {
+            items[i].c0 = std.num.max(items[i].c0 - items[i].c1 + columns, 0)
+            items[i].c1 = columns
+        }
+        if only_rows && items[i].r1 > rows {
+            items[i].r0 = std.num.max(items[i].r0 - items[i].r1 + rows, 0)
+            items[i].r1 = rows
+        }
+    }
+    if if column { only_columns } else { only_rows } {
+        end_major = if column { columns } else { rows }
+    }
+    if if column { only_rows } else { only_columns } {
+        wide = if column { rows } else { columns }
+    }
     if column { (first_major, first_minor, end_major, wide) } else { (first_minor, first_major, wide, end_major) }
 }
 
@@ -806,11 +842,21 @@ pub fn Layout.grid_shape(mut l: Layout, s: Styles, b: u32, room: f64, tall: f64,
     while rows.len() < it.area_rows.to_u64() {
         rows.push(auto_track(s, it.auto_rows, it.auto_row_count, (rows.len() - own_rows).to_i64()))
     }
+    // a subgrid has the tracks that it covers and no others
+    let given = l.given_for(b)
+    let only_columns = given.columns > 0 && l.is_sub(s, b, true)
+    let only_rows = given.rows > 0 && l.is_sub(s, b, false)
+    if only_columns {
+        columns = Vec.filled(given.columns.to_u64(), GridTrack {})
+    }
+    if only_rows {
+        rows = Vec.filled(given.rows.to_u64(), GridTrack {})
+    }
     let out = GridShape {}
     for c in l.ordered_items(s, b) {
         out.items.push(GridItem { box: c })
     }
-    let (c0, r0, cn, rn) = place_items(s, l, it, mut out.items, columns.len().to_i64(), rows.len().to_i64())
+    let (c0, r0, cn, rn) = place_items(s, l, it, mut out.items, columns.len().to_i64(), rows.len().to_i64(), only_columns, only_rows)
     out.first_column = c0
     out.first_row = r0
     for i in 0..cn {
@@ -851,18 +897,15 @@ pub fn Layout.grid_shape(mut l: Layout, s: Styles, b: u32, room: f64, tall: f64,
 
 pub fn Layout.grid_widths(mut l: Layout, s: Styles, b: u32) -> Widths {
     let it = s.item(l.style(s, b))
-    let gap = gap_of(s, it.column_gap, UNSET)
+    let gap = l.gap_across(s, b, UNSET)
     let shape = l.grid_shape(s, b, UNSET, UNSET, gap, 0.0)
-    for i in 0..shape.items.len() {
-        let x = shape.items[i]
-        l.grid_column_needs(s, mut x)
-        shape.items[i] = x
-    }
+    let _ = l.tell_spans(s, shape.items, gap, gap_of(s, it.row_gap, UNSET))
+    let needs = l.flat_columns(s, b, shape.items, gap)
     let out = Widths {}
     let tracks = shape.columns.clone()
-    size_tracks(s, mut tracks, shape.items, true, UNSET, .Least, gap, false)
+    size_tracks(s, mut tracks, needs, true, UNSET, .Least, gap, false)
     out.least = track_sum(tracks, gap)
-    size_tracks(s, mut shape.columns, shape.items, true, UNSET, .Most, gap, false)
+    size_tracks(s, mut shape.columns, needs, true, UNSET, .Most, gap, false)
     out.most = track_sum(shape.columns, gap)
     out
 }
@@ -911,6 +954,91 @@ priv fn grid_place(p: Place) -> Place {
     }
 }
 
+/// A grid whose columns have their places.
+pub struct GridSet {
+    shape: GridShape
+    cols: Vec<f64>
+    col_ends: Vec<f64>
+    gap_x: f64
+    gap_y: f64
+    /// Some items are subgrids.
+    subs: bool
+}
+
+/// Places the items of a grid and sizes its columns in `room`.
+pub fn Layout.grid_columns(mut l: Layout, s: Styles, b: u32, room: f64, inner_h: f64) -> GridSet {
+    let it = s.item(l.style(s, b))
+    let gap_x = l.gap_across(s, b, room)
+    let gap_y = l.gap_down(s, b, inner_h)
+    let shape = l.grid_shape(s, b, room, inner_h, gap_x, gap_y)
+    let subs = l.tell_spans(s, shape.items, gap_x, gap_y)
+    let given = l.given_for(b)
+    let cols: Vec<f64> = []
+    let col_ends: Vec<f64> = []
+    if given.across.len() > 0 && given.across.len() == shape.columns.len() {
+        for (a, z) in given.across {
+            cols.push(a)
+            col_ends.push(z)
+        }
+    } else {
+        let needs = l.flat_columns(s, b, shape.items, gap_x)
+        size_tracks(s, mut shape.columns, needs, true, room, .Definite, gap_x, it.justify_content is .Normal | .Stretch)
+        cols = track_starts(shape.columns, gap_x, room, it.justify_content, mut col_ends)
+    }
+    GridSet { shape, cols, col_ends, gap_x, gap_y, subs }
+}
+
+/// Lays out the items by their widths; returns what the rows need of them.
+pub fn Layout.grid_rows(mut l: Layout, s: Styles, b: u32, mut set: GridSet) -> Vec<GridItem> {
+    let rtl = s.text(l.style(s, b)).rtl
+    let lifted: Vec<GridItem> = []
+    let shared: Vec<f64> = Vec.filled(set.shape.rows.len(), UNSET)
+    for i in 0..set.shape.items.len() {
+        let x = set.shape.items[i]
+        let area = set.col_ends[(x.c1 - 1).to_u64()] - set.cols[x.c0.to_u64()]
+        if set.subs && l.is_sub(s, x.box, true) {
+            l.give_columns(s, mut x, area, set.cols, set.col_ends, set.gap_x, rtl)
+        } else {
+            l.grid_across(s, mut x, area)
+        }
+        x.x += set.cols[x.c0.to_u64()]
+        if set.subs && l.is_sub(s, x.box, false) {
+            l.flat_rows(s, x, area, set.gap_y, mut lifted)
+            set.shape.items[i] = x
+            continue
+        }
+        x.frag = l.lay(s, x.box, Ask { room: area, w: x.w })
+        let own = l.style(s, x.box)
+        let m = plain_margins(s, own, area)
+        let base = l.frags[x.frag.to_u64()].base.to_f64()
+        if l.self_place(s, x.box, true) == .Baseline && is_set(base) {
+            let r = x.r0.to_u64()
+            shared[r] = std.f64.max(shared[r], base + m.top)
+        }
+        set.shape.items[i] = x
+    }
+    for i in 0..set.shape.items.len() {
+        let x = set.shape.items[i]
+        if set.subs && l.is_sub(s, x.box, false) {
+            continue
+        }
+        let own = l.style(s, x.box)
+        let area = set.col_ends[(x.c1 - 1).to_u64()] - set.cols[x.c0.to_u64()]
+        let m = plain_margins(s, own, area)
+        let base = l.frags[x.frag.to_u64()].base.to_f64()
+        if l.self_place(s, x.box, true) == .Baseline && is_set(base) {
+            x.lower = shared[x.r0.to_u64()] - base - m.top
+        }
+        let h = std.f64.max(l.high(x.frag) + m.down() + x.lower, 0.0)
+        l.grid_row_needs(s, mut x, h)
+        set.shape.items[i] = x
+        if set.subs {
+            lifted.push(x)
+        }
+    }
+    if set.subs { lifted } else { set.shape.items.clone() }
+}
+
 pub fn Layout.grid(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
     let st = l.style(s, b)
     let it = s.item(st)
@@ -924,62 +1052,40 @@ pub fn Layout.grid(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
     let inner_h = if is_set(asked) { (if is_set(ask.h) { std.f64.max(ask.h, frame.down()) } else { l.clamp_height(s, b, asked, ask.tall, frame) }) - frame.down() } else { UNSET }
     let least_h = l.clamp_height(s, b, 0.0, ask.tall, frame) - frame.down()
     let rtl = s.text(st).rtl
-    let gap_x = gap_of(s, it.column_gap, room)
-    let gap_y = gap_of(s, it.row_gap, inner_h)
-    let shape = l.grid_shape(s, b, room, inner_h, gap_x, gap_y)
-    for i in 0..shape.items.len() {
-        let x = shape.items[i]
-        l.grid_column_needs(s, mut x)
-        shape.items[i] = x
-    }
-    size_tracks(s, mut shape.columns, shape.items, true, room, .Definite, gap_x, it.justify_content is .Normal | .Stretch)
-    let col_ends: Vec<f64> = []
-    let cols = track_starts(shape.columns, gap_x, room, it.justify_content, mut col_ends)
-    // widths of the items, then what the rows need of them
-    let shared: Vec<f64> = Vec.filled(shape.rows.len(), UNSET)
-    for i in 0..shape.items.len() {
-        let x = shape.items[i]
-        let area = col_ends[(x.c1 - 1).to_u64()] - cols[x.c0.to_u64()]
-        l.grid_across(s, mut x, area)
-        x.x += cols[x.c0.to_u64()]
-        x.frag = l.lay(s, x.box, Ask { room: area, w: x.w })
-        let own = l.style(s, x.box)
-        let m = plain_margins(s, own, area)
-        let base = l.frags[x.frag.to_u64()].base.to_f64()
-        if l.self_place(s, x.box, true) == .Baseline && is_set(base) {
-            let r = x.r0.to_u64()
-            shared[r] = std.f64.max(shared[r], base + m.top)
-        }
-        shape.items[i] = x
-    }
-    for i in 0..shape.items.len() {
-        let x = shape.items[i]
-        let own = l.style(s, x.box)
-        let area = col_ends[(x.c1 - 1).to_u64()] - cols[x.c0.to_u64()]
-        let m = plain_margins(s, own, area)
-        let base = l.frags[x.frag.to_u64()].base.to_f64()
-        if l.self_place(s, x.box, true) == .Baseline && is_set(base) {
-            x.lower = shared[x.r0.to_u64()] - base - m.top
-        }
-        let h = std.f64.max(l.high(x.frag) + m.down() + x.lower, 0.0)
-        l.grid_row_needs(s, mut x, h)
-        shape.items[i] = x
-    }
-    size_tracks(s, mut shape.rows, shape.items, false, inner_h, if is_set(inner_h) { TrackWish.Definite } else { TrackWish.Free }, gap_y, it.align_content is .Normal | .Stretch)
+    let set = l.grid_columns(s, b, room, inner_h)
+    let needs = l.grid_rows(s, b, mut set)
+    let GridSet { shape, cols, col_ends, gap_y, gap_x: _, subs } = move set
+    size_tracks(s, mut shape.rows, needs, false, inner_h, if is_set(inner_h) { TrackWish.Definite } else { TrackWish.Free }, gap_y, it.align_content is .Normal | .Stretch)
     let content_h = if is_set(inner_h) { inner_h } else { track_sum(shape.rows, gap_y) }
     if !is_set(inner_h) && content_h < least_h {
         // the least height is a definite one after all
         content_h = least_h
-        size_tracks(s, mut shape.rows, shape.items, false, least_h, .Definite, gap_y, it.align_content is .Normal | .Stretch)
+        size_tracks(s, mut shape.rows, needs, false, least_h, .Definite, gap_y, it.align_content is .Normal | .Stretch)
     }
     let row_ends: Vec<f64> = []
     let rows = track_starts(shape.rows, gap_y, content_h, it.align_content, mut row_ends)
+    let given = l.given_for(b)
+    if given.down.len() > 0 && given.down.len() == rows.len() {
+        rows.clear()
+        row_ends.clear()
+        for (a, z) in given.down {
+            rows.push(a)
+            row_ends.push(z)
+        }
+        if !is_set(inner_h) {
+            content_h = row_ends[row_ends.len() - 1]
+        }
+    }
     // heights and places of the items
     for i in 0..shape.items.len() {
         let x = shape.items[i]
         let area_w = col_ends[(x.c1 - 1).to_u64()] - cols[x.c0.to_u64()]
         let top = rows[x.r0.to_u64()]
-        l.grid_down(s, mut x, area_w, row_ends[(x.r1 - 1).to_u64()] - top)
+        if subs && l.is_sub(s, x.box, false) {
+            l.give_rows(s, mut x, area_w, rows, row_ends, gap_y)
+        } else {
+            l.grid_down(s, mut x, area_w, row_ends[(x.r1 - 1).to_u64()] - top)
+        }
         x.y += top
         shape.items[i] = x
     }

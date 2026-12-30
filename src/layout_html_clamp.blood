@@ -1,0 +1,77 @@
+// `-webkit-line-clamp`: a box that is as high as its first lines, the last of which ends in an ellipsis.
+//
+// The content is laid out as if nothing were asked. What comes after the last line is still there, below the box, and
+// `overflow: hidden` keeps it from being seen, as in browsers.
+namespace pdfblood.html
+
+/// The line at which a box ends.
+@derive(Copy)
+priv struct ClampedLine {
+    /// Lines met so far.
+    count: u32 = 0
+    /// Its fragment and the box whose paragraph it belongs to; its corner and its lower end against the box that is clamped.
+    frag: u32 = 0
+    of: u32 = 0
+    width: f64 = 0.0
+    x: f64 = 0.0
+    y: f64 = 0.0
+    /// It is the first line of its paragraph.
+    first: bool = false
+}
+
+/// Ends the box `b`, whose content is on the stack from `mark` on, after `most` lines. Returns where that line ends, against the upper
+/// edge of the box; none when it has no more lines than that.
+pub fn Layout.clamp_lines(mut l: Layout, s: Styles, b: u32, mark: u64, most: u32, w: f64, within: Within) -> Option<f64> {
+    let at = ClampedLine {}
+    let kids = l.stack.slice(mark, l.stack.len())
+    l.find_line(b, kids, w, 0.0, 0.0, most, mut at)
+    if at.count <= most {
+        return .None
+    }
+    let box = l.boxes[at.of.to_u64()]
+    let p = l.paras[box.para.to_u64()]
+    if at.first && p.head != 0 {
+        p = l.paras[p.head.to_u64()]
+    }
+    let frame = l.frame(s, at.of, at.width)
+    let room = std.f64.max(at.width - frame.across(), 0.0)
+    let left = at.x + frame.left()
+    let high = l.high(at.frag)
+    // floats at the end of the line leave it less
+    let (low, end) = l.flows[within.flow].slot(within.y + at.y, high, within.x + left, within.x + left + room)
+    if l.faces[p.text.to_u64()].dots != 0 {
+        let from = if p.rtl { low - within.x - left } else { 0.0 }
+        let to = if p.rtl { room } else { end - within.x - left }
+        let made = l.end_in_dots(at.frag, p, from, to)
+        l.frags[at.frag.to_u64()] = l.frags[made.to_u64()]
+    }
+    .Some(at.y + high)
+}
+
+/// Goes through the lines of a box in their order, up to the one after `most`. Those of a box that lays out its content by itself, such
+/// as a table or a float, do not count.
+priv fn Layout.find_line(l: Layout, b: u32, kids: [Kid], w: f64, x: f64, y: f64, most: u32, mut at: ClampedLine) {
+    let first = true
+    for k in kids {
+        if at.count > most {
+            return
+        }
+        let f = l.frags[k.frag.to_u64()]
+        if f.kind == .Line {
+            if f.h > 0.0 {
+                at.count += 1
+                if at.count == most {
+                    at.frag = k.frag
+                    at.of = b
+                    at.width = w
+                    at.x = x
+                    at.y = y + k.y
+                    at.first = first
+                }
+            }
+            first = false
+        } else if f.kind == .Box && l.is_flow_block(f.of) {
+            l.find_line(f.of, l.kids.view_of()[f.first.to_u64()..(f.first + f.count).to_u64()], f.w.to_f64(), x + k.x.to_f64(), y + k.y, most, mut at)
+        }
+    }
+}

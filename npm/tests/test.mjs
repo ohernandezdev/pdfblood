@@ -686,6 +686,9 @@ test('from HTML', async () => {
     const { width, height } = await pdf.pages[0].size()
     assert.deepEqual([Math.round(width), Math.round(height)], [595, 420])
   })
+  // pieces of HTML at the top and the foot of each page, and everything half as large
+  const framed = await pdfblood.fromHtml(page, { margin: '50pt', scale: 0.5, header: '<b style="font-size:9px" class="title"></b>', footer: '<p style="font-size:9px">é <i class=pageNumber></i>/<i class=totalPages></i></p>' })
+  assert.deepEqual((await texts(framed)).map((text) => text.split(/\s+/)), [['t', 'Zoë', '€', '17', 'é', '1/2'], ['t', 'two', 'é', '2/2']])
   // for screen readers; a page that lacks what the standard asks for is refused, with the reasons in the error
   assert.deepEqual([made, await pdfblood.fromHtml(page, { tagged: true })].map((pdf) => holds(pdf, '/StructTreeRoot')), [false, true])
   assert.ok((await pdfblood.fromHtml(page.replace('<!doctype html>', '<!doctype html><html lang=en>'), { pdfUa: true })).includes('pdfuaid'))
@@ -695,7 +698,7 @@ test('from HTML', async () => {
   // a path is never taken for a page
   await assert.rejects(pdfblood.fromHtml(file), TypeError)
   await assert.rejects(pdfblood.fromHtml({ file: path.join(folder, 'no such page.html') }), { code: 'ENOENT' })
-  for (const wrong of [{ paper: 'huge' }, { margin: '9in' }]) await assert.rejects(pdfblood.fromHtml(page, wrong), UsageError)
+  for (const wrong of [{ paper: 'huge' }, { margin: '9in' }, { scale: 3 }]) await assert.rejects(pdfblood.fromHtml(page, wrong), UsageError)
   // a page that is no file has no folder, wherever the process is; `base` names one, and `allow` lets in more
   const other = path.join(folder, 'other')
   fs.mkdirSync(other)

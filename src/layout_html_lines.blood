@@ -136,7 +136,7 @@ pub fn Layout.lines(mut l: Layout, s: Styles, b: u32, para: u32, ask: Ask, withi
             l.stack.truncate(stack)
         }
         if cuts && l.wide(f) > here.room + CLOSE {
-            f = l.end_in_dots(f, p, here.room)
+            f = l.end_in_dots(f, p, 0.0, here.room)
         }
         let h = l.high(f)
         if ask.paged && ask.inset != 0 {
@@ -1223,31 +1223,35 @@ pub fn Layout.place_line(mut l: Layout, s: Styles, p: Paragraph, cut: Cut, ask: 
     l.close(mark, Frag { kind: .Line, of: 0, w: std.f64.max(w, 0.0).to_f32(), h, base: up.to_f32(), base_last: up.to_f32() })
 }
 
-/// A line that is too wide for its box, with what does not fit replaced by an ellipsis.
-pub fn Layout.end_in_dots(mut l: Layout, f: u32, p: Paragraph, room: f64) -> u32 {
+/// A line with an ellipsis at its end, instead of what has no room beside it between `from` and `to`.
+pub fn Layout.end_in_dots(mut l: Layout, f: u32, p: Paragraph, from: f64, to: f64) -> u32 {
     let line = l.frags[f.to_u64()]
     let face = l.faces[p.text.to_u64()]
+    let room = to - from
     let limit = room - face.dots_width
     let mark = l.stack.len()
     let end = 0.0
     let first = true
     let dotted = false
-    for i in line.first.to_u64()..(line.first + line.count).to_u64() {
-        let k = l.kids[i]
+    // from the start of the line on, which in text to the left is its right end: all places here are counted from there
+    for n in 0..line.count.to_u64() {
+        let k = l.kids[line.first.to_u64() + if p.rtl { line.count.to_u64() - 1 - n } else { n }]
         let c = l.frags[k.frag.to_u64()]
-        let x = k.x.to_f64()
-        if !dotted && x + c.w.to_f64() <= limit + CLOSE {
+        let wide = c.w.to_f64()
+        let x = if p.rtl { to - k.x.to_f64() - wide } else { k.x.to_f64() - from }
+        if !dotted && x + wide <= limit + CLOSE {
             l.stack.push(k)
             if c.kind != .Inline {
-                end = std.f64.max(end, x + c.w.to_f64())
+                end = std.f64.max(end, x + wide)
                 first = false
             }
             continue
         }
-        if c.kind == .Inline && !dotted {
-            l.frags.push(Frag { w: std.f64.max(room - x, 0.0).to_f32(), ..c })
-            if x < room {
-                l.stack.push(Kid { frag: (l.frags.len() - 1).to_u32(), ..k })
+        if c.kind == .Inline {
+            let left = std.f64.min(room - x, wide)
+            if left > 0.0 {
+                l.frags.push(Frag { w: left.to_f32(), ..c })
+                l.put((l.frags.len() - 1).to_u32(), if p.rtl { k.x.to_f64() + wide - left } else { k.x.to_f64() }, k.y)
             }
             continue
         }
@@ -1262,7 +1266,8 @@ pub fn Layout.end_in_dots(mut l: Layout, f: u32, p: Paragraph, room: f64) -> u32
         let w = 0.0
         let g = c.a
         while g < c.b {
-            let more = l.out.glyphs[g.to_u64()].advance.to_f64()
+            let glyph = l.out.glyphs[g.to_u64()]
+            let more = glyph.advance.to_f64() + if glyph.flags & GLYPH_SPACE != 0 { c.more.to_f64() } else { 0.0 }
             if x + w + more > limit + CLOSE && !(first && g == c.a) {
                 break
             }
@@ -1271,7 +1276,7 @@ pub fn Layout.end_in_dots(mut l: Layout, f: u32, p: Paragraph, room: f64) -> u32
         }
         if g > c.a {
             l.frags.push(Frag { b: g, w: w.to_f32(), ..c })
-            l.stack.push(Kid { frag: (l.frags.len() - 1).to_u32(), ..k })
+            l.put((l.frags.len() - 1).to_u32(), if p.rtl { to - x - w } else { k.x.to_f64() }, k.y)
             end = std.f64.max(end, x + w)
             first = false
         }
@@ -1279,9 +1284,21 @@ pub fn Layout.end_in_dots(mut l: Layout, f: u32, p: Paragraph, room: f64) -> u32
         l.set_fate(g, c.b, FATE_SEEN)
         dotted = true
     }
+    if p.rtl {
+        // what was put last comes first in the list
+        let i = mark
+        let j = l.stack.len()
+        while i + 1 < j {
+            j -= 1
+            let k = l.stack[i]
+            l.stack[i] = l.stack[j]
+            l.stack[j] = k
+            i += 1
+        }
+    }
     let run = l.out.runs[(face.dots - 1).to_u64()]
     let d = l.close(l.stack.len(), Frag { kind: .Text, of: l.text_node(p, p.from), w: face.dots_width.to_f32(), h: face.ascent + face.descent, base: face.ascent.to_f32(), a: run.first, b: run.last, run: face.dots - 1 })
-    l.put(d, end, line.base.to_f64() - face.ascent)
+    l.put(d, if p.rtl { to - end - face.dots_width } else { from + end }, line.base.to_f64() - face.ascent)
     l.close(mark, line)
 }
 

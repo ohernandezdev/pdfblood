@@ -142,6 +142,10 @@ pub struct Cascade {
     hidden: u32 = 0
     /// Declarations that the box being made has beyond those of the rules.
     own: Span = Span {}
+    /// The containers around the element in hand, the innermost last, by their place in `Rules.containers`; and the room in them.
+    inside: Vec<u32> = []
+    room_width: f32 = 0.0
+    room_height: f32 = 0.0
     /// How many more nodes may be looked at for first lines.
     line_room: u64 = 2_000_000
     /// Per node, whether an `<svg>` is below it; empty until something is hidden.
@@ -169,6 +173,9 @@ pub fn cascade(mut doc: Doc, mut css: Css, move rules: Rules, mut loader: Loader
     let at = doc.nodes[0].first
     while at != 0 {
         let below = c.enter(mut doc, at, mut css, mut loader, mut images, mut fonts, mut notes)
+        if below && c.rules.containers.len() > 0 && c.as_container(at) is .Some(k) {
+            c.inside.push(k)
+        }
         let first = doc.nodes[at.to_u64()].first
         if below && first != 0 {
             at = first
@@ -201,7 +208,8 @@ pub fn cascade(mut doc: Doc, mut css: Css, move rules: Rules, mut loader: Loader
         c.make_pages(mut doc, mut css, mut loader, mut images, mut fonts, mut first_time)
     }
     // known only now, as lengths in attributes are read on the way
-    c.styles.asks_view = css.asks_view
+    c.styles.asks_view = css.asks_view || css.asks_room
+    c.styles.asks_room = css.asks_room || c.rules.queries.len() > 0
     let Cascade { styles: out, .. } = move c
     out
 }
@@ -289,7 +297,7 @@ pub fn Cascade.enter(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css, mut loa
     }
     if node.tag == TAG_MATH {
         // one half would read as twelve, so this is more than a matter of looks
-        notes.add(.Lost, "a formula in MathML is set as plain letters in a row, without its fractions, roots and raised signs", "", node.line)
+        notes.add(.Lost, "a formula in MathML is set in a simple way: no line stands over what is under a root, the figure of a root such as 3 stands behind it, and brackets do not grow", "", node.line)
     }
     if node.tag == TAG_RT && node.space == .Html {
         notes.add(.Unsupported, "the readings of 'ruby' stand after their characters, not above them", "", node.line)
@@ -338,7 +346,15 @@ priv fn Cascade.find_drawings(mut c: Cascade, doc: Doc) {
 }
 
 /// On the way up: what comes after the content, and the counters that end here.
+/// The end of an element, and with it of the container that it may be.
 pub fn Cascade.leave(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css, mut loader: Loader, mut images: Images, mut fonts: Fonts, mut notes: Notes) needs { std.sys.Fs } {
+    c.finish_element(mut doc, n, mut css, mut loader, mut images, mut fonts, mut notes)
+    if c.inside.len() > 0 && c.rules.containers[c.inside[c.inside.len() - 1].to_u64()].node == n {
+        c.inside.truncate(c.inside.len() - 1)
+    }
+}
+
+priv fn Cascade.finish_element(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css, mut loader: Loader, mut images: Images, mut fonts: Fonts, mut notes: Notes) needs { std.sys.Fs } {
     let node = doc.nodes[n.to_u64()]
     if c.hidden != 0 {
         if c.hidden == n {
@@ -466,6 +482,17 @@ pub fn Cascade.enclose(mut c: Cascade, mut doc: Doc, n: u32, first: u32, tag: u3
 // ---------------------------------------------------------------- which rules
 
 pub fn Cascade.collect(mut c: Cascade, doc: Doc, css: Css, n: u32) {
+    c.collect_rules(doc, css, n)
+    if c.rules.queries.len() > 0 {
+        c.ask_containers(css, doc.atoms, n)
+    }
+    if c.rules.queries.len() > 0 || css.asks_room {
+        // what kin share does not reach into containers of another size
+        c.kin = 0
+    }
+}
+
+priv fn Cascade.collect_rules(mut c: Cascade, doc: Doc, css: Css, n: u32) {
     c.matches.clear()
     c.kin = 0
     let kind = c.kinship.find_kind(doc, n)
@@ -571,6 +598,11 @@ pub fn Cascade.has_aspect(c: Cascade, aspect: Aspect) -> bool {
 /// The style of an element or of a box it makes, shared with all that have the same rules.
 pub fn Cascade.style_of(mut c: Cascade, mut doc: Doc, n: u32, parent: u32, aspect: Aspect, mut css: Css, mut loader: Loader, mut images: Images, mut fonts: Fonts, mut notes: Notes) -> u32 needs { std.sys.Fs } {
     c.key.clear()
+    if css.asks_room {
+        c.room_around(n, aspect == .Itself)
+        c.key.push(c.room_width.to_bits())
+        c.key.push(c.room_height.to_bits())
+    }
     let node = doc.nodes[n.to_u64()]
     let itself = aspect == .Itself
     let hinted = Span {}
@@ -992,7 +1024,7 @@ pub fn Cascade.apply(mut c: Cascade, mut d: Draft, decl: Decl, prop: u32, z: Siz
     }
 }
 
-priv fn fade_color(color: u32, by: f32) -> u32 {
+pub fn fade_color(color: u32, by: f32) -> u32 {
     color & 0xffff_ff00 | std.f32.round((color & 255).to_f32() * by).to_u32()
 }
 
@@ -1052,7 +1084,7 @@ pub fn Cascade.compute(mut c: Cascade, mut doc: Doc, parent: u32, from_browser: 
             d.text.rtl = rtl
         }
     }
-    let z = Sizing { font: ptext.size, root: if root { 16.0 } else { c.root_size }, line: pline, root_line: c.root_line, width: c.rules.width, height: c.rules.height, quirks: c.rules.declarer.quirks || svg, color: ptext.color, ex: 0.5 * ptext.size, ch: 0.5 * ptext.size, cap: 0.7 * ptext.size }
+    let z = Sizing { font: ptext.size, root: if root { 16.0 } else { c.root_size }, line: pline, root_line: c.root_line, width: c.rules.width, height: c.rules.height, room_width: c.room_width, room_height: c.room_height, quirks: c.rules.declarer.quirks || svg, color: ptext.color, ex: 0.5 * ptext.size, ch: 0.5 * ptext.size, cap: 0.7 * ptext.size }
     if css.asks_font {
         c.ask_font(mut z, pstyle.text, mut fonts, mut notes)
     }
@@ -1158,6 +1190,17 @@ pub fn Cascade.finish(mut c: Cascade, mut doc: Doc, mut d: Draft, parent: u32, s
     let around = c.extras[parent.to_u64()].inside
     let s = d.style
     // ---- the kind of box
+    if d.old_box && d.upright {
+        // the flex layout of before 2012, which lives on for one thing: to end a text after some lines
+        if d.box.clamp > 0 {
+            s.display = if s.display == .InlineFlex { .InlineBlock } else { .FlowRoot }
+        } else {
+            d.item.direction = .Column
+            d.touched |= TOUCHED_ITEM
+        }
+    } else {
+        d.box.clamp = 0
+    }
     if root && s.display == .Contents {
         s.display = .Block
     }
@@ -1207,6 +1250,7 @@ pub fn Cascade.finish(mut c: Cascade, mut doc: Doc, mut d: Draft, parent: u32, s
         if s.display == .Inline {
             faded *= d.ground.opacity
             d.text.color = fade_color(clear, faded)
+            d.text.fill_fade = faded
             d.ground.color = fade_color(d.ground.color, faded)
             for k in 0..4 {
                 d.edge.color[k] = fade_color(d.edge.color[k], faded)
@@ -1217,6 +1261,7 @@ pub fn Cascade.finish(mut c: Cascade, mut doc: Doc, mut d: Draft, parent: u32, s
         } else {
             // a box of its own fades as a whole
             d.text.color = clear
+            d.text.fill_fade = 1.0
             d.ground.opacity *= faded
             d.touched |= TOUCHED_GROUND
             faded = 1.0
@@ -1247,7 +1292,7 @@ pub fn Cascade.finish(mut c: Cascade, mut doc: Doc, mut d: Draft, parent: u32, s
             let one = c.styles.decorations[i]
             c.styles.decorations.push(one)
         }
-        c.styles.decorations.push(Decoration { lines: d.line_bits, style: d.line_style, color: d.line_color ?? d.text.color, thickness: d.line_thickness, offset: d.line_offset, text: s.text })
+        c.styles.decorations.push(Decoration { lines: d.line_bits, style: d.line_style, color: d.line_color ?? d.text.letters(), thickness: d.line_thickness, offset: d.line_offset, text: s.text })
         s.decorations = from
         s.decoration_count = c.styles.decorations.len().to_u32() - from
     }
@@ -1315,6 +1360,9 @@ pub fn Cascade.finish(mut c: Cascade, mut doc: Doc, mut d: Draft, parent: u32, s
             if d.line_names[k] != 0 {
                 c.find_line(mut d, k, pitem, doc.atoms)
             }
+        }
+        if d.item.sub_columns || d.item.sub_rows {
+            c.lines_around(mut d.item, pitem)
         }
         s.item = c.styles.items.len().to_u32()
         c.styles.items.push(d.item)
@@ -1408,6 +1456,48 @@ pub fn Cascade.find_line(mut c: Cascade, mut d: Draft, k: u64, grid: ItemStyle, 
         1 => d.item.column_end = found
         2 => d.item.row_start = found
         _ => d.item.row_end = found
+    }
+}
+
+/// A subgrid has the names of the lines around it too, behind its own. Only where it stands at lines that are given: elsewhere its place is
+/// not known before layout.
+priv fn Cascade.lines_around(mut c: Cascade, mut own: ItemStyle, grid: ItemStyle) {
+    for columns in [true, false] {
+        if !(if columns { own.sub_columns } else { own.sub_rows }) {
+            continue
+        }
+        let from = if columns { own.column_start } else { own.row_start }
+        let to = if columns { own.column_end } else { own.row_end }
+        let .Line { n: first } = from else { continue }
+        if first < 1 {
+            continue
+        }
+        let last = match to {
+            .Line { n } => if n > first { n } else { std.i32.MAX }
+            .Span { n } => first + std.num.min(n, 10_000).to_i32()
+            .Auto => first + 1
+        }
+        let start = c.styles.grid_names.len().to_u32()
+        let mine = if columns { (own.column_names, own.column_name_count) } else { (own.row_names, own.row_name_count) }
+        let theirs = if columns { (grid.column_names, grid.column_name_count) } else { (grid.row_names, grid.row_name_count) }
+        for i in mine.0.to_u64()..(mine.0 + mine.1).to_u64() {
+            let name = c.styles.grid_names[i]
+            c.styles.grid_names.push(name)
+        }
+        for i in theirs.0.to_u64()..(theirs.0 + theirs.1).to_u64() {
+            let name = c.styles.grid_names[i]
+            if name.line.to_i32() >= first && name.line.to_i32() <= last {
+                c.styles.grid_names.push(GridName { line: name.line - first.to_u32() + 1, ..name })
+            }
+        }
+        let count = c.styles.grid_names.len().to_u32() - start
+        if columns {
+            own.column_names = start
+            own.column_name_count = count
+        } else {
+            own.row_names = start
+            own.row_name_count = count
+        }
     }
 }
 

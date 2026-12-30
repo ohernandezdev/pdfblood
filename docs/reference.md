@@ -102,7 +102,7 @@ pdfblood pages    FILE --keep SPEC|--drop SPEC -o OUT [--force] [--json]
 pdfblood compress FILE... -o OUT|DIR [--for screen|print|archive] [--max-size SIZE] [--dry-run] [--decrypt] [--break-signatures] [--password-file FILE] [--force] [--json]
 pdfblood encrypt  FILE... -o OUT|DIR [--password-file FILE] [--owner-password-file FILE] [--allow LIST] [--break-signatures] [--force] [--json]
 pdfblood decrypt  FILE... -o OUT|DIR [--password-file FILE] [--break-signatures] [--force] [--json]
-pdfblood from-html FILE.html -o OUT.pdf [--paper SIZE] [--landscape] [--margin LENGTHS] [--base DIR] [--allow DIR]... [--tagged] [--pdf-ua] [--force] [--json]
+pdfblood from-html FILE.html -o OUT.pdf [--paper SIZE] [--landscape] [--margin LENGTHS] [--scale N] [--header FILE] [--footer FILE] [--base DIR] [--allow DIR]... [--tagged] [--pdf-ua] [--force] [--json]
 pdfblood completions bash|zsh|fish|powershell
 pdfblood --licenses | --version | --help
 ```
@@ -1158,6 +1158,12 @@ browser in it and it runs no scripts. What a page shows only with scripts is not
   lengths, as in CSS (`20mm`, `'20mm 15mm'`). They win over the `@page` rules of the page. Without them and without `@page`, the paper is A4 with
   margins of about a centimetre. As in browsers, the area for the text counts in whole points: paper that is not chosen in `@page` is rounded up and its
   margins down, so `--margin 1cm` leaves 28 points.
+- `--scale` prints the content larger or smaller, from 0.1 to 2, as in Puppeteer: `--scale 0.8` leaves room for a quarter more on each line. The margins, their boxes in
+  `@page` and the header and footer keep their size.
+- `--header` and `--footer` name files with a piece of HTML that stands at the top and at the foot of every page, over the margins, as the templates of Puppeteer do. Elements with the class
+  `pageNumber`, `totalPages`, `title` or `date` are filled in; the date is written as 2027-01-31. The two stand 15 points from the edge of the paper, over its whole width, and what is higher than
+  the margin covers the page, so give a `--margin` that is large enough. Text in them has a size of one pixel until a `font-size` says something else. Styles of the page do not
+  count in them, their own `<style>` does. Where CSS is enough, `@page { @bottom-right { content: counter(page) " / " counter(pages) } }` does the same without a file.
 - `--json` prints one object: `output`, `pages`, `bytes` and `notes`.
 
 **Files.** Style sheets, pictures and fonts are read from `data:` addresses and from the folder of the page or below it. A backslash in an address is a slash, as in browsers, so `img\logo.png`
@@ -1181,8 +1187,9 @@ the name is unknown and the bytes are UTF-8, it is read as that, with a note.
 layout, floats, positions, tables, columns, flex and grid; page breaks, with the head and foot of a table repeated; gradients, shadows, rounded borders,
 transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
 
-- Media queries see a printer: `print` holds, `screen` and `hover` do not, and their size is that of A4 or of `--paper`, less
-  the usual margins or those of `--margin`. What `@page` says about the paper comes too late for them, as in browsers. `vw` and `vh` are parts of the area of the first page.
+- Media queries see a printer: `print` holds, `screen` and `hover` do not, and their size is that of the whole sheet, A4 or `--paper`: 794 pixels
+  across for A4. `--margin` is taken off it. This is what Puppeteer and Playwright do; `chrome --print-to-pdf` takes margins of its own off first, and `--margin 0.4in` gives its 720 pixels.
+  What `@page` says about the paper comes too late for them, as in browsers. `vw` and `vh` are parts of the area of the first page.
 - Where a picture is missing, its `alt` stands, or its `title`, 16 pixels further to the right, where browsers draw a sign. So the rest of the page
   stands where it does there.
 - Counters and markers of lists have all styles that CSS Counter Styles defines, from `lower-roman` to `trad-chinese-formal`, `ethiopic-numeric` and `thai`.
@@ -1200,10 +1207,15 @@ transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
   In an inline SVG the area of a link is the box around what it paints, and an `id` leads to the drawing. SVG files in `<img>` have no links, as in browsers.
 - What a closed `<details>` holds is not printed.
 - Vertical text (`writing-mode`) is set in simple blocks and in cells, such as narrow heads of columns, and not for a whole page.
-- Formulas in MathML are set as plain letters in a row, so one half reads as 12. A warning says so, and the exit status is 6.
+- Formulas in MathML are set in a simple way: fractions, raised and lowered signs and tables stand as they should, but no line stands over what is under a root,
+  the figure of a root such as 3 stands behind it, and brackets do not grow. A warning says so, and the exit status is 6.
 - `hyphens: auto` is the same as `manual`: a word is cut only at a soft hyphen. An `@import` counts only before all other rules, as in browsers.
 - `<progress>` and `<meter>` are drawn as bars, with `accent-color`, `appearance: none` and the `::-webkit-` names of their parts.
 - Fields and buttons of forms are printed with what stands in them, as browsers show them; they cannot be filled in in the PDF. Dates in fields are printed as the page writes them.
+- `subgrid` in both directions, one inside the other, with gaps and names of its own. The names of areas of the grid around are not known in it.
+- Container queries: `@container` with the width, the height and the shape of a box with `container-type`, with names, and `cqw`, `cqh` and the like. Conditions on a style (`style(...)`) hold nowhere, which is said.
+- `background-clip: text` shows a background in the letters alone, with `color: transparent` or `-webkit-text-fill-color: transparent`; the words can be found and copied like any others.
+- `-webkit-line-clamp` ends a text after some lines with an ellipsis, in the form that browsers know: `display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden`.
 - Not supported: scripts, frames, filters, `background-blend-mode`, pictures as borders. The readings of
   `<ruby>` stand after their characters.
 

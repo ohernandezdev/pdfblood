@@ -402,6 +402,10 @@ await pdf.close()
 
 - A string is the page itself. A file is `fromHtml({ file: 'invoice.html' })`.
 - `paper: 'letter'`, `landscape: true` and `margin: '20mm'` win over the `@page` rules of the page.
+- `scale: 0.8` prints the content smaller, from 0.1 to 2. `header` and `footer` are pieces of HTML for the top and the foot of every page:
+  `footer: '<div style="font-size: 9px; width: 100%; text-align: center"><span class="pageNumber"></span> / <span class="totalPages"></span></div>'`. They stand over the margins, so
+  leave room for them with `margin`.
+- Media queries see the whole sheet, 794 pixels for A4, as with Puppeteer and Playwright, less a `margin` that you name.
 - `tagged: true` writes the structure of the page into the PDF, for screen readers: headings, lists, tables, links and the `alt` of pictures. `pdfUa: true` also keeps to
   PDF/UA-1, the standard that laws on accessibility ask for. A page that lacks what this needs, such as a `<title>`, is refused, and the error says what.
 - Pictures, fonts and style sheets are read from the folder of the file and below it. A string has no folder: name one with `base`, and more with
@@ -541,14 +545,15 @@ There is no browser to start, no page to open and nothing to close: `setContent`
 | `margin: { top, right, bottom, left }`; none without it | `margin: '20mm 15mm 20mm 15mm'`; about a centimetre without it, `margin: '0'` for none |
 | `preferCSSPageSize: true` | always so, unless you give `paper` |
 | `printBackground: true` | always so |
-| `displayHeaderFooter`, `headerTemplate`, `footerTemplate` | CSS: `@page { @top-center { content: "Acme" } @bottom-right { content: counter(page) " / " counter(pages) } }` |
+| `displayHeaderFooter`, `headerTemplate`, `footerTemplate` | `header` and `footer`, with the same classes but `url`; `date` is written as 2027-01-31. Or CSS: `@page { @top-center { content: "Acme" } @bottom-right { content: counter(page) " / " counter(pages) } }` |
+| `scale: 0.8` | the same |
 | `pageRanges: '1-3'` | `selectPages(pdf, { keep: '1-3' })` |
 | `outline: true` | always so: the headings are the bookmarks |
 | `timeout: 5000` | `signal: AbortSignal.timeout(5000)` |
 | `page.addStyleTag({ content })` | a `<style>` in the page |
 | `page.emulateMediaType('screen')` | not there: `@media print` holds |
 | `tagged: true`, which it is without it | `tagged: true`; not without it |
-| `scale`, `omitBackground` | not there |
+| `omitBackground` | not there |
 | `page.evaluate`, `waitForSelector`, `click`, `screenshot` | not there: [finish the HTML first](#pages-that-need-javascript) |
 
 ## Errors and warnings
