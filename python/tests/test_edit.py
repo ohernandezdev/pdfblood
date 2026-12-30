@@ -499,7 +499,10 @@ class Test(unittest.TestCase):
                 calls[n % 4](out, bool(n // 4 % 2))
                 finished = True
                 signal.setitimer(signal.ITIMER_REAL, 0)
-            except Enough:
+            except (Enough, RuntimeError) as e:
+                # one that comes while a thread takes back its lock ends as an error of that lock, with ours behind it
+                if not isinstance(e, Enough) and not isinstance(e.__context__, Enough):
+                    raise
                 stopped += not finished
             signal.setitimer(signal.ITIMER_REAL, 0)
             if finished:
