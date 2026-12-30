@@ -1533,11 +1533,28 @@ def test_one_number_of_many():
         left = [t for t in left if t.strip("µF$()%- ") and t != "here"]
         check(f"one number: {given}", left == stays, left)
     # an amount beside others, whose last figure is a string by itself, and one whose figures reach over each other
-    for given, shown in (("7,723,293", "(7,723,29) Tj 41.6 0 Td (3) Tj 9 0 Td (102.6) Tj 40 0 Td (35,390,384) Tj"), ("2013", "[(2)(0)280(13)] TJ 60 0 Td (102.6) Tj 40 0 Td (35,390,384) Tj")):
+    for given, shown in (("7,723,293", "(7,723,29) Tj 41.6 0 Td (3) Tj 9 0 Td (102.6) Tj 40 0 Td (35,390,384) Tj"), ("2013", "[(2)(0)280(13)] TJ 60 0 Td (102.6) Tj 40 0 Td (35,390,384) Tj"), ("2013", "(2) Tj 6.1 0 Td (0) Tj 3.6 0 Td (1) Tj 5 0 Td (3) Tj 45 0 Td (102.6) Tj 40 0 Td (35,390,384) Tj")):
         page_doc(f"BT /H 11 Tf 72 700 Td {shown} ET").write("amounts.pdf")
         redact(f"one number in strings: {given}", "amounts.pdf", "amounts.out.pdf", "--text", given)
         left = run("text", "amounts.out.pdf").stdout.decode().split()
         check(f"one number in strings: {given}", left == ["102.6", "35,390,384"], left)
+    # figures that reach over each other, across the page and down it: two strings of one number, with letters right behind; two cells; a number of one string that is
+    # set tight and one with a string for each figure; and a font that names no true width for its figures
+    wide = "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding/FirstChar 48/LastChar 57/Widths[" + "1000 " * 10 + "]>>"
+    tight = "(Account ) Tj -2.2 Tc (2176634) Tj 0 Tc ( of the bank) Tj 200 0 Td (634) Tj"
+    single = "(Account ) Tj 50 0 Td " + " 3.9 0 Td ".join(f"({c}) Tj" for c in "2176634") + " 180 0 Td (634) Tj"
+    long = "/W 10 Tf -4.3 Tc (21) Tj 11.43 0 Td (7) Tj 5.71 0 Td (66) Tj 13.5 0 Td (3) Tj 5.71 0 Td (4) Tj 0 Tc /H 11 Tf 200 0 Td (634) Tj"
+    cases = [("an amount over the end of a text", "(Sum 25) Tj 32.3 0 Td (0.00EUR due) Tj", "250.00", ("25", "0.00"), ("EUR due",)), ("a cell over the next one", "(5170) Tj 21.5 0 Td (3,660,854) Tj", "3,660,854", ("660",), ("5170",)),
+             ("a cell under the next one", "(5170) Tj 21.5 0 Td (3,660,854) Tj", "5170", ("5170",), ("3,660,854",)), ("a part of an amount", "-2.2 Tc (1,234.56) Tj 0 Tc 100 0 Td (56) Tj", "56", (), ("1,234.56",)),
+             ("a part of two strings", "(Sum 25) Tj 32.3 0 Td (0.00EUR due) Tj", "50.00", (), ("Sum25", "0.00EUR due"))]
+    cases += [(f"a part of a tight number: {part}", tight, part, (), ("2176634",)) for part in ("634", "21", "21766", "76634", "766")]
+    cases += [(f"a {how} number", body, "2176634", ("2176634", "217", "766"), ("634",)) for how, body in (("tight", tight), ("parted", single), ("wide", long))]
+    for what, shown, given, gone, stays in cases:
+        for turn in ("1 0 0 1 72 700", "0 -1 1 0 72 600"):
+            page_doc(f"BT /H 11 Tf {turn} Tm {shown} ET", fonts="/W {wide}").add("wide", wide).write("amounts.pdf")
+            redact(f"figures over each other: {what}", "amounts.pdf", "amounts.out.pdf", "--text", given)
+            left = "".join(run("text", "amounts.out.pdf").stdout.decode().split(" "))
+            check(f"figures over each other: {what}", not any(g in left for g in gone) and all(s.replace(" ", "") in left for s in stays), left)
     # two of a list with the same figures, each in its own way
     paper([(72, 740 - 30 * i, 11, t + " here") for i, t in enumerate(("1,250", "12,50", "125,0"))], name="amounts.pdf")
     redact("the same figures", "amounts.pdf", "amounts.out.pdf", "--text", "1,250", "--text", "12,50")

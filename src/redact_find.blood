@@ -14,6 +14,11 @@ pub struct TextLetters {
     /// For each, whether neither a blank nor a gap parts it from the letter before it; signs can stand between.
     nears: Vec<bool> = []
     near: bool = false
+    /// Those whose box, or that of a sign before them, reaches over the one before, which another string shows: figures of one number that is set so, or of two cells.
+    /// Nothing else than that parts them from the letter before.
+    overs: Vec<u32> = []
+    over: bool = false
+    linked: bool = false
     /// What stood there since the last letter, and how many blanks in a row.
     signs: u16 = 0
     blanks: u64 = 0
@@ -306,7 +311,9 @@ priv fn TextLetters.one(mut l: TextLetters, given: u32, owner: u32) {
     c = if c == 0x24ff || c == 0x1f10c { '0' } else { c }
     if is_no_letter(c) {
         l.apart = true
-        l.near = l.near && !(c <= 32 || c == 0xa0 || c >= 0x2000 && c <= 0x200a || c == 0x202f || c == 0x205f || c == 0x3000)
+        let blank = c <= 32 || c == 0xa0 || c >= 0x2000 && c <= 0x200a || c == 0x202f || c == 0x205f || c == 0x3000
+        l.near = l.near && !blank
+        l.linked = l.linked && !blank
         l.signs |= sign_kind(c) | (if c == '<' { SIGN_FILLER } else { 0 })
         l.fillers = l.fillers || c == '<'
         l.blanks = if c == 32 || c == 0xa0 { l.blanks + 1 } else { 0 }
@@ -343,8 +350,13 @@ priv fn TextLetters.push(mut l: TextLetters, c: u32, owner: u32, begins: bool) {
     l.starts.push(begins)
     l.marks.push(l.signs)
     l.nears.push(l.near && l.codes.len() > 1)
+    if l.over && l.linked && l.codes.len() > 1 {
+        l.overs.push((l.codes.len() - 1).to_u32())
+    }
     l.signs = 0
     l.near = true
+    l.linked = true
+    l.over = false
 }
 
 @inline(never)
@@ -354,7 +366,10 @@ pub fn TextLetters.clear(mut l: TextLetters) {
     l.starts.clear()
     l.marks.clear()
     l.nears.clear()
+    l.overs.clear()
     l.near = false
+    l.linked = false
+    l.over = false
     l.signs = 0
     l.blanks = 0
     l.last = LETTER_NONE
@@ -1024,6 +1039,7 @@ priv fn Wanted.each_given(w: Wanted, l: TextLetters, inside: bool, each: (u64, u
     if w.texts.len() == 0 {
         return
     }
+    let taken: Map<u64, bool> = []
     for i in 0..n {
         for first in 1u64..4 {
             if !w.lengths[first] || i + first > n {
@@ -1072,6 +1088,9 @@ priv fn Wanted.each_given(w: Wanted, l: TextLetters, inside: bool, each: (u64, u
                         // `Vexmoor, Quillon B` is not the Quillon A of the list: the search for people says so
                         continue
                     }
+                    if l.overs.len() > 0 {
+                        taken.insert(i << 32 | index.to_u64(), true)
+                    }
                     each(i, to, index.to_u64())
                 } else if same {
                     // the longer word
@@ -1088,6 +1107,74 @@ priv fn Wanted.each_given(w: Wanted, l: TextLetters, inside: bool, each: (u64, u
             }
         }
     }
+    if !inside && l.overs.len() > 0 {
+        w.each_over(l, taken, each)
+    }
+}
+
+/// A second look beside the first: numbers of which a figure reaches over the one before it, in another string. Such a row of figures is taken only when all of it,
+/// from one blank or letter to the next and with its signs, is the number that was given: it can be two cells as well, and then the first look has found what is there.
+@inline(never)
+priv fn Wanted.each_over(w: Wanted, l: TextLetters, taken: Map<u64, bool>, each: (u64, u64, u64) -> ()) {
+    let n = l.codes.len()
+    let done: u64 = 0
+    for one in l.overs {
+        let k = one.to_u64()
+        if k < done || k >= n || !is_figure(l.codes[k]) || !is_figure(l.codes[k - 1]) {
+            continue
+        }
+        let a = k - 1
+        while a > 0 && is_figure(l.codes[a - 1]) && l.is_linked(a) {
+            a -= 1
+        }
+        let b = k + 1
+        while b < n && is_figure(l.codes[b]) && l.is_linked(b) {
+            b += 1
+        }
+        done = b
+        for first in 1u64..4 {
+            if !w.lengths[first] || a + first > n {
+                continue
+            }
+            let .Some(list) = w.starts.get_view(beginning(l.codes.view_of(), a, first)) else { continue }
+            for index in list {
+                let t = w.texts[index.to_u64()]
+                if t.letters.len() == b - a && same_figures(l.codes, a, t.letters) && l.has_signs_of(a, t.ways) && !taken.contains(a << 32 | index.to_u64()) {
+                    each(a, b, index.to_u64())
+                }
+            }
+        }
+    }
+}
+
+/// Whether nothing but a box that reaches over another parts a letter from the one before it, or nothing at all.
+priv fn TextLetters.is_linked(l: TextLetters, i: u64) -> bool {
+    if l.is_near(i) {
+        return true
+    }
+    let (low, high) = (0u64, l.overs.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if l.overs[middle].to_u64() < i { low = middle + 1 } else { high = middle }
+    }
+    low < l.overs.len() && l.overs[low].to_u64() == i
+}
+
+/// Whether the figures from `i` on have the signs of one of the ways in which a text writes its own, and no blank where that has one.
+priv fn TextLetters.has_signs_of(l: TextLetters, i: u64, ways: Vec<Vec<u16>>) -> bool {
+    for w in ways {
+        let same = for k in 1..w.len() {
+            if w[k] & SIGN_APART != 0 || w[k] & NUMBER_SIGNS != l.signs_at(i + k) & NUMBER_SIGNS {
+                break false
+            }
+        } else {
+            true
+        }
+        if same {
+            return true
+        }
+    }
+    false
 }
 
 /// A beginning of so many letters or figures can be known for the text that it is of; one that has this share of it goes as that text would.
@@ -2218,6 +2305,11 @@ priv fn are_in_two_cells(page: PageContent, a: u64, b: u64) -> bool {
     std.f64.abs(p.0 - q.0) > 1.0 && std.f64.abs(p.1 - q.1) > 1.0
 }
 
+/// Whether a character is a figure, or a sign that stands within a number.
+priv fn is_of_a_number(text: [u8]) -> bool {
+    text.len() == 1 && (text[0] >= '0' && text[0] <= '9' || text[0] == '.' || text[0] == ',' || text[0] == '\'' || text[0] == '-' || text[0] == '/')
+}
+
 /// The letters of a page in one of its orders. A gap of a sixth of the size parts words, as nobody spaces letters so far
 /// but in titles and boxes, whose letters are found all the same. The owners are places in `order`.
 @inline(never)
@@ -2263,6 +2355,7 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
         }
         let c = page.chars[i.to_u64()]
         l.near = l.near && have
+        l.linked = l.linked && have
         if have && sits_on(page, before, i.to_u64()) {
             // a sign on the letter before it, for which some files give that letter once more
             continue
@@ -2283,11 +2376,15 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
                 let (dx, dy) = step_between(last, c)
                 l.apart = l.apart || dx * dx + dy * dy > 0.5625
                 l.near = l.near && dx * dx + dy * dy <= 0.5625
+                l.linked = l.linked && l.near
                 // scans that lean have a string for each word, and a narrow blank behind a narrow letter is no longer than a letter
                 l.apart = l.apart || show_of(page, before) != show_of(page, i.to_u64()) && in_a_string(page, before) && in_a_string(page, i.to_u64())
             } else if c.direction != last.direction || std.f64.abs(b.2 - a.2) > SAME_LINE * em_of(c) || b.0 - a.1 > em_of(c) / 6.0 || a.1 - b.0 > OVERLAP * em_of(c) {
                 l.apart = true
                 l.near = l.near && c.direction == last.direction && std.f64.abs(b.2 - a.2) <= SAME_LINE * em_of(c) && b.0 - a.1 <= em_of(c) / 6.0 && b.0 > a.0 && (a.1 - b.0 <= OVERLAP * em_of(c) || show_of(page, before) == show_of(page, i.to_u64()))
+                let over = a.1 - b.0 > OVERLAP * em_of(c) && b.0 > a.0 && c.direction == last.direction && std.f64.abs(b.2 - a.2) <= SAME_LINE * em_of(c) && is_of_a_number(char_text(page, before)) && is_of_a_number(char_text(page, i.to_u64()))
+                l.linked = l.linked && (over || l.near)
+                l.over = l.over || over && !l.near
                 let far = c.direction != last.direction || std.f64.abs(b.2 - a.2) > SAME_LINE * em_of(c) || b.0 - a.1 > WIDE_SPACE * em_of(c) || a.1 - b.0 > OVERLAP * em_of(c)
                 l.signs |= if far { SIGN_WIDE } else { 0 }
                 let down = (b.2 - a.2) / std.f64.max(em_of(c), 0.1)
@@ -2316,6 +2413,7 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
                 let gap = (b.0 - a.1) / std.f64.max(em_of(c), 0.1)
                 l.apart = l.apart || gap > NARROW_BLANK && gap > usual + NARROW_BLANK
                 l.near = l.near && !(gap > NARROW_BLANK && gap > usual + NARROW_BLANK) && !are_in_two_cells(page, before, i.to_u64())
+                l.linked = l.linked && !(gap > NARROW_BLANK && gap > usual + NARROW_BLANK) && !are_in_two_cells(page, before, i.to_u64())
                 // another string can be another text, however close it begins: that of the next column, where this one fills its own to
                 // the edge, or a label behind it. TextLetters shown one by one never end just there. In doubt it is one: what is
                 // looked for is found all the same when it goes on over such a place.
@@ -2973,7 +3071,7 @@ const END_LINES: u64 = 9
 const MOST_SKIPPED: u64 = 3
 
 pub fn TextLetters.again(l: TextLetters) -> TextLetters {
-    TextLetters { codes: l.codes.clone(), owners: l.owners.clone(), starts: l.starts.clone(), marks: l.marks.clone(), nears: l.nears.clone() }
+    TextLetters { codes: l.codes.clone(), owners: l.owners.clone(), starts: l.starts.clone(), marks: l.marks.clone(), nears: l.nears.clone(), overs: l.overs.clone() }
 }
 
 /// Adds another reading of the same page.
