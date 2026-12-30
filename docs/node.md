@@ -175,7 +175,7 @@ https://gluebenchmark.com/leaderboard -> https://gluebenchmark.com/leaderboard
 ```
 
 In Markdown, links to the web, mail addresses and telephones are `[text](target)`. `extractMarkdown({ links: 'all' })` adds those to pages of the file, and
-`links: 'none'` leaves all out; `read` takes the same option. The fields and kinds are in the [reference](reference.md#links), here with names such as `toPage`.
+`links: 'none'` leaves all out; `read` takes the same option. `emphasis: false` writes bold and italic text without stars, in both. The fields and kinds are in the [reference](reference.md#links), here with names such as `toPage`.
 
 ## What needs OCR
 

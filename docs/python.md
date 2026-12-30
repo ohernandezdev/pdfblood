@@ -192,6 +192,7 @@ with pdfblood.open("server-energy.pdf") as pdf:
 ```
 
 Links to the web, mail addresses and telephones are in it; `links="all"` adds those to pages of the file, `links="none"` leaves all out.
+Bold and italic text has its stars; `emphasis=False` leaves them out.
 
 ## Links
 

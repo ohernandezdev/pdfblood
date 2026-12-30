@@ -387,7 +387,7 @@ def layout_model_cases() -> None:
     for r in range(6):
         for word in (f"name{r}", f"{r}1", f"{r}2", f"last{r}"):
             check(f"M3 {word} kept", "\n".join(out).count(word) == 1, out)
-    in_order("M4", blocks("M4-headings"), ["# Manual", "## 1. First part", "One ", "### 1.1 Details", "Two ", "Run-in title of a paragraph that is long enough to fill the whole of the first line and more. The text",
+    in_order("M4", blocks("M4-headings"), ["# Manual", "## 1. First part", "One ", "### 1.1 Details", "Two ", "**Run-in title of a paragraph that is long enough to fill the whole of the first line and more.** The text",
                                            "## 2. Second part", "```\nint f(int x) {        // one\n    return x + 1;     // two\n}                     // end\n```", "Three ", "\\* a note"])
     in_order("M5", blocks("M5-initial"), ["This ", "Name of the firm", "12 Street of the long address line", "City", "Country"])
     in_order("M6", blocks("M6-turned"), ["# Table on its side", "| r0c0 | r0c1 | r0c2 |\n| --- | --- | --- |\n| r1c0 ", "Under "])

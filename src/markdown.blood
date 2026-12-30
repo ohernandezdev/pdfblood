@@ -29,24 +29,33 @@ priv struct Writer {
     wrote: bool = false
     /// Which links of the page are in it.
     linked: Vec<bool> = []
+    /// Bold and italic get stars.
+    stars: bool = false
+    /// Some of what is in the tables is bold or italic.
+    cells: bool = false
 }
 
-/// Writes a part of a text with its links.
-priv fn Writer.put(mut w: Writer, d: PageDraft, pool: [u8], at: u64, len: u64, spans: Vec<LinkSpan>) {
-    w.put_after(d, pool, at, len, spans, "")
+/// Writes a part of a text with its links. What of it is set in one of `faces` is stressed.
+priv fn Writer.put(mut w: Writer, d: PageDraft, pool: [u8], at: u64, len: u64, spans: Vec<LinkSpan>, faces: u8) {
+    w.put_after(d, pool, at, len, spans, "", faces)
 }
 
 /// The same at the start of a line, with a backslash before a first character that is one of `marks`. A line that starts
-/// with a link starts with its bracket, whatever the words of the link are.
-priv fn Writer.put_after(mut w: Writer, d: PageDraft, pool: [u8], at: u64, len: u64, spans: Vec<LinkSpan>, marks: str) {
-    if w.linked.len() == 0 || spans.len() == 0 {
+/// with a link starts with its bracket and a stressed one with a star, whatever their words are.
+priv fn Writer.put_after(mut w: Writer, d: PageDraft, pool: [u8], at: u64, len: u64, spans: Vec<LinkSpan>, marks: str, faces: u8) {
+    let wanted = if w.stars { faces } else { 0 }
+    if spans.len() == 0 || w.linked.len() == 0 && wanted == 0 {
         push_mark(mut w.out, pool[at..at + len], marks)
         w.out.push_bytes(pool[at..at + len])
         return
     }
+    let parts = if w.linked.len() > 0 { link_parts(pool, at, len, spans, d.links, mut w.linked) } else { [] }
+    let e = if wanted == 0 { Emphasis {} } else { emphasis_of(pool, at, len, spans, wanted, parts) }
     let text: Vec<u8> = []
-    push_linked(pool, at, len, spans, d.links, WRITE_TEXT, mut w.linked, mut text)
-    push_mark(mut w.out, text.view_of(), marks)
+    push_linked(pool, at, len, d.links, parts, WRITE_TEXT, e, mut text)
+    if !(e.outer.len() > 0 && e.outer[0].at == at) {
+        push_mark(mut w.out, text.view_of(), marks)
+    }
     w.out.push_bytes(text.view_of())
 }
 
@@ -135,6 +144,43 @@ priv fn inked(t: [u8]) -> u64 {
     if n == 0 { 0 } else { n + (if dots < 3 { dots } else { 0 }) }
 }
 
+/// Which ways of setting say something in each cell of a table. In the first row, the names of the columns, none do. A cell that is
+/// all bold stands out only among others of its row and of its column that are not: a column of bold names or a bold sum is a
+/// way to draw the table. Empty when nothing is bold or italic.
+priv fn cell_faces(found: Tables, index: u64) -> Vec<u8> {
+    let t = found.tables[index]
+    let whole: Vec<u8> = []
+    // for each row and column, what some cell with text in it is not wholly set in
+    let rows: Vec<u8> = Vec.filled(t.rows, 0u8)
+    let cols: Vec<u8> = Vec.filled(t.cols, 0u8)
+    let head = t.rows
+    for r in 0..t.rows {
+        for c in 0..t.cols {
+            let cell = t.cells[r * t.cols + c]
+            if !cell.present || cell.len == 0 {
+                whole.push(0)
+                continue
+            }
+            head = std.num.min(head, r)
+            let face = whole_face(found.text.view_of(), cell.at, cell.len, found.links)
+            whole.push(face)
+            if r > head {
+                rows[r] = rows[r] | ~face
+                cols[c] = cols[c] | ~face
+            }
+        }
+    }
+    let any = false
+    for r in 0..t.rows {
+        for c in 0..t.cols {
+            let k = r * t.cols + c
+            whole[k] = if r <= head { 0 } else { (~whole[k] | rows[r] & cols[c]) & (FACE_BOLD | FACE_ITALIC) }
+            any = any || whole[k] != 0
+        }
+    }
+    if any { whole } else { [] }
+}
+
 /// Columns that are empty in every row are left out.
 priv fn write_table(d: PageDraft, found: Tables, index: u64, mut w: Writer) {
     w.separate(false)
@@ -150,6 +196,7 @@ priv fn write_table(d: PageDraft, found: Tables, index: u64, mut w: Writer) {
             }
         }
     }
+    let set = if w.stars && w.cells { cell_faces(found, index) } else { [] }
     let written: u64 = 0
     for r in 0..rows {
         let any = false
@@ -171,8 +218,12 @@ priv fn write_table(d: PageDraft, found: Tables, index: u64, mut w: Writer) {
             w.out.push_byte(' ')
             if cell.present {
                 let text: Vec<u8> = []
-                if w.linked.len() > 0 && found.links.len() > 0 {
-                    push_linked(found.text.view_of(), cell.at, cell.len, found.links, d.links, WRITE_CELL, mut w.linked, mut text)
+                let face = if set.len() > 0 { set[r * cols + used[u]] } else { 0 }
+                if found.links.len() > 0 && (w.linked.len() > 0 || face != 0) {
+                    let pool: [u8] = found.text.view_of()
+                    let parts = if w.linked.len() > 0 { link_parts(pool, cell.at, cell.len, found.links, d.links, mut w.linked) } else { [] }
+                    let e = if face == 0 { Emphasis {} } else { emphasis_of(pool, cell.at, cell.len, found.links, face, parts) }
+                    push_linked(pool, cell.at, cell.len, d.links, parts, WRITE_CELL, e, mut text)
                     w.out.push_bytes(text.view_of())
                 } else {
                     push_all(mut text, found.text.view_of()[cell.at..cell.at + cell.len])
@@ -341,7 +392,7 @@ priv fn gridded_fonts(page: PageContent, words: WordList, mono: Vec<bool>) -> Ve
 }
 
 /// The words of the page as pieces, leaving out those inside the kept tables.
-priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, found: Tables, kept: Vec<u64>, missing: Vec<bool>, mut sheet: Sheet, mut turned: Vec<u8>, mut turned_links: Vec<LinkSpan>) {
+priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, stars: bool, found: Tables, kept: Vec<u64>, missing: Vec<bool>, mut sheet: Sheet, mut turned: Vec<u8>, mut turned_links: Vec<LinkSpan>) {
     let bold_fonts = bold_faces(fonts)
     let mono_fonts: Vec<bool> = []
     let italic_fonts: Vec<bool> = []
@@ -390,11 +441,11 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, fou
         }
         let at = sheet.text.len()
         let rtl = push_logical(words.text.view_of()[w.at..w.at + w.len], mut sheet.text)
-        word_links(page.chars.view_of(), page.text.view_of(), words, w, at, mut sheet.links)
         let over = w.count > 0 && page.chars[words.members[w.first].to_u64()].shade & CHAR_OVER != 0
         // up or down the page, a stamp across or over it, or nowhere
         if w.direction == 1 || w.direction == 3 || w.direction == 4 || over || !is_placed(Box4 { x0: w.x0, y0: w.top, x1: w.x1, y1: w.bottom }) {
             // text that runs another way than the page's is set apart
+            word_links(page.chars.view_of(), page.text.view_of(), words, w, at, mut sheet.links)
             aside.push(number)
             continue
         }
@@ -405,6 +456,7 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, fou
         let note: u64 = 0
         let tinted: u64 = 0
         let face: u64 = 0
+        let twice: u64 = 0
         let base: f64 = 0.0
         for m in w.first..w.first + w.count {
             let c = page.chars[words.members[m].to_u64()]
@@ -420,8 +472,11 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, fou
             }
             let f = c.font.to_u64()
             if f < bold_fonts.len() {
-                if bold_fonts[f] || c.shade & CHAR_STROKED != 0 || doubled.contains(double_key(c.x0, c.top)) || doubled.len() > 0 && near_double(doubled, c) {
+                if bold_fonts[f] || c.shade & CHAR_STROKED != 0 {
                     bold += 1
+                } else if doubled.contains(double_key(c.x0, c.top)) || doubled.len() > 0 && near_double(doubled, c) {
+                    bold += 1
+                    twice += 1
                 }
                 if italic_fonts[f] {
                     italic += 1
@@ -431,6 +486,7 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, fou
                 }
             }
         }
+        word_spans(page.chars.view_of(), page.text.view_of(), words, w, at, if stars && twice * 2 > w.count { FACE_BOLD } else { 0 }, mut sheet.links)
         let (top, bottom) = (w.top, w.bottom)
         if w.count >= 2 && w.direction == 0 {
             // a large initial that was taken as part of its word: the word is as large as the rest
@@ -629,7 +685,7 @@ priv fn part_from_prose(page: PageContent, o: Options, words: WordList, mut foun
                 found.text.push(b)
             }
             for s in more.links {
-                found.links.push(LinkSpan { at: base + s.at, len: s.len, link: s.link })
+                found.links.push(LinkSpan { at: base + s.at, len: s.len, link: s.link, face: s.face })
             }
             for table in more.tables {
                 let moved = table.clone()
@@ -886,8 +942,8 @@ priv fn collect_down(page: PageContent, fonts: FontStore, beside: Vec<bool>, mut
         for b in t {
             sheet.text.push(b)
         }
-        if c.link != 0 {
-            sheet.links.push(LinkSpan { at, len: t.len(), link: c.link })
+        if c.link != 0 || c.face != 0 {
+            sheet.links.push(LinkSpan { at, len: t.len(), link: c.link, face: c.face })
         }
         let f = c.font.to_u64()
         let bold = f < bold_fonts.len() && bold_fonts[f] || c.shade & CHAR_STROKED != 0
@@ -1035,7 +1091,7 @@ priv fn across_layer(mut page: PageContent, known: Option<WordList>, fonts: Font
             whole.push(k)
         }
     }
-    collect_pieces(page, words, fonts, found, whole, missing, mut sheet, mut turned, mut turned_links)
+    collect_pieces(page, words, fonts, o.emphasis, found, whole, missing, mut sheet, mut turned, mut turned_links)
     let layer = PageLayer { page: PageContent { geometry: page.geometry, visible: page.visible }, found: Tables {}, sheet: move sheet, members: [], turned: move turned, turned_links: move turned_links }
     // what went wrong with the page stays with it
     std.mem.swap(mut layer.page.shapes, mut page.shapes)
@@ -1212,6 +1268,7 @@ pub fn survey_document(mut doc: Document, mut store: FontStore, tree: PageTree, 
         return profile
     }
     // looking does not use up what the file may still have interpreted, and says nothing twice
+    doc.faces = o.emphasis
     let work = doc.work_left
     let warnings = doc.warnings.clone()
     let count = std.num.min(n, SAMPLE)
@@ -1289,11 +1346,14 @@ pub struct PageDraft {
     /// Characters that nobody can see, which were taken out before.
     unseen: u64 = 0
     links: Vec<PageLink> = []
+    /// Some of its text is bold or italic, which gets stars.
+    styled: bool = false
 }
 
 priv fn begin_draft(mut page: PageContent, fonts: FontStore, o: Options, box: Box4, index: u64) -> PageDraft fails { PdfError } {
     page.find_picture_links(box)
     let links = std.mem.take(mut page.links)
+    let styled = page.keep_faces()
     let turn = main_turn(page)
     let area = box
     if turn != 0 {
@@ -1301,7 +1361,12 @@ priv fn begin_draft(mut page: PageContent, fonts: FontStore, o: Options, box: Bo
         area = Box4 { x0: 0.0, y0: 0.0, x1: page.geometry.width, y1: page.geometry.height }
     }
     let unseen = count_shown(page.left_out.view_of())
-    PageDraft { index, layers: take_apart(mut page, fonts, o, area)?, unseen, links }
+    let layers = take_apart(mut page, fonts, o, area)?
+    for l in layers {
+        // letters that are drawn twice are found with the words
+        styled = styled || o.emphasis && l.sheet.links.any({ s => s.face != 0 })
+    }
+    PageDraft { index, layers, unseen, links, styled }
 }
 
 priv fn finish_draft(mut d: PageDraft, profile: Profile) {
@@ -1322,8 +1387,29 @@ priv fn starred(blocks: Blocks, i: u64) -> bool {
     false
 }
 
+/// Which ways of setting say something in each block. A heading has its sign, and a paragraph that is all bold is another kind
+/// of text and stresses nothing in it. But one line that is all bold, and is no heading, is a label or a small title that would be
+/// lost among the text: it is stressed when neither the text before it nor that after it is all bold as well, as the lines of an
+/// address or a title page are.
+priv fn block_faces(blocks: Blocks) -> Vec<u8> {
+    let whole: Vec<u8> = []
+    for b in blocks.list {
+        let text = b.kind == BLOCK_PARAGRAPH || b.kind == BLOCK_LINE || b.kind == BLOCK_ITEM
+        whole.push(if text { whole_face(blocks.text.view_of(), b.at + b.mark, b.len - b.mark, blocks.links) } else { 0 })
+    }
+    let out: Vec<u8> = []
+    for i in 0..blocks.list.len() {
+        let b = blocks.list[i]
+        let beside = (if i > 0 { whole[i - 1] } else { 0 }) | if i + 1 < whole.len() { whole[i + 1] } else { 0 }
+        let plain = if b.count > 1 { whole[i] } else { whole[i] & beside }
+        out.push(if b.kind == BLOCK_HEADING || b.kind == BLOCK_CODE { 0 } else { (FACE_BOLD | FACE_ITALIC) & ~plain })
+    }
+    out
+}
+
 /// Writes the blocks of layer `layer` as read in `reading`, those of the other one in their places.
 priv fn write_blocks(d: PageDraft, layer: u64, reading: Reading, blocks: Blocks, mut w: Writer) {
+    let set = if w.stars { block_faces(blocks) } else { Vec.filled(blocks.list.len(), 0u8) }
     let widths: Vec<u64> = []
     let before: u8 = 0
     for i in 0..blocks.list.len() {
@@ -1339,7 +1425,7 @@ priv fn write_blocks(d: PageDraft, layer: u64, reading: Reading, blocks: Blocks,
                 w.out.push_byte('#')
             }
             w.out.push_byte(' ')
-            w.put(d, blocks.text.view_of(), b.at, b.len, blocks.links)
+            w.put(d, blocks.text.view_of(), b.at, b.len, blocks.links, 0)
         } else if b.kind == BLOCK_CODE {
             w.separate(false)
             write_code(d.layers[layer].sheet, reading, b, mut w)
@@ -1347,7 +1433,7 @@ priv fn write_blocks(d: PageDraft, layer: u64, reading: Reading, blocks: Blocks,
         } else if b.kind == BLOCK_ITEM && text[0] == '*' && !starred(blocks, i) {
             // one asterisk alone marks a note, not a list
             w.separate(false)
-            w.put_after(d, blocks.text.view_of(), b.at, b.len, blocks.links, "*")
+            w.put_after(d, blocks.text.view_of(), b.at, b.len, blocks.links, "*", set[i])
         } else if b.kind == BLOCK_ITEM {
             // references in brackets are entries of their own, not Markdown items
             let bracket = text[0] == '['
@@ -1363,12 +1449,12 @@ priv fn write_blocks(d: PageDraft, layer: u64, reading: Reading, blocks: Blocks,
             let mark = text[0..b.mark]
             let plain = b.numbered && is_digit(text[0])
             if bracket {
-                w.put(d, blocks.text.view_of(), b.at, b.mark, blocks.links)
+                w.put(d, blocks.text.view_of(), b.at, b.mark, blocks.links, 0)
             } else if plain {
                 w.out.push_bytes(mark)
             } else if b.numbered {
                 w.out.push_str("- ")
-                w.put(d, blocks.text.view_of(), b.at, b.mark, blocks.links)
+                w.put(d, blocks.text.view_of(), b.at, b.mark, blocks.links, 0)
             } else {
                 w.out.push_byte('-')
             }
@@ -1379,11 +1465,11 @@ priv fn write_blocks(d: PageDraft, layer: u64, reading: Reading, blocks: Blocks,
             }
             if from < text.len() {
                 w.out.push_byte(' ')
-                w.put(d, blocks.text.view_of(), b.at + from, text.len() - from, blocks.links)
+                w.put(d, blocks.text.view_of(), b.at + from, text.len() - from, blocks.links, set[i])
             }
         } else {
             w.separate(false)
-            w.put_after(d, blocks.text.view_of(), b.at, b.len, blocks.links, LINE_MARKS)
+            w.put_after(d, blocks.text.view_of(), b.at, b.len, blocks.links, LINE_MARKS, set[i])
         }
         before = b.kind
     }
@@ -1423,7 +1509,8 @@ priv fn write_code_links(d: PageDraft, sheet: Sheet, reading: Reading, b: TextBl
         text.push('\n')
     }
     let out: Vec<u8> = []
-    push_linked(text.view_of(), 0, text.len(), spans, d.links, WRITE_LINKS, mut w.linked, mut out)
+    let parts = link_parts(text.view_of(), 0, text.len(), spans, d.links, mut w.linked)
+    push_linked(text.view_of(), 0, text.len(), d.links, parts, WRITE_LINKS, Emphasis {}, mut out)
     if out.len() > 0 {
         w.separate(false)
         w.out.push_bytes(out.view_of())
@@ -1439,7 +1526,7 @@ priv fn write_margin(d: PageDraft, sheet: Sheet, margin: Reading, mut w: Writer)
         row_text(sheet, margin.order.view_of(), row, mut line, mut linked)
         if line.len() > 0 {
             w.separate(false)
-            w.put_after(d, line.view_of(), 0, line.len(), linked, LINE_MARKS)
+            w.put_after(d, line.view_of(), 0, line.len(), linked, LINE_MARKS, 0)
         }
     }
 }
@@ -1449,7 +1536,7 @@ pub fn markdown_value(mut page: PageContent, fonts: FontStore, o: Options, box: 
     let _ = markdown_both(mut page, fonts, o, box, profile, index, format, false, mut out, mut none)?
 }
 
-/// The same, and with `both` what the page is without its links, for those who look for words in it. False when it has none:
+/// The same, and with `both` what the page is without its links and stars, for those who look for words in it. False when it has none:
 /// then there is only one.
 pub fn markdown_both(mut page: PageContent, fonts: FontStore, o: Options, box: Box4, profile: Profile, index: u64, format: u8, both: bool, mut out: std.bytes.Bytes, mut plain: std.bytes.Bytes) -> bool fails { PdfError } {
     let hidden = hidden_in(page.text.view_of())
@@ -1459,7 +1546,7 @@ pub fn markdown_both(mut page: PageContent, fonts: FontStore, o: Options, box: B
     page.changes = write_draft(draft, true, format, mut out)
     // words leave out some of these characters before they come here
     page.changes.hidden = std.num.max(page.changes.hidden, hidden)
-    let two = both && draft.links.len() > 0
+    let two = both && (draft.links.len() > 0 || draft.styled)
     if two {
         let _ = write_draft(draft, false, format, mut plain)
     }
@@ -1496,8 +1583,9 @@ priv fn mark_draft(mut d: PageDraft, profile: Profile) {
 }
 
 /// The one way out for a page: whatever is in it goes through `neutral`.
-priv fn write_draft(d: PageDraft, with_links: bool, format: u8, mut out: std.bytes.Bytes) -> Changes {
-    let w = Writer { out: std.bytes.Bytes.new(), linked: if with_links { Vec.filled(d.links.len(), false) } else { [] } }
+priv fn write_draft(d: PageDraft, marked: bool, format: u8, mut out: std.bytes.Bytes) -> Changes {
+    let w = Writer { out: std.bytes.Bytes.new(), linked: if marked { Vec.filled(d.links.len(), false) } else { [] }, stars: marked && d.styled }
+    w.cells = w.stars && d.layers.any({ l => l.found.links.any({ s => s.face != 0 }) })
     write_margin(d, d.layers[0].sheet, d.arranged.header, mut w)
     if d.layers.len() > 1 {
         write_margin(d, d.layers[1].sheet, d.arranged.side_header, mut w)
@@ -1510,7 +1598,7 @@ priv fn write_draft(d: PageDraft, with_links: bool, format: u8, mut out: std.byt
     for layer in d.layers {
         if layer.turned.len() > 0 {
             w.separate(false)
-            w.put(d, layer.turned.view_of(), 0, layer.turned.len(), layer.turned_links)
+            w.put(d, layer.turned.view_of(), 0, layer.turned.len(), layer.turned_links, 0)
         }
     }
     if w.linked.len() > 0 {

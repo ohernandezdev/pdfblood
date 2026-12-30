@@ -81,12 +81,12 @@ belongs, `.html` for `from-html`. Folders are always offered.
 ## Commands
 
 ```
-pdfblood read     FILE [--pages SPEC] [--find WORDS] [--max-bytes N] [--links web|all|none]
+pdfblood read     FILE [--pages SPEC] [--find WORDS] [--max-bytes N] [--links web|all|none] [--no-emphasis]
 pdfblood text     FILE... [--pages SPEC] [--json|--jsonl] [--layout] [--crop BOX] [--set name=value]...
 pdfblood words    FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX] [--set name=value]...
 pdfblood tables   FILE... [--pages SPEC] [--json|--jsonl|--csv] [--strategy NAME] [--crop BOX] [--set name=value]...
 pdfblood chars    FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX]
-pdfblood markdown FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX] [--set name=value]... [--links web|all|none]
+pdfblood markdown FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX] [--set name=value]... [--links web|all|none] [--no-emphasis]
 pdfblood links    FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX]
 pdfblood inspect  FILE... [--pages SPEC] [--json|--jsonl] [--look]
 pdfblood info     FILE... [--jsonl]
@@ -377,6 +377,18 @@ reports from chosen publishers score 0.88 (F1), and those of pages drawn at rand
 advertisements and slides, 0.74. Of 56 such random pages, read whole by an AI against the image of the page, 22 were right, 30 had a fault such as a
 missed heading or a paragraph cut in two, and 4 were poor. That includes tables. Small changes were made afterwards, and the
 count was not repeated.
+
+Bold and italic text is written `**bold**`, `*italic*` and `***both***`, here and in `read`; `--no-emphasis` leaves the stars out, and then the page is the
+same but for them. Text is bold or italic by the name and the descriptor of its font, when its letters are filled and stroked or drawn twice, and when
+the page itself slants them.
+
+- Only what differs from the text around it: no headings, no first row of a table, no paragraph that is all bold, no column or sum of a table in bold,
+  and nothing on a page that is two thirds bold. One line that is all bold and is no heading is a label or a small title, and has stars unless the
+  text before or after it is all bold too.
+- One italic letter alone is a name in a formula and has none, and so have the fonts for formulas.
+- A star or a backtick of the text itself has a backslash before it in a paragraph with bold or italic text.
+
+On 1,000 public files the stars add 2 % to the tokens of the Markdown; to half of the files less than 0.2 %, to one in ten more than 2 %.
 
 Links to the web, mail addresses and telephones are written `[text](target)`, here and in `read`. `--links all` adds those to pages of the
 same file, such as contents, notes and citations, as `[text](#page=12)`; `--links none` leaves all out, and then the page is the same but for

@@ -68,8 +68,8 @@ function settingsOf (settings) {
 }
 
 /** The options of Markdown. @param {import('./index').MarkdownOptions} [options] */
-function markdownOf ({ links, ...settings } = {}) {
-  return ['markdown', ...(links === undefined ? [] : ['--links', links]), ...settingsOf(settings)]
+function markdownOf ({ links, emphasis, ...settings } = {}) {
+  return ['markdown', ...(links === undefined ? [] : ['--links', links]), ...(emphasis === false ? ['--no-emphasis'] : []), ...settingsOf(settings)]
 }
 
 /** @param {ReturnType<typeof import('./run.js')>} runs */
