@@ -20,9 +20,9 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 BIN = str(pathlib.Path(os.environ.get("PDFBLOOD_BIN", ROOT / "pdfblood")).resolve())
 PDF = str(ROOT / "tests" / "cases" / "A3-invoice.pdf")
 SHELLS = ["bash", "zsh", "fish", "powershell"]
-READING = ["read", "text", "words", "tables", "chars", "markdown", "links", "inspect", "info", "images", "pii"]
+READING = ["read", "text", "words", "tables", "chars", "markdown", "links", "inspect", "info", "images", "attachments", "pii"]
 # Taken by the parser and without any effect, so not offered.
-NO_USE = {("info", "--pages"), ("images", "--jobs")}
+NO_USE = {("info", "--pages"), ("images", "--jobs"), ("attachments", "--jobs")}
 # Named in the general help, for commands that have their own.
 ELSEWHERE = {"--stdin-bytes", "--stdin-end", "--licenses", "--version"}
 
@@ -96,7 +96,7 @@ def against_the_program() -> "tuple[dict[str, set[str]], dict[tuple[str, str], l
         def taken(command: str, option: str) -> bool:
             words = closed.get((command, option)) or next((w for (_, o), w in closed.items() if o == option), None)
             tries = [[option, v] for v in samples.get(option, words[:1] if words else ["1"])] + [[option]]
-            before = ["-o", str(pathlib.Path(place, command)), "--force"] if command == "images" and option not in ("-o", "--output") else []
+            before = ["-o", str(pathlib.Path(place, command)), "--force"] if command in ("images", "attachments") and option not in ("-o", "--output") else []
             answers = [run(command, PDF, *before, *words, place=place) for words in tries]
             return any(a.returncode != 2 or not refused.search(a.stderr) and "needs a value" not in a.stderr for a in answers)
 

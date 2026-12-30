@@ -43,6 +43,8 @@ pub struct Invoice {
     due: Option<i64> = Option.None
     /// The rates of the tax, in ten-thousandths of a per cent.
     rates: Vec<i64> = []
+    /// The categories of the tax that its lines name.
+    kinds: Vec<str> = []
     faults: Vec<InvoiceFault> = []
     /// The rules that were looked at.
     looked: Vec<str> = []
@@ -221,6 +223,7 @@ pub fn read_invoice(d: [u8], mut why: str) -> Option<Invoice> {
     v.read_head(x)
     v.read_parties(x)
     v.read_sums(x)
+    v.read_numbers(x)
     if v.profile == .XRechnung {
         v.read_german(x)
     }
@@ -513,6 +516,13 @@ priv fn Invoice.read_line(mut v: Invoice, x: Xml, n: u32) -> Option<i64> {
             v.rule("BR-27", p >= 0, line, "the price of a line is below zero (BT-146)")
         }
     }
+    let tax = x.at(n, "SpecifiedLineTradeSettlement/ApplicableTradeTax")
+    if has_category(x, tax) {
+        let kind = x.text(tax, "CategoryCode").to_owned()
+        if !v.kinds.contains(kind) {
+            v.kinds.push(kind)
+        }
+    }
     let path = "SpecifiedLineTradeSettlement/SpecifiedTradeSettlementLineMonetarySummation/LineTotalAmount"
     v.rule("BR-24", x.at(n, path) != 0, line, "a line has no amount (BT-131)")
     v.amount(x, n, path, "BR-DEC-23", "BT-131")
@@ -544,6 +554,13 @@ priv fn Invoice.read_tax(mut v: Invoice, x: Xml, n: u32, exact: bool) -> Option<
         let wanted = b.to_f64() * r.to_f64() / 1_000_000.0
         v.rule("BR-CO-17", std.f64.abs(std.f64.abs(wanted) - std.f64.abs(t.to_f64())) <= AMOUNT_UNIT.to_f64() + 51.0, line, "the VAT at a rate is not that rate of its amount (BT-117)")
     }
+    if category == "K" && named {
+        let trade = x.at(1, TRADE)
+        let period = x.at(1, "SupplyChainTradeTransaction/ApplicableHeaderTradeSettlement/BillingSpecifiedPeriod")
+        let when = x.at(trade, "ApplicableHeaderTradeDelivery/ActualDeliverySupplyChainEvent/OccurrenceDateTime/DateTimeString") != 0 || period != 0 && (x.child(period, "StartDateTime") != 0 || x.child(period, "EndDateTime") != 0)
+        v.rule("BR-IC-11", when, line, "goods go to another country of the EU without VAT, and it does not say when (BT-72, BG-14)")
+        v.rule("BR-IC-12", x.at(trade, "ApplicableHeaderTradeDelivery/ShipToTradeParty/PostalTradeAddress/CountryID") != 0, line, "goods go to another country of the EU without VAT, and it does not say to which (BT-80)")
+    }
     let reason = x.child(n, "ExemptionReason") != 0 || x.child(n, "ExemptionReasonCode") != 0
     let kinds: [(str, str); 7] = [("S", "S"), ("Z", "Z"), ("E", "E"), ("AE", "AE"), ("K", "IC"), ("G", "G"), ("O", "O")]
     for k in kinds {
@@ -560,6 +577,28 @@ priv fn Invoice.read_tax(mut v: Invoice, x: Xml, n: u32, exact: bool) -> Option<
         }
     }
     tax
+}
+
+/// The tax numbers that each category of the tax asks for.
+priv fn Invoice.read_numbers(mut v: Invoice, x: Xml) {
+    let deal = x.at(1, AGREEMENT)
+    let seller = x.child(deal, "SellerTradeParty")
+    let buyer = x.child(deal, "BuyerTradeParty")
+    let agent = tax_number(x, x.child(deal, "SellerTaxRepresentativeTradeParty"), "VA")
+    let vat = agent || tax_number(x, seller, "VA")
+    let any = vat || tax_number(x, seller, "FC")
+    let bought = tax_number(x, buyer, "VA")
+    let line = x.line(seller)
+    for kind in v.kinds.clone() {
+        match kind {
+            "S" | "Z" | "E" => v.rule("BR-$kind-02", any, line, "the seller has no tax number, which the VAT category $kind asks for (BT-31, BT-32)")
+            "G" => v.rule("BR-G-02", vat, line, "the seller has no VAT number, which the VAT category G asks for (BT-31)")
+            "AE" => v.rule("BR-AE-02", any && (bought || x.at(buyer, "SpecifiedLegalOrganization/ID") != 0), line, "the buyer owes the VAT, and one of the two has no tax number (BT-31, BT-32, BT-48)")
+            "K" => v.rule("BR-IC-02", vat && bought, line, "goods go to another country of the EU without VAT, and one of the two has no VAT number (BT-31, BT-48)")
+            "O" => v.rule("BR-O-02", !vat && !bought, line, "a line is outside of the VAT, and there is a VAT number (BT-31, BT-48)")
+            _ => {}
+        }
+    }
 }
 
 /// What Germany's public offices ask for beyond the standard.

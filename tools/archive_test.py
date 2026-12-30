@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""PDF/A, files inside a PDF and electronic invoices: what `from-html --pdf-a`, `--attach` and `--invoice` write and refuse, and what
+`attachments` takes out again. Pages and invoices are made here.
+
+  python3 -I tools/archive_test.py [--binary ./pdfblood] [--verapdf PATH]     with veraPDF, every file is checked for the kind that it claims
+"""
+
+import argparse
+import base64
+import json
+import os
+import pathlib
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+import zlib
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+KINDS = ("2b", "2u", "2a", "3b", "3u", "3a")
+FAILED = []
+COUNT = 0
+
+
+def check(name: str, good: bool, seen: object = "") -> None:
+    global COUNT
+    COUNT += 1
+    if not good:
+        FAILED.append(name)
+        print(f"FAILED {name}: {str(seen)[:600]}")
+
+
+def picture(channels: int, kind: int) -> str:
+    def chunk(name: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+
+    rows = b"".join(b"\0" + bytes((40 * x + 9 * y + 70 * c) % 256 for x in range(6) for c in range(channels)) for y in range(6))
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 6, 6, 8, kind, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+    return "data:image/png;base64," + base64.b64encode(png).decode()
+
+
+PAGES = {
+    "text": "<h1>One</h1><p>Text, <b>bold</b>, <a href='https://example.org/ñ'>a link</a>, <a href='#x'>and inside</a></p><h2 id=x>Two</h2><ul><li>a<li>b</ul>",
+    "pictures": f"<img alt=a src='{picture(3, 2)}'><img alt=b src='{picture(4, 6)}'><img alt=c src='{picture(1, 0)}'>",
+    "shadows": "<div style='width:9em;box-shadow:0 4px 12px #0008;border-radius:9px'>x</div><p style='text-shadow:1px 1px 3px red'>y</p>",
+    "clear": "<div style='opacity:.5'>a<p style='opacity:.5'>b</p></div><div style='mix-blend-mode:multiply;background:linear-gradient(red,#00f4)'>c</div>",
+    "drawing": "<svg width=90 height=50 role=img aria-label=d><rect width=40 height=40 fill=red opacity=.4 /><text y=20>t</text></svg>",
+    "table": "<table border=1><thead><tr><th>A<th>B</thead>" + "<tr><td>1<td>2" * 90 + "</table>",
+    "signs": "<p>zero\u200bwidth \ufeffmark soft\u00adhyphen, e\u0301, ﬁ</p>",
+}
+
+
+def page(body: str, title: str = "A page &amp; more", head: str = "") -> bytes:
+    return f"<!DOCTYPE html><html lang=en><meta charset=utf-8><title>{title}</title><meta name=author content='Ana Muñoz'>{head}{body}".encode()
+
+
+# two lines of 7 and 19 per cent, an allowance and something paid before; everybody in it is made up
+INVOICE = """<?xml version="1.0" encoding="UTF-8"?>
+<c:CrossIndustryInvoice xmlns:c="urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100" xmlns:r="urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100" xmlns:u="urn:un:unece:uncefact:data:standard:UnqualifiedDataType:100">
+<c:ExchangedDocumentContext><r:GuidelineSpecifiedDocumentContextParameter><r:ID>urn:cen.eu:en16931:2017</r:ID></r:GuidelineSpecifiedDocumentContextParameter></c:ExchangedDocumentContext>
+<c:ExchangedDocument><r:ID>R-2026/0042</r:ID><r:TypeCode>380</r:TypeCode><r:IssueDateTime><u:DateTimeString format="102">20260305</u:DateTimeString></r:IssueDateTime></c:ExchangedDocument>
+<c:SupplyChainTradeTransaction>
+<r:IncludedSupplyChainTradeLineItem><r:AssociatedDocumentLineDocument><r:LineID>1</r:LineID></r:AssociatedDocumentLineDocument><r:SpecifiedTradeProduct><r:Name>Tea</r:Name></r:SpecifiedTradeProduct>
+<r:SpecifiedLineTradeAgreement><r:NetPriceProductTradePrice><r:ChargeAmount>10.00</r:ChargeAmount></r:NetPriceProductTradePrice></r:SpecifiedLineTradeAgreement><r:SpecifiedLineTradeDelivery><r:BilledQuantity unitCode="C62">10</r:BilledQuantity></r:SpecifiedLineTradeDelivery>
+<r:SpecifiedLineTradeSettlement><r:ApplicableTradeTax><r:TypeCode>VAT</r:TypeCode><r:CategoryCode>S</r:CategoryCode><r:RateApplicablePercent>7</r:RateApplicablePercent></r:ApplicableTradeTax><r:SpecifiedTradeSettlementLineMonetarySummation><r:LineTotalAmount>100.00</r:LineTotalAmount></r:SpecifiedTradeSettlementLineMonetarySummation></r:SpecifiedLineTradeSettlement></r:IncludedSupplyChainTradeLineItem>
+<r:IncludedSupplyChainTradeLineItem><r:AssociatedDocumentLineDocument><r:LineID>2</r:LineID></r:AssociatedDocumentLineDocument><r:SpecifiedTradeProduct><r:Name>Work</r:Name></r:SpecifiedTradeProduct>
+<r:SpecifiedLineTradeAgreement><r:NetPriceProductTradePrice><r:ChargeAmount>600.00</r:ChargeAmount></r:NetPriceProductTradePrice></r:SpecifiedLineTradeAgreement><r:SpecifiedLineTradeDelivery><r:BilledQuantity unitCode="HUR">2</r:BilledQuantity></r:SpecifiedLineTradeDelivery>
+<r:SpecifiedLineTradeSettlement><r:ApplicableTradeTax><r:TypeCode>VAT</r:TypeCode><r:CategoryCode>S</r:CategoryCode><r:RateApplicablePercent>19</r:RateApplicablePercent></r:ApplicableTradeTax><r:SpecifiedTradeSettlementLineMonetarySummation><r:LineTotalAmount>1200.00</r:LineTotalAmount></r:SpecifiedTradeSettlementLineMonetarySummation></r:SpecifiedLineTradeSettlement></r:IncludedSupplyChainTradeLineItem>
+<r:ApplicableHeaderTradeAgreement><r:BuyerReference>04011000-12345-03</r:BuyerReference>
+<r:SellerTradeParty><r:Name>Lindenhof &amp; Co</r:Name><r:PostalTradeAddress><r:PostcodeCode>12345</r:PostcodeCode><r:LineOne>Weg 1</r:LineOne><r:CityName>Musterstadt</r:CityName><r:CountryID>DE</r:CountryID></r:PostalTradeAddress><r:SpecifiedTaxRegistration><r:ID schemeID="VA">DE123456789</r:ID></r:SpecifiedTaxRegistration></r:SellerTradeParty>
+<r:BuyerTradeParty><r:Name>Kiosk Nord</r:Name><r:PostalTradeAddress><r:PostcodeCode>54321</r:PostcodeCode><r:CityName>Beispielheim</r:CityName><r:CountryID>DE</r:CountryID></r:PostalTradeAddress></r:BuyerTradeParty></r:ApplicableHeaderTradeAgreement>
+<r:ApplicableHeaderTradeDelivery><r:ActualDeliverySupplyChainEvent><r:OccurrenceDateTime><u:DateTimeString format="102">20260301</u:DateTimeString></r:OccurrenceDateTime></r:ActualDeliverySupplyChainEvent></r:ApplicableHeaderTradeDelivery>
+<r:ApplicableHeaderTradeSettlement><r:InvoiceCurrencyCode>EUR</r:InvoiceCurrencyCode>
+<r:ApplicableTradeTax><r:CalculatedAmount>7.00</r:CalculatedAmount><r:TypeCode>VAT</r:TypeCode><r:BasisAmount>100.00</r:BasisAmount><r:CategoryCode>S</r:CategoryCode><r:RateApplicablePercent>7</r:RateApplicablePercent></r:ApplicableTradeTax>
+<r:ApplicableTradeTax><r:CalculatedAmount>209.00</r:CalculatedAmount><r:TypeCode>VAT</r:TypeCode><r:BasisAmount>1100.00</r:BasisAmount><r:CategoryCode>S</r:CategoryCode><r:RateApplicablePercent>19</r:RateApplicablePercent></r:ApplicableTradeTax>
+<r:SpecifiedTradeAllowanceCharge><r:ChargeIndicator><u:Indicator>false</u:Indicator></r:ChargeIndicator><r:ActualAmount>100.00</r:ActualAmount><r:Reason>Friends</r:Reason><r:CategoryTradeTax><r:TypeCode>VAT</r:TypeCode><r:CategoryCode>S</r:CategoryCode><r:RateApplicablePercent>19</r:RateApplicablePercent></r:CategoryTradeTax></r:SpecifiedTradeAllowanceCharge>
+<r:SpecifiedTradePaymentTerms><r:Description>14 days</r:Description></r:SpecifiedTradePaymentTerms>
+<r:SpecifiedTradeSettlementHeaderMonetarySummation><r:LineTotalAmount>1300.00</r:LineTotalAmount><r:AllowanceTotalAmount>100.00</r:AllowanceTotalAmount><r:TaxBasisTotalAmount>1200.00</r:TaxBasisTotalAmount><r:TaxTotalAmount currencyID="EUR">216.00</r:TaxTotalAmount><r:GrandTotalAmount>1416.00</r:GrandTotalAmount><r:TotalPrepaidAmount>16.00</r:TotalPrepaidAmount><r:DuePayableAmount>1400.00</r:DuePayableAmount></r:SpecifiedTradeSettlementHeaderMonetarySummation>
+</r:ApplicableHeaderTradeSettlement></c:SupplyChainTradeTransaction></c:CrossIndustryInvoice>
+"""
+SHEET = "<h1>Rechnung R-2026/0042</h1><p>5. März 2026<table><tr><td>Tee<td>7 %<td>100,00<tr><td>Arbeit<td>19 %<td>1.200,00<tr><td>Netto<td><td>1.200,00<tr><td>USt<td><td>216,00<tr><td>Brutto<td><td>1.416,00 €<tr><td>Zu zahlen<td><td>1.400,00 €</table>"
+BASIC = "urn:cen.eu:en16931:2017#compliant#urn:factur-x.eu:1p0:basic"
+MINIMUM = "urn:factur-x.eu:1p0:minimum"
+XRECHNUNG = "urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0"
+
+# what is changed in the invoice, and the rules that this breaks
+BROKEN = [
+    ("<r:ID>R-2026/0042</r:ID>", "", {"BR-02"}),
+    ("20260305", "20260231", {"BR-03"}),
+    ('format="102">20260305', 'format="610">202603', {"BR-03"}),
+    ("<r:TypeCode>380</r:TypeCode>", "", {"BR-04"}),
+    ("<r:InvoiceCurrencyCode>EUR</r:InvoiceCurrencyCode>", "", {"BR-05", "BR-CO-15"}),
+    ("<r:Name>Lindenhof &amp; Co</r:Name>", "<r:Name> </r:Name>", {"BR-06"}),
+    ("<r:Name>Kiosk Nord</r:Name>", "", {"BR-07"}),
+    ("<r:CityName>Beispielheim</r:CityName><r:CountryID>DE</r:CountryID>", "<r:CityName>Beispielheim</r:CityName>", {"BR-11"}),
+    ("<r:LineTotalAmount>1300.00</r:LineTotalAmount>", "<r:LineTotalAmount>1300.01</r:LineTotalAmount>", {"BR-CO-10", "BR-CO-13"}),
+    ("<r:AllowanceTotalAmount>100.00</r:AllowanceTotalAmount>", "", {"BR-CO-11", "BR-CO-13"}),
+    ("<r:TaxBasisTotalAmount>1200.00", "<r:TaxBasisTotalAmount>1200.10", {"BR-CO-13", "BR-CO-15"}),
+    ('currencyID="EUR">216.00', 'currencyID="EUR">216.10', {"BR-CO-14", "BR-CO-15"}),
+    ("<r:GrandTotalAmount>1416.00", "<r:GrandTotalAmount>1416.001", {"BR-DEC-14", "BR-CO-15", "BR-CO-16"}),
+    ("<r:DuePayableAmount>1400.00", "<r:DuePayableAmount>1416.00", {"BR-CO-16"}),
+    ("<r:DuePayableAmount>1400.00</r:DuePayableAmount>", "", {"BR-15"}),
+    ("<r:CalculatedAmount>209.00", "<r:CalculatedAmount>220.00", {"BR-CO-14", "BR-CO-17"}),
+    (' unitCode="HUR"', "", {"BR-23"}),
+    ("<r:Name>Work</r:Name>", "", {"BR-25"}),
+    ("<r:Reason>Friends</r:Reason>", "", {"BR-33"}),
+    ('<r:SpecifiedTaxRegistration><r:ID schemeID="VA">DE123456789</r:ID></r:SpecifiedTaxRegistration>', "", {"BR-CO-26", "BR-S-02"}),
+]
+
+# what is changed on the page, and a word of the line that says so
+UNLIKE = [
+    ("R-2026/0042", "R-2026/0043", "number"),
+    ("5. März 2026", "6. März 2026", "date"),
+    ("5. März 2026", "05.03.2025", "date"),
+    ("1.416,00", "1.461,00", "total with tax is 1416.00"),
+    ("216,00", "261,00", "the tax is 216.00"),
+    ("1.400,00", "1.4000,00", "amount to be paid is 1400.00"),
+    ("19 %", "16 %", "tax rate of 19 %"),
+    ("€", "$", "page shows USD"),
+]
+ALIKE = [
+    ("5. März 2026", "05.03.2026"),
+    ("5. März 2026", "2026-03-05"),
+    ("5. März 2026", "March 5th, 2026"),
+    ("1.416,00 €", "EUR 1,416.00"),
+    ("1.416,00", "1\u202f416,00"),
+    ("1.416,00", "1416"),
+    ("1.416,00", "1.<b>416</b>,00"),
+    ("R-2026/0042", "<i>R-2026</i>/0042"),
+]
+
+
+def main() -> None:
+    args = argparse.ArgumentParser()
+    args.add_argument("--binary", default=os.environ.get("PDFBLOOD_BIN", str(ROOT / "pdfblood")))
+    args.add_argument("--verapdf")
+    a = args.parse_args()
+    binary = str(pathlib.Path(a.binary).resolve())
+    claims: "list[tuple[str, pathlib.Path]]" = []
+
+    with tempfile.TemporaryDirectory() as place:
+        folder = pathlib.Path(place)
+
+        def run(*words: object, data: bytes = b"") -> "subprocess.CompletedProcess[bytes]":
+            return subprocess.run([binary, *map(str, words)], input=data, capture_output=True, timeout=120)
+
+        def plain(pdf: bytes) -> bytes:
+            out = [pdf]
+            for m in re.finditer(rb"stream\r?\n", pdf):
+                try:
+                    out.append(zlib.decompressobj().decompress(pdf[m.end():pdf.find(b"endstream", m.end())]))
+                except zlib.error:
+                    pass
+            return b"\n".join(out)
+
+        # every kind says what it is, and holds what this needs
+        for name, body in PAGES.items():
+            for kind in KINDS:
+                out = folder / f"{name}-{kind}.pdf"
+                done = run("from-html", "-", "-o", out, "--pdf-a", kind, data=page(body))
+                if not out.exists():
+                    check(f"{name} as {kind}", False, done.stderr.decode())
+                    continue
+                claims.append((kind, out))
+                pdf = plain(out.read_bytes())
+                claim = f"<pdfaid:part>{kind[0]}</pdfaid:part><pdfaid:conformance>{kind[1].upper()}</pdfaid:conformance>".encode()
+                check(f"{name} as {kind}", done.returncode == 0 and claim in pdf and b"/GTS_PDFA1" in pdf and b"acsp" in pdf and b"/Interpolate true" not in pdf, done.stderr.decode())
+                check(f"{name} as {kind}: tags", (b"/StructTreeRoot" in pdf) == (kind[1] == "a"))
+        for name in ("text", "table"):
+            out = folder / f"{name}-ua.pdf"
+            done = run("from-html", "-", "-o", out, "--pdf-a", "3a", "--pdf-ua", data=page(PAGES[name]))
+            check(f"{name}: PDF/A and PDF/UA in one", done.returncode == 0 and b"pdfuaid:part>1<" in out.read_bytes() and b"<pdfaSchema:prefix>pdfuaid<" in out.read_bytes(), done.stderr.decode())
+            claims += [("3a", out), ("ua1", out)]
+        again = folder / "again.pdf"
+        run("from-html", "-", "-o", again, "--pdf-a", "3b", data=page(PAGES["shadows"]))
+        check("the same bytes each time", again.read_bytes() == (folder / "shadows-3b.pdf").read_bytes())
+        run("from-html", "-", "-o", again, "--force", data=page(PAGES["text"]))
+        check("nothing of it unless asked for", not any(w in plain(again.read_bytes()) for w in (b"pdfaid", b"OutputIntent", b"/Metadata")))
+        run("from-html", "-", "-o", again, "--force", "--pdf-a", "2b", data=page("x", title="a\x01b &lt;c&gt;"))
+        check("title in both places", b"<rdf:li xml:lang=\"x-default\">ab &lt;c&gt;<" in again.read_bytes() and b"/Title(ab <c>)" in plain(again.read_bytes()), plain(again.read_bytes())[-900:])
+
+        # what the standard forbids is said with its place, and nothing is written
+        for name, body, head, words in (
+            ("nested boxes", "<div style='overflow:hidden'>" * 40 + "x", "", ("28 deep", "page 1")),
+            ("a long address", "\n\n<a href='https://e.org/" + "a" * 40000 + "'>x</a>", "", ("address of a link", "(line 3)")),
+            ("large paper", "x", "<style>@page{size:6000mm}</style>", ("5.08 m",)),
+            ("a sign without a font", "<p>\U0010fffd", "", ("no font has", "U+10FFFD")),
+        ):
+            out = folder / "none.pdf"
+            done = run("from-html", "-", "-o", out, "--pdf-a", "3b", data=page(body, head=head))
+            said = done.stderr.decode()
+            check(f"refused: {name}", done.returncode == 4 and not out.exists() and all(w in said for w in (*words, "PDF/A-3b", "nothing was written")), said)
+            done = run("from-html", "-", "-o", out, data=page(body, head=head))
+            check(f"a plain PDF all the same: {name}", out.exists(), done.stderr.decode())
+            out.unlink(missing_ok=True)
+        done = run("from-html", "-", "-o", folder / "wish.pdf", "--pdf-a", "2a", data=b"<title>t</title><p>x<img src='" + picture(3, 2).encode() + b"'>")
+        check("what a tagged PDF/A would like to have", done.returncode == 0 and "language" in done.stderr.decode() and "no words" in done.stderr.decode(), done.stderr.decode())
+        claims.append(("2a", folder / "wish.pdf"))
+
+        # files inside
+        (folder / "one.csv").write_bytes(b"a;b\n1;2\n")
+        (folder / "zwei ä.bin").write_bytes(bytes(range(256)) * 40)
+        out = folder / "with.pdf"
+        done = run("from-html", "-", "-o", out, "--pdf-a", "3u", "--attach", folder / "zwei ä.bin", "--attach-relation", "source", "--attach", folder / "one.csv", "--attach-name", "data 1.csv", "--attach-relation=data", data=page("x"))
+        pdf = plain(out.read_bytes()) if out.exists() else b""
+        check("files inside", done.returncode == 0 and b"/Subtype/text#2Fcsv" in pdf and b"/AFRelationship/Data" in pdf and b"/AFRelationship/Source" in pdf and pdf.count(b"/Type/Filespec") == 2 and b"/AF[" in pdf, done.stderr.decode())
+        claims.append(("3u", out))
+        listed = json.loads(run("attachments", out, "--json").stdout)["attachments"]
+        check("they are listed", sorted((x["name"], x["type"], x["relation"], x["bytes"], x["path"]) for x in listed) == [("data 1.csv", "text/csv", "Data", 8, None), ("zwei ä.bin", "application/octet-stream", "Source", 10240, None)], listed)
+        done = run("attachments", out, "-o", folder / "files")
+        check("they come out", done.returncode == 0 and (folder / "files" / "data_1.csv").read_bytes() == b"a;b\n1;2\n" and (folder / "files" / "zwei_.bin").read_bytes() == bytes(range(256)) * 40, (done.stderr, os.listdir(folder / "files") if (folder / "files").exists() else ""))
+        check("and replace nothing", run("attachments", out, "-o", folder / "files").returncode == 1 and run("attachments", out, "-o", folder / "files", "--force").returncode == 0)
+        done = run("attachments", folder / "text-2b.pdf")
+        check("no files inside", done.returncode == 0 and not done.stdout and b"no files inside" in done.stderr, done)
+        for name, words in (
+            ("PDF/A-2 holds none", ("--pdf-a", "2b", "--attach", folder / "one.csv")), ("no such kind", ("--pdf-a", "1b")), ("a name before its file", ("--attach-name", "x")),
+            ("a folder in a name", ("--attach", folder / "one.csv", "--attach-name", "../x")), ("no type", ("--attach", folder / "one.csv", "--attach-type", "csv")),
+            ("no relation", ("--attach", folder / "one.csv", "--attach-relation", "none")), ("twice the same", ("--attach", folder / "one.csv", "--attach", folder / "one.csv")),
+        ):
+            done = run("from-html", "-", "-o", folder / "none.pdf", *words, data=page("x"))
+            check(f"usage: {name}", done.returncode == 2 and not (folder / "none.pdf").exists(), done.stderr.decode())
+
+        # invoices
+        xml, out = folder / "invoice.xml", folder / "invoice.pdf"
+
+        def bill(data: str, sheet: str = SHEET, *more: object) -> "tuple[int, dict, str]":
+            xml.write_text(data, "utf-8")
+            out.unlink(missing_ok=True)
+            done = run("from-html", "-", "-o", out, "--invoice", xml, "--json", *more, data=page(sheet))
+            return done.returncode, json.loads(done.stdout)["invoice"] if done.stdout else {}, done.stderr.decode()
+
+        code, seen, said = bill(INVOICE)
+        check("an invoice", code == 0 and not said and seen["profile"] == "EN 16931" and seen["broken"] == [] and seen["differs"] == [] and seen["rules"] > 40 and (seen["number"], seen["date"], seen["total"], seen["due"]) == ("R-2026/0042", "2026-03-05", "1416.00", "1400.00"), (code, seen, said))
+        pdf = out.read_bytes()
+        check("its metadata", b"<fx:ConformanceLevel>EN 16931<" in pdf and b"<fx:DocumentFileName>factur-x.xml<" in pdf and b"<pdfaid:part>3<" in pdf and b"/AFRelationship/Alternative" in plain(pdf))
+        (folder / "kept.pdf").write_bytes(pdf)
+        claims.append(("3b", folder / "kept.pdf"))
+        run("attachments", out, "-o", folder / "bill")
+        check("the XML comes out as it went in", (folder / "bill" / "factur-x.xml").read_bytes() == INVOICE.encode())
+        check("it is known for an invoice", json.loads(run("attachments", out, "--json").stdout)["attachments"][0]["invoice"] == "EN 16931")
+        for old, new, rules in BROKEN:
+            assert INVOICE.count(old) >= 1, old
+            code, seen, said = bill(INVOICE.replace(old, new, 1))
+            check(f"broken: {sorted(rules)}", code == 6 and out.exists() and {b["rule"] for b in seen["broken"]} == rules and all(r in said for r in rules), (seen.get("broken"), said))
+        for old, new, words in UNLIKE:
+            assert old in SHEET
+            code, seen, said = bill(INVOICE, SHEET.replace(old, new))
+            check(f"unlike: {new}", code == 6 and len(seen["differs"]) == 1 and words in seen["differs"][0] and "do not agree" in said, (seen.get("differs"), said))
+        for old, new in ALIKE:
+            code, seen, said = bill(INVOICE, SHEET.replace(old, new))
+            check(f"alike: {new}", code == 0 and seen["differs"] == [], (seen.get("differs"), said))
+        code, seen, said = bill(INVOICE.replace("urn:cen.eu:en16931:2017", BASIC), SHEET, "--pdf-a", "3a")
+        check("BASIC", code == 0 and seen["profile"] == "BASIC" and b"<pdfaid:conformance>A<" in out.read_bytes(), (seen, said))
+        code, seen, said = bill(INVOICE.replace("urn:cen.eu:en16931:2017", MINIMUM))
+        check("MINIMUM within Germany", code == 6 and {b["rule"] for b in seen["broken"]} == {"BR-HYBRID-DE-01"} and b"/AFRelationship/Data" in plain(out.read_bytes()), (seen, said))
+        code, seen, said = bill(INVOICE.replace("urn:cen.eu:en16931:2017", XRECHNUNG))
+        check("XRECHNUNG", code == 6 and {b["rule"] for b in seen["broken"]} == {"BR-DE-1", "BR-DE-2"} and b"<fx:Version>3.0<" in out.read_bytes() and b"<fx:DocumentFileName>xrechnung.xml<" in out.read_bytes(), (seen, said))
+        code, seen, said = bill(INVOICE.replace("urn:cen.eu:en16931:2017", "urn:cen.eu:en16931:2017#compliant#urn:example.org:trade"))
+        check("rules of somebody else", code == 0 and seen["profile"] == "EN 16931" and "not known here" in said, (seen, said))
+        for name, data, words in (
+            ("no XML", "hello", "no XML"), ("cut off", INVOICE[:3000], "no XML"), ("another encoding", INVOICE.replace("UTF-8", "ISO-8859-1"), "encoding"), ("a DOCTYPE", INVOICE.replace("?>", "?><!DOCTYPE x>", 1), "DOCTYPE"),
+            ("UBL", '<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"/>', "UBL"), ("some other XML", "<a/>", "Cross Industry Invoice"),
+            ("no profile", INVOICE.replace("urn:cen.eu:en16931:2017", ""), "BT-24"), ("a profile that nobody knows", INVOICE.replace("urn:cen.eu:en16931:2017", "x\nerror: y"), "not known here"),
+        ):
+            code, seen, said = bill(data)
+            check(f"no invoice: {name}", code == 4 and not out.exists() and words in said and "nothing was written" in said and said.count("\n") == 1, (code, said))
+        code, seen, said = bill(INVOICE, SHEET, "--attach", folder / "one.csv", "--attach-relation", "supplement")
+        check("an invoice with another file", code == 0 and plain(out.read_bytes()).count(b"/Type/Filespec") == 2, said)
+        check("an output that is the invoice", run("from-html", "-", "-o", xml, "--invoice", xml, "--force", data=page("x")).returncode == 2 and xml.read_text("utf-8") == INVOICE)
+
+        if a.verapdf:
+            for kind in sorted({k for k, _ in claims}):
+                files = [str(f) for k, f in claims if k == kind]
+                done = subprocess.run([a.verapdf, "--flavour", kind, "--format", "text", *files], capture_output=True, text=True)
+                for line in done.stdout.splitlines():
+                    check(f"veraPDF {kind}", line.startswith("PASS"), line)
+                check(f"veraPDF {kind}: all files", done.stdout.count("PASS") == len(files), done.stdout + done.stderr)
+
+    print(f"{COUNT - len(FAILED)} of {COUNT} passed")
+    sys.exit(1 if FAILED else 0)
+
+
+main()
