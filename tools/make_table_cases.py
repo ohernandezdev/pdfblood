@@ -619,7 +619,13 @@ def words() -> None:
     # ratios are no names of a form
     ratios = Page()
     rows(ratios, (72, 232, 342), 700, 16, [("Streets", "Least", "Most"), ("Mews", "1: 1.15", "1: 1"), ("Usual ones", "1: 3", "1: 1.5"), ("Squares", "1: 6", "1: 4")])
-    write("A30-words", *pages, names, bullets, form, notes, captions, ratios)
+    # a list of figures: its numbers are names, however they end
+    figures = Page()
+    for i, (name, title, page) in enumerate((("Figure 13:", "Study areas: the river basins", "22"), ("Figure 14:", "Mean discharge at the border", "23"), ("Figure 15:", "Mean discharge at the lake", "23"), ("Figure 16:", "Yield of maize in the shade", "31"))):
+        figures.text(72, 700 - 20 * i, name)
+        figures.text(152, 700 - 20 * i, title)
+        figures.right(480, 700 - 20 * i, page)
+    write("A30-words", *pages, names, bullets, form, notes, captions, ratios, figures)
 
 
 WORDS = [
