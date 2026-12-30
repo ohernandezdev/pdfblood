@@ -166,7 +166,7 @@ Editing and pictures, on the same files:
   `extract_image`. They do not write the same number of files. pdfblood writes each picture once, with its mask in it;
   PyMuPDF each object once, without its mask; pdfimages a picture again each time it is drawn, and masks by themselves.
 - **Memory**: the most that any of the files needed, all processes of the tool added up. pdfblood has two, and what both have loaded of the program itself, which they share, is counted in each.
-- **On disk**: the pdfblood binary, at the version of the row (0.5.3 has 11.2 MB); for the Python tools all that `pip install` brings, without Python itself. For
+- **On disk**: the pdfblood binary, at the version of the row (0.6.0 has 11.2 MB); for the Python tools all that `pip install` brings, without Python itself. For
   opendataloader Java comes on top.
 - **Settings**: defaults, one file at a time. OCR is off in PyMuPDF4LLM and picture output in opendataloader, which makes
   both faster. qpdf runs without options
