@@ -181,10 +181,57 @@ priv fn cell_faces(found: Tables, index: u64) -> Vec<u8> {
     if any { whole } else { [] }
 }
 
-/// Columns that are empty in every row are left out.
+/// The first row that is the title of the table: one text over all of its columns, three or more, with the names of the columns
+/// under it. The rows of a Markdown table are known by the names in the first.
+priv fn title_row(text: Vec<u8>, t: Table) -> Option<u64> {
+    if t.cols < 3 || t.rows < 3 || !t.cells[0].present || t.cells[0].len == 0 {
+        return .None
+    }
+    for c in 1..t.cols {
+        if t.cells[c].present {
+            return .None
+        }
+    }
+    let texts: u64 = 0
+    // figures under it are no names, but for years and those with a word in Chinese characters, as the months have
+    let figures = false
+    for c in 0..t.cols {
+        let x = t.cells[t.cols + c]
+        texts += if x.present && x.len > 0 { 1u64 } else { 0u64 }
+        let named = for i in x.at..x.at + x.len {
+            // U+3000 on, and the radicals from U+2F00, which some fonts name instead
+            if text[i] >= 0xe3 || text[i] == 0xe2 && i + 1 < x.at + x.len && text[i + 1] >= 0xbc {
+                break true
+            }
+        } else {
+            false
+        }
+        figures = figures || c > 0 && x.len > 0 && !named && is_value(text.view_of()[x.at..x.at + x.len])
+    }
+    if texts >= 2 && (!figures || names_years(text, t, 1)) { .Some(0) } else { .None }
+}
+
+/// Columns that are empty in every row are left out, and a title over all of them stands above the table.
 priv fn write_table(d: PageDraft, found: Tables, index: u64, mut w: Writer) {
     w.separate(false)
     let rows = found.tables[index].rows
+    let first: u64 = 0
+    if title_row(found.text, found.tables[index]) is .Some(r) {
+        let cell = found.tables[index].cells[r * found.tables[index].cols]
+        let title: Vec<u8> = []
+        for i in cell.at..cell.at + cell.len {
+            title.push(if found.text[i] == '\n' { ' ' } else { found.text[i] })
+        }
+        let links: Vec<LinkSpan> = []
+        for s in found.links {
+            if s.at >= cell.at && s.at + s.len <= cell.at + cell.len {
+                links.push(LinkSpan { at: s.at - cell.at, len: s.len, link: s.link, face: s.face })
+            }
+        }
+        w.put(d, title.view_of(), 0, title.len(), links, 0)
+        w.separate(false)
+        first = r + 1
+    }
     let cols = found.tables[index].cols
     let used: Vec<u64> = []
     for c in 0..cols {
@@ -198,7 +245,7 @@ priv fn write_table(d: PageDraft, found: Tables, index: u64, mut w: Writer) {
     }
     let set = if w.stars && w.cells { cell_faces(found, index) } else { [] }
     let written: u64 = 0
-    for r in 0..rows {
+    for r in first..rows {
         let any = false
         for c in used {
             let cell = found.tables[index].cells[r * cols + c]

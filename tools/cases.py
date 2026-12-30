@@ -575,6 +575,11 @@ def found_table_cases() -> None:
     passages = [[[[(c or "")[:9] for c in row] for row in t] for t in p["tables"]] for p in json.loads(out)["pages"]]
     check("A38 long passages in four drawn columns", passages == [[[["Focus: ne", "", "", ""], ["T4", "The first", "Trials\nPl", "People"]]], []], passages)
     found("A39-signs")
+    code, out, _ = run("A40-titled", "markdown", "--json")
+    heads = [p["markdown"].strip().splitlines()[:3] for p in json.loads(out)["pages"]]
+    check("A40 the title of a table stands above it", heads == [["Surcharge of the year", "", "| Code | ALL | BI |"], ["Surcharge of the year", "", "| Servers | 2007 | 2008 |"], ["| Surcharge of the year |  |  |", "| --- | --- | --- |", "| Widget | 3.10 | 4.50 |"]], heads)
+    code, out, _ = run("A40-titled", "tables", "--json")
+    check("A40 and stays a row of it in tables", [p["tables"][0][0] for p in json.loads(out)["pages"]] == [["Surcharge of the year", None, None]] * 3, out)
     # code in a frame, numbered titles, the boxes of a diagram, a grid of marks, the values over bars, prose and lists in frames, and a title that runs down beside lines
     found("A25-no-tables")
     found("A17-side-bar")
