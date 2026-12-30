@@ -118,6 +118,7 @@ pub fn find_listed(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQue
 priv fn ListedSearch.read_pages(mut s: ListedSearch, mut doc: Document, tree: PageTree, pages: Vec<u64>, first: bool, mut more: Vec<Finding>, mut doubts: Map<u64, Vec<(u8, u32)>>, mut shorts: Vec<u64>, mut spoken: Vec<FileText>) {
     let store = FontStore.new()
     let ends: Option<(u64, PageEnds)> = .None
+    let before: Vec<PageBefore> = []
     for index in pages {
         let said = doc.says
         doc.says = true
@@ -143,29 +144,68 @@ priv fn ListedSearch.read_pages(mut s: ListedSearch, mut doc: Document, tree: Pa
                 s.hits[t.to_u64() - 1] += 1
             }
         }
+        let over: Vec<u32> = Vec.filled(which.len(), 0u32)
         let new = page_ends(page, lines)
         for one in readings {
             new.add_reading(one)
         }
-        if first && ends is .Some(old) && old.0 + 1 == index {
+        if ends is .Some(old) && old.0 + 1 == index {
             let halves: Vec<Finding> = []
             let hits: Vec<u64> = []
+            let gone = if before.len() > 0 { before[0].which.clone() } else { [] }
             s.wanted.over_pages(old.1, new) { text, a, b =>
                 hits.push(text)
                 halves.push(half_find(old.1, a, old.0))
                 halves.push(half_find(new, b, index))
+                for i in a {
+                    if i.to_u64() < gone.len() {
+                        gone[i.to_u64()] = text.to_u32() + 1
+                    }
+                }
+                for i in b {
+                    if i.to_u64() < which.len() {
+                        over[i.to_u64()] = text.to_u32() + 1
+                    }
+                }
             }
-            for t in hits {
-                s.hits[t] += 1
+            if before.len() > 0 {
+                before[0].which = gone
             }
-            more.append_move(move halves)
+            if first {
+                for t in hits {
+                    s.hits[t] += 1
+                }
+                more.append_move(move halves)
+            }
         }
+        s.tell_doubts(mut before, mut doubts)
         ends = .Some((index, new))
         s.note_finds(page, orders, which, index, mut more)
         if first && s.wanted.has_short(page, orders) {
             shorts.push(index)
         }
-        doubts.insert(index, s.wanted.doubts_on(page, without_taken(page, orders, which)))
+        for i in 0..over.len() {
+            which[i] = if which[i] == 0 { over[i] } else { which[i] }
+        }
+        // what goes on on the next page is known only there
+        before.push(PageBefore { page, orders, which, index })
+    }
+    s.tell_doubts(mut before, mut doubts)
+}
+
+/// A page that waits for the next one.
+priv struct PageBefore {
+    page: PageContent
+    orders: PageOrders
+    which: Vec<u32>
+    index: u64
+}
+
+priv fn ListedSearch.tell_doubts(s: ListedSearch, mut before: Vec<PageBefore>, mut doubts: Map<u64, Vec<(u8, u32)>>) {
+    if before.len() > 0 {
+        let b = before[0]
+        doubts.insert(b.index, s.wanted.doubts_on(b.page, without_taken(b.page, b.orders, b.which)))
+        before.clear()
     }
 }
 

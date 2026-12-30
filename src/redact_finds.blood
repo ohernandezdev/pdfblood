@@ -61,24 +61,75 @@ priv fn goes_everywhere(kind: u8, value: str, all: bool) -> bool {
 /// they are read again where they stand.
 @inline(never)
 pub fn texts_of_finds(mut doc: Document, tree: PageTree, list: Vec<Finding>) -> Vec<(str, ListedText, u64)> {
-    let out: Vec<(str, ListedText, u64)> = []
-    let known: Map<u64, bool> = []
+    // each way of writing once, with its first find and how often it was found; and by the letters of a text, in whatever order, the ways to write it
+    let ways: Vec<(str, u64, u64)> = []
+    let known: Map<u64, u64> = []
+    let texts: Map<u64, Vec<u64>> = []
+    let order: Vec<u64> = []
     let reader = FindReader {}
     for k in 0..list.len() {
         let f = list[k]
-        if f.kind != PII_TEXT || f.repeats {
+        // a part of a name says nothing in another place
+        if f.kind != PII_TEXT || f.repeats || f.partly {
             continue
         }
         let value = reader.value_of(mut doc, tree, f).0
-        let key = letters_key(value)
-        if has_letters(value) && !known.contains(key) && out.len() < MOST_TEXTS {
-            known.insert(key, true)
-            for one in read_list([value.clone()], 1) {
-                out.push((value.clone(), one.clone(), k))
+        if !has_letters(value) {
+            continue
+        }
+        let key = std.hash.xxh64(std.bytes.of_str(value).view_of(), 0)
+        if known.lookup(key) is .Some(i) {
+            ways[i].2 += 1
+        } else if order.len() < MOST_TEXTS {
+            known.insert(key, ways.len())
+            let all = letters_in_any_order(value)
+            let own = texts.remove(all) ?? []
+            if own.len() == 0 {
+                order.push(all)
+            }
+            own.push(ways.len())
+            texts.insert(all, own)
+            ways.push((value, k, 1))
+        }
+    }
+    let out: Vec<(str, ListedText, u64)> = []
+    for all in order {
+        // `Vexmoor` over `Quillon` in a form is Quillon Vexmoor, as other places write it
+        let best: Option<u64> = .None
+        for i in texts.lookup(all) ?? [] {
+            if best is .Some(b) && (ways[b].2 > ways[i].2 || ways[b].2 == ways[i].2 && count_blanks(ways[b].0) <= count_blanks(ways[i].0)) {
+                continue
+            }
+            best = .Some(i)
+        }
+        if best is .Some(b) {
+            for one in read_list([ways[b].0.clone()], 1) {
+                out.push((ways[b].0.clone(), one.clone(), ways[b].1))
             }
         }
     }
     out
+}
+
+/// Less for a name with a comma, and more for one of which each letter is a word.
+priv fn count_blanks(text: str) -> u64 {
+    let n: u64 = if text.contains(",") { 0 } else { 1 }
+    for b in std.bytes.of_str(text) {
+        n += if b == ' ' { 1 } else { 0 }
+    }
+    n
+}
+
+/// A number for the letters of a text whatever their order.
+priv fn letters_in_any_order(text: str) -> u64 {
+    let l = TextLetters {}
+    l.add(std.bytes.of_str(text).view_of(), 0)
+    let sum: u64 = l.codes.len()
+    for c in l.codes {
+        let one = (c.to_u64() + 1).wrapping_mul(0x9e3779b97f4a7c15)
+        sum = sum.wrapping_add((one ^ one >> 29).wrapping_mul(0xbf58476d1ce4e5b9))
+    }
+    sum
 }
 
 priv fn has_letters(text: str) -> bool {
