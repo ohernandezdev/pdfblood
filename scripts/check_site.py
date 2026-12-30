@@ -54,6 +54,7 @@ for url in urls:
     path = root / url.removeprefix(domain) / 'index.html'
     text = path.read_text()
     Page().feed(text)
+    assert ('<body class="paper' in text) == (url != domain), url
     if url.startswith(domain + 'docs/'):
         anchors = set(re.findall(r' id="([^"]+)"', text))
         assert not set(re.findall(r'href="#([^"]+)"', text)) - anchors, url

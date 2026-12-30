@@ -84,7 +84,7 @@ finally { await pdf.close() }</code></pre>
 <link rel="canonical" href="{url}"><meta property="og:url" content="{url}">
 <meta property="og:image" content="{root}share.png">
 <link rel="stylesheet" href="/style.css"><link rel="icon" href="/b.svg">
-</head><body class="manual"><header><a class="brand" href="/"><img alt="" src="/mark.svg" width="27" height="38">pdfblood</a>
+</head><body class="paper manual"><header><a class="brand" href="/"><img alt="" src="/mark.svg" width="27" height="38">pdfblood</a>
 <nav><a href="/tools/">Online tools</a><a href="/docs/">Docs</a><a href="/#install">Install</a></nav></header>
 <nav class="contents">{links}</nav><main>{body}</main></body></html>""")
     return urls

@@ -214,7 +214,7 @@ def directory_page(es):
 <link rel="alternate" hreflang="es" href="{ROOT}es/herramientas/">
 <link rel="stylesheet" href="{base}style.css"><link rel="icon" href="{base}b.svg">
 <script defer src="{base}intake.js"></script>
-</head><body>
+</head><body class="paper">
 <header><a class="brand" href="{base}"><img alt="" src="{base}mark.svg" width="27" height="38">pdfblood</a>
 <nav><a href="{base}docs/">Docs</a><a href="{base}#install">{install}</a>
 <a href="{base}{catalog_path(not es)}" lang="{other}">{language}</a></nav></header>

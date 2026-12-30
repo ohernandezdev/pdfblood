@@ -5,7 +5,7 @@ From the repository root, run `scripts/site.sh`, then
 and open http://127.0.0.1:8000/. Serve .mjs as JavaScript and .wasm as
 application/wasm. Use the rules in _headers to test the production CSP.
 
-The engine is the browser export of pdfblood/wasm from pdfblood@0.5.1.
+The engine is the browser export of pdfblood/wasm from pdfblood@0.5.2.
 It is compiled code, so it is not kept here: `scripts/site.sh` takes it
 from npm, compares it with its checksum and puts it into engine/ with
 its licence.
@@ -146,8 +146,16 @@ a separate test of 44 HTML documents against Chromium.
 ## Local proofs
 
 The merge queue takes touch, pointer and keyboard input. Its position numbers
-and controls use the same order as the merge request. Size and text proofs
-use returned bytes and never delay the download. Only the first 18 lines or
+and controls use the same order as the merge request. The local renderer opens
+one PDF at a time and draws only the first page at up to 256 pixels. The
+finished stack reuses the visible canvases, capped at six layers to keep a
+long queue cheap to animate. The first file always supplies the cover.
+The home page stays dark. The directory, tools and manuals use light paper.
+Where supported, same-origin view transitions carry the sheet between pages.
+Reduced motion skips the transition and shows the finished stack directly.
+
+Size and text proofs use returned bytes and never delay the download.
+Only the first 18 lines or
 2,400 UTF-8 bytes of Markdown or CSV are shown to keep the live DOM small.
 
 A draft of at most 200,000 HTML characters is reprinted in a short-lived
