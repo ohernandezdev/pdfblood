@@ -1,0 +1,268 @@
+// Names in scripts whose words are not like those of Latin: Chinese, Japanese and Korean, where nothing parts a name from the sentence, and Arabic and
+// Hebrew, which hang small words on it. The name as it was given is found like every text. Its parts by themselves mean too much else to be taken, so a
+// person is told where they stand between the labels of a form, before a title, or behind such a small word.
+namespace pdfblood
+
+/// A name of a script without blanks: surname and first name, as far as they can be told apart.
+pub struct DenseName {
+    source: u32
+    last: Vec<u32>
+    first: Vec<u32>
+    /// How many signs the surname has: one alone is a word of the language.
+    signs: u64
+}
+
+/// What stands behind a name in these languages.
+const DENSE_TITLES: str = "さん さま 様 くん 君 ちゃん 氏 殿 先生 女士 小姐 太太 同志 老师 老師 医生 醫生 医師 씨 님 군 양 선생 선생님 환자"
+/// What a form has before a surname.
+const DENSE_LABELS: str = "姓 氏 성 セイ 姓氏"
+/// Signs that can stand between the two parts of a name in a form.
+const DENSE_GAP: u64 = 8
+
+/// Small words of Arabic and Hebrew that are written with the next one: to, and, with, for, as; to, and, in, the, that, from, as.
+const STUCK_WORDS: str = "لوبفكלובהשמכ"
+
+pub fn is_from_the_right(c: u32) -> bool {
+    c >= 0x5d0 && c < 0x900
+}
+
+/// Notes a text as such a name, once for each way to part it.
+@inline(never)
+pub fn Wanted.add_dense(mut w: Wanted, text: str, source: u32) {
+    let signs: Vec<Vec<u32>> = []
+    // after how many of them a blank stands
+    let blank: u64 = 0
+    for c in text.trim().chars() {
+        let one: str = ""
+        one.push_char(c)
+        let letters = folded_letters(std.bytes.of_str(one).view_of())
+        if letters.len() == 0 {
+            blank = if blank == 0 { signs.len() } else { blank }
+            continue
+        }
+        if !is_name_sign(letters[0]) || signs.len() >= 12 {
+            return
+        }
+        signs.push(letters)
+    }
+    if signs.len() < 2 {
+        return
+    }
+    for at in if blank > 0 { [blank, 0] } else { [1u64, if signs.len() > 2 { 2u64 } else { 0u64 }] } {
+        if at == 0 || at >= signs.len() {
+            continue
+        }
+        let name = DenseName { source, last: [], first: [], signs: at }
+        for k in 0..signs.len() {
+            if k < at {
+                name.last.append_copy(signs[k])
+            } else {
+                name.first.append_copy(signs[k])
+            }
+        }
+        w.dense_names.push(name)
+    }
+}
+
+/// An ideograph, a letter of Japan or the beginning of a syllable of Korea.
+priv fn is_name_sign(c: u32) -> bool {
+    c >= 0x3041 && c <= 0x30ff || c >= 0x3400 && c <= 0x9fff || c >= 0x1100 && c <= 0x1112 || c >= 0xac00 && c <= 0xd7a3 || c >= 0xf900 && c <= 0xfaff || c >= 0x20000 && c <= 0x3ffff
+}
+
+/// Whether some letters stand here; those of a syllable of Korea are whole only when nothing is added to the last one.
+priv fn TextLetters.has_signs(l: TextLetters, i: u64, letters: Vec<u32>) -> bool {
+    let e = i + letters.len()
+    if letters.len() == 0 || e > l.codes.len() || !l.starts[i] || e < l.codes.len() && l.codes[e] >= 0x1161 && l.codes[e] <= 0x11ff {
+        return false
+    }
+    for k in 0..letters.len() {
+        if l.codes[i + k] != letters[k] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn TextLetters.has_one_of(l: TextLetters, i: u64, words: Vec<Vec<u32>>) -> bool {
+    for one in words {
+        if l.has_signs(i, one) {
+            return true
+        }
+    }
+    false
+}
+
+/// Calls `each` with the names of which both parts stand near each other, or one before a title: the kind of doubt, and whose it is.
+@inline(never)
+pub fn Wanted.each_dense(w: Wanted, l: TextLetters, each: (u8, u32) -> ()) {
+    let n = l.codes.len()
+    let any = for c in l.codes {
+        if is_name_sign(c) {
+            break true
+        }
+    } else {
+        false
+    }
+    if w.dense_names.len() == 0 || !any {
+        return
+    }
+    let titles = folded_words(DENSE_TITLES)
+    let labels = folded_words(DENSE_LABELS)
+    let by: Map<u32, Vec<u32>> = []
+    for k in 0..w.dense_names.len() {
+        for c in [w.dense_names[k].last[0], w.dense_names[k].first[0]] {
+            let list = by.remove(c) ?? []
+            if !list.contains(k.to_u32()) {
+                list.push(k.to_u32())
+            }
+            by.insert(c, list)
+        }
+    }
+    for i in 0..n {
+        let .Some(list) = by.get_view(l.codes[i]) else { continue }
+        for k in list {
+            let name = w.dense_names[k.to_u64()]
+            let last = l.has_signs(i, name.last)
+            let first = l.has_signs(i, name.first)
+            if last && (name.signs > 1 || l.has_one_before(i, labels)) {
+                let e = i + name.last.len()
+                if name.signs > 1 && l.has_one_of(e, titles) {
+                    each(DOUBT_TITLE, name.source)
+                }
+                for j in e..std.num.min(n, e + DENSE_GAP) {
+                    if l.has_signs(j, name.first) {
+                        each(DOUBT_NEAR, name.source)
+                    }
+                }
+            }
+            if first && name.first.len() > 1 {
+                let e = i + name.first.len()
+                if l.has_one_of(e, titles) {
+                    each(DOUBT_TITLE, name.source)
+                }
+                for j in e..std.num.min(n, e + DENSE_GAP) {
+                    if l.has_signs(j, name.last) && (name.signs > 1 || l.has_one_before(j, labels)) {
+                        each(DOUBT_NEAR, name.source)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whether one of some words ends here.
+priv fn TextLetters.has_one_before(l: TextLetters, i: u64, words: Vec<Vec<u32>>) -> bool {
+    for one in words {
+        if i >= one.len() && l.has_signs(i - one.len(), one) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn folded_words(list: str) -> Vec<Vec<u32>> {
+    let out: Vec<Vec<u32>> = []
+    for word in list.split(" ") {
+        out.push(folded_letters(std.bytes.of_str(word).view_of()))
+    }
+    out
+}
+
+/// Whether a word is a name behind one or two of the small words that Arabic and Hebrew hang on it: `لمحمد`, `ולשרה`; and `للفقسي` is `ل` with `الفقسي`.
+@inline(never)
+pub fn TextLetters.is_stuck_name(l: TextLetters, a: u64, e: u64, name: Vec<u32>) -> bool {
+    if name.len() < 3 || !is_from_the_right(name[0]) {
+        return false
+    }
+    for skip in 1u64..3 {
+        if a + skip >= e || !is_stuck_word(l.codes[a + skip - 1]) {
+            return false
+        }
+        let left = e - a - skip
+        let same = left == name.len()
+        let short = name[0] == 0x627 && name[1] == 0x644 && l.codes[a + skip - 1] == 0x644 && left == name.len() - 1
+        if same && codes_agree(l, a + skip, name, 0) || short && codes_agree(l, a + skip, name, 1) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn codes_agree(l: TextLetters, a: u64, name: Vec<u32>, from: u64) -> bool {
+    for k in from..name.len() {
+        if l.codes[a + k - from] != name[k] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_stuck_word(c: u32) -> bool {
+    for letter in STUCK_WORDS.chars() {
+        let v: u32 = letter
+        if v == c {
+            return true
+        }
+    }
+    false
+}
+
+/// Calls `each` with every person of whose name one word stands behind such a small word and the other within four words of it.
+@inline(never)
+pub fn Wanted.each_stuck(w: Wanted, l: TextLetters, each: (u64) -> ()) {
+    let n = l.codes.len()
+    let any = false
+    for p in w.people {
+        any = any || is_from_the_right(p.last[0])
+    }
+    if !any {
+        return
+    }
+    let i: u64 = 0
+    while i < n {
+        if !l.begins_word(i) || !is_from_the_right(l.codes[i]) {
+            i += 1
+            continue
+        }
+        let e = l.word_end(i)
+        for k in 0..w.people.len() {
+            let p = w.people[k]
+            let given = l.is_stuck_name(i, e, p.given)
+            if !given && !l.is_stuck_name(i, e, p.last) {
+                continue
+            }
+            let at = e
+            for _ in 0..4 {
+                if at >= n || l.codes[at] == 0 {
+                    break
+                }
+                let to = l.word_end(at)
+                if l.has_at(at, if given { p.last } else { p.given }) {
+                    each(k)
+                    break
+                }
+                at = to
+            }
+        }
+        i = e
+    }
+}
+
+/// How many surnames stand so by themselves.
+@inline(never)
+pub fn Wanted.count_stuck(w: Wanted, l: TextLetters) -> u64 {
+    let count: u64 = 0
+    for i in 0..l.codes.len() {
+        if is_from_the_right(l.codes[i]) && l.begins_word(i) {
+            let e = l.word_end(i)
+            count += for p in w.people {
+                if l.is_stuck_name(i, e, p.last) {
+                    break 1
+                }
+            } else {
+                0
+            }
+        }
+    }
+    count
+}
