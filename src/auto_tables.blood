@@ -6279,6 +6279,7 @@ priv fn tables_among(page: PageContent, words: WordList, settings: TableSettings
     found.tables.sort_by { a, b => if a.box.y0 != b.box.y0 { order_of(a.box.y0, b.box.y0) } else { order_of(a.box.x0, b.box.x0) } }
     join_parts(ink, mut found)
     part_at_repeats(lined.vertical, mut found)
+    part_beside(lined.vertical, mut found)
     found
 }
 
@@ -6530,6 +6531,95 @@ priv fn part_at_repeats(vertical: Vec<Edge>, mut found: Tables) {
         }
     }
     found.tables = out
+}
+
+/// The number in the first column of a half of a table, or none: up to six digits, with a full stop or not.
+priv fn count_in(found: Tables, t: Table, r: u64, c: u64) -> Option<u64> {
+    let x = t.cells[r * t.cols + c]
+    let to = if x.len > 1 && found.text[x.at + x.len - 1] == '.' { x.at + x.len - 1 } else { x.at + x.len }
+    if x.len == 0 || to - x.at > 6 {
+        return .None
+    }
+    let n: u64 = 0
+    for k in x.at..to {
+        if !is_digit(found.text[k]) {
+            return .None
+        }
+        n = n * 10 + (found.text[k] - '0').to_u64()
+    }
+    .Some(n)
+}
+
+/// Parts a table without rules whose rows are counted in its first column and on from there in the middle one, 1 to 24 and 25 to 44:
+/// it was set in two halves beside each other to save room, and is read one half after the other.
+priv fn part_beside(vertical: Vec<Edge>, mut found: Tables) {
+    let out: Vec<Table> = []
+    for t in found.tables {
+        let half = t.cols / 2
+        // the names of the columns may stand over both halves
+        let first = if t.rows > 0 && count_in(found, t, 0, 0) is .None { 1u64 } else { 0u64 }
+        let long: u64 = 0
+        let alike = t.cols >= 4 && t.cols % 2 == 0 && t.rows >= first + 4 && !runs_on_drawn(vertical, t)
+        if alike {
+            let next: u64 = 0
+            for c in [0u64, half] {
+                let r = first
+                while alike && r < t.rows {
+                    let n = count_in(found, t, r, c)
+                    if n is .Some(v) {
+                        alike = c == 0 && r == first || v == next
+                        next = v + 1
+                    } else {
+                        // only the second half may be shorter
+                        alike = c > 0 && r >= first + 2 && is_empty_from(t, r, half)
+                        if alike {
+                            break
+                        }
+                    }
+                    r += 1
+                }
+                long = r
+            }
+            for r in long..t.rows {
+                alike = alike && is_empty_from(t, r, half)
+            }
+        }
+        if alike {
+            out.push(half_of_table(t, 0, half, t.rows))
+            out.push(half_of_table(t, half, t.cols, long))
+        } else {
+            out.push(t.clone())
+        }
+    }
+    found.tables = out
+}
+
+/// Whether a row has no text from a column on.
+priv fn is_empty_from(t: Table, r: u64, from: u64) -> bool {
+    for c in from..t.cols {
+        if t.cells[r * t.cols + c].len > 0 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn half_of_table(t: Table, from: u64, to: u64, rows: u64) -> Table {
+    let cells: Vec<CellText> = []
+    let tops: Vec<f64> = []
+    let lefts: Vec<f64> = []
+    for r in 0..rows {
+        tops.push(t.tops[r])
+        for c in from..to {
+            cells.push(t.cells[r * t.cols + c])
+        }
+    }
+    for c in from..to {
+        lefts.push(t.lefts[c])
+    }
+    let bottom = if rows < t.rows { t.tops[rows] } else { t.box.y1 }
+    let right = if to < t.cols { t.lefts[to] } else { t.box.x1 }
+    Table { rows, cols: to - from, cells: move cells, box: Box4 { x0: t.lefts[from], y0: t.box.y0, x1: right, y1: bottom }, lefts: move lefts, tops: move tops, sure: t.sure }
 }
 
 /// Whether rules close every row of a table at both sides.

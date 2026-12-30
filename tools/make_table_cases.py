@@ -671,5 +671,20 @@ def parts_in_grid() -> None:
     write("A32-parts-in-grid", *pages)
 
 
-for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills, bare, notes, words, drawn, parts_in_grid):
+def halves() -> None:
+    """A counted table set in two halves beside each other is two; one with numbers that do not go on is one."""
+    beside, whole = Page(), Page()
+    for i in range(9):
+        y = 700 - 16 * i
+        for x, t in zip((90, 150, 210), (i + 1, 100 + i, 200 + i)):
+            beside.right(x, y, str(t))
+        if i < 7:
+            for x, t in zip((330, 390, 450), (i + 10, 109 + i, 209 + i)):
+                beside.right(x, y, str(t))
+        for x, t in zip((90, 150, 210, 270), (i + 1, 40 + 3 * i, 11 + i, 95 - 7 * i)):
+            whole.right(x, y, str(t))
+    write("A33-halves", beside, whole)
+
+
+for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills, bare, notes, words, drawn, parts_in_grid, halves):
     case()

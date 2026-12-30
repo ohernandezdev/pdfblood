@@ -553,6 +553,7 @@ def found_table_cases() -> None:
     found("A31-drawn")
     usual, best = [["Servers in", "2007", "2008"], ["Closets", "1,505", "1,580"], ["Rooms", "1,512", "1,586"]], [["Servers in", "2007", "2008"], ["Closets", "1,456", "1,439"], ["Rooms", "1,465", "1,472"]]
     found("A32-parts-in-grid", [["Usual work", None, None], *usual, ["Best practice", None, None], *best], usual, best)
+    found("A33-halves", [[str(i + 1), str(100 + i), str(200 + i)] for i in range(9)], [[str(i + 10), str(109 + i), str(209 + i)] for i in range(7)], [[str(i + 1), str(40 + 3 * i), str(11 + i), str(95 - 7 * i)] for i in range(9)])
     # code in a frame, numbered titles, the boxes of a diagram, a grid of marks, the values over bars, prose and lists in frames, and a title that runs down beside lines
     found("A25-no-tables")
     found("A17-side-bar")
