@@ -1358,7 +1358,8 @@ pub fn page_orders(page: PageContent, lines: LineRuns) -> PageOrders {
     }
     // narrow columns stand closer to each other than the words of some lines, so the way down is gone twice
     let cells = runs_with_gap(chars, across, NARROW_GAP)
-    let out = PageOrders { lists: [drawn, across, down_columns(lines)] }
+    // where columns stand closer than a gap in a line, a line over both would be left out on the way down
+    let out = PageOrders { lists: [drawn, across, down_columns(with_gutters(cells, true))] }
     if cells.runs.len() > lines.runs.len() {
         out.lists.push(down_columns(cells))
     }
@@ -1382,7 +1383,7 @@ pub fn page_orders(page: PageContent, lines: LineRuns) -> PageOrders {
     }
     out.flows = out.lists.len()
     out.turned = turns
-    out.texts = flowing_orders(page, with_gutters(cells), MOST_END_FLOWS)
+    out.texts = flowing_orders(page, with_gutters(cells, false), MOST_END_FLOWS)
     for k in 0..std.num.min(out.texts.len(), MOST_FLOWS) {
         let list = out.texts[k].1
         if turns || list.len() < lines.members.len() || list.contains(NEXT_PIECE) {
@@ -1399,7 +1400,7 @@ const GUTTER_REACH: u64 = 7
 /// Runs with narrow gaps put together again, but where the same gap goes on over the lines above and below: that parts two columns, however close they
 /// stand, and in a line that is stretched the gaps lie anywhere.
 @inline(never)
-priv fn with_gutters(cells: LineRuns) -> LineRuns {
+priv fn with_gutters(cells: LineRuns, wide_too: bool) -> LineRuns {
     let out = LineRuns { members: cells.members.clone() }
     // the first run of each line
     let firsts: Vec<u64> = []
@@ -1431,7 +1432,7 @@ priv fn with_gutters(cells: LineRuns) -> LineRuns {
         // a wide gap with nothing like it near is a place that something was taken from, or a form's: its line is one. But the last line of a column can
         // stand by itself beside a long one
         let p = cells.runs[i - 1]
-        if same >= (if wide && !marked { 1 } else { GUTTER_LINES }) || !marked && p.end - out.runs[last - 1].start > SHORT_LINE * r.size && ends_columns(cells, firsts, line, r) {
+        if wide && wide_too || same >= (if wide && !marked { 1 } else { GUTTER_LINES }) || !marked && p.end - out.runs[last - 1].start > SHORT_LINE * r.size && ends_columns(cells, firsts, line, r) {
             out.runs.push(r)
         } else {
             let q = out.runs[last - 1]
@@ -1863,7 +1864,7 @@ priv fn has_columns(lines: LineRuns) -> bool {
     start > end
 }
 
-/// The first line of the page and the last one, as far as they stand apart from the text: further from it than the next two lines from each other.
+/// The first line of the page and the last one, as far as they stand apart from the text: further from it than paragraphs from each other.
 @inline(never)
 priv fn edge_lines(lines: LineRuns, letters: Vec<u64>) -> Vec<u32> {
     // the lines with letters from the top: number, highest and lowest base of their parts, and size
@@ -1885,10 +1886,10 @@ priv fn edge_lines(lines: LineRuns, letters: Vec<u64>) -> Vec<u32> {
     if n < 5 {
         return out
     }
-    if list[1].1 - list[0].2 > std.f64.max(1.5 * std.f64.max(list[0].3, list[1].3), 1.3 * (list[2].1 - list[1].2)) {
+    if list[1].1 - list[0].2 > std.f64.max(1.5 * std.f64.max(list[0].3, list[1].3), 1.7 * (list[2].1 - list[1].2)) {
         out.push(list[0].0)
     }
-    if list[n - 1].1 - list[n - 2].2 > std.f64.max(1.5 * std.f64.max(list[n - 1].3, list[n - 2].3), 1.3 * (list[n - 2].1 - list[n - 3].2)) {
+    if list[n - 1].1 - list[n - 2].2 > std.f64.max(1.5 * std.f64.max(list[n - 1].3, list[n - 2].3), 1.7 * (list[n - 2].1 - list[n - 3].2)) {
         out.push(list[n - 1].0)
     }
     out
@@ -2455,7 +2456,7 @@ priv fn TextLetters.again(l: TextLetters) -> TextLetters {
 pub fn PageEnds.add_reading(mut e: PageEnds, r: OtherReading) {
     let lines = line_runs(r.page.chars.view_of())
     let cells = runs_with_gap(r.page.chars.view_of(), lines.members, NARROW_GAP)
-    let own = page_ends(r.page, lines, flowing_orders(r.page, with_gutters(cells), MOST_END_FLOWS))
+    let own = page_ends(r.page, lines, flowing_orders(r.page, with_gutters(cells, false), MOST_END_FLOWS))
     for f in 0..own.flows.len() {
         for k in 0..own.flows[f].first.len() {
             own.flows[f].first[k].1.owners = own.flows[f].first[k].1.owners.map { i => r.owner[i.to_u64()] }
