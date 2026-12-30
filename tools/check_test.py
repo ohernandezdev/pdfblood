@@ -68,6 +68,9 @@ def with_own_table() -> None:
     check.STEPS[-2:] = [dataclasses.replace(s, areas=check.PACKAGES) for s in check.STEPS[-2:]]
     code, out = call("--full")
     expect("a whole run is without the packages", code == 0 and "all 3 checks passed" in out and "pack" not in out, out)
+    code, out = call("--only", "b")
+    expect("a choice is told as a part of the whole run", code == 0 and out.startswith("3 of 3 steps") and "3 of 3 checks passed" in out, out)
+    expect("also in a plan", "2 of 3 steps" in (got := call("--plan", "--only", "a")[1]), got)
     code, out = call("--packages")
     expect("the packages with what they need", code == 0 and "all 4 checks of the packages passed" in out and "ok    b " not in out, out)
     expect("what could not be tried is told", "note  try: --    a browser: not here" in out and "note  try: x; NOT TRIED: y" in out, out)

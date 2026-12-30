@@ -288,7 +288,9 @@ def chosen(files: list[str], since: str = "") -> tuple[dict[str, str], str]:
 
 
 def every_step(kind: str = "full") -> list[str]:
-    """The steps of a whole run: of the program and its libraries (full), of what is published (packages, with what they need), or both (release)."""
+    """The steps of a whole run: of the program and its libraries (full), of what is published (packages, with what they need), or both (release).
+    A choice of steps is one of those of the first."""
+    kind = kind if kind in WHOLE else "full"
     names = [s.name for s in STEPS]
     full = [s.name for s in STEPS if s.areas != PACKAGES and (not s.unless or not set(s.unless.split()) <= set(names))]
     packed = {} if kind == "full" else with_needs({s.name: "" for s in STEPS if s.areas == PACKAGES})
