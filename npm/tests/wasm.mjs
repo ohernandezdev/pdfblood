@@ -198,15 +198,15 @@ let failed = 0
   WebAssembly.Memory = function () { throw new RangeError('could not allocate memory') }
   const none = await make({ pages: 100, most: 1 << 30, compile }).open(invoice).then(() => null, (error) => error)
   WebAssembly.Memory = Memory
-  // a place where all together may take 118 MB: with a file of 20 there are 78 left for the module, which one of 15 pages does not need
+  // a place where all together may take 120 MB: with a file of 20 there are 80 left for the module, which one of 15 pages does not need
   const sizes = []
   WebAssembly.Memory = function (o) { sizes.push(o.maximum * 65536); return new Memory(o) }
-  const small = make({ pages: 100, most: 100 << 20, whole: 118 << 20, compile })
+  const small = make({ pages: 100, most: 100 << 20, whole: 120 << 20, compile })
   const padded = (size) => { const data = new Uint8Array(size).fill(32); data.set(invoice, 0); return data }
   const held = []
   for (const size of [invoice.length, 20 << 20, 45 << 20]) held.push(await small.open(padded(size), { onWarning () {} }).then((pdf) => pdf.pageCount, (error) => error.code))
   WebAssembly.Memory = Memory
-  const counted = held.join() === '1,1,limit_exceeded' && sizes[0] === 100 << 20 && sizes.at(-1) === 78 << 20
+  const counted = held.join() === '1,1,limit_exceeded' && sizes[0] === 100 << 20 && sizes.at(-1) === 80 << 20
   for (const [what, right] of Object.entries({ 'the files count too': counted, 'the names of the library': same, 'a module that cannot be had': first === 'missing_program: pdfblood.wasm cannot be loaded: no network', 'one module for all': compiled === 4 && counts.every((n) => n === 1), 'no memory at all': none?.code === 'limit_exceeded' })) {
     if (!right) { failed++; console.log(`FAIL ${what}: ${first}, ${compiled}, ${counts}, ${none}, ${held}, ${sizes}`) }
   }
