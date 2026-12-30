@@ -11,6 +11,9 @@ pub struct TextLetters {
     starts: Vec<bool> = []
     /// For each, whether it is a capital and what stands between it and the letter before it: `LETTER_IS_LARGE`, `SIGN_COMMA` and their like.
     marks: Vec<u16> = []
+    /// For each, whether neither a blank nor a gap parts it from the letter before it; signs can stand between.
+    nears: Vec<bool> = []
+    near: bool = false
     /// What stood there since the last letter, and how many blanks in a row.
     signs: u16 = 0
     blanks: u64 = 0
@@ -25,6 +28,8 @@ pub struct TextLetters {
     flows: bool = false
     /// There is a `<` among them.
     fillers: bool = false
+    /// They are bytes of data that is no text: letters beside a short number say that it is none.
+    raw: bool = false
 }
 
 /// A capital, or a letter of a script that has none.
@@ -301,6 +306,7 @@ priv fn TextLetters.one(mut l: TextLetters, given: u32, owner: u32) {
     c = if c == 0x24ff || c == 0x1f10c { '0' } else { c }
     if is_no_letter(c) {
         l.apart = true
+        l.near = l.near && !(c <= 32 || c == 0xa0 || c >= 0x2000 && c <= 0x200a || c == 0x202f || c == 0x205f || c == 0x3000)
         l.signs |= sign_kind(c) | (if c == '<' { SIGN_FILLER } else { 0 })
         l.fillers = l.fillers || c == '<'
         l.blanks = if c == 32 || c == 0xa0 { l.blanks + 1 } else { 0 }
@@ -336,7 +342,9 @@ priv fn TextLetters.push(mut l: TextLetters, c: u32, owner: u32, begins: bool) {
     l.owners.push(owner)
     l.starts.push(begins)
     l.marks.push(l.signs)
+    l.nears.push(l.near && l.codes.len() > 1)
     l.signs = 0
+    l.near = true
 }
 
 @inline(never)
@@ -345,6 +353,8 @@ pub fn TextLetters.clear(mut l: TextLetters) {
     l.owners.clear()
     l.starts.clear()
     l.marks.clear()
+    l.nears.clear()
+    l.near = false
     l.signs = 0
     l.blanks = 0
     l.last = LETTER_NONE
@@ -409,10 +419,10 @@ pub struct WantedText {
     borders: Vec<bool> = []
     /// Which of its letters were given as capitals.
     capitals: Vec<bool> = []
-    /// Of a number: what stands before each of its figures.
-    signs: Vec<u16> = []
-    /// The same of an amount or another short number, which goes only whole, with its signs where they belong.
-    strict: Vec<u16> = []
+    /// Of a number: the ways in which the list writes it, each with what stands before each of its figures.
+    ways: Vec<Vec<u16>> = []
+    /// It is an amount or another short number, which goes only whole, with its signs where they belong.
+    strict: bool = false
     /// Nothing is looked for by it: it counts places of another text.
     counts_only: bool = false
 }
@@ -505,6 +515,15 @@ pub fn Wanted.add(mut w: Wanted, text: [u8], label: str, keep: u64) -> bool {
     for k in others {
         let i = k.to_u64()
         if w.texts[i].letters == l.codes && w.texts[i].keep >= keep {
+            if w.texts[i].ways.len() > 0 {
+                // `1,250` and `12,50` have the same figures
+                let way = l.way_of(0, n)
+                if !w.texts[i].ways.contains(way) {
+                    w.texts[i].strict = w.texts[i].strict && is_amount(way)
+                    w.texts[i].anywhere = n >= LONG_NUMBER && !w.texts[i].strict
+                    w.texts[i].ways.push(way)
+                }
+            }
             w.texts[i].head.push(head)
             w.texts[i].tail.push(tail)
             w.known.insert(whole, others)
@@ -536,66 +555,134 @@ pub fn Wanted.add(mut w: Wanted, text: [u8], label: str, keep: u64) -> bool {
     list.push(index)
     w.starts.insert(key, list)
     w.lengths[first] = true
-    let strict = if figures == n && is_amount(l.marks, n) { l.marks.clone() } else { [] }
-    w.texts.push(WantedText { signs: if figures == n { l.marks.clone() } else { [] }, strict: strict.clone(), letters: std.mem.take(mut l.codes), anywhere: figures == n && n >= LONG_NUMBER && strict.len() == 0, label: label.clone(), keep: if keep < n { keep } else { 0 }, head, tail, borders: std.mem.take(mut l.starts), capitals })
+    let ways: Vec<Vec<u16>> = if figures == n { [l.way_of(0, n)] } else { [] }
+    let strict = figures == n && is_amount(ways[0])
+    w.texts.push(WantedText { ways, strict, letters: std.mem.take(mut l.codes), anywhere: figures == n && n >= LONG_NUMBER && !strict, label: label.clone(), keep: if keep < n { keep } else { 0 }, head, tail, borders: std.mem.take(mut l.starts), capitals })
     true
 }
 
 /// Whether a number is one of few figures or an amount, as `12.50` and `1,250,000.00`: its figures stand everywhere, and only the whole of it is meant.
-priv fn is_amount(marks: Vec<u16>, n: u64) -> bool {
+priv fn is_amount(way: Vec<u16>) -> bool {
     let commas: u64 = 0
     let stops: u64 = 0
     let others: u64 = 0
-    for k in 1..n {
-        commas += if marks[k] & SIGN_COMMA != 0 { 1 } else { 0 }
-        stops += if marks[k] & SIGN_STOP != 0 { 1 } else { 0 }
-        others += if marks[k] & (SIGN_HYPHEN | SIGN_COLON | SIGN_ELSE | SIGN_QUOTE) != 0 { 1 } else { 0 }
+    for m in way {
+        commas += if m & SIGN_COMMA != 0 { 1 } else { 0 }
+        stops += if m & SIGN_STOP != 0 { 1 } else { 0 }
+        others += if m & (SIGN_HYPHEN | SIGN_COLON | SIGN_ELSE | SIGN_QUOTE) != 0 { 1 } else { 0 }
     }
     // three points are those of a date or a telephone
-    n < LONG_NUMBER || others == 0 && (commas > 0 || stops == 1) && n < 16
+    way.len() < LONG_NUMBER || others == 0 && (commas > 0 || stops == 1) && way.len() < 16
 }
 
 const NUMBER_SIGNS: u16 = 14 | 48 | 2048
 
-/// Whether some figures of a page are parted as those of a short number or an amount are: `12.50` is neither `12 | 50` in two cells nor `1250`.
+/// How the figures from `i` on are written, `n` of them: for each what signs stand before it, and `SIGN_APART` for a blank or a gap; nothing for the first.
+@inline(never)
+priv fn TextLetters.way_of(l: TextLetters, i: u64, n: u64) -> Vec<u16> {
+    let out: Vec<u16> = [0]
+    for k in i + 1..i + n {
+        out.push(l.sign_between(k))
+    }
+    out
+}
+
+/// What stands before a figure: its signs, and `SIGN_APART` with the size of a blank or a gap. Letters that reach over each other are near.
+priv fn TextLetters.sign_between(l: TextLetters, k: u64) -> u16 {
+    if l.is_near(k) { l.signs_at(k) & NUMBER_SIGNS } else { l.signs_at(k) & (NUMBER_SIGNS | SIGN_WIDE | SIGN_LINE) | SIGN_APART }
+}
+
+/// Whether neither a blank nor a gap stands before a letter. Another string of the page that goes on right there is none.
+priv fn TextLetters.is_near(l: TextLetters, i: u64) -> bool {
+    i < l.nears.len() && l.nears[i]
+}
+
+/// Whether the figures from `i` on are written in one of the ways of a text, sign for sign and blank for blank.
+priv fn TextLetters.is_as_written(l: TextLetters, i: u64, ways: Vec<Vec<u16>>) -> bool {
+    for w in ways {
+        let same = for k in 1..w.len() {
+            if w[k] != l.sign_between(i + k) {
+                break false
+            }
+        } else {
+            true
+        }
+        if same {
+            return true
+        }
+    }
+    false
+}
+
+/// The same for `m` of its figures from `at` on.
+pub fn WantedText.has_way(t: WantedText, l: TextLetters, i: u64, at: u64, m: u64) -> bool {
+    let here = l.way_of(i, m)
+    for w in t.ways {
+        let same = for k in 1..m {
+            if w[at + k] != here[k] {
+                break false
+            }
+        } else {
+            true
+        }
+        if same {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether some figures of a page are parted as those of a short number or an amount can be: `12.50` is neither `12 | 50` in two cells nor `1250`.
 @inline(never)
 priv fn TextLetters.is_parted_as(l: TextLetters, i: u64, given: Vec<u16>) -> bool {
     let n = given.len()
+    let here = l.way_of(i, n)
     let signs = false
+    let same = true
+    let each = true
     for k in 1..n {
         signs = signs || given[k] & NUMBER_SIGNS != 0
+        same = same && here[k] & NUMBER_SIGNS == given[k] & NUMBER_SIGNS
+        each = each && here[k] & SIGN_APART != 0
     }
-    // one figure in each box of a form
-    let boxes = !signs && n >= 4 && (for k in 1..n {
-        if l.signs_at(i + k) & SIGN_APART == 0 {
-            break false
-        }
-    } else {
-        true
-    })
-    for k in 1..(if boxes { 0 } else { n }) {
-        let m = l.signs_at(i + k)
+    if each && same && (signs || n >= 4) {
+        // one figure in each box of a form, or spaced
+        return true
+    }
+    let point = SIGN_COMMA | SIGN_STOP
+    for k in 1..n {
         let own = given[k] & NUMBER_SIGNS
-        let sign = m & NUMBER_SIGNS
+        let sign = here[k] & NUMBER_SIGNS
         // three figures behind it, and no more: the sign of thousands can be another one or none
         let to = k + 1
-        while to < n && given[to] & SIGN_APART == 0 && l.signs_at(i + to) & SIGN_APART == 0 {
+        while to < n && given[to] == 0 && here[to] == 0 {
             to += 1
         }
-        let thousands = to == k + 3 && own & ~(SIGN_COMMA | SIGN_STOP) == 0 && sign & ~(SIGN_COMMA | SIGN_STOP) == 0
-        if m & (SIGN_WIDE | SIGN_LINE) != 0 && (own == 0 || sign == 0) {
+        let thousands = to == k + 3 && own & ~point == 0 && sign & ~point == 0
+        if here[k] & (SIGN_WIDE | SIGN_LINE) != 0 && given[k] & SIGN_APART == 0 && (own == 0 || sign == 0) {
             return false
         }
-        let point = SIGN_COMMA | SIGN_STOP
         if own & point != 0 && sign & ~point != 0 {
             // `(1,3,7) 12` is no `7,12`
             return false
         }
-        if own != 0 && sign == 0 && !thousands || own == 0 && given[k] & SIGN_APART == 0 && m & SIGN_APART != 0 && !thousands {
+        // two figures can stand a little apart without a blank or a sign between them
+        let gap = here[k] == SIGN_APART && l.owners[i + k].to_u64() == l.owners[i + k - 1].to_u64() + 1
+        if own != 0 && sign == 0 && !thousands || given[k] == 0 && here[k] != 0 && !thousands && !gap {
             return false
         }
     }
     true
+}
+
+/// Whether a number can be parted before its figure `p` by the end of a line, where one of these signs stands: with its own sign, or in a long one without.
+pub fn WantedText.can_part(t: WantedText, p: u64, sign: u16) -> bool {
+    for w in t.ways {
+        if if w[p] & NUMBER_SIGNS == 0 { w.len() > 6 } else { w[p] & sign != 0 } {
+            return true
+        }
+    }
+    t.ways.len() == 0
 }
 
 /// Some letters as one number.
@@ -832,31 +919,59 @@ priv fn TextLetters.goes_on_as_number(l: TextLetters, i: u64, to: u64) -> bool {
     l.is_joined_at(to) || l.is_joined_at(i)
 }
 
-/// Whether nothing stands before the letter at `i`, or only the point or the comma of a number with figures on both sides.
+/// Whether two figures at `i` and before it are of one number: nothing stands between them, or only a point or a comma. Of `1,3,7` they are not, where more
+/// commas stand than one and not three figures between them.
+@inline(never)
 pub fn TextLetters.is_joined_at(l: TextLetters, i: u64) -> bool {
-    if i == 0 || i >= l.codes.len() || l.codes[i] == 0 || l.codes[i - 1] == 0 {
+    if i == 0 || i >= l.codes.len() || !l.is_near(i) || !is_figure(l.codes[i]) || !is_figure(l.codes[i - 1]) || l.signs_at(i) & NUMBER_SIGNS & ~(SIGN_COMMA | SIGN_STOP) != 0 {
         return false
     }
-    let m = l.signs_at(i)
-    if m & ~LETTER_IS_LARGE == 0 {
+    if l.signs_at(i) & SIGN_COMMA == 0 {
         return true
     }
-    // one sign and no blank: `12, 13` are two numbers
-    if m & (SIGN_WIDE | SIGN_ELSE | SIGN_COLON | SIGN_QUOTE) != 0 || !is_figure(l.codes[i]) || !is_figure(l.codes[i - 1]) || l.owners[i].to_u64() != l.owners[i - 1].to_u64() + 2 {
-        return false
+    // all that hangs together around it
+    let a = i
+    while a > 0 && i - a < 40 && l.is_near(a) && is_figure(l.codes[a - 1]) && l.signs_at(a) & NUMBER_SIGNS & ~SIGN_COMMA == 0 {
+        a -= 1
     }
-    if m & SIGN_STOP != 0 {
-        return m & SIGN_COMMA == 0
-    }
-    if m & SIGN_COMMA == 0 {
-        return false
-    }
-    // a comma parts thousands: three figures and no more
-    let k = i
-    while k < l.codes.len() && is_figure(l.codes[k]) && k < i + 4 && (k == i || !l.starts[k]) {
+    let commas: u64 = 0
+    let thousands = true
+    let since: u64 = 1
+    let k = a + 1
+    while k < l.codes.len() && k < i + 40 && l.is_near(k) && is_figure(l.codes[k]) && l.signs_at(k) & NUMBER_SIGNS & ~SIGN_COMMA == 0 {
+        if l.signs_at(k) & SIGN_COMMA != 0 {
+            thousands = thousands && (commas == 0 || since == 3)
+            commas += 1
+            since = 0
+        }
+        since += 1
         k += 1
     }
-    k == i + 3
+    commas < 2 || thousands && since == 3
+}
+
+priv fn same_figures(codes: Vec<u32>, i: u64, letters: Vec<u32>) -> bool {
+    for k in 0..letters.len() {
+        if codes[i + k] != letters[k] {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether something stands right before the letter at `i`, without a sign.
+priv fn TextLetters.is_touched(l: TextLetters, i: u64) -> bool {
+    i > 0 && i < l.codes.len() && l.signs_at(i) & ~LETTER_IS_LARGE == 0
+}
+
+/// Whether a run of letters in data that is no text says one of the texts.
+@inline(never)
+pub fn Wanted.is_in_data(w: Wanted, run: [u8]) -> bool {
+    let l = TextLetters { raw: true }
+    l.add(run, 0)
+    let found = false
+    w.each(l) { _a, _b, _which => found = true }
+    found
 }
 
 /// Calls `each` with every place in `l` where a wanted text stands: from, to, and which.
@@ -922,12 +1037,14 @@ priv fn Wanted.each_given(w: Wanted, l: TextLetters, inside: bool, each: (u64, u
                 if to > n {
                     continue
                 }
-                let whole = t.anywhere || l.starts[i] && (to == n || l.starts[to])
+                // a number that stands there just as the list writes it, and is no part of a longer one, goes whatever stands beside it
+                let plain = t.ways.len() > 0 && !inside && !l.is_joined_at(i) && !l.is_joined_at(to) && same_figures(l.codes, i, t.letters) && l.is_as_written(i, t.ways) && !(l.raw && t.strict && (l.is_touched(i) || l.is_touched(to)))
+                let whole = plain || t.anywhere || l.starts[i] && (to == n || l.starts[to])
                 if whole && to < n && !l.starts[to] && w.people_of.contains(index) {
                     // `Vexmoor, Quillon` is no Quil
                     whole = false
                 }
-                if whole && (t.letters.len() < SHORT_NUMBER || t.strict.len() > 0) && l.goes_on_as_number(i, to) {
+                if whole && !plain && (t.letters.len() < SHORT_NUMBER || t.strict) && (l.goes_on_as_number(i, to) || l.raw && (l.is_touched(i) || l.is_touched(to))) {
                     whole = false
                 }
                 if whole && inside || !whole && !(inside || w.loose) || !whole && t.letters.len() < 3 {
@@ -944,7 +1061,7 @@ priv fn Wanted.each_given(w: Wanted, l: TextLetters, inside: bool, each: (u64, u
                 if same && !whole && to < n && l.codes[to] >= 0x1161 && l.codes[to] <= 0x11ff {
                     continue
                 }
-                if same && t.strict.len() == t.letters.len() && !l.is_parted_as(i, t.strict) {
+                if same && !plain && t.strict && !(for w in t.ways { if l.is_parted_as(i, w) { break true } } else { false }) {
                     continue
                 }
                 if same && whole && !inside && w.name_forms.contains(index) && (!t.turned && (l.is_of_another(i, to) || l.has_comma_and_line(i, to)) || l.is_over_piece(i, to)) {
@@ -999,8 +1116,9 @@ pub fn Wanted.each_cut(w: Wanted, page: PageContent, order: Vec<u32>, l: TextLet
             }
             // the longest beginning that ends where a string does, and not where a word of the text would
             while p >= LEAST_CUT && p < t.letters.len() {
-                // `30,000` is no `300,000` that was cut off, but another number
-                if t.strict.len() == 0 && t.borders.len() == t.letters.len() && !t.borders[p] && (t.is_more_than_a_word(p) || t.is_more_than_a_word(t.letters.len())) && (i + p == n || l.starts[i + p]) && ends_string(page, order, l.owners[i + p - 1].to_u64()) && !(w.apart && has_letter_behind(page, order, l.owners[i + p - 1].to_u64())) {
+                // `30,000` is no `300,000` that was cut off, but another number, and neither is `15,450` the beginning of
+                // `1545-0074`, or `5/31/202` that of `5/31/2024` where a 6 follows
+                if !t.strict && (t.ways.len() == 0 || !l.is_joined_at(i) && !l.is_joined_at(i + p) && t.has_way(l, i, 0, p)) && t.borders.len() == t.letters.len() && !t.borders[p] && (t.is_more_than_a_word(p) || t.is_more_than_a_word(t.letters.len())) && (i + p == n || l.starts[i + p]) && ends_string(page, order, l.owners[i + p - 1].to_u64()) && !(w.apart && has_letter_behind(page, order, l.owners[i + p - 1].to_u64())) {
                     each(i, i + p, index.to_u64(), t.is_more_than_a_word(p) && p.to_f64() >= CUT_SHARE * t.letters.len().to_f64())
                     break
                 }
@@ -2129,6 +2247,7 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
             continue
         }
         let c = page.chars[i.to_u64()]
+        l.near = l.near && have
         if have && sits_on(page, before, i.to_u64()) {
             // a sign on the letter before it, for which some files give that letter once more
             continue
@@ -2148,10 +2267,12 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
                 // their boxes overlap, and are as high as they are long and wide together
                 let (dx, dy) = step_between(last, c)
                 l.apart = l.apart || dx * dx + dy * dy > 0.5625
+                l.near = l.near && dx * dx + dy * dy <= 0.5625
                 // scans that lean have a string for each word, and a narrow blank behind a narrow letter is no longer than a letter
                 l.apart = l.apart || show_of(page, before) != show_of(page, i.to_u64()) && in_a_string(page, before) && in_a_string(page, i.to_u64())
             } else if c.direction != last.direction || std.f64.abs(b.2 - a.2) > SAME_LINE * em_of(c) || b.0 - a.1 > em_of(c) / 6.0 || a.1 - b.0 > OVERLAP * em_of(c) {
                 l.apart = true
+                l.near = l.near && c.direction == last.direction && std.f64.abs(b.2 - a.2) <= SAME_LINE * em_of(c) && b.0 - a.1 <= em_of(c) / 6.0 && b.0 > a.0
                 let far = c.direction != last.direction || std.f64.abs(b.2 - a.2) > SAME_LINE * em_of(c) || b.0 - a.1 > WIDE_SPACE * em_of(c) || a.1 - b.0 > OVERLAP * em_of(c)
                 l.signs |= if far { SIGN_WIDE } else { 0 }
                 let down = (b.2 - a.2) / std.f64.max(em_of(c), 0.1)
@@ -2179,6 +2300,7 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
                 // a narrow blank counts where the letters before it stand close
                 let gap = (b.0 - a.1) / std.f64.max(em_of(c), 0.1)
                 l.apart = l.apart || gap > NARROW_BLANK && gap > usual + NARROW_BLANK
+                l.near = l.near && !(gap > NARROW_BLANK && gap > usual + NARROW_BLANK)
                 // another string can be another text, however close it begins: that of the next column, where this one fills its own to
                 // the edge, or a label behind it. TextLetters shown one by one never end just there. In doubt it is one: what is
                 // looked for is found all the same when it goes on over such a place.
@@ -2833,7 +2955,7 @@ const END_LINES: u64 = 9
 const MOST_SKIPPED: u64 = 3
 
 pub fn TextLetters.again(l: TextLetters) -> TextLetters {
-    TextLetters { codes: l.codes.clone(), owners: l.owners.clone(), starts: l.starts.clone(), marks: l.marks.clone() }
+    TextLetters { codes: l.codes.clone(), owners: l.owners.clone(), starts: l.starts.clone(), marks: l.marks.clone(), nears: l.nears.clone() }
 }
 
 /// Adds another reading of the same page.
@@ -3086,6 +3208,7 @@ pub fn TextLetters.append(mut l: TextLetters, line: TextLetters) {
         let own: u16 = if k < line.marks.len() { line.marks[k] } else { 0 }
         // with what stood behind the last letter, such as the comma of `Vexmoor,`
         l.signs = own | (if k == 0 && l.codes.len() > 0 { l.signs | SIGN_APART | SIGN_WIDE | SIGN_TURN | SIGN_LINE } else { 0 })
+        l.near = k > 0 && line.is_near(k)
         l.push(line.codes[k], line.owners[k], line.starts[k] || k == 0)
     }
     l.signs = line.signs
