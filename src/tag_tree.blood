@@ -170,3 +170,57 @@ pub fn tree_faults(t: TreeCount, pages: u64, unmarked: Vec<u64>) -> Vec<str> {
     }
     out
 }
+
+/// The descriptions that the maker of a file gave to its figures, by the page and the number of the marks under them.
+@inline(never)
+pub fn Tagger.keep_words(mut g: Tagger, mut doc: Document) {
+    let root = doc.get(doc.catalog(), "StructTreeRoot")
+    let seen: Map<u32, bool> = []
+    // the element, the page that it names, and its description from 1
+    let stack: Vec<(u32, u64, u64)> = [(doc.objs.lookup(root, "K"), 0u64, 0u64)]
+    let count: u64 = 0
+    while stack.try_pop() is .Some(at) {
+        let node = doc.objs.node(at.0)
+        if node.kind == .Ref {
+            if seen.contains(node.a) {
+                continue
+            }
+            seen.insert(node.a, true)
+        }
+        let one = doc.resolve(at.0)
+        if doc.objs.kind(one) == .Int {
+            let id = doc.objs.int(one) ?? -1
+            if at.2 != 0 && id >= 0 {
+                g.old_words.insert(at.1 << 32 | id.to_u64(), at.2 - 1)
+            }
+            continue
+        }
+        if doc.objs.kind(one) == .Array {
+            for k in 0..doc.objs.array_len(one) {
+                stack.push((doc.objs.item(one, k), at.1, at.2))
+            }
+            continue
+        }
+        count += 1
+        if doc.objs.dict_of(one) == 0 || count > MOST_ELEMENTS || !doc.spend(FIELD_WORK) {
+            continue
+        }
+        let page = doc.objs.node(doc.objs.lookup(one, "Pg"))
+        let on = if page.kind == .Ref { page.a.to_u64() } else { at.1 }
+        let words = at.2
+        let mark = doc.objs.lookup(one, "MCID")
+        if mark != 0 {
+            stack.push((mark, on, words))
+            continue
+        }
+        let said = text_up_to(doc.objs.bytes(doc.get(one, "Alt")), 10_000).trim()
+        if said.len() > 0 {
+            g.old_list.push((said, false))
+            words = g.old_list.len()
+        }
+        let kids = doc.objs.lookup(one, "K")
+        if kids != 0 {
+            stack.push((kids, on, words))
+        }
+    }
+}

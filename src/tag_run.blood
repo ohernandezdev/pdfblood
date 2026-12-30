@@ -30,6 +30,10 @@ pub struct Tagger {
     places: Places = Places {}
     writes: bool
     replaces: bool
+    /// What the maker of the file had written for pictures, and whether it found its place again; by the page and the number of the old mark.
+    old_words: Map<u64, u64> = []
+    old_list: Vec<(str, bool)> = []
+    old_page: u64 = 0
     /// Words with a hyphen inside, as the pages so far write them.
     compounds: Map<u64, bool> = []
     /// The file as one number, and its pictures by the number of their object.
@@ -141,6 +145,9 @@ pub fn Plan.write_tagged(p: Plan, o: EditOptions, mut s: Source, place: Destinat
     where_to.stdout = where_to.stdout || !writes
     let file = p.begin_file(where_to)?
     let g = Tagger { m: html.TagMaker.new(0), next_key: s.tree.pages.len().to_u32(), answers, form: read_form(mut s.doc, s.tree), writes, replaces: o.anew.tag.replaces, sum }
+    if g.replaces {
+        g.keep_words(mut s.doc)
+    }
     let _ = g.m.add(0, html.TagNode { role: .Document, parent: 0 })
     if g.form.fields.len() > 0 {
         s.doc.keeps_steps = false
@@ -293,6 +300,7 @@ pub fn Tagger.page(mut g: Tagger, mut s: Source, mut w: PdfWriter, move given: P
     let .Some(t) = std.mem.replace(mut d.trace, .None) else { return }
     let number = index + 1
     let info = s.tree.pages[index]
+    g.old_page = info.num.to_u64()
     g.uses.count(t, number)
     let b = PageBuild.new(t.steps.len())
     for i in 0..t.steps.len() {
@@ -332,7 +340,13 @@ pub fn Tagger.page(mut g: Tagger, mut s: Source, mut w: PdfWriter, move given: P
             shapes.push(if t.turn == 0 { a.box } else { turned_box(a.box, t.turn, if t.turn == 2 { t.width } else { t.height }, if t.turn == 2 { t.height } else { t.width }) })
         }
     }
-    for f in find_figures(t.steps, t.looks, tables, shapes, t.box, g.replaces) {
+    let told: Vec<u64> = Vec.filled(t.steps.len(), 0u64)
+    for i in 0..t.steps.len() {
+        if t.steps[i].old != 0 && g.old_words.lookup(g.old_page << 32 | (t.steps[i].old - 1).to_u64()) is .Some(place) {
+            told[i] = place + 1
+        }
+    }
+    for f in find_figures(t.steps, t.looks, tables, shapes, t.box, g.replaces, told) {
         let one = f.clone()
         one.key = s.doc.sum_of_figure(t, one, mut g.pictures)
         // what comes again on other pages at the same place is told once
@@ -534,6 +548,17 @@ pub fn Tagger.ask(mut g: Tagger, mut b: PageBuild, mut doc: Document, t: PageTra
         let answer = g.answers.find(g.number, number, if list[i].1 { b.figures[k].shown } else { b.notes[k].box }, sum)
         if list[i].1 {
             let e = b.figures[k].element.to_u64()
+            if answer is .None {
+                // what the maker of the file had written for it
+                for step in b.figures[k].steps {
+                    let old = t.steps[(step - 1).to_u64()].old
+                    if old != 0 && g.old_words.lookup(g.old_page << 32 | (old - 1).to_u64()) is .Some(place) {
+                        answer = .Some(g.old_list[place].0.clone())
+                        g.old_list[place].1 = true
+                        break
+                    }
+                }
+            }
             if answer is .Some(words) {
                 if words.len() > 0 {
                     b.elements[e].node.alt = g.m.word(words)
@@ -1013,7 +1038,7 @@ pub fn Tagger.close(mut g: Tagger, mut s: Source, mut w: PdfWriter, mut r: Outco
     }
     let made = Renewed {}
     g.tell(mut made, title, title_from, lang, lang_from, passes)
-    if !passes || g.answers.list.any({ a => !a.used }) || g.answers.refused.len() > 0 {
+    if !passes || g.answers.list.any({ a => !a.used }) || g.answers.refused.len() > 0 || g.old_list.any({ d => !d.1 }) {
         r.status = 6
     }
     made

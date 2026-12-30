@@ -61,6 +61,8 @@ pub struct ContentStep {
     /// Of a picture, its object; of a form, the visit that it begins; of marked content, what becomes of it. Of text, with which string of its array it begins: an
     /// array with wide gaps in it is a step for each part.
     inner: u32 = 0
+    /// The number of the mark of the file itself that it stands in, from 1; 0 for none.
+    old: u32 = 0
     /// Of text: how it is set, as its place in `PageContent.sets` from 1; 0 when that is not known.
     set: u32 = 0
     /// Of a path: how many of its parts are curves or slanted lines, and how many parts it has.
@@ -138,6 +140,9 @@ pub fn Interpreter.note_step(mut it: Interpreter, d: [u8], start: u64, at: u64, 
             inner = it.kept_mark(d, start, at, b == 'D', floor, mut doc, resources, mut page)
         } else if a == 'E' && b == 'M' {
             kind = STEP_CLOSE
+            if it.numbers.len() > 0 && it.numbers[it.numbers.len() - 1].0 == it.marks {
+                it.numbers.truncate(it.numbers.len() - 1)
+            }
             if it.beside.len() > 0 && it.beside[it.beside.len() - 1] == it.marks {
                 it.beside.truncate(it.beside.len() - 1)
             }
@@ -151,7 +156,7 @@ pub fn Interpreter.note_step(mut it: Interpreter, d: [u8], start: u64, at: u64, 
         from = std.num.min(from, it.path_at.to_u64())
         it.path_at = NO_PATH
     }
-    let step = ContentStep { kind, visit: it.reading, from: from.to_u32(), to: end.to_u32(), inner, aside: it.beside.len() > 0, marked: it.marks > 0 }
+    let step = ContentStep { kind, visit: it.reading, from: from.to_u32(), to: end.to_u32(), inner, aside: it.beside.len() > 0, marked: it.marks > 0, old: if it.numbers.len() > 0 { it.numbers[it.numbers.len() - 1].1 } else { 0 } }
     // `"` sets the spacing itself, after this
     if kind == STEP_TEXT && it.state.has_font && it.state.named != 0 && !(n == 1 && a == '"') {
         let now = TextSet { font: it.state.named, face: it.state.font, size: it.state.size, spacing: it.state.spacing, render: if it.state.patterned || it.state.render != 0 && it.state.render != 3 { it.state.render } else { 255 } }
@@ -222,6 +227,10 @@ priv fn Interpreter.kept_mark(mut it: Interpreter, d: [u8], start: u64, at: u64,
             let p = Parser.new(from)
             list = p.value(d[..at], mut doc.objs)
         }
+    }
+    if doc.get_int(list, "MCID") is .Some(id) && id >= 0 && id < 100_000_000 {
+        // `open_mark` has not counted it yet
+        it.numbers.push((it.marks + 1, id.to_u32() + 1))
     }
     let said: Vec<u8> = []
     for key in ["ActualText", "Alt", "E"] {

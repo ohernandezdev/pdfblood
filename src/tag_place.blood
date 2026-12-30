@@ -91,10 +91,36 @@ priv fn set_keys(mut out: Vec<TagFigure>, page: Box4) {
     }
 }
 
+/// A figure for each description that the maker gave.
+@inline(never)
+priv fn add_described(mut out: Vec<TagFigure>, steps: Vec<ContentStep>, page: Box4, told: Vec<u64>) {
+    let places: Map<u64, u64> = []
+    for i in 0..steps.len() {
+        let s = steps[i]
+        if told[i] == 0 || !(s.kind == STEP_IMAGE || s.kind == STEP_SHADE || s.kind == STEP_PATH && shows(s.paint)) {
+            continue
+        }
+        let b = Box4 { x0: std.f64.max(s.box.x0, page.x0), y0: std.f64.max(s.box.y0, page.y0), x1: std.f64.min(s.box.x1, page.x1), y1: std.f64.min(s.box.y1, page.y1) }
+        if b.x1 < b.x0 || b.y1 < b.y0 {
+            continue
+        }
+        let f = places.lookup(told[i]) ?? out.len()
+        if f == out.len() {
+            places.insert(told[i], f)
+            out.push(TagFigure { box: b, shown: b, steps: [], drawing: true, key: 0 })
+        }
+        out[f].box = union_of(out[f].box, b)
+        out[f].shown = out[f].box
+        out[f].steps.push(i.to_u32() + 1)
+        out[f].drawing = out[f].drawing && s.kind != STEP_IMAGE
+    }
+}
+
 /// Finds the pictures and drawings of a page. `tables` are the boxes of its tables, whose rules and grounds are no drawings; `page` is the
 /// box of the page, and `letters` are where letters are drawn as shapes. Boxes are those of the page as it is read. `plain` tells that the file's own marks for decoration do not count.
+/// `told` is by step the description, from 1, that the maker of the file gave to what it draws: what has one is a figure, however simple.
 @inline(never)
-pub fn find_figures(steps: Vec<ContentStep>, looks: Vec<StepLook>, tables: Vec<Box4>, letters: Vec<Box4>, page: Box4, plain: bool) -> Vec<TagFigure> {
+pub fn find_figures(steps: Vec<ContentStep>, looks: Vec<StepLook>, tables: Vec<Box4>, letters: Vec<Box4>, page: Box4, plain: bool, told: Vec<u64>) -> Vec<TagFigure> {
     let sums = letter_sums(looks, page)
     let whole = std.f64.max(area_of(page), 1.0)
     let (width, height) = (std.f64.max(page.x1 - page.x0, 1.0), std.f64.max(page.y1 - page.y0, 1.0))
@@ -105,7 +131,7 @@ pub fn find_figures(steps: Vec<ContentStep>, looks: Vec<StepLook>, tables: Vec<B
     for i in 0..steps.len() {
         let s = steps[i]
         let picture = s.kind == STEP_IMAGE
-        if !(picture || s.kind == STEP_SHADE || s.kind == STEP_PATH && shows(s.paint)) || s.aside && !plain {
+        if !(picture || s.kind == STEP_SHADE || s.kind == STEP_PATH && shows(s.paint)) || s.aside && !plain || told[i] != 0 {
             continue
         }
         let b = Box4 { x0: std.f64.max(s.box.x0, page.x0), y0: std.f64.max(s.box.y0, page.y0), x1: std.f64.min(s.box.x1, page.x1), y1: std.f64.min(s.box.y1, page.y1) }
@@ -148,7 +174,10 @@ pub fn find_figures(steps: Vec<ContentStep>, looks: Vec<StepLook>, tables: Vec<B
         marks[r1 * w + c0] -= 1
     }
     if taken.len() == 0 {
-        return []
+        let only: Vec<TagFigure> = []
+        add_described(mut only, steps, page, told)
+        set_keys(mut only, page)
+        return only
     }
     for r in 0..PLACE_ROWS + 1 {
         for c in 1..w {
@@ -263,6 +292,7 @@ pub fn find_figures(steps: Vec<ContentStep>, looks: Vec<StepLook>, tables: Vec<B
         }
     }
     out = out.filter { f => f.steps.len() > 0 }
+    add_described(mut out, steps, page, told)
     set_keys(mut out, page)
     out
 }

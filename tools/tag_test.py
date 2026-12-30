@@ -653,6 +653,13 @@ def tags_there():
     check("a sound file is copied", r.returncode == 0 and (WORK / "same.pdf").read_bytes() == (WORK / "page.pdf").read_bytes() and j["tagged"] and j["wrong"] == [] and j["tags"]["tables"] == 1, (r, j))
     t, j = tagged("page.pdf", "--replace")
     check("--replace makes new ones", j["checker"] == "passes" and [j["tags"][k] for k in ("headings", "paragraphs", "lists", "tables")] == [1, 2, 1, 1], (t.line, j))
+    # what the maker said of the pictures stays with them
+    (WORK / "alt.html").write_text("<!DOCTYPE html><html lang=en><title>Pictures</title><h1>Two of them</h1><p>Some text for the page, which is as long as a line of it or longer, so that it is taken for a paragraph.</p><img alt='A red boat' width=200 height=100 src='data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"100\"><path d=\"M0 0C50 90 90 10 200 100L0 100Z\" fill=\"red\"/></svg>'><p>And some more of the text, which is as long as a line of it or longer, so that it is taken for a paragraph.</p>")
+    check("from-html with a picture", run("from-html", "alt.html", "-o", "alt.pdf", "--pdf-ua").returncode == 0)
+    r = run("tag", "alt.pdf")
+    check("a sound file is not told to have its tags made anew", b"--replace" not in r.stdout + r.stderr, r)
+    t, j = tagged("alt.pdf", "--replace")
+    check("--replace keeps the description", "Figure[A red boat]" in t.line and (j["descriptions_kept"], j["descriptions_lost"]) == (1, 0) and j["open"] == [], (t.line, j))
     check("the claim is there", b"<pdfuaid:part>1</pdfuaid:part>" in t.pdf[t.pdf.root["Metadata"]].data())
     text = prose(700)[0]
     file("empty.pdf", text, root="/MarkInfo<</Marked true>>/StructTreeRoot{s}", more={"s": ("<</Type/StructTreeRoot>>",)})
