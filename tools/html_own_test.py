@@ -712,6 +712,16 @@ def main():
             r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=("<!DOCTYPE html><meta charset=utf-8>" + boxes % (rules, plain)).encode())
             told.append((r.returncode, sorted(r.stderr.splitlines())))
         check("containers: characters that no font has", told[0][0] == 6 and len(told[0][1]) == 2 and told[0] == told[1] == told[2], told)
+        # a container of a given size is as high as it is without its content, which is there to be put in its middle all the same
+        for how in ("center", "end"):
+            pair = [places(f"<style>@page{{size:600px 800px;margin:0}}body{{margin:0}}p{{margin:0}}div{{height:400px;padding:10px;align-content:{how};{kind}}}</style><div><p>one<p>two</div>after") for kind in ("container-type:size", "")]
+            check(f"align-content: {how} in a container", pair[0] == pair[1] and pair[0]["one"][1] > 150, pair)
+        # upright text needs the room of its lines and not of their length
+        upright = "<style>@page{size:400px 600px;margin:0}body{margin:0}div{position:absolute;right:4px;top:20px;writing-mode:%s}</style><p>word<div>as long as the page is wide and a good deal longer than that, all in one line</div>"
+        plain = places("<style>@page{size:400px 600px;margin:0}body{margin:0}</style><p>word")
+        for mode in ("vertical-rl", "vertical-lr", "sideways-lr"):
+            found = places(upright % mode)
+            check(f"a page with {mode} keeps its size", found["word"] == plain["word"], (found["word"], plain["word"]))
         # a header and a footer from HTML: on every page, over what stands there, with its number and in its size
         (folder / "h.html").write_text("<div class='q' style='font-size:10px'>H <b class=pageNumber>x</b>/<b class='z totalPages'></b> <i class=title></i> <i class=date></i> <img src=no.png></div><div>")
         (folder / "f.html").write_text("<style>.q{color:red}</style><p style='font-size:12px;width:100%;text-align:right'>F<a href='https://example.com/a'>oot</a> &amp; <span class=pageNumber></span></p>")
