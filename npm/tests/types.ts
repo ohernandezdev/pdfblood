@@ -118,8 +118,11 @@ export async function forms (): Promise<void> {
   // @ts-expect-error a value of a value
   await fillForm('a.pdf', { name: { first: 'Ada' } })
   await fromHtml({ file: 'a.html' }, { allow: ['x', new URL('file:///y')], margin: '1cm' })
+  await fromHtml('<p>', { scale: 0.8, header: '<b class="title"></b>', footer: '<b class="pageNumber"></b>' })
+  // @ts-expect-error a number
+  await fromHtml('<p>', { scale: '80%' })
   // @ts-expect-error there is no such option
-  await fromHtml('<p>', { scale: 2 })
+  await fromHtml('<p>', { zoom: 2 })
 }
 
 export function errors (error: unknown): Message[] {
