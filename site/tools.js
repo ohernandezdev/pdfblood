@@ -60,9 +60,12 @@ async function offlinePages() {
   if (!('serviceWorker' in navigator)) return false
   try {
     await navigator.serviceWorker.register('/sw.js')
-    await navigator.serviceWorker.ready
+    const registration = await navigator.serviceWorker.ready
     if (!navigator.serviceWorker.controller) {
-      await new Promise(resolve => navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true }))
+      await new Promise(resolve => {
+        navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true })
+        registration.active.postMessage('claim')
+      })
     }
     return true
   } catch { return false }

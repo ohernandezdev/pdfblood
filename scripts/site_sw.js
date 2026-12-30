@@ -23,6 +23,13 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
   }
   await self.clients.claim()
 })()))
+// A navigation from the home page can finish between activation and claim.
+// In that case the new document asks the active worker to claim it again.
+self.addEventListener('message', event => {
+  if (event.data === 'claim' && event.origin === self.location.origin) {
+    event.waitUntil(self.clients.claim())
+  }
+})
 self.addEventListener('fetch', event => {
   const request = event.request
   const url = new URL(request.url)
