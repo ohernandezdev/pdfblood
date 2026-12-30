@@ -114,6 +114,9 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         query.add_lines(read_whole(query.text_file)?.view_of())?
     }
     let listed = read_list(query.texts, typed)
+    let given_texts = query.texts.len()
+    // for the texts behind those that were given: which find each is of
+    let of_finds: Vec<u64> = []
     let given: Option<GivenFindings> = .None
     if what.from.len() > 0 {
         given = .Some(read_findings(read_whole(what.from)?.view_of())?)
@@ -169,6 +172,15 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     let removed: Vec<str> = []
     // the place in the list as it was given
     let numbers: Vec<u64> = []
+    // the texts that finds stand for go the way of a list, wherever else they stand: who means one place only has --area
+    if given is .Some(g) {
+        for one in texts_of_finds(mut doc, tree, g.list) {
+            query.texts.push(one.0.clone())
+            listed.push(one.1.clone())
+            of_finds.push(one.2)
+        }
+    }
+    let rows: Vec<u64> = []
     for k in 0..query.texts.len() {
         if listed[k].heading {
             continue
@@ -179,19 +191,20 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
             fail PdfError.new(.Usage, "a text to remove has no letters or figures")
         }
         // the proof calls a text by its number, never by what it says
-        let _ = same.add(std.bytes.of_str(text).view_of(), "#${k + 1}", 0)
+        let _ = same.add(std.bytes.of_str(text).view_of(), number_label(if k < given_texts { k } else { OF_FINDS + of_finds[k - given_texts] }), 0)
         removed.push(text.clone())
         if wanted.texts.len() > before {
-            numbers.push(k)
+            rows.push(k)
+            numbers.push(if k < given_texts { k } else { OF_FINDS + of_finds[k - given_texts] })
         }
     }
     // `Roe, Jane` is Jane Roe in every list of names; found so, it counts for the text that was given
     let turned: Vec<(u64, u64)> = []
     let spelled = Wanted {}
     let turned_forms: Vec<str> = []
-    let given_texts = wanted.texts.len()
-    for k in 0..given_texts {
-        let l = listed[numbers[k]]
+    let known_texts = wanted.texts.len()
+    for k in 0..known_texts {
+        let l = listed[rows[k]]
         // the lines of a passport, and the same in other places, which is told
         for p in l.people {
             for t in [p.with_surname_first(true), p.with_surname_first(false)] {
@@ -201,7 +214,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
                 }
                 let (new, other) = (wanted.texts.len(), same.texts.len())
                 let _ = wanted.add(std.bytes.of_str(plain).view_of(), word, 0)
-                let _ = same.add(std.bytes.of_str(plain).view_of(), "#${numbers[k] + 1}", 0)
+                let _ = same.add(std.bytes.of_str(plain).view_of(), number_label(numbers[k]), 0)
                 if wanted.texts.len() > new && same.texts.len() > other {
                     wanted.texts[new].machine = true
                     same.texts[other].machine = true
@@ -214,16 +227,16 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
                 let _ = spelled.add(std.bytes.of_str(plain).view_of(), "", 0)
             }
         }
-        let plain = plain_spelling(query.texts[numbers[k]])
+        let plain = plain_spelling(query.texts[rows[k]])
         if plain.len() > 0 {
             let _ = spelled.add(std.bytes.of_str(plain).view_of(), "", 0)
         }
-        for t in misread_numbers(query.texts[numbers[k]]) {
+        for t in misread_numbers(query.texts[rows[k]]) {
             let _ = spelled.add(std.bytes.of_str(t).view_of(), "", 0)
         }
         let nothing: Vec<str> = []
         let none: Vec<str> = []
-        let _ = same.add_listed(l, k, "#${numbers[k] + 1}", 0, mut nothing, mut none)
+        let _ = same.add_listed(l, k, number_label(numbers[k]), 0, mut nothing, mut none)
         for other in wanted.add_listed(l, k, word, query.keep_last ?? 0, mut removed, mut turned_forms) {
             if other != k {
                 turned.push((k, other))
@@ -232,13 +245,13 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     }
     if what.everywhere {
         // a surname alone, and longer words with it
-        for k in 0..given_texts {
-            for p in listed[numbers[k]].people {
+        for k in 0..known_texts {
+            for p in listed[rows[k]].people {
                 let last = p.last.clone()
                 if last.char_count() >= 3 {
                     let bytes = std.bytes.of_str(last)
                     if wanted.add(bytes.view_of(), word, 0) {
-                        let _ = same.add(bytes.view_of(), "#${numbers[k] + 1}", 0)
+                        let _ = same.add(bytes.view_of(), number_label(numbers[k]), 0)
                         removed.push(last)
                     }
                 }
@@ -586,6 +599,33 @@ priv fn RedactOutcome.tell_rest(mut r: RedactOutcome, proof: ProofResult) {
     }
 }
 
+/// Numbers from here on are those of finds in a list of finds, and below it those of texts in the order given.
+const OF_FINDS: u64 = 0x100000000
+
+priv fn number_label(number: u64) -> str {
+    if number >= OF_FINDS { "@${number - OF_FINDS + 1}" } else { "#${number + 1}" }
+}
+
+/// `number 3, 7 in the order given`, or the numbers of finds.
+@inline(never)
+priv fn numbered_words(which: Vec<u64>) -> str {
+    let texts: Vec<u64> = []
+    let finds: Vec<u64> = []
+    for k in which {
+        if k >= OF_FINDS {
+            finds.push(k - OF_FINDS)
+        } else {
+            texts.push(k)
+        }
+    }
+    let out: str = if texts.len() > 0 { "number ${numbers_text(texts)} in the order given" } else { "" }
+    if finds.len() > 0 {
+        out.push(if out.len() > 0 { ", and " } else { "" })
+        out.push("find number ${numbers_text(finds)} of the list of finds")
+    }
+    out
+}
+
 /// Texts from this number on are names that a rule found, and no texts of the user's.
 const FOUND_BY_RULE: u64 = 0x40000000
 
@@ -600,7 +640,7 @@ priv fn add_source(source: u64, numbers: Vec<u64>, mut which: Vec<u64>, mut foun
 }
 
 priv fn in_the_order(which: Vec<u64>) -> str {
-    if which.len() == 0 { "" } else { ": number ${numbers_text(which)} in the order given" }
+    if which.len() == 0 { "" } else { ": ${numbered_words(which)}" }
 }
 
 /// Says which names can be somebody of the list and stayed: nobody but a person can tell.
@@ -770,6 +810,8 @@ priv fn refusal(proof: ProofResult, texts: Wanted) -> str {
         let label = texts.texts[p.0].label
         if label.starts_with("#") {
             what = "text number ${label[1..]} in the order given"
+        } else if label.starts_with("@") {
+            what = "find number ${label[1..]} of the list of finds"
         } else if label.len() > 0 {
             what = "a find of the type $label"
         }
@@ -994,12 +1036,12 @@ priv fn RedactOutcome.tell_redaction(mut r: RedactOutcome, m: Redactor, proof: P
         }
     }
     if placed.len() > 0 {
-        r.tell_count("warning", "", placed.len(), "name was", "names were", " found in addresses, links or names of files only, where ${if placed.len() == 1 { "it was" } else { "they were" }} taken out, and nowhere by ${if placed.len() == 1 { "itself" } else { "themselves" }}: number ${numbers_text(placed)} in the order given; the paper may write ${if placed.len() == 1 { "it" } else { "them" }} in another way")
+        r.tell_count("warning", "", placed.len(), "name was", "names were", " found in addresses, links or names of files only, where ${if placed.len() == 1 { "it was" } else { "they were" }} taken out, and nowhere by ${if placed.len() == 1 { "itself" } else { "themselves" }}: ${numbered_words(placed)}; the paper may write ${if placed.len() == 1 { "it" } else { "them" }} in another way")
     }
     if missing.len() > 0 && missing.len() == texts {
         r.tell("warning", "", if texts == 1 { "the text to remove was found nowhere in the file" } else { "none of the $texts texts to remove was found in the file" })
     } else if missing.len() > 0 {
-        r.tell_count("warning", "", missing.len(), "text of $texts to remove was", "texts of $texts to remove were", " found nowhere: number ${numbers_text(missing)} in the order given")
+        r.tell_count("warning", "", missing.len(), "text of $texts to remove was", "texts of $texts to remove were", " found nowhere: ${numbered_words(missing)}")
     }
     if proof.inside > 0 {
         r.tell_count("warning", "", proof.inside, "longer word holds", "longer words hold", " a removed text or a name of it, as a plural does, on ${page_words(proof.inside_on.view_of())}; --everywhere takes out those with the text or the surname")

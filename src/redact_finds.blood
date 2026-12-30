@@ -57,17 +57,109 @@ priv fn goes_everywhere(kind: u8, value: str, all: bool) -> bool {
     known >= 6 && (kind <= PII_DEVICE || kind == PII_PHONE || kind == PII_FAX || kind == PII_EMAIL || kind == PII_MAC || all && (kind == PII_BIRTH || kind == PII_ADDRESS || kind == PII_URL || kind == PII_IP))
 }
 
+/// The texts of finds of the type `text`, each once and read as a line of a list, with the number of its find. A list of finds does not say its values:
+/// they are read again where they stand.
+@inline(never)
+pub fn texts_of_finds(mut doc: Document, tree: PageTree, list: Vec<Finding>) -> Vec<(str, ListedText, u64)> {
+    let out: Vec<(str, ListedText, u64)> = []
+    let known: Map<u64, bool> = []
+    let reader = FindReader {}
+    for k in 0..list.len() {
+        let f = list[k]
+        if f.kind != PII_TEXT || f.repeats {
+            continue
+        }
+        let value = reader.value_of(mut doc, tree, f).0
+        let key = letters_key(value)
+        if has_letters(value) && !known.contains(key) && out.len() < MOST_TEXTS {
+            known.insert(key, true)
+            for one in read_list([value.clone()], 1) {
+                out.push((value.clone(), one.clone(), k))
+            }
+        }
+    }
+    out
+}
+
+priv fn has_letters(text: str) -> bool {
+    let l = TextLetters {}
+    l.add(std.bytes.of_str(text).view_of(), 0)
+    l.codes.len() > 1
+}
+
+/// Reads what a find of a list stands for, one page at a time.
+priv struct FindReader {
+    store: FontStore = FontStore.new()
+    read: Option<(u64, PageContent)> = Option.None
+}
+
+/// The value of a find, and for one outside the letters of a page the whole text that it is a part of.
+@inline(never)
+priv fn FindReader.value_of(mut r: FindReader, mut doc: Document, tree: PageTree, f: Finding) -> (str, Option<str>) {
+    let value = f.value.clone()
+    if f.place == IN_PAGE {
+        if value.len() == 0 && f.page < tree.pages.len() {
+            if !(r.read is .Some(p) && p.0 == f.page) {
+                r.read = .Some((f.page, read_page(mut doc, mut r.store, tree.pages[f.page])))
+            }
+            if r.read is .Some(p) {
+                value = text_in_boxes(p.1, f.boxes)
+            }
+        }
+        return (value, .None)
+    }
+    if f.place == IN_METADATA || f.place == IN_ATTACHMENT || f.place == IN_SCRIPT {
+        return (value, .None)
+    }
+    let text: Option<str> = .None
+    if f.path.starts_with("/Contents/") && f.page < tree.pages.len() {
+        // what the content of a page says its letters read
+        let page = read_page(mut doc, mut r.store, tree.pages[f.page])
+        let spoken: Vec<FileText> = []
+        spoken_texts(page, tree.pages[f.page], f.page, mut spoken)
+        for t in spoken {
+            if t.path == f.path {
+                text = .Some(t.text.clone())
+            }
+        }
+    } else {
+        text = text_by_path(mut doc, f.object, f.path)
+    }
+    if text is .Some(t) && value.len() == 0 {
+        let k: u64 = 0
+        for c in t.chars() {
+            for s in f.spans {
+                if k >= s.0 && k < s.1 {
+                    value.push_char(c)
+                }
+            }
+            k += 1
+        }
+    }
+    (value, text)
+}
+
+/// What stands in some boxes, in the order in which it is read: a name of a script from the right is drawn from the left by many programs.
 @inline(never)
 priv fn text_in_boxes(page: PageContent, boxes: Vec<Box4>) -> str {
     let out: Vec<u8> = []
     for b in boxes {
+        let within: Vec<u32> = []
+        let turned = false
         for i in 0..page.chars.len() {
             let c = page.chars[i]
             let x = (c.x0 + c.x1) * 0.5
             let y = (c.top + c.bottom) * 0.5
             if x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1 {
-                out.push_bytes(char_text(page, i))
+                within.push(i.to_u32())
+                turned = turned || is_turned(page, c)
             }
+        }
+        if turned {
+            within = from_the_right(page, line_runs_of(page.chars.view_of(), within).members)
+        }
+        for i in within {
+            out.push_bytes(char_text(page, i.to_u64()))
         }
         out.push(' ')
     }
@@ -141,8 +233,7 @@ priv fn names_with_more(list: Vec<Finding>) -> Map<u64, bool> {
 /// `doubtful` are places that stay: a value that stands in one of them goes only where a find says. `all` is false for finds
 /// that the user chose.
 pub fn take_finds(mut doc: Document, tree: PageTree, list: Vec<Finding>, doubtful: Vec<Finding>, all: bool, word: str, mut wanted: Wanted, mut removed: Vec<str>, mut kinds: Vec<str>, mut what: Removal, mut names: Vec<RuleName>) fails { PdfError } {
-    let store = FontStore.new()
-    let read: Option<(u64, PageContent)> = .None
+    let reader = FindReader {}
     let stays: Map<u64, bool> = []
     for d in doubtful {
         // a name of several words that a rule is sure of means that person in every place: `Quil-` and `lon Vexmoor` around a footnote
@@ -158,52 +249,16 @@ pub fn take_finds(mut doc: Document, tree: PageTree, list: Vec<Finding>, doubtfu
         if initials {
             label = f.rest.clone()
         }
-        let value = f.value.clone()
+        if f.place == IN_PAGE && f.page >= tree.pages.len() {
+            fail PdfError.new(.Usage, "the list of finds names page ${f.page + 1}; the document has ${tree.pages.len()}")
+        }
+        let (value, text) = reader.value_of(mut doc, tree, f)
         if f.place == IN_PAGE {
-            if f.page >= tree.pages.len() {
-                fail PdfError.new(.Usage, "the list of finds names page ${f.page + 1}; the document has ${tree.pages.len()}")
-            }
             for b in f.cut {
                 what.spots.push(PageSpot { page: f.page, box: b, label: label.clone(), always: initials, given: true })
             }
-            if value.len() == 0 {
-                // a list does not say its values: they are read again
-                if !(read is .Some(r) && r.0 == f.page) {
-                    read = .Some((f.page, read_page(mut doc, mut store, tree.pages[f.page])))
-                }
-                if read is .Some(r) {
-                    value = text_in_boxes(r.1, f.boxes)
-                }
-            }
-        } else if f.place != IN_METADATA && f.place != IN_ATTACHMENT && f.place != IN_SCRIPT {
-            let text: Option<str> = .None
-            if f.path.starts_with("/Contents/") && f.page < tree.pages.len() {
-                // what the content of a page says its letters read
-                let page = read_page(mut doc, mut store, tree.pages[f.page])
-                let spoken: Vec<FileText> = []
-                spoken_texts(page, tree.pages[f.page], f.page, mut spoken)
-                for t in spoken {
-                    if t.path == f.path {
-                        text = .Some(t.text.clone())
-                    }
-                }
-            } else {
-                text = text_by_path(mut doc, f.object, f.path)
-            }
-            if text is .Some(t) {
-                what.strings.push(StringSpot { text: t.clone(), spans: f.spans.clone(), label: label.clone() })
-                if value.len() == 0 {
-                    let k: u64 = 0
-                    for c in t.chars() {
-                        for s in f.spans {
-                            if k >= s.0 && k < s.1 {
-                                value.push_char(c)
-                            }
-                        }
-                        k += 1
-                    }
-                }
-            }
+        } else if text is .Some(t) {
+            what.strings.push(StringSpot { text: t.clone(), spans: f.spans.clone(), label: label.clone() })
         }
         if value.len() > 0 && goes_everywhere(f.kind, value, all) && !stays.contains(letters_key(value)) && !more.contains(letters_key(value)) {
             let keep: u64 = 0
