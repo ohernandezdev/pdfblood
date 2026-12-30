@@ -352,6 +352,19 @@ def sources_now() -> dict[str, str]:
     return {"commit": git("rev-parse", "HEAD").strip(), "loose": digest}
 
 
+def compiler_now() -> str:
+    try:
+        return subprocess.run(["blood", "--version"], cwd=ROOT, capture_output=True, text=True, env=os.environ | {"BLOOD_TOOLCHAIN": "local"}).stdout.strip()
+    except OSError:
+        return ""
+
+
+def is_pinned(compiler: str) -> bool:
+    """Whether it is the one that .blood-version names."""
+    file = ROOT / ".blood-version"
+    return not file.is_file() or f"{compiler} ".startswith(f"blood {file.read_text().strip()} ")
+
+
 def program_now() -> str:
     path = ROOT / "pdfblood"
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else ""
@@ -458,6 +471,9 @@ class Run:
         (own / "tmp").mkdir(parents=True)
         env = {k: v for k, v in os.environ.items() if k not in ("PDFBLOOD_BIN", "PDFBLOOD_BINARY", "PDFBLOOD_RUN_PREFIX", "PDFBLOOD_PASSWORD")}
         env |= {"TMPDIR": str(own / "tmp"), "PDFBLOOD_TEST_WORK": str(own), "BLOOD_JOBS": str(max(1, int(s.threads)))}
+        if self.plan["kind"] == "full":
+            # `blood test` keeps verdicts of tests whose code is the same; the whole run asks for all of them anew
+            env |= {"BLOOD_NO_VERDICT_CACHE": "1"}
         with (self.folder / f"{s.name}.log").open("wb") as log:
             command = [w for w in s.argv() if w != "{commands}"]
             if "{commands}" in s.command and self.plan["commands"]:
@@ -535,11 +551,14 @@ def verdict(folder: pathlib.Path, others: bool = False) -> int:
         print(f"FAIL  no plan in {folder}")
         return 1
     now, wrong, waits = sources_now(), [], []
-    if plan["sources"] != now:
-        wrong.append(f"the sources are others than when the plan was made: {told(plan['sources'])} then, {told(now)} now")
+    made = plan["sources"]
+    if {k: made.get(k) for k in now} != now:
+        wrong.append(f"the sources are others than when the plan was made: {told(made)} then, {told(now)} now")
+    if not is_pinned(made.get("compiler", "")):
+        wrong.append(f"run with {made.get('compiler') or 'a compiler that nobody noted'}, and not with the one that .blood-version names")
     if plan["kind"] == "full" and plan["steps"] != every_step():
         wrong.append("the plan is not that of the table")
-    programs = {}
+    programs, good = {}, 0
     for name in plan["steps"]:
         r, begun = load(folder / f"{name}.json"), load(folder / f"{name}.begun")
         if not r:
@@ -547,31 +566,35 @@ def verdict(folder: pathlib.Path, others: bool = False) -> int:
                 waits.append(name)
             else:
                 wrong.append(f"{name}: no result" + (", though it was begun" if begun else ""))
-        elif r["step"] != name or {k: r.get(k) for k in now} != plan["sources"]:
+        elif r["step"] != name or {k: r.get(k) for k in made} != made:
             wrong.append(f"{name}: from other sources, {told(r)}")
         elif r["status"] != 0:
             wrong.append(f"{name}: status {r['status']}: {r['said']}")
-        elif r["program"]:
-            programs.setdefault(r["program"], []).append(name)
+        else:
+            good += 1
+            if r["program"]:
+                programs.setdefault(r["program"], []).append(name)
     if len(programs) > 1:
         wrong.append("the program was built anew while the steps ran: " + "; ".join(f"{p[:12]} for {', '.join(n[:4])}" for p, n in programs.items()))
     for w in wrong:
         print("FAIL ", w)
     if wrong:
-        print(f"checks FAILED: {len(wrong)} of {len(plan['steps'])} steps or more; {told(now)}")
+        # a failure says nothing of the steps that have not run
+        lacks = [n for n in plan["steps"] if not load(folder / f"{n}.json")]
+        print(f"checks FAILED: {len(wrong)} reasons above; of {len(plan['steps'])} steps {good} are good" + (f", and {len(lacks)} have NOT RUN: {', '.join(lacks)}" if lacks else "") + f"; {told(made)}")
         return 1
     if waits:
         print(f"NOT FINISHED: {len(plan['steps']) - len(waits)} of {len(plan['steps'])} steps are good, and these have no result yet: {', '.join(waits)}. Go on with --share {folder.name}, or ask with --verdict {folder.name}")
         return 75
     if plan["kind"] == "full":
-        print(f"all {len(plan['steps'])} checks passed: {told(now)}" + ("" if not now["loose"] else ". A release needs them on a commit"))
+        print(f"all {len(plan['steps'])} checks passed: {told(made)}" + ("" if not now["loose"] else ". A release needs them on a commit"))
     else:
-        print(f"{len(plan['steps'])} of {len(every_step())} checks passed, chosen by {plan['why']}: {told(now)}. A release needs --full")
+        print(f"{len(plan['steps'])} of {len(every_step())} checks passed, chosen by {plan['why']}: {told(made)}. A release needs --full")
     return 0
 
 
 def told(sources: dict) -> str:
-    return sources["commit"][:12] + (f" with changes {sources['loose']}" if sources.get("loose") else "")
+    return sources["commit"][:12] + (f" with changes {sources['loose']}" if sources.get("loose") else "") + (", " + " ".join(sources["compiler"].split()[:2]) if sources.get("compiler") else "")
 
 
 def main() -> int:
@@ -612,7 +635,10 @@ def main() -> int:
             print(f"{name:12} {next(s.seconds for s in STEPS if s.name == name):4.0f} s  {reason}")
         print(f"{len(steps)} of {len(every_step())} steps" + (f"; hostile files with {commands}" if commands else ""))
         return 0
-    sources = sources_now()
+    sources = sources_now() | {"compiler": compiler_now()}
+    if not is_pinned(sources["compiler"]):
+        print(f"{sources['compiler'] or 'no blood'} is not the compiler that .blood-version names; scripts/check.sh takes it from PDFBLOOD_BLOOD_HOME", file=sys.stderr)
+        return 1
     plan = {"kind": kind, "why": why, "steps": list(steps), "commands": commands, "sources": sources}
     folder = RUNS / (a.share or "last")
     if a.share and not re.fullmatch(r"[\w.-]+", a.share):
