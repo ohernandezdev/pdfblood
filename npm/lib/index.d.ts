@@ -111,6 +111,8 @@ export type LinkMode = 'web' | 'all' | 'none'
 export interface MarkdownOptions extends TableSettings {
   /** `'web'` unless something else is given. */
   links?: LinkMode | undefined
+  /** `false` leaves out the stars of bold and italic text. */
+  emphasis?: boolean | undefined
 }
 
 export interface InspectOptions {
@@ -469,6 +471,8 @@ export interface ReadOptions extends RunOptions {
   maxBytes?: number | undefined
   /** `'web'` unless something else is given. */
   links?: LinkMode | undefined
+  /** `false` leaves out the stars of bold and italic text. */
+  emphasis?: boolean | undefined
 }
 
 /** A file as Markdown for a reader with little room, such as a coding agent: as much as fits, an outline of the rest, and the

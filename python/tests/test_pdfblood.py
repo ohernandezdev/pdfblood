@@ -165,6 +165,16 @@ class Test(unittest.TestCase):
         with pdfblood.open(samples()[0], pages=[2]) as pdf:
             self.assertNotIn("bookmarks", pdf.links())
 
+    def test_emphasis(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            page, made = pathlib.Path(folder, "page.html"), pathlib.Path(folder, "page.pdf")
+            page.write_text("<p>Here are <b>two bold</b> words and <i>some more</i> in a line of plain text that goes on.</p>", encoding="utf-8")
+            pdfblood.from_html(page, made)
+            with pdfblood.open(made) as pdf:
+                self.assertIn("**two bold** words and *some more* in", pdf.pages[0].extract_markdown())
+                for text in (pdf.pages[0].extract_markdown(emphasis=False), pdf.extract_markdown(emphasis=False)):
+                    self.assertIn("two bold words and some more in", text)
+
     def test_compat(self) -> None:
         name = case("M1-two-columns.pdf")
         with pdfblood.open(name, compat="pdfplumber") as pdf:

@@ -26,6 +26,8 @@ pub struct Char {
     font: u32
     /// `CHAR_UNSEEN` and `CHAR_WHITE`: ways a reader of the page does not see it.
     shade: u8 = 0
+    /// `FACE_BOLD` and `FACE_ITALIC`, for Markdown.
+    face: u8 = 0
     /// The link on it, as its place in `PageContent.links` from 1; 0 for none.
     link: u32 = 0
 }
@@ -194,6 +196,12 @@ pub struct PageContent {
     /// And what lets through some of it.
     tints: Vec<Covering> = []
     clip_paths: Vec<ClipPath> = []
+    /// Bold and italic characters are noted, and how many there were when the page was read.
+    faces: bool = false
+    bold: u64 = 0
+    italic: u64 = 0
+    /// Characters were taken back since, so that they have to be counted anew.
+    recount: bool = false
 }
 
 /// What something is painted with, as `Document.says` keeps it: a colour (`INK_KNOWN` and its red, green and blue; `INK_NAMED` and a number that stands for
@@ -776,6 +784,14 @@ priv fn Interpreter.glyphs(mut it: Interpreter, font: Font, m: Matrix, data: [u8
     } else {
         4
     }
+    let face: u8 = 0
+    if page.faces {
+        // How far the letters lean to the right for their height. Programs that make italics so take a fifth to a third; half and
+        // more is a shadow on the floor.
+        let lean = (m.a * m.c + m.b * m.d) / std.f64.abs(m.a * m.d - m.b * m.c)
+        face = font.face | (if s.render == 2 { FACE_BOLD } else { 0 }) | if !font.vertical && lean > 0.12 && lean < 0.5 { FACE_ITALIC } else { 0 }
+    }
+    let begun = page.chars.len()
     let g = page.geometry
     loop (at: u64 = 0) {
         if at >= data.len() {
@@ -852,6 +868,7 @@ priv fn Interpreter.glyphs(mut it: Interpreter, font: Font, m: Matrix, data: [u8
         } else {
             page.chars.push(Char {
                 shade,
+                face,
                 at: text_at.to_u32(),
                 len: (page.text.len() - text_at).to_u32(),
                 x0: box.x0,
@@ -899,6 +916,11 @@ priv fn Interpreter.glyphs(mut it: Interpreter, font: Font, m: Matrix, data: [u8
             }
         }
         continue(end)
+    }
+    if face != 0 && s.render != 3 {
+        let shown = page.chars.len() - begun
+        page.bold += if face & FACE_BOLD != 0 { shown } else { 0 }
+        page.italic += if face & FACE_ITALIC != 0 { shown } else { 0 }
     }
 }
 
@@ -1287,6 +1309,7 @@ pub fn PageContent.move_char(mut page: PageContent, from: u64, to: u64) {
 /// Takes the last characters back, with all that is kept beside them.
 @inline(never)
 pub fn PageContent.cut_chars(mut page: PageContent, from: u64) {
+    page.recount = page.recount || page.chars.len() > from
     page.chars.truncate(from)
     if page.cids.len() > from {
         page.cids.truncate(from)
@@ -2508,6 +2531,7 @@ pub fn read_page_with(mut doc: Document, mut store: FontStore, info: PageRef, tr
     let rules = doc.rules
     let geometry = page_geometry(info.media, info.rotate, rules)
     let page = PageContent.empty(geometry)
+    page.faces = doc.faces
     let broken = doc.broken_hits
     let limited = doc.limit_hits
     let it = new_interpreter(geometry.matrix, doc.limits)

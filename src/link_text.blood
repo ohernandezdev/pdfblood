@@ -2,12 +2,22 @@
 // command `links` prints.
 namespace pdfblood
 
-/// A part of a text that belongs to a link: `link` is its place in the list of the page, from 1.
+/// A part of a text that belongs to a link or is bold or italic: `link` is the place of the link in the list of the page,
+/// from 1, and 0 for none; `face` has `FACE_BOLD` and `FACE_ITALIC`.
 @derive(Copy)
 pub struct LinkSpan {
     at: u64
     len: u64
     link: u32
+    face: u8 = 0
+}
+
+/// A link in a text: its words between `from` and `end`, and its place in the list of the page, from 0.
+@derive(Copy)
+pub struct LinkPart {
+    from: u64
+    end: u64
+    link: u64
 }
 
 /// A link of a page that Markdown may have.
@@ -219,8 +229,26 @@ priv fn what_is_under(page: PageContent, areas: Vec<Box4>) -> u8 {
 // ---- Parts of words ----
 
 /// Whether a character is part of a word rather than a sign beside it. Ideographs stand for themselves.
-priv fn spells(t: [u8]) -> bool {
+pub fn spells(t: [u8]) -> bool {
     t.len() > 0 && (is_letter(t[0]) || is_digit(t[0]) || (t[0] >= 0xc3 && t[0] != 0xe2 && t[0] != 0xef && !is_cjk_lead(t)))
+}
+
+/// Where each character of a word starts in its text, and where the last one ends. Empty when the text is not made of them
+/// one after another.
+pub fn letter_starts(chars: [Char], members: [u32], pool: [u8], text: [u8]) -> Vec<u64> {
+    let starts: Vec<u64> = []
+    let next: u64 = 0
+    for m in members {
+        let c = chars[m.to_u64()]
+        let t = pool[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()]
+        if next + t.len() > text.len() || !std.bytes.eq(t, text[next..next + t.len()]) {
+            return []
+        }
+        starts.push(next)
+        next += t.len()
+    }
+    starts.push(next)
+    if next == text.len() { starts } else { [] }
 }
 
 /// Adds the parts of a word that belong to links. `links` has the link of each of its characters, `members`, and `text` is
@@ -231,19 +259,8 @@ priv fn spells(t: [u8]) -> bool {
 /// of it: it is smaller, and where a link has less than half of such letters and figures, either are looked at by themselves.
 priv fn linked_parts(chars: [Char], members: [u32], pool: [u8], mut links: Vec<u32>, text: [u8], at: u64, mut out: Vec<LinkSpan>) {
     let n = links.len()
-    // where each character starts in the text, if that is made of them one after another
-    let starts: Vec<u64> = []
-    let next: u64 = 0
-    for k in 0..n {
-        let c = chars[members[k].to_u64()]
-        let t = pool[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()]
-        if next + t.len() > text.len() || !std.bytes.eq(t, text[next..next + t.len()]) {
-            break
-        }
-        starts.push(next)
-        next += t.len()
-    }
-    if starts.len() < n || next != text.len() {
+    let starts = letter_starts(chars, members, pool, text)
+    if starts.len() == 0 {
         // written in another order, or with letters joined: the whole word goes with most of it
         let first: u32 = 0
         let same: u64 = 0
@@ -269,7 +286,6 @@ priv fn linked_parts(chars: [Char], members: [u32], pool: [u8], mut links: Vec<u
         }
         return
     }
-    starts.push(next)
     let k: u64 = 0
     while k < n {
         let end = k
@@ -337,8 +353,12 @@ priv fn linked_parts(chars: [Char], members: [u32], pool: [u8], mut links: Vec<u
     }
 }
 
-/// The same for word `w` of a list, by what `mark_links` noted.
+/// The parts of word `w` of a list that are linked, bold or italic, by what was noted when the page was read and by `mark_links`.
 pub fn word_links(chars: [Char], pool: [u8], words: WordList, w: Word, at: u64, mut out: Vec<LinkSpan>) {
+    word_spans(chars, pool, words, w, at, 0, mut out)
+}
+
+pub fn linked_word(chars: [Char], pool: [u8], words: WordList, w: Word, at: u64, mut out: Vec<LinkSpan>) {
     let any = false
     for m in w.first..w.first + w.count {
         any = any || chars[words.members[m].to_u64()].link != 0
@@ -354,7 +374,7 @@ pub fn word_links(chars: [Char], pool: [u8], words: WordList, w: Word, at: u64, 
 }
 
 /// Where the spans that reach beyond `at` start in a list in the order of the text.
-priv fn first_span(spans: Vec<LinkSpan>, at: u64) -> u64 {
+pub fn first_span(spans: Vec<LinkSpan>, at: u64) -> u64 {
     let low: u64 = 0
     let high = spans.len()
     while low < high {
@@ -375,7 +395,7 @@ pub fn copy_spans(spans: Vec<LinkSpan>, at: u64, len: u64, to: u64, mut out: Vec
         let s = spans[i]
         let from = std.num.max(s.at, at)
         let end = std.num.min(s.at + s.len, at + len)
-        out.push(LinkSpan { at: to + (from - at), len: end - from, link: s.link })
+        out.push(LinkSpan { at: to + (from - at), len: end - from, link: s.link, face: s.face })
         i += 1
     }
 }
@@ -507,8 +527,28 @@ priv fn says(text: [u8], address: [u8]) -> u8 {
     if near { SAYS_BROKEN } else { SAYS_ELSE }
 }
 
-/// Text inside the brackets of a link. Brackets in pairs do no harm there; others would end it too early, or make another one.
-priv fn push_link_text(mut out: Vec<u8>, t: [u8], cell: bool) {
+/// Puts out the stars that stand before the character at `at`, or at the end of the text there.
+priv fn push_stars(mut out: Vec<u8>, stars: Vec<Stars>, mut next: u64, at: u64) {
+    while next < stars.len() && stars[next].at <= at {
+        // a backslash before them would take the first away
+        let slashes: u64 = 0
+        while slashes < out.len() && out[out.len() - 1 - slashes] == '\\' {
+            slashes += 1
+        }
+        if slashes % 2 == 1 {
+            out.push('\\')
+        }
+        for _ in 0..stars[next].count {
+            out.push('*')
+        }
+        next += 1
+    }
+}
+
+/// Text inside the brackets of a link, from `from` to `end`. `next` counts the stars inside links that are behind. Brackets in pairs do no harm there; others would end it too early,
+/// or make another one. In a text with stars of ours its own get a backslash.
+priv fn push_link_text(mut out: Vec<u8>, pool: [u8], from: u64, end: u64, cell: bool, e: Emphasis, mut next: u64) {
+    let t = pool[from..end]
     let open: u64 = 0
     let odd = false
     for i in 0..t.len() {
@@ -523,35 +563,54 @@ priv fn push_link_text(mut out: Vec<u8>, t: [u8], cell: bool) {
         }
     }
     odd = odd || open > 0
-    for b in t {
-        if (odd && (b == '[' || b == ']' || b == '\\' || b == '`')) || (cell && b == '|') {
+    let starred = e.outer.len() + e.inner.len() > 0
+    while next < e.inner.len() && e.inner[next].at < from {
+        next += 1
+    }
+    for i in 0..t.len() {
+        let b = t[i]
+        push_stars(mut out, e.inner, mut next, from + i)
+        if (odd && (b == '[' || b == ']' || b == '\\' || b == '`')) || (cell && b == '|') || (starred && b == '*') {
             out.push('\\')
         }
         out.push(if b == '\n' { ' ' } else { b })
     }
+    push_stars(mut out, e.inner, mut next, end)
 }
 
-/// Plain text, in a cell of a table with its lines joined and its bars escaped.
-priv fn push_beside(mut out: Vec<u8>, t: [u8], cell: bool) {
-    for b in t {
-        if cell && b == '|' {
+/// Plain text, in a cell of a table with its lines joined and its bars escaped. In a text with stars of ours its own get a
+/// backslash, and so do the signs for code, between which stars would mean nothing.
+priv fn push_beside(mut out: Vec<u8>, pool: [u8], from: u64, end: u64, cell: bool, e: Emphasis, mut next: u64) {
+    let starred = e.outer.len() + e.inner.len() > 0
+    if !cell && !starred {
+        push_all(mut out, pool[from..end])
+        return
+    }
+    for i in from..end {
+        let b = pool[i]
+        push_stars(mut out, e.outer, mut next, i)
+        if (cell && b == '|') || (starred && (b == '*' || b == '`')) {
             out.push('\\')
         }
         out.push(if cell && b == '\n' { ' ' } else { b })
     }
 }
 
-priv fn push_link(mut out: Vec<u8>, text: [u8], address: [u8], cell: bool) {
-    let how = says(text, address)
-    if how == SAYS_ADDRESS {
-        push_beside(mut out, text, cell)
-        return
-    }
-    if how == SAYS_BROKEN {
-        let (from, end) = inner_part(text)
-        push_beside(mut out, text[0..from], cell)
+/// Writes the link whose words are those of `pool` from `from` to `end`, with the stars inside it.
+priv fn push_link(mut out: Vec<u8>, pool: [u8], from: u64, end: u64, address: [u8], cell: bool, e: Emphasis, mut within: u64) {
+    let how = says(pool[from..end], address)
+    if how == SAYS_ADDRESS || how == SAYS_BROKEN {
+        // an address has no stars of its own
+        let none = Emphasis {}
+        let next: u64 = 0
+        if how == SAYS_ADDRESS {
+            push_beside(mut out, pool, from, end, cell, none, mut next)
+            return
+        }
+        let (a, b) = inner_part(pool[from..end])
+        push_beside(mut out, pool, from, from + a, cell, none, mut next)
         push_all(mut out, address)
-        push_beside(mut out, text[end..], cell)
+        push_beside(mut out, pool, from + b, end, cell, none, mut next)
         return
     }
     // `!` before it would make a picture of the link, and a backslash would take its bracket away
@@ -567,7 +626,7 @@ priv fn push_link(mut out: Vec<u8>, text: [u8], address: [u8], cell: bool) {
         out.push('!')
     }
     out.push('[')
-    push_link_text(mut out, text, cell)
+    push_link_text(mut out, pool, from, end, cell, e, mut within)
     out.push(']')
     out.push('(')
     push_all(mut out, address)
@@ -592,13 +651,17 @@ pub const WRITE_TEXT: u8 = 0
 pub const WRITE_CELL: u8 = 1
 pub const WRITE_LINKS: u8 = 2
 
-/// Writes `len` bytes of `pool` from `at` with their links. `written` gets the links that are in it.
-pub fn push_linked(pool: [u8], at: u64, len: u64, spans: Vec<LinkSpan>, links: Vec<PageLink>, form: u8, mut written: Vec<bool>, mut out: Vec<u8>) {
-    let cell = form == WRITE_CELL
+/// The links of the text between `at` and `at + len`, in its order. `written` gets those that are in it.
+pub fn link_parts(pool: [u8], at: u64, len: u64, spans: Vec<LinkSpan>, links: Vec<PageLink>, mut written: Vec<bool>) -> Vec<LinkPart> {
+    let out: Vec<LinkPart> = []
     let done = at
     let stop = at + len
     let i = if links.len() == 0 { spans.len() } else { first_span(spans, at) }
     while i < spans.len() && spans[i].at < stop {
+        if spans[i].link == 0 {
+            i += 1
+            continue
+        }
         let link = spans[i].link.to_u64() - 1
         let from = std.num.max(spans[i].at, at)
         let end = std.num.min(spans[i].at + spans[i].len, stop)
@@ -606,6 +669,11 @@ pub fn push_linked(pool: [u8], at: u64, len: u64, spans: Vec<LinkSpan>, links: V
         i += 1
         // the words of one link, also over the end of a line, and two areas with one target
         while i < spans.len() && spans[i].at < stop && spans[i].at >= end {
+            if spans[i].link == 0 {
+                // bold or italic, and between two links or after one
+                i += 1
+                continue
+            }
             let other = spans[i].link.to_u64() - 1
             let one = other == link
             if !(one || std.bytes.eq(links[other].address.view_of(), links[link].address.view_of())) || !is_joint(pool[end..spans[i].at], one) {
@@ -624,22 +692,37 @@ pub fn push_linked(pool: [u8], at: u64, len: u64, spans: Vec<LinkSpan>, links: V
         if from == end || from < done {
             continue
         }
-        let before = done
         done = end
+        out.push(LinkPart { from, end, link })
+    }
+    out
+}
+
+/// Writes `len` bytes of `pool` from `at` with the links in `parts` and the stars in `e`.
+pub fn push_linked(pool: [u8], at: u64, len: u64, links: Vec<PageLink>, parts: Vec<LinkPart>, form: u8, e: Emphasis, mut out: Vec<u8>) {
+    let cell = form == WRITE_CELL
+    let done = at
+    let next: u64 = 0
+    let within: u64 = 0
+    for p in parts {
+        let address: [u8] = links[p.link].address.view_of()
         if form == WRITE_LINKS {
-            if says(pool[from..end], links[link].address.view_of()) == SAYS_ADDRESS {
+            if says(pool[p.from..p.end], address) == SAYS_ADDRESS {
                 continue
             }
             if out.len() > 0 {
                 out.push(' ')
             }
         } else {
-            push_beside(mut out, pool[before..from], cell)
+            push_beside(mut out, pool, done, p.from, cell, e, mut next)
+            push_stars(mut out, e.outer, mut next, p.from)
         }
-        push_link(mut out, pool[from..end], links[link].address.view_of(), cell)
+        done = p.end
+        push_link(mut out, pool, p.from, p.end, address, cell, e, mut within)
     }
     if form != WRITE_LINKS {
-        push_beside(mut out, pool[done..stop], cell)
+        push_beside(mut out, pool, done, at + len, cell, e, mut next)
+        push_stars(mut out, e.outer, mut next, at + len)
     }
 }
 
@@ -648,6 +731,7 @@ pub fn push_linked(pool: [u8], at: u64, len: u64, spans: Vec<LinkSpan>, links: V
 pub fn other_links(links: Vec<PageLink>, written: Vec<bool>) -> Vec<u8> {
     let out: Vec<u8> = []
     let known: Map<Vec<u8>, bool> = []
+    let within: u64 = 0
     for k in 0..links.len() {
         if written[k] {
             known.insert(links[k].address.clone(), true)
@@ -662,7 +746,7 @@ pub fn other_links(links: Vec<PageLink>, written: Vec<bool>) -> Vec<u8> {
             out.push(' ')
         }
         let text: Vec<u8> = if l.picture { std.bytes.of_str("picture") } else { l.letters.clone() }
-        push_link(mut out, text.view_of(), l.address.view_of(), false)
+        push_link(mut out, text.view_of(), 0, text.len(), l.address.view_of(), false, Emphasis {}, mut within)
     }
     out
 }

@@ -231,6 +231,18 @@ test('links', async () => {
   assert.notEqual(await pdfblood.read(name, { links: 'none' }), await pdfblood.read(name))
 })
 
+test('bold and italic', async () => {
+  const [html, name] = [path.join(folder, 'bold.html'), path.join(folder, 'bold.pdf')]
+  fs.writeFileSync(html, '<p>Here are <b>two bold</b> words and <i>some more</i> in a line of plain text that goes on.</p>')
+  command(['from-html', html, '-o', name])
+  await using_(open(name), async (pdf) => {
+    assert.match(await pdf.page(1).extractMarkdown(), /\*\*two bold\*\* words and \*some more\* in/)
+    assert.match(await pdf.page(1).extractMarkdown({ emphasis: false }), /two bold words and some more in/)
+    assert.equal(await pdf.extractMarkdown({ emphasis: false }), command(['markdown', '--no-emphasis', name]).toString())
+  })
+  assert.equal(await pdfblood.read(name, { emphasis: false }), command(['read', '--no-emphasis', name]).toString())
+})
+
 test('read', async () => {
   const name = one('A8-two-pages.pdf')
   assert.equal(await pdfblood.read(name), command(['read', name]).toString())
