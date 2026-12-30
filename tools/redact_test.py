@@ -1618,6 +1618,22 @@ def test_half_a_surname():
     both_ways("half a surname: two people", ["Ana Prado-Casas"], ("Prado",), ("Luis Vexal",))
 
 
+def test_comma_between_people():
+    """A comma behind a surname that has its first name before it stands between two people: the next first name is that of the next one."""
+    for given, line, left in (("Carlos Vexmoor-Talmoor", "Carlos Vexmoor-Talmoor, Carlos Harbor y Ana Reis", "Carlos Harbor y Ana Reis"), ("Carlos Vexmoor-Talmoor", "C. Vexmoor-Talmoor, C. Harbor, A. Reis", "C. Harbor, A. Reis"), ("Gabriel Vexmoor-Santos", "Isaac Santos, G. Harbor", "Isaac Santos, G. Harbor"),
+                              ("Carlos Vexmoor Talmoor", "Carlos Vexmoor Talmoor, Carlos Harbor y Ana Reis", "Carlos Harbor y Ana Reis"), ("Gabriel Vexmoor Santos", "Isaac Santos, G. Harbor", "Isaac Santos, G. Harbor"), ("Carlos Vexmoor", "Carlos Vexmoor, Carlos Harbor, Ana Reis", "Carlos Harbor, Ana Reis"),
+                              ("Gabriel Santos", "Isaac Santos, Gabriel Harbor, Ana Reis", "Isaac Santos, Gabriel Harbor, Ana Reis"), ("Gabriel Santos", "I. Santos, G. Harbor and A. Reis", "I. Santos, G. Harbor and A. Reis"), ("Gabriel Santos", "Isaac Santos, G.", "Isaac Santos, G.")):
+        paper([(72, 700, 11, f"It was signed by {given} there."), (72, 660, 11, line)])
+        r = run("redact", "one.pdf", "-o", "one.out.pdf", "--force", "--text", given)
+        text = run("text", "one.out.pdf").stdout.decode()
+        check(f"a comma between people: {given}, {line}", r.returncode in (0, 6) and left in text and text.count(given.split()[-1].split("-")[-1]) == left.count(given.split()[-1].split("-")[-1]), (r.returncode, text, r.stderr))
+    # and hers: the surname first, also behind a title, a word of the language, a letter of a list, and a double surname
+    for given, line in (("Quillon Vexmoor", "Vexmoor, Quillon"), ("Quillon Vexmoor", "Seen: Vexmoor, Quillon and Ana Reis"), ("Quillon Vexmoor", "Mr. Vexmoor, Quillon"), ("Quillon Vexmoor", "Patient Vexmoor, Quillon"), ("Quillon Vexmoor", "A. Vexmoor, Quillon"), ("Quillon Vexmoor", "Ana Reis, Vexmoor, Quillon"),
+                        ("Carlos Vexmoor-Talmoor", "Vexmoor-Talmoor, Carlos"), ("Carlos Vexmoor Talmoor", "Vexmoor Talmoor, Carlos")):
+        paper([(72, 700, 11, f"It was signed by {given} there."), (72, 660, 11, line)])
+        both_ways(f"a comma of hers: {line}", [given], ("moor", given.split()[0]))
+
+
 def test_names_with_a_hyphen():
     """A surname with a hyphen is one and also two, with every kind of dash on the list, and a first name too."""
     for dash in ("-", "\u2010", "\u2011", "\u2013", "\u2212", "\u00ad"):

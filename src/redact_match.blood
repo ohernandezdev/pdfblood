@@ -632,7 +632,12 @@ pub fn Wanted.each_name(w: Wanted, l: TextLetters, each: (u8, u64, u64, u64) -> 
         }
         if large && p.side_behind(l, b) is .Some(s) {
             let first = l.first_behind(b, p)
-            if p.halves.len() == 0 && l.is_second_half(i) && !p.has_part_before(l, i) {
+            let between = w.parts_people(p, l, i, b, s.to)
+            if between == COMMA_OF_OTHERS {
+                // `Carlos Vexmoor, Carlos Harbor and Ana Reis`: the second first name is that of the next one
+            } else if between == COMMA_IN_DOUBT {
+                doubt = if doubt is .None { .Some((DOUBT_PART, i, s.to)) } else { doubt }
+            } else if p.halves.len() == 0 && l.is_second_half(i) && !p.has_part_before(l, i) {
                 // `Brown-Smith A` is no Anna Smith
                 doubt = .Some((DOUBT_PART, i, s.to))
             } else if p.are_two(l, i, first) {
@@ -734,6 +739,54 @@ pub fn Wanted.is_half_of_other(w: Wanted, p: Person, l: TextLetters, i: u64, b: 
         }
     }
     false
+}
+
+const COMMA_OF_HER: u8 = 0
+const COMMA_OF_OTHERS: u8 = 1
+const COMMA_IN_DOUBT: u8 = 2
+
+/// Whether the comma behind a surname, from `i` to `b`, stands between two people and not before the first name of this one, which would end at `to`: when a first name or
+/// an initial stands right before the surname already. In doubt where the word before it is in no list of names.
+@inline(never)
+priv fn Wanted.parts_people(w: Wanted, p: Person, l: TextLetters, i: u64, b: u64, to: u64) -> u8 {
+    let n = l.codes.len()
+    if b >= n || l.signs_at(b) & SIGN_COMMA == 0 {
+        return COMMA_OF_HER
+    }
+    // back over the rest of the surname
+    let a = i
+    for _ in 0..3 {
+        if a == 0 || l.codes[a - 1] == 0 || !(l.is_only_blank(a) || l.is_dash_before(a)) {
+            break
+        }
+        let c = l.word_before(a)
+        let own = for word in p.parts { if word.len() == a - c && l.has_at(c, word) { break true } } else { p.has_word(l, c, a) }
+        if !own || p.first_start(l, a) is .Some(_) {
+            break
+        }
+        a = c
+    }
+    if a == 0 || l.codes[a - 1] == 0 || is_figure(l.codes[a - 1]) || l.signs_at(a) & (SIGN_COMMA | SIGN_COLON | SIGN_QUOTE | SIGN_ELSE | SIGN_HYPHEN | SIGN_WIDE | SIGN_LINE | SIGN_PIECE | SIGN_COLUMN) != 0 && l.signs_at(a) & SIGN_TURN == 0 {
+        return COMMA_OF_HER
+    }
+    let c = l.word_before(a)
+    if !l.is_large_at(c) || l.word_in(c, a, SURNAME_TITLES) || l.word_in(c, a, PERSON_TITLES) {
+        return COMMA_OF_HER
+    }
+    if p.first_start(l, a) is .Some(_) {
+        return COMMA_OF_OTHERS
+    }
+    // whether another surname stands behind that first name or initial; behind `G.` any word with a capital is one
+    let next = to < n && l.codes[to] != 0 && l.signs_at(to) & (SIGN_COMMA | SIGN_COLON | SIGN_QUOTE | SIGN_ELSE | SIGN_WIDE | SIGN_PIECE) == 0 && l.word_end(to) - to > 1 && (w.is_surname_like(l, to, l.word_end(to)) || l.word_end(b) == b + 1 && l.is_large_at(to) && !is_figure(l.codes[to]) && !l.word_in(to, l.word_end(to), PERSON_ENDINGS))
+    if a - c == 1 {
+        // but `A. Vexmoor, Quillon` can be the first of a list with letters
+        let begins = c == 0 || l.codes[c - 1] == 0 || l.signs_at(c) & SIGN_LINE != 0 && l.signs_at(c) & SIGN_TURN == 0
+        return if !begins || next { COMMA_OF_OTHERS } else { COMMA_OF_HER }
+    }
+    if !w.is_surely_given(l, c, a) || l.signs_at(a) & SIGN_STOP != 0 {
+        return COMMA_OF_HER
+    }
+    if next || l.is_known_word(c, false) { COMMA_OF_OTHERS } else { COMMA_IN_DOUBT }
 }
 
 /// Whether a name that would begin at `i` is the second half of somebody else's surname: `Jones A` in `Brown-Jones A` at the end of a line.
