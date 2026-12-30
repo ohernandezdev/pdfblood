@@ -371,6 +371,8 @@ pub fn Carried.spread(mut c: Carried, x: PiiLexicon, page: PiiPage, mut hits: Ve
 
 priv fn Carried.spread_over(mut c: Carried, x: PiiLexicon, s: PiiSheet, cells: bool, mut found: Vec<PiiHit>, mut origins: Map<u64, u64>) {
     let n = s.tokens.len()
+    // the first and the last word of the row with dashes that was looked at last
+    let row: (u64, u64) = (0, 0)
     for k in 0..s.own {
         let w = s.tok(k)
         let from = w.from.to_u64()
@@ -429,7 +431,7 @@ priv fn Carried.spread_over(mut c: Carried, x: PiiLexicon, s: PiiSheet, cells: b
                 let name = c.names[at.to_u64() - 1]
                 let first = at - 1
                 at = c.next_surname[at.to_u64() - 1]
-                if s.around(c, x, k, last, name) is .Some(h) {
+                if s.around(c, x, k, last, name, mut row) is .Some(h) {
                     if best is .None || best is .Some(b) && (h.sure > b.sure || h.sure == b.sure && h.to - h.from > b.to - b.from) {
                         best = .Some(h)
                         which = first
@@ -437,7 +439,15 @@ priv fn Carried.spread_over(mut c: Carried, x: PiiLexicon, s: PiiSheet, cells: b
                 }
             }
             if best is .Some(h) {
-                add_hit(mut found, PiiHit { from: h.from, to: h.to, kind: h.kind, sure: h.sure, how: h.how, phrase: h.phrase, cells })
+                // each word of "Roe-Lane-Roe-" gives the same row, which is one find
+                let given = false
+                for i in found.len() - std.num.min(found.len(), 4)..found.len() {
+                    let o = found[i]
+                    given = given || o.from == h.from && o.to == h.to && o.kind == h.kind && o.sure == h.sure && o.how == h.how && o.cells == cells
+                }
+                if !given {
+                    add_hit(mut found, PiiHit { from: h.from, to: h.to, kind: h.kind, sure: h.sure, how: h.how, phrase: h.phrase, cells })
+                }
                 if c.names[which.to_u64()].origin is .Some(o) {
                     origins.insert(origin_key(h.from, cells), (o.0.to_u64() << 32) | o.1.to_u64())
                 }
@@ -569,22 +579,19 @@ pub fn PiiSheet.is_hyphen(s: PiiSheet, k: u64) -> bool {
 }
 
 /// The name around its surname in words `k` to `last`: the first names before it, or after a comma.
-priv fn PiiSheet.around(s: PiiSheet, c: Carried, x: PiiLexicon, first: u64, end: u64, name: CarriedName) -> Option<PiiHit> {
+priv fn PiiSheet.around(s: PiiSheet, c: Carried, x: PiiLexicon, first: u64, end: u64, name: CarriedName, mut row: (u64, u64)) -> Option<PiiHit> {
     let n = s.tokens.len()
-    let k = first
-    let last = end
-    let w = s.tok(k)
-    // the HARBI of AL-HARBI is no word of its own
-    while k > 0 && first - k <= NAME_PIECES && s.is_hyphen(k - 1) {
+    let w = s.tok(first)
+    // the HARBI of AL-HARBI is no word of its own; a long row of such words is gone along once for all of them
+    let k = if first > row.0 && first <= row.1 { row.0 } else { first }
+    let last = if first >= row.0 && end <= row.1 { std.num.max(row.1, end) } else { end }
+    while k > 0 && s.is_hyphen(k - 1) {
         k -= 1
     }
-    while last + 1 < n && last - end <= NAME_PIECES && s.is_hyphen(last) {
+    while last + 1 < n && s.is_hyphen(last) {
         last += 1
     }
-    // so many words with dashes between them are nobody's name
-    if last - k > NAME_PIECES {
-        return .None
-    }
+    row = (k, last)
     let from = k
     let to = last
     let matched: u64 = 0

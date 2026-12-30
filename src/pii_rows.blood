@@ -726,18 +726,44 @@ pub fn PiiPage.flats_in_boxes(p: PiiPage, mut hits: Vec<PiiHit>) -> bool {
     added
 }
 
-/// Whether a sure find that is no name stands in the row of a place.
-priv fn PiiPage.has_find_beside(p: PiiPage, hits: Vec<PiiHit>, b: SmallBox) -> bool {
+/// A height as a number to sort by: thousandths of a point, and nothing below nought.
+priv fn height_key(top: f32) -> u64 {
+    (std.f64.min(std.f64.max(top.to_f64() + 1000000.0, 0.0), 10000000000.0) * 1000.0).to_u64()
+}
+
+/// How high the sure finds stand that are no names, from the top.
+priv fn PiiPage.heights_of_finds(p: PiiPage, hits: Vec<PiiHit>) -> Vec<f32> {
+    let tops: Vec<f32> = []
+    let keys: Vec<u64> = []
     for h in hits {
         if h.sure == SURE_LOW || h.kind == PII_NAME || h.kind == PII_MINOR || h.kind == PII_ADDRESS {
             continue
         }
-        let o = p.box_of(h, h.from.to_u64())
-        if std.f32.abs(o.top - b.top) < 0.5 * (b.bottom - b.top) {
-            return true
+        let top = p.box_of(h, h.from.to_u64()).top
+        add_to(mut tops, top)
+        add_to(mut keys, height_key(top))
+    }
+    let out: Vec<f32> = []
+    for i in places_by(keys) {
+        add_to(mut out, tops[i.to_u64()])
+    }
+    out
+}
+
+/// Whether one of these heights is in the row of a place.
+priv fn is_in_row(tops: Vec<f32>, b: SmallBox) -> bool {
+    let near = 0.5 * (b.bottom - b.top)
+    let low: u64 = 0
+    let high = tops.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if tops[middle] <= b.top - near {
+            low = middle + 1
+        } else {
+            high = middle
         }
     }
-    false
+    low < tops.len() && std.f32.abs(tops[low] - b.top) < near
 }
 
 /// Whether word `k` can be one more word of a name of which a part was found.
@@ -793,6 +819,7 @@ pub fn PiiPage.widen_names(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) {
         }
     }
     let more: Vec<PiiHit> = []
+    let finds = p.heights_of_finds(hits)
     for q in spans {
         let h = hits[q.0]
         let first = q.1
@@ -815,7 +842,7 @@ pub fn PiiPage.widen_names(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) {
                 }
                 let near = o.top < b.top + 1.6 * (b.bottom - b.top)
                 let alone = s.t.byte_at(s.tok(j).to.to_u64()) < ' ' || s.tok(j).to.to_u64() >= s.t.norm.len()
-                if near && alone && held[j] != 2 && s.tok(j).to - s.tok(j).from > 2 && s.may_join(x, j) && !p.has_find_beside(hits, o) {
+                if near && alone && held[j] != 2 && s.tok(j).to - s.tok(j).from > 2 && s.may_join(x, j) && !is_in_row(finds, o) {
                     more.push(PiiHit { from: s.tok(j).from, to: s.tok(j).to, kind: h.kind, sure: h.sure, how: h.how, phrase: h.phrase })
                 }
                 break
@@ -1221,6 +1248,8 @@ pub fn PiiPage.names_under_heads(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit
     let taken = p.kinds_from(hits, SURE_LOW)
     let added = false
     let heads: u64 = 0
+    // the labels by their height, once one is asked for
+    let order: Vec<u32> = []
     for l in s.labels {
         if l.kind != PII_NAME && l.kind != PII_MINOR || heads >= 24 || l.from > 0 && s.t.norm[l.from.to_u64() - 1] >= ' ' || s.t.byte_at(l.to.to_u64()) == ':' {
             continue
@@ -1228,9 +1257,31 @@ pub fn PiiPage.names_under_heads(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit
         let b = s.t.boxes[l.from.to_u64()]
         // a head of a table has others beside it
         let table = false
-        for o in s.labels {
-            let c = s.t.boxes[o.from.to_u64()]
-            table = table || std.f32.abs(c.top - b.top) < 0.6 * (b.bottom - b.top) && std.f32.abs(c.x0 - b.x0) > 4.0 * (b.bottom - b.top)
+        if order.len() == 0 {
+            let keys: Vec<u64> = []
+            for o in s.labels {
+                add_to(mut keys, height_key(s.t.boxes[o.from.to_u64()].top))
+            }
+            order = places_by(keys)
+        }
+        // the first label of its row, by height
+        let i: u64 = 0
+        let high = order.len()
+        while i < high {
+            let middle = (i + high) / 2
+            if s.t.boxes[s.labels[order[middle].to_u64()].from.to_u64()].top <= b.top - 0.6 * (b.bottom - b.top) {
+                i = middle + 1
+            } else {
+                high = middle
+            }
+        }
+        while i < order.len() && !table {
+            let c = s.t.boxes[s.labels[order[i].to_u64()].from.to_u64()]
+            if c.top >= b.top + 0.6 * (b.bottom - b.top) {
+                break
+            }
+            table = std.f32.abs(c.top - b.top) < 0.6 * (b.bottom - b.top) && std.f32.abs(c.x0 - b.x0) > 4.0 * (b.bottom - b.top)
+            i += 1
         }
         if !table {
             continue

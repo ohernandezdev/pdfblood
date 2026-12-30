@@ -1,6 +1,7 @@
 """End-to-end tests of `pii` on files built here: where values are found, what a profile lets stand, and what is shown. Every name
 and number is made up."""
 
+import collections
 import json
 import pathlib
 import re
@@ -707,6 +708,34 @@ def long_words() -> None:
         check(f"{letters:,} letters of {word}", (code in (0, 6), time.monotonic() - start < 8), (True, True))
 
 
+# of so many surnames with a stroke or a comma between them, how many the ordinary list and the guesses had when these tests were written
+LISTS = {"/": {10: (0, 8), 24: (0, 22), 25: (0, 23), 26: (0, 24), 30: (0, 27), 60: (0, 56), 200: (0, 191)}, ",": {10: (2, 10), 24: (2, 24), 25: (2, 25), 26: (7, 26), 30: (4, 30), 60: (6, 60), 200: (16, 200)}}
+
+
+def long_lists() -> None:
+    """Names joined by a sign: however many they are, each is in a find, and a row that a title or a firm breaks goes on behind it."""
+    family = "Johnson Davis Garcia Wilson Moore Taylor Lopez Pettibone Ibarra Rodriguez Martinez Hernandez Gonzalez Perez Sanchez Ramirez Torres Nguyen Flores Rivera Gomez Diaz Reyes Morales Ortiz".split()
+    given = "Robert Linda James Patricia Michael Susan Karen Nancy Betty Helen Sandra Donna Carol Ruth Sharon".split()
+
+    def seen(row: str, *args: str) -> int:
+        width = b"/MediaBox [0 0 9000 792]"
+        found = finds(save("long-list.pdf", pages(lines(*((30, 740, "Patient Name: Marisol Vandermeer"), (30, 720, "SSN: 219-09-9998"), (30, 680, row))), page=width)), *args)["findings"]
+        have = collections.Counter(w for f in found for w in re.findall(r"[A-Za-z]+", f["value"]))
+        return sum(min(n, have[w]) for w, n in collections.Counter(re.findall(r"[A-Z][a-z]+", row.split(": ")[-1])).items())
+    for count in (10, 24, 25, 26, 30, 60, 200):
+        names = [family[i % len(family)] for i in range(count)]
+        pairs = [(given[i // 2 % len(given)] if i % 2 == 0 else family[i // 2 % len(family)]) for i in range(count)]
+        for label in ("Witnesses: ", ""):
+            check(f"{count} surnames with dashes, label {label!r}", seen(label + "-".join(names)), count)
+        check(f"{count} first names and surnames with dashes", seen("-".join(pairs)), count)
+        for sign in ("/", ","):
+            have = [seen("Witnesses: " + sign.join(names), *way) for way in ((), ("--sure", "low"))]
+            check(f"{count} surnames with {sign!r}, {have}", all(h >= least for h, least in zip(have, LISTS[sign][count])), True)
+    broken = "-".join(["Mr", *family[:9], "Clinic", "Dr", *family[9:], *family, "Jr", "Linda", *family])
+    check("a row with titles and a firm in it", seen(broken) >= 68, True)
+    check("a row of titles is no name", seen("Mr-" * 60), 0)
+
+
 def speakers() -> None:
     """Names that the form of a line tells: in chats and transcripts, in rosters, over the lines of a passport, and behind numbered labels."""
     def page(name: str, *rows):
@@ -783,7 +812,7 @@ def documents() -> None:
     check("a number over three fields", [b["type"] + ":" + b["value"] for b in finds(path)["findings"] if b["in"] == "field"], ["ssn:219", "ssn:09", "ssn:9998", "name:Marisol Vandermeer"])
 
 
-for part in (layouts, profiles, elsewhere, names, documents, tables, looks, columns, halves, sentences, again, output, guesses, dumps, rows_and_boxes, exports_and_heads, types, refused, strict, long_words, speakers, nothing_lost):
+for part in (layouts, profiles, elsewhere, names, documents, tables, looks, columns, halves, sentences, again, output, guesses, dumps, rows_and_boxes, exports_and_heads, types, refused, strict, long_words, long_lists, speakers, nothing_lost):
     part()
 print("\n".join("FAILED " + f for f in failures))
 print(f"{checks} checks, {len(failures)} failed")
