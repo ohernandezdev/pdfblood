@@ -1555,6 +1555,38 @@ def test_surnames_beside_letters():
         redact(f"somebody else: {line}", "one.pdf", "one.out.pdf", "--text", "Quillon Vexmoor")
 
 
+def test_days_in_all_writings():
+    """A day of the list goes in all its writings; where the month and the day can be exchanged only what is certain goes, and the rest is told."""
+    ways = ["03/14/1961", "3/14/1961", "3/14/61", "03-14-61", "14/03/1961", "14.03.1961", "14.3.61", "1961-03-14", "1961/03/14", "March 14, 1961", "MARCH 14, 1961", "Mar. 14, 1961", "Mar 14 1961", "March 14th, 1961", "14 March 1961", "14th of March, 1961", "14-Mar-1961", "14-Mar-61", "14 de marzo de 1961", "14 marzo 1961", "marzo 14 de 1961", "03 14 1961"]
+    others = ["03/15/1961", "14/03/1962", "March 14, 1962", "March 4, 1961", "3/14/61/7", "13/14/1961", "14 March", "03/1961", "v3.14.6"]
+    lines = [f"Line {k:02} has {t} here" for k, t in enumerate(ways + others)]
+    paper([(72, 760 - 20 * k, 10, t) for k, t in enumerate(lines)])
+    for given in ("03/14/1961", "March 14, 1961", "1961-03-14", "14 de marzo de 1961", "Quillon Vexmoor (DOB 03/14/1961)", "Vexmoor, Quillon, 3/14/61", "DOB: 14.03.1961"):
+        (WORK / "one.txt").write_text(given + "\n")
+        (WORK / "one.json").write_bytes(run("pii", "one.pdf", "--text-file", "one.txt", "--types", "iban", "--json").stdout)
+        for way in ("--text-file", "one.txt"), ("--from", "one.json"):
+            redact(f"days: {given}", "one.pdf", "one.out.pdf", *way)
+            left = run("text", "one.out.pdf").stdout.decode()
+            stay = [t for t in ways if re.search(rf"has {re.escape(t)} here", left)]
+            # what the list or a find writes just so goes wherever it stands
+            gone = [t for t in others if f"has {t} here" not in left and not (t == "3/14/61/7" and ("3/14/61" in given or way[0] == "--from"))]
+            check(f"days: {given}, {way[0]}", not stay and not gone, (stay, gone))
+    # the third of April or the fourth of March
+    for given, lines, gone, told in (("03/04/1961", ["3/4/61", "03-04-1961", "March 4, 1961", "3 April 1961", "04/03/1961", "1961-03-04"], 2, True), ("March 4, 1961", ["4 March 1961", "1961-03-04", "Mar 4 1961", "03/04/1961", "04/03/1961"], 3, True),
+                                     ("04/04/1961", ["April 4, 1961", "4.4.61", "1961-04-04"], 3, False), ("03/14/1961", ["03141961", "19610314"], 1, True)):
+        paper([(72, 700 - 20 * k, 11, f"Seen {t} there") for k, t in enumerate(lines)])
+        both_ways(f"days that can be exchanged: {given}", [given], [f"Seen {t} there" for t in lines[:gone]], [f"Seen {t} there" for t in lines[gone:]], 6 if told else 0, b"the day and the month can be exchanged" if told else b"")
+
+
+def test_telephones_with_a_country():
+    """A telephone is the same with and without the code of its country."""
+    america, spain = ["(555) 010-0142", "555-010-0142", "+1 555 010 0142", "1-555-010-0142", "+1 (555) 010-0142", "001 555 010 0142"], ["612 345 678", "+34 612 345 678", "+34 612 34 56 78", "0034 612 345 678"]
+    for ways in (america, spain):
+        paper([(72, 700 - 20 * k, 11, f"Call {t} now") for k, t in enumerate(ways)] + [(72, 400, 11, "Code 555-010-0143 and 219-09-9999 stay")])
+        for given in ways:
+            both_ways(f"telephones: {given}", [given], [t.lstrip("+0") for t in ways], ("555-010-0143", "219-09-9999"))
+
+
 def test_half_a_surname():
     """A half of a surname with a hyphen goes with the first name, but never when another word is joined to it: that is somebody else, and is told."""
     dashes = ("-", "\\226", "\\227", " - ", " \\226 ", "-) Tj 0 -14 Td (")
