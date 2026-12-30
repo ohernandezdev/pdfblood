@@ -4771,6 +4771,67 @@ priv fn heading_ruled(area: Region, horizontal: Vec<Edge>, box: Box4) -> bool {
     false
 }
 
+/// Whether a region is only some rows of a table whose letters are wider than high, for their font gives them no height: its lines seem
+/// far apart then but for a few. The row next above or below, or the one after a title, has texts in the same places, with figures
+/// among them. A piece would pass for the whole, so it is not given.
+priv fn is_piece(area: Region, box: Box4, columns: u64) -> bool {
+    if columns < 4 {
+        return false
+    }
+    // its rows, by the texts of the first column: elsewhere a raised letter lifts a text
+    let left = box.x1
+    for s in area.segs {
+        let y = (s.top + s.bottom) * 0.5
+        if y >= box.y0 && y <= box.y1 && s.x1 > box.x0 {
+            left = std.f64.min(left, s.x1)
+        }
+    }
+    let tops: Vec<f64> = []
+    for s in area.segs {
+        let y = (s.top + s.bottom) * 0.5
+        if y >= box.y0 && y <= box.y1 && s.x1 > box.x0 && s.x0 < left {
+            if s.bottom - s.top >= area.atoms[s.from].advance {
+                return false
+            }
+            tops.push(s.top)
+        }
+    }
+    if tops.len() < 2 {
+        return false
+    }
+    tops.sort_by { a, b => order_of(a, b) }
+    let step: f64 = 0.0
+    for i in 1..tops.len() {
+        step = std.f64.max(step, tops[i] - tops[i - 1])
+    }
+    let (top, bottom) = (tops[0], tops[tops.len() - 1])
+    goes_on_at(area, box, top, -step, step) || goes_on_at(area, box, bottom, step, step) || goes_on_at(area, box, top, -2.0 * step, step) || goes_on_at(area, box, bottom, 2.0 * step, step)
+}
+
+/// Whether four in five of the texts of a region's outer row, at the height `top`, have another over or under them, `step` away
+/// (up when it is less than 0), and two of those are figures.
+priv fn goes_on_at(area: Region, box: Box4, top: f64, step: f64, most: f64) -> bool {
+    // as near as half a row
+    let away = std.f64.min(std.f64.abs(step), most)
+    let texts: u64 = 0
+    let met: u64 = 0
+    let figures: u64 = 0
+    for s in area.segs {
+        if std.f64.abs(s.top - top) > 0.4 * away || s.x1 <= box.x0 || s.x0 >= box.x1 || (s.top + s.bottom) * 0.5 < box.y0 || (s.top + s.bottom) * 0.5 > box.y1 {
+            continue
+        }
+        texts += 1
+        for o in area.segs {
+            if std.f64.abs(o.top - top - step) <= 0.4 * away && o.x0 < s.x1 && o.x1 > s.x0 {
+                met += 1
+                figures += if o.value { 1u64 } else { 0u64 }
+                break
+            }
+        }
+    }
+    texts >= 4 && met * 5 >= texts * 4 && figures >= 2
+}
+
 /// Whether rows found by their alignment alone are a table. Stricter: nothing drawn vouches for it.
 /// Whether most cells are items of a numbered list, which was set in several columns to save room.
 priv fn is_list_in_columns(l: Looks) -> bool {
@@ -6182,6 +6243,9 @@ priv fn tables_among(page: PageContent, words: WordList, settings: TableSettings
             continue
         }
         if is_form(ink, area, box) || is_equation(ink, area, box) || !is_open_table(looks, mine.len() > 1 || heading_ruled(area, lined.horizontal, box)) || is_contents(ink, atoms_inside(ink, box, taken), looks.cols == 2) || over && !replaces(mut found, box_of(made.view_of()), looks.rows) {
+            continue
+        }
+        if is_piece(area, box, looks.cols) {
             continue
         }
         fill_table(page, leaders, mut centres, made.view_of(), chars_of, settings, rules, mut found, mut work)?

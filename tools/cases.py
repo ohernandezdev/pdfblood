@@ -550,6 +550,7 @@ def found_table_cases() -> None:
         check(f"A28 text strategy, {what}", not json.loads(out)["pages"][0]["tables"], out)
     found("A29-notes", [["White ale 33 cl", "45,00 kr."], ["Dry beer 33 cl", "45,00 kr."], ["Light, a classic of its kind", ""], ["Rice beer 33 cl", "45,00 kr."], ["Rice beer brewed with green the", ""], ["Malt beer 33 cl", "45,00 kr."], ["Cold beer after an old recipe, on malt", ""], ["Red ale 33 cl", "45,00 kr."], ["Japanese beer with a fresh and most obliging scent of hop and lime", ""], ["Black beer 65 cl", "65,00 kr."]])
     found("A34-skewed", [["Month", "Paid", "Seen"], ["June", "222", "16"], ["July", "518", "48"]])
+    found("A36-flat")
     # code in a frame, numbered titles, the boxes of a diagram, a grid of marks, the values over bars, prose and lists in frames, and a title that runs down beside lines
     found("A25-no-tables")
     found("A17-side-bar")
