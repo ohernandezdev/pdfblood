@@ -1474,12 +1474,26 @@ def test_one_number_of_many():
     before = run("text", "amounts.pdf").stdout.decode().split()
     before.remove("18.00")
     check("one number, all others stay", sorted(left) == sorted(before), set(before) ^ set(left))
-    for given, gone, stays in (("0,49", ["0,49"], ["10,49", "0,4", "49", "0,495"]), ("11.1", ["11.1"], ["1.1", "1.11", "11", "1", "11.12"]), ("12,5", ["12,5"], ["1", "2", "5", "12", "112,5"]), ("555-0142", ["555-0142", "555 0142", "555.0142", "5550142"], ["Room 555", "Code 0142", "555-0199"]), ("4929 1234 5678 9010", ["4929-1234-5678-9010", "4929123456789010", "4929 1234 5678 9010"], ["1234", "9010"]), ("1,250.00", ["1,250.00", "1250.00"], ["11,250.00", "250.00", "1,250"]), ("300,000", ["300,000"], ["30,000", "3,000", "1,300,000"]), ("7,12", ["7,12"], ["(1,3,7) 12", "7) 12"])):
+    for given, gone, stays in (("0,49", ["0,49"], ["10,49", "0,4", "49", "0,495"]), ("11.1", ["11.1"], ["1.1", "1.11", "11", "1", "11.12"]), ("12,5", ["12,5"], ["1", "2", "5", "12", "112,5"]), ("555-0142", ["555-0142", "555 0142", "555.0142", "5550142"], ["Room 555", "Code 0142", "555-0199"]), ("4929 1234 5678 9010", ["4929-1234-5678-9010", "4929123456789010", "4929 1234 5678 9010"], ["1234", "9010"]), ("1,250.00", ["1,250.00", "1250.00"], ["11,250.00", "250.00", "1,250"]), ("300,000", ["300,000"], ["30,000", "3,000", "1,300,000"]), ("7,12", ["7,12"], ["(1,3,7) 12", "7) 12"]), ("1545-0074", ["1545-0074"], ["15,450", "15450"]), ("1,500,000,000", ["1,500,000,000"], ["15,000,000", "500,000,000"]), ("5/31/2024", ["5/31/2024"], ["5/31/2026", "5/31/202"]),
+                                ("0.33", ["0.33µF", "$0.33", "(0.33)", "0.33%", "-0.33"], ["10.33", "0.335", "0.33.1", "1,0.33"]), ("250.00", ["250.00"], ["1,250.00", "1'250.00"])):
         texts = [t for k in range(max(len(gone), len(stays))) for t in (stays[k:k + 1] + gone[k:k + 1])]
         paper([(72, 740 - 30 * i, 11, t + " here") for i, t in enumerate(texts)], name="amounts.pdf")
         redact(f"one number: {given}", "amounts.pdf", "amounts.out.pdf", "--text", given)
         left = [t.removesuffix(" here").strip() for t in run("text", "amounts.out.pdf").stdout.decode().splitlines() if t.strip()]
-        check(f"one number: {given}", [t for t in left if t and t != "here"] == stays, left)
+        # signs that only stand beside a number are no part of it
+        left = [t for t in left if t.strip("µF$()%- ") and t != "here"]
+        check(f"one number: {given}", left == stays, left)
+    # an amount beside others, whose last figure is a string by itself, and one whose figures reach over each other
+    for given, shown in (("7,723,293", "(7,723,29) Tj 41.6 0 Td (3) Tj 9 0 Td (102.6) Tj 40 0 Td (35,390,384) Tj"), ("2013", "[(2)(0)280(13)] TJ 60 0 Td (102.6) Tj 40 0 Td (35,390,384) Tj")):
+        page_doc(f"BT /H 11 Tf 72 700 Td {shown} ET").write("amounts.pdf")
+        redact(f"one number in strings: {given}", "amounts.pdf", "amounts.out.pdf", "--text", given)
+        left = run("text", "amounts.out.pdf").stdout.decode().split()
+        check(f"one number in strings: {given}", left == ["102.6", "35,390,384"], left)
+    # two of a list with the same figures, each in its own way
+    paper([(72, 740 - 30 * i, 11, t + " here") for i, t in enumerate(("1,250", "12,50", "125,0"))], name="amounts.pdf")
+    redact("the same figures", "amounts.pdf", "amounts.out.pdf", "--text", "1,250", "--text", "12,50")
+    left = run("text", "amounts.out.pdf").stdout.decode().split()
+    check("the same figures", left == ["here", "here", "125,0", "here"], left)
 
 
 def test_limits():
@@ -1713,7 +1727,7 @@ def test_lines_of_lists():
     check("lines of lists: a street, text", "Main Street is long" in run("text", "lines.out.pdf").stdout.decode())
     redact("lines of lists: a short number", "lines.pdf", "lines.out.pdf", "--text", "12")
     left = run("text", "lines.out.pdf").stdout.decode()
-    check("lines of lists: a short number, text", left.count("12") == 4 and "12.5" in left and "12A" in left and "12,000" in left and "120400" in left and ", 13 and 14" in left, left)
+    check("lines of lists: a short number, text", left.count("12") == 3 and "12.5" in left and " A and 12,000" in left and "120400" in left and ", 13 and 14" in left, left)
     # a short first name is not the beginning of another one
     page_doc(lines_of([(72, 700, "Vexmoor, Quillon was here. Quil Vexmoor too, and Vexmoor, Quil.")])).write("lines.pdf")
     redact("lines of lists: a short first name", "lines.pdf", "lines.out.pdf", "--text", "Quil Vexmoor")
