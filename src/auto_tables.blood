@@ -1441,6 +1441,18 @@ priv struct Spot {
     to: u64
 }
 
+/// Whether a band has text outside the columns of a block.
+priv fn has_text_beside(area: Region, xs: Vec<f64>, ys: Vec<f64>, b: Block, r: u64) -> bool {
+    for s in area.segs {
+        let x = (s.x0 + s.x1) * 0.5
+        let y = (s.top + s.bottom) * 0.5
+        if y >= ys[r] && y < ys[r + 1] && (x < xs[b.c0] || x >= xs[b.c1]) {
+            return true
+        }
+    }
+    false
+}
+
 /// A rule across some of the columns makes the cells beside it taller than one band. One that holds
 /// more lines than a heading would is no merged cell but a list of rows not drawn: it is cut at the
 /// bands too, where no line of it is cut.
@@ -1466,6 +1478,8 @@ priv fn cut_tall_blocks(area: Region, xs: Vec<f64>, ys: Vec<f64>, mut blocks: Ve
         let before: f64 = 0.0
         let rich: u64 = 0
         let crossed: Vec<bool> = Vec.filled(b.r1 - b.r0, false)
+        // the lines in each band
+        let in_band: Vec<u64> = Vec.filled(b.r1 - b.r0, 0u64)
         for l in area.lines {
             let any = false
             let figures: u64 = 0
@@ -1477,6 +1491,9 @@ priv fn cut_tall_blocks(area: Region, xs: Vec<f64>, ys: Vec<f64>, mut blocks: Ve
                     continue
                 }
                 if !any {
+                    for r in b.r0..b.r1 {
+                        in_band[r - b.r0] += if y >= ys[r] && y < ys[r + 1] { 1u64 } else { 0u64 }
+                    }
                     let first = area.atoms[s.from]
                     if s.value || k + 1 < l.1 && area.segs[k + 1].value && area.segs[k + 1].x1 < xs[b.c1] || before + (first.x1 - first.x0) + 0.3 * (s.bottom - s.top) < widest {
                         fresh += 1
@@ -1500,9 +1517,14 @@ priv fn cut_tall_blocks(area: Region, xs: Vec<f64>, ys: Vec<f64>, mut blocks: Ve
                 rich += 1
             }
         }
+        // one line beside each row, and none on a rule: labels. One with nothing beside it is the second line of the one above
+        let beside = lines >= 5 && fresh * 10 >= lines * 6
+        for r in 0..b.r1 - b.r0 {
+            beside = beside && !crossed[r] && in_band[r] <= 1 && (in_band[r] == 0 || has_text_beside(area, xs, ys, b, b.r0 + r))
+        }
         // the lines of one text, each filled as far as its words let it, are no list; lines with
         // several figures always are
-        if lines < 5 || (lines <= 2 * (b.r1 - b.r0) || fresh * 10 < lines * 6) && rich * 10 < lines * 7 {
+        if lines < 5 || !beside && (lines <= 2 * (b.r1 - b.r0) || fresh * 10 < lines * 6) && rich * 10 < lines * 7 {
             continue
         }
         let from = b.r0

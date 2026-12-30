@@ -702,5 +702,29 @@ def skewed() -> None:
     write("A34-skewed", p)
 
 
-for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills, bare, notes, words, drawn, parts_in_grid, halves, skewed):
+def half_drawn() -> None:
+    """Figures in a grid whose labels stand in one tall cell, a line beside each row; then a passage in such a cell, which is one text."""
+    pages = []
+    labels = ("Work of all ages", "Work, women", "Work, men", "Farms", "Building", "Trade", "Services")
+    passage = ("These rates were asked", "for in all the towns of", "the coast in the summer", "and do not hold for the", "islands, where they are", "taken once a year only.", "See the notes at the end")
+    # the fourth label takes two lines, and the row of its second has no figures
+    wrapped = ("All ages", "Women", "Men", "Farms, gardens and the", "forests", "Trade", "Services")
+    for texts in (labels, passage, wrapped):
+        p = Page()
+        p.rule(72, 700, 432, 700)
+        p.rule(72, 574, 432, 574)
+        for x in (72, 222, 292, 362, 432):
+            p.rule(x, 700, x, 574)
+        for i, t in enumerate(texts):
+            y = 700 - 18 * i
+            p.rule(222, y, 432, y)
+            p.text(76, y - 13, t)
+            if texts is not wrapped or i != 4:
+                for x, n in zip((286, 356, 426), (50 + 3 * i, 48 + 4 * i, 61 - 2 * i)):
+                    p.right(x, y - 13, f"{n}.{i}")
+        pages.append(p)
+    write("A35-half-drawn", *pages)
+
+
+for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills, bare, notes, words, drawn, parts_in_grid, halves, skewed, half_drawn):
     case()

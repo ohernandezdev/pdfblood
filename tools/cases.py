@@ -555,6 +555,13 @@ def found_table_cases() -> None:
     found("A32-parts-in-grid", [["Usual work", None, None], *usual, ["Best practice", None, None], *best], usual, best)
     found("A33-halves", [[str(i + 1), str(100 + i), str(200 + i)] for i in range(9)], [[str(i + 10), str(109 + i), str(209 + i)] for i in range(7)], [[str(i + 1), str(40 + 3 * i), str(11 + i), str(95 - 7 * i)] for i in range(9)])
     found("A34-skewed", [["Month", "Paid", "Seen"], ["June", "222", "16"], ["July", "518", "48"]])
+    figures = [[f"{50 + 3 * i}.{i}", f"{48 + 4 * i}.{i}", f"{61 - 2 * i}.{i}"] for i in range(7)]
+    passage = "These rates were asked\nfor in all the towns of\nthe coast in the summer\nand do not hold for the\nislands, where they are\ntaken once a year only.\nSee the notes at the end"
+    code, out, _ = run("A35-half-drawn", "tables", "--json")
+    half = [p["tables"] for p in json.loads(out)["pages"]]
+    check("A35 labels beside their rows", half[0] == [[[t, *f] for t, f in zip(("Work of all ages", "Work, women", "Work, men", "Farms", "Building", "Trade", "Services"), figures)]], half[0])
+    check("A35 a passage in a tall cell", half[1] == [[[passage if i == 0 else None, *f] for i, f in enumerate(figures)]], half[1])
+    check("A35 the second line of a label is no row", len(half[2]) == 1 and not any(row[0] == "forests" for row in half[2][0]), half[2])
     # code in a frame, numbered titles, the boxes of a diagram, a grid of marks, the values over bars, prose and lists in frames, and a title that runs down beside lines
     found("A25-no-tables")
     found("A17-side-bar")
