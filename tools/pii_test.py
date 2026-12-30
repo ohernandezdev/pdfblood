@@ -656,7 +656,7 @@ def strict() -> None:
                  "Normal 60-140, result 0.76-1.27, dose 500MG of Metformin on Monday.", "Quillfeather Mutual Insurance Company", "Citizen of Germany, speaks Spanish.", "Catalog no.: 88213047", "VeteransSocialSecurityNumber"):
         check(f"explained: {text[:40]}", taken((30, 660, text)), [])
     for text, want in (("The payment of Quillfeather came", ["unknown:Quillfeather"]), ("Tray 6601482 was seen", ["unknown:6601482"]), ("Code QX407 and H6010", ["unknown:QX407", "unknown:H6010"]), ("on 12/27 again", ["date:12/27"]), ("Share of 1/2", []),
-                       ("It was Mark Price then.", ["name:Mark Price"]), ("Grand Total and Price List", []), ("from maria lopez in small letters", ["name:maria lopez"]), ("3993 E Zedwick Ln Apt 303 was empty", ["address:3993 E Zedwick Ln Apt 303"]),
+                       ("It was Mark Price then.", ["name:Mark Price"]), ("Grand Total and Price List", []), ("We saw Marcus Bank there", ["unknown:Marcus"]), ("from maria lopez in small letters", ["name:maria lopez"]), ("3993 E Zedwick Ln Apt 303 was empty", ["address:3993 E Zedwick Ln Apt 303"]),
                        ("see zedwick.example/stay there", ["url:zedwick.example/stay"]), ("10 21 1951", ["date:10 21 1951"]), ("Invoice no.: 88213047", ["unknown:88213047"])):
         check(f"not explained: {text}", taken((30, 660, text)), want)
     check("a court wants no words by themselves", brief(finds(save("court.pdf", pages(lines(*person, (30, 660, "The payment 6601482 of Quillfeather came")))), "--strict", "--profile", "court"))[-1:], ["unknown:6601482"])
@@ -690,7 +690,7 @@ def nothing_lost() -> None:
     """On every page that these tests made and that has three finds of a person: each day and each number of five figures and more
     stands in the list with --sure low."""
     form = re.compile(r"(?<![\w.$,])(?:\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|[A-Z]{0,4}\d[\d-]{4,}[A-Z]{0,2})(?![\w%]|[.,]\d)")
-    lost = []
+    lost, missed = [], []
     for path in sorted(WORK.glob("*.pdf")):
         # "OWNER-TAXID 270-278" says where a field stands in its record
         if path.name == "fields-listed.pdf":
@@ -699,14 +699,18 @@ def nothing_lost() -> None:
         if not out.startswith("{"):
             continue
         found = json.loads(out)["findings"]
+        strict = json.loads(subprocess.run([str(BIN), "pii", str(path), "--json", "--show", "--strict"], capture_output=True, text=True).stdout)["findings"]
         for page in {f["page"] for f in found if f["page"]}:
             own = [f for f in found if f["page"] == page]
             if sum(f["sure"] != "low" and f["type"] in ("ssn", "birth_date", "mrn", "health_plan", "driver_license", "medicaid", "medicare") for f in own) < 3:
                 continue
+            hard = " ".join("".join(c for c in f["value"] if c.isalnum()) for f in strict if f["page"] == page)
+            missed += [(path.name, f["value"]) for f in own if f["sure"] != "low" and f["in"] == "page" and "".join(c for c in f["value"] if c.isalnum()) not in hard]
             letters = " ".join("".join(c for c in f["value"] if c.isalnum()) for f in own)
             text = subprocess.run([str(BIN), "text", str(path), "--pages", str(page)], capture_output=True, text=True).stdout
             lost += [(path.name, v) for v in form.findall(text) if sum(c.isdigit() for c in v) >= 5 and "".join(c for c in v if c.isdigit()) not in letters and "".join(c for c in v if c.isalnum()) not in letters]
     check("nothing is thrown away without a word", lost, [])
+    check("what is listed is listed with --strict too", missed, [])
 
 
 def documents() -> None:
