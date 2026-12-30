@@ -230,8 +230,11 @@ let failed = 0
     const request = Buffer.concat([number(args.length), ...args.map(part), part(''), number(1), part(name), part(data)])
     const start = engine.blood_alloc(request.length, 16) >>> 0
     new Uint8Array(memory.buffer).set(request, start)
-    const at = engine.pdfblood_run(start, request.length) >>> 0
-    const answer = Buffer.from(memory.buffer, at + 4, new DataView(memory.buffer).getUint32(at, true))
+    const given = engine.pdfblood_run(start, request.length)
+    const size = engine.pdfblood_size(given) >>> 0
+    const room = engine.blood_alloc(size, 16) >>> 0
+    if (room === 0 || engine.pdfblood_take(given, room, size) === 0) throw new Error('the module gives no answer')
+    const answer = Buffer.from(memory.buffer, room, size)
     const parts = []
     for (let from = 0; from < answer.length;) { const n = answer.readUInt32LE(from); parts.push(answer.subarray(from + 4, from + 4 + n)); from += 4 + n }
     return { status: parts[0][0], out: text(parts[1]), said: text(parts[2]), made: parts.length - 3 }
