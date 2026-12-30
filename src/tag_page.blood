@@ -9,6 +9,8 @@ pub struct StepLook {
     /// Characters that are not blank, and how many of them are bold.
     count: u32 = 0
     bold: u32 = 0
+    /// Its lines run up or down the page aslant. What is laid out of them is in no order, so that of the content holds.
+    slanted: bool = false
 }
 
 /// An annotation that has a place in the structure.
@@ -111,6 +113,7 @@ pub struct PageBuild {
     /// Words with a hyphen inside that stand in the document so far; the steps that end with the hyphen of a broken word; and those that end with
     /// one that stays, though a line ends there, and need a blank.
     compounds: Map<u64, bool> = []
+    words: Map<u64, bool> = []
     breaks: Vec<u32> = []
     kept_breaks: Vec<u32> = []
     /// What is not read aloud, and whether some text was found at no place and is read last.
@@ -124,8 +127,9 @@ pub struct PageBuild {
     rowed: u64 = 0
     /// Steps that hold text of several elements, in tables and elsewhere.
     shared: Map<u32, bool> = []
-    /// By step: the first step of the operator that it is a part of.
-    whole: Vec<u32> = []
+    /// The step that was placed last; and whether one string holds words of one element that others stand between.
+    latest: u32 = 0
+    tangled: bool = false
 }
 
 /// Language is told from this much text; more says nothing new.
@@ -211,6 +215,8 @@ pub fn PageBuild.put_step(mut b: PageBuild, element: u32, step: u32, count: u32)
     if b.votes[i] > 0 && b.owner[i] != to {
         b.shared.insert(step, true)
     }
+    b.tangled = b.tangled || b.votes[i] > 0 && b.latest != step
+    b.latest = step
     if b.votes[i] < count {
         b.votes[i] = count
         b.owner[i] = to
@@ -361,12 +367,12 @@ pub fn PageBuild.margin(mut b: PageBuild, sheet: Sheet, reading: Reading, owner:
         row_text(sheet, reading.order.view_of(), row, mut text, mut links)
         let kind = edge_kind(sheet, reading, row, text, profile, page)
         let key = text_key(text.view_of())
-        if kind == EDGE_AGAIN && !flow.heads.contains(key) {
+        if (kind == EDGE_AGAIN || kind == EDGE_WORDS) && !flow.heads.contains(key) {
             flow.heads.insert(key, true)
             kind = EDGE_TEXT
         }
         if kind != EDGE_TEXT && text.len() > 0 {
-            b.aside.push(LeftOut { text: std.text.from_utf8_lossy(text), number: kind == EDGE_NUMBER })
+            b.aside.push(LeftOut { text: std.text.from_utf8_lossy(text), number: kind != EDGE_AGAIN, words: kind == EDGE_WORDS })
         }
         let to = if kind == EDGE_TEXT { b.add(1, .Paragraph) } else { owner }
         for k in row.first..row.first + row.count {
@@ -379,16 +385,24 @@ pub fn PageBuild.margin(mut b: PageBuild, sheet: Sheet, reading: Reading, owner:
 pub struct LeftOut {
     text: str
     number: bool
+    /// There are words beside the number, that were read on an earlier page.
+    words: bool
 }
 
 const EDGE_TEXT: u8 = 0
 const EDGE_NUMBER: u8 = 1
 const EDGE_AGAIN: u8 = 2
+/// The number of the page beside words that other pages have too.
+const EDGE_WORDS: u8 = 3
 /// On how many other pages a line has to stand at the same height to be more than a sentence that is there twice.
 const LEAST_AGAIN: u64 = 2
+/// The same for one with the number of the page beside it.
+const LEAST_COUNTED: u64 = 3
 
-/// What a row at the edge of a page is. A number is that of the page only when it goes with it: an amount, a year and the number of a note
-/// do not. Words with a number come again when only the number of the page in them changes, not that of a chapter or a dose.
+/// What a row at the edge of a page is. In doubt it is content. A number is that of the page only when it goes with it: an amount, a year and the
+/// number of a note do not. Words come again only when all of the line is the same, but for a number of the page at one end of it: `2 tablets a
+/// day, 50 mg each` is another line than `1 tablets a day, 5 mg each`. And it has to stand apart from the text, as the first line of a page of
+/// text can come again too.
 @inline(never)
 priv fn edge_kind(sheet: Sheet, reading: Reading, row: Row, text: [u8], profile: Profile, page: u64) -> u8 {
     if text.len() == 0 || std.bytes.find(text, 0, text.len(), b".....") < text.len() {
@@ -397,36 +411,43 @@ priv fn edge_kind(sheet: Sheet, reading: Reading, row: Row, text: [u8], profile:
     let exact = exact_key(text)
     let key = text_key(text)
     let number = number_in(text)
+    let outer = outer_number(text)
     let same: u64 = 0
+    let counted: u64 = 0
+    let clear = true
     let steady = number == page + 1 && row.size <= 1.15 * sheet.body_size
     for m in profile.marks {
         if m.page == page {
+            clear = clear && (m.exact != exact || m.clear)
             continue
         }
-        same += if m.exact == exact && std.f64.abs(m.y - row.top) < 4.0 { 1 } else { 0 }
+        if m.clear && std.f64.abs(m.y - row.top) < 4.0 {
+            same += if m.exact == exact { 1 } else { 0 }
+            counted += if outer.number > 0 && m.outer.rest == outer.rest && m.outer.number + page == outer.number + m.page { 1 } else { 0 }
+        }
         steady = steady || m.text == key && number > 0 && m.number + page == number + m.page
     }
     let (letters, figures) = letters_and_figures(text)
     let plain = for c in text {
-        if c == ',' || c == '.' || c == '$' || c == '%' || c >= 0x80 {
+        // a dash is no sign of money
+        if c == ',' || c == '$' || c == '%' || c >= 0x80 && letters == 0 && c != 0xe2 && c != 0x80 && c != 0x93 && c != 0x94 {
             break false
         }
     } else {
         true
     }
-    if letters == 0 && figures > 0 {
-        return if plain && steady { EDGE_NUMBER } else if same >= LEAST_AGAIN { EDGE_AGAIN } else { EDGE_TEXT }
-    }
-    if figures == 0 && is_page_number(text) {
+    if names_page(text) && (figures == 0 || plain && steady) {
         return EDGE_NUMBER
     }
-    if same >= LEAST_AGAIN {
+    if !clear {
+        return EDGE_TEXT
+    }
+    if same >= LEAST_AGAIN && letters > 0 {
         return EDGE_AGAIN
     }
-    // `Page 3 of 10`, and `132 Name of the author` in the type of the text: a title goes on from chapter to chapter
-    let small = !row.bold && row.size <= 1.15 * sheet.body_size
-    if small && steady && (is_page_number(text) || has_outer_number(sheet, reading.order.view_of(), row)) {
-        return if is_page_number(text) { EDGE_NUMBER } else { EDGE_AGAIN }
+    // `132 Name of the author` in the type of the text: a title goes on from chapter to chapter
+    if counted >= LEAST_COUNTED && letters >= 6 && !row.bold && row.size <= 1.15 * sheet.body_size {
+        return EDGE_WORDS
     }
     EDGE_TEXT
 }
@@ -780,6 +801,12 @@ pub fn PageBuild.note_break(mut b: PageBuild, sheet: Sheet, one: Fragment, two: 
     if b.compounds.contains(word_key(whole.view_of())) {
         return
     }
+    // `dual-` and `encoder` are words of the document and `dualencoder` is none: the hyphen is that of a compound
+    let one_word = p[..n - 1].to_vec()
+    one_word.push_bytes(q)
+    if n > 3 && q.len() > 2 && !b.words.contains(word_key(one_word.view_of())) && b.words.contains(word_key(p[..n - 1])) && b.words.contains(word_key(q)) {
+        return
+    }
     b.breaks.push(step)
 }
 
@@ -946,10 +973,6 @@ pub fn PageBuild.heads(b: PageBuild, found: Tables, t: Table, rows: Vec<u64>, co
         true
     }
     let first = most && others[0] > 0 && (side[1] * 5 >= side[0] * 4 && others[1] * 2 < others[0] || corner)
-    if head == 0 && over.len() == 0 && !first && cols.len() >= 3 && filled[0] == cols.len() && figures[0] == 0 && n >= 3 {
-        // full of words over other words: a table says in its first row what its columns are
-        head = 1
-    }
     (head, first)
 }
 
@@ -972,12 +995,11 @@ priv fn PageBuild.drawn_by_rows(b: PageBuild, found: Tables, t: Table) -> bool {
             while k < found.steps.len() && found.steps[k].at == cell.at {
                 let step = found.steps[k].step
                 k += 1
-                if step & NOTE_STEP != 0 || step.to_u64() > b.whole.len() {
+                if step & NOTE_STEP != 0 {
                     continue
                 }
-                let first = b.whole[(step - 1).to_u64()]
-                mixed = mixed || (cell_of.lookup(first) ?? c) != c
-                cell_of.insert(first, c)
+                mixed = mixed || (cell_of.lookup(step) ?? c) != c
+                cell_of.insert(step, c)
             }
         }
         if filled > 1 {
@@ -1201,11 +1223,23 @@ pub fn PageBuild.table(mut b: PageBuild, sheet: Sheet, found: Tables, index: u64
                 let mine: Vec<WordStep> = []
                 let s = first_step(found.steps, cell.at)
                 while s < found.steps.len() && found.steps[s].at == cell.at {
-                    mine.push(found.steps[s])
+                    // blanks have no place of their own
+                    let step = found.steps[s].step
+                    if step & NOTE_STEP != 0 || step.to_u64() > b.looks.len() || b.looks[(step - 1).to_u64()].count > 0 {
+                        mine.push(found.steps[s])
+                    }
                     s += 1
                 }
-                // from the top, then from the left
-                for i in sorted_order(mine.len(), { x, y => b.after(mine[x].step, mine[y].step) }) {
+                // from the top, then from the side where its writing begins
+                let written: [u8] = found.text.view_of()[cell.at..cell.at + cell.len]
+                let back = for i in 0..written.len() {
+                    if is_rtl_lead(written[i]) && is_rtl_text(written[i..]) {
+                        break true
+                    }
+                } else {
+                    false
+                }
+                for i in sorted_order(mine.len(), { x, y => b.after(mine[x].step, mine[y].step, back) }) {
                     b.put_step(element, mine[i].step, mine[i].count)
                 }
             }
@@ -1299,12 +1333,27 @@ pub fn PageBuild.is_doubtful(b: PageBuild) -> bool {
             }
         }
     }
-    sides >= 3
+    if sides >= 3 {
+        return true
+    }
+    // parts that begin at one height beside each other and are read one column after the other: they can be meant in rows
+    let level: u64 = 0
+    for k in 0..if order.len() <= 60 { order.len() } else { 0 } {
+        let p = own[texts[order[k]]].box
+        for j in k + 2..order.len() {
+            let q = own[texts[order[j]]].box
+            if std.f64.abs(p.y0 - q.y0) < 2.0 && (q.x0 >= p.x1 || p.x0 >= q.x1) {
+                level += 1
+                break
+            }
+        }
+    }
+    level >= 2 && level * 3 >= order.len()
 }
 
-/// Whether one step stands under another, or right of it in the same line.
+/// Whether one step stands under another, or right of it in the same line; left of it with `back`.
 @inline(never)
-pub fn PageBuild.after(b: PageBuild, one: u32, other: u32) -> bool {
+pub fn PageBuild.after(b: PageBuild, one: u32, other: u32, back: bool) -> bool {
     if (one | other) & NOTE_STEP != 0 || one.to_u64() > b.looks.len() || other.to_u64() > b.looks.len() {
         return false
     }
@@ -1312,7 +1361,7 @@ pub fn PageBuild.after(b: PageBuild, one: u32, other: u32) -> bool {
     let q = b.looks[(other - 1).to_u64()].box
     let lines = std.f64.min(p.y1, q.y1) - std.f64.max(p.y0, q.y0)
     if lines > 0.5 * std.f64.min(p.y1 - p.y0, q.y1 - q.y0) {
-        return p.x0 > q.x0
+        return if back { p.x0 < q.x0 } else { p.x0 > q.x0 }
     }
     p.y0 > q.y0
 }

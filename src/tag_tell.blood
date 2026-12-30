@@ -116,6 +116,19 @@ priv fn put_words(mut fields: std.bytes.Bytes, name: str, list: Vec<str>) {
     fields.push_str("]")
 }
 
+/// The first of a list of texts, and how many more there are.
+@inline(never)
+priv fn some_of(list: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for i in 0..std.num.min(list.len(), 6) {
+        out.push(quoted_words(list[i]))
+    }
+    if list.len() > 6 {
+        out.push("and ${list.len() - 6} more")
+    }
+    std.text.join(out, ", ")
+}
+
 /// A line for people, with nothing from the file that could look like one of ours.
 @inline(never)
 priv fn put_line(mut lines: std.bytes.Bytes, text: str) {
@@ -197,20 +210,23 @@ pub fn Tagger.tell(g: Tagger, mut made: Renewed, title: str, title_from: str, la
     made.fields.push_str("],\"left_out\":[")
     for i in 0..g.left.len() {
         let one = g.left[i]
-        let kind: str = ["again", "page_number", "picture_again", "shape", "artifact"][one.1.to_u64()]
+        let kind: str = ["again", "page_number", "picture_again", "shape", "artifact"][one.kind.to_u64()]
         made.fields.push_str(if i > 0 { ",{\"kind\":\"" } else { "{\"kind\":\"" })
         made.fields.push_str(kind)
         made.fields.push_str("\"")
-        if one.0.len() > 0 {
-            put_text_field(mut made.fields, ",\"text\":", one.0)
+        if one.text.len() > 0 {
+            put_text_field(mut made.fields, ",\"text\":", one.text)
+        }
+        if one.texts.len() > 0 {
+            put_words(mut made.fields, "texts", one.texts)
         }
         made.fields.push_str(",\"pages\":")
-        put_pages(mut made.fields, one.2)
+        put_pages(mut made.fields, one.pages)
         made.fields.push_str("}")
-        let where = page_words(one.2)
-        put_line(mut made.lines, match one.1 {
-            LEFT_NUMBER => "not read: the numbers of the pages, on $where"
-            LEFT_AGAIN => "not read again on $where: ${quoted_words(one.0)}"
+        let where = page_words(one.pages)
+        put_line(mut made.lines, match one.kind {
+            LEFT_NUMBER => "not read: the numbers of the pages, on $where: ${some_of(one.texts)}"
+            LEFT_AGAIN => "not read again on $where: ${quoted_words(one.text)}"
             LEFT_PICTURE => "a picture that was there before is not told again on $where"
             LEFT_ASIDE => "not read: text on $where that the file itself marks as decoration"
             _ => "not told: simple shapes on $where, taken for decoration"
@@ -266,6 +282,10 @@ pub fn Tagger.tell(g: Tagger, mut made: Renewed, title: str, title_from: str, la
             put_line(mut made.lines, "lost: the file had a description for something that is no picture any more: ${quoted_words(one.0)}")
         }
     }
+    if g.old_mute > 0 {
+        put_line(mut made.lines, "lost: ${counted(g.old_mute, "text", "texts")} that the file said in the place of others, or long forms of short ones, as nothing on the pages belongs to ${if g.old_mute == 1 { "it" } else { "them" }}")
+    }
+    count_field(mut made.fields, "texts_lost", g.old_mute)
     count_field(mut made.fields, "descriptions_kept", kept)
     count_field(mut made.fields, "descriptions_lost", g.old_list.len() - kept)
     if kept > 0 {
@@ -273,6 +293,9 @@ pub fn Tagger.tell(g: Tagger, mut made: Renewed, title: str, title_from: str, la
     }
     if g.loose.len() > 0 {
         look.push("${page_words(g.loose)}: some text was found at no place in the order of reading, and is read at the end of the page")
+    }
+    if g.worded.len() > 0 {
+        look.push("${page_words(g.worded)}: a line with the number of the page was read on an earlier page only: whether it says anything new")
     }
     if g.doubtful.len() > 0 {
         look.push("${page_words(g.doubtful)}: the order of reading can be wrong there: some of it goes back up the page, or to and fro between two sides")
@@ -290,6 +313,17 @@ pub fn Tagger.tell(g: Tagger, mut made: Renewed, title: str, title_from: str, la
         look.push("${counted(g.taken.len(), "field is", "fields are")} described by the words beside ${if g.taken.len() == 1 { "it" } else { "them" }}: whether these are the right ones")
     }
     put_words(mut made.fields, "look_at", look)
+    // the same for programs, one word for each kind of doubt
+    let doubts: Vec<str> = []
+    for one in [("fields", g.taken.len()), ("heads", g.headless.len()), ("merged", g.merged.len()), ("rows", g.rowed.len()), ("joined", g.joined.len()), ("place", g.loose.len()), ("order", g.doubtful.len()), ("numbers", g.worded.len()), ("unread", g.unread.len())] {
+        if one.1 > 0 {
+            doubts.push(one.0.clone())
+        }
+    }
+    if g.left.any({ x => x.kind == LEFT_SHAPE }) {
+        doubts.push("shapes")
+    }
+    put_words(mut made.fields, "doubts", doubts)
     if passes {
         put_line(mut made.lines, "pdfblood expects a checker for PDF/UA-1 to pass it. A person has to look at the rest:")
     } else {

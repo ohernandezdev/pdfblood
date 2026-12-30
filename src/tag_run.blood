@@ -34,8 +34,11 @@ pub struct Tagger {
     old_words: Map<u64, u64> = []
     old_list: Vec<(str, bool)> = []
     old_page: u64 = 0
+    /// How many texts that it said instead of others have no place any more.
+    old_mute: u64 = 0
     /// Words with a hyphen inside, as the pages so far write them.
     compounds: Map<u64, bool> = []
+    words: Map<u64, bool> = []
     /// The file as one number, and its pictures by the number of their object.
     sum: str
     pictures: Map<u32, u64> = []
@@ -46,11 +49,16 @@ pub struct Tagger {
     joined: Vec<u64> = []
     /// Pages with text that was found at no place, and is read last.
     loose: Vec<u64> = []
+    /// How many pieces of text follow the one that they follow when the document is read: by the tags, and in the order in which they are drawn.
+    by_tags: u64 = 0
+    by_content: u64 = 0
     /// Pages whose order of reading can be wrong, and those with a table that has merged cells.
     doubtful: Vec<u64> = []
     merged: Vec<u64> = []
     /// What is not read aloud: its text, if it was read on an earlier page, what it is, and on which pages.
-    left: Vec<(str, u8, Vec<u64>)> = []
+    left: Vec<LeftOver> = []
+    /// Pages where words were left out with the number beside them.
+    worded: Vec<u64> = []
     /// Pages with tables that were drawn row by row.
     rowed: Vec<u64> = []
     unread: Vec<u64> = []
@@ -118,6 +126,7 @@ pub fn Plan.write_tagged(p: Plan, o: EditOptions, mut s: Source, place: Destinat
     let sum = sum_words(digest.finish())
     let answers = answers_of(o, secrets.answers, sum)?
     s.doc.keeps_steps = true
+    s.doc.whole_lang = s.doc.objs.bytes(s.doc.get(s.doc.catalog(), "Lang")).to_vec()
     if s.tagged && !o.anew.tag.replaces {
         return p.leave_tags(o, mut s, place, job, mut r)?
     }
@@ -204,6 +213,12 @@ pub fn Plan.write_tagged(p: Plan, o: EditOptions, mut s: Source, place: Destinat
         return Renewed {}
     }
     s.doc.keeps_steps = false
+    // tags that make a listener lose the thread are worse than none
+    if g.by_tags * 100 < g.by_content * 98 {
+        file.abandon()
+        w.lock.forget()
+        fail PdfError.new(.UnsupportedFeature, "with tags this file would be read in a worse order than without: much of its text is drawn in one go with text of other parts and cannot be parted from it")
+    }
     if g.answers.stray() is .Some(number) {
         file.abandon()
         w.lock.forget()
@@ -311,9 +326,6 @@ pub fn Tagger.page(mut g: Tagger, mut s: Source, mut w: PdfWriter, move given: P
             b.owner[i] = OWNER_BLANK
         }
         b.looks[i] = t.looks[i]
-        let s = t.steps[i]
-        let same = i > 0 && s.kind == STEP_TEXT && t.steps[i - 1].kind == STEP_TEXT && t.steps[i - 1].visit == s.visit && t.steps[i - 1].from == s.from
-        b.whole.push(if same { b.whole[i - 1] } else { i.to_u32() })
     }
     for note in s.doc.tag_notes(info, g.form, g.field_of, mut g.places, s.tree) {
         // one that several pages list belongs to the first: it can have one place in the structure
@@ -384,14 +396,21 @@ pub fn Tagger.page(mut g: Tagger, mut s: Source, mut w: PdfWriter, move given: P
             let at = std.bytes.find_byte(text, 0, text.len(), '-')
             if at > 0 && at + 1 < text.len() && is_letter(text[at - 1]) && is_letter(text[at + 1]) && g.compounds.len() < 100_000 {
                 g.compounds.insert(word_key(text), true)
+            } else if at >= text.len() && text.len() > 2 && text.len() < 40 && g.words.len() < 200_000 {
+                g.words.insert(word_key(text), true)
             }
         }
     }
     b.compounds = std.mem.take(mut g.compounds)
+    b.words = std.mem.take(mut g.words)
     b.build(d, profile, mut g.flow)
     g.compounds = std.mem.take(mut b.compounds)
+    g.words = std.mem.take(mut b.words)
     for one in b.aside {
         g.leave_out(one.text, if one.number { LEFT_NUMBER } else { LEFT_AGAIN }, number)
+        if one.words && (g.worded.len() == 0 || g.worded[g.worded.len() - 1] != number) {
+            g.worded.push(number)
+        }
     }
     if t.steps.any({ s => s.kind == STEP_TEXT && s.aside && s.letters }) {
         g.leave_out("", LEFT_ASIDE, number)
@@ -416,15 +435,50 @@ pub fn Tagger.page(mut g: Tagger, mut s: Source, mut w: PdfWriter, move given: P
     }
     g.ask(mut b, mut s.doc, t, number)
     // the marks
+    let wide: Vec<bool> = []
+    for set in t.sets {
+        wide.push(set.face.to_u64() < store.fonts.len() && store.fonts[set.face.to_u64()].composite)
+    }
+    let fonts: Vec<(str, u32)> = []
+    // blanks go with what stands beside them
+    for i in 0..t.steps.len() {
+        if t.steps[i].kind == STEP_TEXT && !t.steps[i].letters {
+            b.owner[i] = OWNER_BLANK
+        }
+    }
+    // the text in the order in which it is to be read
+    let read: Vec<u32> = []
+    for i in 0..t.steps.len() {
+        if t.steps[i].kind == STEP_TEXT && b.votes[i] > 0 && is_element(b.owner[i]) && !b.looks[i].slanted {
+            read.push(i.to_u32())
+        }
+    }
+    let places: Vec<u32> = Vec.filled(t.steps.len(), 0u32)
+    let turn = sorted_order(read.len(), { x, y => b.ranks[read[x].to_u64()] > b.ranks[read[y].to_u64()] })
+    for k in 0..turn.len() {
+        places[read[turn[k]].to_u64()] = k.to_u32() + 1
+    }
     let ends = Vec.filled(t.steps.len(), false)
     let rooms: Vec<f32> = Vec.filled(t.steps.len(), 1.0)
     let adjoins = Vec.filled(t.steps.len(), false)
     for layer in d.layers {
         for e in layer.sheet.ends {
+            if e.before != 0 {
+                let i = (e.step - 1).to_u64()
+                let k = (e.before - 1).to_u64()
+                // alone it goes with what is before it; at the beginning of other text it is there only when that is read next
+                if b.owner[k] == OWNER_BLANK && k == i + 1 || b.owner[k] == b.owner[i] && places[k] == places[i] + 1 {
+                    continue
+                }
+            }
             ends[(e.step - 1).to_u64()] = true
             rooms[(e.step - 1).to_u64()] = e.room
             adjoins[(e.step - 1).to_u64()] = e.joined
         }
+    }
+    for step in t.slants {
+        ends[(step - 1).to_u64()] = true
+        adjoins[(step - 1).to_u64()] = true
     }
     let breaks = Vec.filled(t.steps.len(), false)
     for step in b.breaks {
@@ -434,12 +488,7 @@ pub fn Tagger.page(mut g: Tagger, mut s: Source, mut w: PdfWriter, move given: P
     for step in b.kept_breaks {
         ends[(step - 1).to_u64()] = true
     }
-    let wide: Vec<bool> = []
-    for set in t.sets {
-        wide.push(set.face.to_u64() < store.fonts.len() && store.fonts[set.face.to_u64()].composite)
-    }
-    let fonts: Vec<(str, u32)> = []
-    let marks = PageMarks { owner: b.owner.clone(), breaks, wide, ends: ends.clone(), rooms, adjoins, blanks: g.blank_fonts(mut s.doc, mut w, t, ends, store, mut fonts) }
+    let marks = PageMarks { owner: b.owner.clone(), places: places.clone(), breaks, wide, ends: ends.clone(), rooms, adjoins, blanks: g.blank_fonts(mut s.doc, mut w, t, ends, store, mut fonts) }
     marks.settle_forms(t)
     let n = t.visits.len()
     let keys: Vec<u32> = Vec.filled(n, 0u32)
@@ -490,10 +539,18 @@ pub fn Tagger.page(mut g: Tagger, mut s: Source, mut w: PdfWriter, move given: P
     if b.rowed > 0 {
         g.rowed.push(number)
     }
-    if marks.joined || b.shared.len() > 0 {
+    if marks.joined || b.shared.len() > 0 || b.tangled {
         g.joined.push(number)
     }
-    let tags = g.flush(b, marks.parts, t.visits, keys, copies, index.to_u32())
+    // how much of the text follows what it follows when it is read, by the tags and by the content alone
+    let latest: u32 = 0
+    for i in 0..places.len() {
+        if places[i] != 0 {
+            g.by_content += if places[i] == latest + 1 { 1 } else { 0 }
+            latest = places[i]
+        }
+    }
+    let tags = g.flush(b, marks.parts, t.steps, places, t.visits, keys, copies, index.to_u32())
     let geometry = page_geometry(info.media, info.rotate, s.doc.rules)
     for f in b.figures {
         if f.element != 0 && b.elements[f.element.to_u64()].node.role == .Figure {
@@ -782,7 +839,7 @@ priv fn resources_with(mut s: Source, mut w: PdfWriter, resources: u32, swaps: V
 
 /// Puts the elements of a page behind those of the pages before, each with its marked parts in the order of reading. Returns their tags.
 @inline(never)
-pub fn Tagger.flush(mut g: Tagger, b: PageBuild, parts: Vec<MarkedPart>, visits: Vec<ContentVisit>, keys: Vec<u32>, copies: Vec<u32>, page: u32) -> Vec<u32> {
+pub fn Tagger.flush(mut g: Tagger, b: PageBuild, parts: Vec<MarkedPart>, steps: Vec<ContentStep>, places: Vec<u32>, visits: Vec<ContentVisit>, keys: Vec<u32>, copies: Vec<u32>, page: u32) -> Vec<u32> {
     // by the element around it, and then by the order of reading: elements, and behind them the parts
     let n = b.elements.len()
     let kids: Vec<(u32, u32, u32)> = []
@@ -790,7 +847,15 @@ pub fn Tagger.flush(mut g: Tagger, b: PageBuild, parts: Vec<MarkedPart>, visits:
         kids.push((b.elements[e].parent, b.elements[e].rank, e.to_u32()))
     }
     for i in 0..parts.len() {
-        kids.push((parts[i].owner, b.ranks[parts[i].step.to_u64()], (n + i).to_u32()))
+        // by the first of it that is text; what stands before that has no turn of its own
+        let rank = for k in parts[i].step.to_u64()..parts[i].end.to_u64() + 1 {
+            if places[k] != 0 {
+                break b.ranks[k]
+            }
+        } else {
+            b.ranks[parts[i].step.to_u64()]
+        }
+        kids.push((parts[i].owner, rank, (n + i).to_u32()))
     }
     let order = sorted_order(kids.len()) { x, y => kids[x].0 > kids[y].0 || kids[x].0 == kids[y].0 && kids[x].1 > kids[y].1 }
     let starts: Vec<u64> = Vec.filled(n + 1, 0u64)
@@ -802,6 +867,7 @@ pub fn Tagger.flush(mut g: Tagger, b: PageBuild, parts: Vec<MarkedPart>, visits:
     }
     let tags: Vec<u32> = Vec.filled(n, 0u32)
     tags[1] = 1
+    let latest: u32 = 0
     // a parent before its children, and these before the next one beside it
     let stack: Vec<(u64, u64)> = [(1u64, starts[1])]
     while stack.len() > 0 {
@@ -821,6 +887,15 @@ pub fn Tagger.flush(mut g: Tagger, b: PageBuild, parts: Vec<MarkedPart>, visits:
         }
         let part = parts[k - n]
         let v = part.visit.to_u64()
+        let k = part.step.to_u64()
+        // a form that is marked from outside has all that is drawn in it
+        while k <= part.end.to_u64() || k < steps.len() && steps[k].visit > part.visit && steps[part.end.to_u64()].kind == STEP_FORM {
+            if places[k] != 0 {
+                g.by_tags += if places[k] == latest + 1 { 1 } else { 0 }
+                latest = places[k]
+            }
+            k += 1
+        }
         let tag = g.m.add(tags[e], html.TagNode { role: .Content, parent: 0 })
         g.pieces.push(html.TagPiece { tag, page, id: part.id, key: keys[v], stream: if v > 0 { copies[v] } else { 0 } })
     }
@@ -941,20 +1016,34 @@ pub const LEFT_SHAPE: u8 = 3
 /// Text that the file itself marks as decoration.
 pub const LEFT_ASIDE: u8 = 4
 
+/// Something that is not read aloud, and where.
+pub struct LeftOver {
+    kind: u8
+    /// A line that was read on an earlier page.
+    text: str
+    pages: Vec<u64>
+    /// Of the numbers of pages, what stands on each of them.
+    texts: Vec<str> = []
+}
+
 /// Notes what is not read aloud on a page.
 @inline(never)
 pub fn Tagger.leave_out(mut g: Tagger, text: str, kind: u8, page: u64) {
     for i in 0..g.left.len() {
-        if g.left[i].1 == kind && (kind != LEFT_AGAIN || g.left[i].0 == text) {
-            let n = g.left[i].2.len()
-            if g.left[i].2[n - 1] != page {
-                g.left[i].2.push(page)
-            }
-            return
+        if g.left[i].kind != kind || kind == LEFT_AGAIN && g.left[i].text != text {
+            continue
         }
+        let n = g.left[i].pages.len()
+        if kind == LEFT_NUMBER {
+            g.left[i].texts.push(text.clone())
+        }
+        if g.left[i].pages[n - 1] != page || kind == LEFT_NUMBER {
+            g.left[i].pages.push(page)
+        }
+        return
     }
     if g.left.len() < 10_000 {
-        g.left.push((if kind == LEFT_AGAIN { text.clone() } else { "" }, kind, [page]))
+        g.left.push(LeftOver { kind, text: if kind == LEFT_AGAIN { text.clone() } else { "" }, pages: [page], texts: if kind == LEFT_NUMBER { [text.clone()] } else { [] } })
     }
 }
 
@@ -1048,8 +1137,8 @@ pub fn Tagger.close(mut g: Tagger, mut s: Source, mut w: PdfWriter, mut r: Outco
     let made = Renewed {}
     g.tell(mut made, title, title_from, lang, lang_from, passes)
     // what is not certain is nothing to pass over
-    let unsure = g.taken.len() + g.headless.len() + g.merged.len() + g.rowed.len() + g.joined.len() + g.loose.len() + g.doubtful.len()
-    if !passes || unsure > 0 || g.answers.list.any({ a => !a.used }) || g.answers.refused.len() > 0 || g.old_list.any({ d => !d.1 }) {
+    let unsure = g.taken.len() + g.headless.len() + g.merged.len() + g.rowed.len() + g.joined.len() + g.loose.len() + g.doubtful.len() + g.worded.len() + if g.left.any({ x => x.kind == LEFT_SHAPE }) { 1u64 } else { 0 }
+    if !passes || unsure > 0 || g.answers.list.any({ a => !a.used }) || g.answers.refused.len() > 0 || g.old_list.any({ d => !d.1 }) || g.old_mute > 0 {
         r.status = 6
     }
     made

@@ -153,7 +153,11 @@ pub fn Interpreter.note_step(mut it: Interpreter, d: [u8], start: u64, at: u64, 
         return
     }
     if kind == STEP_PATH {
-        from = std.num.min(from, it.path_at.to_u64())
+        // in a damaged page text can stand between the path and its painting, and a mark round both would hold that of the text
+        let before = page.steps.len()
+        if before == 0 || page.steps[before - 1].visit != it.reading || page.steps[before - 1].to <= it.path_at {
+            from = std.num.min(from, it.path_at.to_u64())
+        }
         it.path_at = NO_PATH
     }
     let step = ContentStep { kind, visit: it.reading, from: from.to_u32(), to: end.to_u32(), inner, aside: it.beside.len() > 0, marked: it.marks > 0, old: if it.numbers.len() > 0 { it.numbers[it.numbers.len() - 1].1 } else { 0 } }
@@ -233,18 +237,19 @@ priv fn Interpreter.kept_mark(mut it: Interpreter, d: [u8], start: u64, at: u64,
         it.numbers.push((it.marks + 1, id.to_u32() + 1))
     }
     let said: Vec<u8> = []
-    for key in ["ActualText", "Alt", "E"] {
+    for key in ["ActualText", "Alt", "E", "Lang"] {
         let words = doc.get(list, key)
-        if doc.objs.kind(words) == .Text && doc.objs.bytes(words).len() > 0 {
+        if doc.objs.kind(words) == .Text && doc.objs.bytes(words).len() > 0 && !(key == "Lang" && std.bytes.eq(doc.objs.bytes(words), doc.whole_lang)) {
             put_key(mut said, key)
             put_string(mut said, doc.objs.bytes(words))
         }
     }
-    if said.len() > 0 {
-        let words = doc.get(list, "Lang")
-        if doc.objs.kind(words) == .Text {
-            put_key(mut said, "Lang")
-            put_string(mut said, doc.objs.bytes(words))
+    // what the lost tag said goes on where its mark was
+    if doc.old_sayings.len() > 0 && said.len() == 0 && doc.get_int(list, "MCID") is .Some(id) && id >= 0 && id < 100_000_000 {
+        let form = page.visits[it.reading.to_u64()].form
+        let key = (if form != 0 { form } else { doc.at_page }).to_u64() << 32 | id.to_u64()
+        if doc.old_sayings.lookup(key) is .Some(words) {
+            said = words.clone()
         }
     }
     doc.broken_hits = broken
@@ -320,6 +325,8 @@ pub struct WordEnd {
     room: f32
     /// What is shown next is the next string of the same array.
     joined: bool
+    /// The step of a blank that is drawn next; 0 for none.
+    before: u32 = 0
 }
 
 /// The steps that end a word and have no blank behind it: only the distance to what comes next parts the words. Between Chinese or Japanese
@@ -349,7 +356,12 @@ pub fn PageContent.bare_ends(page: PageContent, words: WordList, mut out: Vec<Wo
             let d = page.chars[last + 1]
             let mine: [u8] = page.text.view_of()[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()]
             let next: [u8] = page.text.view_of()[d.at.to_u64()..d.at.to_u64() + d.len.to_u64()]
-            if d.step == c.step || is_blank(next) || is_cjk_lead(mine) && is_cjk_lead(next) {
+            if d.step == c.step || is_cjk_lead(mine) && is_cjk_lead(next) {
+                continue
+            }
+            if is_blank(next) {
+                // that one is enough when it is read right after
+                out.push(WordEnd { step: c.step, room: 1.0, joined: false, before: d.step })
                 continue
             }
             if std.f64.abs(c.base - d.base) > 0.5 * c.size {
@@ -420,6 +432,8 @@ pub struct PageTrace {
     looped: bool
     unread: Vec<OcrArea>
     looks: Vec<StepLook> = []
+    /// Steps of slanted text that end a word: it is laid out as the pieces of it that stand upright, so there a word ends where its array has a gap.
+    slants: Vec<u32> = []
     spots: Vec<StepSpot> = []
     /// How the page was turned to be read, and its box and size then.
     turn: u8 = 0
@@ -443,6 +457,18 @@ pub fn PageContent.take_trace(mut page: PageContent, fonts: FontStore, turn: u8,
             t.steps[i].box = turned_box(t.steps[i].box, turn, width, height)
         }
     }
+    for i in 1..page.chars.len() {
+        let c = page.chars[i - 1]
+        let d = page.chars[i]
+        if c.direction != 4 || d.direction != 4 || c.step == 0 || c.step & NOTE_STEP != 0 || d.step != c.step + 1 || t.steps[(d.step - 1).to_u64()].from != t.steps[(c.step - 1).to_u64()].from {
+            continue
+        }
+        let mine: [u8] = page.text.view_of()[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()]
+        let next: [u8] = page.text.view_of()[d.at.to_u64()..d.at.to_u64() + d.len.to_u64()]
+        if !is_blank(mine) && !is_blank(next) && !(is_cjk_lead(mine) && is_cjk_lead(next)) {
+            t.slants.push(c.step)
+        }
+    }
     let bold = bold_faces(fonts)
     t.looks = Vec.filled(t.steps.len(), StepLook {})
     for c in page.chars {
@@ -453,6 +479,7 @@ pub fn PageContent.take_trace(mut page: PageContent, fonts: FontStore, turn: u8,
         let l = t.looks[(c.step - 1).to_u64()]
         l.box = Box4 { x0: std.f64.min(l.box.x0, c.x0), y0: std.f64.min(l.box.y0, c.top), x1: std.f64.max(l.box.x1, c.x1), y1: std.f64.max(l.box.y1, c.bottom) }
         l.count += 1
+        l.slanted = l.slanted || c.direction == 4
         l.bold += if c.font.to_u64() < bold.len() && bold[c.font.to_u64()] || c.shade & CHAR_STROKED != 0 { 1 } else { 0 }
         t.looks[(c.step - 1).to_u64()] = l
         let b = t.back(Box4 { x0: c.x0, y0: c.top, x1: c.x1, y1: c.bottom })

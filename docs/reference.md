@@ -1186,12 +1186,16 @@ pdfblood tag report.pdf -o tagged.pdf --answers open.json
 
 Puts a structure into a PDF that has none, for screen readers and other programs: headings with their levels, paragraphs, lists, tables with their head cells, links,
 figures, fields of forms, and the order in which all of it is read. The numbers of the pages, lines and grounds are marked as decoration, and a running head from the second time on. It finds
-what [markdown](#markdown) finds. Marks are put between the operators of a page. What was drawn in one go stays together: a table of which each row is a single operator becomes a paragraph for each row, which is said with the page.
+what [markdown](#markdown) finds. Marks are put between the operators of a page. An array of strings that holds text of several cells or paragraphs is ended between them, which draws the same. What one string holds stays together: a table of which each row is one string becomes a paragraph for each row, which is said with the page.
 Cells are heads where they are bold over plain ones or words over figures; those of the first column where they are bold, or where nothing stands over them.
 
 **All that is seen is read.** A line at the edge of a page is left out only when it is the number of the page, which goes up with the pages, or when at least two other pages have the same line at the same height, which is
-then read once. A date, an amount, `Chapter 2` over the second chapter and a note at the foot are read. What is left out is listed with its pages. Text that has no place in the order is read at the end of its page, and that
+then read once. A line that differs in any other figure is another line. Words with the number of the page beside them (`Annual report 12`) are read once when at least three other pages count on in the same way; that is told as a doubt. A date, an
+amount, `Chapter 2` over the second chapter and a note at the foot are read. What is left out is listed with its pages, and what was taken for the number of a page with its text. Text that has no place in the order is read at the end of its page, and that
 is said. Two pictures or drawings are the same, and are told once, only when what they draw is.
+
+**It is read in the order that was found, not in that of the drawing.** A screen reader takes a mark as it comes, so a mark ends where the next piece of text is not the next to be read. Should the tags of a file still give a worse order
+than its content does, because much of it is drawn in one go and cannot be parted, no file is written and the reason is said.
 
 **Words are parted by blanks.** Many programs, LaTeX among them, write no blanks and leave a gap instead. A screen reader that finds tags takes the characters as they come, and reads such a line as one word. So a blank is
 put behind each word that has none. It draws nothing and takes no room, so all letters stay where they are; where that ends an array of strings, a viewer that rounds each letter to whole pixels can
@@ -1227,13 +1231,15 @@ line in bold is a heading. `--json` gives one object, or with several files `{"f
 | `open` | what has to be answered: `kind`, `page`, `box`, `question`, and where there are any `number`, `sum`, `name` and `suggestion` |
 | `taken` | fields that are described by the words beside them: `number`, `page`, `box`, `sum`, `name`, `words`. `--alt` with the number says something else |
 | `refused` | what no answer mends: `reason`, `pages`, and `rule`, the clause of ISO 14289-1 by which a checker refuses the file; `null` when a checker lets it pass and a person would not |
-| `left_out` | what is not read: `kind` is `page_number`, `again` for a line that was read on an earlier page, with its `text`, `picture_again`, `shape` for a few plain shapes that are taken for decoration, or `artifact` for text that the file itself marks as decoration; and `pages` |
+| `left_out` | what is not read: `kind` is `page_number` with its `texts`, one for each of the pages, `again` for a line that was read on an earlier page, with its `text`, `picture_again`, `shape` for a few plain shapes that are taken for decoration, or `artifact` for text that the file itself marks as decoration; and `pages` |
 | `unused` | answers that were not taken: `number` or `kind`, `answer`, `reason` |
+| `texts_lost` | with `--replace`: how many texts that the file said in the place of others have no place any more |
 | `descriptions_kept`, `descriptions_lost` | with `--replace`: how many of the descriptions that the file had are at their pictures again, and how many have none any more |
 | `checker` | `passes`, `open` (it passes once the questions are answered), `refused`, or `unread`: a checker may let it pass, but some of its text cannot be read out |
 | `look_at` | what a person has to look at |
+| `doubts` | where pdfblood is not certain, one word for each kind: `fields` (described by the words beside them), `heads` (a table without), `merged` (cells), `rows` (a table read row by row), `joined` (text that cannot be parted from other), `place` (text read last), `order`, `numbers` (a line left out with the number of the page), `unread` (letters that nobody can tell), `shapes` |
 
-The exit status is 6 while something is open or refused, and also when pdfblood is not certain: a field took the words beside it, a table has no heads or has merged cells, the order of a page can be wrong, some text had
+The exit status is 6 while something is open or refused, and also when pdfblood is not certain: a field took the words beside it, a table has no heads or has merged cells, plain shapes or words with the number of a page were left out, the order of a page can be wrong, some text had
 no place, an answer was not taken, or a description was lost. The file is written all the same.
 
 **Status 0 does not say that the file is accessible**, nor that the order, the headings, the tables and the words for the pictures are right: no program can tell. It says that nothing is open and that pdfblood has no doubt
@@ -1244,6 +1250,7 @@ pass it too. Where it has to hold, ask the checker itself.
 
 **Files that have tags** are left as they are: what is wrong with the tags is said, and with `-o` the file is copied. `--replace` takes them out and makes new ones: for
 files whose tags are wrong, not for sound ones, which a person may have made with care. The descriptions of pictures stay with their pictures, and it is said how many there were.
+What the file says in the place of its text (`ActualText`), the long forms of short ones (`E`) and the language of its parts stay where they were; what has no place any more is told.
 
 **Fonts** decide often what a checker says. One that is not in the file, that lacks a glyph or whose widths are not those of the PDF is named with its pages; fonts are never replaced. Mended is what changes nothing
 that is seen: a missing map from codes to letters where pdfblood can tell the letters, lists of glyphs that nobody needs, the second name of attached files, and metadata that is no XML.

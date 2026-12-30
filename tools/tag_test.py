@@ -396,6 +396,85 @@ def answers_for_one_file():
         check(f"{args}: a number that is not there is a mistake", r.returncode == 2 and b"from 1 to 1" in r.stderr and not (WORK / "bad.pdf").exists(), r)
 
 
+def spoken(t):
+    """What is heard, in the order of the tags: the text of each part with the blanks that `tag` put in."""
+    out = []
+
+    def go(ref, page):
+        e = t.pdf[ref]
+        if isinstance(e, int):
+            out.append(parts[page, e])
+        elif isinstance(e, list):
+            for k in e:
+                go(k, page)
+        elif "MCID" in e:
+            out.append(parts[e.get("Pg", page), e["MCID"]])
+        elif "S" in e:
+            go(e.get("K", []), e.get("Pg", page))
+
+    parts = {}
+    for page in t.pdf.pages:
+        content = LINE_HYPHEN.sub(b"", t.pdf[t.pdf[page]["Contents"]].data())
+        for _, number, ops in marked(content):
+            text, blank = "", False
+            for op in ops:
+                if op[0] == b"Tf":
+                    blank = op[1][0].startswith(b"/PbSp")
+                elif blank and op[0] == b"TJ":
+                    text += " "
+                else:
+                    text += words([op])
+            parts[page, number] = text
+    go(t.tree["K"], None)
+    return "".join(out)
+
+
+def in_order():
+    """What is drawn in another order than it is read."""
+    told = ["First, open the valve and wait until the lamp is green.", "Second, put the paper in and close the lid of the box.", "Third, press the button for as long as the lamp is on.", "Last, call the number on the back when it is done."]
+    left = ["The harbour of the old town was built in the", "year in which the river changed its course.", "Before that, boats lay on the open beach, and", "every storm took some of them out to sea and", "none of these was ever seen again by the town."]
+    right = ["The light at its end is older than the wall of", "the harbour, and has been electric since. The", "keeper lived in the round house beside it with", "his family and a goat. Children from the town", "went there to hear him tell of ships and fog."]
+    cases = {
+        "up": ("".join(line(72, 700 - 13 * i, x) for i, x in reversed(list(enumerate(told)))), told),
+        "late": (line(72, 700, "Do not") + line(135, 700, "open the valve when the light is red, as it can burn you badly.") + line(108, 700, "ever", font="B"), ["Do not ever open the valve when the light is red, as it can burn you badly."]),
+        "across": ("".join(line(72, 700 - 13 * i, x, 10) + line(330, 700 - 13 * i, y, 10) for i, (x, y) in enumerate(zip(left, right))), left + right),
+        "array": ("BT /F 11 Tf 100 700 Td [(red, as it can burn you badly.)30000(Do not open the valve when the light is )]TJ ET\n", ["Do not open the valve when the light is red, as it can burn you badly."]),
+    }
+    for name, (content, texts) in cases.items():
+        file(f"{name}.pdf", content, info="<</Title(In order)>>")
+        t, j = tagged(f"{name}.pdf", "--lang", "en", status=6)
+        said = " ".join(spoken(t).split())
+        if name != "array":
+            check(f"{name}: heard in the order of reading", said == " ".join(texts), said)
+        before = BLANK.sub(lambda m: b"" if m[1] == b"]TJ" else b" ", inside_of(t))
+        check(f"{name}: drawn as before", words(operators(content.encode())) == words(operators(before)), before)
+    # a path that is painted only after the text that follows it
+    file("begun.pdf", line(72, 700, PROSE[0]) + "300 600 40 40 re\n" + line(72, 660, PROSE[1]) + "S\n" + line(72, 640, PROSE[2]), info="<</Title(Begun)>>")
+    t, _ = tagged("begun.pdf", "--lang", "en", status=6)
+    check("text between a path and its painting is read", all(x in spoken(t) for x in PROSE), spoken(t))
+    # a table of which each row is one array has its cells
+    rows = [("Name", "Town", "Age"), ("Anna", "Oslo", "31"), ("Boris", "Rome", "45"), ("Clara", "Kiev", "27")]
+    grid = "".join(f"{72} {700 - 20 * i} 300 20 re S\n" for i in range(4)) + "172 640 m 172 720 l S 272 640 m 272 720 l S\n"
+    drawn_ = "".join(f"BT /{'B' if i == 0 else 'F'} 10 Tf 76 {706 - 20 * i} Td [({a})-{round((100 - 5.5 * len(a)) * 100)}({b})-{round((100 - 5.5 * len(b)) * 100)}({c})]TJ ET\n" for i, (a, b, c) in enumerate(rows))
+    file("rows.pdf", prose(780)[0] + grid + drawn_, info="<</Title(Rows)>>", box=(0, 0, 612, 850))
+    t, j = tagged("rows.pdf", "--lang", "en", status=6)
+    check("cells that are drawn row by row are cells", t.line.count("TR(") == 4 and "TD('Boris') TD('Rome') TD('45')" in t.line and t.line.count("TH:Column(") == 3, t.line)
+
+
+def words_of_the_maker():
+    """What a file says in the place of its text goes on when its tags are made anew."""
+    text = ("/P<</MCID 0>>BDC " + line(72, 700, "xqz vvt") + "EMC /P<</MCID 1>>BDC " + line(72, 660, "The") + "/Span<</E(World Health Organization)>>BDC " + line(95, 660, "WHO") + "EMC " + line(130, 660, "says that") + "/Span<</Lang(fr-FR)>>BDC " + line(190, 660, "le bateau ivre")
+            + "EMC EMC /Span<</MCID 2>>BDC " + line(72, 620, "Das Boot") + "EMC /Span<</MCID 3>>BDC " + line(72, 600, "ist rot") + "EMC\n")
+    tree = {"s": ("<</Type/StructTreeRoot/K{d}/ParentTree{n}/ParentTreeNextKey 1>>",), "n": ("<</Nums[0[{a}{b}{c}{c}]]>>",), "d": ("<</Type/StructElem/S/Document/P{s}/K[{a}{b}{c}{e}]>>",), "a": ("<</Type/StructElem/S/P/P{d}/Pg{p0}/K 0/ActualText(The real words)>>",),
+            "b": ("<</Type/StructElem/S/P/P{d}/Pg{p0}/K 1>>",), "c": ("<</Type/StructElem/S/P/P{d}/Pg{p0}/K[2 3]/Lang(de-DE)/ActualText(The boat)>>",), "e": ("<</Type/StructElem/S/P/P{d}/Pg{p0}/ActualText(Nowhere)>>",)}
+    file("said.pdf", text, page="/StructParents 0", root="/Lang(en)/MarkInfo<</Marked true>>/StructTreeRoot{s}", more=tree, info="<</Title(Said)>>")
+    t, j = tagged("said.pdf", "--replace", status=6)
+    data = inside_of(t)
+    check("what was said in the place of text", data.count(b"/ActualText(The real words)") == 1 and data.count(b"/ActualText(The boat)") == 1 and data.count(b"/ActualText()") == 1, data)
+    check("long forms and languages", b"/E(World Health Organization)" in data and b"/Lang(fr-FR)" in data and data.count(b"/Lang(de-DE)") == 2, data)
+    check("one that has no place is told", j["texts_lost"] == 1, j)
+
+
 def all_is_read():
     """Lines at the edge of a page that look like heads and numbers of pages, and are not."""
     def pages(*heads, size=20, font="B", foot=""):
@@ -409,7 +488,8 @@ def all_is_read():
     cases = {"letter.pdf": ["12 May 2026", "EUR 1,250.00"]}
     for name, heads, more in (("chapters", ["Chapter 1", "Chapter 2", "Chapter 3"], {}), ("years", ["Year 2024", "Year 2025", "Year 2026"], {}),
                               ("dose", [f"Patient {n}: dose {5 * n} mg" for n in (1, 2, 3)], {"size": 11, "font": "F"}), ("due", ["", "", ""], {"foot": "Total due: %d20 euros"}),
-                              ("twice", ["The boats of the town", "The boats of the town", "Something else"], {})):
+                              ("tablets", ["1 tablets a day, 5 mg each", "2 tablets a day, 50 mg each", "3 tablets a day, 500 mg each"], {"size": 11, "font": "F"}), ("ibid", ["1 Ibid., p. 23.", "2 Ibid., p. 7.", "3 Ibid., p. 12."], {"size": 9, "font": "F"}),
+                              ("pay", ["", "", ""], {"foot": "Pay %d EUR"}), ("pills", ["Pills: 1", "Pills: 2", "Pills: 3"], {"size": 11, "font": "F"}), ("twice", ["The boats of the town", "The boats of the town", "Something else"], {})):
         file(f"{name}.pdf", *pages(*heads, **more), info="<</Title(Boats)>>")
         cases[f"{name}.pdf"] = [h for h in heads if h] or [more["foot"] % n for n in (1, 2, 3)]
     file("note1.pdf", prose(700)[0] + line(72, 40, "1 Do not take this medicine with alcohol.", 9), info="<</Title(A note)>>")
@@ -425,6 +505,11 @@ def all_is_read():
     file("shape.pdf", prose(700)[0] + "0 0 1 rg 100 400 80 50 re f\n", info="<</Title(A shape)>>")
     j = json.loads(run("tag", "shape.pdf", "--json").stdout)
     check("shapes that are taken for decoration are told", j["left_out"] == [{"kind": "shape", "pages": [1]}] and not [a for a in j["open"] if a["kind"] == "drawing"], j)
+    check("and keep the status from being 0", run("tag", "shape.pdf", "--lang", "en").returncode == 6)
+    heads_ = [line(72, 770, f"Report of the town {n}", 9) + prose(650)[0].replace("house", f"house {n}") + line(300, 30, f"Page {n} of 5", 9) for n in range(1, 6)]
+    file("counted.pdf", *heads_, info="<</Title(Report)>>")
+    t, j = tagged("counted.pdf", "--lang", "en", status=6)
+    check("what is taken for the number of a page is shown", [x["texts"] for x in j["left_out"]] == [[x for n in range(1, 6) for x in ([f"Report of the town {n}"] if n > 1 else []) + [f"Page {n} of 5"]]] and any("read on an earlier page only" in x for x in j["look_at"]), (j["left_out"], j["look_at"]))
 
 
 def ruled(x, y, widths, rows, height=20, bold=1, one_go=False):
@@ -479,12 +564,12 @@ def tables():
     file("wide.pdf", text, info="<</Title(Sales)>>")
     t, j = tagged("wide.pdf", status=6)
     check("cells over two columns", "TH:Column:2('First half')" in t.line and "TH:Column:2('Second half')" in t.line and "TH:Column('Region')" in t.line, t.line)
-    # a row that is drawn by one array of strings cannot be parted into cells
+    # a row that is drawn by one array of strings is parted into cells between its strings
     text = ruled(72, 700, [120, 80, 80], ROWS, one_go=True) + prose(560)[0]
     file("onego.pdf", text, info="<</Title(Sales)>>")
     t, j = tagged("onego.pdf", status=6)
-    check("each row is a paragraph", "Table" not in t.line and [f"P({''.join(r)!r})" in t.line for r in ROWS] == [True] * 4 and any("row by row" in x for x in j["look_at"]), (t.line, j["look_at"]))
-    check("an array is cut only for a blank", operators_kept(text.encode(), t.pdf.get(t.pdf.pages[0], "Contents").data()))
+    check("each row has its cells", t.line.count("TR(") == 4 and all(f"TD('{c}')" in t.line for r in ROWS[1:] for c in r) and not any("row by row" in x for x in j["look_at"]), (t.line, j["look_at"]))
+    check("the strings are the same", words(operators(text.encode())) == words(operators(BLANK.sub(lambda m: b"" if m[1] == b"]TJ" else b" ", inside_of(t)))))
     for args in (["read", "onego.pdf"], ["read", "onego.pdf", "--find", "North"], ["words", "onego.pdf"], ["tables", "onego.pdf"]):
         a, b = run(*args), run(*["out.pdf" if x == "onego.pdf" else x for x in args])
         check(f"{args[0]} gives the same", a.stdout.replace(b"onego.pdf", b"") == b.stdout.replace(b"out.pdf", b""), (a.stdout, b.stdout))
@@ -561,7 +646,7 @@ def heads_and_feet():
     t, j = tagged("pages.pdf", status=6)
     check("running heads and feet are decoration", t.decoration == [x for n in range(4) for x in (("Report of the Town", f"{n + 1}") if n else ("1",))] and t.line.count("Report") == 1, (t.decoration, t.line))
     check("paragraphs of all pages", j["tags"]["paragraphs"] == 9, j["tags"])
-    check("what is not read is told", j["left_out"] == [{"kind": "page_number", "pages": [1, 2, 3, 4]}, {"kind": "again", "text": "Report of the Town", "pages": [2, 3, 4]}] or sorted(x["kind"] for x in j["left_out"]) == ["again", "page_number"], j["left_out"])
+    check("what is not read is told", j["left_out"] == [{"kind": "page_number", "texts": ["1", "2", "3", "4"], "pages": [1, 2, 3, 4]}, {"kind": "again", "text": "Report of the Town", "pages": [2, 3, 4]}] or sorted(x["kind"] for x in j["left_out"]) == ["again", "page_number"], j["left_out"])
     # a paragraph that goes on over the page
     open_ = PROSE[:2] + ["the matter is closed for now. What follows is what was said about the owner and by"]
     file("over.pdf", prose(200, open_)[0], prose(720, ["the people of the town, who had seen the house in the year of the flood."] + PROSE)[0], info="<</Title(Over)>>")
@@ -713,7 +798,7 @@ def main():
     WORK.mkdir(parents=True, exist_ok=True)
     for f in WORK.iterdir():
         f.unlink()
-    for test in (plain_text, blanks, questions, answers_for_one_file, all_is_read, tables, links, heads_and_feet, forms, marks_there, tags_there, archives, refused):
+    for test in (plain_text, blanks, questions, answers_for_one_file, in_order, words_of_the_maker, all_is_read, tables, links, heads_and_feet, forms, marks_there, tags_there, archives, refused):
         try:
             test()
         except Exception as e:  # noqa: BLE001

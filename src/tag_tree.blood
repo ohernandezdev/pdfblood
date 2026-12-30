@@ -171,33 +171,68 @@ pub fn tree_faults(t: TreeCount, pages: u64, unmarked: Vec<u64>) -> Vec<str> {
     out
 }
 
-/// The descriptions that the maker of a file gave to its figures, by the page and the number of the marks under them.
+/// An element of the old structure on the way down: itself, the page or form that its marks are in, and what holds for all in it: its description
+/// from 1, and what it says instead of its text, in what language, as places in `texts` from 1.
+@derive(Copy)
+priv struct OldPlace {
+    node: u32
+    on: u64
+    alt: u64 = 0
+    actual: u64 = 0
+    long: u64 = 0
+    lang: u64 = 0
+}
+
+/// What the maker of a file wrote for its elements: the descriptions of figures, by the page and the number of the marks under them; and what is said
+/// in the place of text, the long form of a short one, and the language of a part, which go on in the content (`Document.old_sayings`).
 @inline(never)
 pub fn Tagger.keep_words(mut g: Tagger, mut doc: Document) {
     let root = doc.get(doc.catalog(), "StructTreeRoot")
     let seen: Map<u32, bool> = []
-    // the element, the page that it names, and its description from 1
-    let stack: Vec<(u32, u64, u64)> = [(doc.objs.lookup(root, "K"), 0u64, 0u64)]
+    let texts: Vec<Vec<u8>> = []
+    let nothing: Vec<u8> = []
+    // by text: whether it has a mark already, as it is said only once
+    let placed: Vec<bool> = []
+    let stack: Vec<OldPlace> = [OldPlace { node: doc.objs.lookup(root, "K"), on: 0 }]
     let count: u64 = 0
     while stack.try_pop() is .Some(at) {
-        let node = doc.objs.node(at.0)
+        let node = doc.objs.node(at.node)
         if node.kind == .Ref {
             if seen.contains(node.a) {
                 continue
             }
             seen.insert(node.a, true)
         }
-        let one = doc.resolve(at.0)
+        let one = doc.resolve(at.node)
         if doc.objs.kind(one) == .Int {
             let id = doc.objs.int(one) ?? -1
-            if at.2 != 0 && id >= 0 {
-                g.old_words.insert(at.1 << 32 | id.to_u64(), at.2 - 1)
+            if id < 0 {
+                continue
+            }
+            let key = at.on << 32 | id.to_u64()
+            if at.alt != 0 {
+                g.old_words.insert(key, at.alt - 1)
+            }
+            let said: Vec<u8> = []
+            for part in [("ActualText", at.actual), ("E", at.long), ("Lang", at.lang)] {
+                if part.1 == 0 {
+                    continue
+                }
+                let k = part.1 - 1
+                put_key(mut said, part.0)
+                // with the first mark; those that follow say nothing more
+                put_string(mut said, if part.0 == "Lang" || !placed[k] { texts[k].view_of() } else { nothing.view_of() })
+                placed[k] = true
+            }
+            if said.len() > 0 {
+                doc.old_sayings.insert(key, said)
             }
             continue
         }
         if doc.objs.kind(one) == .Array {
-            for k in 0..doc.objs.array_len(one) {
-                stack.push((doc.objs.item(one, k), at.1, at.2))
+            let n = doc.objs.array_len(one)
+            for k in 0..n {
+                stack.push(OldPlace { node: doc.objs.item(one, n - 1 - k), ..at })
             }
             continue
         }
@@ -205,22 +240,47 @@ pub fn Tagger.keep_words(mut g: Tagger, mut doc: Document) {
         if doc.objs.dict_of(one) == 0 || count > MOST_TREE_ELEMENTS || !doc.spend(FIELD_WORK) {
             continue
         }
-        let page = doc.objs.node(doc.objs.lookup(one, "Pg"))
-        let on = if page.kind == .Ref { page.a.to_u64() } else { at.1 }
-        let words = at.2
+        let below = at
+        for key in ["Pg", "Stm"] {
+            let page = doc.objs.node(doc.objs.lookup(one, key))
+            if page.kind == .Ref {
+                below.on = page.a.to_u64()
+            }
+        }
         let mark = doc.objs.lookup(one, "MCID")
         if mark != 0 {
-            stack.push((mark, on, words))
+            below.node = mark
+            stack.push(below)
             continue
         }
         let said = text_up_to(doc.objs.bytes(doc.get(one, "Alt")), 10_000).trim()
         if said.len() > 0 {
             g.old_list.push((said, false))
-            words = g.old_list.len()
+            below.alt = g.old_list.len()
+        }
+        for key in ["ActualText", "E", "Lang"] {
+            let value = doc.get(one, key)
+            let bytes = doc.objs.bytes(value).to_vec()
+            if doc.objs.kind(value) != .Text || bytes.len() == 0 || bytes.len() > 100_000 || key == "Lang" && std.bytes.eq(bytes, doc.whole_lang) {
+                continue
+            }
+            texts.push(bytes)
+            placed.push(key == "Lang")
+            if key == "ActualText" {
+                below.actual = texts.len()
+            } else if key == "E" {
+                below.long = texts.len()
+            } else {
+                below.lang = texts.len()
+            }
         }
         let kids = doc.objs.lookup(one, "K")
         if kids != 0 {
-            stack.push((kids, on, words))
+            below.node = kids
+            stack.push(below)
         }
+    }
+    for one in placed {
+        g.old_mute += if one { 0 } else { 1 }
     }
 }
