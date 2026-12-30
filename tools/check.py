@@ -127,7 +127,7 @@ STEPS = [
     # damaged and hostile files
     Step("fuzz", "tools/fuzz.py --cases 8000", "reading", 20, 4, 1),
     Step("fuzzlinks", "tools/fuzz.py --links --cases 2000", "reading links", 5, 4),
-    *(Step(f"bombs{k}", f"tools/hostile.py --part bombs --share {k}/3 --jobs 3 {{commands}}", "reading pii redact", 62, 3, 2) for k in range(1, 4)),
+    *(Step(f"bombs{k}", f"tools/hostile.py --part bombs --share {k}/3 --jobs 3 {{commands}}", "reading pii redact", 60, 3, 2) for k in range(1, 4)),
     Step("osfuzz", "tools/hostile.py --part oss-fuzz --jobs 2 {commands}", "reading pii redact", 2, 2),
     Step("small", "tools/hostile.py --part small", "reading", 12, 1.5, 2),
     Step("pictures", "tools/hostile.py --part pictures --mutants 2 --jobs 3", "reading", 15, 3, 1.5),
@@ -136,13 +136,13 @@ STEPS = [
     Step("smaller", "tools/hostile.py --part smaller --mutants 2 --jobs 3", "compress", 30, 3, 2),
     # what is published, and only when asked for with --packages or --release: made in build/release, installed and tried in containers. PDFBLOOD_DARWIN_ARM64,
     # PDFBLOOD_WINDOWS_X64 and CHROMIUM go through. It comes after the steps that use npm/, where it puts the programs
-    Step("package", "scripts/package.sh", PACKAGES, 120, 5, 3, "build python node wasm", "blood"),
-    *(Step(f"on-{name}", f"scripts/package_test.sh {name} --keep", PACKAGES, 40, 2, 0.5, "package", name) for name in ("ubuntu", "debian", "alpine", "fedora")),
+    Step("package", "scripts/package.sh", PACKAGES, 60, 5, 3, "build python node wasm", "blood"),
+    *(Step(f"on-{name}", f"scripts/package_test.sh {name} --keep", PACKAGES, 25, 2, 0.5, "package", name) for name in ("ubuntu", "debian", "alpine", "fedora")),
     *(Step(f"arm-{name}", f"scripts/package_test.sh {name} --arch arm64 --keep", PACKAGES, 150, 2, 0.5, "package", name) for name in ("ubuntu", "debian", "alpine", "fedora")),
-    *(Step(f"in-{name}", f"scripts/package_test_places.sh {name}", PACKAGES, 45, 2, 1, "package") for name in ("bundles", "jest", "next", "workers", "browser", "deno", "electron", "alpine", "lambda")),
+    *(Step(f"in-{name}", f"scripts/package_test_places.sh {name}", PACKAGES, 12, 2, 1, "package") for name in ("bundles", "jest", "next", "workers", "browser", "deno", "electron", "alpine", "lambda")),
     Step("brew", "scripts/package_test_brew.sh", PACKAGES, 60, 2, 0.5, "package"),
-    Step("stand-in", "scripts/package_test_windows.sh", PACKAGES, 60, 2, 1, "package"),
-    Step("trusted", "scripts/package_test_trusted.sh", PACKAGES, 60, 2, 1, "package"),
+    Step("stand-in", "scripts/package_test_windows.sh", PACKAGES, 15, 2, 1, "package"),
+    Step("trusted", "scripts/package_test_trusted.sh", PACKAGES, 25, 2, 1, "package"),
 ]
 
 # Everything: what all commands share, and any file that is not named below.
