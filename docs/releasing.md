@@ -8,17 +8,21 @@ One version goes out in six places, all made from one commit: GitHub, npm, PyPI,
    stop when they do not agree. Merge to `main` and push.
 2. **On a Mac** with Apple silicon, from that commit: `PDFBLOOD_WASM=FILE scripts/package_mac.sh`, where FILE is the `build/pdfblood.wasm` that
    `scripts/wasm.sh` makes on Linux. It builds the program, and installs and tries it in every
-   way. On Windows: build `pdfblood.exe` from that commit. Bring both here, each with its `.commit` file.
+   way. **For Windows:** `scripts/windows.sh` builds `pdfblood.exe` and `probes.exe` from that commit, and `tools/windows_all.py` tries them on Windows
+   ([development.md](development.md)). Keep the programs for the Mac and for Windows here, each with its `.commit` file.
 3. **On Linux:**
 
    ```sh
    scripts/check_wasm.sh node chromium=PATH firefox=PATH   # the module in a real page: Node.js does not show what a browser refuses there
-   PDFBLOOD_DARWIN_ARM64=FILE PDFBLOOD_WINDOWS_X64=FILE scripts/package.sh
-   scripts/package_test.sh                # clean Ubuntu, Debian, Alpine and Fedora; again with --arch arm64
-   scripts/package_test_brew.sh           # Homebrew in its container
+   export PDFBLOOD_DARWIN_ARM64=FILE PDFBLOOD_WINDOWS_X64=FILE CHROMIUM=FILE   # the two programs, and a headless Chromium
+   scripts/check.sh --packages            # makes build/release, and installs and tries it
    scripts/publish.sh --dry-run --trusted # checks the release and the accounts, and says what would go out
    scripts/publish.sh --trusted           # GitHub, Homebrew and Scoop; it ends with a link and checksums
    ```
+
+   `--packages` runs `package.sh`, and then beside each other `package_test.sh` for Ubuntu, Debian, Alpine and Fedora on both processors, `package_test_places.sh` for each place,
+   `package_test_brew.sh`, `package_test_windows.sh` and `package_test_trusted.sh`. Each can be called by itself too. It needs Docker, the emulation of arm64 and the network. At the end it says what it
+   could not try, with `note`. The images stay for the next time: `docker rmi` of `pdfblood-test-*` removes them. `scripts/check.sh --release` is this and `--full` as one run.
 
 4. **npm and PyPI:** start the workflow on the tag, and wait for it:
 

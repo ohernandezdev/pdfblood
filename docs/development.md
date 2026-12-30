@@ -76,7 +76,7 @@ script says where it looks for them). What differs from system to system is in `
 The tests run on Windows with Python 3.12 or later, from a copy of the repository with `pdfblood.exe` and `build\probes.exe` in it, each with its `.commit` file. Use an account without administrator rights:
 
 ```powershell
-# built with: scripts/windows.sh OUT/pdfblood.exe; scripts/windows.sh OUT/probes.exe pdfblood.probes.main
+# built with: scripts/windows.sh; scripts/windows.sh build/windows-x64/probes.exe pdfblood.probes.main
 python -X utf8 tools\windows_all.py            # all of them beside each other, with one answer; --list names them
 python -X utf8 tools\windows_all.py redact     # one
 python -X utf8 tools\windows_test.py shells    # and of what is particular to Windows one part: paths, patterns, devices, held files, shells, memory
