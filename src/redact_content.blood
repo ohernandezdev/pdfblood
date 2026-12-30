@@ -690,10 +690,15 @@ priv fn path_deed(page: PageContent, plan: ScenePlan, s: SubPath, patterned: boo
         }
         let shifts = false
         let inside = s.box.x0 >= b.old.x0 - 0.3 * size && s.box.x1 <= b.old.x1 + 0.3 * size && s.box.y0 >= b.old.y0 - 0.3 * size && s.box.y1 <= b.old.y1 + 0.3 * size
-        if !inside && box_beside(page, b, s.box, false, mut shifts) is .Some(new) {
+        let side = is_level_side(page, s.box) || is_frame_line(page, b, s.box)
+        if (!inside || side) && box_beside(page, b, s.box, false, mut shifts) is .Some(new) {
             // what only stands beside the text, before it or behind it, keeps its place: a mark in a chart says a value by where it is
             let around = s.box.x0 < b.old.x1 && s.box.x1 > b.old.x0
-            return if shifts || !around { .Stays } else { .Moves(new) }
+            return if (shifts || !around) && !is_frame_line(page, b, s.box) { .Stays } else { .Moves(new) }
+        }
+        if side {
+            // the one of a frame that has not to move
+            return .Stays
         }
         if reaches_past(page, s.box, b.old, 0.3 * size) {
             continue
@@ -796,12 +801,12 @@ priv fn Scribe.paint(mut p: Scribe, mut r: Redactor, s: Scene, name: str, op: u3
             all = .Some(if all is .Some(b) { union_of(b, sub.box) } else { sub.box })
         }
         // a line of many pieces under a text that goes, such as a wave: what clipping leaves of it is as wide as that was
-        if s.plan.bands.len() > 0 && all is .Some(b) && subs.len() > 0 && s.lies_under_gone(p.visit, op, b, mut r.covering) {
+        if s.plan.bands.len() > 0 && all is .Some(b) && subs.len() > 0 && s.lies_under_gone(p.visit, op, b, mut r.covering) && !is_level_side(s.page, b) {
             r.shapes_gone += subs.len()
             return
         }
         // a drawing within a line that is no rule under its words or through them, and no ground under them, is a sign of its own
-        let sign = s.plan.bands.len() > 0 && all is .Some(b) && s.plan.areas.len() == 0 && shift_beside(s.page, s.plan, b, false) != 0.0
+        let sign = s.plan.bands.len() > 0 && all is .Some(b) && s.plan.areas.len() == 0 && !frames_text(s.page, s.plan, b) && shift_beside(s.page, s.plan, b, false) != 0.0
         for sub in subs {
             if sign {
                 kept.push_bytes(path.view_of()[sub.from..sub.to])

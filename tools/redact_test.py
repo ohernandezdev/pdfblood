@@ -1463,6 +1463,55 @@ def test_beside_and_between():
                 check(f"over {len(between)} pages of other things: {given}, by {way}", x.returncode == 6 or x.returncode == 0 and one not in left and two + " was" not in left, (x.returncode, x.stderr))
 
 
+def test_lines_stay():
+    """A name goes from a cell of a table, from a field of a form or from a frame: no line of them goes, and none moves but a frame around the name alone, which stays whole."""
+    name = "Ruben Abernathy"
+    text = lambda x, y, s: f"BT /H 11 Tf {x} {y} Td ({s}) Tj ET\n"
+    across = [(72, 130), (202, 90), (292, 120)]
+    rows = [("Name", "Room", "Town"), (name, "12", "Dayton"), ("Al Ng", "14", "Tacoma"), (f"For {name}", "9", "Bend")]
+    sides = {"boxes": lambda x, y, w: [f"{x} {y - 8} {w} 24 re S"], "four lines": lambda x, y, w: [f"{x} {y - 8} m {x + w} {y - 8} l S", f"{x} {y + 16} m {x + w} {y + 16} l S", f"{x} {y - 8} m {x} {y + 16} l S", f"{x + w} {y - 8} m {x + w} {y + 16} l S"]}
+    papers = {}
+    for how, side in sides.items():
+        for clip in (False, True):
+            drawn, body = [], ""
+            for r, row in enumerate(rows):
+                for (x, w), t in zip(across, row):
+                    own = side(x, 700 - 24 * r, w)
+                    drawn += own
+                    body += "\n".join(own) + f"\nq {f'{x + 1} {693 - 24 * r} {w - 2} 22 re W n ' if clip else ''}" + text(x + 4, 700 - 24 * r, t) + "Q\n"
+            papers[f"a table, {how}{', with clips' if clip else ''}"] = (drawn, body)
+    boxes = ["120 692 200 20 re S", "120 662 200 20 re S", "300 632 9 9 re S"]
+    papers["a form"] = (boxes, "\n".join(boxes) + "\n" + text(72, 700, "Name:") + text(124, 700, name) + text(72, 670, "Town:") + text(124, 670, "Dayton") + text(72, 634, f"{name} came") + text(313, 634, "No"))
+    comb = [f"{120 + 16 * i} 692 16 20 re S" for i in range(16)]
+    papers["a form of single letters"] = (comb, "\n".join(comb) + "\n" + "".join(text(124 + 16 * i, 698, c) for i, c in enumerate(name) if c != " ") + text(72, 698, "Name"))
+    for what, (drawn, body) in papers.items():
+        page_doc(body).write("lines.pdf")
+        redact(f"lines: {what}", "lines.pdf", "lines.out.pdf", "--text", name)
+        out = bytes_of("lines.out.pdf")
+        missing = [d for d in drawn if b" ".join(d.lower().encode().split()) not in b" ".join(out.split())]
+        check(f"lines: {what}", not missing, missing[:3])
+        place = lambda f: {tuple(l.split("\t")[1:3] + l.split("\t")[5:]) for l in run("words", f).stdout.decode().splitlines() if l.count("\t") >= 5 and l.split("\t")[5] in ("Room", "Town", "12", "Dayton", "14", "Tacoma", "9", "Bend", "No")}
+        check(f"lines: {what}, the other cells", place("lines.pdf") == place("lines.out.pdf"), place("lines.pdf") ^ place("lines.out.pdf"))
+    # a frame of four lines around the name alone is as wide for everybody, and has four sides
+    made = {}
+    for who, gap, low, high in ((who, *one) for one in ((4, 694, 712), (2, 696, 710), (6, 690, 714), (1, 697, 709)) for who in (name, "Al Li")):
+        a, b = 122 - gap, 122 + gap + helvetica(who, 11)
+        page_doc(f"{a} {low} m {b:.2f} {low} l S {a} {high} m {b:.2f} {high} l S {a} {low} m {a} {high} l S {b:.2f} {low} m {b:.2f} {high} l S\n" + text(72, 700, "Name:") + text(122, 700, who)).write("lines.pdf")
+        redact("lines: a frame", "lines.pdf", "lines.out.pdf", "--text", who)
+        out = bytes_of("lines.out.pdf")
+        ends = sorted({tuple(float(v) for v in m.groups()) for m in re.finditer(rb"([\d.]+) ([\d.]+) m\s+([\d.]+) ([\d.]+) l", out)})
+        x0, x1 = min(e[0] for e in ends), max(e[2] for e in ends)
+        check(f"lines: a frame {gap} points around {len(who)} letters", ends == sorted([(x0, low, x1, low), (x0, high, x1, high), (x0, low, x0, high), (x1, low, x1, high)]), ends)
+        made.setdefault(gap, set()).add(tuple(ends))
+    check("lines: a frame, the same for all", all(len(v) == 1 for v in made.values()), made)
+    # the heads of a table by Word, each under a clip of its own and with less than five sizes between them: what moved would be cut off
+    heads = [(178, 40, "Granted"), (249, 54, "Exercised"), (323, 56, "Cancelled"), (402, 42, "Lapsed")]
+    page_doc("".join(f"q {x - 4} 690 {w + 8} 20 re W n {text(x, 700, t)} Q\n" for x, w, t in heads)).write("lines.pdf")
+    redact("lines: heads with clips", "lines.pdf", "lines.out.pdf", "--text", "Granted")
+    place = lambda f: [(round(float(l.split("\t")[1])), l.split("\t")[5]) for l in run("words", f).stdout.decode().splitlines() if l.count("\t") >= 5]
+    check("lines: heads with clips", place("lines.out.pdf") == [(249, "Exercised"), (323, "Cancelled"), (402, "Lapsed")], place("lines.out.pdf"))
+
+
 def test_one_number_of_many():
     """A number goes only whole: its figures on both sides of the point stand in many others."""
     amounts = [f"{17 + 13 * i}.{37 * i % 100:02d}" for i in range(40)]
