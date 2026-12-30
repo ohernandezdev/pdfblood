@@ -1258,6 +1258,8 @@ Installed fonts are those of all users and those that you installed for yourself
   warning says so, and the exit status is then 6.
 - Arabic letters need a font that joins them the OpenType way. One that has only the tables of Apple, such as Geeza Pro of macOS, is passed
   over for the next font that can; where there is none, the letters stand alone and a message says so.
+  The same goes for the scripts of India. Of a font that has both kinds of tables we take those of OpenType, where Chrome takes those of Apple: its
+  letters can then have other forms.
 - Lines end where Chromium ends them. Chinese, Japanese and Korean text is justified between its signs, and full-width punctuation side by side is
   drawn together. `hyphens: auto` adds no hyphens; soft hyphens work.
 - A character that no font has is said and shown as an empty box; the exit status is then 6.
