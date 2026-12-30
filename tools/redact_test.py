@@ -1708,6 +1708,45 @@ def test_words_in_pieces():
             check(f"in pieces: {line[:k]}|{line[k:]}, text", (what in left) == (status != 0), left)
 
 
+def test_whole_days():
+    """A day is read whole: the year of another day, a part of a longer one, a number of a section and a row of months are none."""
+    told = b"as a date that can be another day, or as figures that can be something else"
+    for given, line, gone, stay in (("2021-05-08", "Deadline: May 3, 2021 May 8, 2021", "May 8, 2021", "Deadline: May 3, 2021"), ("2021-05-08", "So in 2021 May 8, 2021 came", "May 8, 2021", "So in 2021"), ("06/16/2020", "On 15-16 June 2020, we", "16 June 2020", "On 15-"), ("06/16/2020", "On 15/16.06.2020 we", "16.06.2020", "On 15/"),
+                                    ("2018-07-06", "from 4-6th July 2018, in", "6th July 2018", "from 4-"), ("2020-05-11", "1938-May 11, 2020 and", "May 11, 2020", "1938-"), ("10/20/2020", "Seen on 20 Oct 20 there", "20 Oct 20", "Seen on"), ("03/14/1961", "3-14-61 Seen in the office", "3-14-61", "Seen in the office")):
+        paper([(72, 700, 11, line)])
+        both_ways(f"whole days: {given}, {line}", [given], (gone,), (stay,))
+    for given, line in (("05/08/2021", "It ended in 2021. May 8 was a day, May 9, 2021 too"), ("2009-01-06", "on 14/05/2009 there"), ("06/02/2012", "IP 2.6.12.1 says"), ("12/31/2018", "It ends by December 31, 2030, and")):
+        paper([(72, 700, 11, line)])
+        both_ways(f"whole days, others: {given}, {line}", [given], (), (line,))
+    for given, line in (("06/15/2020", "On 15-16 June 2020, we"), ("06/16/2020", "On June 15-16, 2020 we"), ("04/15/2010", "Sections 4-15-13 and 4-15-10 say"), ("04/15/2013", "4-15-13. Repealed."), ("2012-04-03", "4.3.12 Clock Mode"), ("10/20/2020", "Sep 20 Oct 20 Nov 20"), ("07/20/16", "Seen on 20/07/2016 there")):
+        paper([(72, 700, 11, line)])
+        both_ways(f"whole days, told: {given}, {line}", [given], (), (line,), 6, told)
+    # over the end of a line
+    paper([(72, 700, 11, "Deadline: May 3, 2021"), (72, 686, 11, "May 8, 2021 at noon"), (72, 640, 11, "from 14/05/2009"), (72, 626, 11, "01/06/2009")])
+    both_ways("whole days: two lines", ["2021-05-08", "2009-01-06"], ("May 8, 2021",), ("May 3, 2021", "14/05/2009", "01/06/2009"), 6, told)
+
+
+def test_cut_by_a_string():
+    """The end of a string is no end of a cell: a word that goes on in the next string is another one."""
+    cell = lambda t: t.replace("(", "\\(").replace(")", "\\)")
+    for given, line in (("Karen Vexmoor", "It was Karen Vexley who paid"), ("December 31, 2018", "It ends by December 31, 2030, and"), ("555-010-0142", "Call 555-010-0177 now"), ("12 Quay Street", "at 12 Quay Station now")):
+        for k in range(8, len(line)):
+            page_doc(f"BT /C 11 Tf 72 700 Td ({cell(line[:k])}) Tj ({cell(line[k:])}) Tj ET", fonts="/C <</Type/Font/Subtype/Type1/BaseFont/Courier/Encoding/WinAnsiEncoding>>").write("cut.pdf")
+            redact(f"cut by a string: {line[:k]}|{line[k:]}", "cut.pdf", "cut.out.pdf", "--text", given)
+            left = run("text", "cut.out.pdf").stdout.decode().strip()
+            check(f"cut by a string: {line[:k]}|{line[k:]}, text", left == line, left)
+
+
+def test_short_first_names():
+    """`Di`, `Da` and `Van` are first names beside a number, and a list of two columns says itself which of them has the first names."""
+    for line, text in (("Di Vexmoor 44172209", "Then Di Vexmoor came"), ("Da Vexmoor 44172209", "Then Vexmoor, Da came"), ("Van Vexmoor\t44172209", "Then Van Vexmoor came"), ("Li Na Vexmoor 44172209", "Then Li Na Vexmoor came"), ("Karen\tVexmoor\t44172209", "Karen Vexmoor came, then Vexmoor K"), ("Karen;Vexmoor;44172209", "Karen Vexmoor came, then K. Vexmoor"),
+                       ("Vexmoor\tKaren\t44172209", "Karen Vexmoor came, then Vexmoor K"), ("Maria Elena Rosa Vexmoor Harbor Talmoor 44172209", "Then Maria Elena Rosa Vexmoor Harbor Talmoor came")):
+        paper([(72, 700, 11, text)])
+        (WORK / "line.txt").write_text(line + "\n")
+        redact(f"a short first name: {line!r}", "one.pdf", "one.out.pdf", "--text-file", "line.txt")
+        check(f"a short first name: {line!r}, text", "moor" not in run("text", "one.out.pdf").stdout.decode(), run("text", "one.out.pdf").stdout)
+
+
 def test_telephones_with_a_country():
     """A telephone is the same with and without the code of its country."""
     america, spain = ["(555) 010-0142", "555-010-0142", "+1 555 010 0142", "1-555-010-0142", "+1 (555) 010-0142", "001 555 010 0142"], ["612 345 678", "+34 612 345 678", "+34 612 34 56 78", "0034 612 345 678"]

@@ -248,6 +248,9 @@ const RUN_NONE: u8 = 0
 const RUN_MAYBE: u8 = 1
 const RUN_NAME: u8 = 2
 
+/// First names that are the beginning of a surname as well: `Di Roe`, `Van Roe`.
+const RUN_SHORT_FIRST: str = "di da do van al ben"
+
 /// Whether a row of words reads as a name.
 @inline(never)
 priv fn WordRun.kind(r: WordRun, lexicon: PiiLexicon) -> u8 {
@@ -258,7 +261,7 @@ priv fn WordRun.kind(r: WordRun, lexicon: PiiLexicon) -> u8 {
     for w in words {
         small += if is_in_list(w, PARTICLES) || is_in_list(w, "do da dos das e y") { 1 } else { 0 }
     }
-    if n < 2 || n - small > 5 || n > 8 {
+    if n < 2 || n - small > (if is_first_of_run(words[0]) { 7 } else { 5 }) || n > 9 {
         return RUN_NONE
     }
     if n == 2 && is_in_list(words[1], LIST_DEGREES) {
@@ -279,10 +282,13 @@ priv fn WordRun.kind(r: WordRun, lexicon: PiiLexicon) -> u8 {
     }
     let first = std.text.lower(plain_word(words[0]))
     let last = std.text.lower(plain_word(words[n - 1]))
-    if long < 1 || long == 1 && first.char_count() > 1 && last.char_count() > 1 {
+    if long < 1 || !(n == 2 && is_in_list(first, RUN_SHORT_FIRST)) && long == 1 && first.char_count() > 1 && last.char_count() > 1 {
         return RUN_NONE
     }
     let given = is_first_of_run(first)
+    if n == 2 && is_in_list(first, RUN_SHORT_FIRST) && !is_in_list(last, RUN_STREETS) {
+        return if !is_word_of_ours(last, lexicon) || is_surname(word_hash(last)) { RUN_NAME } else { RUN_MAYBE }
+    }
     // `12 Quay Street`, `Quay Street 12`, `Quay Street`
     let house = r.before > 0 && r.before <= 5 || r.behind > 0 && r.behind <= 4
     if is_in_list(last, RUN_STREETS) && (house || !given) || is_in_list(first, "calle avenida avda plaza paseo carretera camino rue via viale c po p.o") || last.ends_with("straße") || last.ends_with("strasse") {
@@ -428,6 +434,12 @@ pub fn ListedText.read_runs(mut l: ListedText, line: str, turned: bool, mut lexi
             // `D. Quillon Vexmoor`: a title, or an initial
             names_in_words(r.words.view_of()[1..].to_vec(), turned, mut one)
         }
+        if r.words.len() == 2 && kind == RUN_NAME && is_in_list(r.words[0], RUN_SHORT_FIRST) {
+            // `Da Roe`: as the paper would write it, both ways
+            names += if one.people.len() == 0 { 1 } else { 0 }
+            l.add_part(one_name(r.words))
+            l.add_part("${r.words[1]}, ${r.words[0]}")
+        }
         if one.people.len() == 0 {
             continue
         }
@@ -443,7 +455,7 @@ pub fn ListedText.read_runs(mut l: ListedText, line: str, turned: bool, mut lexi
             }
         }
     }
-    if l.people.len() == known {
+    if l.people.len() == known && names == 0 {
         return
     }
     let many = names

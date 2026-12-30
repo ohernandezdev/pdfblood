@@ -34,6 +34,8 @@ pub struct ListedText {
     pasted: bool = false
     /// It stands under a heading; and of the heading itself what its columns hold, in words.
     columned: bool = false
+    /// The first names of the list stand in its first column.
+    first_first: bool = false
     columns: str = ""
     /// The days that it names, in their own words.
     dates: Vec<(str, WrittenDate)> = []
@@ -822,7 +824,14 @@ priv fn read_piece(given: str, listed: bool, turned: bool, mut out: ListedText) 
             }
             out.rest = plain_word(names[1][0]).char_count() > 1
         }
-        if made_name(names[0], first, mut out.trimmed) is .Some(name) {
+        if out.first_first && names.len() == 2 {
+            // `Quillon<tab>Vexmoor<tab>44172209`, as most lines of the list say
+            if made_name(names[1], names[0], mut out.trimmed) is .Some(name) {
+                name.double = names[1].len() >= 2
+                out.people.push(name)
+            }
+            out.reversed = false
+        } else if made_name(names[0], first, mut out.trimmed) is .Some(name) {
             name.double = names[0].len() >= 2
             out.people.push(name)
         }
@@ -1088,6 +1097,25 @@ pub fn read_list(texts: Vec<str>, typed: u64, pasted: bool) -> Vec<ListedText> {
             within += if plain_word(words[1]).char_count() == 1 { 1 } else { 0 }
         }
     }
+    // and one of two columns says by the names that everybody knows which of them has the first names
+    let firsts: u64 = 0
+    let lasts: u64 = 0
+    for k in typed..texts.len() {
+        let names: Vec<str> = []
+        for cell in cells_of_line(texts[k]) {
+            let notes = NameNotes {}
+            let words = words_of_name(cell.text, mut notes)
+            if words.len() > 0 && !notes.trimmed {
+                names.push(words[0].clone())
+            }
+        }
+        if names.len() == 2 {
+            let (a, b) = (is_known_first(names[0]), is_known_first(names[1]))
+            firsts += if a && !b { 1 } else { 0 }
+            lasts += if b && !a { 1 } else { 0 }
+        }
+    }
+    let first_first = firsts > 0 && firsts >= 3 * lasts
     for k in 0..texts.len() {
         let one = ListedText {}
         if heading is .Some(h) && h == k {
@@ -1100,13 +1128,13 @@ pub fn read_list(texts: Vec<str>, typed: u64, pasted: bool) -> Vec<ListedText> {
         let below = k >= typed && (if heading is .Some(h) { k > h } else { false })
         if !below || head.roles.len() < 2 {
             // a single column under its heading is read as any other line: `Name` over `Roe, Jane`
-            one = read_line(texts[k], k >= typed, turned, pasted, mut lexicon)
+            one = read_line(texts[k], k >= typed, turned, k >= typed && first_first, pasted, mut lexicon)
         } else {
             let line = with_plain_hyphens(texts[k])
             let fits = head.read_line(line, turned, mut one)
             if !fits {
                 // what stands there otherwise than the heading says is read as if there were none, and what both find is looked for
-                let other = read_line(texts[k], true, turned, pasted, mut lexicon)
+                let other = read_line(texts[k], true, turned, first_first, pasted, mut lexicon)
                 if other.people.len() > 0 && head.columns(line).len() > head.roles.len() {
                     // `Name,MRN` over `Prado Ruiz, Ana, 53604400`: its first column is two surnames, and nobody
                     for i in 0..one.people.len() {
@@ -1185,8 +1213,8 @@ priv fn ListedText.take_in(mut l: ListedText, other: ListedText) {
 
 /// Reads a line that has no heading. `listed` says that it is one of a list.
 @inline(never)
-priv fn read_line(text: str, listed: bool, turned: bool, pasted: bool, mut lexicon: Vec<PiiLexicon>) -> ListedText {
-    let one = ListedText {}
+priv fn read_line(text: str, listed: bool, turned: bool, first_first: bool, pasted: bool, mut lexicon: Vec<PiiLexicon>) -> ListedText {
+    let one = ListedText { first_first }
     let line = with_plain_hyphens(text)
     // a day is no name with a number in front: `14 March 1961`
     let day = dates_of_line(line, false)
@@ -1209,7 +1237,7 @@ priv fn read_line(text: str, listed: bool, turned: bool, pasted: bool, mut lexic
     let plain = plain_line(line, listed)
     if one_name(name_words(plain.replace("\t", " "))) != one_name(name_words(line.replace("\t", " "))) {
         // as it is without all that, when that is a name
-        let other = ListedText { trimmed: true }
+        let other = ListedText { trimmed: true, first_first }
         for piece in pieces_of_line(plain) {
             for name in people_of(piece) {
                 read_piece(name, listed, turned, mut other)
