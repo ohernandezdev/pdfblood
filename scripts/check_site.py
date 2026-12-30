@@ -21,6 +21,8 @@ assert domain + 'sitemap.xml' in (root / 'robots.txt').read_text()
 for path in root.rglob('*'):
     assert not path.is_symlink() and path.stat().st_size <= 25_000_000, path
     assert path.suffix not in ('.sh', '.py', '.jsonc'), path
+for internal in ('README.md', 'FONTS.md'):
+    assert not (root / internal).exists(), f'Internal file in deployment: {internal}'
 assert (root / 'engine/pdfblood.wasm').read_bytes()[:4] == b'\0asm'
 urls = [e.text for e in ElementTree.parse(root / 'sitemap.xml').iterfind('.//{*}loc')]
 assert sorted(urls) == sorted(domain + p.relative_to(root).as_posix().removesuffix('index.html')
