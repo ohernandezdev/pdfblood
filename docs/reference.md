@@ -279,7 +279,8 @@ what its columns and rows are:
   and figures show them; lines of one text stay in one cell, joined by a line break.
 - A heading over several columns fills the first of them; the others are `null` in JSON and empty in CSV. Rows with
   only a label are kept as rows.
-- A currency sign goes with its amount, and the dots that lead from a label to its figure are left out.
+- A currency goes with its amount, before or after it: a sign, an ISO 4217 code (`USD 27,300.00`), `US$`, `Rs.`, `kr`.
+  Set in a column of its own it stays one. The dots that lead from a label to its figure are left out.
 - Paragraphs in columns, lists of contents, numbered lists set in columns, charts, frames around text and grids of one
   column are not tables. Blank rows and columns of a drawn form are not all kept.
 - Tables on a page whose text runs up or down are read as the page is meant to be held.
@@ -288,8 +289,9 @@ what its columns and rows are:
 - What lies wholly beyond the edges of the page is not looked at; `text` still gives it.
 
 `--strategy lines` finds only what rules enclose, and `lines_strict`, `text` and `explicit` work as in pdfplumber, as
-do `vertical_strategy` and `horizontal_strategy` with `--set`. A page with more rules, words or cells than `auto` can
-weigh in bounded time is read with `lines`.
+do `vertical_strategy` and `horizontal_strategy` with `--set`. Without `--compat pdfplumber` a boundary that `text`
+would draw through a word is dropped, and one that would cut cells of several words goes to where the longest begins,
+unless half the page is prose. A page with more rules, words or cells than `auto` can weigh in bounded time is read with `lines`.
 
 Rules of thumb do not read meaning. On 56 pages with tables from price lists, accounts, policies, forms and public
 fee schedules that were not used in writing the rules, every table of 36 pages had the right rows, columns and text; on
