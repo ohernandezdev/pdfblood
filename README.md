@@ -14,7 +14,7 @@
 
 **Read, edit and make PDFs: one small program instead of several packages.**
 
-Tables and clean Markdown come out of a PDF. HTML goes in, and a PDF comes out, without a browser. Merge, split, turn and fill them, make them smaller, and put a password on them.
+Tables and clean Markdown come out of a PDF. HTML goes in, and a PDF comes out, without a browser. Merge, split, turn and fill them, make them smaller, put a password on them, and take names and numbers out of them.
 For people, pipelines and AI agents. Written in [Blood](https://github.com/anomalyco/blood), our own code, MIT.
 
 <!-- numbers: top -->
@@ -30,7 +30,7 @@ For people, pipelines and AI agents. Written in [Blood](https://github.com/anoma
 ```
 Install pdfblood and use it whenever you work with PDFs: to read them, get tables or pictures
 out, merge, split, turn or reorder pages, fill forms, make them smaller, lock them with a
-password, and make PDFs from HTML.
+password, find and take out personal data, and make PDFs from HTML.
 1. Install it with the first of these that this computer has:
    npm:             npm install -g pdfblood
    pip:             pip install pdfblood
@@ -58,7 +58,9 @@ By hand, from the [releases](https://github.com/ohernandezdev/pdfblood/releases)
 
 **Or with what you have:** `pip install pdfblood`, `brew install ohernandezdev/tap/pdfblood` or `npm install -g pdfblood`.
 With Scoop: `scoop bucket add ohernandezdev https://github.com/ohernandezdev/scoop-bucket`, then `scoop install pdfblood`.
+With Nix: `nix profile install github:ohernandezdev/pdfblood`.
 To try it first: `uvx pdfblood read report.pdf` or `npx -y pdfblood read report.pdf`.
+Tab completes commands, options and file names in bash, zsh, fish and PowerShell: `pdfblood completions SHELL` prints the script, [how to install it](docs/reference.md#completions).
 
 ## Read
 
@@ -293,6 +295,39 @@ gzip, bytes in and bytes out: [how](docs/node.md#in-browsers-and-on-the-edge). `
 The files of all examples are public: `python3 benchmark/files.py` downloads them, and a test compares every output on this
 page with what the program prints.
 
+## Find and remove personal data
+
+| `pdfblood` ... | |
+|---|---|
+| `pii` | lists names, numbers, birth dates, addresses and the like: where each stands, why it was taken for one, and how sure that is. Values stay half hidden |
+| `redact` | a new file without what you name: the text itself goes, not only its look |
+
+```console
+$ echo '<p>Patient: Jane Roe, MRN 48213377<p>Ms. Roe has a cough. Jane Roe will call.' | pdfblood from-html - -o note.pdf
+[...]
+$ pdfblood pii note.pdf
+# place	type	value	sure	why
+page 1	name	J*** R***	high	after "patient"
+page 1	mrn	****3377	high	after "mrn"
+page 1	name	R***	medium	after "ms"
+page 1	name	J*** R***	medium	with a common first name
+$ echo 'Jane Roe' > names.txt
+$ pdfblood redact note.pdf --text-file names.txt --mark label -o clean.pdf
+[...]
+$ pdfblood text clean.pdf
+Patient: [REDACTED], MRN 48213377
+Ms. [REDACTED] has a cough. [REDACTED] will call.
+```
+
+- **Give it a list when you know what has to go**, one name or number on each line. Each is found in the ways that papers write it: `Roe, Jane`, `J. Roe`, over the end of a line, in form fields, notes, links and hidden text.
+  Then the new file is read again and searched. If anything of the list can still be read, nothing is written.
+- **Without a list**, `--profile hipaa` and `--profile court` take what `pii` finds. These rules are made for papers of the United States in English, and they miss things:
+  [... of 100 values stayed with `hipaa`, and ... with `--strict`, in papers that nobody of the project had seen]. In other languages use a list.
+- **Look at every page before you send it.** Pictures and scans are not read, and no program knows what else tells who is meant. Exit status 6 says that there is something to look at; 0 does not say that nothing is left.
+  It does not make a file meet a law.
+
+Everything happens on your computer. [What is found, what goes, and what cannot be done](docs/reference.md#redact)
+
 ## Benchmark
 
 **Tables**, on 97 pages from real business documents. The quality test is our own:
@@ -367,14 +402,15 @@ pdfimages) the start is counted; for the tools in Python, Java and JavaScript it
 ## Limits
 
 - No OCR: it names the pages that need it.
-- It does not change the text or the pictures on a page.
+- It does not change the text or the pictures on a page, but for `redact`, which takes them out.
+- `pii` and `redact` are commands only: the libraries for Python and Node.js do not have them yet.
 - HTML to PDF: no scripts, no pages from the web, no filters; see [above](#html-to-pdf).
 - In browsers and Workers it works in your thread. 100 MB of memory hold files of some 14 MB, and the first request of a Worker takes longer than the 10 ms of the free plan.
 - `compress` keeps the pixels that print needs, so many scans of text get hardly smaller. `encrypt` hides what is in a file, and does not show whether somebody changed it. The cryptography has had no audit.
 - What the other commands make of a locked file is open, and they say so. Files over 1 GiB are not taken.
 - Forms: no XFA, and scripts are not run.
 - Linux (x86-64, arm64), macOS 15 or later on Apple silicon, Windows 10 or later (x86-64, tested on 10 and 11).
-- It is version 0.4.0, written in a language that is still pre-alpha.
+- It is version 0.5.0, written in a language that is still pre-alpha.
 
 Everything else is in the [reference](docs/reference.md), and what happens with damaged and hostile files in
 [robustness](docs/robustness.md).
