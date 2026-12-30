@@ -21,7 +21,7 @@ import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from pdf_reader import Name, Parser, Pdf, Ref  # noqa: E402
-from processes import BIN, ROOT, WINDOWS, second_process  # noqa: E402
+from processes import BIN, ROOT, WINDOWS, named_check, second_process  # noqa: E402
 
 WORK = ROOT / "build" / "lock"
 LOCKED = ROOT / "tests" / "locked"
@@ -663,6 +663,23 @@ def group_between():
                 check(f"{name}: what is said is true", (b"has taken the place of the older one" if old else b"nothing was written") in said, said)
             out.unlink(missing_ok=True)
             check(f"{name}: nothing else is left", os.listdir(WORK) == ["a.pdf"], os.listdir(WORK))
+
+
+def group_named():
+    """Ended by force in the very instant in which the new file gets its name: what is said of it then is true."""
+    (WORK / "a.pdf").write_bytes(sample())
+    run("decrypt", "a.pdf", "-o", "whole.pdf")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PDFBLOOD_")}
+    # On Linux the instant is too short to be hit: strace has the program wait behind it. tools/windows_test.py hits it without help
+    slow = [shutil.which("strace") or "", "-f", "-qq", "-o", os.devnull, "-e", "trace=link,linkat,rename,renameat,renameat2", "-e", "inject=link,linkat,rename,renameat,renameat2:delay_exit=100000"]
+    if not slow[0] or subprocess.run([*slow, str(BIN), "decrypt", "a.pdf", "-o", "tried.pdf"], cwd=WORK, env=env, capture_output=True).returncode != 0:
+        print("NOT TRIED: a program that is ended in the instant in which its file gets the name, which needs strace")
+        return
+    (WORK / "tried.pdf").unlink()
+    wrong, seen = named_check(WORK, [([*slow, str(BIN), "decrypt", "a.pdf"], (WORK / "whole.pdf").read_bytes())], env, 10)
+    check("it is whole or not there, and what is said is true", not wrong, (len(wrong), wrong[:3]))
+    check("most were ended in that instant", seen.get("done before", 0) <= 5, seen)
+    check("nothing else is left", sorted(os.listdir(WORK)) == ["a.pdf", "whole.pdf"], (os.listdir(WORK), seen))
 
 
 def group_apart():

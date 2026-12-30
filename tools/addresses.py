@@ -26,7 +26,7 @@ DIRECTORIES = {"", ".", "..", "bin", "build", "skills", "native", "wasm", "npm",
 
 PACKAGE = {
     "author": {"name": "Omar Hernandez", "url": f"https://github.com/{OWNER}"},
-    "homepage": f"https://github.com/{REPOSITORY}#readme",
+    "homepage": "https://pdfblood.com",
     "repository": {"type": "git", "url": f"git+https://github.com/{REPOSITORY}.git"},
     "bugs": {"url": f"https://github.com/{REPOSITORY}/issues"},
 }
@@ -34,7 +34,7 @@ PACKAGE = {
 # the npm page of the package and its badge: npm has one pdfblood, so these name no owner
 # Homebrew's short name for the formula in the owner's tap
 TAP = f"{OWNER}/tap/pdfblood"
-# the landing page
+# the landing page where GitHub has it; its own address is pdfblood.com
 SITE = f"https://{OWNER}.github.io/pdfblood"
 PAGES = re.compile(r"https://(?:www\.npmjs\.com/package|img\.shields\.io/npm/v)/pdfblood(?![A-Za-z0-9_/-])")
 
