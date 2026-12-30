@@ -357,7 +357,7 @@ reads the same alone and with the others. Footnotes go to the end of the page, a
 in a typewriter face that is not prose is a code block. Right-to-left scripts, vertical writing and pages printed sideways
 are read as written. Running headers and footers are kept, at the start and the end of the page.
 
-A title that stands over all columns of a table is written above it, so that the first row names the columns; `tables` keeps it as a row. It stays in the table where the row under it holds figures other than years or begins with its number, and where it is itself a figure and no year, or a sentence.
+A title that stands over all columns of a table is written above it, so that the first row names the columns; `tables` keeps it as a row. It stays in the table where the row under it holds figures other than years or begins with its number, and where it is itself a figure and no year, or a question with its answer.
 Where figures come right under it, it stays the first row.
 
 No word of the page is left out, except text that nobody can see, a word drawn again as its own shadow, text outside the crop box, which is said on standard error, and the dots that lead across a table.
