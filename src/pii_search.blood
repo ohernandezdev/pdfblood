@@ -125,7 +125,13 @@ priv fn made_year(mut doc: Document) -> u64 {
 
 /// Everything in the document that the query asks for: page by page in the order of reading, then what is in no page. `pages`
 /// count from 0; when they are not all of them, what belongs to no page is left out.
-pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQuery) -> Findings {
+pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, asked: PiiQuery) -> Findings {
+    let q = asked.clone()
+    // --strict is the search for guesses, and adds to it what nothing explains
+    if q.strict {
+        q.least = SURE_LOW
+        q.kept = SURE_LOW
+    }
     let out = Findings {}
     let x = PiiLexicon.new()
     let rules = doc.rules
@@ -333,7 +339,7 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
             }
             // what a label says to be something else is not taken without being asked for
             // and neither is what a rule refused
-            let own = if h.other || h.doubt != DOUBT_NONE && h.sure == SURE_LOW && !q.strict { std.num.max(q.least, q.kept) } else { limit }
+            let own = if h.other || h.doubt != DOUBT_NONE && h.sure == SURE_LOW { std.num.max(q.least, q.kept) } else { limit }
             if h.sure < q.least && h.sure < own {
                 out.unsure += 1
                 continue
@@ -480,6 +486,20 @@ priv fn PiiQuery.may_want(q: PiiQuery, p: PiiPage, h: PiiHit) -> u8 {
     if q.types[PII_NPI.to_u64()] && bare && own.len() == 10 || q.types[PII_CARD.to_u64()] && bare && own.len() >= 13 && own.len() <= 19 || (q.types[PII_PHONE.to_u64()] || q.types[PII_FAX.to_u64()]) && bare && (own.len() == 10 || own.len() == 7) || q.types[PII_MEDICARE.to_u64()] && packed.len() == 11 || q.types[PII_DEA.to_u64()] && packed.len() == 9 && !bare || q.types[PII_VIN.to_u64()] && packed.len() == 17 || q.types[PII_IBAN.to_u64()] && packed.len() >= 15 && !bare { 2 } else { 0 }
 }
 
+/// Whether a string of the tags is one that somebody hears or reads: another text, a title. The rest are the names that tags have for
+/// one another, such as `node00000035` in files printed by Chrome.
+priv fn is_tag_text(path: str) -> bool {
+    if path.starts_with("/Contents/") {
+        return true
+    }
+    for key in ["/Alt", "/ActualText", "/E", "/T", "/Summary", "/Contents"] {
+        if path.ends_with(key) {
+            return true
+        }
+    }
+    false
+}
+
 /// Whether a person is found on a page, by name or by what only a person has.
 priv fn has_somebody(hits: Vec<PiiHit>) -> bool {
     // or several that may be one
@@ -561,21 +581,12 @@ priv fn PiiPart.finish(part: PiiPart, x: PiiLexicon, mut carried: Carried, years
         }
     }
     s.keep_late(mut hits)
-    let spoken = persons && (part.place == IN_FIELD || part.place == IN_NOTE || part.place == IN_BOOKMARK || part.place == IN_TAGS || part.place == IN_ATTACHMENT)
-    if doubtful || spoken && q.strict {
-        if q.strict {
-            // what a label explains is looked at again by its form
-            hits.retain { h => !is_harmless(x, h) }
-            limit = SURE_LOW
-        }
-        // what no rule knows and guesses for names are weighed by the ledger
+    // with --strict all pages are searched, and what no page shows, whatever the file is about
+    let spoken = part.place == IN_FIELD || part.place == IN_NOTE || part.place == IN_BOOKMARK || part.place == IN_TAGS && is_tag_text(part.path) || part.place == IN_ATTACHMENT
+    if doubtful || q.strict && (whole || spoken) {
+        // what no rule knows and guesses for names are weighed by the ledger, where they are not listed
         let counted = hits.clone()
-        // but nothing goes that is listed without the option
-        let weighed = if q.strict { SURE_MEDIUM } else { limit }
-        counted.retain { h => h.sure >= weighed || !(h.sure == SURE_LOW && (h.kind == PII_NAME || h.kind == PII_MINOR) && !s.is_open_name(x, carried, h) || h.rule != 0) }
-        if q.strict {
-            hits = counted.clone()
-        }
+        counted.retain { h => h.sure >= limit || !(h.sure == SURE_LOW && (h.kind == PII_NAME || h.kind == PII_MINOR) && !s.is_open_name(x, carried, h) || h.rule != 0) }
         let ledger = s.ledger(x, carried, counted)
         if q.trace {
             s.say_states(ledger, part.page, mut out.trace)
@@ -584,27 +595,26 @@ priv fn PiiPart.finish(part: PiiPart, x: PiiLexicon, mut carried: Carried, years
             add_to(mut out.problems, PdfError.new(.LimitExceeded, "a page has more numbers and words that nothing explains than are listed"))
         }
         if q.strict {
-            for i in 0..hits.len() {
-                hits[i].other = false
+            if whole && s.kept_on(ledger.kept, part.page) is .Some(k) {
+                add_to(mut out.kept, k)
             }
-            for h in ledger.left {
-                // the rule for courts asks for no names but those of minors
-                if q.profile != PROFILE_COURT || h.kind != PII_UNKNOWN || s.sheets[0].t.figures(h.from.to_u64(), h.to.to_u64()).len() > 0 {
-                    add_hit(mut hits, h)
-                }
+        } else if s.look_at(x, ledger.left, counted, limit, part.page, mut seen) is .Some(l) {
+            add_to(mut out.look, l)
+        }
+        // numbers, days and names of two words are guesses in the ordinary way too; single words are only counted there
+        let rest: Vec<PiiHit> = []
+        let words: Vec<PiiHit> = []
+        for h in ledger.left {
+            if h.kind != PII_UNKNOWN || s.sheets[0].t.figures(h.from.to_u64(), h.to.to_u64()).len() > 0 {
+                add_hit(mut rest, h)
+            } else {
+                add_hit(mut words, h)
             }
-        } else {
-            // numbers, days and names of two words are guesses in the ordinary way too; single words are only counted
-            if s.look_at(x, ledger.left, counted, limit, part.page, mut seen) is .Some(l) {
-                add_to(mut out.look, l)
-            }
-            let rest: Vec<PiiHit> = []
-            for h in ledger.left {
-                if h.kind != PII_UNKNOWN || s.sheets[0].t.figures(h.from.to_u64(), h.to.to_u64()).len() > 0 {
-                    add_hit(mut rest, h)
-                }
-            }
-            s.keep_taken(rest, mut hits)
+        }
+        s.keep_taken(rest, mut hits)
+        // the rule for courts asks for no names but those of minors
+        if q.strict && q.profile != PROFILE_COURT {
+            s.keep_taken(words, mut hits)
         }
     }
     s.tell_kinds(x, carried, mut hits)

@@ -21,12 +21,22 @@ const NUMBERING_WORDS: str = "section sec secs sections cfr usc part parts chapt
 /// Units behind a number.
 const MEASURE_WORDS: str = "mg mcg ug g gm gms kg lb lbs oz ml l dl cc mm cm m km ft feet in inch inches yd yds mi mile miles mph sq acre acres hour hours hr hrs min mins minute minutes sec secs second seconds day days week weeks wk wks month months mo mos year years yr yrs percent pct dollars cents units unit tablets tabs capsules caps doses dose each ea pcs pieces times people persons employees members points pts gallons gal kwh therms ccf btu mhz ghz gb mb kb bytes pages copies cal calories"
 
+/// Those that are words of the language as well: behind a long number they say nothing of it.
+const COMMON_UNITS: str = "in times each people persons employees members g l m c"
+
+/// Letters of what is worth to be named as kept.
+const KEPT_LETTERS: u64 = 3
 /// Letters of a code that is worth a look, with its figures.
 const CODE_LETTERS: u64 = 5
 /// Figures of a number that is.
 const NUMBER_FIGURES: u64 = 5
 /// Figures of an amount that is written in one piece.
 const WHOLE_AMOUNT: u64 = 6
+/// Figures from which on no law, form or page is numbered in one piece, and no amount is written without its commas.
+const LONG_FIGURES: u64 = 7
+/// Letters of the name of a host, and of an address on the net, at most.
+const HOST_LETTERS: u64 = 255
+const ADDRESS_LETTERS: u64 = 2000
 /// Places on a page that are taken as unexplained.
 pub const MOST_UNEXPLAINED: u64 = 40_000
 
@@ -57,12 +67,16 @@ pub fn PiiSheet.class_of_word(s: PiiSheet, x: PiiLexicon, c: Carried, k: u64) ->
             }
         }
         // "maria lopez" in an export: a small word is a name only beside another one
-        let beside = k > 0 && s.joins(k - 1) && s.is_small_name(k - 1) || s.joins(k) && s.is_small_name(k + 1)
-        return if known && beside && long > 3 && !is_safe_word(w.hash) && !x.is_word(w.hash) && !x.parts.contains(w.hash) { WORD_OPEN } else { WORD_SAFE }
+        let beside = k > 0 && s.joins(k - 1) && s.is_small_name(x, c, k - 1) || s.joins(k) && s.is_small_name(x, c, k + 1)
+        return if beside && long > 3 && !in_a_list(x, c, w.hash) { WORD_OPEN } else { WORD_SAFE }
     }
-    let plain = is_safe_word(w.hash) || c.office.contains(w.hash) || x.is_word(w.hash) || x.parts.contains(w.hash) || x.has(T_COUNTRY, w.hash) || x.has(T_FIRM, w.hash) || x.has(T_TITLE, w.hash) || x.has(T_ENDING, w.hash) || x.has(T_TAIL, w.hash) || x.has(T_PARTICLE, w.hash)
-    if plain {
-        return if known && !x.has(T_MONTH, w.hash) && !x.has(T_STATE, w.hash) { WORD_BOTH } else { WORD_SAFE }
+    // April, Virginia and Austin are first names as well
+    if in_a_list(x, c, w.hash) {
+        return if known { WORD_BOTH } else { WORD_SAFE }
+    }
+    // letters of another script have no short forms
+    if s.is_other_script(w) {
+        return WORD_OPEN
     }
     if w.form & (TOKEN_WORD | TOKEN_ALL_CAPITALS) == 0 && s.is_joined_words(x, w) {
         return WORD_SAFE
@@ -89,10 +103,28 @@ pub fn PiiSheet.class_of_word(s: PiiSheet, x: PiiLexicon, c: Carried, k: u64) ->
     WORD_OPEN
 }
 
-/// Whether a word is written small and a census has it for a name.
-priv fn PiiSheet.is_small_name(s: PiiSheet, k: u64) -> bool {
+/// Whether a list says of a word that it is one of the language, of a form or of a place.
+priv fn in_a_list(x: PiiLexicon, c: Carried, h: u64) -> bool {
+    is_safe_word(h) || c.office.contains(h) || x.is_word(h) || x.parts.contains(h) || x.has(T_MONTH, h) || x.has(T_STATE, h) || x.has(T_COUNTRY, h) || x.has(T_FIRM, h) || x.has(T_TITLE, h) || x.has(T_ENDING, h) || x.has(T_TAIL, h) || x.has(T_PARTICLE, h)
+}
+
+/// Whether a word is written small and a census has it for a name, or no list has it at all.
+priv fn PiiSheet.is_small_name(s: PiiSheet, x: PiiLexicon, c: Carried, k: u64) -> bool {
     let w = s.tok(k)
-    w.form & (TOKEN_CAPITAL | TOKEN_DIGITS) == 0 && w.to - w.from > 2 && (is_given(w.hash) || is_surname(w.hash) && !is_safe_word(w.hash))
+    if w.form & (TOKEN_CAPITAL | TOKEN_DIGITS) != 0 || w.to - w.from < 3 {
+        return false
+    }
+    is_given(w.hash) || is_surname(w.hash) && !is_safe_word(w.hash) || w.to - w.from > 3 && !in_a_list(x, c, w.hash)
+}
+
+/// Whether a word has two letters or more and all of them are of another script than ours.
+priv fn PiiSheet.is_other_script(s: PiiSheet, w: PiiToken) -> bool {
+    for i in w.from.to_u64()..w.to.to_u64() {
+        if s.t.norm[i] != OTHER_LETTER {
+            return false
+        }
+    }
+    w.to - w.from >= 2
 }
 
 /// Whether a word is several with a capital each, all of the language: "VeteransSocialSecurityNumber", the name of a field.
@@ -167,6 +199,10 @@ priv fn PiiText.is_measure(t: PiiText, from: u64, to: u64) -> bool {
     if others > 0 {
         return false
     }
+    // 7731904.01 is none: so much is written with its commas
+    if commas == 0 && points == 1 && figures - last >= LONG_FIGURES {
+        return false
+    }
     // 1,204.50 and 88.4 and 1,204
     if points <= 1 && colons == 0 && (points == 1 && last <= 3 && last > 0 && figures <= 11 || commas > 0 && last == 3 && even) {
         return true
@@ -219,23 +255,17 @@ priv fn PiiText.is_years(t: PiiText, from: u64, to: u64) -> bool {
 
 /// Whether what stands before a place numbers papers, laws or pages: "Section 35-48-4", "Form CMS-1500", "42 CFR 482.13".
 priv fn PiiSheet.is_numbering(s: PiiSheet, at: u64) -> bool {
-    let from = at
-    let k = s.token_at(from)
-    let steps: u64 = 0
-    while k > 0 && steps < 2 {
-        k -= 1
-        steps += 1
-        let w = s.tok(k)
-        if from - w.to.to_u64() > 6 || std.bytes.find_byte(s.t.norm.view_of(), w.to.to_u64(), from, '\n') < from || std.bytes.find_byte(s.t.norm.view_of(), w.to.to_u64(), from, '\t') < from {
-            return false
-        }
-        if is_one_of(w.hash, NUMBERING_WORDS) {
-            // "Case No. 12-4417" is numbered by what stands before the "No."
-            return !is_one_of(w.hash, "no line code act note") || k == 0 || s.tok(k - 1).to + 3 < w.from || is_one_of(s.tok(k - 1).hash, NUMBERING_WORDS)
-        }
-        from = w.from.to_u64()
+    let k = s.token_at(at)
+    if k == 0 {
+        return false
     }
-    false
+    // only the word right before it: "Part D W84422611" is of no part
+    let w = s.tok(k - 1)
+    if at - w.to.to_u64() > 6 || std.bytes.find_byte(s.t.norm.view_of(), w.to.to_u64(), at, '\n') < at || std.bytes.find_byte(s.t.norm.view_of(), w.to.to_u64(), at, '\t') < at {
+        return false
+    }
+    // "Case No. 12-4417" is numbered by what stands before the "No."
+    is_one_of(w.hash, NUMBERING_WORDS) && (!is_one_of(w.hash, "no line code act note") || k == 1 || s.tok(k - 2).to + 3 < w.from || is_one_of(s.tok(k - 2).hash, NUMBERING_WORDS))
 }
 
 /// Whether figures behind a blank are the groups of one number: 219 09 9998, 217 555 0143. The end of the last, 0 for none.
@@ -260,6 +290,35 @@ priv fn PiiSheet.spaced_number(s: PiiSheet, k: u64) -> u64 {
         }
     }
     if count == 0 { 0 } else { s.tok(k + count - 1).to.to_u64() }
+}
+
+/// The end of a number in groups that nobody knows, with single blanks between them: 7731 904 482, W84 422 6117. One group by itself
+/// says nothing, all of them are a number. 0 for none.
+priv fn PiiSheet.grouped_number(s: PiiSheet, k: u64) -> u64 {
+    let n: u64 = 0
+    let figures: u64 = 0
+    let years: u64 = 0
+    let end: u64 = 0
+    let j = k
+    while j < s.own && n < 6 {
+        let w = s.tok(j)
+        let from = w.from.to_u64()
+        let to = w.to.to_u64()
+        if n > 0 && (from != end + 1 || s.t.norm[end] != ' ' || s.t.is_wide(end)) {
+            break
+        }
+        let own = s.t.figures(from, to).len()
+        let letters = to - from - own
+        if own < 2 || own > 4 || letters > 0 && (n > 0 || letters > 2 || w.form & TOKEN_CAPITAL == 0) || letters == 0 && own < 3 {
+            break
+        }
+        years += if own == 4 && letters == 0 && (s.t.norm[from] == '1' && s.t.norm[from + 1] == '9' || s.t.norm[from] == '2' && s.t.norm[from + 1] == '0') { 1 } else { 0 }
+        figures += own
+        n += 1
+        end = to
+        j += 1
+    }
+    if n < 2 || n > 5 || figures < LONG_FIGURES || years > 0 || !s.t.clear_before(s.tok(k).from.to_u64()) || !s.t.clear_after(end) { 0 } else { end }
 }
 
 /// The end of a day or a year behind a month in letters, whatever is written to it: "July 29, 1999", "July 29", "July 1999". 0 for none.
@@ -312,10 +371,42 @@ pub const STATE_PLAIN: u8 = 2
 /// Nothing does.
 pub const STATE_OPEN: u8 = 3
 
-/// The ledger of a page: what nothing explains, and of each letter in the text by lines its state.
+/// Why something is kept as harmless, for the lines of type `kept`.
+pub const KEPT_NOT: u8 = 0
+const KEPT_SMALL: u8 = 1
+const KEPT_CODE: u8 = 2
+const KEPT_AMOUNT: u8 = 3
+const KEPT_YEAR: u8 = 4
+const KEPT_UNIT: u8 = 5
+const KEPT_LABEL: u8 = 6
+const KEPT_PAPER: u8 = 7
+/// From here on they are words.
+pub const KEPT_WORD: u8 = 8
+const KEPT_FIRM: u8 = 9
+const KEPT_SHORT: u8 = 10
+const KEPT_FILE: u8 = 11
+pub const KEPT_REASONS: u64 = 12
+
+/// What such things are kept as.
+pub fn kept_as(why: u8) -> str {
+    let words: [str; 12] = ["", "too short to be that of a person", "a short code", "amounts, measures or times", "years", "quantities with a unit or a word", "amounts, quantities or articles by their label", "numbers of laws, forms or pages",
+        "words of the language", "names of organisations", "short forms", "words that the file writes small as well"]
+    words[why.to_u64()].clone()
+}
+
+/// Something that stays because it is explained. Words that can name nobody are not among it.
+@derive(Copy)
+pub struct KeptThing {
+    from: u32
+    to: u32
+    why: u8
+}
+
+/// The ledger of a page: what nothing explains, of each letter in the text by lines its state, and what stays and why.
 pub struct Ledger {
     left: Vec<PiiHit> = []
     states: Vec<u8> = []
+    kept: Vec<KeptThing> = []
 }
 
 /// Goes over everything on a page that no find covers. `hits` are all finds and guesses that count.
@@ -341,14 +432,15 @@ pub fn PiiPage.ledger(p: PiiPage, x: PiiLexicon, c: Carried, hits: Vec<PiiHit>) 
         p.sheets[1].mark_others(x, OTHERS_HARMLESS, mut harmless, mut nothing, mut none)
     }
     let out: Vec<PiiHit> = []
-    s.open_numbers(x, mut states, harmless, mut out)
+    let kept: Vec<KeptThing> = []
+    s.open_numbers(x, mut states, harmless, mut out, mut kept)
     s.sweep_numbers(mut states, mut out)
-    s.open_words(x, c, mut states, named, mut out)
-    Ledger { left: out, states }
+    s.open_words(x, c, mut states, named, mut out, mut kept)
+    Ledger { left: out, states, kept }
 }
 
 /// The numbers, days and codes that nothing explains.
-priv fn PiiSheet.open_numbers(s: PiiSheet, x: PiiLexicon, mut states: Vec<u8>, harmless: Vec<u8>, mut out: Vec<PiiHit>) {
+priv fn PiiSheet.open_numbers(s: PiiSheet, x: PiiLexicon, mut states: Vec<u8>, harmless: Vec<u8>, mut out: Vec<PiiHit>, mut kept: Vec<KeptThing>) {
     let n = s.t.norm.len()
     let k: u64 = 0
     while k < s.own && out.len() < MOST_UNEXPLAINED {
@@ -416,6 +508,9 @@ priv fn PiiSheet.open_numbers(s: PiiSheet, x: PiiLexicon, mut states: Vec<u8>, h
             if end == 0 {
                 end = s.broken_number(k - 1)
             }
+            if end == 0 && harmless[from] == 0 {
+                end = s.grouped_number(k - 1)
+            }
             // "xJuly 29, 1999"
             if end == 0 && w.to - w.from <= 2 && k < s.own && s.t.byte_at(w.to.to_u64()) == ',' && s.tok(k).from == w.to + 2 && s.tok(k).to - s.tok(k).from == 4 && s.tok(k).form & TOKEN_LETTERS == 0 && (s.t.norm[s.tok(k).from.to_u64()] == '1' || s.t.norm[s.tok(k).from.to_u64()] == '2') {
                 end = s.tok(k).to.to_u64()
@@ -432,7 +527,12 @@ priv fn PiiSheet.open_numbers(s: PiiSheet, x: PiiLexicon, mut states: Vec<u8>, h
                 if end <= from {
                     continue
                 }
-                if s.is_plain_number(x, from, end, harmless) {
+                let why = s.why_plain(x, from, end, harmless)
+                if why != KEPT_NOT {
+                    // a number of one or two figures says nothing of anybody
+                    if end - from >= KEPT_LETTERS {
+                        add_to(mut kept, KeptThing { from: from.to_u32(), to: end.to_u32(), why })
+                    }
                     for i in from..end {
                         states[i] = STATE_PLAIN
                     }
@@ -543,39 +643,51 @@ priv fn PiiSheet.is_short_day(s: PiiSheet, from: u64, to: u64) -> bool {
     month >= 1 && month <= 12 && day >= 1 && day <= 31 && !(day == 10 && month <= 10)
 }
 
-/// Whether a piece of a line with figures in it is harmless by its form, the word before or behind it, or the head of its column.
-priv fn PiiSheet.is_plain_number(s: PiiSheet, x: PiiLexicon, from: u64, to: u64, harmless: Vec<u8>) -> bool {
+/// Why a piece of a line with figures in it is harmless: by its form, the word before or behind it, or the head of its column.
+priv fn PiiSheet.why_plain(s: PiiSheet, x: PiiLexicon, from: u64, to: u64, harmless: Vec<u8>) -> u8 {
     let figures = s.t.figures(from, to).len()
     let letters: u64 = 0
     for i in from..to {
         letters += if is_letter_or_digit(s.t.norm[i]) && !is_digit(s.t.norm[i]) || s.t.norm[i] == OTHER_LETTER { 1 } else { 0 }
     }
     if letters == 0 && s.is_short_day(from, to) {
-        return false
+        return KEPT_NOT
     }
-    if figures == 0 || letters == 0 && figures < NUMBER_FIGURES || figures + letters < CODE_LETTERS || figures < 2 && letters > 6 {
-        return true
+    if letters == 0 && figures == 4 && to == from + 4 && (s.t.norm[from] == '1' && s.t.norm[from + 1] == '9' || s.t.norm[from] == '2' && s.t.norm[from + 1] == '0') {
+        return KEPT_YEAR
+    }
+    if letters == 0 && figures < NUMBER_FIGURES {
+        return if s.t.is_measure(from, to) { KEPT_AMOUNT } else { KEPT_SMALL }
+    }
+    if figures + letters < CODE_LETTERS {
+        return KEPT_CODE
+    }
+    if figures == 0 || figures < 2 && letters > 6 {
+        return KEPT_UNIT
     }
     let before = if from > 0 { s.t.norm[from - 1] } else { ' ' }
     let after = s.t.byte_at(to)
     let formed = figures >= 9 && letters == 0 && std.bytes.find_byte(s.t.norm.view_of(), from, to, '-') < to
     if formed {
-        return false
+        return KEPT_NOT
     }
     // an amount in full is written with its commas or its cents, and nobody writes ten thousand per cent
     let whole = letters == 0 && figures <= WHOLE_AMOUNT && std.bytes.find_byte(s.t.norm.view_of(), from, to, '/') >= to && std.bytes.find_byte(s.t.norm.view_of(), from, to, '-') >= to
-    if whole && (before == '$' || figures < NUMBER_FIGURES && (s.t.norm[to - 1] == '%' || after == '%')) || letters == 0 && s.t.is_measure(from, to) || s.t.is_years(from, to) {
-        return true
+    if whole && (before == '$' || figures < NUMBER_FIGURES && (s.t.norm[to - 1] == '%' || after == '%')) || letters == 0 && s.t.is_measure(from, to) {
+        return KEPT_AMOUNT
+    }
+    if s.t.is_years(from, to) {
+        return KEPT_YEAR
     }
     // "1970s"
     if figures == 4 && letters == 1 && to == from + 5 && (s.t.norm[to - 1] | 32) == 's' && (s.t.norm[from] == '1' || s.t.norm[from] == '2') {
-        return true
+        return KEPT_YEAR
     }
     // "300mm", "COVID-19": a unit or a word with a small number to it
     if letters > 0 && figures <= 4 {
         let first = s.tok(s.token_at(from))
         if first.form & TOKEN_DIGITS == 0 && first.to - first.from >= 4 && (is_safe_word(first.hash) || x.is_word(first.hash)) || figures <= 2 && first.to - first.from >= 4 && first.form & TOKEN_DIGITS == 0 {
-            return true
+            return KEPT_UNIT
         }
         // "300MG" is one word, "300 mg" two
         let h = HASH_START
@@ -588,19 +700,46 @@ priv fn PiiSheet.is_plain_number(s: PiiSheet, x: PiiLexicon, from: u64, to: u64,
             h = mix(h, if b >= 'A' && b <= 'Z' { b + 32 } else { b })
         }
         if i < to && is_digit(s.t.norm[from]) && is_one_of(h, MEASURE_WORDS) {
-            return true
+            return KEPT_UNIT
         }
     }
     // a Social Security number, a telephone and the like are what they look like, whatever the head says
-    if !(figures >= 9 && letters == 0) && (harmless[from] != 0 || s.is_numbering(from)) {
-        return true
+    if !(figures >= 9 && letters == 0) {
+        if harmless[from] != 0 {
+            return KEPT_LABEL
+        }
+        // "room 7731904" and "Title no. 44178820": so long a number is of no room and no law
+        let joined = std.bytes.find_byte(s.t.norm.view_of(), from, to, '-') < to || std.bytes.find_byte(s.t.norm.view_of(), from, to, '.') < to
+        if (figures < LONG_FIGURES || letters == 0 && joined) && s.is_numbering(from) {
+            return KEPT_PAPER
+        }
     }
     let next = s.token_at(to)
-    letters == 0 && figures <= 6 && next < s.tokens.len() && s.tok(next).from.to_u64() == to + 1 && is_one_of(s.tok(next).hash, MEASURE_WORDS)
+    if letters == 0 && figures <= 6 && next < s.tokens.len() && s.tok(next).from.to_u64() == to + 1 && is_one_of(s.tok(next).hash, MEASURE_WORDS) && !is_one_of(s.tok(next).hash, COMMON_UNITS) { KEPT_UNIT } else { KEPT_NOT }
+}
+
+/// Why a word with a capital stays that a census has for a name or that no list has; `KEPT_NOT` for one that can name nobody.
+priv fn PiiSheet.why_kept(s: PiiSheet, x: PiiLexicon, c: Carried, k: u64, class: u8, firm: bool) -> u8 {
+    let w = s.tok(k)
+    if w.form & TOKEN_CAPITAL == 0 || w.to - w.from < 2 || s.in_label(k) || x.has(T_TITLE, w.hash) || x.has(T_FIRM, w.hash) {
+        return KEPT_NOT
+    }
+    let known = is_given(w.hash) || is_surname(w.hash)
+    if in_a_list(x, c, w.hash) {
+        // "He" and "In" are surnames too, and say nothing
+        return if known && class == WORD_BOTH && w.to - w.from > 2 { KEPT_WORD } else { KEPT_NOT }
+    }
+    if class == WORD_BOTH {
+        return KEPT_SHORT
+    }
+    if firm || c.is_of_firm(w.hash) {
+        return KEPT_FIRM
+    }
+    if c.is_mostly_small(w.hash) { KEPT_FILE } else { KEPT_NOT }
 }
 
 /// The words that nobody knows, each with the words beside it that can be of the same name.
-priv fn PiiSheet.open_words(s: PiiSheet, x: PiiLexicon, c: Carried, mut states: Vec<u8>, named: Vec<bool>, mut out: Vec<PiiHit>) {
+priv fn PiiSheet.open_words(s: PiiSheet, x: PiiLexicon, c: Carried, mut states: Vec<u8>, named: Vec<bool>, mut out: Vec<PiiHit>, mut kept: Vec<KeptThing>) {
     let k: u64 = 0
     while k < s.own && out.len() < MOST_UNEXPLAINED {
         let w = s.tok(k)
@@ -632,14 +771,14 @@ priv fn PiiSheet.open_words(s: PiiSheet, x: PiiLexicon, c: Carried, mut states: 
             both += if own == WORD_BOTH { 1 } else { 0 }
             initials += if s.tok(k).to - s.tok(k).from == 1 { 1 } else { 0 }
             k += 1
-            if k >= s.own || !s.joins(k - 1) || s.t.byte_at(s.tok(k).to.to_u64()) == '.' && s.bare_address(k) > 0 || states[s.tok(k).from.to_u64()] != STATE_NONE || s.tok(k).form & TOKEN_DIGITS != 0 || s.tok(k).form & TOKEN_CAPITAL == 0 && s.tok(first).form & TOKEN_CAPITAL != 0 && !x.has(T_PARTICLE, s.tok(k).hash) && s.t.norm[s.tok(k).from.to_u64() - 1] != '-' || s.tok(k).form & TOKEN_CAPITAL != 0 && s.tok(first).form & TOKEN_CAPITAL == 0 {
+            if k >= s.own || !s.joins(k - 1) || s.bare_address(k) > 0 || states[s.tok(k).from.to_u64()] != STATE_NONE || s.tok(k).form & TOKEN_DIGITS != 0 || s.tok(k).form & TOKEN_CAPITAL == 0 && s.tok(first).form & TOKEN_CAPITAL != 0 && !x.has(T_PARTICLE, s.tok(k).hash) && s.t.norm[s.tok(k).from.to_u64() - 1] != '-' || s.tok(k).form & TOKEN_CAPITAL != 0 && s.tok(first).form & TOKEN_CAPITAL == 0 {
                 break
             }
         }
         let last = first + class.len()
         // "harborlantern.example/stay": an address on the net without its beginning
         let net = s.bare_address(first)
-        if net > 0 && s.t.norm[s.tok(first).to.to_u64()] == '.' {
+        if net > 0 {
             add_hit(mut out, PiiHit { from: s.tok(first).from, to: net.to_u32(), kind: PII_URL, sure: SURE_LOW, how: 0, phrase: NO_PHRASE, doubt: DOUBT_OPEN })
             for i in s.tok(first).from.to_u64()..net {
                 states[i] = if states[i] == STATE_NONE { STATE_OPEN } else { states[i] }
@@ -656,12 +795,12 @@ priv fn PiiSheet.open_words(s: PiiSheet, x: PiiLexicon, c: Carried, mut states: 
         // "example.org/p/Mark Price/a"
         let path = first > 0 && states[s.tok(first - 1).from.to_u64()] == STATE_FOUND && s.tok(first).from == s.tok(first - 1).to + 1 && s.t.byte_at(s.tok(last - 1).to.to_u64()) == '/'
         // "Mark Price" and "LANE, GRANT": two words or three that are names as well, and nothing else in the row
-        let pair = open == 0 && both + initials == class.len() && both >= 2 && both <= 3 && s.tok(first).form & TOKEN_CAPITAL != 0 && s.is_pair_of_names(first, last)
+        let pair = open == 0 && both + initials == class.len() && both >= 2 && both <= 3 && s.tok(first).form & TOKEN_CAPITAL != 0 && s.is_pair_of_names(first, last) && !s.is_month_or_state(x, first, last)
         // "Invoice No. Mark Price": the last two of a row, or two before a sign
         if open == 0 && !pair {
             for j in 0..class.len() {
                 let at = first + j
-                if j + 1 < class.len() && class[j] == WORD_BOTH && class[j + 1] == WORD_BOTH && is_given(s.tok(at).hash) && is_surname(s.tok(at + 1).hash) && (j + 2 == class.len() || s.t.norm[s.tok(at + 1).to.to_u64()] != ' ') && s.tok(at).to - s.tok(at).from > 1 {
+                if j + 1 < class.len() && class[j] == WORD_BOTH && class[j + 1] == WORD_BOTH && is_given(s.tok(at).hash) && is_surname(s.tok(at + 1).hash) && !s.is_month_or_state(x, at, at + 2) && (j + 2 == class.len() || s.t.norm[s.tok(at + 1).to.to_u64()] != ' ') && s.tok(at).to - s.tok(at).from > 1 {
                     class[j] = WORD_OPEN
                     class[j + 1] = WORD_OPEN
                 }
@@ -684,13 +823,17 @@ priv fn PiiSheet.open_words(s: PiiSheet, x: PiiLexicon, c: Carried, mut states: 
                 class[j] = WORD_OPEN
             }
             // "Marcus Bank" can be somebody; of the name of an organisation else only what is a person's elsewhere in the file
-            if class[j] == WORD_OPEN && (firm || c.is_of_firm(own.hash)) && !c.is_of_person(own.hash) && !(class.len() == 2 && j == 0 && is_given(own.hash)) {
+            if class[j] == WORD_OPEN && (firm || c.is_of_firm(own.hash) && (is_given(own.hash) || is_surname(own.hash))) && !c.is_of_person(own.hash) && !(class.len() == 2 && j == 0 && is_given(own.hash)) {
                 class[j] = WORD_SAFE
             }
         }
         let j: u64 = 0
         while j < class.len() {
             if class[j] != WORD_OPEN {
+                let why = s.why_kept(x, c, first + j, class[j], firm)
+                if why != KEPT_NOT {
+                    add_to(mut kept, KeptThing { from: s.tok(first + j).from, to: s.tok(first + j).to, why })
+                }
                 j += 1
                 continue
             }
@@ -713,7 +856,10 @@ priv fn PiiSheet.bare_address(s: PiiSheet, k: u64) -> u64 {
     let end = at
     let points: u64 = 0
     let strokes: u64 = 0
-    while end < s.t.norm.len() && s.t.norm[end] > ' ' && !parts_line(s.t.norm[end]) && s.t.norm[end] != ',' {
+    if s.t.byte_at(s.tok(k).to.to_u64()) != '.' {
+        return 0
+    }
+    while end < s.t.norm.len() && end < at + (if strokes == 0 { HOST_LETTERS } else { ADDRESS_LETTERS }) && s.t.norm[end] > ' ' && !parts_line(s.t.norm[end]) && s.t.norm[end] != ',' {
         points += if s.t.norm[end] == '.' && strokes == 0 && is_letter(s.t.byte_at(end + 1)) && is_letter(s.t.byte_at(end + 2)) { 1 } else { 0 }
         strokes += if s.t.norm[end] == '/' { 1 } else { 0 }
         end += 1
@@ -725,6 +871,18 @@ priv fn PiiSheet.bare_address(s: PiiSheet, k: u64) -> u64 {
 priv fn PiiSheet.is_alone(s: PiiSheet, k: u64) -> bool {
     let w = s.tok(k)
     (w.from == 0 || s.t.norm[w.from.to_u64() - 1] == '\n') && s.t.byte_at(w.to.to_u64()) < ' '
+}
+
+/// Whether a month or a state among the words of a row is nothing but that: "In April", "May June", "Georgia, Virginia".
+priv fn PiiSheet.is_month_or_state(s: PiiSheet, x: PiiLexicon, first: u64, last: u64) -> bool {
+    let known: u64 = 0
+    let short = false
+    for k in first..last {
+        let w = s.tok(k)
+        known += if x.has(T_MONTH, w.hash) || x.has(T_STATE, w.hash) { 1 } else { 0 }
+        short = short || w.to - w.from == 2
+    }
+    known > 1 || known == 1 && short
 }
 
 /// Whether the words of a row are a first name and a surname by the census, either way round.

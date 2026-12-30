@@ -6,6 +6,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from cli_test import BIN, ROOT, pdf, stream  # noqa: E402
@@ -647,27 +648,61 @@ def refused() -> None:
 
 
 def strict() -> None:
-    """--strict takes what nothing explains on a page about persons, in pii and in redact, and leaves what something explains."""
+    """--strict takes all guesses and what nothing explains, on every page, in pii and in redact, and leaves what something explains."""
     def taken(*rows, args: tuple[str, ...] = ()):
         found = finds(save("strict.pdf", pages(lines(*person, *rows))), "--strict", *args)["findings"]
         return [f"{f['type']}:{f['value']}" for f in found[3:]]
+
+    def added(*rows):
+        low = [f"{f['type']}:{f['value']}" for f in finds(save("strict.pdf", pages(lines(*person, *rows))), "--sure", "low")["findings"][3:]]
+        return [v for v in taken(*rows) if v not in low]
     person = ((30, 740, "Patient Name: Marisol Vandermeer"), (30, 720, "DOB: 03/14/1962"), (30, 700, "SSN: 219-09-9998"))
     for text in ("The Department received 1,204.50 and $88213 at 12:45, 35 % of 300 mg, page 3 of 9.", "Section 35-48-4 of Form 1040-ES (Rev. 2026), 42 CFR 482.13, in 1998-2003 and the 1970s.", "YOUR PAYMENT IS DUE. Please Return This Copy With Your Check.",
                  "Normal 60-140, result 0.76-1.27, dose 500MG of Metformin on Monday.", "Quillfeather Mutual Insurance Company", "Citizen of Germany, speaks Spanish.", "Catalog no.: 88213047", "VeteransSocialSecurityNumber"):
-        check(f"explained: {text[:40]}", taken((30, 660, text)), [])
-    for text, want in (("The payment of Quillfeather came", ["unknown:Quillfeather"]), ("Tray 6601482 was seen", ["unknown:6601482"]), ("Code QX407 and H6010", ["unknown:QX407", "unknown:H6010"]), ("on 12/27 again", ["date:12/27"]), ("Share of 1/2", []),
-                       ("It was Mark Price then.", ["name:Mark Price"]), ("Grand Total and Price List", []), ("We saw Marcus Bank there", ["unknown:Marcus"]), ("from maria lopez in small letters", ["name:maria lopez"]), ("3993 E Zedwick Ln Apt 303 was empty", ["address:3993 E Zedwick Ln Apt 303"]),
-                       ("see zedwick.example/stay there", ["url:zedwick.example/stay"]), ("10 21 1951", ["date:10 21 1951"]), ("Invoice no.: 88213047", ["unknown:88213047"])):
+        check(f"explained: {text[:40]}", added((30, 660, text)), [])
+    for text, want in (("The payment of Quillfeather came", ["unknown:Quillfeather"]), ("Tray 6601482 was seen", ["id:6601482"]), ("Code QX407 and H6010", ["id:QX407", "id:H6010"]), ("on 12/27 again", ["date:12/27"]), ("Share of 1/2", []),
+                       ("It was Mark Price then.", ["name:Mark Price"]), ("Grand Total and Price List", []), ("We saw Marcus Bank there", ["name:Marcus"]), ("from maria lopez in small letters", ["name:maria lopez"]), ("3993 E Zedwick Ln Apt 303 was empty", ["address:3993 E Zedwick Ln Apt 303"]),
+                       ("see zedwick.example/stay there", ["url:zedwick.example/stay"]), ("10 21 1951", ["id:10 21 1951"]), ("Invoice no.: 88213047", ["id:88213047"]),
+                       # guesses that something would explain
+                       ("Medicare Part D W844226117 pays", ["id:W844226117"]), ("He stays in room 7731904", ["id:7731904"]), ("Title no. 44178820 of his car", ["id:44178820"]), ("Prisoner 88204 in cell nine", ["id:88204"]), ("His card says 7731 904 482.", ["id:7731 904 482"]), ("Total 88204417 of his", ["id:88204417"]),
+                       # first names that are months and states, names in small letters, and another script
+                       ("He came with April Baker.", ["name:April Baker"]), ("He came with Virginia Hall.", ["name:Virginia Hall"]), ("In April the State of Virginia paid", []), ("sent from May June on", []), ("sent to Georgia, Virginia and others", []), ("he came with zbynka hroudova then", ["unknown:zbynka hroudova"])):
         check(f"not explained: {text}", taken((30, 660, text)), want)
-    check("a court wants no words by themselves", brief(finds(save("court.pdf", pages(lines(*person, (30, 660, "The payment 6601482 of Quillfeather came")))), "--strict", "--profile", "court"))[-1:], ["unknown:6601482"])
+    check("a court wants no words by themselves", brief(finds(save("court.pdf", pages(lines(*person, (30, 660, "The payment 6601482 of Quillfeather came")))), "--strict", "--profile", "court"))[-1:], ["id:6601482"])
     plain = save("nobody.pdf", pages(lines((30, 700, "Tray 6601482 of Zedwick was full"))))
-    check("a page about nobody stays as it is", finds(plain, "--strict")["findings"], [])
+    check("a page about nobody is searched too", brief(finds(plain, "--strict")), ["unknown:6601482", "unknown:Zedwick"])
+    check("and not without the option", finds(plain, "--sure", "low")["findings"], [])
+    # a file of many pages, and one whose second page names nobody
+    page = lines((30, 740, "Badge of Zedwick"), (30, 720, "No. 6601482"))
+    long = finds(save("strict-long.pdf", pages(*[page] * 25)), "--strict")["findings"]
+    check("every page of a long file", [n for n in range(1, 26) if not {"6601482", "Zedwick"} <= {w for f in long if f["page"] == n for w in f["value"].split()}], [])
+    # what stays, by reason, and nothing of it without the option
+    path = save("strict-kept.pdf", pages(lines(*person, (30, 660, "Paid 1,204.50 and 88.40 at 12:45 in 1998 by Grace Quillfeather Insurance Company, UMA"))))
+    kept = finds(path, "--strict")["kept"]
+    check("what stays and why", [(k["page"], [(g.get("numbers"), g.get("words"), g["kept_as"]) for g in k["groups"]]) for k in kept], [(1, [(3, None, "amounts, measures or times"), (1, None, "years"), (None, 1, "short forms")])])
+    check("each with its place", [g for k in kept for g in k["groups"] if len(g["boxes"]) != (g.get("numbers") or g.get("words"))], [])
+    check("only with the option", "kept" in finds(path), False)
+    rows = subprocess.run([BIN, "pii", str(path), "--strict"], capture_output=True, timeout=60).stdout.decode()
+    check("a line of type kept", [r.split("\t")[0] for r in rows.split("\n") if "\tkept\t" in r], ["page 1"])
+    # names that tags have for one another are no text
+    tree = [b"<< /Type /StructTreeRoot /K 5 0 R >>", b"<< /Type /StructElem /S /TD /P 4 0 R /ID (node00000035) /A << /O /Table /Headers [(node00000017)] >> /Alt (Tray of Zedwick) >>"]
+    found = finds(save("strict-tags.pdf", pages(lines(*person), extra=b"/StructTreeRoot 4 0 R", more=tree)), "--strict")["findings"]
+    check("tags", [f["value"] for f in found if f["in"] == "tags"], ["Zedwick"])
     path = save("strict-in.pdf", pages(lines(*person, (30, 660, "Tray 6601482 of Zedwick, 1,204.50 due to the Department"))))
     check("as it is without the option", [f["value"] for f in finds(path)["findings"]], ["Marisol Vandermeer", "03/14/1962", "219-09-9998"])
     out = WORK / "strict-out.pdf"
     r = subprocess.run([BIN, "redact", str(path), "--profile", "hipaa", "--strict", "-o", str(out), "--force"], capture_output=True, timeout=60)
     text = subprocess.run([BIN, "text", str(out)], capture_output=True, timeout=60).stdout.decode()
     check("redact takes the same", (r.returncode, [w for w in ("6601482", "Zedwick", "Vandermeer", "1,204.50", "Department", "Tray") if w in text]), (0, ["1,204.50", "Department", "Tray"]))
+
+
+def long_words() -> None:
+    """One word of many signs, or many short words in a row: the work grows with the letters and not with their square."""
+    for word in ("A-1", "AB-12", "DR.", "N.a.", "A#", "a/A/", "Dr. ", "N@a@", "aB.A.", "NV-", "A1-"):
+        path = save("long-word.pdf", pages(lines((30, 740, "Patient Name: Marisol Vandermeer"), (30, 720, "SSN: 219-09-9998")) + b" BT /F1 .01 Tf 30 700 Td (" + (word * (400_000 // len(word))).encode() + b") Tj ET"))
+        start = time.monotonic()
+        code = subprocess.run([BIN, "pii", str(path), "--strict"], capture_output=True, timeout=120).returncode
+        check(f"400,000 letters of {word}", (code in (0, 6), time.monotonic() - start < 8), (True, True))
 
 
 def speakers() -> None:
@@ -705,7 +740,7 @@ def nothing_lost() -> None:
             if sum(f["sure"] != "low" and f["type"] in ("ssn", "birth_date", "mrn", "health_plan", "driver_license", "medicaid", "medicare") for f in own) < 3:
                 continue
             hard = " ".join("".join(c for c in f["value"] if c.isalnum()) for f in strict if f["page"] == page)
-            missed += [(path.name, f["value"]) for f in own if f["sure"] != "low" and f["in"] == "page" and "".join(c for c in f["value"] if c.isalnum()) not in hard]
+            missed += [(path.name, f["value"]) for f in own if f["in"] == "page" and "".join(c for c in f["value"] if c.isalnum()) not in hard]
             letters = " ".join("".join(c for c in f["value"] if c.isalnum()) for f in own)
             text = subprocess.run([str(BIN), "text", str(path), "--pages", str(page)], capture_output=True, text=True).stdout
             lost += [(path.name, v) for v in form.findall(text) if sum(c.isdigit() for c in v) >= 5 and "".join(c for c in v if c.isdigit()) not in letters and "".join(c for c in v if c.isalnum()) not in letters]
@@ -746,7 +781,7 @@ def documents() -> None:
     check("a number over three fields", [b["type"] + ":" + b["value"] for b in finds(path)["findings"] if b["in"] == "field"], ["ssn:219", "ssn:09", "ssn:9998", "name:Marisol Vandermeer"])
 
 
-for part in (layouts, profiles, elsewhere, names, documents, tables, looks, columns, halves, sentences, again, output, guesses, dumps, rows_and_boxes, exports_and_heads, types, refused, strict, speakers, nothing_lost):
+for part in (layouts, profiles, elsewhere, names, documents, tables, looks, columns, halves, sentences, again, output, guesses, dumps, rows_and_boxes, exports_and_heads, types, refused, strict, long_words, speakers, nothing_lost):
     part()
 print("\n".join("FAILED " + f for f in failures))
 print(f"{checks} checks, {len(failures)} failed")

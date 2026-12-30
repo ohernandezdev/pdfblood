@@ -1,5 +1,5 @@
 """Pages and strings made of pieces of labels, numbers, names and signs put together by chance: `pii` neither fails nor hangs on
-any, its JSON is whole, and what it says without --show has no value in it.
+any, its JSON is whole, what it says without --show has no value in it, and --strict lists all that --sure low does.
 
     python3 -I tools/pii_fuzz.py [--cases 2000] [--seed 1] [--jobs 3]"""
 
@@ -139,6 +139,19 @@ def one(seed):
                 return seed, f"no box: {f}"
             if f["in"] != "page" and any(not 0 <= x[0] < x[1] for x in f["remove"]):
                 return seed, f"no place: {f}"
+        # --strict is --sure low and more
+        plain = [m for m in more if m not in ("--sure", "low", "medium", "high")]
+        try:
+            low, strict = (subprocess.run([BIN, "pii", str(path), "--json", "--show", *plain, *way], capture_output=True, timeout=20) for way in (("--sure", "low"), ("--strict",)))
+        except subprocess.TimeoutExpired:
+            return seed, "more than 20 seconds with --strict"
+        if strict.returncode not in (0, 6):
+            return seed, f"status {strict.returncode} with --strict"
+        mark = lambda f: json.dumps([f["type"], f["value"], f["in"], f["page"], f.get("boxes"), f.get("object"), f.get("path"), f["remove"]])  # noqa: E731
+        have = {mark(f) for f in json.loads(strict.stdout)["findings"]}
+        gone = [f for f in json.loads(low.stdout)["findings"] if mark(f) not in have]
+        if gone:
+            return seed, f"--strict leaves out what --sure low lists: {gone[0]['type']} {gone[0]['value']!r}, {gone[0]['why']}"
         # each number of five figures and more on a page about persons is in a find, a guess, explained or unexplained
         if TRACE.exists():
             lines = subprocess.run([TRACE, str(path)], capture_output=True, timeout=20).stdout.decode("utf-8", "replace").split("\n")

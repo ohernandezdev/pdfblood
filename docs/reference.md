@@ -512,7 +512,7 @@ take that person's place: it misses things, and takes some for what they are not
 | `--types LIST` | only these, and what was found under another type and may be one of them: a number in the form of a Social Security number under any label, the name of a minor for `name`, numbers of offices for one another. They keep the type that they were found as, are `low` and have `"may_be_asked_for": true`; `redact` takes the first two and those of type `id`, and leaves the rest: `ssn`, `itin`, `atin`, `ein`, `card`, `account`, `routing`, `iban`, `medicare`, `medicaid`, `health_plan`, `mrn`, `npi`, `dea`, `license`, `driver_license`, `passport`, `green_card`, `visa`, `mrz`, `vin`, `plate`, `device`, `birth_date`, `date`, `age`, `name`, `minor`, `address`, `phone`, `fax`, `email`, `url`, `ip`, `mac`, `id`. Other usual names, such as `dob` or `credit_card`, work too |
 | `--text WORDS` | a name or other words to find as well, whatever stands between their letters; can be given again. What is given so stays in the history of the shell: `--text-file FILE`, with one on each line, or `-` for standard input, does not |
 | `--sure LEVEL` | the least that is listed: `low`, `medium` (default) or `high`. The rest is counted. With `--profile hipaa` and without this option guesses are taken too on pages that are clearly about people, see [below](#guesses) |
-| `--strict` | on pages about persons also everything that [nothing explains](#strict), a word by itself as well: for whoever gives a paper away and would rather lose a number too many |
+| `--strict` | all that `--sure low` lists, and on every page also everything that [nothing explains](#strict), a word by itself as well: for whoever gives a paper away and would rather lose a number too many |
 | `--show` | values whole |
 | `--pages SPEC` | only these pages, and of the rest of the file only what belongs to them |
 
@@ -589,7 +589,7 @@ the page with most of it first:
 page 3	look			41 numbers and 12 words that may be personal data and are in no find
 ```
 
-Guesses that are left out are counted with it. With `--json` each entry of `look` has `page`, `numbers`, `words` and the `boxes` of their places. The words of the language are those that the [Code of Federal Regulations](https://www.govinfo.gov/bulkdata/CFR/2025/) writes in small letters.
+A guess that is left out and that something explains, such as a number under the head `Model`, is not among them: the note on less sure finds counts it. A row of words is one place, and with two commas or more each piece is one. With `--json` each entry of `look` has `page`, `numbers`, `words` and the `boxes` of their places. The words of the language are those that the [Code of Federal Regulations](https://www.govinfo.gov/bulkdata/CFR/2025/) writes in small letters.
 
 A column of numbers of type `id` is named by its head, so that a person can tell what it is:
 
@@ -606,10 +606,18 @@ With `--profile hipaa`, in `pii` and in `redact`, such guesses are taken without
 With `--sure low` everything that is unexplained and is a number, a day or a name of two words is listed as well, with the reason `nothing says that it is harmless`; numbers get the type `unknown` there. A single word is only counted. `redact` names the same pages for what it leaves.
 A page without such a line can still have a miss: a name that is a word of the language as well, or a number of few digits.
 
-<a id="strict"></a>**`--strict` turns the question round**: what is not known to be harmless goes. On a page about persons it takes all finds and guesses and everything that the line of type `look` would count, single words as well. A find keeps its type; what has none is `unknown`, `low`, with the reason `nothing says that it is harmless`. It is meant for papers that print codes, or
-nothing, in place of heads, where no rule can tell whose number it is. Amounts, times, measures, small numbers, sections of laws, numbers of forms, words of the language and names of organisations stay, so that the page can still be read. A page about nobody stays as it is. In form fields, notes, bookmarks and tags of a file about persons the same is done.
+<a id="strict"></a>**`--strict` turns the question round**: what is not known to be harmless goes. It lists everything that `--sure low` lists, whatever `--sure` says, and adds what nothing explains, single words as well. It searches every page, also those about nobody and all of a long file, and form fields, notes, bookmarks, tags and attached texts. A find keeps its type; what has none is `unknown`, `low`, with the reason `nothing says that it is harmless`. It is meant for papers that print codes, or
+nothing, in place of heads, where no rule can tell whose number it is. Amounts, times, measures, small numbers, sections of laws, numbers of forms, words of the language and names of organisations stay, so that the page can still be read, unless a rule has a guess for them. Papers about nobody and papers in other languages than English lose much with it.
 
-What stays: numbers of fewer than five figures, codes of fewer than five letters and figures, and names that are words of the language and stand where no name is expected (`Grace C Street`). With `--profile court` words by themselves stay, since that rule asks for the names of minors only.
+With `--strict` there are no lines of type `look`. Lines of type `kept` say what stays on each page and why, the largest group first, so that a person can look over what the option takes for harmless:
+
+```
+page 3	kept			14 numbers kept as amounts, measures or times; 3 words kept as words of the language; 1 word kept as short forms
+```
+
+Counted are numbers and codes of three signs and more, and words with a capital that a census has for a name or that no list knows; other words of the language and the words of labels are not. With `--json` the key `kept` has for each page its `groups`, each with `numbers` or `words`, `kept_as` and the `boxes` of their places, 2,000 at most.
+
+What stays: numbers of fewer than five figures, codes of fewer than five letters and figures, names of three or four letters that no list knows (`Ulv`), names in small letters by themselves, and names that are words of the language and stand where no name is expected (`Then Baker left`). With `--profile court` words by themselves stay, since that rule asks for the names of minors only.
 
 **Profiles**, after the official texts as read on 28 December 2026:
 
@@ -621,10 +629,10 @@ What stays: numbers of fewer than five figures, codes of fewer than five letters
   birth dates, of which the year stays; names of minors, of which the initials stay; and the lines at the foot of passports, which hold a birth date. The exemptions of 5.2(b) and what a court orders are not known to the program.
 - `all`: all types, and nothing stays.
 
-**`--json`** gives one object, `{"profile", "sha256", "values", "findings", "unread", "look", "columns", "less_sure"}`; with several files one line for each, with `file`.
+**`--json`** gives one object, `{"profile", "sha256", "values", "findings", "unread", "look", "look_few", "columns", "less_sure"}`, with `--strict` also `kept`; with several files one line for each, with `file`.
 `sha256` is that of the file. A find has:
 Where more than one thing is wrong, `errors` has all of them and `error` the first. With `--jsonl` the record of no page has `sha256`, `profile`, `less_sure` and `errors`.
-In a file of 20 pages and more without a sure number of a person, a page is searched for guesses only when it is about persons by itself; a note says so, and `--sure low` searches all.
+In a file of 20 pages and more without a sure number of a person, a page is searched for guesses only when it is about persons by itself; a note says so, and `--sure low` and `--strict` search all.
 
 | Field | |
 |---|---|
@@ -642,7 +650,7 @@ In a file of 20 pages and more without a sure number of a person, a page is sear
 | `incomplete` | a name beside a word that may be a part of it, which nothing decides; `redact` names the page |
 | `unseen` | nobody sees it on the page |
 
-An entry of `look` has the `page`, how many `numbers`, `names`, `dates` and `guesses` it is about, and the `boxes` of the first three, 200 at most; and where there are such, `columns`: the `head` of each column of type `id`, empty where it has none, and how many `values` it has.
+An entry of `look` has the `page`, how many `numbers` and `words` it is about, and their `boxes`, 2,000 at most; `look_few` has the pages with one to three such places. An entry of `columns` has the `head` of a column of type `id`, empty where it has none, and how many `values` it has.
 
 The same value is listed once for each place, so a form field is there twice: as text of the field and on the page. `--jsonl` prints one record per page, with `findings`,
 `unread` and `look` in `result`, and one with `"page": null` for the rest of the file. The exit status does not depend on whether something was found.
@@ -713,7 +721,7 @@ pdfblood redact chart.pdf --from finds.json -o clean.pdf
 | `--text-file FILE` | texts to remove, one on each line |
 | `--text WORDS` | one text; can be given again. It stays in the history of the shell and other users of the computer can see it while the command runs: a file or `-` does neither |
 | `--profile NAME`, `--types LIST`, `--sure LEVEL` | personal data as [pii](#pii) finds it, from `medium` on, with `hipaa` also [guesses](#guesses) on pages about people; what is less sure is counted and stays |
-| `--strict` | also what [nothing explains](#strict) on pages about persons, the same list as `pii --strict` |
+| `--strict` | all guesses and what [nothing explains](#strict), the same list as `pii --strict` |
 | `--from FINDS.json` | the finds of `pii --json`, or what you left of them. A list of another file is refused |
 | `--everywhere` | also the places where a value that was found may mean something else, and longer words that hold a given text, see below |
 | `--area PAGE:X0,TOP,X1,BOTTOM` | a box in points from the upper left corner of the page before cropping, in the coordinates of `words`; `2-5:0,0,612,60` for several pages |

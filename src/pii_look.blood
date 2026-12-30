@@ -19,6 +19,19 @@ pub struct LookPlace {
     boxes: Vec<Box4> = []
 }
 
+/// What `--strict` leaves on a page for one reason, and where.
+pub struct KeptGroup {
+    why: u8
+    count: u32 = 0
+    boxes: Vec<Box4> = []
+}
+
+/// What it leaves on a page, the largest group first.
+pub struct KeptPage {
+    page: u64
+    groups: Vec<KeptGroup> = []
+}
+
 /// A column while its page is read from the top.
 @derive(Copy)
 priv struct LookColumn {
@@ -394,7 +407,7 @@ pub fn PiiPage.look_at(p: PiiPage, x: PiiLexicon, left: Vec<PiiHit>, hits: Vec<P
                 continue
             }
             if h.kind == PII_NAME || h.kind == PII_MINOR || h.kind == PII_UNKNOWN && t.figures(h.from.to_u64(), h.to.to_u64()).len() == 0 {
-                look.words += 1
+                look.words += names_in_row(t, h.from.to_u64(), h.to.to_u64())
             } else {
                 look.numbers += 1
             }
@@ -404,6 +417,53 @@ pub fn PiiPage.look_at(p: PiiPage, x: PiiLexicon, left: Vec<PiiHit>, hits: Vec<P
         }
     }
     if look.numbers + look.words > 0 { .Some(look) } else { .None }
+}
+
+/// How many names a row of words holds: "Roe, Jane" is one, and with two commas or more each piece is one.
+priv fn names_in_row(t: PiiText, from: u64, to: u64) -> u32 {
+    let commas: u32 = 0
+    for i in from..to {
+        commas += if t.norm[i] == ',' { 1 } else { 0 }
+    }
+    if commas < 2 { 1 } else { commas + 1 }
+}
+
+/// What stays on a page and why; none where nothing does.
+pub fn PiiPage.kept_on(p: PiiPage, kept: Vec<KeptThing>, page: u64) -> Option<KeptPage> {
+    let t: PiiText = p.sheets[0].t
+    let groups: Vec<KeptGroup> = []
+    for i in 0..KEPT_REASONS {
+        add_to(mut groups, KeptGroup { why: i.to_u8() })
+    }
+    for k in kept {
+        let i = k.why.to_u64()
+        groups[i].count += 1
+        if groups[i].boxes.len() < MOST_BOXES {
+            t.areas(k.from.to_u64(), k.to.to_u64(), mut groups[i].boxes)
+        }
+    }
+    let keys: Vec<u64> = []
+    for g in groups {
+        add_to(mut keys, ~g.count.to_u64())
+    }
+    let out = KeptPage { page }
+    for i in places_by(keys) {
+        if groups[i.to_u64()].count > 0 {
+            add_to(mut out.groups, groups[i.to_u64()].clone())
+        }
+    }
+    if out.groups.len() > 0 { .Some(out) } else { .None }
+}
+
+/// `14 numbers kept as amounts, measures or times, 9 words kept as words of the language`
+pub fn kept_words(k: KeptPage) -> str {
+    let said: str = ""
+    for g in k.groups {
+        let thing: str = if g.why >= KEPT_WORD { if g.count == 1 { "word" } else { "words" } } else if g.count == 1 { "number" } else { "numbers" }
+        said.push(if said.len() > 0 { "; " } else { "" })
+        said.push("${g.count} $thing kept as ${kept_as(g.why)}")
+    }
+    said
 }
 
 /// `41 numbers and 12 words that may be personal data and are in no find`
@@ -454,6 +514,19 @@ pub fn Findings.order_looks(mut f: Findings) {
         }
     }
     f.look = named
+    let sizes: Vec<u64> = []
+    for k in f.kept {
+        let n: u64 = 0
+        for g in k.groups {
+            n += g.count.to_u64()
+        }
+        add_to(mut sizes, ~n)
+    }
+    let kept: Vec<KeptPage> = []
+    for i in places_by(sizes) {
+        add_to(mut kept, f.kept[i.to_u64()].clone())
+    }
+    f.kept = kept
     let keys: Vec<u64> = []
     for l in f.look {
         add_to(mut keys, ~(l.numbers.to_u64() + l.words.to_u64()))
@@ -509,6 +582,13 @@ pub fn look_notes(found: Findings) -> Vec<str> {
     }
     if rest.len() > 0 {
         out.push("a person has to look at ${pages_named(rest)}: ${amounts(numbers, words)}")
+    }
+    // with --strict: what stays because something explains it
+    for i in 0..std.num.min(found.kept.len(), NAMED_LOOKS) {
+        out.push("kept as harmless on page ${found.kept[i].page + 1}: ${kept_words(found.kept[i])}")
+    }
+    if found.kept.len() > NAMED_LOOKS {
+        out.push("${found.kept.len() - NAMED_LOOKS} more pages have things that were kept as harmless; pdfblood pii --strict says what, and with --json where")
     }
     if found.few.len() > 0 {
         out.push(few_words(found))
@@ -570,6 +650,25 @@ pub fn push_look(mut out: std.bytes.Bytes, l: LookPlace) {
     say(mut out, ",\"boxes\":")
     push_boxes(mut out, l.boxes)
     say(mut out, "}")
+}
+
+pub fn push_kept(mut out: std.bytes.Bytes, k: KeptPage) {
+    say(mut out, "{\"page\":")
+    say_number(mut out, k.page + 1)
+    say(mut out, ",\"groups\":[")
+    for i in 0..k.groups.len() {
+        let g = k.groups[i]
+        say(mut out, if i > 0 { ",{\"" } else { "{\"" })
+        say(mut out, if g.why >= KEPT_WORD { "words" } else { "numbers" })
+        say(mut out, "\":")
+        say_number(mut out, g.count.to_u64())
+        say(mut out, ",\"kept_as\":")
+        json_text(mut out, kept_as(g.why))
+        say(mut out, ",\"boxes\":")
+        push_boxes(mut out, g.boxes)
+        say(mut out, "}")
+    }
+    say(mut out, "]}")
 }
 
 pub fn push_column(mut out: std.bytes.Bytes, page: u64, c: IdColumn) {
