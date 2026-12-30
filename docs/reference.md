@@ -33,6 +33,7 @@ Every way gives the same program, and none has to be run as administrator.
 | Python | `pip install pdfblood` or `uv tool install pdfblood`; without installing, `uvx pdfblood read report.pdf` | `pip uninstall pdfblood`, `uv tool uninstall pdfblood` |
 | Homebrew | `brew install ohernandezdev/tap/pdfblood` | `brew uninstall pdfblood` |
 | Scoop | `scoop bucket add ohernandezdev https://github.com/ohernandezdev/scoop-bucket`, then `scoop install pdfblood` | `scoop uninstall pdfblood` |
+| Nix | `nix profile install github:ohernandezdev/pdfblood`; without installing, `nix run github:ohernandezdev/pdfblood -- read report.pdf` | `nix profile remove pdfblood` |
 | npm | `npm install -g pdfblood`; without installing, `npx -y pdfblood read report.pdf` | `npm uninstall -g pdfblood` |
 
 - **The installers** take the archive for the computer from the release on GitHub, compare it with the release's `SHA256SUMS`, and put
@@ -45,6 +46,7 @@ Every way gives the same program, and none has to be run as administrator.
   `npm install -g --prefix ~/.local pdfblood` puts it in `~/.local/bin`.
 - **pip on Windows:** with a Python for all users, pip puts `pdfblood.exe` in a folder that is not in `PATH`, and may not say so; `python -m pdfblood` runs it all the same.
 - **npm on Windows:** where PowerShell says that running scripts is disabled, which stops `npm` as well, write `npm.cmd`, `npx.cmd` and `pdfblood.cmd`, or use `cmd`.
+- **Nix** needs flakes: where it says that they are disabled, put `--extra-experimental-features "nix-command flakes"` behind `nix`. It takes the program of the newest release, for Linux on x86-64 and arm64 and for macOS on Apple silicon.
 - **By hand:** the archives are on the [releases page](https://github.com/ohernandezdev/pdfblood/releases). The program for Windows is not signed yet, so Windows warns when it is opened
   with a double click.
 

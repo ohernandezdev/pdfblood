@@ -7,6 +7,7 @@ cd "$root"
 [ -x .venv/bin/python ] && [ -d corpus ] || { echo "run scripts/setup.sh first" >&2; exit 1; }
 
 python3 -I tools/addresses.py
+python3 -I scripts/after_release.py --check
 python3 -I benchmark/render.py --check
 $CAP blood check
 $CAP blood lint
