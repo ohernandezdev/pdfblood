@@ -104,6 +104,29 @@ def with_own_table() -> None:
     (last / "a.json").write_text(json.dumps(json.loads(there) | {"commit": "0" * 40}))
     code, out = call("--verdict", "last")
     expect("a result from another commit", code == 1 and "a: from other sources" in out, out)
+    # another compiler: at the start, in what is kept, and between two that share a run
+    pin, plan, real = check.ROOT / ".blood-version", (last / "plan.json").read_text(), check.compiler_now
+    noted = lambda v: json.dumps(json.loads(plan) | {"sources": json.loads(plan)["sources"] | {"compiler": v}})  # noqa: E731
+    (check.ROOT / ".git/info/exclude").write_text(".blood-version\n")
+    pin.write_text("0.0.28\n")
+    check.compiler_now = lambda: "blood 0.0.27 (#1)"
+    code, out = call("--full")
+    expect("a compiler that is not the pinned one", code == 1 and "0.0.27" in out and "ok" not in out, out)
+    for version in ("blood 0.0.27 (#1)", "blood 0.0.280 (#1)", ""):
+        (last / "plan.json").write_text(noted(version))
+        (last / "a.json").write_text(json.dumps(json.loads(there) | {"compiler": version}))
+        code, out = call("--verdict", "last")
+        expect(f"a run with {version or 'nobody knows which'} is no verdict", code == 1 and "run with" in out, out)
+    (last / "plan.json").write_text(noted("blood 0.0.28 (#2)"))
+    code, out = call("--verdict", "last")
+    expect("nor a step that was run with another", code == 1 and "a: from other sources" in out, out)
+    check.compiler_now = lambda: "blood 0.0.28 (#2)"
+    expect("the pinned one is good, and told", (got := call("--full", "--share", "pinned"))[0] == 0 and "blood 0.0.28" in got[1], got)
+    check.compiler_now = lambda: "blood 0.0.28 (#3)"
+    expect("another build of it does not go on with that run", call("--full", "--share", "pinned")[0] == 1)
+    check.compiler_now = real
+    pin.unlink()
+    (last / "plan.json").write_text(plan)
     (last / "a.json").write_text(json.dumps(json.loads(there) | {"step": "b"}))
     expect("the result of another step", call("--verdict", "last")[0] == 1)
     (last / "a.json").write_text(there)
