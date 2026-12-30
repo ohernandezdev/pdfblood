@@ -72,6 +72,7 @@ def with_own_table() -> None:
     table(*good, ("c", "false | cat; exit ${PIPESTATUS[0]}", ""), ("d", "echo never", "c"))
     code, out = call("--full")
     expect("what needs a step that failed has no result", code == 1 and "c: status 1" in out and "d: no result" in out, out)
+    expect("and the last line names what did not run", "of 5 steps 3 are good, and 1 have NOT RUN: d;" in out, out)
     table(*good, ("c", "kill -SEGV $$", ""))
     code, out = call("--full")
     expect("a step that dies by a signal", code == 1 and "c: status -11" in out, out)

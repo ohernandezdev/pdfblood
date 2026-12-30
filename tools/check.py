@@ -558,7 +558,7 @@ def verdict(folder: pathlib.Path, others: bool = False) -> int:
         wrong.append(f"run with {made.get('compiler') or 'a compiler that nobody noted'}, and not with the one that .blood-version names")
     if plan["kind"] == "full" and plan["steps"] != every_step():
         wrong.append("the plan is not that of the table")
-    programs = {}
+    programs, good = {}, 0
     for name in plan["steps"]:
         r, begun = load(folder / f"{name}.json"), load(folder / f"{name}.begun")
         if not r:
@@ -570,14 +570,18 @@ def verdict(folder: pathlib.Path, others: bool = False) -> int:
             wrong.append(f"{name}: from other sources, {told(r)}")
         elif r["status"] != 0:
             wrong.append(f"{name}: status {r['status']}: {r['said']}")
-        elif r["program"]:
-            programs.setdefault(r["program"], []).append(name)
+        else:
+            good += 1
+            if r["program"]:
+                programs.setdefault(r["program"], []).append(name)
     if len(programs) > 1:
         wrong.append("the program was built anew while the steps ran: " + "; ".join(f"{p[:12]} for {', '.join(n[:4])}" for p, n in programs.items()))
     for w in wrong:
         print("FAIL ", w)
     if wrong:
-        print(f"checks FAILED: {len(wrong)} of {len(plan['steps'])} steps or more; {told(made)}")
+        # a failure says nothing of the steps that have not run
+        lacks = [n for n in plan["steps"] if not load(folder / f"{n}.json")]
+        print(f"checks FAILED: {len(wrong)} reasons above; of {len(plan['steps'])} steps {good} are good" + (f", and {len(lacks)} have NOT RUN: {', '.join(lacks)}" if lacks else "") + f"; {told(made)}")
         return 1
     if waits:
         print(f"NOT FINISHED: {len(plan['steps']) - len(waits)} of {len(plan['steps'])} steps are good, and these have no result yet: {', '.join(waits)}. Go on with --share {folder.name}, or ask with --verdict {folder.name}")
