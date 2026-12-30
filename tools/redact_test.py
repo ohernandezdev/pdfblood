@@ -1718,9 +1718,16 @@ def test_whole_days():
     for given, line in (("05/08/2021", "It ended in 2021. May 8 was a day, May 9, 2021 too"), ("2009-01-06", "on 14/05/2009 there"), ("06/02/2012", "IP 2.6.12.1 says"), ("12/31/2018", "It ends by December 31, 2030, and")):
         paper([(72, 700, 11, line)])
         both_ways(f"whole days, others: {given}, {line}", [given], (), (line,))
-    for given, line in (("06/15/2020", "On 15-16 June 2020, we"), ("06/16/2020", "On June 15-16, 2020 we"), ("04/15/2010", "Sections 4-15-13 and 4-15-10 say"), ("04/15/2013", "4-15-13. Repealed."), ("2012-04-03", "4.3.12 Clock Mode"), ("10/20/2020", "Sep 20 Oct 20 Nov 20"), ("07/20/16", "Seen on 20/07/2016 there")):
+    for given, line in (("06/15/2020", "On 15-16 June 2020, we"), ("06/16/2020", "On June 15-16, 2020 we"), ("04/15/2010", "Sections 4-15-13 and 4-15-10 say"), ("04/15/2013", "4-15-13. Repealed."), ("2012-04-03", "4.3.12 Clock Mode"), ("2012-04-03", "4.3.12 requests for all"), ("10/20/2020", "Sep 20 Oct 20 Nov 20"), ("07/20/16", "Seen on 20/07/2016 there")):
         paper([(72, 700, 11, line)])
         both_ways(f"whole days, told: {given}, {line}", [given], (), (line,), 6, told)
+    # figures of others that would make one together
+    for given, lines in (("2008-09-30", ("of 2.1 million (2008/09: 3.0 million)",)), ("07/10/2002", ("071", "0.200")), ("March 23, 2005", ("31 March 220 322",)), ("1973-06-12", ("1973", "06 12")), ("44-17-22", ("144 172 25",)), ("44-17-22", ("44", "17", "22"))):
+        paper([(72 + 60 * k * (given[0] == "0"), 700 - 14 * k * (given[0] != "0"), 11, t) for k, t in enumerate(lines)])
+        redact(f"whole days, figures of others: {given}, {lines[0]}", "one.pdf", "one.out.pdf", "--text", given)
+        check(f"whole days, figures of others: {given}, {lines[0]}, text", run("text", "one.out.pdf").stdout.decode().split() == " ".join(lines).split(), run("text", "one.out.pdf").stdout)
+    paper([(72, 700, 11, "It began on 3/14/"), (72, 686, 11, "1961 in Boston")])
+    both_ways("whole days: over two lines", ["03/14/1961"], ("3/14", "1961"), ("in Boston",))
     # over the end of a line
     paper([(72, 700, 11, "Deadline: May 3, 2021"), (72, 686, 11, "May 8, 2021 at noon"), (72, 640, 11, "from 14/05/2009"), (72, 626, 11, "01/06/2009")])
     both_ways("whole days: two lines", ["2021-05-08", "2009-01-06"], ("May 8, 2021",), ("May 3, 2021", "14/05/2009", "01/06/2009"), 6, told)

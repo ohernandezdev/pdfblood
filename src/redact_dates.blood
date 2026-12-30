@@ -101,6 +101,12 @@ pub fn TextLetters.date_at(l: TextLetters, i: u64) -> Option<WrittenDate> {
     l.date_from(i)
 }
 
+priv fn TextLetters.is_broken_at(l: TextLetters, k: u64, sign: u16) -> bool {
+    // `3/14/` at the end of a line and `1961` below it
+    let m = l.signs_at(k)
+    m & (SIGN_WIDE | SIGN_LINE) != 0 && (m & SIGN_LINE == 0 || sign == 0) || m & (SIGN_COLUMN | SIGN_PIECE) != 0
+}
+
 @inline(never)
 priv fn TextLetters.date_from(l: TextLetters, i: u64) -> Option<WrittenDate> {
     let n = l.codes.len()
@@ -121,7 +127,7 @@ priv fn TextLetters.date_from(l: TextLetters, i: u64) -> Option<WrittenDate> {
             // three numbers with the same sign between them, or none but blanks
             let sign = l.signs_at(at) & NUMBER_SIGNS
             let (b, wide_b, then) = l.one_number(at)
-            if wide_b == 0 || wide_b > 2 || then >= n || !is_figure(l.codes[then]) || l.signs_at(then) & NUMBER_SIGNS != sign || sign & (SIGN_COMMA | SIGN_QUOTE | SIGN_COLON) != 0 || (l.signs_at(at) | l.signs_at(then)) & (SIGN_WIDE | SIGN_LINE) != 0 {
+            if wide_b == 0 || wide_b > 2 || then >= n || !is_figure(l.codes[then]) || l.signs_at(then) & NUMBER_SIGNS != sign || sign & (SIGN_COMMA | SIGN_QUOTE | SIGN_COLON) != 0 || l.is_broken_at(at, sign) || l.is_broken_at(then, sign) {
                 return .None
             }
             let (c, wide_c, end) = l.one_number(then)
@@ -135,6 +141,9 @@ priv fn TextLetters.date_from(l: TextLetters, i: u64) -> Option<WrittenDate> {
                 return .None
             }
             let .Some(day) = day_in_order(a, b, c, wide_c == 2, i, end, false) else { return .None }
+            if wide_c == 2 && (l.signs_at(at) | l.signs_at(then)) & SIGN_LINE != 0 {
+                return .None
+            }
             day.loose = wide_c == 2 && sign & (SIGN_STOP | SIGN_HYPHEN) != 0
             return .Some(day)
         }
@@ -219,10 +228,10 @@ priv fn day_in_order(a: u64, b: u64, year: u64, short: bool, from: u64, to: u64,
 
 /// `4.3.12 Clock Mode` and `4-15-13. Repealed.` at the beginning of a line; `3-14-61 Seen in the office` is a day all the same.
 priv fn TextLetters.heads_a_section(l: TextLetters, d: WrittenDate) -> bool {
-    if d.to >= l.codes.len() || l.codes[d.to] == 0 || !l.is_large_at(d.to) || is_figure(l.codes[d.to]) || l.signs_at(d.to) & (SIGN_LINE | SIGN_WIDE) != 0 {
+    if d.to >= l.codes.len() || l.codes[d.to] == 0 || is_figure(l.codes[d.to]) || l.signs_at(d.to) & (SIGN_LINE | SIGN_WIDE) != 0 {
         return false
     }
-    l.is_only_blank(d.to) && l.has_points(d) || l.signs_at(d.to) & SIGN_STOP != 0
+    l.is_only_blank(d.to) && l.has_points(d) || l.signs_at(d.to) & SIGN_STOP != 0 && l.is_large_at(d.to)
 }
 
 /// Whether points stand between the numbers of a day.
@@ -419,19 +428,14 @@ pub fn Wanted.match_days(w: Wanted, l: TextLetters, days: Vec<FoundDay>, each: (
     }
 }
 
-/// Whether figures that are written as a day of the list are a part of another day: `07/2016` in `20/07/2016`, or the end of one line and the beginning of the next.
+/// Whether figures that say a day of the list are none on the page. A line that is a day is looked for as a day only, and never as a row of figures: `07/2016` in
+/// `20/07/2016`, `2008/09: 3.0` and the numbers of two cells are none.
 @inline(never)
-pub fn Wanted.is_part_of_a_day(w: Wanted, days: Vec<FoundDay>, from: u64, to: u64, which: u64) -> bool {
+pub fn Wanted.is_no_day_of_list(w: Wanted, days: Vec<FoundDay>, from: u64, to: u64, which: u64) -> bool {
     if !(for d in w.dates { if d.text.to_u64() == which { break true } } else { false }) {
         return false
     }
-    for one in days {
-        let d = one.day
-        if d.from < to && d.to > from && (d.from < from || d.to > to) && !(d.from >= from && one.doubt) {
-            return true
-        }
-    }
-    false
+    !(for one in days { if one.day.from == from && one.day.to == to { break true } } else { false })
 }
 
 /// The same for both orders of day and month, and for both forms of the year.
