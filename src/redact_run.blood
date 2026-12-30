@@ -114,9 +114,6 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         query.add_lines(read_whole(query.text_file)?.view_of())?
     }
     let listed = read_list(query.texts, typed)
-    let given_texts = query.texts.len()
-    // for the texts behind those that were given: which find each is of
-    let of_finds: Vec<u64> = []
     let given: Option<GivenFindings> = .None
     if what.from.len() > 0 {
         given = .Some(read_findings(read_whole(what.from)?.view_of())?)
@@ -167,99 +164,26 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         r.tell("warning", "", "${page_words(twins.view_of())} ${if twins.len() == 1 { "shows" } else { "show" }} the same as a page with an area, and ${if twins.len() == 1 { "keeps" } else { "keep" }} what goes there: give the area for ${if twins.len() == 1 { "it" } else { "them" }} too")
     }
     let word: str = if what.word.len() > 0 { "[${what.word}]" } else { "[REDACTED]" }
-    let wanted = Wanted {}
-    let same = Wanted { apart: true }
-    let removed: Vec<str> = []
-    // the place in the list as it was given
-    let numbers: Vec<u64> = []
     // the texts that finds stand for go the way of a list, wherever else they stand: who means one place only has --area
+    let order: Vec<u64> = []
+    for k in 0..query.texts.len() {
+        order.push(k)
+    }
     if given is .Some(g) {
         for one in texts_of_finds(mut doc, tree, g.list) {
             query.texts.push(one.0.clone())
             listed.push(one.1.clone())
-            of_finds.push(one.2)
+            order.push(OF_FINDS + one.2)
         }
     }
-    let rows: Vec<u64> = []
-    for k in 0..query.texts.len() {
-        if listed[k].heading {
-            continue
-        }
-        let text = query.texts[k]
-        let before = wanted.texts.len()
-        if !wanted.add(std.bytes.of_str(text).view_of(), word, query.keep_last ?? 0) {
-            fail PdfError.new(.Usage, "a text to remove has no letters or figures")
-        }
-        // the proof calls a text by its number, never by what it says
-        let _ = same.add(std.bytes.of_str(text).view_of(), number_label(if k < given_texts { k } else { OF_FINDS + of_finds[k - given_texts] }), 0)
-        removed.push(text.clone())
-        if wanted.texts.len() > before {
-            rows.push(k)
-            numbers.push(if k < given_texts { k } else { OF_FINDS + of_finds[k - given_texts] })
-        }
-    }
-    // `Roe, Jane` is Jane Roe in every list of names; found so, it counts for the text that was given
-    let turned: Vec<(u64, u64)> = []
-    let spelled = Wanted {}
-    let turned_forms: Vec<str> = []
-    let known_texts = wanted.texts.len()
-    for k in 0..known_texts {
-        let l = listed[rows[k]]
-        // the lines of a passport, and the same in other places, which is told
-        for p in l.people {
-            for t in [p.with_surname_first(true), p.with_surname_first(false)] {
-                let plain = plain_spelling(t)
-                if plain.len() == 0 {
-                    continue
-                }
-                let (new, other) = (wanted.texts.len(), same.texts.len())
-                let _ = wanted.add(std.bytes.of_str(plain).view_of(), word, 0)
-                let _ = same.add(std.bytes.of_str(plain).view_of(), number_label(numbers[k]), 0)
-                if wanted.texts.len() > new && same.texts.len() > other {
-                    wanted.texts[new].machine = true
-                    same.texts[other].machine = true
-                    turned.push((k, new))
-                }
-                let _ = spelled.add(std.bytes.of_str(plain).view_of(), "", 0)
-            }
-            let plain = plain_spelling(p.as_written(false))
-            if plain.len() > 0 {
-                let _ = spelled.add(std.bytes.of_str(plain).view_of(), "", 0)
-            }
-        }
-        let plain = plain_spelling(query.texts[rows[k]])
-        if plain.len() > 0 {
-            let _ = spelled.add(std.bytes.of_str(plain).view_of(), "", 0)
-        }
-        for t in misread_numbers(query.texts[rows[k]]) {
-            let _ = spelled.add(std.bytes.of_str(t).view_of(), "", 0)
-        }
-        let nothing: Vec<str> = []
-        let none: Vec<str> = []
-        let _ = same.add_listed(l, k, number_label(numbers[k]), 0, mut nothing, mut none)
-        for other in wanted.add_listed(l, k, word, query.keep_last ?? 0, mut removed, mut turned_forms) {
-            if other != k {
-                turned.push((k, other))
-            }
-        }
-    }
-    if what.everywhere {
-        // a surname alone, and longer words with it
-        for k in 0..known_texts {
-            for p in listed[rows[k]].people {
-                let last = p.last.clone()
-                if last.char_count() >= 3 {
-                    let bytes = std.bytes.of_str(last)
-                    if wanted.add(bytes.view_of(), word, 0) {
-                        let _ = same.add(bytes.view_of(), number_label(numbers[k]), 0)
-                        removed.push(last)
-                    }
-                }
-            }
-        }
-        wanted.loose = true
-        same.loose = true
-    }
+    let asked = asked_texts(query.texts, listed, order, word, query.keep_last ?? 0, what.everywhere)?
+    let wanted = std.mem.replace(mut asked.wanted, Wanted {})
+    let same = std.mem.replace(mut asked.same, Wanted {})
+    let spelled = std.mem.replace(mut asked.spelled, Wanted {})
+    let removed = std.mem.take(mut asked.removed)
+    let turned = std.mem.take(mut asked.turned)
+    let turned_forms = std.mem.take(mut asked.turned_forms)
+    let numbers = std.mem.take(mut asked.numbers)
     // what rules find and where the texts stand once more are two searches: a text that is a part of a number would take the place of the number
     let searches: Vec<PiiQuery> = []
     for personal in [true, false] {
@@ -597,13 +521,6 @@ priv fn RedactOutcome.tell_rest(mut r: RedactOutcome, proof: ProofResult) {
     if proof.words > 0 {
         r.tell_count("warning", "", proof.words, "single word", "single words", " of the removed texts still ${if proof.words == 1 { "stands" } else { "stand" }} on ${page_words(proof.words_on.view_of())}; name them too if they have to go")
     }
-}
-
-/// Numbers from here on are those of finds in a list of finds, and below it those of texts in the order given.
-const OF_FINDS: u64 = 0x100000000
-
-priv fn number_label(number: u64) -> str {
-    if number >= OF_FINDS { "@${number - OF_FINDS + 1}" } else { "#${number + 1}" }
 }
 
 /// `number 3, 7 in the order given`, or the numbers of finds.
