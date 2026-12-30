@@ -1343,10 +1343,14 @@ def test_halves():
     book(text[:8] + [(72, 600, 11, f"and it was said by {first}"), (90, 560, 9, "Figure 3: a picture that stands here"), (90, 548, 9, "with more words under it"), (72, 500, 11, f"{last} on that very day")])
     r = redact("halves: a figure", "halves.pdf", "halves.out.pdf", "--text", A[0])
     check("halves: a figure", first not in left() and last not in left() and "Figure 3" in left(), (left(), r.stderr))
-    # halves that stand near each other in no order: they stay, and that is said before all else, with the page and the status; other names are none
-    book([(72, 700, 11, f"{last} on that day"), (300, 500, 11, f"then came {first}")])
-    r = redact("halves: told", "halves.pdf", "halves.out.pdf", "--text", A[0], status=6)
+    # halves of a word that stand near each other in no order: they stay, and that is said before all else, with the page and the status; whole words so far
+    # apart are none, and are said as single words
+    book([(72, 700, 11, f"{three[4:]} on that day"), (300, 500, 11, f"then came {B[0].split()[0]} {three[:4]}-")])
+    r = redact("halves: told", "halves.pdf", "halves.out.pdf", "--text", B[0], status=6)
     check("halves: told", r.stderr.startswith(b"pdfblood: error[unsupported_feature]: 1 removed text can still stand in two halves") and b"page 1" in r.stderr, r.stderr)
+    book([(72, 700, 11, f"{last} on that day"), (300, 500, 11, f"then came {first}")])
+    r = redact("halves: words apart", "halves.pdf", "halves.out.pdf", "--text", A[0])
+    check("halves: words apart", b"2 single words of the removed texts still stand on page 1" in r.stderr, r.stderr)
     book(text + [(72, 400, 11, f"and so it was said by {first} Smith")] + foot, head + [(72, 690, 11, f"Anna {last} on the next day")])
     r = redact("halves: other names", "halves.pdf", "halves.out.pdf", "--text", A[0])
     check("halves: other names", first in left() and last in left() and b"halves" not in r.stderr, (left(), r.stderr))

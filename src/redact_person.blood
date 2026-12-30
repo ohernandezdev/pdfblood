@@ -296,6 +296,85 @@ pub fn Wanted.each_near(w: Wanted, l: TextLetters, each: (u64, u64, u64, u64) ->
     }
 }
 
+/// Whether a first name has the surname of somebody else right behind it: `Anna Smith` says nothing of Anna Vexmoor.
+priv fn TextLetters.is_with_another(l: TextLetters, a: u64, p: Person) -> bool {
+    let b = a + p.given.len()
+    if b >= l.codes.len() || !l.has_at(a, p.given) || !l.is_large_at(b) || l.signs_at(b) & ~(LETTER_IS_LARGE | SIGN_APART | SIGN_TURN | SIGN_LINE | SIGN_WIDE) != 0 || l.signs_at(b) & (SIGN_WIDE | SIGN_TURN) == SIGN_WIDE {
+        return false
+    }
+    let e = l.word_end(b)
+    if e - b < 3 || begins_with_any(l, b, p.last_words) || begins_with_any(l, b, p.middles) {
+        return false
+    }
+    let word: Vec<u8> = []
+    for k in b..e {
+        if l.codes[k] >= 128 {
+            return false
+        }
+        word.push(l.codes[k].to_u8())
+    }
+    is_surname(word_hash(std.text.from_utf8_lossy(word.view_of())))
+}
+
+priv fn begins_with_any(l: TextLetters, a: u64, list: Vec<Vec<u32>>) -> bool {
+    for m in list {
+        if l.has_at(a, m) {
+            return true
+        }
+    }
+    false
+}
+
+pub const GONE_WHOLE: u32 = 0xffffffff
+
+/// Whose words stay beside one that goes: the surname of a line goes by a rule and the first name before it does not. Where a whole name goes, a word of it
+/// that stands near is one of the next sentence. `gone` has for each character whether it goes, and `GONE_WHOLE` for one of a name over the end of a page.
+@inline(never)
+pub fn Wanted.near_taken(w: Wanted, page: PageContent, orders: PageOrders, gone: Vec<u32>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if w.people.len() == 0 {
+        return out
+    }
+    let l = TextLetters {}
+    let whole: Vec<bool> = Vec.filled(gone.len(), false)
+    for i in 0..gone.len() {
+        whole[i] = gone[i] == GONE_WHOLE
+    }
+    for which in 1..orders.lists.len() {
+        orders.letters_of(page, which, mut l)
+        let list = orders.lists[which]
+        w.each_name(l) { kind, who, from, to =>
+            let p = w.people[who]
+            let (first, last) = (false, false)
+            for k in from..to {
+                first = first || l.has_at(k, p.given)
+                last = last || l.has_at(k, p.last) || p.cores.len() > 0 && l.has_at(k, p.cores[0])
+            }
+            for k in from..(if kind == NAME_TAKEN && first && last { to } else { from }) {
+                let i = list[l.owners[k].to_u64()]
+                if i < MARK_PIECE {
+                    whole[i.to_u64()] = true
+                }
+            }
+        }
+    }
+    for which in 1..orders.lists.len() {
+        if which > 2 && which < orders.flows {
+            continue
+        }
+        orders.letters_of(page, which, mut l)
+        let list = orders.lists[which]
+        w.each_near(l) { who, a, _b, i =>
+            let (one, other) = (list[l.owners[a].to_u64()], list[l.owners[i].to_u64()])
+            let source = w.people[who].source
+            if one < MARK_PIECE && other < MARK_PIECE && !whole[one.to_u64()] && !whole[other.to_u64()] && (gone[one.to_u64()] != 0) != (gone[other.to_u64()] != 0) && !out.contains(source) && !l.is_with_another(a, w.people[who]) && !l.is_with_another(i, w.people[who]) {
+                out.push(source)
+            }
+        }
+    }
+    out
+}
+
 /// What of the names still stands on a page, whole or in doubt: each kind for each given text once.
 @inline(never)
 pub fn Wanted.doubts_on(w: Wanted, page: PageContent, orders: PageOrders) -> Vec<(u8, u32)> {
