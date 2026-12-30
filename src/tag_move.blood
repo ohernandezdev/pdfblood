@@ -1,0 +1,1204 @@
+// The order of the content. A reader takes the text of one element as one word where another mark ends between two of them (Edge drops the blank at
+// the border of two marks), and it takes a mark in the order in which it is drawn. So what belongs to one element is brought together in the order
+// of reading, and the rules and pictures between go before or behind it.
+//
+// Nothing is computed for that. A piece is moved with the operators that set its state, as they are written, so that a viewer comes to the same
+// numbers. And only where the picture cannot change: two pieces that overlap keep their order, unless both are painted opaque in the same colour.
+// In doubt nothing is moved, and the marks part it (tag_marks.blood).
+namespace pdfblood
+
+/// More pieces than this between two of one element are left where they are.
+const MOST_MOVED: u64 = 4000
+
+/// What is open around a piece: 'r' for the stream itself, 'q', 'T' for a text object, and 'M' for marked content that stays.
+@derive(Copy)
+priv struct MoveFrame {
+    kind: u8
+    parent: u32
+    open: u32
+    shut: u32
+    /// The pieces in it.
+    first: u32
+    last: u32
+    /// It says something in the place of its text, so it can be there only once.
+    says: bool = false
+    /// A text object that goes to the next line by the leading.
+    leads: bool = false
+}
+
+/// An operator that sets something, and those that belong to it: the path of a clip. Where text goes is a matter of its text object; all else holds to the
+/// end of the `q` around it, whatever text object it stands in.
+@derive(Copy)
+priv struct MoveState {
+    from: u32
+    to: u32
+    /// `STATE_ADDS` for what adds to what was there, `STATE_PLACE` and `STATE_MATRIX` for where text goes; else one kind of value, which the last one sets.
+    kind: u8
+}
+
+const STATE_ADDS: u8 = 0
+const STATE_PLACE: u8 = 1
+const STATE_MATRIX: u8 = 2
+const STATE_LINE: u8 = 3
+/// The leading, in the list of a text object in which lines go by it.
+const STATE_LEAD: u8 = 4
+/// The leading that `TD` sets.
+const STATE_DOWN: u8 = 5
+/// A path that cuts what comes after it, and is painted too.
+const STATE_CLIP: u8 = 6
+const STATE_LEADING: u8 = 24
+
+/// What a line is as wide as, from the operator `op` on. Cairo, which draws for many viewers, looks when `w` or `cm` comes whether a line is thinner than
+/// a pixel and has to be laid on one. It keeps the answer over a `Q` that takes the width back. So `seen` is as wide as it was when it looked last.
+@derive(Copy)
+priv struct MovePen {
+    op: u32
+    a: f64 = 1.0
+    b: f64 = 0.0
+    c: f64 = 0.0
+    d: f64 = 1.0
+    width: f64 = 1.0
+    seen: f64 = 1.0
+}
+
+priv fn MovePen.scale(p: MovePen) -> f64 {
+    std.f64.max(std.f64.abs(p.a + p.c), std.f64.abs(p.b + p.d))
+}
+
+/// Something that paints.
+@derive(Copy)
+priv struct MoveLeaf {
+    from: u32
+    to: u32
+    /// The operators that make it up, and the steps.
+    op: u32
+    end: u32
+    step: u32
+    until: u32
+    frame: u32
+    /// The places of its text in the order of reading; 0 when it has none.
+    low: u32
+    high: u32
+    /// It goes with the piece before it: text that starts where that ends, and blanks.
+    tied: bool
+    /// What it paints with, and whether that is anything but one opaque colour.
+    ink: u64
+    odd: bool
+    /// It draws lines.
+    strokes: bool = false
+    box: Box4
+    /// The box of its letters as it is, and what is said in their place: the frame, 0 for none.
+    core: Box4
+    said: u32 = 0
+}
+
+/// Pieces that stay together.
+@derive(Copy)
+priv struct MoveUnit {
+    first: u32
+    last: u32
+    low: u32
+    high: u32
+    ink: u64
+    odd: bool
+    box: Box4
+    core: Box4
+}
+
+@derive(Copy)
+priv struct MoveInk {
+    fill: u64
+    stroke: u64
+    fill_odd: bool
+    stroke_odd: bool
+    odd: bool
+    plain_text: bool
+    unpainted: bool = false
+}
+
+/// The content of one stream, taken apart.
+priv struct Mover {
+    ops: Vec<ContentOp> = []
+    frames: Vec<MoveFrame> = []
+    leaves: Vec<MoveLeaf> = []
+    /// By frame: of 'r' and 'q' all that is set in it but for where text goes, and of 'T' that.
+    states: Vec<Vec<MoveState>> = []
+    /// Where marks that go are.
+    gone: Vec<(u32, u32)> = []
+    pens: Vec<MovePen> = []
+}
+
+/// What comes out: the new stream, its steps, and for each the old one from 1, 0 for one that is new.
+pub struct Moved {
+    data: Vec<u8> = []
+    steps: Vec<ContentStep> = []
+    from: Vec<u32> = []
+}
+
+priv fn paint_key(d: [u8]) -> u64 {
+    let h: u64 = 1469598103934665603
+    for c in d {
+        // the operators of strokes are those of fills in capitals
+        h = (h ^ (if c >= 'A' && c <= 'Z' { c + 32 } else if is_space(c) { ' ' } else { c }).to_u64()).wrapping_mul(1099511628211)
+    }
+    h
+}
+
+/// Whether a graphics state sets nothing that makes the paint depend on what is under it.
+@inline(never)
+priv fn Document.is_plain_state(mut doc: Document, resources: u32, name: str) -> bool {
+    let list = doc.get(doc.resolve(resources), "ExtGState")
+    let one = doc.get(list, name)
+    if doc.objs.dict_of(one) == 0 {
+        return false
+    }
+    let blend = doc.get(one, "BM")
+    let mask = doc.get(one, "SMask")
+    let solid = (doc.get_number(one, "ca") ?? 1.0) == 1.0 && (doc.get_number(one, "CA") ?? 1.0) == 1.0
+    solid && (doc.objs.is_null(blend) || doc.objs.is_name(blend, "Normal") || doc.objs.is_name(blend, "Compatible")) && (doc.objs.is_null(mask) || doc.objs.is_name(mask, "None"))
+}
+
+/// The numbers before the word of an operator.
+priv fn operands_of(whole: [u8]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let i: u64 = 0
+    while i < whole.len() {
+        let from = i
+        while i < whole.len() && (whole[i] >= '0' && whole[i] <= '9' || whole[i] == '.' || whole[i] == '-' || whole[i] == '+') {
+            i += 1
+        }
+        if i == from {
+            if !is_space(whole[i]) {
+                break
+            }
+            i += 1
+            continue
+        }
+        out.push(std.num.parse_f64(std.text.from_utf8_lossy(whole[from..i])) ?? return [])
+    }
+    out
+}
+
+/// What holds before the operator `op`.
+priv fn Mover.pen_at(m: Mover, op: u32) -> MovePen {
+    let low: u64 = 1
+    let high = m.pens.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if m.pens[mid].op < op {
+            low = mid + 1
+        } else {
+            high = mid
+        }
+    }
+    m.pens[low - 1]
+}
+
+/// Lets a viewer look at a line that is as wide as the one that it looked at before, for the lines that come. False when there is none.
+priv fn MovePen.show(p: MovePen, mut seen: f64, mut out: Vec<u8>) -> bool {
+    if std.f64.abs(seen - p.seen) <= 0.000001 * std.f64.abs(p.seen) {
+        return true
+    }
+    let scale = p.scale()
+    if scale <= 0.0 || p.seen / scale > 1000000.0 {
+        return false
+    }
+    put(mut out, "q ")
+    put_number(mut out, p.seen / scale)
+    put(mut out, " w Q ")
+    seen = p.seen
+    true
+}
+
+const NO_BOX: Box4 = Box4 { x0: 0.0, y0: 0.0, x1: -1.0, y1: -1.0 }
+
+/// The outermost frame around one that says something in the place of all that is in it; 0 for none.
+priv fn Mover.said_in(m: Mover, frame: u32) -> u32 {
+    let f = frame
+    let out: u32 = 0
+    while f != 0 {
+        if m.frames[f.to_u64()].says {
+            out = f
+        }
+        f = m.frames[f.to_u64()].parent
+    }
+    out
+}
+
+/// The `q` around a frame, or itself.
+priv fn Mover.home(m: Mover, frame: u32) -> u32 {
+    let f = frame
+    while m.frames[f.to_u64()].kind == 'T' || m.frames[f.to_u64()].kind == 'M' {
+        f = m.frames[f.to_u64()].parent
+    }
+    f
+}
+
+/// The text object around a frame, across marks that stay: where text goes holds for all of it. Or what `home` gives.
+priv fn Mover.text_of(m: Mover, frame: u32) -> u32 {
+    let f = frame
+    while m.frames[f.to_u64()].kind == 'M' {
+        f = m.frames[f.to_u64()].parent
+    }
+    if m.frames[f.to_u64()].kind == 'T' { f } else { m.home(frame) }
+}
+
+/// Takes a stream apart. None for one in which what is opened and closed does not fit together.
+@inline(never)
+priv fn pieces_of_stream(mut doc: Document, t: PageTrace, visit: u64, owner: Vec<u32>, places: Vec<u32>) -> Option<Mover> {
+    let d: [u8] = t.streams[t.visits[visit].data.to_u64()].view_of()
+    let m = Mover {}
+    for o in t.ops {
+        if o.visit.to_u64() == visit {
+            m.ops.push(o)
+        }
+    }
+    m.frames.push(MoveFrame { kind: 'r', parent: 0, open: 0, shut: 0, first: std.u32.MAX, last: 0 })
+    m.states.push([])
+    let top: u32 = 0
+    let kept: Vec<bool> = []
+    let inks: Vec<MoveInk> = []
+    let black = paint_key(b"0 g")
+    let ink = MoveInk { fill: black, stroke: black, fill_odd: false, stroke_odd: false, odd: false, plain_text: true }
+    let path: Option<u32> = .None
+    let clips = false
+    let clip: u32 = 0
+    // text can begin where the text before it ended
+    let placed = true
+    let pen = MovePen { op: 0 }
+    let pens: Vec<MovePen> = []
+    m.pens.push(pen)
+    let k: u64 = 0
+    while k < m.ops.len() {
+        let o = m.ops[k]
+        let i = k.to_u32()
+        k += 1
+        let word = std.text.from_utf8_lossy(d[o.at.to_u64()..o.to.to_u64()])
+        let whole: [u8] = d[o.from.to_u64()..o.to.to_u64()]
+        let state: Option<u8> = .None
+        if o.step != 0 {
+            let s = t.steps[(o.step - 1).to_u64()]
+            if path is .Some(_) && s.kind != STEP_PATH {
+                return .None
+            }
+            match s.kind {
+                STEP_BEGIN => {
+                    m.frames.push(MoveFrame { kind: 'T', parent: top, open: i, shut: 0, first: std.u32.MAX, last: 0 })
+                    m.states.push([])
+                    top = m.frames.len().to_u32() - 1
+                    placed = true
+                    continue
+                }
+                STEP_END => {
+                    if m.frames[top.to_u64()].kind != 'T' {
+                        return .None
+                    }
+                    m.frames[top.to_u64()].shut = i
+                    top = m.frames[top.to_u64()].parent
+                    continue
+                }
+                STEP_OPEN => {
+                    kept.push(s.inner != MARK_GOES)
+                    if s.inner == MARK_GOES {
+                        m.gone.push((o.from, o.to))
+                    } else {
+                        m.frames.push(MoveFrame { kind: 'M', parent: top, open: i, shut: 0, first: std.u32.MAX, last: 0, says: s.inner != MARK_STAYS })
+                        m.states.push([])
+                        top = m.frames.len().to_u32() - 1
+                    }
+                    continue
+                }
+                STEP_CLOSE => {
+                    let .Some(stays) = kept.try_pop() else { return .None }
+                    if !stays {
+                        m.gone.push((o.from, o.to))
+                        continue
+                    }
+                    if m.frames[top.to_u64()].kind != 'M' {
+                        return .None
+                    }
+                    m.frames[top.to_u64()].shut = i
+                    top = m.frames[top.to_u64()].parent
+                    continue
+                }
+                _ => {}
+            }
+            if word == "\"" || clips && s.kind != STEP_PATH {
+                return .None
+            }
+            let n = m.leaves.len().to_u32()
+            let last = (o.step - 1).to_u64()
+            let low = std.u32.MAX
+            let high: u32 = 0
+            let blank = s.kind == STEP_TEXT
+            let box = t.steps[last].box
+            let core = NO_BOX
+            let any = s.kind != STEP_TEXT && s.kind != STEP_FORM
+            let hides = false
+            let j = last
+            // the strings of one array, and all that is in a form
+            while j < t.steps.len() && (j == last || s.kind == STEP_TEXT && t.steps[j].kind == STEP_TEXT && t.steps[j].visit == s.visit && t.steps[j].from == s.from || s.kind == STEP_FORM && t.steps[j].visit > s.visit) {
+                if places[j] != 0 {
+                    low = std.num.min(low, places[j])
+                    high = std.num.max(high, places[j])
+                }
+                blank = blank && owner[j] == OWNER_BLANK
+                hides = hides || t.steps[j].hides
+                let l = t.looks[j]
+                if l.count > 0 {
+                    // a letter can be higher and wider than its box says; beside another it seldom reaches far
+                    let more = 0.25 * (l.box.y1 - l.box.y0)
+                    let side = 0.05 * (l.box.y1 - l.box.y0)
+                    let own = Box4 { x0: l.box.x0 - side, y0: l.box.y0 - more, x1: l.box.x1 + side, y1: l.box.y1 + more }
+                    core = if core.x0 <= core.x1 { union_of(core, l.box) } else { l.box }
+                    box = if any { union_of(box, own) } else { own }
+                    any = true
+                } else if t.steps[j].kind == STEP_PATH || t.steps[j].kind == STEP_IMAGE || t.steps[j].kind == STEP_SHADE {
+                    box = if any { union_of(box, t.steps[j].box) } else { t.steps[j].box }
+                    any = true
+                }
+                j += 1
+            }
+            if !any {
+                box = NO_BOX
+            } else if s.kind != STEP_TEXT {
+                // their edges take part of the pixels around them
+                box = Box4 { x0: box.x0 - 1.0, y0: box.y0 - 1.0, x1: box.x1 + 1.0, y1: box.y1 + 1.0 }
+            }
+            let quote = word == "'"
+            let leaf = MoveLeaf { from: s.from, to: s.to, op: if path is .Some(p) { p } else { i }, end: i, step: o.step - 1, until: j.to_u32() - 1, frame: top, low: if high == 0 { 0 } else { low }, high, tied: false, ink: 0, odd: true, box, core: if s.kind == STEP_TEXT { core } else { NO_BOX }, said: m.said_in(top) }
+            if s.kind == STEP_TEXT {
+                let around = m.text_of(top).to_u64()
+                leaf.tied = m.frames[around].kind == 'T' && !placed && !quote || blank && n > 0 && t.steps[m.leaves[(n - 1).to_u64()].step.to_u64()].kind == STEP_TEXT
+                leaf.ink = ink.fill
+                leaf.odd = ink.odd || ink.fill_odd || !ink.plain_text
+                placed = false
+                if quote {
+                    m.states[around].push(MoveState { from: i, to: i, kind: STATE_LINE })
+                    m.frames[around].leads = true
+                }
+            } else if s.kind == STEP_PATH {
+                let strokes = word == "S" || word == "s"
+                let fills = word == "f" || word == "F" || word == "f*"
+                leaf.ink = if strokes { ink.stroke } else { ink.fill }
+                leaf.strokes = !fills
+                leaf.odd = ink.odd || !fills && ink.stroke_odd || !strokes && ink.fill_odd || !strokes && !fills && ink.fill != ink.stroke
+            }
+            // a line reaches as far as it is wide, and further at corners
+            if leaf.strokes || s.kind == STEP_TEXT && !ink.plain_text && any {
+                let wide = pen.width * pen.scale() * if s.kind == STEP_TEXT { 2.0 } else { 1.0 }
+                leaf.box = Box4 { x0: leaf.box.x0 - wide, y0: leaf.box.y0 - wide, x1: leaf.box.x1 + wide, y1: leaf.box.y1 + wide }
+            }
+            // viewers draw patterns and letters with thick outlines in their own ways, a layer can be switched on,
+            // and of white letters on white it is not known where they are: nothing passes them
+            let thick = s.kind == STEP_TEXT && !ink.plain_text && any && pen.width * pen.scale() > 0.08 * (core.y1 - core.y0)
+            let flat = s.kind == STEP_PATH || s.kind == STEP_IMAGE || s.kind == STEP_SHADE
+            let thin = flat && (t.steps[last].box.x1 <= t.steps[last].box.x0 || t.steps[last].box.y1 <= t.steps[last].box.y0)
+            if s.off || thin || thick || hides && !ink.unpainted || (ink.fill_odd || ink.stroke_odd) && any && (s.kind == STEP_TEXT && !ink.plain_text || leaf.odd && s.kind != STEP_IMAGE && s.kind != STEP_FORM) {
+                leaf.box = Box4 { x0: -1000000000.0, y0: -1000000000.0, x1: 1000000000.0, y1: 1000000000.0 }
+            }
+            // painted, and then what comes is cut to it
+            if clips {
+                m.states[m.home(top).to_u64()].push(MoveState { from: leaf.op, to: clip, kind: STATE_CLIP })
+                clips = false
+            }
+            path = .None
+            let f = top
+            while true {
+                m.frames[f.to_u64()].first = std.num.min(m.frames[f.to_u64()].first, n)
+                m.frames[f.to_u64()].last = n
+                if f == 0 {
+                    break
+                }
+                f = m.frames[f.to_u64()].parent
+            }
+            m.leaves.push(leaf)
+            continue
+        }
+        if path is .Some(_) && (word == "q" || word == "Q") {
+            return .None
+        }
+        match word {
+            "q" => {
+                m.frames.push(MoveFrame { kind: 'q', parent: top, open: i, shut: 0, first: std.u32.MAX, last: 0 })
+                m.states.push([])
+                top = m.frames.len().to_u32() - 1
+                inks.push(ink)
+                pens.push(pen)
+            }
+            "Q" => {
+                if m.frames[top.to_u64()].kind != 'q' {
+                    return .None
+                }
+                m.frames[top.to_u64()].shut = i
+                top = m.frames[top.to_u64()].parent
+                ink = inks.try_pop() ?? ink
+                let seen = pen.seen
+                pen = pens.try_pop() ?? pen
+                pen.seen = seen
+                pen.op = i
+                m.pens.push(pen)
+            }
+            "m" | "l" | "c" | "v" | "y" | "h" | "re" => {
+                if path is .None {
+                    path = .Some(i)
+                }
+            }
+            "W" | "W*" => {
+                clips = true
+                clip = i
+            }
+            "n" => {
+                if clips {
+                    m.states[m.home(top).to_u64()].push(MoveState { from: path ?? i, to: i, kind: STATE_ADDS })
+                }
+                clips = false
+                path = .None
+            }
+            // nothing that is not known comes between them here
+            "BX" | "EX" => m.gone.push((o.from, o.to))
+            "MP" | "DP" | "BI" => {}
+            "g" | "rg" | "k" | "cs" => {
+                ink.fill = paint_key(whole)
+                ink.fill_odd = false
+                state = .Some(10)
+            }
+            "G" | "RG" | "K" | "CS" => {
+                ink.stroke = paint_key(whole)
+                ink.stroke_odd = false
+                state = .Some(11)
+            }
+            // the colour goes with its space
+            "sc" | "scn" => {
+                ink.fill = ink.fill.wrapping_mul(31) ^ paint_key(whole)
+                ink.fill_odd = std.bytes.find_byte(whole, 0, whole.len(), '/') < whole.len()
+                state = .Some(12)
+            }
+            "SC" | "SCN" => {
+                ink.stroke = ink.stroke.wrapping_mul(31) ^ paint_key(whole)
+                ink.stroke_odd = std.bytes.find_byte(whole, 0, whole.len(), '/') < whole.len()
+                state = .Some(13)
+            }
+            "gs" => {
+                let at = std.bytes.find_byte(whole, 0, whole.len(), '/')
+                let name = if at < whole.len() { std.text.from_utf8_lossy(whole[at + 1..whole.len() - 2]).trim() } else { "" }
+                ink.odd = ink.odd || !doc.is_plain_state(t.visits[visit].resources, name)
+                state = .Some(STATE_ADDS)
+            }
+            "cm" => {
+                state = .Some(STATE_ADDS)
+                let v = operands_of(whole)
+                if v.len() != 6 {
+                    return .None
+                }
+                pen = MovePen { op: i, a: v[0] * pen.a + v[1] * pen.c, b: v[0] * pen.b + v[1] * pen.d, c: v[2] * pen.a + v[3] * pen.c, d: v[2] * pen.b + v[3] * pen.d, width: pen.width }
+                pen.seen = pen.width * pen.scale()
+                m.pens.push(pen)
+            }
+            "Td" | "TD" | "T*" => {
+                state = .Some(STATE_PLACE)
+                placed = true
+                let around = m.text_of(top).to_u64()
+                m.frames[around].leads = m.frames[around].leads || word == "T*"
+            }
+            "Tm" => {
+                state = .Some(STATE_MATRIX)
+                placed = true
+            }
+            "w" => {
+                state = .Some(14)
+                let v = operands_of(whole)
+                if v.len() != 1 {
+                    return .None
+                }
+                pen.op = i
+                pen.width = v[0]
+                pen.seen = pen.width * pen.scale()
+                m.pens.push(pen)
+            }
+            "J" => state = .Some(15)
+            "j" => state = .Some(16)
+            "M" => state = .Some(17)
+            "d" => state = .Some(18)
+            "ri" => state = .Some(19)
+            "i" => state = .Some(20)
+            "Tc" => state = .Some(21)
+            "Tw" => state = .Some(22)
+            "Tz" => state = .Some(23)
+            "TL" => state = .Some(24)
+            "Tf" => state = .Some(25)
+            "Ts" => state = .Some(26)
+            "Tr" => {
+                ink.plain_text = whole[0] == '0'
+                ink.unpainted = whole[0] == '3'
+                state = .Some(27)
+            }
+            _ => return .None
+        }
+        if state is .Some(kind) {
+            let own = kind == STATE_PLACE || kind == STATE_MATRIX
+            m.states[if own { m.text_of(top) } else { m.home(top) }.to_u64()].push(MoveState { from: i, to: i, kind })
+            if word == "TD" {
+                m.states[m.home(top).to_u64()].push(MoveState { from: i, to: i, kind: STATE_DOWN })
+            }
+            let around = m.text_of(top).to_u64()
+            if kind == STATE_LEADING && m.frames[around].kind == 'T' {
+                m.states[around].push(MoveState { from: i, to: i, kind: STATE_LEAD })
+            }
+        }
+    }
+    if top != 0 || clips {
+        return .None
+    }
+    .Some(m)
+}
+
+/// Writes what a frame sets between two operators, `from` and `to`, as far as it still holds at the end of them. `lead` is where the leading is taken
+/// from, for a text object that goes on from there by itself. True when it sets how wide lines are.
+@inline(never)
+priv fn Mover.put_states(m: Mover, d: [u8], frame: u32, from: u32, to: u32, lead: u32, mut out: Vec<u8>) -> bool {
+    let list = m.states[frame.to_u64()]
+    let leads = m.frames[frame.to_u64()].leads
+    let keep: Vec<u64> = []
+    let seen: [bool; 32] = [false; 32]
+    let k = list.len()
+    while k > 0 {
+        k -= 1
+        let s = list[k]
+        if s.from < from || s.to >= to {
+            continue
+        }
+        if s.kind == STATE_LEAD && !leads {
+            continue
+        }
+        if s.kind == STATE_LEADING || s.kind == STATE_DOWN {
+            if seen[STATE_LEADING.to_u64()] || s.to >= lead {
+                continue
+            }
+            seen[STATE_LEADING.to_u64()] = true
+        } else if s.kind >= 10 {
+            // a colour space takes the colour before it along
+            if seen[s.kind.to_u64()] || (s.kind == 12 && seen[10]) || (s.kind == 13 && seen[11]) {
+                continue
+            }
+            seen[s.kind.to_u64()] = true
+        }
+        keep.push(k)
+        // all before a matrix is gone with it, but for the leading
+        if s.kind == STATE_MATRIX && !leads {
+            break
+        }
+    }
+    let looks = false
+    for i in 0..keep.len() {
+        let s = list[keep[keep.len() - 1 - i]]
+        looks = looks || s.kind == 14 || s.kind == STATE_ADDS && m.pens.len() > 1
+        let text: [u8] = d[m.ops[s.from.to_u64()].from.to_u64()..m.ops[s.to.to_u64()].to.to_u64()]
+        if s.kind == STATE_LINE {
+            put(mut out, "T* ")
+        } else if s.kind == STATE_DOWN {
+            // `x y TD` sets the leading to the opposite of y
+            let end = text.len() - 2
+            while end > 0 && is_space(text[end - 1]) {
+                end -= 1
+            }
+            let at = end
+            while at > 0 && !is_space(text[at - 1]) {
+                at -= 1
+            }
+            if text[at] == '-' {
+                at += 1
+            } else {
+                out.push('-')
+                if text[at] == '+' {
+                    at += 1
+                }
+            }
+            out.push_bytes(text[at..end])
+            put(mut out, " TL ")
+        } else {
+            out.push_bytes(text)
+            put(mut out, if s.kind == STATE_CLIP { " n " } else { " " })
+        }
+    }
+    looks
+}
+
+/// Copies operators as they are, without the marks that go, with their steps.
+@inline(never)
+priv fn Mover.put_part(m: Mover, d: [u8], t: PageTrace, visit: u32, from: u32, to: u32, mut out: Moved) {
+    let base = out.data.len()
+    out.data.push_bytes(d[from.to_u64()..to.to_u64()])
+    let low: u64 = 0
+    let high = m.gone.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if m.gone[mid].0 < from {
+            low = mid + 1
+        } else {
+            high = mid
+        }
+    }
+    while low < m.gone.len() && m.gone[low].0 < to {
+        for i in m.gone[low].0.to_u64()..m.gone[low].1.to_u64() {
+            out.data[base + i - from.to_u64()] = ' '
+        }
+        low += 1
+    }
+    // the first operator there
+    low = 0
+    high = m.ops.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if m.ops[mid].from < from {
+            low = mid + 1
+        } else {
+            high = mid
+        }
+    }
+    while low < m.ops.len() && m.ops[low].from < to {
+        let o = m.ops[low]
+        low += 1
+        if o.step == 0 {
+            continue
+        }
+        let k = (o.step - 1).to_u64()
+        let s = t.steps[k]
+        if s.kind == STEP_OPEN && s.inner == MARK_GOES || s.kind == STEP_CLOSE && m.gone.any({ g => g.0 == s.from }) {
+            continue
+        }
+        let j = k
+        while j < t.steps.len() && (j == k || s.kind == STEP_TEXT && t.steps[j].kind == STEP_TEXT && t.steps[j].visit == s.visit && t.steps[j].from == s.from || s.kind == STEP_FORM && t.steps[j].visit > visit) {
+            let one = t.steps[j]
+            if one.visit == visit {
+                one.from = (base + one.from.to_u64() - from.to_u64()).to_u32()
+                one.to = (base + one.to.to_u64() - from.to_u64()).to_u32()
+            }
+            out.steps.push(one)
+            out.from.push(j.to_u32() + 1)
+            j += 1
+        }
+    }
+}
+
+/// Writes something that opens or closes a frame, with its step.
+@inline(never)
+priv fn Moved.put_edge(mut out: Moved, text: [u8], kind: u8, visit: u32, inner: u32) {
+    let from = out.data.len().to_u32()
+    out.data.push_bytes(text)
+    if kind != 0 {
+        out.steps.push(ContentStep { kind, visit, from, to: out.data.len().to_u32(), inner })
+        out.from.push(0)
+    }
+    out.data.push(' ')
+}
+
+priv fn boxes_meet(a: Box4, b: Box4) -> bool {
+    a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
+}
+
+/// Whether two pieces can be painted in either order. Letters that lie on each other cannot, even in one colour: at their edges the shades add up
+/// in another way.
+priv fn MoveUnit.passes(a: MoveUnit, b: MoveUnit) -> bool {
+    if !boxes_meet(a.box, b.box) {
+        return true
+    }
+    if a.odd || b.odd || a.ink != b.ink {
+        return false
+    }
+    if !boxes_meet(a.core, b.core) {
+        return true
+    }
+    let (p, q) = (a.core, b.core)
+    let shared = (std.f64.min(p.x1, q.x1) - std.f64.max(p.x0, q.x0)) * (std.f64.min(p.y1, q.y1) - std.f64.max(p.y0, q.y0))
+    shared < 0.2 * std.f64.min((p.x1 - p.x0) * (p.y1 - p.y0), (q.x1 - q.x0) * (q.y1 - q.y0))
+}
+
+/// The new order of the pieces `first..last`: text in the order of reading, before each element what has to lie under it, and behind all that is left.
+/// Two pieces that cannot be painted in either order keep theirs, so that some text may have to stay where it was.
+@inline(never)
+priv fn Mover.sorted(m: Mover, first: u64, last: u64, owner: Vec<u32>) -> Option<Vec<u32>> {
+    let units: Vec<MoveUnit> = []
+    for i in first..last + 1 {
+        let l = m.leaves[i]
+        let n = units.len()
+        if n > 0 && (l.tied || l.said != 0 && l.said == m.leaves[i - 1].said) {
+            let u = units[n - 1]
+            if l.low != 0 {
+                u.low = if u.high == 0 { l.low } else { std.num.min(u.low, l.low) }
+                u.high = std.num.max(u.high, l.high)
+            }
+            if boxes_meet(l.box, l.box) {
+                u.odd = u.odd || l.odd || l.ink != u.ink
+                u.box = if boxes_meet(u.box, u.box) { union_of(u.box, l.box) } else { l.box }
+                u.core = if !boxes_meet(l.core, l.core) { u.core } else if boxes_meet(u.core, u.core) { union_of(u.core, l.core) } else { l.core }
+            }
+            u.last = i.to_u32()
+            units[n - 1] = u
+            continue
+        }
+        if l.tied {
+            return .None
+        }
+        units.push(MoveUnit { first: i.to_u32(), last: i.to_u32(), low: l.low, high: l.high, ink: l.ink, odd: l.odd, box: l.box, core: l.core })
+    }
+    let n = units.len()
+    let texts: Vec<u64> = []
+    for i in 0..n {
+        if units[i].low != 0 {
+            texts.push(i)
+        }
+    }
+    let turn = sorted_order(texts.len(), { x, y => units[texts[x]].low > units[texts[y]].low })
+    let done: Vec<bool> = Vec.filled(n, false)
+    let list: Vec<u64> = []
+    let k: u64 = 0
+    while k < turn.len() {
+        // the texts of one element, and first what lies under any of them
+        let of = owner[m.leaves[units[texts[turn[k]]].first.to_u64()].step.to_u64()]
+        let end = k
+        while end < turn.len() && owner[m.leaves[units[texts[turn[end]]].first.to_u64()].step.to_u64()] == of {
+            end += 1
+        }
+        for x in k..end {
+            let i = texts[turn[x]]
+            if !done[i] {
+                for a in 0..i {
+                    if !done[a] && units[a].low == 0 && !units[a].passes(units[i]) {
+                        put_unit(units, a, mut done, mut list)
+                    }
+                }
+            }
+        }
+        for x in k..end {
+            put_unit(units, texts[turn[x]], mut done, mut list)
+        }
+        k = end
+    }
+    for i in 0..n {
+        put_unit(units, i, mut done, mut list)
+    }
+    let out: Vec<u32> = []
+    for i in list {
+        for k in units[i].first..units[i].last + 1 {
+            out.push(k)
+        }
+    }
+    .Some(out)
+}
+
+/// By the place in `order`: whether no text object may be open before it. A mark that holds text of several text objects holds these whole.
+@inline(never)
+priv fn Mover.fresh(m: Mover, order: Vec<u32>, owner: Vec<u32>) -> Vec<bool> {
+    let out: Vec<bool> = Vec.filled(order.len(), false)
+    let k: u64 = 0
+    let several = false
+    while k < order.len() {
+        let l = m.leaves[order[k].to_u64()]
+        if l.low == 0 {
+            k += 1
+            continue
+        }
+        let of = owner[l.step.to_u64()]
+        let around = m.text_of(l.frame)
+        let before = several
+        several = false
+        let end = k
+        let final = k
+        let latest = order[k]
+        while end < order.len() {
+            let n = m.leaves[order[end].to_u64()]
+            if n.low != 0 {
+                if owner[n.step.to_u64()] != of {
+                    break
+                }
+                // what goes back in one is written in another
+                several = several || m.text_of(n.frame) != around || order[end] < latest
+                latest = order[end]
+                final = end
+            }
+            end += 1
+        }
+        // what goes on from the end of other text stays with it
+        out[k] = (before || several) && !l.tied && !(k > 0 && l.said != 0 && l.said == m.leaves[order[k - 1].to_u64()].said)
+        // and what comes behind it begins anew
+        if several && final + 1 < end {
+            out[final + 1] = !m.leaves[order[final + 1].to_u64()].tied
+            several = !out[final + 1]
+        }
+        k = end
+    }
+    out
+}
+
+/// Puts a piece into the list, after all that was painted before it and has to stay so.
+@inline(never)
+priv fn put_unit(units: Vec<MoveUnit>, unit: u64, mut done: Vec<bool>, mut list: Vec<u64>) {
+    // the pieces that wait for others, with how far they have looked
+    let stack: Vec<(u64, u64)> = [(unit, 0)]
+    while stack.len() > 0 {
+        let top = stack.len() - 1
+        let (i, from) = stack[top]
+        if done[i] {
+            stack.truncate(top)
+            continue
+        }
+        let a = from
+        while a < i && (done[a] || units[a].passes(units[i])) {
+            a += 1
+        }
+        stack[top] = (i, a + 1)
+        if a < i {
+            stack.push((a, 0))
+            continue
+        }
+        done[i] = true
+        list.push(i)
+        stack.truncate(top)
+    }
+}
+
+/// The child of `frame` that a piece is in; the piece itself is `std.u32.MAX`. None when it is not in the frame.
+priv fn Mover.child(m: Mover, frame: u32, leaf: u64) -> Option<u32> {
+    let f = m.leaves[leaf].frame
+    let below = std.u32.MAX
+    while f != frame {
+        if f == 0 {
+            return .None
+        }
+        below = f
+        f = m.frames[f.to_u64()].parent
+    }
+    .Some(below)
+}
+
+/// Writes what closes a frame that was opened again.
+priv fn Mover.shut(m: Mover, frame: u32, visit: u32, mut out: Moved) {
+    let e = m.frames[frame.to_u64()]
+    if e.kind == 'T' {
+        out.put_edge(b"ET", STEP_END, visit, 0)
+    } else if e.kind == 'M' {
+        out.put_edge(b"EMC", STEP_CLOSE, visit, 0)
+    } else {
+        out.put_edge(b"Q", 0, visit, 0)
+    }
+}
+
+/// Writes the pieces `first..last` of a frame in another order. False when that cannot be done.
+@inline(never)
+priv fn Mover.put_group(m: Mover, d: [u8], t: PageTrace, visit: u32, frame: u32, first: u64, last: u64, start: u32, end: u32, order: Vec<u32>, fresh: Vec<bool>, mut out: Moved) -> bool {
+    // what the frame itself sets among them holds for some of them, and for all that comes after
+    let home = m.home(frame)
+    let sets = m.states[home.to_u64()].any({ s => s.from >= start && s.to <= end })
+    let most = 3 * (m.ops[end.to_u64()].to - m.ops[start.to_u64()].from).to_u64() + 4000
+    // how wide the line was that a viewer looked at last
+    let seen = m.pen_at(start).seen
+    // the frames that are open now, from the outermost, and the operator up to which everything is set. As long as the pieces go forward, they
+    // go on in the same frames, and only what is set between them is written
+    let path: Vec<u32> = []
+    let at = start
+    let begun = false
+    let k: u64 = 0
+    while k < order.len() {
+        let a = order[k]
+        let j = k
+        // a line begins anew behind text, as how wide it is may have to be said before it
+        let inside = m.frames[m.text_of(m.leaves[a.to_u64()].frame).to_u64()].kind == 'T'
+        while j + 1 < order.len() && order[j + 1] == order[j] + 1 && !fresh[j + 1] && !(inside && m.leaves[order[j + 1].to_u64()].strokes) {
+            j += 1
+        }
+        let b = order[j]
+        let alone = fresh[k]
+        k = j + 1
+        // as much as begins and ends with them is copied with what is around it
+        let from = m.leaves[a.to_u64()].from
+        let op = m.leaves[a.to_u64()].op
+        let f = m.leaves[a.to_u64()].frame
+        while f != frame && m.frames[f.to_u64()].first == a {
+            op = m.frames[f.to_u64()].open
+            from = m.ops[op.to_u64()].from
+            f = m.frames[f.to_u64()].parent
+        }
+        let open: Vec<u32> = []
+        let up = f
+        while up != frame {
+            if m.frames[up.to_u64()].says {
+                return false
+            }
+            open.push(up)
+            up = m.frames[up.to_u64()].parent
+        }
+        open.reverse()
+        let to = m.leaves[b.to_u64()].to
+        let past = m.leaves[b.to_u64()].end + 1
+        let g = m.leaves[b.to_u64()].frame
+        while g != frame && m.frames[g.to_u64()].last == b {
+            past = m.frames[g.to_u64()].shut + 1
+            to = m.ops[past.to_u64() - 1].to
+            g = m.frames[g.to_u64()].parent
+        }
+        let goes_on = begun && op >= at
+        let same: u64 = 0
+        while goes_on && same < path.len() && same < open.len() && path[same] == open[same] && !(alone && m.frames[path[same].to_u64()].kind == 'T') {
+            same += 1
+        }
+        while path.len() > same {
+            m.shut(path.try_pop() ?? 0, visit, mut out)
+        }
+        if !goes_on {
+            if begun && sets {
+                put(mut out.data, "Q\n")
+            }
+            if sets {
+                put(mut out.data, "q ")
+            }
+            at = start
+        }
+        begun = true
+        // a text object in which lines go by the leading takes over that from where it begins
+        let lead = op
+        for one in open {
+            let e = m.frames[one.to_u64()]
+            if e.kind == 'T' && e.leads {
+                lead = e.open
+            }
+        }
+        let pen = m.pen_at(op)
+        let sized = sets && m.put_states(d, home, at, op, lead, mut out.data)
+        for i in 0..open.len() {
+            let one = open[i]
+            let e = m.frames[one.to_u64()]
+            let since = at
+            if i >= same {
+                since = e.open
+                let o = m.ops[e.open.to_u64()]
+                if e.kind == 'T' {
+                    out.put_edge(b"BT", STEP_BEGIN, visit, 0)
+                } else if e.kind == 'M' {
+                    out.put_edge(d[o.from.to_u64()..o.to.to_u64()], STEP_OPEN, visit, MARK_STAYS)
+                } else {
+                    out.put_edge(b"q", 0, visit, 0)
+                }
+            }
+            sized = m.put_states(d, one, since, op, lead, mut out.data) || sized
+        }
+        if sized {
+            seen = pen.width * pen.scale()
+        }
+        let draws = false
+        for i in a..b + 1 {
+            draws = draws || m.leaves[i.to_u64()].strokes
+        }
+        if draws && !pen.show(mut seen, mut out.data) {
+            return false
+        }
+        let after = m.pen_at(past)
+        if after.op > op {
+            seen = after.seen
+        }
+        m.put_part(d, t, visit, from, to, mut out)
+        out.data.push('\n')
+        at = past
+        path = []
+        while g != frame {
+            if m.frames[g.to_u64()].says {
+                return false
+            }
+            path.push(g)
+            g = m.frames[g.to_u64()].parent
+        }
+        path.reverse()
+        if out.data.len() > most {
+            return false
+        }
+    }
+    while path.len() > 0 {
+        m.shut(path.try_pop() ?? 0, visit, mut out)
+    }
+    if sets {
+        put(mut out.data, "Q\n")
+    }
+    let pen = m.pen_at(end + 1)
+    if sets && m.put_states(d, home, start, end + 1, end + 1, mut out.data) {
+        seen = pen.width * pen.scale()
+    }
+    // the next line, when no width is set before it
+    let i = last + 1
+    while i < m.leaves.len() && !m.leaves[i].strokes {
+        i += 1
+    }
+    if i < m.leaves.len() && m.pen_at(m.leaves[i].op).seen == pen.seen {
+        return pen.show(mut seen, mut out.data)
+    }
+    true
+}
+
+/// Whether a text object has text of several elements.
+priv fn Mover.is_shared(m: Mover, frame: u32, owner: Vec<u32>) -> bool {
+    let f = m.frames[frame.to_u64()]
+    let of = OWNER_NONE
+    if f.kind != 'T' {
+        return false
+    }
+    for i in f.first..f.last + 1 {
+        let l = m.leaves[i.to_u64()]
+        if l.low != 0 {
+            if of != OWNER_NONE && owner[l.step.to_u64()] != of {
+                return true
+            }
+            of = owner[l.step.to_u64()]
+        }
+    }
+    false
+}
+
+/// Brings the text of each element in a stream together, in the order of reading. None when all is as it should be, or nothing can be moved.
+@inline(never)
+pub fn bring_together(mut doc: Document, t: PageTrace, visit: u64, owner: Vec<u32>, places: Vec<u32>) -> Option<Moved> {
+    // where the next piece to be read is not the next to be drawn
+    let read: Vec<(u32, u32)> = []
+    let breaks: u64 = 0
+    let latest: u32 = 0
+    let last_owner = OWNER_NONE
+    let between = false
+    let objects: u32 = 0
+    let object: u32 = 0
+    for i in 0..t.steps.len() {
+        let s = t.steps[i]
+        if s.visit.to_u64() != visit {
+            continue
+        }
+        objects += if s.kind == STEP_BEGIN { 1 } else { 0 }
+        if places[i] != 0 {
+            read.push((places[i], i.to_u32()))
+            breaks += if latest != 0 && (places[i] != latest + 1 || (between || objects != object) && owner[i] == last_owner) { 1 } else { 0 }
+            object = objects
+            latest = places[i]
+            last_owner = owner[i]
+            between = false
+        } else if owner[i] != OWNER_BLANK && s.kind <= STEP_SHADE || s.kind == STEP_FORM {
+            between = true
+        }
+    }
+    if breaks == 0 || read.len() < 2 {
+        return .None
+    }
+    let .Some(m) = pieces_of_stream(mut doc, t, visit, owner, places) else {
+        return .None
+    }
+    let d: [u8] = t.streams[t.visits[visit].data.to_u64()].view_of()
+    let leaf_of: Vec<u32> = Vec.filled(t.steps.len(), std.u32.MAX)
+    for i in 0..m.leaves.len() {
+        for k in m.leaves[i].step..m.leaves[i].until + 1 {
+            leaf_of[k.to_u64()] = i.to_u32()
+        }
+    }
+    let turn = sorted_order(read.len(), { x, y => read[x].0 > read[y].0 })
+    let spans: Vec<(u64, u64)> = []
+    let k: u64 = 0
+    while k < turn.len() {
+        // all of one element, as what is put before one part of it must not come between two others
+        let of = owner[read[turn[k]].1.to_u64()]
+        let before = leaf_of[read[turn[k]].1.to_u64()].to_u64()
+        let (low, high) = (before, before)
+        let broken = false
+        k += 1
+        while k < turn.len() && owner[read[turn[k]].1.to_u64()] == of {
+            let y = leaf_of[read[turn[k]].1.to_u64()].to_u64()
+            k += 1
+            if y == before || y >= m.leaves.len() || before >= m.leaves.len() {
+                continue
+            }
+            let i = before + 1
+            while i < y && m.leaves[i].tied {
+                i += 1
+            }
+            // side by side, but in two text objects of which one has other text too
+            let (v, w) = (m.text_of(m.leaves[before].frame), m.text_of(m.leaves[y].frame))
+            broken = broken || i != y || v != w && (m.is_shared(v, owner) || m.is_shared(w, owner))
+            low = std.num.min(low, y)
+            high = std.num.max(high, y)
+            before = y
+        }
+        if broken && high < m.leaves.len() {
+            spans.push((low, high))
+        }
+    }
+    let list = sorted_order(spans.len(), { x, y => spans[x].0 > spans[y].0 })
+    // groups of pieces, with the frame that they are in
+    let groups: Vec<(u64, u64, u32)> = []
+    for n in list {
+        let (first, last) = spans[n]
+        while true {
+            // all that begins among them
+            while groups.len() > 0 && groups[groups.len() - 1].1 >= first {
+                let one = groups.try_pop() ?? break
+                first = std.num.min(first, one.0)
+                last = std.num.max(last, one.1)
+            }
+            // the innermost frame around all of them that is no text object nor in one
+            let frame = m.leaves[first].frame
+            while m.frames[m.text_of(frame).to_u64()].kind == 'T' || m.frames[frame.to_u64()].last.to_u64() < last {
+                frame = m.frames[frame.to_u64()].parent
+            }
+            let (low, high) = (first, last)
+            if m.child(frame, first) is .Some(c) && c != std.u32.MAX {
+                low = m.frames[c.to_u64()].first.to_u64()
+            }
+            if m.child(frame, last) is .Some(c) && c != std.u32.MAX {
+                high = m.frames[c.to_u64()].last.to_u64()
+            }
+            if low == first && high == last && (groups.len() == 0 || groups[groups.len() - 1].1 < first) {
+                groups.push((first, last, frame))
+                break
+            }
+            first = low
+            last = high
+        }
+    }
+    let out = Moved {}
+    let done: u32 = 0
+    let changed = false
+    for one in groups {
+        let (first, last, frame) = one
+        if last - first > MOST_MOVED || !doc.spend((last - first) * (last - first) / 8) {
+            continue
+        }
+        let order = m.sorted(first, last, owner)
+        let moved = if order is .Some(way) {
+            let fresh = m.fresh(way, owner)
+            let start = if m.child(frame, first) is .Some(c) && c != std.u32.MAX { m.frames[c.to_u64()].open } else { m.leaves[first].op }
+            let end = if m.child(frame, last) is .Some(c) && c != std.u32.MAX { m.frames[c.to_u64()].shut } else { m.leaves[last].end }
+            let from = std.num.min(m.ops[start.to_u64()].from, m.leaves[first].from)
+            let to = std.num.max(m.ops[end.to_u64()].to, if m.child(frame, last) is .Some(c) && c == std.u32.MAX { m.leaves[last].to } else { 0 })
+            let part = Moved {}
+            if from >= done && m.put_group(d, t, visit.to_u32(), frame, first, last, start, end, way, fresh, mut part) {
+                m.put_part(d, t, visit.to_u32(), done, from, mut out)
+                let base = out.data.len().to_u32()
+                out.data.push_bytes(part.data)
+                for i in 0..part.steps.len() {
+                    let one = part.steps[i]
+                    if one.visit.to_u64() == visit {
+                        one.from += base
+                        one.to += base
+                    }
+                    out.steps.push(one)
+                    out.from.push(part.from[i])
+                }
+                out.data.push('\n')
+                done = to
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+        changed = changed || moved
+    }
+    if !changed {
+        return .None
+    }
+    m.put_part(d, t, visit.to_u32(), done, d.len().to_u32(), mut out)
+    .Some(out)
+}

@@ -107,6 +107,7 @@ STEPS = [
     Step("lock", "tools/lock_test.py", "lock", 8, 4, 1),
     Step("compress", "tools/compress_test.py", "compress", 6, 4, 1),
     Step("tag", "tools/tag_test.py", "tag", 6),
+    Step("heard", f"{VENV} -I tools/tag_heard.py", "tag", 4, 4, 1),
     Step("tagfuzz", "tools/edit_fuzz.py --only tag --cases 2000", "tag", 6, 4),
     # personal data
     Step("pii", "tools/pii_test.py --jobs 4", "pii", 25, 4, 2),

@@ -49,6 +49,10 @@ pub struct ContentStep {
     paint: u8 = 0
     /// Marked by the file itself as no part of the text.
     aside: bool = false
+    /// On a layer that is switched off.
+    off: bool = false
+    /// It shows characters that nobody can see, which are not among those of the page any more.
+    hides: bool = false
     /// Which of `PageContent.visits` it is in.
     visit: u32
     /// Its bytes in that stream, with those of its operands.
@@ -72,6 +76,18 @@ pub struct ContentStep {
     box: Box4 = Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
 }
 
+/// An operator with its operands, as the page is read.
+@derive(Copy)
+pub struct ContentOp {
+    from: u32
+    to: u32
+    /// Where its word begins.
+    at: u32
+    visit: u32
+    /// The step that it made, from 1; 0 for none.
+    step: u32
+}
+
 /// One reading of a stream: that of the page, which is the first, or that of a form each time it is drawn.
 @derive(Copy)
 pub struct ContentVisit {
@@ -88,6 +104,7 @@ pub struct ContentVisit {
 /// Notes the operator in `start..end`, whose word starts at `at` and has `n` letters, before it is carried out.
 @inline(never)
 pub fn Interpreter.note_step(mut it: Interpreter, d: [u8], start: u64, at: u64, end: u64, floor: u64, mut doc: Document, resources: u32, mut page: PageContent) {
+    page.ops.push(ContentOp { from: start.to_u32(), to: end.to_u32(), at: at.to_u32(), visit: it.reading, step: 0 })
     let n = end - at
     let a = d[at]
     let b = if n > 1 { d[at + 1] } else { 0 }
@@ -160,10 +177,12 @@ pub fn Interpreter.note_step(mut it: Interpreter, d: [u8], start: u64, at: u64, 
         }
         it.path_at = NO_PATH
     }
-    let step = ContentStep { kind, visit: it.reading, from: from.to_u32(), to: end.to_u32(), inner, aside: it.beside.len() > 0, marked: it.marks > 0, old: if it.numbers.len() > 0 { it.numbers[it.numbers.len() - 1].1 } else { 0 } }
-    // `"` sets the spacing itself, after this
-    if kind == STEP_TEXT && it.state.has_font && it.state.named != 0 && !(n == 1 && a == '"') {
-        let now = TextSet { font: it.state.named, face: it.state.font, size: it.state.size, spacing: it.state.spacing, render: if it.state.patterned || it.state.render != 0 && it.state.render != 3 { it.state.render } else { 255 } }
+    let step = ContentStep { kind, visit: it.reading, from: from.to_u32(), to: end.to_u32(), inner, aside: it.beside.len() > 0, off: it.is_off(), marked: it.marks > 0, old: if it.numbers.len() > 0 { it.numbers[it.numbers.len() - 1].1 } else { 0 } }
+    // `"` sets the spacing itself, after this: its second number
+    let quotes = n == 1 && a == '"'
+    let own: Option<f64> = if quotes { second_number(d[start..at]) } else { Option.None }
+    if kind == STEP_TEXT && it.state.has_font && it.state.named != 0 && !(quotes && own is .None) {
+        let now = TextSet { font: it.state.named, face: it.state.font, size: it.state.size, spacing: own ?? it.state.spacing, render: if it.state.patterned || it.state.render != 0 && it.state.render != 3 { it.state.render } else { 255 } }
         if page.sets.len() == 0 || page.sets[page.sets.len() - 1] != now {
             page.sets.push(now)
         }
@@ -176,8 +195,26 @@ pub fn Interpreter.note_step(mut it: Interpreter, d: [u8], start: u64, at: u64, 
         }
     }
     page.steps.push(step)
+    page.ops[page.ops.len() - 1].step = page.steps.len().to_u32()
     it.step = page.steps.len().to_u32()
     it.strings = 0
+}
+
+/// The second of the numbers that a piece of content begins with.
+priv fn second_number(d: [u8]) -> Option<f64> {
+    let i: u64 = 0
+    let from: u64 = 0
+    for _ in 0..2 {
+        while i < d.len() && is_space(d[i]) {
+            i += 1
+        }
+        from = i
+        while i < d.len() && !is_space(d[i]) && d[i] != '(' && d[i] != '<' {
+            i += 1
+        }
+    }
+    let v = std.num.parse_f64(std.text.from_utf8_lossy(d[from..i])) ?? return .None
+    .Some(v)
 }
 
 /// The next string of an array is shown. After a gap as wide as one between words it is a step of its own, as it can stand in another
@@ -332,7 +369,7 @@ pub struct WordEnd {
 /// The steps that end a word and have no blank behind it: only the distance to what comes next parts the words. Between Chinese or Japanese
 /// characters there is none to be, nor behind a hyphen at the end of a line, where the word can go on.
 @inline(never)
-pub fn PageContent.bare_ends(page: PageContent, words: WordList, mut out: Vec<WordEnd>) {
+pub fn PageContent.bare_ends(page: PageContent, words: WordList, mut out: Vec<WordEnd>, mut odd: Vec<str>) {
     let n = page.chars.len()
     for k in 0..words.words.len() {
         let w = words.words[k]
@@ -345,6 +382,17 @@ pub fn PageContent.bare_ends(page: PageContent, words: WordList, mut out: Vec<Wo
             continue
         }
         let c = page.chars[last]
+        // drawn in several pieces, of which the last is not the last to be read: they are put into the order of reading
+        let tail = words.members[if w.rtl { w.first } else { w.first + w.count - 1 }].to_u64()
+        if tail < last && page.chars[tail].step != c.step {
+            let e = page.chars[tail]
+            let after = page.chars[tail + 1]
+            let has_blank = after.step == e.step && is_blank(page.text.view_of()[after.at.to_u64()..after.at.to_u64() + after.len.to_u64()])
+            if e.step != 0 && e.step & NOTE_STEP == 0 && !has_blank {
+                out.push(WordEnd { step: e.step, room: 1.0, joined: false })
+            }
+            continue
+        }
         // a word that was not drawn from its start to its end: what was drawn last is inside it
         if c.direction == 0 && c.x1 < w.x1 - 0.3 * c.size && (!w.rtl || c.x0 > w.x0 + 0.3 * c.size) {
             continue
@@ -357,11 +405,15 @@ pub fn PageContent.bare_ends(page: PageContent, words: WordList, mut out: Vec<Wo
             let mine: [u8] = page.text.view_of()[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()]
             let next: [u8] = page.text.view_of()[d.at.to_u64()..d.at.to_u64() + d.len.to_u64()]
             if d.step == c.step || is_cjk_lead(mine) && is_cjk_lead(next) {
+                // two words in one string that only the distance between all of its letters parts: no blank can come between them
+                if d.step == c.step && !is_blank(next) && !is_cjk_lead(mine) && !is_cjk_lead(next) && !is_near(c, d) && !is_row_of_dots(mine) && !is_row_of_dots(next) && !w.rtl && odd.len() < 1000 {
+                    odd.push(std.text.from_utf8_lossy(words.text.view_of()[w.at..w.at + w.len]))
+                }
                 continue
             }
             if is_blank(next) {
                 // that one is enough when it is read right after
-                out.push(WordEnd { step: c.step, room: 1.0, joined: false, before: d.step })
+                out.push(WordEnd { step: c.step, room: 1.0, joined: false, before: if d.step & NOTE_STEP != 0 { 0 } else { d.step } })
                 continue
             }
             if std.f64.abs(c.base - d.base) > 0.5 * c.size {
@@ -381,6 +433,49 @@ pub fn PageContent.bare_ends(page: PageContent, words: WordList, mut out: Vec<Wo
             }
         }
         out.push(WordEnd { step: c.step, room, joined })
+    }
+}
+
+/// Words that a reader of the content hears in another way than they are read: with a blank in them, or from their end to their beginning, as
+/// letters that are written from the right can be drawn from the left.
+@inline(never)
+pub fn PageContent.odd_words(page: PageContent, words: WordList, mut out: Vec<str>) {
+    for w in words.words {
+        let turned: u64 = 0
+        let pairs: u64 = 0
+        let parted = false
+        for m in w.first + 1..w.first + w.count {
+            let a = words.members[m - 1].to_u64()
+            let b = words.members[m].to_u64()
+            if a >= page.chars.len() || b >= page.chars.len() || page.chars[a].step == 0 {
+                continue
+            }
+            pairs += 1
+            // the characters of a word are listed from the left
+            if (b < a) != w.rtl {
+                turned += 1
+                continue
+            }
+            if w.rtl {
+                continue
+            }
+            // something else may be said in the place of the blank
+            if page.spoken_steps.any({ k => k > page.chars[a].step && k < page.chars[b].step }) {
+                continue
+            }
+            let (p, q) = (page.chars[a], page.chars[b])
+            if b > a + 1 && b - a < 8 && !(is_cjk_lead(page.text.view_of()[p.at.to_u64()..p.at.to_u64() + p.len.to_u64()]) || is_cjk_lead(page.text.view_of()[q.at.to_u64()..q.at.to_u64() + q.len.to_u64()])) {
+                let blank = true
+                for k in a + 1..b {
+                    let c = page.chars[k]
+                    blank = blank && c.len > 0 && is_blank(page.text.view_of()[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()])
+                }
+                parted = parted || blank
+            }
+        }
+        if (parted || w.count > 1 && turned * 2 > pairs) && out.len() < 1000 {
+            out.push(std.text.from_utf8_lossy(words.text.view_of()[w.at..w.at + w.len]))
+        }
     }
 }
 
@@ -427,6 +522,7 @@ pub struct PageTrace {
     sayings: Vec<Vec<u8>>
     names: Vec<Vec<u8>>
     sets: Vec<TextSet>
+    ops: Vec<ContentOp>
     shown: Map<u64, bool>
     font_uses: Map<u32, u8>
     looped: bool
@@ -448,9 +544,14 @@ pub struct PageTrace {
 pub fn PageContent.take_trace(mut page: PageContent, fonts: FontStore, turn: u8, width: f64, height: f64) -> PageTrace {
     let t = PageTrace {
         steps: std.mem.take(mut page.steps), visits: std.mem.take(mut page.visits), streams: std.mem.take(mut page.streams), sayings: std.mem.take(mut page.sayings),
-        names: std.mem.take(mut page.names), sets: std.mem.take(mut page.sets),
+        names: std.mem.take(mut page.names), sets: std.mem.take(mut page.sets), ops: std.mem.take(mut page.ops),
         shown: std.mem.take(mut page.shown), font_uses: std.mem.take(mut page.font_uses), looped: page.looped, unread: std.mem.take(mut page.unread), box: page.geometry.box,
         turn, width: page.geometry.width, height: page.geometry.height,
+    }
+    for i in 0..t.steps.len() {
+        if t.steps[i].kind == STEP_OPEN && t.steps[i].inner != MARK_GOES && t.steps[i].inner != MARK_STAYS {
+            page.spoken_steps.push(i.to_u32() + 1)
+        }
     }
     if turn != 0 {
         for i in 0..t.steps.len() {
@@ -473,12 +574,22 @@ pub fn PageContent.take_trace(mut page: PageContent, fonts: FontStore, turn: u8,
     t.looks = Vec.filled(t.steps.len(), StepLook {})
     for c in page.chars {
         let text: [u8] = page.text.view_of()[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()]
-        if c.step == 0 || c.step & NOTE_STEP != 0 || c.len == 0 || is_blank(text) {
+        if c.step == 0 || c.step & NOTE_STEP != 0 || c.len == 0 {
             continue
         }
         let l = t.looks[(c.step - 1).to_u64()]
+        l.trails = is_blank(text)
+        l.blank_at = if l.trails && !l.leads { c.x0 } else { l.blank_at }
+        l.leads = l.leads || l.trails && l.count == 0
+        if l.trails {
+            t.looks[(c.step - 1).to_u64()] = l
+            continue
+        }
         l.box = Box4 { x0: std.f64.min(l.box.x0, c.x0), y0: std.f64.min(l.box.y0, c.top), x1: std.f64.max(l.box.x1, c.x1), y1: std.f64.max(l.box.y1, c.bottom) }
         l.count += 1
+        l.accent = l.count == 1 && mark_of(text) != 0
+        l.says = l.says || text[0] >= 0x80 && text[0] != 0xc2 && !(text[0] == 0xe2 && text.len() > 1 && text[1] == 0x80) || is_letter(text[0]) || is_digit(text[0])
+        l.from_right = l.from_right || is_rtl_lead(text[0]) && is_rtl_text(text)
         l.slanted = l.slanted || c.direction == 4
         l.bold += if c.font.to_u64() < bold.len() && bold[c.font.to_u64()] || c.shade & CHAR_STROKED != 0 { 1 } else { 0 }
         t.looks[(c.step - 1).to_u64()] = l

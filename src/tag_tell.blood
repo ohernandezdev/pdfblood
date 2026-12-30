@@ -210,7 +210,7 @@ pub fn Tagger.tell(g: Tagger, mut made: Renewed, title: str, title_from: str, la
     made.fields.push_str("],\"left_out\":[")
     for i in 0..g.left.len() {
         let one = g.left[i]
-        let kind: str = ["again", "page_number", "picture_again", "shape", "artifact"][one.kind.to_u64()]
+        let kind: str = ["again", "page_number", "picture_again", "shape", "artifact", "unseen", "layer", "twice"][one.kind.to_u64()]
         made.fields.push_str(if i > 0 { ",{\"kind\":\"" } else { "{\"kind\":\"" })
         made.fields.push_str(kind)
         made.fields.push_str("\"")
@@ -228,6 +228,9 @@ pub fn Tagger.tell(g: Tagger, mut made: Renewed, title: str, title_from: str, la
             LEFT_NUMBER => "not read: the numbers of the pages, on $where: ${some_of(one.texts)}"
             LEFT_AGAIN => "not read again on $where: ${quoted_words(one.text)}"
             LEFT_PICTURE => "a picture that was there before is not told again on $where"
+            LEFT_UNSEEN => "not read: text on $where that nobody can see: ${some_of(one.texts)}"
+            LEFT_TWICE => "read once: text on $where that is drawn a second time where it stands"
+            LEFT_OFF => "not read: text on $where that is on a layer which is switched off"
             LEFT_ASIDE => "not read: text on $where that the file itself marks as decoration"
             _ => "not told: simple shapes on $where, taken for decoration"
         })
@@ -241,7 +244,7 @@ pub fn Tagger.tell(g: Tagger, mut made: Renewed, title: str, title_from: str, la
         put_text_field(mut made.fields, ",\"answer\":", one.1)
         put_text_field(mut made.fields, ",\"reason\":", "it is for another file")
         made.fields.push_str("}")
-        put_line(mut made.lines, "not taken: the ${if one.0 == "lang" { "language" } else { "title" }} ${quoted_words(one.1)}: the answers are for another file")
+        put_line(mut made.lines, "not taken: the ${if one.0 == "lang" { "language" } else if one.0 == "accept" { "doubts accepted" } else { "title" }} ${quoted_words(one.1)}: the answers are for another file")
     }
     for one in g.answers.list {
         if one.used {
@@ -297,6 +300,13 @@ pub fn Tagger.tell(g: Tagger, mut made: Renewed, title: str, title_from: str, la
     if g.worded.len() > 0 {
         look.push("${page_words(g.worded)}: a line with the number of the page was read on an earlier page only: whether it says anything new")
     }
+    if g.odd.len() > 0 {
+        look.push("${page_words(g.odd)}: the file has blanks inside words there, two words in one string without a blank, or letters from the end of a word to its beginning, and they can be heard so: ${some_of(g.odd_words)}")
+    }
+    if g.borders + g.borders_below > 0 {
+        let where: str = if g.borders > 0 { "${page_words(g.bordered)}: " } else { "" }
+        look.push("${where}some programs, such as Edge, can read two words as one where a paragraph goes on in another mark: at ${counted(g.borders, "place", "places")} in a line and ${g.borders_below} at the end of one")
+    }
     if g.doubtful.len() > 0 {
         look.push("${page_words(g.doubtful)}: the order of reading can be wrong there: some of it goes back up the page, or to and fro between two sides")
     }
@@ -313,17 +323,19 @@ pub fn Tagger.tell(g: Tagger, mut made: Renewed, title: str, title_from: str, la
         look.push("${counted(g.taken.len(), "field is", "fields are")} described by the words beside ${if g.taken.len() == 1 { "it" } else { "them" }}: whether these are the right ones")
     }
     put_words(mut made.fields, "look_at", look)
+    made.fields.push_str(",\"borders\":{\"in_line\":${g.borders},\"line_end\":${g.borders_below},\"pages\":")
+    put_pages(mut made.fields, g.bordered)
+    made.fields.push_str("}")
     // the same for programs, one word for each kind of doubt
-    let doubts: Vec<str> = []
-    for one in [("fields", g.taken.len()), ("heads", g.headless.len()), ("merged", g.merged.len()), ("rows", g.rowed.len()), ("joined", g.joined.len()), ("place", g.loose.len()), ("order", g.doubtful.len()), ("numbers", g.worded.len()), ("unread", g.unread.len())] {
-        if one.1 > 0 {
-            doubts.push(one.0.clone())
+    let doubts = g.doubts()
+    put_words(mut made.fields, "doubts", doubts)
+    let accepted: Vec<str> = []
+    for kind in doubts {
+        if g.answers.accepted.contains(kind) {
+            accepted.push(kind.clone())
         }
     }
-    if g.left.any({ x => x.kind == LEFT_SHAPE }) {
-        doubts.push("shapes")
-    }
-    put_words(mut made.fields, "doubts", doubts)
+    put_words(mut made.fields, "accepted", accepted)
     if passes {
         put_line(mut made.lines, "pdfblood expects a checker for PDF/UA-1 to pass it. A person has to look at the rest:")
     } else {

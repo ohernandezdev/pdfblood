@@ -1194,7 +1194,8 @@ then read once. A line that differs in any other figure is another line. Words w
 amount, `Chapter 2` over the second chapter and a note at the foot are read. What is left out is listed with its pages, and what was taken for the number of a page with its text. Text that has no place in the order is read at the end of its page, and that
 is said. Two pictures or drawings are the same, and are told once, only when what they draw is.
 
-**It is read in the order that was found, not in that of the drawing.** A screen reader takes a mark as it comes, so a mark ends where the next piece of text is not the next to be read. Should the tags of a file still give a worse order
+**It is read in the order that was found, not in that of the drawing.** A screen reader takes a mark as it comes. So the pieces of a paragraph, a cell or a heading are brought together in the order in which they are read, with the font, the
+colour and the place that each had, and the rules between them go behind them. That is done only where the page stays the same: nothing passes over or under something else of another colour, nor anything that is transparent there, nor a pattern, letters with thick outlines, or a layer that is switched off. Elsewhere a mark ends where the next piece of text is not the next to be read, and some programs, such as Edge, read the last word before that border and the first after it as one; that is told as a doubt, with how many such places there are and on which pages. Should the tags of a file still give a worse order
 than its content does, because much of it is drawn in one go and cannot be parted, no file is written and the reason is said.
 
 **Words are parted by blanks.** Many programs, LaTeX among them, write no blanks and leave a gap instead. A screen reader that finds tags takes the characters as they come, and reads such a line as one word. So a blank is
@@ -1215,6 +1216,8 @@ that is there for the line only, with a soft hyphen as `ActualText`; one that be
 `--alt N=TEXT` answers number N. `--answers` takes what `--json` printed, with an `answer` in the entries of `open`, or a shorter file with the `input_sum` of it:
 `{"input_sum": "...", "title": "...", "lang": "en", "alt": {"1": "...", "2": ""}}`. The numbers of a file stay the same whatever is answered. An option goes before the file.
 
+**Doubts can be accepted.** A person who has looked at them, or listened, adds `"accept": ["borders"]` to the file with answers, with the kinds of `doubts` that are fine as they are: these no longer make the status 6. They are still told.
+
 **Answers are for one file.** `input_sum` says which one, and each entry of `open` has the page, the box and the sum of what it asks about. When the PDF has changed, an answer is taken only for the same thing at the same place;
 the others are listed under `unused` with the reason, and so are the title and the language. A number that the file does not have is a mistake, and so are answers by number that do not say for which file they are: nothing is written then.
 
@@ -1231,15 +1234,17 @@ line in bold is a heading. `--json` gives one object, or with several files `{"f
 | `open` | what has to be answered: `kind`, `page`, `box`, `question`, and where there are any `number`, `sum`, `name` and `suggestion` |
 | `taken` | fields that are described by the words beside them: `number`, `page`, `box`, `sum`, `name`, `words`. `--alt` with the number says something else |
 | `refused` | what no answer mends: `reason`, `pages`, and `rule`, the clause of ISO 14289-1 by which a checker refuses the file; `null` when a checker lets it pass and a person would not |
-| `left_out` | what is not read: `kind` is `page_number` with its `texts`, one for each of the pages, `again` for a line that was read on an earlier page, with its `text`, `picture_again`, `shape` for a few plain shapes that are taken for decoration, or `artifact` for text that the file itself marks as decoration; and `pages` |
+| `left_out` | what is not read: `kind` and `pages`. `page_number` with its `texts`, one for each of the pages; `again` for a line, or the heads of a table that goes on, that was read on an earlier page, with its `text`; `picture_again`; `shape` for a few plain shapes that are taken for decoration; `artifact` for text that the file itself marks as decoration; `unseen` with its `texts` for text that nobody can see, such as white on white; `layer` for text on a layer that is switched off; `twice` for text that is drawn a second time where it stands, and is read once |
 | `unused` | answers that were not taken: `number` or `kind`, `answer`, `reason` |
+| `borders` | how often a paragraph, a cell or a heading goes on in another mark behind a blank, `in_line` or at the `line_end`, and the `pages` of the first. Some programs, such as Edge, drop the blank there and read two words as one |
 | `texts_lost` | with `--replace`: how many texts that the file said in the place of others have no place any more |
 | `descriptions_kept`, `descriptions_lost` | with `--replace`: how many of the descriptions that the file had are at their pictures again, and how many have none any more |
 | `checker` | `passes`, `open` (it passes once the questions are answered), `refused`, or `unread`: a checker may let it pass, but some of its text cannot be read out |
 | `look_at` | what a person has to look at |
-| `doubts` | where pdfblood is not certain, one word for each kind: `fields` (described by the words beside them), `heads` (a table without), `merged` (cells), `rows` (a table read row by row), `joined` (text that cannot be parted from other), `place` (text read last), `order`, `numbers` (a line left out with the number of the page), `unread` (letters that nobody can tell), `shapes` |
+| `accepted` | those of the `doubts` that the answers accept |
+| `doubts` | where pdfblood is not certain, one word for each kind: `fields` (described by the words beside them), `heads` (a table without), `merged` (cells), `rows` (a table read row by row), `joined` (text that cannot be parted from other), `place` (text read last), `order`, `words` (the file itself has blanks inside words, none between two in one string, or their letters from the end), `borders`, `numbers` (a line left out with the number of the page), `unread` (letters that nobody can tell), `shapes` |
 
-The exit status is 6 while something is open or refused, and also when pdfblood is not certain: a field took the words beside it, a table has no heads or has merged cells, plain shapes or words with the number of a page were left out, the order of a page can be wrong, some text had
+The exit status is 6 while something is open or refused, and also when pdfblood is not certain: a field took the words beside it, a table has no heads or has merged cells, plain shapes or words with the number of a page were left out, the order of a page can be wrong, words can be heard in another way than they are read or run together, some text had
 no place, an answer was not taken, or a description was lost. The file is written all the same.
 
 **Status 0 does not say that the file is accessible**, nor that the order, the headings, the tables and the words for the pictures are right: no program can tell. It says that nothing is open and that pdfblood has no doubt
@@ -1257,7 +1262,7 @@ that is seen: a missing map from codes to letters where pdfblood can tell the le
 The states of a field that are not shown now count too, such as the tick of an empty box. A PDF 2.0 is refused, as PDF/UA-1 ends with PDF 1.7.
 
 **What cannot be tagged.** Pages without text, such as scans, need OCR first. Letters that are drawn as shapes, and fonts that do not say which letters they have, are named, and their pages get no tags that claim more
-than there is. A page of a damaged file that could be read only in part gets no tags at all, which is said with its number. Signed files are refused, because their signatures would not hold: `--break-signatures` goes on all the same. A file with a password needs it, and keeps it.
+than there is. A page of a damaged file that could be read only in part gets no tags at all, which is said with its number. When that is so for all pages with text, no file is written. Signed files are refused, because their signatures would not hold: `--break-signatures` goes on all the same. A file with a password needs it, and keeps it.
 
 ## from-html
 

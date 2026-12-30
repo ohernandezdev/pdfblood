@@ -8,8 +8,8 @@ reader does, so that words without a blank between them are one word. The file a
 distance, which is the best that a reader without tags can do.
 
 Two rules hold for every file:
-  told    what is out of order, glued or not read is told: more than a few in a hundred stand among the `doubts`
-  better  no file is heard worse with tags than without
+  told    what is out of order, glued or not read is told: where it is more than a few in a hundred, it stands among the `doubts`
+  better  no file is heard worse with tags than without, but for one that says so itself. Where much would be worse, `tag` refuses
 """
 
 import argparse
@@ -122,6 +122,7 @@ def drawn(path):
 # ---- The measure ----
 
 SIGNS = re.compile(r"[\W_]+")
+FROM_RIGHT = re.compile("[\u0590-\u08ff]")
 # written without blanks between words, so that each sign counts as one
 EAST = re.compile("([\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff])")
 
@@ -161,7 +162,10 @@ def one(job):
         lines, blocks = words_of(ask("text", path)), words_of(re.sub(r"[|*#>`]|\\(?=\W)|<[^<>\n]*>|\]\([^)\n]*\)", " ", ask("markdown", path)))
         singles = collections.Counter(lines) | collections.Counter()
         pairs = collections.Counter(zip(lines, lines[1:])) | collections.Counter(zip(blocks, blocks[1:]))
-        # what is told to be left out is not missed
+        # what is told to be left out is not missed, and what stands around it may follow on itself
+        gone = {" ".join(words_of(text)) for left in said.get("left_out", []) for text in left.get("texts") or [left.get("text") or ""]}
+        rest = [w for line in ask("text", path).split("\n") if " ".join(words_of(line)) not in gone for w in words_of(line)]
+        pairs |= collections.Counter(zip(rest, rest[1:]))
         for left in said.get("left_out", []):
             for text in left.get("texts") or [left.get("text") or ""]:
                 for w in words_of(text):
@@ -170,15 +174,25 @@ def one(job):
         mine, theirs = words_of(got), words_of(drawn(path))
         # as a reader hears it that drops the blank at the end of a mark
         seams = words_of(re.sub(r"[ \u00a0]+\x1f", "", got))
-        return {"file": path, "status": r.returncode, "words": len(lines), "with": share(mine, pairs, singles), "without": share(theirs, pairs, singles), "seams": share(seams, pairs, singles),
-                "told": [d for d in said["doubts"] if d in ("rows", "joined", "place", "order", "numbers", "unread")] + ["artifact"] * any(x["kind"] == "artifact" for x in said["left_out"])}
+        # what neither has is no content of the page, but stands in a field or a note, or the other reader has other letters for it
+        there = set(mine) | set(theirs) | {w[::-1] for w in mine} | {w[::-1] for w in theirs}
+        many = collections.Counter(mine) | collections.Counter(theirs) | collections.Counter(w[::-1] for w in mine) | collections.Counter(w[::-1] for w in theirs)
+        singles &= many
+        for one in (lines, blocks, rest):
+            some = [w for w in one if w in there]
+            pairs |= collections.Counter(zip(some, some[1:]))
+        # letters that are drawn from the end of a word to its beginning
+        turned = sum(FROM_RIGHT.search(w) is not None and w not in singles and w[::-1] in singles for w in mine)
+        mine, theirs, seams = ([w[::-1] if FROM_RIGHT.search(w) and w not in singles and w[::-1] in singles else w for w in one] for one in (mine, theirs, seams))
+        return {"file": path, "status": r.returncode, "words": len(lines), "with": share(mine, pairs, singles), "without": share(theirs, pairs, singles), "seams": share(seams, pairs, singles), "turned": turned,
+                "told": [d for d in said["doubts"] if d in ("rows", "joined", "place", "order", "words", "borders", "numbers", "unread")] + ["artifact"] * any(x["kind"] in ("artifact", "twice") for x in said["left_out"]) + ["pages"] * any(x["rule"] == "7.1" for x in said["refused"])}
     except Exception as e:  # noqa: BLE001
         return {"file": path, "error": f"{type(e).__name__}: {e}"[:200]}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--corpus", default=str(ROOT / "corpus"))
+    parser.add_argument("--corpus", default=str(ROOT / "tests/cases"))
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--show", type=int, default=12)
     parser.add_argument("--out")
@@ -197,12 +211,12 @@ def main():
     for k in ("without", "with", "seams"):
         print(f"{k:8} in order {sum(r[k][0] for r in good) / max(len(good), 1):.4f}  there {sum(r[k][1] for r in good) / max(len(good), 1):.4f}")
     worse = sorted((r for r in good if r["with"][0] < r["without"][0] - 0.02 or r["with"][1] < r["without"][1] - 0.02), key=lambda r: r["with"][0] - r["without"][0])
-    silent = sorted((r for r in good if not r["told"] and (r["with"][0] < 0.9 or r["with"][1] < 0.97)), key=lambda r: r["with"][0])
+    silent = sorted((r for r in good if not r["told"] and (r["with"][0] < 0.9 or r["with"][1] < 0.97 or r["turned"] > 1)), key=lambda r: r["with"][0])
     for name, rows_ in (("worse with tags than without", worse), ("out of order, glued or not read, and not told", silent)):
         print(f"{len(rows_)} {name}")
         for r in rows_[: args.show]:
             print("  ", Path(r["file"]).name, "with", [round(x, 3) for x in r["with"]], "without", [round(x, 3) for x in r["without"]], "told", ",".join(r["told"]))
-    sys.exit(bool(worse or silent))
+    sys.exit(bool(silent or any(not r["told"] for r in worse)))
 
 
 if __name__ == "__main__":

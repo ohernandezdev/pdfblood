@@ -11,6 +11,17 @@ pub struct StepLook {
     bold: u32 = 0
     /// Its lines run up or down the page aslant. What is laid out of them is in no order, so that of the content holds.
     slanted: bool = false
+    /// It begins and ends with a blank.
+    leads: bool = false
+    trails: bool = false
+    /// Where its first blank begins.
+    blank_at: f64 = 0.0
+    /// It has letters that are written from the right.
+    from_right: bool = false
+    /// It has a letter or a figure.
+    says: bool = false
+    /// It is an accent that is drawn by itself.
+    accent: bool = false
 }
 
 /// An annotation that has a place in the structure.
@@ -121,6 +132,8 @@ pub struct PageBuild {
     loose: bool = false
     /// The order of reading can be wrong.
     doubtful: bool = false
+    /// Text was drawn a second time at its place, and is read once.
+    doubled: bool = false
     /// Tables without a head that could be told.
     headless: u64 = 0
     /// Tables whose rows are paragraphs, as each was drawn in one go.
@@ -1167,6 +1180,9 @@ pub fn PageBuild.table(mut b: PageBuild, sheet: Sheet, found: Tables, index: u64
     if goes_on && head > 0 && !again {
         goes_on = false
     }
+    if again {
+        b.aside.push(LeftOut { text: std.text.from_utf8_lossy(title.view_of()).trim(), number: false, words: false })
+    }
     let table = made ?? if goes_on { b.go_on(flow.table, .Table) } else { b.add(1, .Table) }
     if head == 0 && !side && !goes_on && over.len() == 0 {
         b.headless += 1
@@ -1230,16 +1246,21 @@ pub fn PageBuild.table(mut b: PageBuild, sheet: Sheet, found: Tables, index: u64
                     }
                     s += 1
                 }
-                // from the top, then from the side where its writing begins
+                // from the top, then from the side where its writing begins, which its first letter says
                 let written: [u8] = found.text.view_of()[cell.at..cell.at + cell.len]
                 let back = for i in 0..written.len() {
                     if is_rtl_lead(written[i]) && is_rtl_text(written[i..]) {
                         break true
                     }
+                    if is_letter(written[i]) {
+                        break false
+                    }
                 } else {
                     false
                 }
-                for i in sorted_order(mine.len(), { x, y => b.after(mine[x].step, mine[y].step, back) }) {
+                let turn = sorted_order(mine.len(), { x, y => b.after(mine[x].step, mine[y].step, back) })
+                b.turn_back(mine, back, mut turn)
+                for i in turn {
                     b.put_step(element, mine[i].step, mine[i].count)
                 }
             }
@@ -1366,6 +1387,37 @@ pub fn PageBuild.after(b: PageBuild, one: u32, other: u32, back: bool) -> bool {
     p.y0 > q.y0
 }
 
+/// Figures and Latin words in text from the right are written from the left, and words from the right the other way in text from the left: where each
+/// of their letters is drawn alone, they are turned back.
+@inline(never)
+priv fn PageBuild.turn_back(b: PageBuild, mine: Vec<WordStep>, back: bool, mut turn: Vec<u64>) {
+    let i: u64 = 0
+    while i < turn.len() {
+        let j = i
+        while j < turn.len() {
+            let step = mine[turn[j]].step
+            if step & NOTE_STEP != 0 || step.to_u64() > b.looks.len() || b.looks[(step - 1).to_u64()].from_right == back {
+                break
+            }
+            if j > i {
+                let p = b.looks[(mine[turn[j - 1]].step - 1).to_u64()].box
+                let q = b.looks[(step - 1).to_u64()].box
+                let high = std.f64.min(p.y1 - p.y0, q.y1 - q.y0)
+                if std.f64.min(p.y1, q.y1) - std.f64.max(p.y0, q.y0) < 0.5 * high || back && p.x0 - q.x1 > 0.15 * high {
+                    break
+                }
+            }
+            j += 1
+        }
+        for k in 0..(j - i) / 2 {
+            let one = turn[i + k]
+            turn[i + k] = turn[j - 1 - k]
+            turn[j - 1 - k] = one
+        }
+        i = std.num.max(j, i + 1)
+    }
+}
+
 /// Text that none of the blocks has: in a cell where it lies in one, else as a paragraph at the end. Nothing that is seen goes without being
 /// read, but for letters that are drawn a second time to look bold.
 @inline(never)
@@ -1387,6 +1439,7 @@ pub fn PageBuild.put_rest(mut b: PageBuild) {
             false
         }
         if twice {
+            b.doubled = true
             continue
         }
         work += b.cells.len()

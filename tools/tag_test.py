@@ -46,7 +46,7 @@ def operators(data):
         if t[:1] not in b"(<[/])>" and not re.fullmatch(rb"[-+.\d]+", t) and t not in (b"true", b"false"):
             out.append((t, held[:-1]))
             held = []
-    assert not held, held
+    assert not held, "operands without an operator"
     return out
 
 
@@ -147,10 +147,10 @@ class Tagged:
                 self.decoration.append(words(ops))
             else:
                 self.parts[(where, n)] = (page, words(ops))
-        forms = self.pdf.get(node, "Resources", "XObject") or {}
-        for ref in forms.values():
+        inner = self.pdf.get(node, "Resources", "XObject") or {}
+        for ref in inner.values():
             one = self.pdf[ref]
-            if one.get("Subtype") == "Form" and ref not in seen and any(op == b"BDC" or op == b"BMC" for op, _ in operators(one.data())):
+            if one.get("Subtype") == "Form" and hasattr(one, "data") and ref not in seen and any(op == b"BDC" or op == b"BMC" for op, _ in operators(one.data())):
                 self.stream(page, ref, one, one.data(), seen | {ref})
 
     def element(self, ref, parent, page):
@@ -194,7 +194,7 @@ class Tagged:
         return name + (f"({' '.join(out)})" if out else "")
 
 
-def tagged(name, *args, status=0):
+def tagged(name, *args, status=0, same_lines=True):
     """The file with tags, its structure, and what the program said. The operators that draw have to be the same as before."""
     r = run("tag", name, "-o", "out.pdf", "--force", "--json", *args)
     check(f"{name} {args}: status {status}", r.returncode == status, r)
@@ -202,7 +202,8 @@ def tagged(name, *args, status=0):
     t = Tagged((WORK / "out.pdf").read_bytes())
     for command in ("text", "chars", "words"):
         a, b = run(command, name), run(command, "out.pdf")
-        same = without_blanks(a.stdout) == without_blanks(b.stdout) if command == "chars" else a.stdout == b.stdout
+        # characters come in the order of the content, which can be another
+        same = sorted(without_blanks(a.stdout)) == sorted(without_blanks(b.stdout)) if command == "chars" else a.stdout == b.stdout or not same_lines and sorted(a.stdout.split()) == sorted(b.stdout.split())
         check(f"{name}: the same {command}", same and a.returncode == b.returncode, (a.stdout[:300], b.stdout[:300]))
     return t, j
 
@@ -447,7 +448,7 @@ def in_order():
         if name != "array":
             check(f"{name}: heard in the order of reading", said == " ".join(texts), said)
         before = BLANK.sub(lambda m: b"" if m[1] == b"]TJ" else b" ", inside_of(t))
-        check(f"{name}: drawn as before", words(operators(content.encode())) == words(operators(before)), before)
+        check(f"{name}: drawn as before", sorted(words(operators(content.encode()))) == sorted(words(operators(before))), before)
     # a path that is painted only after the text that follows it
     file("begun.pdf", line(72, 700, PROSE[0]) + "300 600 40 40 re\n" + line(72, 660, PROSE[1]) + "S\n" + line(72, 640, PROSE[2]), info="<</Title(Begun)>>")
     t, _ = tagged("begun.pdf", "--lang", "en", status=6)
@@ -459,6 +460,114 @@ def in_order():
     file("rows.pdf", prose(780)[0] + grid + drawn_, info="<</Title(Rows)>>", box=(0, 0, 612, 850))
     t, j = tagged("rows.pdf", "--lang", "en", status=6)
     check("cells that are drawn row by row are cells", t.line.count("TR(") == 4 and "TD('Boris') TD('Rome') TD('45')" in t.line and t.line.count("TH:Column(") == 3, t.line)
+
+
+def marks_of(t):
+    """The text of each mark on the first page that has a number, in the order of the content."""
+    out = []
+    for _, number, ops in marked(LINE_HYPHEN.sub(b"", inside_of(t))):
+        if number is not None:
+            out.append(words([op for op in ops if op[0] in (b"Tj", b"TJ")]))
+    return out
+
+
+def state_at(data):
+    """For each operator that paints, all that is set when it comes: what a viewer draws depends on nothing else but the order of what overlaps."""
+    out, stack, now, text = [], [], {}, []
+    for op, operands in operators(BLANK.sub(lambda m: b"" if m[1] == b"]TJ" else b" ", data)):
+        if op == b"q":
+            stack.append(dict(now))
+        elif op == b"Q":
+            now = stack.pop()
+        elif op == b"BT":
+            text = []
+        elif op == b"Tm":
+            text = [(op, tuple(operands))]
+        elif op in (b"Td", b"TD", b"T*"):
+            text = [*text, (op, tuple(operands))]
+        elif op == b"cm":
+            now["cm"] = (*now.get("cm", ()), tuple(operands))
+        elif op in (b"g", b"rg", b"G", b"RG", b"w", b"Tf", b"Tc", b"Tw", b"Tz", b"TL", b"Tr"):
+            now[{b"rg": "g", b"RG": "G"}.get(op, op.decode())] = (op, tuple(operands))
+        elif op in DRAWS:
+            place = tuple(text) if op in (b"Tj", b"TJ") else ()
+            out.append((op, tuple(operands), place, tuple(sorted(now.items()))))
+    return out
+
+
+def looked_at(data):
+    """For each line how wide the one was that was set last, in any `q`: some viewers lay a thin line on whole pixels by that."""
+    out, stack, scale, width, seen = [], [], 1.0, 1.0, 1.0
+    for op, operands in operators(data):
+        if op == b"q":
+            stack.append((scale, width))
+        elif op == b"Q":
+            scale, width = stack.pop()
+        elif op in (b"cm", b"w"):
+            scale, width = (scale * max(abs(float(operands[0]) + float(operands[2])), abs(float(operands[1]) + float(operands[3]))), width) if op == b"cm" else (scale, float(operands[0]))
+            seen = scale * width
+        elif op == b"S":
+            out.append(round(seen, 6))
+    return out
+
+
+def together():
+    """Pieces of one element are one mark, as a reader can drop the blank between two; and nothing is moved that could change the picture."""
+    said, x, under, boxed = "The old harbour wall fell in 10 days, after two very cold winters.", 72, "", ""
+    for w in said.split():
+        wide = 6 * len(w)
+        under += line(x, 700, w) + f"{x} 698 {wide} .7 re f\n"
+        boxed += f"q 1 0 0 1 {x} 700 cm 0 0 1 rg 0 0 {wide} 12 re f 1 g BT /B 10 Tf 1.5 Tc 0 2 Td ({w}) Tj ET Q\n"
+        x += wide + 9
+    late = "0 .5 0 rg " + line(72, 700, "Do not") + ".5 g 300 300 20 20 re f 0 g " + line(140, 700, "open the valve when the light is red, as it can burn you badly.") + "1 0 0 rg .5 w " + line(110, 700, "ever") + line(72, 600, "This is what comes after it, in the colour that was set last.")
+    for name, content, texts in (("under", under, [said]), ("boxed", boxed, [said]), ("late2", late, ["Do not ever open the valve when the light is red, as it can burn you badly.", "This is what comes after it, in the colour that was set last."])):
+        file(f"{name}.pdf", content, info="<</Title(Together)>>")
+        t, j = tagged(f"{name}.pdf", "--lang", "en", status=6)
+        check(f"{name}: one mark for each paragraph", len(marks_of(t)) == len(texts) and j["borders"]["in_line"] == 0, (marks_of(t), j["borders"], inside_of(t)))
+        check(f"{name}: heard in order", " ".join(spoken(t).split()) == " ".join(texts), spoken(t))
+        check(f"{name}: each piece has the state that it had", sorted(state_at(content.encode())) == sorted(state_at(inside_of(t))), (state_at(content.encode()), state_at(inside_of(t))))
+    # the place moves on inside a mark that stays, for all that comes after it in the text object
+    inner = "BT /F 12 Tf 1 0 0 1 72 700 Tm (The) Tj 27 0 Td (o) Tj /Span<</ActualText(ffi)>>BDC 7 0 Td (ffi) Tj EMC 21 0 Td (ce) Tj 80 0 Td (opens at ten.) Tj ET " + line(162, 700, "of the town")
+    file("inner.pdf", inner, info="<</Title(Inner)>>")
+    t, j = tagged("inner.pdf", "--lang", "en", status=6)
+    check("inner: each piece is where it was", sorted(state_at(inner.encode())) == sorted(state_at(inside_of(t))), (state_at(inner.encode()), state_at(inside_of(t))))
+    # thin lines, one after a width that is gone again
+    thin = ".5 w 72 690 m 300 690 l S q 9 0 0 9 300 690 cm Q " + line(140, 700, "of the town closes at noon.") + "72 720 m 300 720 l S " + line(72, 700, "The office") + "72 680 m 300 680 l S .7 w " + line(72, 600, "It opens again at two.") + "72 590 m 300 590 l S\n"
+    file("thin.pdf", thin, info="<</Title(Thin)>>")
+    t, j = tagged("thin.pdf", "--lang", "en", status=6)
+    check("thin lines are looked at as before", sorted(looked_at(thin.encode())) == sorted(looked_at(inside_of(t))) == [0.5, 0.7, 4.5, 4.5], (looked_at(inside_of(t)), inside_of(t)))
+    # a ground that is painted and cuts what comes after it, one that does so later, and a section for old viewers
+    cut = "1 g 60 590 480 140 re W f 0 g " + line(140, 700, "of the town closes at noon.") + "BX EX 0 1 1 rg 60 640 200 20 re W f 0 g " + line(72, 700, "The office") + line(72, 645, "It opens again.")
+    file("cut.pdf", cut, info="<</Title(Cut)>>")
+    t, j = tagged("cut.pdf", "--lang", "en", status=6)
+    data = re.sub(rb"\s+", b" ", inside_of(t))
+    check("what is cut is cut in its place", " ".join(spoken(t).split()) == "The office of the town closes at noon. It opens again." and j["borders"]["in_line"] == 0 and data.index(b"60 640 200 20 re W n") < data.index(b"(The office)") < data.index(b"(of the town"), data)
+    # a glass over the line, and then a word on it: nothing can pass it
+    glass = line(72, 700, "Do not") + line(140, 700, "open the valve when the light is red.") + "/G gs 0 .4 1 rg 60 690 480 24 re f 0 g " + line(110, 700, "ever")
+    file("glass.pdf", glass, resources="/ExtGState<</G<</ca .5>>>>", info="<</Title(Glass)>>")
+    t, j = tagged("glass.pdf", "--lang", "en", status=6)
+    check("what cannot be brought together is told", j["borders"] == {"in_line": 2, "line_end": 0, "pages": [1]} and "borders" in j["doubts"] and any("as one" in x and "2 places in a line" in x for x in j["look_at"]) and " ".join(spoken(t).split()) == "Do not ever open the valve when the light is red.", (j, spoken(t)))
+    order = [op[1][0] if op[1] and op[0] != b"f" else op[0] for op in state_at(inside_of(t))]
+    check("and nothing passes the glass", order.index(b"(Do not)") < order.index(b"f") < order.index(b"(ever)") and order.index(b"(open the valve when the light is red.)") < order.index(b"f"), order)
+    # a white sign that nobody sees, and a coloured one over it
+    signs = line(140, 700, "of the town closes at noon.") + "1 g " + line(72, 700, "MMMMMM", 12, "B") + "0 0 1 rg " + line(72, 700, "The office") + "0 g " + line(72, 600, "It opens again at two.")
+    file("signs.pdf", signs, info="<</Title(Signs)>>")
+    t, j = tagged("signs.pdf", "--lang", "en", status=6)
+    order = [op[1][0] for op in state_at(inside_of(t)) if op[1]]
+    check("white letters stay under what lies on them", order.index(b"(MMMMMM)") < order.index(b"(The office)"), order)
+    # drawn twice to look bold, the second time further to the left
+    bold = "".join(line(72.3, y, w) + line(72, y, w) for y, w in ((700, "Read this once."), (660, "And this, which is a line of its own.")))
+    file("bold2.pdf", bold, info="<</Title(Bold)>>")
+    t, j = tagged("bold2.pdf", "--lang", "en", status=6)
+    check("and that is told", j["left_out"] == [{"kind": "twice", "pages": [1]}], j["left_out"])
+    check("what is drawn twice is read once", " ".join(spoken(t).split()) == "Read this once. And this, which is a line of its own.", spoken(t))
+    check("and drawn in the order that it was", [op for op in state_at(bold.encode())] == [op for op in state_at(inside_of(t))], state_at(inside_of(t)))
+    # white over it, then the word again: what lies over the other has to stay there
+    over = line(72, 700, "Pay the sum of") + line(150, 700, "ten") + "1 g 148 697 22 12 re f 0 g " + line(172, 700, "euros before the end of the month, or call us.") + "1 0 0 rg " + line(150, 700, "six")
+    file("over2.pdf", over, info="<</Title(Over)>>")
+    t, j = tagged("over2.pdf", "--lang", "en", status=6, same_lines=False)
+    order = [op[1][0] if op[1] else op[0] for op in state_at(inside_of(t))]
+    check("what lies over something else stays there", order.index(b"(ten)") < order.index(b"f") < order.index(b"(six)"), order)
 
 
 def words_of_the_maker():
@@ -502,6 +611,18 @@ def all_is_read():
         file(f"{name}.pdf", *[prose(700)[0].replace("house", f"house {n}") + draw.format(n) for n in (1, 2, 1)], info="<</Title(Pictures)>>")
         t, j = tagged(f"{name}.pdf", "--lang", "en", status=6)
         check(f"{name}: each that is another is asked for", [a["page"] for a in j["open"]] == [1, 2] and j["left_out"] == [{"kind": "picture_again", "pages": [3]}], (j["open"], j["left_out"]))
+    file("spread.pdf", prose(700)[0] + "BT /F 12 Tf 40 Tc 72 300 Td (12) Tj ET BT 0 Tc /F 12 Tf 72 280 Td (is what they paid.) Tj ET\n", info="<</Title(Spread)>>")
+    t, j = tagged("spread.pdf", "--lang", "en", status=6)
+    check("two words in one string are told", "words" in j["doubts"] and any("two words in one string" in x and "'1'" in x for x in j["look_at"]), j)
+    file("quotes.pdf", "BT /F 12 Tf 72 600 Td 14 TL (The boats went out) ' 1 .5 (before the sun was up,) \" T* (and came home late.) Tj ET\n", info="<</Title(Quotes)>>")
+    t, j = tagged("quotes.pdf", "--lang", "en", status=6)
+    check("the operators of the quotes end words too", " ".join(spoken(t).split()) == "The boats went out before the sun was up, and came home late.", spoken(t))
+    file("ghost.pdf", prose(700)[0] + "3 Tr " + line(72, 300, "Nobody can see this line.") + "0 Tr\n", info="<</Title(Unseen)>>")
+    t, j = tagged("ghost.pdf", "--lang", "en", status=6)
+    check("text that nobody can see is told", j["left_out"] == [{"kind": "unseen", "texts": ["Nobody can see this line."], "pages": [1]}] and "Nobody" not in spoken(t), j["left_out"])
+    file("apart.pdf", prose(700)[0] + "BT /F 12 Tf 72 300 Td [(Let us have elec) (tr) 0 ( ) 278 (icity) -300 (for all.)] TJ ET\n", info="<</Title(Apart)>>")
+    t, j = tagged("apart.pdf", "--lang", "en", status=6)
+    check("a word with a blank in it is told", "electricity" in run("text", "apart.pdf").stdout.decode() and "words" in j["doubts"] and any("electricity" in x for x in j["look_at"]), (j, run("text", "apart.pdf").stdout))
     file("shape.pdf", prose(700)[0] + "0 0 1 rg 100 400 80 50 re f\n", info="<</Title(A shape)>>")
     j = json.loads(run("tag", "shape.pdf", "--json").stdout)
     check("shapes that are taken for decoration are told", j["left_out"] == [{"kind": "shape", "pages": [1]}] and not [a for a in j["open"] if a["kind"] == "drawing"], j)
@@ -748,6 +869,15 @@ def tags_there():
     # what is not certain is not passed over, though a checker finds nothing
     (WORK / "merged.html").write_text("<!DOCTYPE html><html lang=en><title>Cells</title><style>td,th{border:1px solid;padding:4px 20px}</style><h1>Title of it</h1><p>Some text for the page, which is as long as a line of it or longer, so that it is taken for a paragraph.</p><table><tr><th>Region<th colspan=2>Sales in the year<tr><td>North<td>120<td>80<tr><td>South<td>95<td>70<tr><td>West<td>15<td>30</table>")
     check("from-html with merged cells", run("from-html", "merged.html", "-o", "merged.pdf", "--pdf-ua").returncode == 0)
+    j = json.loads(run("tag", "merged.pdf", "--replace", "--json").stdout)
+    took = {"input_sum": j["input_sum"], "accept": j["doubts"]}
+    r = run("tag", "merged.pdf", "--replace", "-o", "out.pdf", "--force", "--json", "--answers", "-", stdin=json.dumps(took).encode())
+    check("doubts that a person accepts do not count", j["doubts"] and j["accepted"] == [] and r.returncode == 0 and json.loads(r.stdout)["accepted"] == j["doubts"] == json.loads(r.stdout)["doubts"], (j["doubts"], r))
+    r = run("tag", "merged.pdf", "--replace", "-o", "out.pdf", "--force", "--json", "--answers", "-", stdin=json.dumps(took | {"input_sum": "0" * len(j["input_sum"])}).encode())
+    check("but not those of another file", r.returncode == 6 and json.loads(r.stdout)["accepted"] == [] and [x["kind"] for x in json.loads(r.stdout)["unused"]] == ["accept"], r)
+    for bad in ({"accept": ["merged"]}, {"input_sum": j["input_sum"], "accept": ["everything"]}):
+        r = run("tag", "merged.pdf", "--replace", "-o", "bad.pdf", "--answers", "-", stdin=json.dumps(bad).encode())
+        check(f"{bad} is refused", r.returncode == 2 and not (WORK / "bad.pdf").exists(), r)
     _, j = tagged("merged.pdf", "--replace", status=6)
     check("merged cells are told and are no status 0", j["checker"] == "passes" and any("page 1: a table has cells over several" in x for x in j["look_at"]), j)
     t, j = tagged("page.pdf", "--replace")
@@ -774,6 +904,14 @@ def refused():
     for args in (["--alt", "x"], ["--alt", "0=a"], ["--lang", "no language"], ["--title", ""], ["open.pdf", "--title", "a"]):
         r = run("tag", "open.pdf", "-o", "no.pdf", *args)
         check(f"{args} is a mistake", r.returncode == 2, r)
+    # a page that can be read only in part has no tags, and a file with none but such pages stays as it is
+    broken = {"resources": "/XObject<</X{x}>>", "more": {"x": ("<</Type/XObject/Subtype/Form/BBox[0 0 600 700]/Filter/FlateDecode>>", b"nothing that was ever packed")}, "info": "<</Title(Broken)>>"}
+    file("broken.pdf", prose(700)[0] + "/X Do\n", **broken)
+    r = run("tag", "broken.pdf", "-o", "no.pdf")
+    check("a file of which no page can have tags is refused", r.returncode == 4 and b"none can have tags" in r.stderr and not (WORK / "no.pdf").exists(), r)
+    file("half.pdf", prose(700)[0] + "/X Do\n", prose(700)[0], **broken)
+    r = run("tag", "half.pdf", "-o", "half2.pdf", "--force", "--json")
+    check("one with a sound page is not", r.returncode == 6 and [x["pages"] for x in json.loads(r.stdout)["refused"] if x["rule"] == "7.1"] == [[1]], r)
     # letters without names
     text = "BT /T 11 Tf 72 700 Td <000100020003000400050006> Tj ET\n"
     font = {"t": ("<</Type/Font/Subtype/Type0/BaseFont/Odd/Encoding/Identity-H/DescendantFonts[{d}]>>",), "d": ("<</Type/Font/Subtype/CIDFontType2/BaseFont/Odd/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 500/FontDescriptor{e}>>",), "e": ("<</Type/FontDescriptor/FontName/Odd/Flags 4/FontBBox[0 0 1 1]/ItalicAngle 0/Ascent 1/Descent 0/CapHeight 1/StemV 1>>",)}
@@ -798,7 +936,7 @@ def main():
     WORK.mkdir(parents=True, exist_ok=True)
     for f in WORK.iterdir():
         f.unlink()
-    for test in (plain_text, blanks, questions, answers_for_one_file, in_order, words_of_the_maker, all_is_read, tables, links, heads_and_feet, forms, marks_there, tags_there, archives, refused):
+    for test in (plain_text, blanks, questions, answers_for_one_file, in_order, together, words_of_the_maker, all_is_read, tables, links, heads_and_feet, forms, marks_there, tags_there, archives, refused):
         try:
             test()
         except Exception as e:  # noqa: BLE001

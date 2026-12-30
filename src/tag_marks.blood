@@ -94,6 +94,8 @@ pub struct PageMarks {
     /// By visit: how it is marked, and whether its stream is written again.
     modes: Vec<u8> = []
     copied: Vec<bool> = []
+    /// By step, when they were put in another order: which one it was, from 1; 0 for one that is new.
+    old: Vec<u32> = []
 }
 
 /// Settles which forms are marked from outside, and gives the steps that draw those their owner.
@@ -129,6 +131,15 @@ pub fn PageMarks.settle_forms(mut m: PageMarks, page: PageTrace) {
             sole[v] = one
         } else if sole[v] != one {
             mixed[v] = true
+        }
+    }
+    // what is not drawn in the order of reading needs marks inside
+    let latest: Vec<u32> = Vec.filled(n, 0u32)
+    for i in 0..page.steps.len() {
+        let v = page.steps[i].visit.to_u64()
+        if m.places[i] != 0 {
+            mixed[v] = mixed[v] || latest[v] != 0 && m.places[i] != latest[v] + 1
+            latest[v] = m.places[i]
         }
     }
     m.parted = Vec.filled(n, false)
@@ -176,6 +187,77 @@ pub fn PageMarks.settle_forms(mut m: PageMarks, page: PageTrace) {
             m.copied[page.visits[v].parent.to_u64()] = true
         }
     }
+}
+
+/// Whether a stream is written with marks in it.
+pub fn PageMarks.is_parted(m: PageMarks, visit: u64) -> bool {
+    m.modes[visit] == FORM_INSIDE
+}
+
+/// Takes over the new order of a stream: what is known by step is told by the new steps.
+@inline(never)
+pub fn PageMarks.follow(mut m: PageMarks, mut t: PageTrace, visit: u64, new: Moved) {
+    // all steps of the stream and of the forms in it stand together
+    let from = if visit == 0 { 0u64 } else { t.visits[visit].step.to_u64() + 1 }
+    let to = from
+    while to < t.steps.len() && t.steps[to].visit.to_u64() >= visit {
+        to += 1
+    }
+    let old: Vec<u32> = []
+    for i in 0..from {
+        old.push(i.to_u32() + 1)
+    }
+    for k in new.from {
+        old.push(k)
+    }
+    for i in to..t.steps.len() {
+        old.push(i.to_u32() + 1)
+    }
+    let steps: Vec<ContentStep> = []
+    let looks: Vec<StepLook> = []
+    let owner: Vec<u32> = []
+    let places: Vec<u32> = []
+    let ends: Vec<bool> = []
+    let rooms: Vec<f32> = []
+    let adjoins: Vec<bool> = []
+    let breaks: Vec<bool> = []
+    let ranks: Vec<u32> = []
+    for i in 0..old.len() {
+        let k = old[i]
+        steps.push(if i >= from && i < from + new.steps.len() { new.steps[i - from] } else { t.steps[(k - 1).to_u64()] })
+        if k == 0 {
+            looks.push(StepLook {})
+            owner.push(OWNER_BLANK)
+            places.push(0)
+            ends.push(false)
+            rooms.push(1.0)
+            adjoins.push(false)
+            breaks.push(false)
+            ranks.push(0)
+            continue
+        }
+        let j = (k - 1).to_u64()
+        looks.push(t.looks[j])
+        owner.push(m.owner[j])
+        places.push(m.places[j])
+        ends.push(m.ends[j])
+        rooms.push(m.rooms[j])
+        adjoins.push(m.adjoins[j])
+        breaks.push(m.breaks[j])
+        ranks.push(if m.old.len() > 0 { m.old[j] } else { k })
+        if steps[i].kind == STEP_FORM && steps[i].inner != 0 {
+            t.visits[steps[i].inner.to_u64()].step = i.to_u32()
+        }
+    }
+    t.steps = steps
+    t.looks = looks
+    m.owner = owner
+    m.places = places
+    m.ends = ends
+    m.rooms = rooms
+    m.adjoins = adjoins
+    m.breaks = breaks
+    m.old = ranks
 }
 
 /// The owner of most steps in a form that is marked as a whole though it holds several things.
