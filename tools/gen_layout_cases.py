@@ -387,10 +387,36 @@ def typed_columns():
     return [p]
 
 
+def touching_strings():
+    """Strings that start over the end of the one before them, drawn in and out of order; and what is no such pair."""
+    p = Page()
+    for i, (first, second, x) in enumerate((("days", "during", 69.5), ("Test ", "and", 70.6), ("substantial", "amount", 99.0), ("within ninety ", "calendar", 103.5))):
+        p.text(54, 80 + 20 * i, first)
+        p.text(x, 80 + 20 * i, second)
+    # the second one first
+    p.text(69.5, 160, "during")
+    p.text(54, 160, "days")
+    # one word in two strings, set tight; a string drawn twice to look bold; an accent over the last letter
+    p.text(54, 180, "Wa")
+    p.text(68.6, 180, "vering")
+    p.text(54, 200, "Heading")
+    p.text(54.3, 200, "Heading")
+    p.text(54, 220, "caf")
+    p.text(67.3, 220, "e")
+    p.text(68.4, 220, "\xb4")
+    p.text(72.9, 220, "s here")
+    # one word whose halves overlap, on a line that draws its blanks; a stroke through a letter
+    p.text(54, 240, "one regi")
+    p.text(88.0, 240, "ster of all")
+    p.text(54, 260, "by \xb7")
+    p.text(67.2, 260, "Lukasz")
+    return [p]
+
+
 CASES = {"M1-two-columns": two_columns, "M2-side-box": side_box, "M3-open-table": open_table, "M4-headings": headings,
          "M5-initial": initial, "M6-turned": turned, "M18-turned-long": turned_long, "M7-odd-sizes": odd_sizes, "M8-framed-table": framed_table, "M9-drawn-letters": drawn_letters,
          "M10-running-down": running_down, "M11-set-under": set_under, "M12-titles": titles, "M13-named-sections": named_sections, "M14-numbered-notes": numbered_notes, "M15-tiers": tiers, "M16-shadow": shadow, "M17-beside-lines": beside_lines,
-         "M19-scan-face": scan_face, "M20-typed-columns": typed_columns}
+         "M19-scan-face": scan_face, "M20-typed-columns": typed_columns, "M21-touching-strings": touching_strings}
 
 if __name__ == "__main__":
     out = Path(sys.argv[1] if len(sys.argv) > 1 else "tests/cases")

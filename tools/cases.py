@@ -416,6 +416,10 @@ def layout_model_cases() -> None:
     check("M19 no listing", not any("```" in b for b in out), out)
     out = "\n".join(blocks("M20-typed-columns"))
     check("M20 a remark stays beside its line", all(re.search(rf"load r{i}, .*; remark{i} says", out) for i in range(12)), out)
+    code, out, _ = run("M21-touching-strings", "text")
+    want = ["days during", "Test and", "substantial amount", "within ninety calendar", "days during", "Wavering", "Heading", "cafés here", "one register of all"]
+    check("M21 a stroke breaks no word", "Lukasz" in out.replace("\u00b7", ""), out)
+    check("M21 strings stay whole", code == 0 and out.split("\n")[:9] == want, out)
     in_order("M16", blocks("M16-shadow"), ["# Spring Newsletter", "Once "])
     check("M16 once", "".join(blocks("M16-shadow")).count("Newsletter") == 1, "")
     in_order("M14", blocks("M14-numbered-notes"), [f"{n} Note{n} " for n in range(1, 16)])
