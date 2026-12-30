@@ -182,8 +182,8 @@ def main() -> None:
         tables = tables_of(with_cff2(plain_font))
         # the place of the list of parts, behind that of the glyphs in the top dictionary
         tables[b"CFF2"] = tables[b"CFF2"][:12] + bytes(4) + tables[b"CFF2"][16:]
-        (folder / "second" / "partless.ttf").write_bytes(font_of(tables))
-        p = Page(binary, folder, "<style>@font-face{font-family:Partless;src:url(second/partless.ttf)}body{font-family:Partless}</style><p>Weight", "outlines of CFF2 without the list of parts")
+        (folder / "partless.ttf").write_bytes(font_of(tables))
+        p = Page(binary, folder, "<style>@font-face{font-family:Partless;src:url(partless.ttf)}body{font-family:Partless}</style><p>Weight", "outlines of CFF2 without the list of parts")
         p.check("the message says that the text is lost", p.status == 6 and "cannot be embedded" in p.said)
         p = Page(binary, folder, "<style>body{font-family:PdfbloodTest}</style><p>Weight", "outlines of CFF2 in a font that is installed", {"PDFBLOOD_FONTS": str(folder / "second")})
         p.check("the font has the text", p.status == 0 and p.text == "Weight" and p.fonts == ["PdfbloodTest"] and len(p.font_files) == 1)
