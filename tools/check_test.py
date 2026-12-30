@@ -60,6 +60,19 @@ def with_own_table() -> None:
     expect("all good", code == 0 and "all 3 checks passed" in out, out)
     expect("the last line of each is told", "two" in out, out)
 
+    # what is published is a run of its own, or part of a release, and never missing in silence
+    table(*good, ("pack", "echo packed", "a"), ("try", "echo '--    a browser: not here'; echo 'x; NOT TRIED: y'; echo tried", "pack"))
+    check.STEPS[-2:] = [dataclasses.replace(s, areas=check.PACKAGES) for s in check.STEPS[-2:]]
+    code, out = call("--full")
+    expect("a whole run is without the packages", code == 0 and "all 3 checks passed" in out and "pack" not in out, out)
+    code, out = call("--packages")
+    expect("the packages with what they need", code == 0 and "all 4 checks of the packages passed" in out and "ok    b " not in out, out)
+    expect("what could not be tried is told", "note  try: --    a browser: not here" in out and "note  try: x; NOT TRIED: y" in out, out)
+    code, out = call("--release")
+    expect("a release has both", code == 0 and "all 5 checks of the program and the packages passed" in out, out)
+    check.STEPS[-1] = dataclasses.replace(check.STEPS[-1], command="false")
+    code, out = call("--release")
+    expect("and fails with one of them", code == 1 and "try: status 1" in out, out)
     # only the whole run has every test of Blood run anew
     table(*good, ("c", "echo anew=$BLOOD_NO_VERDICT_CACHE", "build"))
     expect("the whole run takes no kept verdicts", "anew=1" in call("--full")[1])
@@ -214,7 +227,7 @@ def with_the_real_table() -> None:
         expect(f"{file} asks for {some}", set(some.split()) & every <= got and not set(none.split()) & got, sorted(got))
     expect("one that asks for all, among others", asks("README.md", "src/document.blood") == every)
     expect("nothing changed", asks() == {s.name for s in check.STEPS if "every" in s.areas.split()}, asks())
-    expect("every step is asked for by some source or by all files", all(set(s.areas.split()) & ({"every", "code"} | {a for _, areas in check.SOURCES for a in areas.split()}) for s in check.STEPS))
+    expect("every step is asked for by some source or by all files", all(set(s.areas.split()) & ({"every", "code", check.PACKAGES} | {a for _, areas in check.SOURCES for a in areas.split()}) for s in check.STEPS))
     expect("needs are asked for too", all(set(s.needs.split()) <= set(check.with_needs({s.name: ""})) for s in check.STEPS))
     text = "def a():\n    pass\ndef b():\n    pass\ndef c(x):\n    pass\ndef d():\n    pass\nd()\n"
     expect("a group that nothing runs is found", groups.forgotten(text, ["a"]) == ["b"], groups.forgotten(text, ["a"]))
