@@ -670,8 +670,15 @@ def group_named():
     (WORK / "a.pdf").write_bytes(sample())
     run("decrypt", "a.pdf", "-o", "whole.pdf")
     env = {k: v for k, v in os.environ.items() if not k.startswith("PDFBLOOD_")}
-    wrong, seen = named_check(WORK, [([str(BIN), "decrypt", "a.pdf"], (WORK / "whole.pdf").read_bytes())], env, 100)
+    # On Linux the instant is too short to be hit: strace has the program wait behind it. tools/windows_test.py hits it without help
+    slow = [shutil.which("strace") or "", "-f", "-qq", "-o", os.devnull, "-e", "trace=link,linkat,rename,renameat,renameat2", "-e", "inject=link,linkat,rename,renameat,renameat2:delay_exit=100000"]
+    if not slow[0] or subprocess.run([*slow, str(BIN), "decrypt", "a.pdf", "-o", "tried.pdf"], cwd=WORK, env=env, capture_output=True).returncode != 0:
+        print("NOT TRIED: a program that is ended in the instant in which its file gets the name, which needs strace")
+        return
+    (WORK / "tried.pdf").unlink()
+    wrong, seen = named_check(WORK, [([*slow, str(BIN), "decrypt", "a.pdf"], (WORK / "whole.pdf").read_bytes())], env, 10)
     check("it is whole or not there, and what is said is true", not wrong, (len(wrong), wrong[:3]))
+    check("most were ended in that instant", seen.get("done before", 0) <= 5, seen)
     check("nothing else is left", sorted(os.listdir(WORK)) == ["a.pdf", "whole.pdf"], (os.listdir(WORK), seen))
 
 

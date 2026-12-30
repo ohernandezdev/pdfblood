@@ -172,7 +172,9 @@ def ended_when_named(command: list[str], out: pathlib.Path, env: dict[str, str])
     stands there then, what was said on standard output and on standard error, and whether the process was ended on the way."""
     before = out.stat() if out.exists() else None
     p = subprocess.Popen(command, cwd=out.parent, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    second = second_process(p.pid, 0)
+    # under strace there is one more between
+    first = second_process(p.pid, 0) if "strace" in command[0] else p.pid
+    second = first and second_process(first, 0)
     until = time.time() + 20
     while p.poll() is None and time.time() < until:
         try:
