@@ -58,9 +58,9 @@ pub struct InvoiceMark {
 priv const PROFILE_HEAD: u64 = 128 + 4 + 12 * 10
 
 /// Adds one of the parts of an ICC profile, filled up to four bytes, and a line in the table for each of its names.
-priv fn put_part(mut parts: Vec<u8>, mut table: Vec<u8>, names: [str], body: [u8]) {
+priv fn put_part(mut parts: Vec<u8>, mut table: Vec<u8>, names: str, body: [u8]) {
     let from = parts.len()
-    for name in names {
+    for name in names.split(" ") {
         table.push_str(name)
         table.push_u32_be((PROFILE_HEAD + from).to_u32())
         table.push_u32_be(body.len().to_u32())
@@ -83,15 +83,19 @@ priv fn profile_text(text: str) -> Vec<u8> {
     out
 }
 
-priv fn profile_numbers(kind: str, numbers: [i64]) -> Vec<u8> {
-    let out: Vec<u8> = []
-    out.push_str(kind)
-    out.push_u32_be(0)
-    for v in numbers {
-        out.push_u32_be((v & 0xffffffff).to_u32())
-    }
-    out
-}
+/// The parts of the profile that are numbers, in 65,536ths: the name, the kind and how many there are, one after another in PROFILE_VALUES.
+/// The three colours have one curve.
+priv const PROFILE_PARTS: [(str, str, u64); 6] = [("wtpt", "XYZ ", 3), ("chad", "sf32", 9), ("rXYZ", "XYZ ", 3), ("gXYZ", "XYZ ", 3), ("bXYZ", "XYZ ", 3), ("rTRC gTRC bTRC", "para", 6)]
+priv const PROFILE_VALUES: [i64; 27] = [
+    63190, 65536, 54061,
+    // from the white of screens to that of profiles
+    68677, 1504, -3289, 1942, 64909, -1119, -606, 987, 49275,
+    28578, 14582, 913,
+    25238, 46982, 6362,
+    9374, 3972, 46786,
+    // the kind of curve: a straight piece near black and a power of 2.4 above it
+    3 << 16, 157286, 62119, 3417, 5072, 2651,
+]
 
 /// sRGB as an ICC profile of version 4 (ISO 15076-1), made from the numbers of IEC 61966-2-1: red, green and blue seen in the light that
 /// profiles are written for, and the curve. All numbers are in 65,536ths.
@@ -99,21 +103,19 @@ pub fn srgb_profile() -> Vec<u8> {
     let table: Vec<u8> = []
     let parts: Vec<u8> = []
     table.push_u32_be(10)
-    put_part(mut parts, mut table, ["desc"], profile_text("sRGB IEC61966-2.1"))
-    put_part(mut parts, mut table, ["cprt"], profile_text("No copyright, use freely"))
-    put_part(mut parts, mut table, ["wtpt"], profile_numbers("XYZ ", [63190i64, 65536, 54061]))
-    // from the white of screens to that of profiles
-    put_part(mut parts, mut table, ["chad"], profile_numbers("sf32", [68677i64, 1504, -3289, 1942, 64909, -1119, -606, 987, 49275]))
-    put_part(mut parts, mut table, ["rXYZ"], profile_numbers("XYZ ", [28578i64, 14582, 913]))
-    put_part(mut parts, mut table, ["gXYZ"], profile_numbers("XYZ ", [25238i64, 46982, 6362]))
-    put_part(mut parts, mut table, ["bXYZ"], profile_numbers("XYZ ", [9374i64, 3972, 46786]))
-    // a straight piece near black and a power of 2.4 above it
-    let curve = b"para\x00\x00\x00\x00\x00\x03\x00\x00".to_vec()
-    for v in [157286u32, 62119, 3417, 5072, 2651] {
-        curve.push_u32_be(v)
+    put_part(mut parts, mut table, "desc", profile_text("sRGB IEC61966-2.1"))
+    put_part(mut parts, mut table, "cprt", profile_text("No copyright, use freely"))
+    let at: u64 = 0
+    for (names, kind, count) in PROFILE_PARTS {
+        let data: Vec<u8> = []
+        data.push_str(kind)
+        data.push_u32_be(0)
+        for i in at..at + count {
+            data.push_u32_be((PROFILE_VALUES[i] & 0xffffffff).to_u32())
+        }
+        at += count
+        put_part(mut parts, mut table, names, data)
     }
-    // one curve for the three
-    put_part(mut parts, mut table, ["rTRC", "gTRC", "bTRC"], curve)
     let out: Vec<u8> = []
     out.push_u32_be((PROFILE_HEAD + parts.len()).to_u32())
     out.push_u32_be(0)
@@ -123,8 +125,8 @@ pub fn srgb_profile() -> Vec<u8> {
     for _ in 0..7 {
         out.push_u32_be(0)
     }
-    for v in [63190u32, 65536, 54061] {
-        out.push_u32_be(v)
+    for i in 0..3 {
+        out.push_u32_be(PROFILE_VALUES[i].to_u32())
     }
     while out.len() < 128 {
         out.push(0)

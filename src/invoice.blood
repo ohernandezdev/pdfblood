@@ -176,6 +176,11 @@ priv fn read_day(text: str) -> Option<InvoiceDay> {
     .Some(InvoiceDay { year: y, month: m, day: d })
 }
 
+/// The rule that an element is there.
+priv fn Invoice.asks(mut v: Invoice, x: Xml, n: u32, name: str, rule: str, line: u32, text: str) {
+    v.rule(rule, x.child(n, name) != 0, line, text)
+}
+
 /// Notes a rule, and what is wrong when it is not kept. Lines of an invoice that break the same rule are counted.
 priv fn Invoice.rule(mut v: Invoice, name: str, kept: bool, line: u32, text: str) {
     if !v.looked.contains(name) {
@@ -407,6 +412,21 @@ priv fn Sum.add(mut s: Sum, v: Option<i64>, sign: i64) {
     }
 }
 
+/// An allowance and a charge: the rule and the term of the amount, then a rule each and what is said when it is broken.
+priv const ALLOWANCE_RULES: [str; 8] = ["BR-DEC-01", "BT-92", "BR-31", "an allowance has no amount (BT-92)", "BR-33", "an allowance has no reason (BT-97, BT-98)", "BR-32", "an allowance does not say how it is taxed (BT-95)"]
+priv const CHARGE_RULES: [str; 8] = ["BR-DEC-05", "BT-99", "BR-36", "a charge has no amount (BT-99)", "BR-38", "a charge has no reason (BT-104, BT-105)", "BR-37", "a charge does not say how it is taxed (BT-102)"]
+/// The amounts of the whole invoice, each with its rule on decimals and its term.
+priv const TOTALS: [(str, str, str); 8] = [
+    ("LineTotalAmount", "BR-DEC-09", "BT-106"),
+    ("AllowanceTotalAmount", "BR-DEC-10", "BT-107"),
+    ("ChargeTotalAmount", "BR-DEC-11", "BT-108"),
+    ("TaxBasisTotalAmount", "BR-DEC-12", "BT-109"),
+    ("GrandTotalAmount", "BR-DEC-14", "BT-112"),
+    ("TotalPrepaidAmount", "BR-DEC-16", "BT-113"),
+    ("RoundingAmount", "BR-DEC-17", "BT-114"),
+    ("DuePayableAmount", "BR-DEC-18", "BT-115"),
+]
+
 /// Lines, taxes and totals.
 priv fn Invoice.read_sums(mut v: Invoice, x: Xml) {
     let trade = x.at(1, TRADE)
@@ -433,10 +453,12 @@ priv fn Invoice.read_sums(mut v: Invoice, x: Xml) {
     let c = x.child(settle, "SpecifiedTradeAllowanceCharge")
     while c != 0 {
         let charge = x.text(c, "ChargeIndicator/Indicator") is "true" | "1"
-        let a = v.amount(x, c, "ActualAmount", if charge { "BR-DEC-05" } else { "BR-DEC-01" }, if charge { "BT-99" } else { "BT-92" })
-        v.rule(if charge { "BR-36" } else { "BR-31" }, x.child(c, "ActualAmount") != 0, x.line(c), if charge { "a charge has no amount (BT-99)" } else { "an allowance has no amount (BT-92)" })
-        v.rule(if charge { "BR-38" } else { "BR-33" }, x.child(c, "Reason") != 0 || x.child(c, "ReasonCode") != 0, x.line(c), if charge { "a charge has no reason (BT-104, BT-105)" } else { "an allowance has no reason (BT-97, BT-98)" })
-        v.rule(if charge { "BR-37" } else { "BR-32" }, has_category(x, x.child(c, "CategoryTradeTax")), x.line(c), if charge { "a charge does not say how it is taxed (BT-102)" } else { "an allowance does not say how it is taxed (BT-95)" })
+        let own = if charge { CHARGE_RULES } else { ALLOWANCE_RULES }
+        let line = x.line(c)
+        let a = v.amount(x, c, "ActualAmount", own[0], own[1])
+        v.asks(x, c, "ActualAmount", own[2], line, own[3])
+        v.rule(own[4], x.child(c, "Reason") != 0 || x.child(c, "ReasonCode") != 0, line, own[5])
+        v.rule(own[6], has_category(x, x.child(c, "CategoryTradeTax")), line, own[7])
         if charge {
             charged.add(a, 1)
         } else {
@@ -455,14 +477,14 @@ priv fn Invoice.read_sums(mut v: Invoice, x: Xml) {
         t = x.again(t)
     }
 
-    let lines = v.amount(x, sums, "LineTotalAmount", "BR-DEC-09", "BT-106")
-    let less = v.amount(x, sums, "AllowanceTotalAmount", "BR-DEC-10", "BT-107")
-    let more = v.amount(x, sums, "ChargeTotalAmount", "BR-DEC-11", "BT-108")
-    v.net = v.amount(x, sums, "TaxBasisTotalAmount", "BR-DEC-12", "BT-109")
-    v.total = v.amount(x, sums, "GrandTotalAmount", "BR-DEC-14", "BT-112")
-    let paid = v.amount(x, sums, "TotalPrepaidAmount", "BR-DEC-16", "BT-113")
-    let rounded = v.amount(x, sums, "RoundingAmount", "BR-DEC-17", "BT-114")
-    v.due = v.amount(x, sums, "DuePayableAmount", "BR-DEC-18", "BT-115")
+    let read: [Option<i64>; 8] = [.None; 8]
+    for i in 0..8 {
+        read[i] = v.amount(x, sums, TOTALS[i].0, TOTALS[i].1, TOTALS[i].2)
+    }
+    let (lines, less, more, paid, rounded) = (read[0], read[1], read[2], read[5], read[6])
+    v.net = read[3]
+    v.total = read[4]
+    v.due = read[7]
     // the tax may be there twice, the second time in the currency of the tax office
     let tax_at = x.child(sums, "TaxTotalAmount")
     let own: u32 = 0
@@ -478,11 +500,11 @@ priv fn Invoice.read_sums(mut v: Invoice, x: Xml) {
     }
 
     if !small {
-        v.rule("BR-12", x.child(sums, "LineTotalAmount") != 0, here, "it has no sum of its lines (BT-106)")
+        v.asks(x, sums, "LineTotalAmount", "BR-12", here, "it has no sum of its lines (BT-106)")
     }
-    v.rule("BR-13", x.child(sums, "TaxBasisTotalAmount") != 0, here, "it has no total without tax (BT-109)")
-    v.rule("BR-14", x.child(sums, "GrandTotalAmount") != 0, here, "it has no total with tax (BT-112)")
-    v.rule("BR-15", x.child(sums, "DuePayableAmount") != 0, here, "it does not say how much is to be paid (BT-115)")
+    v.asks(x, sums, "TaxBasisTotalAmount", "BR-13", here, "it has no total without tax (BT-109)")
+    v.asks(x, sums, "GrandTotalAmount", "BR-14", here, "it has no total with tax (BT-112)")
+    v.asks(x, sums, "DuePayableAmount", "BR-15", here, "it does not say how much is to be paid (BT-115)")
 
     if exact && lined && lines is .Some(a) && of_lines.known && of_lines.parts > 0 {
         v.adds_up("BR-CO-10", a, to_cents(of_lines.value), here, "the sum of the lines (BT-106)")
@@ -560,8 +582,8 @@ priv fn Invoice.read_tax(mut v: Invoice, x: Xml, n: u32, exact: bool) -> Option<
     let category = x.text(n, "CategoryCode").to_owned()
     let rate_at = x.child(n, "RateApplicablePercent")
     let rate = if rate_at != 0 { read_amount(x.nodes[rate_at.to_u64()].text) } else { Option<i64>.None }
-    v.rule("BR-45", x.child(n, "BasisAmount") != 0, line, "a rate of the VAT has no amount that it is taken from (BT-116)")
-    v.rule("BR-46", x.child(n, "CalculatedAmount") != 0, line, "a rate of the VAT has no amount of tax (BT-117)")
+    v.asks(x, n, "BasisAmount", "BR-45", line, "a rate of the VAT has no amount that it is taken from (BT-116)")
+    v.asks(x, n, "CalculatedAmount", "BR-46", line, "a rate of the VAT has no amount of tax (BT-117)")
     let named = std.text.upper(x.text(n, "TypeCode")) == "VAT"
     v.rule("BR-47", named && category.len() > 0, line, if named { "a rate of the VAT has no category (BT-118)" } else { "the breakdown of the VAT has a tax that is not called VAT" })
     v.rule("BR-48", rate_at != 0 || category == "O", line, "the breakdown of the VAT has no rate (BT-119)")
@@ -624,7 +646,7 @@ priv fn Invoice.read_numbers(mut v: Invoice, x: Xml) {
 priv fn Invoice.read_german(mut v: Invoice, x: Xml) {
     let deal = x.at(1, AGREEMENT)
     let settle = x.at(1, SETTLEMENT)
-    v.rule("BR-DE-1", x.child(settle, "SpecifiedTradeSettlementPaymentMeans") != 0, x.line(settle), "it does not say how to pay (BG-16)")
+    v.asks(x, settle, "SpecifiedTradeSettlementPaymentMeans", "BR-DE-1", x.line(settle), "it does not say how to pay (BG-16)")
     v.rule("BR-DE-15", x.text(deal, "BuyerReference").len() > 0, x.line(deal), "it has no reference of the buyer, the 'Leitweg-ID' (BT-10)")
     let seller = x.child(deal, "SellerTradeParty")
     let contact = x.child(seller, "DefinedTradeContact")
