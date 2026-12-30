@@ -3,7 +3,7 @@
 namespace pdfblood.html
 
 /// The names of the standard structure types.
-priv fn role_name(t: TagNode) -> str {
+pub fn role_name(t: TagNode) -> str {
     match t.role {
         .Content => ""
         .Document => "Document"
@@ -37,6 +37,9 @@ priv fn role_name(t: TagNode) -> str {
         .Figure => "Figure"
         .Formula => "Formula"
         .Field => "Form"
+        .Annotation => "Annot"
+        .Contents => "TOC"
+        .Entry => "TOCI"
     }
 }
 
@@ -104,6 +107,9 @@ priv fn put_attributes(mut out: Vec<u8>, t: TagNode, words: Vec<str>) {
             }
         }
         .Field => {
+            if t.field == .None {
+                return
+            }
             let kind: str = match t.field {
                 .Check => "cb"
                 .Radio => "rb"
@@ -164,6 +170,7 @@ pub fn write_tags(mut w: pdfblood.PdfWriter, tags: Tags, numbers: Vec<u32>, piec
     }
     let body: Vec<u8> = []
     let kids: Vec<u8> = []
+    let next_box: u64 = 0
     for i in 1..n {
         if objects[i] == 0 {
             continue
@@ -237,6 +244,16 @@ pub fn write_tags(mut w: pdfblood.PdfWriter, tags: Tags, numbers: Vec<u32>, piec
             pdfblood.put_text(mut body, tags.words[(t.lang - 1).to_u64()])
         }
         put_attributes(mut body, t, tags.words)
+        while next_box < tags.boxes.len() && tags.boxes[next_box].0.to_u64() < i {
+            next_box += 1
+        }
+        if next_box < tags.boxes.len() && tags.boxes[next_box].0.to_u64() == i {
+            pdfblood.put(mut body, "/A<</O/Layout/Placement/Block/BBox[")
+            for v in tags.boxes[next_box].1 {
+                pdfblood.put_number(mut body, std.f64.round(v * 100.0) / 100.0)
+            }
+            pdfblood.put(mut body, "]>>")
+        }
         if count > 0 {
             pdfblood.put(mut body, if count > 1 { "/K[" } else if kids[0] is ' ' | '<' { "/K" } else { "/K " })
             body.push_bytes(kids.view_of())
@@ -291,13 +308,14 @@ priv fn write_parents(mut w: pdfblood.PdfWriter, tags: Tags, objects: Vec<u32>, 
     for i in 0..last.to_u64() {
         starts[i + 1] += starts[i]
     }
-    // the pieces of one stream come in the order of their numbers
-    let place = starts.clone()
+    // those of one stream stand at their numbers, whatever the order in which they are read
     let sorted: Vec<u32> = Vec.filled(pieces.len(), 0)
     for i in 0..pieces.len() {
-        let k = pieces[i].key.to_u64()
-        sorted[place[k].to_u64()] = i.to_u32()
-        place[k] += 1
+        let p = pieces[i]
+        let k = p.key.to_u64()
+        let place = starts[k] + if p.annotation { 0 } else { p.id }
+        assert place < starts[k + 1]
+        sorted[place.to_u64()] = i.to_u32()
     }
     let body: Vec<u8> = []
     let nums: Vec<u8> = []
@@ -336,7 +354,7 @@ priv fn write_parents(mut w: pdfblood.PdfWriter, tags: Tags, objects: Vec<u32>, 
 }
 
 /// Text for XML.
-priv fn put_xml(mut out: Vec<u8>, text: str) {
+pub fn put_xml(mut out: Vec<u8>, text: str) {
     for c in std.bytes.of_str(text) {
         match c {
             '&' => pdfblood.put(mut out, "&amp;")
