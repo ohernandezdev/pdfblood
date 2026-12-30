@@ -25,6 +25,23 @@ pub const MARK_STAYS: u32 = 1
 pub const NOTE_STEP: u32 = 0x8000_0000
 const NO_PATH: u32 = 0xffffffff
 
+/// Strings of one array that lie farther apart than this, in thousandths of the size, are steps of their own.
+pub const APART: f64 = 100.0
+
+/// How text is set, for whoever writes something between it.
+@derive(Copy, Eq)
+pub struct TextSet {
+    /// The font, as its place in `PageContent.names` from 1; 0 when the stream has no name for it.
+    font: u32
+    /// And in the store.
+    face: u32
+    size: f64
+    /// `Tc`.
+    spacing: f64
+    /// `Tr`, where a blank has to be set without it: strokes, patterns and clips take some viewers for the box of the blank. 255 for none.
+    render: u8
+}
+
 @derive(Copy)
 pub struct ContentStep {
     kind: u8
@@ -44,6 +61,8 @@ pub struct ContentStep {
     /// Of a picture, its object; of a form, the visit that it begins; of marked content, what becomes of it. Of text, with which string of its array it begins: an
     /// array with wide gaps in it is a step for each part.
     inner: u32 = 0
+    /// Of text: how it is set, as its place in `PageContent.sets` from 1; 0 when that is not known.
+    set: u32 = 0
     /// Of a path: how many of its parts are curves or slanted lines, and how many parts it has.
     curves: u32 = 0
     parts: u32 = 0
@@ -133,6 +152,14 @@ pub fn Interpreter.note_step(mut it: Interpreter, d: [u8], start: u64, at: u64, 
         it.path_at = NO_PATH
     }
     let step = ContentStep { kind, visit: it.reading, from: from.to_u32(), to: end.to_u32(), inner, aside: it.beside.len() > 0, marked: it.marks > 0 }
+    // `"` sets the spacing itself, after this
+    if kind == STEP_TEXT && it.state.has_font && it.state.named != 0 && !(n == 1 && a == '"') {
+        let now = TextSet { font: it.state.named, face: it.state.font, size: it.state.size, spacing: it.state.spacing, render: if it.state.patterned || it.state.render != 0 && it.state.render != 3 { it.state.render } else { 255 } }
+        if page.sets.len() == 0 || page.sets[page.sets.len() - 1] != now {
+            page.sets.push(now)
+        }
+        step.set = page.sets.len().to_u32()
+    }
     if kind == STEP_SHADE && !it.is_off() {
         let clip = it.clips[it.state.clip.to_u64()]
         if clip.x1 > clip.x0 && clip.y1 > clip.y0 {
@@ -264,6 +291,105 @@ pub fn PageContent.note_uses(mut page: PageContent) {
     }
 }
 
+/// The place of a name in `names`, from 1.
+@inline(never)
+pub fn PageContent.name_of_font(mut page: PageContent, name: [u8]) -> u32 {
+    for i in 0..page.names.len() {
+        if std.bytes.eq(page.names[i], name) {
+            return (i + 1).to_u32()
+        }
+    }
+    page.names.push(name.to_vec())
+    page.names.len().to_u32()
+}
+
+/// A step that ends a word with no blank behind it.
+@derive(Copy)
+pub struct WordEnd {
+    step: u32
+    /// How far the next word of the line is, in sizes of the letters.
+    room: f32
+    /// What is shown next is the next string of the same array.
+    joined: bool
+}
+
+/// The steps that end a word and have no blank behind it: only the distance to what comes next parts the words. Between Chinese or Japanese
+/// characters there is none to be, nor behind a hyphen at the end of a line, where the word can go on.
+@inline(never)
+pub fn PageContent.bare_ends(page: PageContent, words: WordList, mut out: Vec<WordEnd>) {
+    let n = page.chars.len()
+    for k in 0..words.words.len() {
+        let w = words.words[k]
+        // the last of it in the content, which is not the last to be read in text from right to left
+        let last: u64 = 0
+        for m in w.first..w.first + w.count {
+            last = std.num.max(last, words.members[m].to_u64())
+        }
+        if w.count == 0 || last >= n {
+            continue
+        }
+        let c = page.chars[last]
+        // a word that was not drawn from its start to its end: what was drawn last is inside it
+        if c.direction == 0 && c.x1 < w.x1 - 0.3 * c.size && (!w.rtl || c.x0 > w.x0 + 0.3 * c.size) {
+            continue
+        }
+        if c.step == 0 || c.step & NOTE_STEP != 0 {
+            continue
+        }
+        if last + 1 < n {
+            let d = page.chars[last + 1]
+            let mine: [u8] = page.text.view_of()[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()]
+            let next: [u8] = page.text.view_of()[d.at.to_u64()..d.at.to_u64() + d.len.to_u64()]
+            if d.step == c.step || is_blank(next) || is_cjk_lead(mine) && is_cjk_lead(next) {
+                continue
+            }
+            if std.f64.abs(c.base - d.base) > 0.5 * c.size {
+                if ends_in_hyphen(mine) {
+                    continue
+                }
+            } else if is_near(c, d) || belongs_to_figure(mine) && is_digit(next[0]) || is_row_of_dots(mine) && std.bytes.eq(mine, next) {
+                continue
+            }
+        }
+        let joined = last + 1 < n && page.chars[last + 1].step == c.step + 1
+        let room: f32 = 1.0
+        if c.direction == 0 && !w.rtl && k + 1 < words.words.len() {
+            let v = words.words[k + 1]
+            if v.direction == 0 && v.top < w.bottom && v.bottom > w.top && v.x0 > w.x1 - 0.4 * c.size && c.size > 0.0 {
+                room = std.num.min(std.f64.max((v.x0 - w.x1) / c.size, 0.0).to_f32(), 1.0)
+            }
+        }
+        out.push(WordEnd { step: c.step, room, joined })
+    }
+}
+
+/// Whether the second of two characters of a line stands right behind the first, as a note number does at its word: no room, no blank. Blanks
+/// are a fifth of the size and wider, and what stands closer is about at zero.
+priv fn is_near(c: Char, d: Char) -> bool {
+    let gap = if c.direction == 1 { c.top - d.bottom } else if c.direction == 3 { d.top - c.bottom } else if c.direction == 2 { c.x0 - d.x1 } else { d.x0 - c.x1 }
+    gap < 0.12 * c.size && gap > -0.4 * c.size
+}
+
+/// What rows of dots and lines to write on are made of.
+priv fn is_row_of_dots(t: [u8]) -> bool {
+    t.len() == 1 && (t[0] == '.' || t[0] == '_' || t[0] == '-') || std.bytes.eq(t, b"\xc2\xb7") || std.bytes.eq(t, b"\xe2\x80\xa6")
+}
+
+/// A sign that belongs to the figure behind it.
+priv fn belongs_to_figure(t: [u8]) -> bool {
+    if t.len() == 1 {
+        return t[0] == '+' || t[0] == '-' || t[0] == '<' || t[0] == '>' || t[0] == 0x24 || t[0] == '#'
+    }
+    // minus, plus or minus, at most, at least
+    std.bytes.eq(t, b"\xe2\x88\x92") || std.bytes.eq(t, b"\xc2\xb1") || std.bytes.eq(t, b"\xe2\x89\xa4") || std.bytes.eq(t, b"\xe2\x89\xa5")
+}
+
+/// `-`, and the signs for it.
+priv fn ends_in_hyphen(t: [u8]) -> bool {
+    let n = t.len()
+    n > 0 && t[n - 1] == '-' || n >= 2 && t[n - 2] == 0xc2 && t[n - 1] == 0xad || n >= 3 && t[n - 3] == 0xe2 && t[n - 2] == 0x80 && (t[n - 1] == 0x90 || t[n - 1] == 0x91)
+}
+
 /// Where a character stands, for finding the links over it.
 @derive(Copy)
 pub struct StepSpot {
@@ -278,6 +404,8 @@ pub struct PageTrace {
     visits: Vec<ContentVisit>
     streams: Vec<Vec<u8>>
     sayings: Vec<Vec<u8>>
+    names: Vec<Vec<u8>>
+    sets: Vec<TextSet>
     shown: Map<u64, bool>
     font_uses: Map<u32, u8>
     looped: bool
@@ -297,6 +425,7 @@ pub struct PageTrace {
 pub fn PageContent.take_trace(mut page: PageContent, fonts: FontStore, turn: u8, width: f64, height: f64) -> PageTrace {
     let t = PageTrace {
         steps: std.mem.take(mut page.steps), visits: std.mem.take(mut page.visits), streams: std.mem.take(mut page.streams), sayings: std.mem.take(mut page.sayings),
+        names: std.mem.take(mut page.names), sets: std.mem.take(mut page.sets),
         shown: std.mem.take(mut page.shown), font_uses: std.mem.take(mut page.font_uses), looped: page.looped, unread: std.mem.take(mut page.unread), box: page.geometry.box,
         turn, width: page.geometry.width, height: page.geometry.height,
     }

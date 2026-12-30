@@ -171,6 +171,11 @@ pub struct PageContent {
     visits: Vec<ContentVisit> = []
     streams: Vec<Vec<u8>> = []
     sayings: Vec<Vec<u8>> = []
+    /// It was read with `Document.keeps_steps`.
+    stepped: bool = false
+    /// What the streams call their fonts, and how text is set.
+    names: Vec<Vec<u8>> = []
+    sets: Vec<TextSet> = []
     /// The codes that were shown in each font: the place of the font, 32 bits up, and the code.
     shown: Map<u64, bool> = []
     /// Some drawing in it leads back to itself.
@@ -430,6 +435,8 @@ pub struct State {
     render: u8
     font: u32
     has_font: bool
+    /// With `Document.keeps_steps`: what the stream calls the font, as its place in `PageContent.names` from 1; 0 when it does not say.
+    named: u32 = 0
     paint: u8
     /// Fills in a colour, not in black, white or grey.
     tinted: bool
@@ -740,10 +747,14 @@ priv fn Interpreter.select_font(mut it: Interpreter, mut doc: Document, mut stor
         key.push(b)
     }
     it.take_font(mut doc, mut store, resources, 0, key, mut page)
+    if it.stepping {
+        it.state.named = page.name_of_font(it.name.view_of())
+    }
 }
 
 /// Makes a font the current one: that named `it.name`, or with `given` the one an entry of a graphics state refers to.
 priv fn Interpreter.take_font(mut it: Interpreter, mut doc: Document, mut store: FontStore, resources: u32, given: u32, key: Vec<u8>, mut page: PageContent) {
+    it.state.named = 0
     if it.fonts_seen.index_of_slice_opt(key.view_of()) is .Some(i) {
         let index = it.fonts_seen.values_view()[i]
         if store.fonts[index].damaged {
@@ -1076,7 +1087,7 @@ priv fn Interpreter.show(mut it: Interpreter, store: FontStore, operand: Operand
             need_spacing = true
         } else if item.kind == OPERAND_STRING {
             if it.stepping {
-                it.next_string(i > from && it.items[i - 1].kind == OPERAND_NUMBER && std.f64.abs(it.items[i - 1].value) > 200.0, mut page)
+                it.next_string(i > from && it.items[i - 1].kind == OPERAND_NUMBER && std.f64.abs(it.items[i - 1].value) > APART, mut page)
             }
             let at = item.at.to_u64()
             let bytes: [u8] = it.bytes.view_of()[at..at + item.len.to_u64()]
@@ -2429,6 +2440,8 @@ priv fn Interpreter.draw(mut it: Interpreter, mut doc: Document, mut frames: Vec
         let node = doc.objs.node(entry)
         let step = page.steps.len() - 1
         frames[depth].reading = page.visits.len().to_u32()
+        // a name of the stream around means nothing in this one
+        it.state.named = 0
         page.steps[step].kind = STEP_FORM
         // it has its own
         page.steps[step].box = Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
@@ -2612,6 +2625,7 @@ pub fn read_page_with(mut doc: Document, mut store: FontStore, info: PageRef, tr
         it.streams.push(move main)
         it.checked.push(it.as_written)
         it.stepping = doc.keeps_steps
+        page.stepped = it.stepping
         if it.stepping {
             page.visits.push(ContentVisit { parent: 0, step: 0, data: 0, form: 0, resources: info.resources })
         }

@@ -202,12 +202,47 @@ def tagged(name, *args, status=0):
     t = Tagged((WORK / "out.pdf").read_bytes())
     for command in ("text", "chars", "words"):
         a, b = run(command, name), run(command, "out.pdf")
-        check(f"{name}: the same {command}", a.stdout == b.stdout and a.returncode == b.returncode, (a.stdout[:300], b.stdout[:300]))
+        same = without_blanks(a.stdout) == without_blanks(b.stdout) if command == "chars" else a.stdout == b.stdout
+        check(f"{name}: the same {command}", same and a.returncode == b.returncode, (a.stdout[:300], b.stdout[:300]))
     return t, j
 
 
+# a hyphen that is there for the line only
+LINE_HYPHEN = re.compile(rb"/Span<</ActualText<FEFF00AD>>>BDC(\[\(-\)[^\]]*\]TJ| \(-\) ?Tj) EMC")
+BLANK = re.compile(rb"(\]TJ| )(?: 3 Tr)?/PbSp\d* -?[\d.]+ Tf\[[-\d. ]*<0[12]>[-\d. ]*\]TJ(?: \d Tr)?/\S+ [-\d.]+ Tf(\[| )")
+
+
+def heard(t):
+    """What a reader gets that takes the characters as they come and looks at no distance: the text in each mark, with the blanks that `tag` put in."""
+    out = []
+    for page in t.pdf.pages:
+        for _, number, ops in marked(LINE_HYPHEN.sub(b"", t.pdf[t.pdf[page]["Contents"]].data())):
+            if number is not None:
+                blank, text = False, ""
+                for op in ops:
+                    if op[0] == b"Tf":
+                        blank = op[1][0].startswith(b"/PbSp")
+                    elif blank and op[0] == b"TJ":
+                        assert sum(x[:1] == b"<" for x in op[1]) == 1, op
+                        text += " "
+                    else:
+                        text += words([op])
+                out.append(text)
+    return out
+
+
+def inside_of(t):
+    return t.pdf[t.pdf[t.pdf.pages[0]]["Contents"]].data()
+
+
 def operators_kept(before, after):
+    """Nothing but blanks and marks is new; an array that was ended for a blank is one again without it."""
+    after = BLANK.sub(lambda m: b"" if m[1] == b"]TJ" else b" ", after)
     return [op for op in operators(before) if not is_mark(op)] == [op for op in operators(after) if not is_mark(op)]
+
+
+def without_blanks(rows):
+    return [r for r in rows.split(b"\n") if not r.endswith(b"\t ")]
 
 
 # ---- Files ----
@@ -370,7 +405,7 @@ def tables():
     file("onego.pdf", text, info="<</Title(Sales)>>")
     t, j = tagged("onego.pdf", status=6)
     check("each row is a paragraph", "Table" not in t.line and [f"P({''.join(r)!r})" in t.line for r in ROWS] == [True] * 4 and any("row by row" in x for x in j["look_at"]), (t.line, j["look_at"]))
-    check("no array is cut", operators_kept(text.encode(), t.pdf.get(t.pdf.pages[0], "Contents").data()))
+    check("an array is cut only for a blank", operators_kept(text.encode(), t.pdf.get(t.pdf.pages[0], "Contents").data()))
     for args in (["read", "onego.pdf"], ["read", "onego.pdf", "--find", "North"], ["words", "onego.pdf"], ["tables", "onego.pdf"]):
         a, b = run(*args), run(*["out.pdf" if x == "onego.pdf" else x for x in args])
         check(f"{args[0]} gives the same", a.stdout.replace(b"onego.pdf", b"") == b.stdout.replace(b"out.pdf", b""), (a.stdout, b.stdout))
@@ -388,6 +423,57 @@ def links():
     check("links say where they lead", [t.pdf[a]["Contents"] for a in page["Annots"]] == [b"https://example.org/town", b"https://example.org/a"], page)
     check("the keyboard follows the tags", page["Tabs"] == "S")
     check("both are counted", j["tags"]["links"] == 2, j["tags"])
+
+
+def tex(x, y, *lines, size=10, set_as="1 0 0 1", gap=333, before=""):
+    """Lines as TeX writes them: each an array in which only distance parts the words."""
+    rows = "".join(f"{'' if i == 0 else f'0 -{size + 2} Td '}[{f'{-gap}'.join(f'({w})' for w in t.split())}]TJ\n" for i, t in enumerate(lines))
+    return f"BT /F {size} Tf {before} {set_as} {x} {y} Tm\n{rows}ET\n"
+
+
+TEX = ("Dynamic languages such as this one are more dif-", "ficult to com-", "pile than others. A well-known way is to look", "at what runs, as in the well-", "known work of that year.")
+TEX_SAID = ("Dynamic languages such as this one are more difficult to compile than others. A well-known way is to look at what runs, as in the "
+            "well-known work of that year.")
+
+
+def blanks():
+    # words that only distance parts, a word broken where a line ends, and a hyphen that belongs to its word
+    for name, how in {"tex": {}, "tight": {"gap": 210}, "spaced": {"before": "1.5 Tc 2 Tw"}, "scaled": {"before": "80 Tz"}, "small": {"size": 1, "set_as": "10 0 0 10"},
+                      "outlined": {"before": "1 Tr"}, "turned": {"set_as": "0 1 -1 0", "x": 300, "y": 90}, "mirrored": {"size": -10, "set_as": "-1 0 0 -1"}}.items():
+        place = {"x": how.pop("x", 72), "y": how.pop("y", 700)}
+        content = tex(*place.values(), *TEX, **how).replace("0 --8", "0 8").replace("0 -3 Td", "0 -1.2 Td")
+        file(f"{name}.pdf", content, info="<</Title(A way)>>")
+        t, _ = tagged(f"{name}.pdf", "--lang", "en", status=6)
+        said = "".join(heard(t))
+        check(f"{name}: words are heard as words", said.split() == TEX_SAID.split(), said)
+        if name == "outlined":
+            check("a blank among outlines is set to draw nothing", inside_of(t).count(b" 3 Tr/PbSp") == inside_of(t).count(b"/PbSp") > 20 and b"TJ 1 Tr/F" in inside_of(t), said)
+        check(f"{name}: no blank is there twice", "  " not in said, said)
+        # the hyphen of a broken word is an array of its own, so the letters are compared as one text
+        inside = inside_of(t)
+        after = BLANK.sub(lambda m: b"" if m[1] == b"]TJ" else b" ", inside)
+        check(f"{name}: only blanks are new", words(operators(content.encode())) == words(operators(after)), after)
+        check(f"{name}: the hyphens of broken words are there for the line only", len(LINE_HYPHEN.findall(inside)) == 2, inside)
+    # an array that ends in a gap and a sign that is not seen: the blank stands at its word, not at the end of the gap
+    file("gap.pdf", "BT /F 10 Tf 72 700 Td [(4,704)-3000( )]TJ 60 0 Td (147) Tj ET\n" + prose(660)[0], info="<</Title(Gap)>>")
+    tagged("gap.pdf", "--lang", "en", status=6)
+    after = [r.split(b"\t") for r in run("chars", "out.pdf").stdout.split(b"\n") if r.endswith(b"\t ")]
+    check("a blank stands at its word", any(abs(float(r[1]) - 97) < 1 for r in after) or not any(110 < float(r[1]) < 131 and float(r[3]) - float(r[1]) < 2.6 for r in after), after[:4])
+    # letters set far apart: the blank stands at the last one, not behind the room after it
+    file("wide.pdf", "BT 18 Tc /F 10 Tf 72 700 Td [(4)1800(7)1800(0)]TJ 0 Tc 60 0 Td (147) Tj ET\n" + prose(660)[0], info="<</Title(Wide)>>")
+    tagged("wide.pdf", "--lang", "en", status=6)
+    rows = [r.split(b"\t") for r in run("chars", "out.pdf").stdout.split(b"\n")]
+    ends = [float(rows[i][3]) - float(rows[i + 1][1]) for i in range(4) if rows[i][5] == b"0"]
+    check("a blank stands at its letter, however far those are set apart", len(ends) == 1 and abs(ends[0]) < 0.1, rows[:6])
+    # a word drawn letter by letter, and one in two fonts, have no blank inside
+    file("parts.pdf", "BT /F 12 Tf 72 700 Td [(T)80(o)-5(day)]TJ /B 12 Tf (morn) Tj /F 12 Tf (ing) Tj 90 0 Td (is) Tj ET\n", info="<</Title(Parts)>>")
+    t, _ = tagged("parts.pdf", "--lang", "en", status=6)
+    check("no blank is inside a word", "".join(heard(t)).split() == ["Todaymorning", "is"], heard(t))
+    # a file that has its blanks gets none, and its content no font
+    file("has.pdf", prose(700)[0] + "BT /F 11 Tf 72 600 Td [(All )-20(words )-20(have )-20(one.)]TJ ET\n", info="<</Title(Has them)>>")
+    t, _ = tagged("has.pdf", "--lang", "en", status=6)
+    inside = inside_of(t)
+    check("blanks that are there are enough inside a line", inside.count(b"/PbSp") == 4 and b"]TJ/PbSp" not in inside, inside)
 
 
 def heads_and_feet():
@@ -514,7 +600,7 @@ def main():
     WORK.mkdir(parents=True, exist_ok=True)
     for f in WORK.iterdir():
         f.unlink()
-    for test in (plain_text, questions, tables, links, heads_and_feet, forms, marks_there, tags_there, refused):
+    for test in (plain_text, blanks, questions, tables, links, heads_and_feet, forms, marks_there, tags_there, refused):
         try:
             test()
         except Exception as e:  # noqa: BLE001

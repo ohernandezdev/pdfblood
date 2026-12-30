@@ -15,6 +15,9 @@ pub struct Tagger {
     numbers: Vec<u32> = []
     /// The annotations that have their place already.
     tied: Map<u32, bool> = []
+    /// The fonts of the blanks that part words, by how far their lines go down, in thousandths; and the one program of all of them.
+    blanks: Map<i64, u32> = []
+    blank_letters: u32 = 0
     next_key: u32
     answers: Answers
     asks: Vec<Ask> = []
@@ -27,6 +30,8 @@ pub struct Tagger {
     places: Places = Places {}
     writes: bool
     replaces: bool
+    /// Words with a hyphen inside, as the pages so far write them.
+    compounds: Map<u64, bool> = []
     /// Fields that got the words beside them, which are in `suggestion`.
     taken: Vec<Ask> = []
     /// Pages with tables that have no head, with several things drawn in one go, and with text that only OCR could read.
@@ -157,7 +162,7 @@ pub fn Plan.write_tagged(p: Plan, o: EditOptions, mut s: Source, place: Destinat
             continue
         }
         if draft_of(mut s.doc, mut store, info, i, mut profile, read, mut said) is .Some(draft) {
-            g.page(mut s, mut w, move draft, profile, i)
+            g.page(mut s, mut w, move draft, profile, store, i)
         } else {
             add_refusal(mut g.refused, "7.1", "part of the page could not be read, so it has no tags", i + 1)
         }
@@ -263,7 +268,7 @@ priv fn share_in(a: Box4, b: Box4) -> f64 {
 
 /// Works out one page: its elements, the questions about it, and its content with marks.
 @inline(never)
-pub fn Tagger.page(mut g: Tagger, mut s: Source, mut w: PdfWriter, move given: PageDraft, profile: Profile, index: u64) {
+pub fn Tagger.page(mut g: Tagger, mut s: Source, mut w: PdfWriter, move given: PageDraft, profile: Profile, store: FontStore, index: u64) {
     let d = given
     let .Some(t) = std.mem.replace(mut d.trace, .None) else { return }
     let number = index + 1
@@ -326,7 +331,22 @@ pub fn Tagger.page(mut g: Tagger, mut s: Source, mut w: PdfWriter, move given: P
     }
     unhead_bullets(mut d.blocks)
     find_bullets(t.steps, d.layers[0].sheet, d.arranged.reading, mut d.blocks)
+    // words that the document writes with a hyphen where no line ends
+    for layer in d.layers {
+        for piece in layer.sheet.pieces {
+            if piece.stands != STANDS_WORD || piece.at + piece.len > layer.sheet.text.len() {
+                continue
+            }
+            let text: [u8] = layer.sheet.text.view_of()[piece.at..piece.at + piece.len]
+            let at = std.bytes.find_byte(text, 0, text.len(), '-')
+            if at > 0 && at + 1 < text.len() && is_letter(text[at - 1]) && is_letter(text[at + 1]) && g.compounds.len() < 100_000 {
+                g.compounds.insert(word_key(text), true)
+            }
+        }
+    }
+    b.compounds = std.mem.take(mut g.compounds)
     b.build(d, profile, mut g.flow)
+    g.compounds = std.mem.take(mut b.compounds)
     if b.headless > 0 {
         g.headless.push(number)
     }
@@ -338,7 +358,30 @@ pub fn Tagger.page(mut g: Tagger, mut s: Source, mut w: PdfWriter, move given: P
     }
     g.ask(mut b, t, number)
     // the marks
-    let marks = PageMarks { owner: b.owner.clone() }
+    let ends = Vec.filled(t.steps.len(), false)
+    let rooms: Vec<f32> = Vec.filled(t.steps.len(), 1.0)
+    let adjoins = Vec.filled(t.steps.len(), false)
+    for layer in d.layers {
+        for e in layer.sheet.ends {
+            ends[(e.step - 1).to_u64()] = true
+            rooms[(e.step - 1).to_u64()] = e.room
+            adjoins[(e.step - 1).to_u64()] = e.joined
+        }
+    }
+    let breaks = Vec.filled(t.steps.len(), false)
+    for step in b.breaks {
+        breaks[(step - 1).to_u64()] = true
+        ends[(step - 1).to_u64()] = false
+    }
+    for step in b.kept_breaks {
+        ends[(step - 1).to_u64()] = true
+    }
+    let wide: Vec<bool> = []
+    for set in t.sets {
+        wide.push(set.face.to_u64() < store.fonts.len() && store.fonts[set.face.to_u64()].composite)
+    }
+    let fonts: Vec<(str, u32)> = []
+    let marks = PageMarks { owner: b.owner.clone(), breaks, wide, ends: ends.clone(), rooms, adjoins, blanks: g.blank_fonts(mut s.doc, mut w, t, ends, store, mut fonts) }
     marks.settle_forms(t)
     let n = t.visits.len()
     let keys: Vec<u32> = Vec.filled(n, 0u32)
@@ -379,7 +422,11 @@ pub fn Tagger.page(mut g: Tagger, mut s: Source, mut w: PdfWriter, move given: P
             g.next_key += 1
         }
         if g.writes {
-            g.write_content(mut s, mut w, t, v, content, swaps[v], if ids > 0 { .Some(keys[v]) } else { .None }, copies[v], info)
+            let own: Vec<u8> = []
+            if swaps[v].len() > 0 || marks.parted[v] {
+                resources_with(mut s, mut w, t.visits[v].resources, swaps[v], if marks.parted[v] { fonts } else { [] }, mut own)
+            }
+            g.write_content(mut s, mut w, t, v, content, own, if ids > 0 { .Some(keys[v]) } else { .None }, copies[v], info)
         }
     }
     if b.rowed > 0 {
@@ -498,11 +545,7 @@ pub fn PageBuild.decorate(mut b: PageBuild, f: u64) {
 
 /// Writes the content of a page, or a copy of a form with its marks.
 @inline(never)
-pub fn Tagger.write_content(g: Tagger, mut s: Source, mut w: PdfWriter, t: PageTrace, v: u64, content: Vec<u8>, swaps: Vec<(u32, u32)>, key: Option<u32>, num: u32, info: PageRef) {
-    let own: Vec<u8> = []
-    if swaps.len() > 0 {
-        resources_with(mut s, mut w, t.visits[v].resources, swaps, mut own)
-    }
+pub fn Tagger.write_content(g: Tagger, mut s: Source, mut w: PdfWriter, t: PageTrace, v: u64, content: Vec<u8>, own: Vec<u8>, key: Option<u32>, num: u32, info: PageRef) {
     if v == 0 {
         let stream = w.reserve()
         w.add_stream(stream, [], content.view_of())
@@ -533,14 +576,112 @@ pub fn Tagger.write_content(g: Tagger, mut s: Source, mut w: PdfWriter, t: PageT
     w.add_stream(num, body.view_of(), content.view_of())
 }
 
+/// The font of the blanks for text whose lines go down by `low` thousandths of the size: a reader that tells lines from the height of its signs
+/// finds the blank in the line where it stands. Its codes are not that of a blank, to which `Tw` would add something.
+@inline(never)
+priv fn Tagger.blank_font(mut g: Tagger, mut w: PdfWriter, low: i64) -> u32 {
+    if g.blanks.lookup(low) is .Some(known) {
+        return known
+    }
+    // Two signs that draw nothing, one half as wide as the other. The box that they give is what makes readers take them for signs: PDFium passes
+    // over one without. It is low, as from one as high as the line PDFium would tell the direction of the text
+    if g.blank_letters == 0 {
+        g.blank_letters = w.reserve()
+        w.add_stream(g.blank_letters, [], b"/CIDInit/ProcSet findresource begin 12 dict begin begincmap/CMapType 2 def/CMapName/Blank def/CIDSystemInfo<</Registry(Adobe)/Ordering(UCS)/Supplement 0>>def\n1 begincodespacerange<00><FF>endcodespacerange\n2 beginbfchar\n<01><0020>\n<02><0020>\nendbfchar\nendcmap CMapName currentdict/CMap defineresource pop end end")
+    }
+    let signs: [u32; 2] = [w.reserve(), w.reserve()]
+    let body: Vec<u8> = []
+    for k in 0u64..2 {
+        let wide = BLANK_WIDTH >> k
+        body.clear()
+        put(mut body, "$wide 0 0 0 $wide 200 d1")
+        w.add_stream(signs[k], [], body)
+    }
+    let font = w.reserve()
+    body.clear()
+    put(mut body, "<</Type/Font/Subtype/Type3/FontBBox[0 $low $BLANK_WIDTH 800]/FontMatrix[.001 0 0 .001 0 0]/FirstChar 1/LastChar 2/Widths[$BLANK_WIDTH ${BLANK_WIDTH / 2}]/Encoding<</Differences[1/space/thinspace]>>/Resources<<>>/CharProcs<</space")
+    put_ref(mut body, signs[0])
+    put(mut body, "/thinspace")
+    put_ref(mut body, signs[1])
+    put(mut body, ">>/ToUnicode")
+    put_ref(mut body, g.blank_letters)
+    put(mut body, ">>")
+    w.add(font, body)
+    g.blanks.insert(low, font)
+    font
+}
+
+/// The names of the blanks for each way in which text is set on the page, and the fonts for its resources in `fonts`.
+@inline(never)
+priv fn Tagger.blank_fonts(mut g: Tagger, mut doc: Document, mut w: PdfWriter, t: PageTrace, ends: Vec<bool>, store: FontStore, mut fonts: Vec<(str, u32)>) -> Vec<str> {
+    let names: Vec<str> = Vec.filled(t.sets.len(), "")
+    let name = ""
+    for i in 0..t.steps.len() {
+        let k = t.steps[i].set.to_u64()
+        if !ends[i] || k == 0 || names[k - 1].len() > 0 {
+            continue
+        }
+        let face = t.sets[k - 1].face.to_u64()
+        let low = std.num.max(std.num.min(if face < store.fonts.len() { std.f64.round(store.fonts[face].descent * 1000.0).to_i64() } else { -200 }, 0), -1000)
+        let font = g.blank_font(mut w, low)
+        let known = for one in fonts {
+            if one.1 == font {
+                break one.0.clone()
+            }
+        } else {
+            ""
+        }
+        if known.len() == 0 {
+            if name.len() == 0 {
+                name = doc.free_font_name(t)
+            }
+            known = if fonts.len() == 0 { name.clone() } else { "$name${fonts.len()}" }
+            fonts.push((known.clone(), font))
+        }
+        names[k - 1] = known
+    }
+    names
+}
+
+/// A name that no font of the page has.
+@inline(never)
+priv fn Document.free_font_name(mut doc: Document, t: PageTrace) -> str {
+    let name = "PbSp"
+    for k in 0u64..100 {
+        let word = if k == 0 { name.clone() } else { "${name}x$k" }
+        let taken = for v in t.visits {
+            let list = doc.get(doc.resolve(v.resources), "Font")
+            if doc.objs.lookup(list, word) != 0 {
+                break true
+            }
+        } else {
+            false
+        }
+        if !taken {
+            return word
+        }
+    }
+    name
+}
+
 /// Resources with copies in the place of some forms.
 @inline(never)
-priv fn resources_with(mut s: Source, mut w: PdfWriter, resources: u32, swaps: Vec<(u32, u32)>, mut out: Vec<u8>) {
+priv fn resources_with(mut s: Source, mut w: PdfWriter, resources: u32, swaps: Vec<(u32, u32)>, fonts: Vec<(str, u32)>, mut out: Vec<u8>) {
     let dict = s.doc.resolve(resources)
     let _ = s.doc.spend(HELD_WORK * s.doc.objs.dict_len(dict))
     put(mut out, "<<")
     s.c.role = ROLE_RESOURCES
-    s.c.entries(mut w, mut s.doc, dict, 0, "XObject", mut out)
+    s.c.entries(mut w, mut s.doc, dict, 0, if fonts.len() > 0 { "XObject Font" } else { "XObject" }, mut out)
+    if fonts.len() > 0 {
+        put(mut out, "/Font<<")
+        let list = s.doc.get(dict, "Font")
+        s.c.entries(mut w, mut s.doc, list, 0, "", mut out)
+        for one in fonts {
+            put(mut out, "/${one.0}")
+            put_ref(mut out, one.1)
+        }
+        put(mut out, ">>")
+    }
     let drawn = s.doc.get(dict, "XObject")
     let _ = s.doc.spend(HELD_WORK * s.doc.objs.dict_len(drawn))
     put(mut out, "/XObject<<")

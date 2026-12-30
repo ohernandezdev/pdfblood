@@ -191,19 +191,25 @@ priv fn cjk_end(t: [u8]) -> bool {
     n >= 3 && is_cjk_lead(t[n - 3..n])
 }
 
+/// Whether a line that follows one with a hyphen at its end begins with the rest of a word. `to-German` after `English-` shows that the
+/// hyphen belongs to a compound.
+priv fn goes_on_from_break(line: [u8]) -> bool {
+    let word = std.bytes.find_byte(line, 0, line.len(), ' ')
+    let compound = std.bytes.find_byte(line, 0, word, '-') < word
+    let small = line.len() > 0 && (line[0] >= 'a' && line[0] <= 'z' || line[0] == 0xc3 && line.len() > 1 && line[1] >= 0xa0)
+    small && !compound
+}
+
 /// Appends a line to the block that starts at `from`, undoing a hyphenated word break.
 priv fn add_line(mut out: Vec<u8>, from: u64, line: [u8]) {
     let n = out.len()
     if n > from && line.len() > 0 {
-        // `to-German` after `English-` shows that the hyphen belongs to a compound
-        let word = std.bytes.find_byte(line, 0, line.len(), ' ')
-        let compound = std.bytes.find_byte(line, 0, word, '-') < word
-        let small = line[0] >= 'a' && line[0] <= 'z' || line[0] == 0xc3 && line.len() > 1 && line[1] >= 0xa0
+        let broken = goes_on_from_break(line)
         if n >= from + 3 && out[n - 2] == 0xc2 && out[n - 1] == 0xad {
             // a soft hyphen shows only where a word is broken
             out.truncate(n - 2)
         } else if n >= from + 2 && out[n - 1] == '-' && (is_letter(out[n - 2]) || out[n - 2] >= 0x80) {
-            if small && !compound {
+            if broken {
                 out.truncate(n - 1)
             }
         } else if !(cjk_end(out.view_of()[from..n]) && cjk_start(line)) {

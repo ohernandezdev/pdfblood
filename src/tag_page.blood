@@ -104,6 +104,11 @@ pub struct PageBuild {
     figures: Vec<TagFigure> = []
     rank: u32 = 0
     cells: Vec<CellPlace> = []
+    /// Words with a hyphen inside that stand in the document so far; the steps that end with the hyphen of a broken word; and those that end with
+    /// one that stays, though a line ends there, and need a blank.
+    compounds: Map<u64, bool> = []
+    breaks: Vec<u32> = []
+    kept_breaks: Vec<u32> = []
     /// Tables without a head that could be told.
     headless: u64 = 0
     /// Tables whose rows are paragraphs, as each was drawn in one go.
@@ -683,7 +688,65 @@ pub fn PageBuild.rows(mut b: PageBuild, sheet: Sheet, reading: Reading, t: TextB
                 b.put_note(f.1, element)
             }
         }
+        if k + 1 < t.first + t.count && row.count > 0 && reading.rows[k + 1].count > 0 && !from_right {
+            let next = reading.rows[k + 1]
+            b.note_break(sheet, sheet.pieces[reading.order[row.first + row.count - 1].to_u64()], sheet.pieces[reading.order[next.first].to_u64()])
+        }
     }
+}
+
+/// Words that a hyphen before them does not break: `Ein- und Ausgang`, `pre- and post-war`.
+const AFTER_HYPHEN: [str; 12] = ["und", "oder", "bis", "and", "or", "to", "y", "o", "et", "ou", "e", "en"]
+
+/// Looks at the end of a line and the beginning of the next. The hyphen of a word that is broken there is no part of it: who listens would hear
+/// `com pile`. One of a compound stays, which the document shows by writing it so where no line ends.
+@inline(never)
+pub fn PageBuild.note_break(mut b: PageBuild, sheet: Sheet, one: Fragment, two: Fragment) {
+    let p: [u8] = sheet.text.view_of()[one.at..one.at + one.len]
+    let q: [u8] = sheet.text.view_of()[two.at..two.at + two.len]
+    let n = p.len()
+    if n < 2 || p[n - 1] != '-' || !(is_letter(p[n - 2]) || p[n - 2] >= 0x80) || !goes_on_from_break(q) {
+        return
+    }
+    let last = first_step(sheet.steps, one.at)
+    while last + 1 < sheet.steps.len() && sheet.steps[last + 1].at == one.at {
+        last += 1
+    }
+    if last >= sheet.steps.len() || sheet.steps[last].at != one.at || sheet.steps[last].step & NOTE_STEP != 0 {
+        return
+    }
+    let step = sheet.steps[last].step
+    let next = std.text.from_utf8_lossy(q)
+    for word in AFTER_HYPHEN {
+        if next == word {
+            b.kept_breaks.push(step)
+            return
+        }
+    }
+    let whole = p.to_vec()
+    whole.push_bytes(q)
+    if b.compounds.contains(word_key(whole.view_of())) {
+        return
+    }
+    b.breaks.push(step)
+}
+
+/// A word without regard to capitals and to signs at its ends.
+@inline(never)
+pub fn word_key(t: [u8]) -> u64 {
+    let from: u64 = 0
+    let to = t.len()
+    while from < to && !(is_letter(t[from]) || t[from] >= 0x80 || is_digit(t[from])) {
+        from += 1
+    }
+    while to > from && !(is_letter(t[to - 1]) || t[to - 1] >= 0x80 || is_digit(t[to - 1])) {
+        to -= 1
+    }
+    let h: u64 = 1469598103934665603
+    for c in t[from..to] {
+        h = (h ^ (if c >= 'A' && c <= 'Z' { c + 32 } else { c }).to_u64()).wrapping_mul(1099511628211)
+    }
+    h
 }
 
 /// Places a figure, once.
