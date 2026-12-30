@@ -5,6 +5,8 @@ namespace pdfblood
 
 /// Rows of a column that are followed under its head.
 const COLUMN_ROWS: u64 = 1000
+/// Times that a head can stand again under itself before what follows is left to those heads.
+const SAME_HEADS: u64 = 8
 /// A cell with more letters after its label is no head of a column.
 pub const HEAD_LETTERS: u32 = 60
 /// What is left of a cell after a value is part of it up to so many letters.
@@ -70,7 +72,7 @@ pub fn PiiSheet.cell_under(mut s: PiiSheet, way: u8, v: f32, u0: f32, u1: f32, r
 }
 
 /// The cells beside one: whether there is any, and the nearest to the right.
-priv fn PiiSheet.beside_cell(mut s: PiiSheet, c: PiiCell) -> (bool, Option<u64>) {
+pub fn PiiSheet.beside_cell(mut s: PiiSheet, c: PiiCell) -> (bool, Option<u64>) {
     // the highest cells are pages of prose; tables have none over a few hundred points
     let k = s.first_row(c.v0 - 260.0)
     let any = false
@@ -259,6 +261,9 @@ pub fn PiiSheet.follow_cells(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHi
     let under: Option<bool> = .None
     // heads under which values stand here, with their sides
     let read: Vec<(u32, f32, f32)> = []
+    // the cell that was last looked at for other words than heads, and whether it has none
+    let asked: Option<u64> = .None
+    let heads = false
     for i in 0..s.labels.len() {
         let l = s.labels[i]
         if l.kind == LABEL_OTHER {
@@ -280,8 +285,15 @@ pub fn PiiSheet.follow_cells(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHi
             continue
         }
         // "Nombre / Given: EFRAIN"
-        if phrase_is_one_of(phrase, HEAD_PHRASES) && !(half && s.t.byte_at(l.to.to_u64()) == ':') && !s.is_all_heads(cell) {
-            continue
+        if phrase_is_one_of(phrase, HEAD_PHRASES) && !(half && s.t.byte_at(l.to.to_u64()) == ':') {
+            // asked once for all labels of a cell
+            if asked != .Some(c) {
+                asked = .Some(c)
+                heads = s.is_all_heads(cell)
+            }
+            if !heads {
+                continue
+            }
         }
         // in the same cell
         if s.after(l.to.to_u64()) is .Some(way) {
@@ -773,9 +785,12 @@ pub fn PiiSheet.is_all_heads(s: PiiSheet, c: PiiCell) -> bool {
             continue
         }
         other += if is_letter_or_digit(s.t.norm[i]) { 1 } else { 0 }
+        if other > 3 {
+            return false
+        }
         i += 1
     }
-    other <= 3
+    true
 }
 
 /// The first label at a place or after it.
@@ -847,6 +862,7 @@ priv fn PiiSheet.follow_column(mut s: PiiSheet, x: PiiLexicon, l: PiiLabel, way:
     let v = v
     let left = u0
     let right = u1
+    let again: u64 = 0
     for row in 0..COLUMN_ROWS {
         // a value stands right under its label, or in the next lines of the box; a cell can be as high as the longest beside it
         let reach: f32 = if in_table && any { if l.kind == PII_BIRTH { std.f32.min(160.0, std.f32.max(50.0, 5.0 * pace)) } else { 160.0 } } else if closing || in_table { 80.0 } else { std.f32.max(2.5 * height, 26.0) }
@@ -860,6 +876,14 @@ priv fn PiiSheet.follow_column(mut s: PiiSheet, x: PiiLexicon, l: PiiLabel, way:
             pace = std.f32.max(cell.v0 - v, height)
         }
         v = std.f32.max(cell.v1 - 0.3 * cell.height, v + 0.5)
+        // the same head again and again: each reads what stands under it, and one for all rows is a time that grows with the square
+        let same = s.label_from(cell.from.to_u64())
+        if same < s.labels.len() && s.labels[same].from == cell.from && s.labels[same].phrase == l.phrase {
+            again += 1
+            if again > SAME_HEADS {
+                break
+            }
+        }
         // a line with a label of its own is no row of this column
         if s.begins_label(s.token_at(cell.from.to_u64())) {
             break

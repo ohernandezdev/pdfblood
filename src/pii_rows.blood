@@ -21,6 +21,9 @@ priv struct FreePiece {
     hit: u32
 }
 
+/// Pieces of a row that are looked at to each side of one: no form and no list has so many.
+const ROW_PIECES: u64 = 500
+
 priv fn FreePiece.beside(a: FreePiece, b: FreePiece) -> bool {
     let high = std.f32.min(a.bottom - a.top, b.bottom - b.top)
     std.f32.min(a.bottom, b.bottom) - std.f32.max(a.top, b.top) > 0.5 * high
@@ -259,10 +262,10 @@ priv fn PiiSheet.is_town_before(s: PiiSheet, x: PiiLexicon, pieces: Vec<FreePiec
     let right: Option<FreePiece> = .None
     let address = false
     let near = i
-    while near > 0 && pieces[near - 1].top > f.top - 0.6 * high {
+    while near > 0 && near + ROW_PIECES > i && pieces[near - 1].top > f.top - 0.6 * high {
         near -= 1
     }
-    while near < pieces.len() && pieces[near].top < f.top + 0.6 * high {
+    while near < pieces.len() && near < i + ROW_PIECES && pieces[near].top < f.top + 0.6 * high {
         let o = pieces[near]
         near += 1
         address = address || o.kind == PII_ADDRESS + 1 && o.beside(f)
@@ -377,11 +380,11 @@ pub fn PiiPage.first_names_beside(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHi
         }
         let high = f.bottom - f.top
         let near = i
-        while near > 0 && pieces[near - 1].top > f.top - 0.6 * high {
+        while near > 0 && near + ROW_PIECES > i && pieces[near - 1].top > f.top - 0.6 * high {
             near -= 1
         }
         let left: Option<FreePiece> = .None
-        while near < pieces.len() && pieces[near].top < f.top + 0.6 * high {
+        while near < pieces.len() && near < i + ROW_PIECES && pieces[near].top < f.top + 0.6 * high {
             let o = pieces[near]
             near += 1
             if o.from != f.from && o.beside(f) && o.x1 <= f.x0 + 1.0 && (left is .None || left is .Some(l) && o.x1 > l.x1) {
@@ -439,10 +442,10 @@ pub fn PiiPage.between_parts(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) -
         let left: Option<FreePiece> = .None
         let right: Option<FreePiece> = .None
         let near = i
-        while near > 0 && pieces[near - 1].top > f.top - 0.6 * high {
+        while near > 0 && near + ROW_PIECES > i && pieces[near - 1].top > f.top - 0.6 * high {
             near -= 1
         }
-        while near < pieces.len() && pieces[near].top < f.top + 0.6 * high {
+        while near < pieces.len() && near < i + ROW_PIECES && pieces[near].top < f.top + 0.6 * high {
             let o = pieces[near]
             near += 1
             if o.from == f.from || !o.beside(f) {
@@ -486,11 +489,11 @@ pub fn PiiPage.initials_in_column(p: PiiPage, mut hits: Vec<PiiHit>) -> bool {
         }
         let high = f.bottom - f.top
         let near = i
-        while near > 0 && pieces[near - 1].top > f.top - 0.6 * high {
+        while near > 0 && near + ROW_PIECES > i && pieces[near - 1].top > f.top - 0.6 * high {
             near -= 1
         }
         let left: Option<FreePiece> = .None
-        while near < pieces.len() && pieces[near].top < f.top + 0.6 * high {
+        while near < pieces.len() && near < i + ROW_PIECES && pieces[near].top < f.top + 0.6 * high {
             let o = pieces[near]
             near += 1
             if o.from != f.from && o.x1 <= f.x0 + 1.0 && (left is .None || left is .Some(l) && o.x1 > l.x1) {
@@ -699,10 +702,10 @@ pub fn PiiPage.flats_in_boxes(p: PiiPage, mut hits: Vec<PiiHit>) -> bool {
         let address = false
         let said = false
         let near = i
-        while near > 0 && pieces[near - 1].top > f.top - 2.6 * high {
+        while near > 0 && near + ROW_PIECES > i && pieces[near - 1].top > f.top - 2.6 * high {
             near -= 1
         }
-        while near < pieces.len() && pieces[near].top < f.top + 0.6 * high {
+        while near < pieces.len() && near < i + ROW_PIECES && pieces[near].top < f.top + 0.6 * high {
             let o = pieces[near]
             near += 1
             address = address || o.kind == PII_ADDRESS + 1
@@ -723,18 +726,44 @@ pub fn PiiPage.flats_in_boxes(p: PiiPage, mut hits: Vec<PiiHit>) -> bool {
     added
 }
 
-/// Whether a sure find that is no name stands in the row of a place.
-priv fn PiiPage.has_find_beside(p: PiiPage, hits: Vec<PiiHit>, b: SmallBox) -> bool {
+/// A height as a number to sort by: thousandths of a point, and nothing below nought.
+priv fn height_key(top: f32) -> u64 {
+    (std.f64.min(std.f64.max(top.to_f64() + 1000000.0, 0.0), 10000000000.0) * 1000.0).to_u64()
+}
+
+/// How high the sure finds stand that are no names, from the top.
+priv fn PiiPage.heights_of_finds(p: PiiPage, hits: Vec<PiiHit>) -> Vec<f32> {
+    let tops: Vec<f32> = []
+    let keys: Vec<u64> = []
     for h in hits {
         if h.sure == SURE_LOW || h.kind == PII_NAME || h.kind == PII_MINOR || h.kind == PII_ADDRESS {
             continue
         }
-        let o = p.box_of(h, h.from.to_u64())
-        if std.f32.abs(o.top - b.top) < 0.5 * (b.bottom - b.top) {
-            return true
+        let top = p.box_of(h, h.from.to_u64()).top
+        add_to(mut tops, top)
+        add_to(mut keys, height_key(top))
+    }
+    let out: Vec<f32> = []
+    for i in places_by(keys) {
+        add_to(mut out, tops[i.to_u64()])
+    }
+    out
+}
+
+/// Whether one of these heights is in the row of a place.
+priv fn is_in_row(tops: Vec<f32>, b: SmallBox) -> bool {
+    let near = 0.5 * (b.bottom - b.top)
+    let low: u64 = 0
+    let high = tops.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if tops[middle] <= b.top - near {
+            low = middle + 1
+        } else {
+            high = middle
         }
     }
-    false
+    low < tops.len() && std.f32.abs(tops[low] - b.top) < near
 }
 
 /// Whether word `k` can be one more word of a name of which a part was found.
@@ -754,6 +783,9 @@ priv fn PiiSheet.may_join(s: PiiSheet, x: PiiLexicon, k: u64) -> bool {
     let known = is_given(w.hash) || is_surname(w.hash)
     (known || !x.is_word(w.hash)) && !x.has(T_NO_NAME, w.hash) && !x.has(T_TITLE, w.hash) && !x.has(T_MONTH, w.hash) && !x.has(T_STATE, w.hash) && !x.has(T_COUNTRY, w.hash) && !x.has(T_FIRM, w.hash) && !(x.has(T_STREET, w.hash) && !known)
 }
+
+/// No name lies over a word, or none before this one.
+const NO_NAME_OVER: u64 = 0xffffffff
 
 /// Makes names whole of which only a word was found, on a page about people: the initial and the unknown words beside it, "T MOUA",
 /// the first name after a comma, "PIERRE-LOUIS, ESTHERLINE", and what stands in brackets, "Bonnie (BJ)".
@@ -787,6 +819,7 @@ pub fn PiiPage.widen_names(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) {
         }
     }
     let more: Vec<PiiHit> = []
+    let finds = p.heights_of_finds(hits)
     for q in spans {
         let h = hits[q.0]
         let first = q.1
@@ -809,7 +842,7 @@ pub fn PiiPage.widen_names(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) {
                 }
                 let near = o.top < b.top + 1.6 * (b.bottom - b.top)
                 let alone = s.t.byte_at(s.tok(j).to.to_u64()) < ' ' || s.tok(j).to.to_u64() >= s.t.norm.len()
-                if near && alone && held[j] != 2 && s.tok(j).to - s.tok(j).from > 2 && s.may_join(x, j) && !p.has_find_beside(hits, o) {
+                if near && alone && held[j] != 2 && s.tok(j).to - s.tok(j).from > 2 && s.may_join(x, j) && !is_in_row(finds, o) {
                     more.push(PiiHit { from: s.tok(j).from, to: s.tok(j).to, kind: h.kind, sure: h.sure, how: h.how, phrase: h.phrase })
                 }
                 break
@@ -866,6 +899,20 @@ pub fn PiiPage.widen_names(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) {
     for h in more {
         hits.push(h)
     }
+    // the names that lie over each word, so that not each has to be held against all: the last of them, and the one before it
+    let over: Vec<u64> = Vec.filled(s.tokens.len() + 1, NO_NAME_OVER)
+    let chain: Vec<(u64, u64)> = []
+    for i in 0..spans.len() {
+        let q = spans[spans.len() - 1 - i]
+        let o = hits[q.0]
+        if o.cells || o.to <= o.from {
+            continue
+        }
+        for k in s.token_at(o.from.to_u64())..s.token_at(o.to.to_u64() - 1) + 1 {
+            chain.push((q.0, over[k]))
+            over[k] = chain.len() - 1
+        }
+    }
     // what lies in another name goes, and the surer of the two tells how sure both are
     let kept: Vec<PiiHit> = []
     for i in 0..hits.len() {
@@ -874,9 +921,12 @@ pub fn PiiPage.widen_names(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) {
         if h.kind == PII_NAME || h.kind == PII_MINOR {
             let from = p.place(h, h.from.to_u64())
             let to = p.place(h, h.to.to_u64() - 1)
-            for q in spans {
+            let at = over[s.token_at(from)]
+            while at != NO_NAME_OVER {
+                let q = chain[at]
+                at = q.1
                 let o = hits[q.0]
-                if q.0 == i || o.cells {
+                if q.0 == i {
                     continue
                 }
                 let inside = o.from.to_u64() <= from && o.to.to_u64() > to
@@ -1198,6 +1248,8 @@ pub fn PiiPage.names_under_heads(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit
     let taken = p.kinds_from(hits, SURE_LOW)
     let added = false
     let heads: u64 = 0
+    // the labels by their height, once one is asked for
+    let order: Vec<u32> = []
     for l in s.labels {
         if l.kind != PII_NAME && l.kind != PII_MINOR || heads >= 24 || l.from > 0 && s.t.norm[l.from.to_u64() - 1] >= ' ' || s.t.byte_at(l.to.to_u64()) == ':' {
             continue
@@ -1205,9 +1257,31 @@ pub fn PiiPage.names_under_heads(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit
         let b = s.t.boxes[l.from.to_u64()]
         // a head of a table has others beside it
         let table = false
-        for o in s.labels {
-            let c = s.t.boxes[o.from.to_u64()]
-            table = table || std.f32.abs(c.top - b.top) < 0.6 * (b.bottom - b.top) && std.f32.abs(c.x0 - b.x0) > 4.0 * (b.bottom - b.top)
+        if order.len() == 0 {
+            let keys: Vec<u64> = []
+            for o in s.labels {
+                add_to(mut keys, height_key(s.t.boxes[o.from.to_u64()].top))
+            }
+            order = places_by(keys)
+        }
+        // the first label of its row, by height
+        let i: u64 = 0
+        let high = order.len()
+        while i < high {
+            let middle = (i + high) / 2
+            if s.t.boxes[s.labels[order[middle].to_u64()].from.to_u64()].top <= b.top - 0.6 * (b.bottom - b.top) {
+                i = middle + 1
+            } else {
+                high = middle
+            }
+        }
+        while i < order.len() && !table {
+            let c = s.t.boxes[s.labels[order[i].to_u64()].from.to_u64()]
+            if c.top >= b.top + 0.6 * (b.bottom - b.top) {
+                break
+            }
+            table = std.f32.abs(c.top - b.top) < 0.6 * (b.bottom - b.top) && std.f32.abs(c.x0 - b.x0) > 4.0 * (b.bottom - b.top)
+            i += 1
         }
         if !table {
             continue
@@ -1304,11 +1378,11 @@ pub fn PiiSheet.signed_numbers(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>
         if sign != 1 && sign != 2 && sign != 4 || sign == 1 && (s.t.norm[before.from.to_u64()] | 32) != 'n' || sign > 1 && before.form & TOKEN_ALL_CAPITALS == 0 {
             continue
         }
-        // all of it, with its dashes
+        // all of it, with its dashes, or enough to see that it is too long
         let end = from
         let digits: u64 = 0
         let small = false
-        while end < s.t.norm.len() && (is_letter_or_digit(s.t.norm[end]) || s.t.norm[end] == '-' && is_letter_or_digit(s.t.byte_at(end + 1))) {
+        while end < s.t.norm.len() && end <= from + 20 && (is_letter_or_digit(s.t.norm[end]) || s.t.norm[end] == '-' && is_letter_or_digit(s.t.byte_at(end + 1))) {
             digits += if is_digit(s.t.norm[end]) { 1 } else { 0 }
             small = small || s.t.norm[end] >= 'a'
             end += 1

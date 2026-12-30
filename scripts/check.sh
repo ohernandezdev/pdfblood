@@ -35,7 +35,10 @@ $CAP python3 -I tools/images_test.py
 $CAP python3 -I tools/forms_test.py
 $CAP python3 -I tools/pii_test.py
 $CAP python3 -I tools/pii_make.py --documents 150 --least 0.94
+$CAP python3 -I tools/pii_ledger.py
+$CAP blood build pdfblood.piitrace.main -o build/pii_trace
 $CAP python3 -I tools/pii_fuzz.py --cases 1500
+$CAP python3 -I tools/pii_long.py
 $CAP python3 -I tools/redact_test.py
 $CAP python3 -I tools/redact_attacks.py --people 40
 $CAP python3 -I tools/redact_pages.py --cases 600

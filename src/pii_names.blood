@@ -3,6 +3,12 @@
 namespace pdfblood
 
 const NAME_WORDS: u64 = 6
+/// Pieces that are read of a name that begins in the middle of a row of words with dashes, and of particles and endings in any.
+const NAME_PIECES: u64 = 24
+/// Places in such a row from which it is read to its end.
+const ROW_STARTS: u64 = 8
+/// Places in it that can give no name before it is read in pieces.
+const ROW_FAILURES: u64 = 64
 /// Words that end the name of an organisation.
 const FIRM_WORDS: str = "hmo ppo epo pharmaceuticals laboratories technologies airlines lines courier freight transit borough township gmbh ag plc pvt pty sarl bv nv lp inc llc llp corp corporation company co ltd bank hospital university college school center centre clinic department agency association institute foundation county city state services group insurance court pharmacy partners trust fund committee church realty properties mortgage lending logistics consulting electric plumbing construction associates enterprises holdings solutions systems industries supply motors foods hotel farms productions"
 /// Parties of a case: the name can stand before the word.
@@ -34,6 +40,51 @@ pub struct NameForm {
     single: bool
     /// A comma can stand after the surname, with the first name behind it.
     comma: bool
+    /// A row of words with dashes between them is read to its end, wherever in it the name begins. Whoever asks for it goes on behind
+    /// the name, or asks for a few places of a row only: from each place to the end is a time that grows with the square.
+    whole: bool = false
+}
+
+/// The row of words with dashes that somebody goes along from name to name, and how many of its places gave none.
+pub struct DashedRow {
+    end: u64 = 0
+    failures: u64 = 0
+}
+
+/// Whether a row can be read to its end from word `k`; the words come one after the other.
+pub fn DashedRow.is_new(mut r: DashedRow, s: PiiSheet, k: u64) -> bool {
+    if k >= r.end {
+        r.failures = 0
+        r.end = k + 1
+        while s.is_dashed(r.end - 1) {
+            r.end += 1
+        }
+    }
+    r.failures < ROW_FAILURES
+}
+
+/// Whether nothing but a dash stands between a word and the next.
+priv fn PiiSheet.is_dashed(s: PiiSheet, k: u64) -> bool {
+    k + 1 < s.tokens.len() && s.tok(k + 1).from == s.tok(k).to + 1 && s.t.norm[s.tok(k).to.to_u64()] == '-'
+}
+
+/// Whether a word is one of the first in its row of words with dashes.
+priv fn PiiSheet.begins_row(s: PiiSheet, k: u64) -> bool {
+    let i = k
+    while i > 0 && k - i < ROW_STARTS && s.is_dashed(i - 1) {
+        i -= 1
+    }
+    k - i < ROW_STARTS
+}
+
+/// Whether all words from `k` to `last` are titles.
+priv fn PiiSheet.is_all_titles(s: PiiSheet, x: PiiLexicon, k: u64, last: u64) -> bool {
+    for j in k..last + 1 {
+        if !x.has(T_TITLE, s.tok(j).hash) {
+            return false
+        }
+    }
+    true
 }
 
 @inline(never)
@@ -70,7 +121,22 @@ pub fn PiiSheet.name(s: PiiSheet, x: PiiLexicon, k: u64, form: NameForm) -> Opti
     let doubtful: u64 = 0
     let commas: u64 = 0
     let last: Option<u64> = .None
+    // words behind a dash, and whether a long row of them is read to its end
+    let dashed: u64 = 0
+    let whole = true
     while j < n && words < NAME_WORDS {
+        // halves, particles and endings do not count as words, so that only this ends "Mr-Mr-Mr-". What was read so far is the name
+        if j > k && s.is_dashed(j - 1) {
+            dashed += 1
+        }
+        if j - k >= NAME_PIECES {
+            if j - k == NAME_PIECES {
+                whole = form.whole || s.begins_row(k)
+            }
+            if !whole || j - k - dashed >= NAME_PIECES {
+                break
+            }
+        }
         let w = s.tok(j)
         let long = (w.to - w.from).to_u64()
         if j > k {
@@ -210,6 +276,9 @@ pub fn PiiSheet.name(s: PiiSheet, x: PiiLexicon, k: u64, form: NameForm) -> Opti
         j += 1
     }
     let .Some(end) = last else { return .None }
+    if end - k + 1 >= NAME_PIECES && s.is_all_titles(x, k, end) {
+        return .None
+    }
     // "Puerto Rico", "New York"
     if end > k && s.state(x, k) is .Some(own) && own == end || end == k + 1 && x.has(T_PLACE, pair_hash(s.tok(k).hash, s.tok(end).hash)) {
         return .None
@@ -446,13 +515,17 @@ pub fn PiiSheet.owners_of_mail(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>
         return
     }
     let k: u64 = 0
+    let row = DashedRow {}
     while k < s.own {
         let first = k
         k += 1
         if s.tok(first).form & TOKEN_CAPITAL == 0 || x.has(T_TITLE, s.tok(first).hash) || x.has(T_LEAD, s.tok(first).hash) {
             continue
         }
-        let .Some(last) = s.name(x, first, NameForm { strict: true, single: false, comma: true }) else { continue }
+        let .Some(last) = s.name(x, first, NameForm { strict: true, single: false, comma: true, whole: row.is_new(s, first) }) else {
+            row.failures += 1
+            continue
+        }
         k = last + 1
         for j in first..last + 1 {
             let word = s.t.small(s.tok(j).from.to_u64(), s.tok(j).to.to_u64())

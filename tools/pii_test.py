@@ -1,10 +1,13 @@
 """End-to-end tests of `pii` on files built here: where values are found, what a profile lets stand, and what is shown. Every name
 and number is made up."""
 
+import collections
 import json
 import pathlib
+import re
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from cli_test import BIN, ROOT, pdf, stream  # noqa: E402
@@ -211,15 +214,23 @@ def tables() -> None:
 def looks() -> None:
     """The pages on which a person has to look, and those on which nobody has to."""
     def look(*rows, **kw):
-        found = finds(save("look.pdf", pages(lines(*rows))), **kw)["look"]
+        found = finds(save("look.pdf", pages(lines(*rows))), **kw)
+        found = found["look"] + found["look_few"]
         return [{k: v for k, v in one.items() if k != "boxes" and v} for one in found]
     person = [(40, 740, "Patient name: Marisol Vandermeer"), (40, 720, "Date of birth: 03/14/1962"), (40, 700, "SSN: 412-68-3075")]
     table = [(40, 660, "Qorl"), (200, 660, "Status")] + [(x, 646 - 14 * i, t) for i, v in enumerate(("88213047", "88213552", "88219901")) for x, t in ((40, v), (200, "open"))]
-    check("a column without a known head", look(*person, *table), [{"page": 1, "numbers": 3}])
-    check("numbers of something else", look(*person, (40, 660, "Invoice no.: 88213047")), [])
+    check("a column without a known head", look(*person, *table), [{"page": 1, "numbers": 3, "words": 1}])
+    check("a number that its label explains", look(*person, (40, 660, "Catalog no.: 88213047"), (40, 640, "Form 1040-ES (Rev. 2026), 42 CFR 482.13, page 3 of 9"), (40, 620, "$88213 and 1,204.50 and 35 % at 12:45 in 1998-2003, 300mm")), [])
+    check("a number of a paper that can lead to somebody", look(*person, (40, 660, "Invoice no.: 88213047")), [{"page": 1, "numbers": 1}])
+    check("words that nobody knows", look(*person, (40, 660, "The payment of Quillfeather was received by the department")), [{"page": 1, "words": 1}])
+    check("words of the language, of forms and of a firm", look(*person, (40, 660, "The Department Received Your Payment. APPLICATION FOR BENEFITS"), (40, 640, "Quillfeather Mutual Insurance Company")), [])
+    check("a name of two words of the language", look(*person, (40, 660, "It was Mark Price then.")), [{"page": 1, "words": 1}])
+    more = [lines(*person, *[(40, 660 - 14 * i, f"Tray {6601482 + 7 * i + 100 * n} and {6701482 + 7 * i + 100 * n}") for i in range(n)]) for n in (2, 5, 3, 1)]
+    found = finds(save("order.pdf", pages(*more)))
+    check("the page with most to look at comes first, one with little is apart", ([one["page"] for one in found["look"]], [one["page"] for one in found["look_few"]]), ([2, 3, 1], [4]))
     check("nothing left", look(*person), [])
     check("no paper about persons", look(*table), [])
-    check("the line of plain output", "page 1\tlook\t\t\t3 numbers that no rule knows; a person has to look" in run(save("look.pdf", pages(lines(*person, *table))))[0], True)
+    check("the line of plain output", "page 1\tlook\t\t\t3 numbers and 1 word that may be personal data and are in no find" in run(save("look.pdf", pages(lines(*person, *table))))[0], True)
 
 
 def columns() -> None:
@@ -231,7 +242,7 @@ def columns() -> None:
         for i, value in enumerate(values):
             rows += [(40, 684 - 14 * i, beside[i]), (220, 684 - 14 * i, value), (400, 684 - 14 * i, days[i])]
         found = finds(save("columns.pdf", pages(lines(*rows))))
-        return [f["value"] for f in found["findings"] if f["type"] == "id"], [entry.get("columns") for entry in found["look"]], found
+        return [f["value"] for f in found["findings"] if f["type"] == "id"], [[{"head": c["head"], "values": c["values"]} for c in found["columns"]]] if found["columns"] else [], found
 
     codes = ["K4417093", "R8820561", "B3095718", "T6641207"]
     for head in ("Oper. Cred.", "Fnord", "Zzyx"):
@@ -270,7 +281,7 @@ def columns() -> None:
             check(f"a table that nothing known supports, {'two columns' if split else 'one column'} {more[1:]}", sorted(got), sorted(want_))
     rows = [(40, 700, "Zzyx"), (200, 700, "Qorl")] + [(x, 686 - 14 * i, v) for i in range(6) for x, v in ((40, strange[i]), (200, keys[i]))]
     found = finds(save("strange.pdf", pages(lines(*rows))))
-    check("the same without birth dates is a guess, and said", (brief(found), len(found["look"])), ([], 1))
+    check("the same without birth dates is a guess, and said", (brief(found), len(found["look"] + found["look_few"])), ([], 1))
     # an Italian register
     rows = [(x, y, v) for y, row in ((700, ("Cognome", "Nome", "Data Nascita", "Numero Documento")), (686, ("FABBRI", "EDOARDO", "26/06/1966", "CA21296PG"))) for x, v in zip((40, 160, 280, 400), row)]
     check("heads in Italian", brief(finds(save("register.pdf", pages(lines(*rows)))))[:3], ["name:FABBRI", "name:EDOARDO", "birth_date:26/06/1966"])
@@ -392,14 +403,14 @@ def guesses() -> None:
     check("what no rule knows", [f"{f['type']}:{f['value']}" for f in low if f["page"] == 1], ["id:6601482", "ssn:219099998", "name:Halloran"])
     check("why", {f["why"] for f in low if f["page"] == 1}, {"no rule knows it, on a page about people"})
     check("not on a page about nobody", [f["value"] for f in low if f["page"] == 2 and "no rule" in f["why"]], [])
-    look = {l["page"]: l for l in sure["look"]}[1]
-    check("counted", (look["numbers"], look["names"], look["dates"], len(look["boxes"])), (2, 1, 0, 3))
+    look = {l["page"]: l for l in sure["look"] + sure["look_few"]}[1]
+    check("counted", (look["numbers"], look["words"], len(look["boxes"])), (2, 1, 3))
     taken = [f["value"] for f in finds(path, "--profile", "hipaa")["findings"] if f["page"] == 1 and f["sure"] == "low"]
     check("hipaa takes them", taken, ["6601482", "219099998", "Halloran"])
     check("but not when asked for more", [f["value"] for f in finds(path, "--profile", "hipaa", "--sure", "medium")["findings"] if f["sure"] == "low"], [])
     check("nor does another profile", [f["value"] for f in finds(path, "--profile", "court")["findings"] if f["sure"] == "low"], [])
     out = WORK / "guesses-out.pdf"
-    for profile, left, words in (("hipaa", False, "2 numbers, 1 name that no rule knows are taken as guesses"), ("all", True, "4 numbers, 1 name that no rule knows stay as they are")):
+    for profile, left, words in (("hipaa", False, "1 page has one to three places that may be personal data"), ("all", True, "2 pages have one to three places each that may be personal data and are in no find")):
         r = subprocess.run([BIN, "redact", str(path), "--profile", profile, "-o", str(out), "--force"], capture_output=True, timeout=60)
         text = subprocess.run([BIN, "text", str(out), "--pages", "1"], capture_output=True, timeout=60).stdout.decode()
         check(f"redact, {profile}", (r.returncode, "219099998" in text, "Halloran" in text, "1,204.50" in text), (0, left, left, True))
@@ -449,7 +460,7 @@ def rows_and_boxes() -> None:
     check("numbers in parts and of cases", has(got, "id:CP-53-CR-0005823-2025", "id:73-CR-25-6618", "id:SO-29292", "date:April 2014"), [])
     path = save("other-label.pdf", pages(lines(*person, (30, 680, "Confirmation No. 073152640348563"), (30, 664, "Asset tag 88120447"), (300, 560, "Tray 6601482"))))
     low = {f["value"]: f["why"] for f in finds(path, "--sure", "low")["findings"] if f["sure"] == "low"}
-    check("what a label says to be something else", low, {"073152640348563": "a label (\"confirmation no\") says that it is something else, on a page about people", "6601482": "no rule knows it, on a page about people"})
+    check("what a label says to be something else", low, {"073152640348563": "a label (\"confirmation no\") says that it is something else, on a page about people", "88120447": "a label (\"asset tag\") says that it is something else, on a page about people", "6601482": "no rule knows it, on a page about people"})
     check("hipaa leaves that", [f["value"] for f in finds(path, "--profile", "hipaa")["findings"] if f["sure"] == "low"], ["6601482"])
     got = page("towns", (30, 700, "5438 S Ridgeline St, Albany 31705"), (30, 680, "4901 Mesquite Way, Zanesville"), (30, 660, "RR 5 Box 37, Erie, PA 16503"))
     check("towns without a state", has(got, "address:5438 S Ridgeline St, Albany 31705", "address:4901 Mesquite Way, Zanesville", "address:RR 5 Box 37, Erie, PA 16503"), [])
@@ -583,6 +594,191 @@ def types() -> None:
     check("the town of a member and the number", ("ssn:219099998" in got, any("SPRINGFIELD" in v for v in got), [v for v in got if v == "health_plan:219099998"]), (True, True, []))
 
 
+def refused() -> None:
+    """What a rule refuses is still said: a value with something behind it, one word of a page, a choice of types, a long file."""
+    def page(name: str, *rows, args: tuple[str, ...] = ()):
+        return brief(finds(save(f"{name}.pdf", pages(lines(*rows))), *args))
+    low = ("--sure", "low")
+    plain = (30, 700, "The rest of the page is plain.")
+    for label, value, kind in (("SSN", "219-09-9998", "ssn"), ("DOB", "03/14/1961", "birth_date"), ("Phone", "(217) 555-0143", "phone"), ("Card No", "4111 1111 1111 1111", "card"), ("NPI", "1234567893", "npi"), ("Routing No", "071000013", "routing"), ("Account No", "77120345", "account")):
+        for glue in ("-01", "A", "/active", "/11-02-1978", "_1", ",533", "%"):
+            got = page("glued", (30, 740, f"{label}: {value}{glue}"), plain)
+            whole = [v for v in got if v.startswith(f"{kind}:{value}") or value in v]
+            check(f"{label} with {glue} behind it", len(whole) > 0, True)
+        got = page("bracket", (30, 740, f"{label}: ({value})"), plain)
+        check(f"{label} in brackets", f"{kind}:{value}" in got, True)
+    got = page("joint", (30, 740, "SSN/DOB: 219-09-9998/03-14-1961"), plain)
+    check("two values with a stroke", got, ["ssn:219-09-9998", "birth_date:03-14-1961"])
+    people = [("Jane Roe", "219-09-9998", "03/14/1961"), ("John Doe", "219-09-9997", "11/02/1978"), ("Mary Lane", "219-09-9996", "07/29/1955")]
+    for head, tail in (("Name,SSN,ZIP", ("62521", "61554", "62301")), ("Name,SSN,Address", ("533 Mill Rd", "534 Mill Rd", "535 Mill Rd")), ("Name,SSN,DOB", tuple(d for _, _, d in people)), ("", tuple(d for _, _, d in people))):
+        got = page("commas", (30, 740, head or "Export"), *((30, 726 - 14 * i, f"{n},{number},{t}") for i, ((n, number, _), t) in enumerate(zip(people, tail))))
+        check(f"lines with commas, {head or 'no head'}", [n for _, n, _ in people if f"ssn:{n}" not in got] + ([d for _, _, d in people if not any(d in v for v in got)] if tail[0].count("/") else []), [])
+    check("a number that is none, after its label", [v for v in page("slip", (30, 740, "SSN: 912-45-6789"), plain, args=low) if "912" in v], ["ssn:912-45-6789"])
+    check("a Social Security number behind a label for a file", page("file-no", (30, 740, "File No. 219-09-9998"), plain), ["ssn:219-09-9998"])
+    check("the number of a part", page("part-no", (30, 740, "Service Bulletin 219-09-9998"), plain), [])
+    # a name after its label, whatever its words mean
+    for name in ("Pat Smith", "Odessa Church", "Mark Price", "April Day", "Will Lane", "Mary Court"):
+        for label in ("Patient", "Name"):
+            check(f"{label}: {name}", page("name-words", (30, 740, f"{label}: {name}"), plain), [f"name:{name}"])
+    # one word of a page
+    roll = [("SMITH, JANE", "03/14/1962"), ("JOHNSON, MARY", "11/02/1975"), ("GARCIA, MARIA", "07/30/1988"), ("MILLER, ROBERT", "01/19/1951")]
+    for word in ("The mass begins at ten.", "The service starts at ten.", "She has since moved.", "He joined us."):
+        got = page("roll", (30, 740, "Client Name"), *((30, 726 - 14 * i, f"{n} {d}") for i, (n, d) in enumerate(roll)), (30, 600, word), (30, 580, "Printed 01/15/2027"))
+        check(f"births on a page that says: {word}", [d for _, d in roll if f"birth_date:{d}" not in got], [])
+    got = page("since", (30, 755, "Seniority list"), (30, 740, "Client Name"), *((30, 726 - 14 * i, f"{n} {d}") for i, (n, d) in enumerate(roll)), (30, 580, "Printed 01/15/2027"), args=low)
+    check("days under a title for service stay as guesses", [d for _, d in roll if not any(d in v for v in got)], [])
+    # a choice of types
+    path = save("choice.pdf", pages(lines((30, 740, "Owner"), (200, 740, "Item"), (330, 740, "Street"), *((x, 726 - 14 * i, v) for i, (n, number, _) in enumerate(people + [("Ruth Price", "219-09-9995", "")]) for x, v in ((30, n), (200, number.replace("-", "")), (330, f"{118 + i} Mill Rd"))))))
+    both = [f["value"] for f in finds(path)["findings"] if f["type"] in ("ssn", "id")]
+    chosen = finds(path, "--types", "ssn")["findings"]
+    check("a choice of types has what may be one", ([f["value"] for f in chosen], all(f.get("may_be_asked_for") or f["type"] == "ssn" for f in chosen)), (both, True))
+    check("and not what cannot be", [f for f in finds(path, "--types", "vin")["findings"]], [])
+    # a long file with one page of people
+    member = lines((30, 740, "Name"), (200, 740, "Member No"), (330, 740, "Telephone"), *((x, 726 - 14 * i, v) for i, (n, _, _) in enumerate(people * 2) for x, v in ((30, n), (200, f"W88412{i}77{i}"), (330, f"(217) 555-010{i}"))))
+    short, long = (brief(finds(save("long.pdf", pages(*[lines((30, 740, "The rest of the page is plain."))] * k, member)))) for k in (5, 24))
+    check("a list at the end of a long file", [v for v in short if v not in long], [])
+    check("and a note says how it was read", b"many pages and no sure number" in subprocess.run([BIN, "pii", str(save("report.pdf", pages(*[lines((30, 740, "The rest of the page is plain."))] * 24)))], capture_output=True, timeout=60).stderr, True)
+    # more bookmarks than an object has levels: each hangs on the one before
+    count = 900
+    marks = [b"<< /Type /Outlines /First 5 0 R /Last %d 0 R /Count %d >>" % (4 + count, count)] + [b"<< /Title (%s) /Parent 4 0 R%s >>" % (b"Phone 217-555-0143" if i == count - 1 else b"Part", b"" if i == count - 1 else b" /Next %d 0 R" % (6 + i)) for i in range(count)]
+    path = save("marks.pdf", pages(lines((30, 740, "The rest of the page is plain.")), extra=b"/Outlines 4 0 R", more=marks))
+    check("the last of many bookmarks", [f["value"] for f in finds(path)["findings"] if f["in"] == "bookmark"], ["217-555-0143"])
+    # columns under a head for a thing
+    got = page("things", (30, 740, "Name"), (200, 740, "Date of birth"), (330, 740, "Lot No"), *((x, 726 - 14 * i, v) for i, (n, _, d) in enumerate(people) for x, v in ((30, n), (200, d), (330, f"48219{i}7"))), args=low)
+    check("numbers under a head for a thing", [i for i in range(3) if f"id:48219{i}7" not in got], [])
+
+
+def strict() -> None:
+    """--strict takes all guesses and what nothing explains, on every page, in pii and in redact, and leaves what something explains."""
+    def taken(*rows, args: tuple[str, ...] = ()):
+        found = finds(save("strict.pdf", pages(lines(*person, *rows))), "--strict", *args)["findings"]
+        return [f"{f['type']}:{f['value']}" for f in found[3:]]
+
+    def added(*rows):
+        low = [f"{f['type']}:{f['value']}" for f in finds(save("strict.pdf", pages(lines(*person, *rows))), "--sure", "low")["findings"][3:]]
+        return [v for v in taken(*rows) if v not in low]
+    person = ((30, 740, "Patient Name: Marisol Vandermeer"), (30, 720, "DOB: 03/14/1962"), (30, 700, "SSN: 219-09-9998"))
+    for text in ("The Department received 1,204.50 and $88213 at 12:45, 35 % of 300 mg, page 3 of 9.", "Section 35-48-4 of Form 1040-ES (Rev. 2026), 42 CFR 482.13, in 1998-2003 and the 1970s.", "YOUR PAYMENT IS DUE. Please Return This Copy With Your Check.",
+                 "Normal 60-140, result 0.76-1.27, dose 500MG of Metformin on Monday.", "Quillfeather Mutual Insurance Company", "Citizen of Germany, speaks Spanish.", "Catalog no.: 88213047", "VeteransSocialSecurityNumber"):
+        check(f"explained: {text[:40]}", added((30, 660, text)), [])
+    for text, want in (("The payment of Quillfeather came", ["unknown:Quillfeather"]), ("Tray 6601482 was seen", ["id:6601482"]), ("Code QX407 and H6010", ["id:QX407", "id:H6010"]), ("on 12/27 again", ["date:12/27"]), ("Share of 1/2", []),
+                       ("It was Mark Price then.", ["name:Mark Price"]), ("Grand Total and Price List", []), ("We saw Marcus Bank there", ["name:Marcus"]), ("from maria lopez in small letters", ["name:maria lopez"]), ("3993 E Zedwick Ln Apt 303 was empty", ["address:3993 E Zedwick Ln Apt 303"]),
+                       ("see zedwick.example/stay there", ["url:zedwick.example/stay"]), ("10 21 1951", ["id:10 21 1951"]), ("Invoice no.: 88213047", ["id:88213047"]),
+                       # guesses that something would explain
+                       ("Medicare Part D W844226117 pays", ["id:W844226117"]), ("He stays in room 7731904", ["id:7731904"]), ("Title no. 44178820 of his car", ["id:44178820"]), ("Prisoner 88204 in cell nine", ["id:88204"]), ("His card says 7731 904 482.", ["id:7731 904 482"]), ("Total 88204417 of his", ["id:88204417"]),
+                       # first names that are months and states, names in small letters, and another script
+                       ("He came with April Baker.", ["name:April Baker"]), ("He came with Virginia Hall.", ["name:Virginia Hall"]), ("In April the State of Virginia paid", []), ("sent from May June on", []), ("sent to Georgia, Virginia and others", []), ("he came with zbynka hroudova then", ["unknown:zbynka hroudova"])):
+        check(f"not explained: {text}", taken((30, 660, text)), want)
+    check("a court wants no words by themselves", brief(finds(save("court.pdf", pages(lines(*person, (30, 660, "The payment 6601482 of Quillfeather came")))), "--strict", "--profile", "court"))[-1:], ["id:6601482"])
+    plain = save("nobody.pdf", pages(lines((30, 700, "Tray 6601482 of Zedwick was full"))))
+    check("a page about nobody is searched too", brief(finds(plain, "--strict")), ["unknown:6601482", "unknown:Zedwick"])
+    check("and not without the option", finds(plain, "--sure", "low")["findings"], [])
+    # a file of many pages, and one whose second page names nobody
+    page = lines((30, 740, "Badge of Zedwick"), (30, 720, "No. 6601482"))
+    long = finds(save("strict-long.pdf", pages(*[page] * 25)), "--strict")["findings"]
+    check("every page of a long file", [n for n in range(1, 26) if not {"6601482", "Zedwick"} <= {w for f in long if f["page"] == n for w in f["value"].split()}], [])
+    # what stays, by reason, and nothing of it without the option
+    path = save("strict-kept.pdf", pages(lines(*person, (30, 660, "Paid 1,204.50 and 88.40 at 12:45 in 1998 by Grace Quillfeather Insurance Company, UMA"))))
+    kept = finds(path, "--strict")["kept"]
+    check("what stays and why", [(k["page"], [(g.get("numbers"), g.get("words"), g["kept_as"]) for g in k["groups"]]) for k in kept], [(1, [(3, None, "amounts, measures or times"), (1, None, "years"), (None, 1, "short forms")])])
+    check("each with its place", [g for k in kept for g in k["groups"] if len(g["boxes"]) != (g.get("numbers") or g.get("words"))], [])
+    check("only with the option", "kept" in finds(path), False)
+    rows = subprocess.run([BIN, "pii", str(path), "--strict"], capture_output=True, timeout=60).stdout.decode()
+    pin = finds(save("strict-pin.pdf", pages(lines(*person, (30, 660, "The PIN is 4417.")))), "--strict")["kept"]
+    check("a PIN is not said to be nobody's", [g["kept_as"] for k in pin for g in k["groups"] if g.get("numbers")], ["shorter than five figures"])
+    check("a line of type kept", [r.split("\t")[0] for r in rows.split("\n") if "\tkept\t" in r], ["page 1"])
+    # names that tags have for one another are no text
+    tree = [b"<< /Type /StructTreeRoot /K 5 0 R >>", b"<< /Type /StructElem /S /TD /P 4 0 R /ID (node00000035) /A << /O /Table /Headers [(node00000017)] >> /Alt (Tray of Zedwick) >>"]
+    found = finds(save("strict-tags.pdf", pages(lines(*person), extra=b"/StructTreeRoot 4 0 R", more=tree)), "--strict")["findings"]
+    check("tags", [f["value"] for f in found if f["in"] == "tags"], ["Zedwick"])
+    path = save("strict-in.pdf", pages(lines(*person, (30, 660, "Tray 6601482 of Zedwick, 1,204.50 due to the Department"))))
+    check("as it is without the option", [f["value"] for f in finds(path)["findings"]], ["Marisol Vandermeer", "03/14/1962", "219-09-9998"])
+    out = WORK / "strict-out.pdf"
+    r = subprocess.run([BIN, "redact", str(path), "--profile", "hipaa", "--strict", "-o", str(out), "--force"], capture_output=True, timeout=60)
+    text = subprocess.run([BIN, "text", str(out)], capture_output=True, timeout=60).stdout.decode()
+    check("redact takes the same", (r.returncode, [w for w in ("6601482", "Zedwick", "Vandermeer", "1,204.50", "Department", "Tray") if w in text]), (0, ["1,204.50", "Department", "Tray"]))
+
+
+def long_words() -> None:
+    """One word of many signs, or many short words in a row: the work grows with the letters and not with their square."""
+    for word, letters in (*((w, 400_000) for w in ("A-1", "AB-12", "DR.", "N.a.", "A#", "a/A/", "Dr. ", "N@a@", "aB.A.", "NV-", "A1-", "Mr-", "Mr - ", "Mr/A.", "Name: ", "Hello-", "Gr*", "To, ", "Date-", "H/")), ("Ms#Roe#", 390_000), ("Hello 1 ", 390_000)):
+        path = save("long-word.pdf", pages(lines((30, 740, "Patient Name: Marisol Vandermeer"), (30, 720, "SSN: 219-09-9998")) + b" BT /F1 .01 Tf 30 700 Td (" + (word * (letters // len(word))).encode() + b") Tj ET"))
+        start = time.monotonic()
+        code = subprocess.run([BIN, "pii", str(path), "--strict"], capture_output=True, timeout=120).returncode
+        check(f"{letters:,} letters of {word}", (code in (0, 6), time.monotonic() - start < 8), (True, True))
+
+
+# of so many surnames with a stroke or a comma between them, how many the ordinary list and the guesses had when these tests were written
+LISTS = {"/": {10: (0, 8), 24: (0, 22), 25: (0, 23), 26: (0, 24), 30: (0, 27), 60: (0, 56), 200: (0, 191)}, ",": {10: (2, 10), 24: (2, 24), 25: (2, 25), 26: (7, 26), 30: (4, 30), 60: (6, 60), 200: (16, 200)}}
+
+
+def long_lists() -> None:
+    """Names joined by a sign: however many they are, each is in a find, and a row that a title or a firm breaks goes on behind it."""
+    family = "Johnson Davis Garcia Wilson Moore Taylor Lopez Pettibone Ibarra Rodriguez Martinez Hernandez Gonzalez Perez Sanchez Ramirez Torres Nguyen Flores Rivera Gomez Diaz Reyes Morales Ortiz".split()
+    given = "Robert Linda James Patricia Michael Susan Karen Nancy Betty Helen Sandra Donna Carol Ruth Sharon".split()
+
+    def seen(row: str, *args: str) -> int:
+        width = b"/MediaBox [0 0 9000 792]"
+        found = finds(save("long-list.pdf", pages(lines(*((30, 740, "Patient Name: Marisol Vandermeer"), (30, 720, "SSN: 219-09-9998"), (30, 680, row))), page=width)), *args)["findings"]
+        have = collections.Counter(w for f in found for w in re.findall(r"[A-Za-z]+", f["value"]))
+        return sum(min(n, have[w]) for w, n in collections.Counter(re.findall(r"[A-Z][a-z]+", row.split(": ")[-1])).items())
+    for count in (10, 24, 25, 26, 30, 60, 200):
+        names = [family[i % len(family)] for i in range(count)]
+        pairs = [(given[i // 2 % len(given)] if i % 2 == 0 else family[i // 2 % len(family)]) for i in range(count)]
+        for label in ("Witnesses: ", ""):
+            check(f"{count} surnames with dashes, label {label!r}", seen(label + "-".join(names)), count)
+        check(f"{count} first names and surnames with dashes", seen("-".join(pairs)), count)
+        for sign in ("/", ","):
+            have = [seen("Witnesses: " + sign.join(names), *way) for way in ((), ("--sure", "low"))]
+            check(f"{count} surnames with {sign!r}, {have}", all(h >= least for h, least in zip(have, LISTS[sign][count])), True)
+    broken = "-".join(["Mr", *family[:9], "Clinic", "Dr", *family[9:], *family, "Jr", "Linda", *family])
+    check("a row with titles and a firm in it", seen(broken) >= 68, True)
+    check("a row of titles is no name", seen("Mr-" * 60), 0)
+
+
+def speakers() -> None:
+    """Names that the form of a line tells: in chats and transcripts, in rosters, over the lines of a passport, and behind numbered labels."""
+    def page(name: str, *rows):
+        return [v for v in brief(finds(save(f"{name}.pdf", pages(lines(*((30, 740 - 14 * i, t) for i, t in enumerate(rows))))))) if v.startswith(("name:", "minor:"))]
+    chat = page("chat", "[11/02/26, 10:19:38] Quillon Vexmoor: hi, this is quillon vexmoor", "[11/02/26, 11:11:20] Brisa: hello", "[11/02/26, 12:50:34] Quillon Vexmoor: yes", "[11/02/26, 13:17:23] Ottavian Zedwick: fine")
+    check("who speaks in a chat", [chat.count(f"name:{n}") for n in ("Quillon Vexmoor", "Brisa", "Ottavian Zedwick")], [2, 1, 1])
+    check("with a dash behind the time", page("chat2", "11/02/26, 10:19 AM - Quillon Vexmoor: hi", "11/02/26, 10:20 AM - Brisa: hello", "11/02/26, 10:22 AM - Quillon Vexmoor: yes"), ["name:Quillon Vexmoor", "name:Brisa", "name:Quillon Vexmoor"])
+    check("what a system says at a time", page("log", "11/02/26, 10:19:01 Warning: disk full", "11/02/26, 10:20:01 Notice: disk empty", "11/02/26, 10:21:01 System Error: disk gone", "11/02/26, 10:22:01 Backup Complete: yes"), [])
+    check("a hearing", [v for v in page("hearing", "THE WITNESS: I did.", "THE COURT: Sustained.", "Q. Did you?", "A. Yes.", "THE WITNESS: No.", "THE COURT: Go on.", "THE WITNESS: No.", "THE COURT: Good.") if "WITNESS" in v or "COURT" in v], [])
+    check("minutes", page("minutes", "Mary Johnson: I move to adjourn.", "Robert Davis: Second.", "Mary Johnson: All in favor.", "Mary Johnson: Done.").count("name:Mary Johnson"), 3)
+    check("a roster in two lines", page("roster", "Resident Room", "VEXMOOR 12A", "Quillon DOB 03/14/1961", "TALMOOR 12B", "Brisa DOB 09/02/1970"), ["name:VEXMOOR", "name:Quillon", "name:TALMOOR", "name:Brisa"])
+    check("the bearer of a passport", page("bearer", "Surname", "VEXMOOR", "P<USAVEXMOOR<<QUILLON<ANSELM<<<<<<<<<<<<<<<<", "Given names", "X448129007USA6103144M3101015<<<<<<<<<<<<<<04", "QUILLON ANSELM"), ["name:VEXMOOR", "name:QUILLON ANSELM"])
+    for label in ("Parent/Guardian 2", "Patient 2", "Witness #3", "Emergency contact 2"):
+        check(f"{label} and a name", brief(finds(save("second.pdf", pages(lines((30, 740, label), (200, 740, "Ottavian Zedwick"), (30, 700, "The rest of the page is plain."))))))[:1], ["name:Ottavian Zedwick"])
+
+
+def nothing_lost() -> None:
+    """On every page that these tests made and that has three finds of a person: each day and each number of five figures and more
+    stands in the list with --sure low."""
+    form = re.compile(r"(?<![\w.$,])(?:\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|[A-Z]{0,4}\d[\d-]{4,}[A-Z]{0,2})(?![\w%]|[.,]\d)")
+    lost, missed = [], []
+    for path in sorted(WORK.glob("*.pdf")):
+        # "OWNER-TAXID 270-278" says where a field stands in its record
+        if path.name == "fields-listed.pdf":
+            continue
+        out = subprocess.run([str(BIN), "pii", str(path), "--json", "--show", "--sure", "low"], capture_output=True, text=True).stdout
+        if not out.startswith("{"):
+            continue
+        found = json.loads(out)["findings"]
+        strict = json.loads(subprocess.run([str(BIN), "pii", str(path), "--json", "--show", "--strict"], capture_output=True, text=True).stdout)["findings"]
+        for page in {f["page"] for f in found if f["page"]}:
+            own = [f for f in found if f["page"] == page]
+            if sum(f["sure"] != "low" and f["type"] in ("ssn", "birth_date", "mrn", "health_plan", "driver_license", "medicaid", "medicare") for f in own) < 3:
+                continue
+            hard = " ".join("".join(c for c in f["value"] if c.isalnum()) for f in strict if f["page"] == page)
+            missed += [(path.name, f["value"]) for f in own if f["in"] == "page" and "".join(c for c in f["value"] if c.isalnum()) not in hard]
+            letters = " ".join("".join(c for c in f["value"] if c.isalnum()) for f in own)
+            text = subprocess.run([str(BIN), "text", str(path), "--pages", str(page)], capture_output=True, text=True).stdout
+            lost += [(path.name, v) for v in form.findall(text) if sum(c.isdigit() for c in v) >= 5 and "".join(c for c in v if c.isdigit()) not in letters and "".join(c for c in v if c.isalnum()) not in letters]
+    check("nothing is thrown away without a word", lost, [])
+    check("what is listed is listed with --strict too", missed, [])
+
+
 def documents() -> None:
     """Pages as people have them, and text that does not run level."""
     def page(name: str, *rows, **kw):
@@ -616,7 +812,7 @@ def documents() -> None:
     check("a number over three fields", [b["type"] + ":" + b["value"] for b in finds(path)["findings"] if b["in"] == "field"], ["ssn:219", "ssn:09", "ssn:9998", "name:Marisol Vandermeer"])
 
 
-for part in (layouts, profiles, elsewhere, names, documents, tables, looks, columns, halves, sentences, again, output, guesses, dumps, rows_and_boxes, exports_and_heads, types):
+for part in (layouts, profiles, elsewhere, names, documents, tables, looks, columns, halves, sentences, again, output, guesses, dumps, rows_and_boxes, exports_and_heads, types, refused, strict, long_words, long_lists, speakers, nothing_lost):
     part()
 print("\n".join("FAILED " + f for f in failures))
 print(f"{checks} checks, {len(failures)} failed")

@@ -59,12 +59,14 @@ pub const PII_MAC: u8 = 34
 pub const PII_TEXT: u8 = 35
 /// A number of somebody, nobody can tell which.
 pub const PII_ID: u8 = 36
-pub const PII_KINDS: u64 = 37
+/// What nothing explains, a number or words; only with `--strict`.
+pub const PII_UNKNOWN: u8 = 37
+pub const PII_KINDS: u64 = 38
 
 /// The names of the kinds, as `--types` takes them and JSON gives them.
-const PII_NAMES: [str; 37] = [
+const PII_NAMES: [str; 38] = [
     "ssn", "itin", "atin", "ein", "card", "account", "routing", "iban", "medicare", "medicaid", "health_plan", "mrn", "npi", "dea", "license", "driver_license", "passport", "green_card",
-    "visa", "mrz", "vin", "plate", "device", "birth_date", "date", "age", "name", "minor", "address", "phone", "fax", "email", "url", "ip", "mac", "text", "id",
+    "visa", "mrz", "vin", "plate", "device", "birth_date", "date", "age", "name", "minor", "address", "phone", "fax", "email", "url", "ip", "mac", "text", "id", "unknown",
 ]
 
 /// Other names that people try first, each with the kind it stands for.
@@ -76,9 +78,9 @@ const PII_ALIASES: [(str, u8); 34] = [
 ]
 
 /// Short words for a mark that stands where a value was: `[SSN]`.
-const PII_MARKS: [str; 37] = [
+const PII_MARKS: [str; 38] = [
     "SSN", "ITIN", "ATIN", "EIN", "CARD", "ACCOUNT", "ROUTING", "IBAN", "MEDICARE", "MEDICAID", "PLAN", "MRN", "NPI", "DEA", "LICENSE", "LICENSE", "PASSPORT", "IMMIGRATION",
-    "VISA", "DOCUMENT", "VIN", "PLATE", "DEVICE", "BIRTH DATE", "DATE", "AGE", "NAME", "NAME", "ADDRESS", "PHONE", "FAX", "EMAIL", "URL", "IP", "MAC", "TEXT", "ID",
+    "VISA", "DOCUMENT", "VIN", "PLATE", "DEVICE", "BIRTH DATE", "DATE", "AGE", "NAME", "NAME", "ADDRESS", "PHONE", "FAX", "EMAIL", "URL", "IP", "MAC", "TEXT", "ID", "UNKNOWN",
 ]
 
 pub fn kind_name(kind: u8) -> str {
@@ -135,7 +137,7 @@ pub fn profile_takes(profile: u8, kind: u8) -> bool {
         return true
     }
     // what is read by a machine at the foot of a passport holds a birth date, and a number that nobody knows can be any of them
-    kind <= PII_ACCOUNT || kind == PII_IBAN || kind == PII_BIRTH || kind == PII_MINOR || kind == PII_MRZ || kind == PII_TEXT || kind == PII_ID
+    kind <= PII_ACCOUNT || kind == PII_IBAN || kind == PII_BIRTH || kind == PII_MINOR || kind == PII_MRZ || kind == PII_TEXT || kind == PII_ID || kind == PII_UNKNOWN
 }
 
 /// What a profile lets stand of a value.
@@ -190,6 +192,8 @@ pub struct PiiQuery {
     asked: bool = false
     /// What is less sure than this is found, and left as it is by the caller.
     kept: u8 = SURE_LOW
+    /// `--strict`: the search for guesses, and all that nothing explains.
+    strict: bool = false
     /// For `pii_trace`: what became of each candidate is written down.
     trace: bool = false
     /// `--keep-last`: how many digits or letters at the end of a number stay, instead of what the profile says.
@@ -299,6 +303,11 @@ pub fn PiiQuery.wants(q: PiiQuery, kind: u8) -> bool {
     if q.types.len() > 0 { q.types[kind.to_u64()] } else { profile_takes(q.profile, kind) }
 }
 
+/// Whether guesses are asked for on all pages. `redact` finds all and leaves what is less sure than `kept`, which is no wish for them.
+pub fn PiiQuery.wants_guesses(q: PiiQuery) -> bool {
+    q.strict || std.num.max(q.least, q.kept) == SURE_LOW
+}
+
 // ---- Finds ----
 
 pub const IN_PAGE: u8 = 0
@@ -353,6 +362,8 @@ pub struct Finding {
     repeats: bool = false
     /// A name that may go on beside it.
     partly: bool = false
+    /// Of no known type, and it can be one of those that are asked for.
+    maybe: bool = false
     /// As sure as is asked for on its page.
     taken: bool = true
 }
@@ -374,6 +385,14 @@ pub struct Findings {
     unread: Vec<UnreadPlace> = []
     /// Where something may be missing.
     look: Vec<LookPlace> = []
+    /// Pages with only a few places of that kind.
+    few: Vec<LookPlace> = []
+    /// With `--strict`: what stays on the pages, by reason.
+    kept: Vec<KeptPage> = []
+    /// Columns of numbers of persons of which nobody can tell what they are, with their pages.
+    columns: Vec<(u64, IdColumn)> = []
+    /// The file has many pages and no sure number of a person: only pages that are about persons by themselves were searched to the end.
+    report: bool = false
     /// Finds below the wanted sureness.
     unsure: u64 = 0
     /// What to say about the pages, and what is wrong with the file.

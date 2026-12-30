@@ -66,6 +66,52 @@ priv fn push_part(mut out: std.bytes.Bytes, found: Findings, only: Option<u64>, 
         first = false
         push_look(mut out, l)
     }
+    say(mut out, "],\"look_few\":[")
+    first = true
+    for l in found.few {
+        if only is .Some(page) && l.page != page {
+            continue
+        }
+        say(mut out, if first { "" } else { "," })
+        first = false
+        push_look(mut out, l)
+    }
+    // only --strict has them
+    if found.kept.len() > 0 {
+        say(mut out, "],\"kept\":[")
+        first = true
+        for k in found.kept {
+            if only is .Some(page) && k.page != page {
+                continue
+            }
+            say(mut out, if first { "" } else { "," })
+            first = false
+            push_kept(mut out, k)
+        }
+    }
+    say(mut out, "],\"columns\":[")
+    first = true
+    for c in found.columns {
+        if only is .Some(page) && c.0 != page {
+            continue
+        }
+        say(mut out, if first { "" } else { "," })
+        first = false
+        push_column(mut out, c.0, c.1)
+    }
+    say(mut out, "]")
+}
+
+/// All that is wrong, where it is more than the one thing that `error` says.
+priv fn push_errors(mut out: std.bytes.Bytes, problems: Vec<PdfError>) {
+    if problems.len() < 2 {
+        return
+    }
+    say(mut out, ",\"errors\":[")
+    for i in 0..problems.len() {
+        say(mut out, if i > 0 { "," } else { "" })
+        json_error(mut out, problems[i])
+    }
     say(mut out, "]")
 }
 
@@ -182,6 +228,7 @@ pub fn run_pii(mut doc: Document, tree: PageTree, pages: Vec<u64>, o: Options, j
         if problems.len() > 0 {
             say(mut chunk.out, ",\"error\":")
             json_error(mut chunk.out, problems[0])
+            push_errors(mut chunk.out, problems)
         }
         say(mut chunk.out, "}\n")
     } else if o.format == FORMAT_JSONL {
@@ -194,6 +241,16 @@ pub fn run_pii(mut doc: Document, tree: PageTree, pages: Vec<u64>, o: Options, j
             push_page_number(mut chunk.out, page)
             say(mut chunk.out, ",\"result\":{")
             push_part(mut chunk.out, found, .Some(page), o.show)
+            // what is true of the whole file stands in the record that is of no page
+            if page == NO_PAGE {
+                say(mut chunk.out, ",\"profile\":\"")
+                say(mut chunk.out, profile_name(o.pii.profile))
+                say(mut chunk.out, "\",\"sha256\":\"")
+                say(mut chunk.out, hex_text(std.crypto.sha256(doc.data.view_of())))
+                say(mut chunk.out, "\",\"less_sure\":")
+                say_number(mut chunk.out, found.unsure)
+                push_errors(mut chunk.out, problems)
+            }
             say(mut chunk.out, "},\"error\":")
             if page == NO_PAGE && problems.len() > 0 {
                 json_error(mut chunk.out, problems[0])
@@ -215,6 +272,12 @@ pub fn run_pii(mut doc: Document, tree: PageTree, pages: Vec<u64>, o: Options, j
         for l in found.look {
             push_row(mut chunk.out, job, l.page, IN_PAGE, "look", "", "", look_words(l))
         }
+        for k in found.kept {
+            push_row(mut chunk.out, job, k.page, IN_PAGE, "kept", "", "", kept_words(k))
+        }
+        for c in found.columns {
+            push_row(mut chunk.out, job, c.0, IN_PAGE, "column", "", "", column_words(c.1))
+        }
     }
     found.said.print(job, mut chunk.err)
     for e in problems {
@@ -224,6 +287,12 @@ pub fn run_pii(mut doc: Document, tree: PageTree, pages: Vec<u64>, o: Options, j
         message_line(mut chunk.err, job, "warning", "", sign_words(found.unseen.unread.signs, found.unseen.unread.signs_on))
     }
     tell_listed(mut chunk.err, job, texts)
+    if found.few.len() > 0 {
+        message_line(mut chunk.err, job, "note", "", "${few_words(found)}; look_few in --json says where")
+    }
+    if found.report {
+        message_line(mut chunk.err, job, "note", "", REPORT_WORDS)
+    }
     if found.unsure > 0 {
         let n = found.unsure
         message_line(mut chunk.err, job, "note", "", if n == 1 { "1 less sure find was left out; --sure low shows it" } else { "$n less sure finds were left out; --sure low shows them" })

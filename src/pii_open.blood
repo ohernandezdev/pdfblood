@@ -4,11 +4,21 @@
 namespace pdfblood
 
 /// Of one page.
-const MOST_OPEN: u64 = 5000
+pub const MOST_OPEN: u64 = 20_000
 
 /// Kinds of labels that a paper about people has.
 priv fn asks_for_person(kind: u8) -> bool {
     kind == PII_SSN || kind == PII_ITIN || kind == PII_BIRTH || kind == PII_MRN || kind == PII_HEALTH_PLAN || kind == PII_MEDICARE || kind == PII_MEDICAID || kind == PII_DRIVER || kind == PII_PASSPORT || kind == PII_VISA || kind == PII_GREEN_CARD || kind == PII_MINOR
+}
+
+/// Whether a page has a clear label for a person or for what only a person has.
+pub fn PiiPage.asks_for_somebody(p: PiiPage) -> bool {
+    for l in p.sheets[0].labels {
+        if l.strength == LABEL_STRONG && (asks_for_person(l.kind) || l.kind == PII_NAME) {
+            return true
+        }
+    }
+    false
 }
 
 /// Names on a page from which on it is a list of people.
@@ -27,6 +37,11 @@ pub fn PiiPage.is_of_patients(p: PiiPage, x: PiiLexicon, hits: Vec<PiiHit>) -> b
 
 /// The signs below of a page about persons whose numbers are all theirs.
 pub const SIGNS_OF_PATIENTS: u8 = 67
+
+/// Whether a page of a long report is about persons by itself: more than names and places, of which every book is full.
+pub fn PiiPage.stands_out(p: PiiPage, x: PiiLexicon, hits: Vec<PiiHit>) -> bool {
+    p.signs_of_persons(x, hits) & SIGNS_OF_PATIENTS != 0
+}
 
 /// What says that a page is about people, as bits: 1 finds that only people have, 2 heads for two such things, 4 one of them beside a
 /// name or an address, 8 a list of names, 16 other sure finds, 32 heads for a name and an address or the like,
@@ -151,10 +166,23 @@ priv fn PiiSheet.open_number(s: PiiSheet, k: u64) -> u64 {
     let after = s.t.byte_at(end)
     // 1,204.50 and 12:45 and 3.5 %
     let long = first.to - first.from > 4
-    if (after == '.' || after == ',' && !long || after == ':' || after == '/') && is_digit(s.t.byte_at(end + 1)) || after == '%' {
+    if (after == '.' || after == ',' && !long || after == ':' || after == '/' && !long) && is_digit(s.t.byte_at(end + 1)) || after == '%' {
         return 0
     }
     if digits + letters > 34 || letters == 0 && digits < 5 || letters > 0 && (digits < 3 || digits + letters < 5) { 0 } else { j }
+}
+
+/// Whether a value can begin at a place: after a blank, a comma, a code with its stroke ("BKG/26-10578", "I-41633441"), and after a
+/// day with a dash ("12/01/2026-12/31/2026").
+priv fn PiiSheet.begins_open(s: PiiSheet, from: u64) -> bool {
+    if s.t.clear_before(from) || s.t.norm[from - 1] == ',' {
+        return true
+    }
+    let sign = s.t.norm[from - 1]
+    // the word that ends right before the sign
+    let k = s.token_at(from)
+    let before = k > 0 && s.tok(k - 1).to.to_u64() == from - 1 && s.tok(k - 1).form & TOKEN_DIGITS == 0
+    (sign == '/' || sign == '-' || sign == '_') && before || sign == '/' && s.codes || sign == '-' && is_digit(s.t.byte_at(from)) && is_digit(s.t.byte_at(from + 1)) && s.t.byte_at(from + 2) == '/'
 }
 
 /// Whether a word looks like a name: one that a list has and that is no word of this file or of forms.
@@ -299,9 +327,10 @@ priv fn PiiSheet.is_of_papers(s: PiiSheet) -> bool {
 }
 
 /// Adds what is left of a page. `strong`: more than heads say that it is about people. `taken` has the letters that a find or a label for something else has already.
-pub fn PiiPage.open_values(p: PiiPage, x: PiiLexicon, carried: Carried, strong: bool, mut taken: Vec<u8>) -> Vec<PiiHit> {
+pub fn PiiPage.open_values(p: PiiPage, x: PiiLexicon, carried: Carried, strong: bool, sure: bool, mut taken: Vec<u8>) -> Vec<PiiHit> {
     let s: PiiSheet = p.sheets[0]
-    let papers = s.is_of_papers()
+    // a list of literature with sure finds of a person is still a paper about one
+    let papers = !sure && s.is_of_papers()
     let out: Vec<PiiHit> = []
     let k: u64 = 0
     while k < s.own && out.len() < MOST_OPEN {
@@ -315,7 +344,7 @@ pub fn PiiPage.open_values(p: PiiPage, x: PiiLexicon, carried: Carried, strong: 
         let kind: u8 = PII_ID
         let rule: u8 = 1
         let last = k + 1
-        if (s.t.clear_before(from) || s.t.norm[from - 1] == ',') && (w.form & TOKEN_DIGITS != 0 || x.has(T_MONTH, w.hash)) {
+        if s.begins_open(from) && (w.form & TOKEN_DIGITS != 0 || x.has(T_MONTH, w.hash)) {
             let day = s.day_by_form(x, k)
             // with a stroke or a month in letters it is a day whatever stands beside it
             if day == 0 && x.date(s.t, from, false) is .Some(d) {
@@ -343,7 +372,7 @@ pub fn PiiPage.open_values(p: PiiPage, x: PiiLexicon, carried: Carried, strong: 
             rule = 3
             last = k + 3
         }
-        if end == 0 && (w.form & TOKEN_DIGITS != 0 || s.t.byte_at(w.to.to_u64()) == '-') && (s.t.clear_before(from) || s.t.norm[from - 1] == ',' && w.to - w.from > 4) {
+        if end == 0 && (w.form & TOKEN_DIGITS != 0 || s.t.byte_at(w.to.to_u64()) == '-') && (s.begins_open(from) && (s.t.norm[std.num.max(from, 1) - 1] != ',' || s.t.clear_before(from) || w.to - w.from > 4)) {
             let j = s.open_number(k)
             if j > 0 {
                 last = j
@@ -410,7 +439,7 @@ pub fn PiiPage.open_values(p: PiiPage, x: PiiLexicon, carried: Carried, strong: 
             }
         }
         if end > 0 && is_untaken(taken, from, end) {
-            add_hit(mut out, PiiHit { from: from.to_u32(), to: end.to_u32(), kind, sure: SURE_LOW, how: 0, phrase: NO_PHRASE, rule })
+            add_hit(mut out, PiiHit { from: from.to_u32(), to: end.to_u32(), kind, sure: SURE_LOW, how: 0, phrase: NO_PHRASE, rule, doubt: if s.t.clear_before(from) || s.t.norm[from - 1] == ',' { DOUBT_NONE } else { DOUBT_GLUED } })
             for i in from..end {
                 taken[i] = 1
             }

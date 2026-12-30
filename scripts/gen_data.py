@@ -803,6 +803,7 @@ def main() -> None:
         ("Unicode data: normalisation tables, character properties, variants of ideographs, radicals, and tables inside the Blood standard library (Unicode License V3)", unicode_license),
         ("WHATWG: named character references and character encodings (HTML and Encoding standards)", (ROOT / "third_party" / "whatwg.txt").read_text()),
         ("Names of people: United States Census Bureau and New York City", (ROOT / "third_party" / "census.txt").read_text()),
+        ("Words of the language: Code of Federal Regulations and National Drug Code Directory", (ROOT / "third_party" / "words.txt").read_text()),
         ("Blood standard library", (ROOT / "third_party" / "blood.txt").read_text()),
         ("musl, linked into the static Linux binaries", (ROOT / "third_party" / "musl.txt").read_text()),
     ])
