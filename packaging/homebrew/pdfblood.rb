@@ -1,6 +1,6 @@
 class Pdfblood < Formula
   desc "Read, edit and make PDFs: text, tables, Markdown, forms, HTML to PDF"
-  homepage "https://github.com/ohernandezdev/pdfblood"
+  homepage "https://pdfblood.com"
   version "@VERSION@"
   license "MIT"
 

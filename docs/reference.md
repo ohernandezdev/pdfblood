@@ -289,7 +289,9 @@ what its columns and rows are:
 - What lies wholly beyond the edges of the page is not looked at; `text` still gives it.
 
 `--strategy lines` finds only what rules enclose, and `lines_strict`, `text` and `explicit` work as in pdfplumber, as
-do `vertical_strategy` and `horizontal_strategy` with `--set`. A page with more rules, words or cells than `auto` can
+do `vertical_strategy` and `horizontal_strategy` with `--set`. Without `--compat pdfplumber` a boundary that `text`
+would draw through a word is dropped, and one that would cut cells of several words goes to where the longest begins,
+unless half the page is prose. A page with more rules, words or cells than `auto` can
 weigh in bounded time is read with `lines`.
 
 Rules of thumb do not read meaning. On 56 pages with tables from price lists, accounts, policies, forms and public
@@ -770,7 +772,7 @@ dates that no rule knows stay, or went as guesses, and those with a scan or a pi
 - The rest of a line closes up behind the mark, so that the gap does not tell how long the text was. `--keep-places` moves nothing, and the mark then shows the width.
 - The information about the document and the tags for accessibility are always left out.
 
-Known faults of 0.5.0: status 6 comes often, also for lists of ordinary terms, whose words are read as
+Known faults of 0.5.1: status 6 comes often, also for lists of ordinary terms, whose words are read as
 names, and a short number can lead to a refusal when the file has the same figures as a measure. In some files a blank between two words of a line that was set anew is lost to the eye.
 
 To choose by hand, let `pii` make a list, take lines out of it, and give it back. The list has places, not values:
@@ -1131,7 +1133,7 @@ the status is 4, the message names the page, and nothing is written; an older fi
 
 Both write the file anew as `rotate` does, take several files and directories, and refuse signed files without `--break-signatures`. When one of the three commands is ended (Ctrl+C) before it has said
 that the new file is there, there is none. A new file that has taken the place of an older one by then (`--force`) stays, for a whole file is better than none, and so do those of several files that were
-complete. `--json` gives `input`, `output`, `pages`, `bytes_before`, `bytes` and `notes`, `replaced` as below, and `output_mark`. A file that is encrypted already and needs a password has to be decrypted first:
+complete. Whoever ends the working process by force in the very instant in which the new file gets its name may find it there whole, and then the message says so. `--json` gives `input`, `output`, `pages`, `bytes_before`, `bytes` and `notes`, `replaced` as below, and `output_mark`. A file that is encrypted already and needs a password has to be decrypted first:
 `pdfblood decrypt a.pdf -o - | pdfblood encrypt - -o b.pdf --password-file new.txt`.
 
 ## from-html

@@ -103,6 +103,7 @@ if [ -z "$trusted" ]; then
   fi
   mapfile -t files < <(printf '%s' "$npm_files")
   for file in ${files[@]+"${files[@]}"}; do
+    [ -n "$dry" ] || [[ $file != */npm/pdfblood-[0-9]* ]] || python3 -I scripts/package_files.py wait "$release" 1200 || stop "Run this again to go on from here"
     run npm publish "$file" --access public || stop "npm did not take ${file##*/}. Run this again to go on from here"
   done
 

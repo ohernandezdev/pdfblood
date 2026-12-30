@@ -112,24 +112,24 @@ Measured on 28 December 2026, pdfblood at `9c1d077`, against qpdf 12.4.4, pypdf 
 <!-- numbers: speed-full -->
 | | | 364 pages | Peak memory | On disk | Pages per second | Version |
 |---|---|---|---|---|---|---|
-| Plain text | pdfblood | **0.25 s** | **16 MB** | **7.7 MB** | 1444 | 0.2.0 |
-|  | PyMuPDF | 0.61 s | 64 MB | 257 MB | 593 | 2.3 |
-|  | pdftotext | 0.78 s | 22 MB | part of Poppler | 467 | 26.01.0 |
+| Plain text | pdfblood | **0.23 s** | 22 MB | **11 MB** | 1590 | 0.5.1 |
+|  | PyMuPDF | 0.55 s | 64 MB | 263 MB | 661 | 2.3 |
+|  | pdftotext | 0.69 s | **22 MB** | part of Poppler | 529 | 26.01.0 |
 |  | pdfplumber | 13 s | 124 MB | 56 MB | 27 | 0.11.11 |
-| Tables | pdfblood | **0.31 s** | **17 MB** | **7.7 MB** | 1170 | 0.2.0 |
+| Tables | pdfblood | **0.29 s** | **22 MB** | **11 MB** | 1251 | 0.5.1 |
 |  | pdfplumber | 14 s | 140 MB | 56 MB | 27 | 0.11.11 |
-| Markdown with tables | pdfblood | **0.44 s** | **19 MB** | **7.7 MB** | 837 | 0.2.0 |
-|  | opendataloader | 9.6 s | 1298 MB | 25 MB and Java | 38 | 2.7.0 |
-|  | MarkItDown | 15 s | 192 MB | 192 MB | 25 | 0.1.10 |
+| Markdown with tables | pdfblood | **0.40 s** | **26 MB** | **11 MB** | 922 | 0.5.1 |
+|  | opendataloader | 7.8 s | 715 MB | 25 MB and Java | 46 | 2.7.0 |
+|  | MarkItDown | 15 s | 189 MB | 198 MB | 25 | 0.1.10 |
 |  | PyMuPDF4LLM | 51 s | 431 MB | 257 MB | 7 | 2.3 |
 <!-- end -->
 
 <!-- numbers: load -->
-In the rounds of 2026-12-28 other programs kept 1.9 of the 16 threads busy in the median and 3.9 at most; the load of the system was 4.1 to 6.4. 21 rounds with more were repeated. Those of MarkItDown (markdown), PyMuPDF4LLM (markdown), opendataloader (markdown), pdfplumber (tables), pdfplumber (text) are from 2026-12-27, from the same computer when it was idle.
+In the rounds of 2026-12-30 other programs kept 1.2 of the 16 threads busy in the median and 2.0 at most; the load of the system was 3.7 to 24.6. 55 rounds with more were repeated. Those of PyMuPDF4LLM (markdown), pdfplumber (tables), pdfplumber (text) are from 2026-12-27, from the same computer when it was idle.
 <!-- end -->
 
 <!-- numbers: conditions -->
-17 public PDFs, 364 pages, one process per file, medians of 3 to 10 runs, AMD Ryzen 7 9800X3D 8-Core Processor, 2026-12-27 and 2026-12-28, pdfblood at `9c1d077`.
+17 public PDFs, 364 pages, one process per file, medians of 3 to 10 runs, AMD Ryzen 7 9800X3D 8-Core Processor, 2026-12-27 and 2026-12-30, pdfblood at `b243634`.
 <!-- end -->
 
 Editing and pictures, on the same files:
@@ -137,21 +137,21 @@ Editing and pictures, on the same files:
 <!-- numbers: written-full -->
 | | | Time | Peak memory | Files written | Size of them | Version |
 |---|---|---|---|---|---|---|
-| Merge into one | pdfblood | **64 ms** | **15 MB** | 1 | 15 MB | 0.2.0 |
-|  | qpdf | 345 ms | 93 MB | 1 | 16 MB | 12.4.4 |
-|  | pdf-lib | 937 ms | 267 MB | 1 | 15 MB | 1.17.1 |
-|  | pypdf | 1.27 s | 135 MB | 1 | 16 MB | 7.4.2 |
-| Split into pages | pdfblood | **157 ms** | **16 MB** | 364 | 40 MB | 0.2.0 |
-|  | qpdf | 391 ms | 32 MB | 364 | 43 MB | 12.4.4 |
-|  | pdf-lib | 1.65 s | 155 MB | 364 | 43 MB | 1.17.1 |
-|  | pypdf | 2.6 s | 57 MB | 364 | 48 MB | 7.4.2 |
-| Turn all pages | pdfblood | **82 ms** | **12 MB** | 17 | 15 MB | 0.2.0 |
-|  | qpdf | 387 ms | 27 MB | 17 | 16 MB | 12.4.4 |
-|  | pdf-lib | 1.20 s | 159 MB | 17 | 16 MB | 1.17.1 |
-|  | pypdf | 2.0 s | 70 MB | 17 | 18 MB | 7.4.2 |
-| Pictures | pdfblood | **541 ms** | 56 MB | 106 | 11 MB | 0.2.0 |
-|  | PyMuPDF | 1.11 s | 114 MB | 134 | 9.5 MB | 2.3 |
-|  | pdfimages | 3.3 s | **21 MB** | 579 | 7.8 MB | 26.01.0 |
+| Merge into one | pdfblood | **54 ms** | **21 MB** | 1 | 15 MB | 0.5.1 |
+|  | qpdf | 255 ms | 93 MB | 1 | 16 MB | 12.4.4 |
+|  | pdf-lib | 838 ms | 268 MB | 1 | 15 MB | 1.17.1 |
+|  | pypdf | 1.05 s | 136 MB | 1 | 16 MB | 7.4.2 |
+| Split into pages | pdfblood | **141 ms** | **21 MB** | 364 | 40 MB | 0.5.1 |
+|  | qpdf | 334 ms | 32 MB | 364 | 43 MB | 12.4.4 |
+|  | pdf-lib | 1.39 s | 155 MB | 364 | 43 MB | 1.17.1 |
+|  | pypdf | 2.3 s | 57 MB | 364 | 48 MB | 7.4.2 |
+| Turn all pages | pdfblood | **75 ms** | **17 MB** | 17 | 15 MB | 0.5.1 |
+|  | qpdf | 324 ms | 27 MB | 17 | 16 MB | 12.4.4 |
+|  | pdf-lib | 1.02 s | 158 MB | 17 | 16 MB | 1.17.1 |
+|  | pypdf | 1.78 s | 71 MB | 17 | 18 MB | 7.4.2 |
+| Pictures | pdfblood | **480 ms** | 60 MB | 106 | 11 MB | 0.5.1 |
+|  | PyMuPDF | 992 ms | 114 MB | 134 | 9.5 MB | 2.3 |
+|  | pdfimages | 3.1 s | **21 MB** | 579 | 7.8 MB | 26.01.0 |
 <!-- end -->
 
 - **Files**: `benchmark/files.txt` lists them with address and digest. They were picked by one rule, not by their results:
@@ -165,7 +165,7 @@ Editing and pictures, on the same files:
 - **Pictures**: all that the pages of a file show, written to a folder: `pdfblood images`, `pdfimages -all`, and in PyMuPDF
   `extract_image`. They do not write the same number of files. pdfblood writes each picture once, with its mask in it;
   PyMuPDF each object once, without its mask; pdfimages a picture again each time it is drawn, and masks by themselves.
-- **Memory**: the most that any of the files needed, all processes of the tool added up.
+- **Memory**: the most that any of the files needed, all processes of the tool added up. pdfblood has two, and what both have loaded of the program itself, which they share, is counted in each.
 - **On disk**: the pdfblood binary, at the version of the row (0.5.0 has 11.1 MB); for the Python tools all that `pip install` brings, without Python itself. For
   opendataloader Java comes on top.
 - **Settings**: defaults, one file at a time. OCR is off in PyMuPDF4LLM and picture output in opendataloader, which makes
@@ -173,8 +173,10 @@ Editing and pictures, on the same files:
   for the size of the output. A tool may use several threads for one file; pdfblood uses one.
 - **Computer**: one process at a time, the tools by turns: in each round every tool goes over all files once, the native ones
   twice. A round in which other programs were too busy is repeated. `benchmark/results.json` notes for each round how
-  many threads they used, and the load of the system. The slow readers were not measured again on the second day. pdftotext and
-  PyMuPDF, which were, took a little longer on it than on the first, so mixing the two days does not favour pdfblood.
+  many threads they used, and the load of the system. pdfplumber and PyMuPDF4LLM, which take
+  longest, were measured on the first day only. The others that were measured on both days took 2 to 26 % less on the second, so those two would do a little better today
+  than the tables say.
+- **Java**: opendataloader takes as much memory as Java gives it, which goes by what there is: 8 GB on the last day.
 - The numbers say nothing about scans, or about files of hundreds of pages.
 
 To run it (Linux, with [uv](https://docs.astral.sh/uv/); Java for opendataloader, npm for pdf-lib, and qpdf and Poppler if you want them in it):
