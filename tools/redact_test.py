@@ -1246,6 +1246,15 @@ def test_cases_of_letters():
     both_ways("cases of letters: centred", ["Quillon Vexmoor"], ("Quillon", "Vexmoor"), ("deceased",))
 
 
+def test_columns_under_a_figure():
+    """Two columns that stand close, with the words of a figure over both of them a few lines above: a name goes on in the next line of its own column."""
+    words = [(56, 712 - 11 * k, 9, t) for k, t in enumerate(("Figure 2. The error of the median for all that was asked of the clerks of the harbour in that year, by the month in", "which they were asked and by the size of the papers, as far as those were kept and could be read by anybody at", "all; the lines are those of the two offices, and what was lost is not shown here but in the table that follows it"))]
+    left = [(56, 670 - 12 * k, 10, t) for k, t in enumerate(("and a paper was read to all who sat there so", "that nobody could say later what had been said", "of it by the clerk of the harbour on that same", "day, as far as it is known to those who were at"))]
+    right = [(280, 670 - 12 * k, 10, t) for k, t in enumerate(("then, but for the word of the clerk called Quillon", "Vexmoor and of all the others who had been sent", "to see it, nothing was ever heard again from the", "people who had asked for the paper to be read"))]
+    paper(words + left + right)
+    both_ways("columns under a figure", ["Quillon Vexmoor"], ("Quillon", "Vexmoor"), ("Figure 2", "had been sent"))
+
+
 def test_forms_side_by_side():
     """Forms of two people beside each other: the parts of one go, and those of two others stay and are told."""
     row = lambda y, *cells: [(56 + 244 * k, y, 10, t) for k, t in enumerate(cells)]
