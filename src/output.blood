@@ -330,15 +330,28 @@ pub linear struct OutputFile {
     held: Vec<u8>
 }
 
-pub fn OutputFile.create(place: Destination) -> OutputFile needs { std.sys.Fs } fails { PdfError } {
+pub fn OutputFile.create(place: Destination) -> OutputFile needs { Processes, std.sys.Fs } fails { PdfError } {
     let copy = place.clone()
     if place.stdout {
         return OutputFile { fd: .None, place: copy, problem: .None, written: 0, held: [] }
     }
-    let opened = try std.sys.Fs.open_mode_os(reachable(if place.direct { place.target } else { place.temporary }), if place.direct { std.sys.OpenHow.WriteOnly } else { std.sys.OpenHow.CreateNew }, place.mode & ~place.masked)
-    match move opened {
-        .Ok(fd) => OutputFile { fd: .Some(move fd), place: copy, problem: .None, written: 0, held: [] }
-        .Err(e) => fail write_problem(shown_path(place.target), e.kind)
+    loop (k: u32 = 0) {
+        let opened = try std.sys.Fs.open_mode_os(reachable(if place.direct { place.target } else { place.temporary }), if place.direct { std.sys.OpenHow.WriteOnly } else { std.sys.OpenHow.CreateNew }, place.mode & ~place.masked)
+        match move opened {
+            .Ok(fd) => {
+                break OutputFile { fd: .Some(move fd), place: copy, problem: .None, written: 0, held: [] }
+            }
+            .Err(e) => {
+                // The temporary name is ours alone. macOS was seen to have it still, about once in a thousand splits into 150 parts, after the
+                // part before had been given its own name
+                if !(e.kind is .Exists) || place.direct || k > 8 {
+                    fail write_problem(shown_path(place.target), e.kind)
+                }
+                sweep_file(place.temporary)
+                pause(1u32 << k)
+                continue(k + 1)
+            }
+        }
     }
 }
 
