@@ -1317,6 +1317,8 @@ def test_same_name():
         both_ways(f"same name, told: {line}", given, (f"1 {given[0]}",), (), 6 if words else 0, words or b"")
     paper([(72, 740 - 40 * k, 11, t) for k, t in enumerate(("Surname: Vexmoor", "Date of birth: 03/14/1961", "Address: 12 Larkspur Lane", "Sex: M", "Country: none", "Forename(s): Harold"))])
     both_ways("same name, told: rows between labels", both[:1], (), ("Vexmoor", "Harold"), 6, near)
+    paper([(72, 740, 11, "Seen: Harold Vexmoor."), (72, 700, 11, "Mr. Vexmoor&Talmoor Ltd")])
+    both_ways("same name: a firm of two", both[:1], ("Vexmoor",), ("Talmoor Ltd",))
     # somebody else, and words of the language
     for given, line in ((both[:1], "Brisa Vexmoor came"), (both[:1], "Vexmoor, Brisa came"), (both[:1], "B. Vexmoor came"), (["Will Grant"], "the clinic does grant this, and a grant is paid"), (["Jan Smith"], "Jane Smith came"), (both[1:], "Harold and Ann Talmoor")):
         paper([(72, 740, 11, f"1 {given[0]} 2"), (72, 700, 11, line)])
