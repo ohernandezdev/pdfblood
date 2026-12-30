@@ -125,6 +125,7 @@ The names of elements, attributes, properties and words have fixed numbers in `s
 
 `src/archive.blood` has what PDF/A adds to a file: the profile for sRGB, which is made from the numbers of the standard, the metadata, the files inside, and the limits that a page can break.
 What the painter finds against the standard goes into `Painter.lacks` with its page and line, and then nothing is written: no file claims what it does not keep.
+`src/edit_claims.blood` sees to the same when `merge`, `pages` and `split` make a new file of such ones.
 
 `src/xml.blood` reads XML, `src/invoice.blood` an invoice with the rules that it is held to, and `src/invoice_page.blood` looks for its figures on the page. A rule goes in when it is published and sure, under its own name.
 Try a new one beside the validation files of EN 16931 that the European Commission publishes, on good invoices and on ones made wrong by chance: where only one of the two speaks, look why.

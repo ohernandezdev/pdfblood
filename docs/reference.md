@@ -508,7 +508,8 @@ a directory. Nothing is opened or run.
 
 Outside, a file has the letters, figures, `-` and `.` of its own name, and `_` for everything else; folders in the name do not count, and a second file of the same name gets `-2`.
 Files that are there already are replaced only with `--force`. `--json` gives `name` (as the PDF has it), `type`, `relation`, `description`, `invoice` (the profile, when it is an electronic
-invoice that pdfblood reads), `path`, `page` (`null` for the whole document), `bytes` and `whole` (`false` when it is damaged; the status is then 6).
+invoice that pdfblood reads), `path`, `page` (`null` for the whole document), `bytes` and `whole` (`false` when it is damaged, or when the PDF names it and its data is missing;
+the status is then 6). At most 100,000 files are listed; a warning says when there are more.
 
 ## form
 
@@ -997,8 +998,9 @@ holds for the whole output; a note names the other files in which a field looks 
 metadata, language and viewer settings are those of the first file. Tags for accessibility stay when all pages of a
 document are there, in a merged file too.
 
-The metadata may claim PDF/A or PDF/UA. When the claim no longer holds, because tags are left out or a file without that claim
-is added, a note says so; the metadata is not changed.
+The metadata may claim PDF/A or PDF/UA, or say that the file is an electronic invoice. What is known to be false afterwards goes out of the metadata, with a note: PDF/UA when tags are left out, and then a PDF/A-3a
+claims 3u; PDF/A-2 when files are added that it does not allow; the invoice when its XML is left out or a second invoice is added. What may be false, because a file without that claim is added, stays, and a note says so.
+Files inside that belong to the document stay so (`/AF`).
 
 Bookmarks and named destinations that lead to none of the pages taken are left out with those pages; a bookmark that stands
 over one that stays is kept.
@@ -1282,8 +1284,8 @@ A tagged file is mostly 5 to 15 % larger, a long table without text around it up
 The parts 2 and 3 differ in one thing: only a 3 can hold other files. `--pdf-ua` can stand beside any kind. The colours are those of sRGB, for which a profile is in the file; a JPEG in the inks of a press (CMYK) is
 brought to sRGB by formula. The same page gives the same bytes each time, so there is no date of making in it.
 
-A page that has what the standard forbids is refused with status 4, each thing with its page and line, and nothing is written: a character that no font has, a font that must not be embedded, paper of more than
-5.08 m, an address of more than 32,767 bytes, boxes with `overflow: hidden` or `transform` more than 28 deep in one another, and in `2a` and `3a` a sign of an icon font without `aria-hidden="true"`.
+A page that has what the standard forbids is refused with status 4, each thing with its page and line, and nothing is written: a character that no font has, a font that must not be embedded, or not in part, paper of more than
+5.08 m, an address, an `alt` or an `aria-label` of more than 32,767 bytes in the file (some 16,000 characters that are not ASCII), boxes with `overflow: hidden` or `transform` more than 28 deep in one another, and in `2a` and `3a` a sign of an icon font without `aria-hidden="true"`.
 Shadows with a blur make the file larger, for they need finer pictures there.
 
 **Files inside, and electronic invoices.** `--attach FILE` puts a file into the PDF, and can be given again. `--attach-name`, `--attach-type` (`text/csv`) and `--attach-relation` belong to the `--attach` before them. The relation says what
@@ -1291,14 +1293,14 @@ the file is to the page: `data` that it shows, its `source`, an `alternative` to
 
 `--invoice FILE.xml` makes an invoice for people and programs in one, as Factur-X and ZUGFeRD define it: the page, and the same invoice as XML in the syntax CII (UN/CEFACT Cross Industry Invoice). The profile is read
 from the XML: `MINIMUM`, `BASIC WL`, `BASIC`, `EN 16931`, `EXTENDED` or `XRECHNUNG`. The name inside (`factur-x.xml`, `xrechnung.xml`), the relation and the metadata follow from it. The PDF is a PDF/A-3b, or what `--pdf-a` says.
-pdfblood does not make the XML; the program that writes your invoices does. XML in UBL, ZUGFeRD 1 and 2.0, and XML that is not well-formed are refused with status 4.
+pdfblood does not make the XML; the program that writes your invoices does. XML in UBL, ZUGFeRD 1 and 2.0, XML that is not well-formed, and elements that are not in the name space of the standard are refused with status 4.
 
-Two things are looked at, and what is found is a warning each, with exit status 6; the PDF is written.
+Two things are looked at, and what is found is a warning each, before all others, with exit status 6; the PDF is written.
 
-- **The page and the XML.** The number, the date, the totals with and without tax, the tax, what is to be paid, the rates and the currency of the XML have to stand on the page, in any of the usual ways to write them
-  (`1.234,50 €`, `EUR 1,234.50`, `5. März 2026`). `the page and the invoice do not agree: the total with tax is 529.87 in the XML, and does not stand on the page`. Words in pictures and drawings are not read. A value that stands on the page by chance, in another place, counts as found.
-- **The XML and its profile.** What the profile asks for and the XML lacks, sums that do not add up, and tax numbers that a kind of tax asks for: some 80 of the rules that EN 16931, Factur-X and XRechnung publish, each with its name, such as `BR-CO-10`, and the line in the XML.
-  **This is no full check.** The order of the elements, the lists of codes and further rules are not looked at, so pdfblood never calls an invoice valid; it says how many rules it looked at. A validator of the network or the office that takes the invoice has the last word.
+- **The page and the XML.** The number, the date, the totals with and without tax, the tax, what is to be paid (also when that is nothing), the rates and the currency of the XML have to stand on the page, in any of the usual ways to write them
+  (`1.234,50 €`, `EUR 1,234.50`, `5. März 2026`). `the page and the invoice do not agree: the total with tax is 529.87 in the XML, and does not stand on the page`. A date with day and month exchanged is told, and so is one that can be read both ways, as a note. When the page names an account, the IBAN of the XML has to be on it. Words in pictures and drawings are not read. A value that stands on the page by chance, in another place, counts as found.
+- **The XML and its profile.** What the profile asks for and the XML lacks, sums that do not add up, and tax numbers that a kind of tax asks for: some 90 of the rules that EN 16931, Factur-X and XRechnung publish, each with its name, such as `BR-CO-10`, and the line in the XML.
+  **This is no full check.** The order of the elements, the lists of codes, the sums of the profile EXTENDED and further rules are not looked at, so pdfblood never calls an invoice valid; it says how many rules it looked at. A validator of the network or the office that takes the invoice has the last word.
 
 `--json` has the same under `invoice`: `profile`, `file`, `number`, `date`, `currency`, `total`, `due`, `rules` (how many were looked at), `broken` (`rule`, `text`, `line`, `count`) and `differs`.
 
