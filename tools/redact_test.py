@@ -1311,7 +1311,7 @@ def test_same_name():
     alone, near, ending, part = b"the surname of a name to remove still stands", b"in two words near each other", b"with another ending", b"with one part of it alone"
     for given, line, words in (
         (both[:1], "then Vexmoor said so", alone), (both[:1], "the Vexmoors came", alone), (["Gustav Vexnai"], "Vexnai K. came", None), (["Tadeusz Quilczyk"], "Rozmowa z Tadeuszem Quilczykiem", ending), (["Zofia Wexowska"], "Szanowna Pani Zofio Wexowska", ending),
-        (["司徒飞岚"], "司徒夫妇来了", part), (["佐久間飛良"], "被告佐久間は来た", b"with one of its parts"), (["황보빅나"], "피고 황보는 왔다", b"with one of its parts"), (["王飞岚"], "王先生来了", b"a title only"),
+        (["司徒飞岚"], "看见司徒来了", part), (["佐久間飛良"], "被告佐久間は来た", b"with one of its parts"), (["황보빅나"], "피고 황보는 왔다", b"with one of its parts"), (["王飞岚"], "王先生来了", b"a title only"),
     ):
         paper([(72, 740, 11, f"1 {given[0]} 2"), (72, 700, 11, line)])
         both_ways(f"same name, told: {line}", given, (f"1 {given[0]}",), (), 6 if words else 0, words or b"")
