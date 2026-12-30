@@ -8,14 +8,17 @@ pub struct DenseName {
     source: u32
     last: Vec<u32>
     first: Vec<u32>
-    /// How many signs the surname has: one alone is a word of the language.
+    /// How many signs the surname has: one alone is a word of the language. And how many the first name has.
     signs: u64
+    first_signs: u64
 }
 
 /// What stands behind a name in these languages.
 const DENSE_TITLES: str = "さん さま 様 くん 君 ちゃん 氏 殿 先生 女士 小姐 太太 同志 老师 老師 医生 醫生 医師 씨 님 군 양 선생 선생님 환자"
 /// What a form has before a surname.
 const DENSE_LABELS: str = "姓 氏 성 セイ 姓氏"
+/// What stands before a surname in a sentence of a court, a clinic or an office: with it one sign is a surname too.
+const DENSE_ROLES: str = "被告 原告 被告人 患者 申请人 申請人 证人 證人 上诉人 피고 원고 환자 증인"
 /// Signs that can stand between the two parts of a name in a form.
 const DENSE_GAP: u64 = 8
 
@@ -48,11 +51,12 @@ pub fn Wanted.add_dense(mut w: Wanted, text: str, source: u32) {
     if signs.len() < 2 {
         return
     }
-    for at in if blank > 0 { [blank, 0] } else { [1u64, if signs.len() > 2 { 2u64 } else { 0u64 }] } {
+    // `佐久間飛良`: a surname can have three signs
+    for at in if blank > 0 { [blank, 0, 0] } else { [1u64, if signs.len() > 2 { 2u64 } else { 0u64 }, if signs.len() > 3 { 3u64 } else { 0u64 }] } {
         if at == 0 || at >= signs.len() {
             continue
         }
-        let name = DenseName { source, last: [], first: [], signs: at }
+        let name = DenseName { source, last: [], first: [], signs: at, first_signs: signs.len() - at }
         for k in 0..signs.len() {
             if k < at {
                 name.last.append_copy(signs[k])
@@ -108,6 +112,7 @@ pub fn Wanted.each_dense(w: Wanted, l: TextLetters, each: (u8, u32) -> ()) {
     }
     let titles = folded_words(DENSE_TITLES)
     let labels = folded_words(DENSE_LABELS)
+    let roles = folded_words(DENSE_ROLES)
     let by: Map<u32, Vec<u32>> = []
     for k in 0..w.dense_names.len() {
         for c in [w.dense_names[k].last[0], w.dense_names[k].first[0]] {
@@ -124,6 +129,13 @@ pub fn Wanted.each_dense(w: Wanted, l: TextLetters, each: (u8, u32) -> ()) {
             let name = w.dense_names[k.to_u64()]
             let last = l.has_signs(i, name.last)
             let first = l.has_signs(i, name.first)
+            if last && name.signs == 1 && (l.has_one_of(i + name.last.len(), titles) || l.has_one_before(i, roles)) {
+                each(DOUBT_TITLE, name.source)
+            }
+            // a part of the name by itself: two signs are more than a word by chance
+            if last && name.signs > 1 || first && name.first_signs > 1 {
+                each(DOUBT_PIECE, name.source)
+            }
             if last && (name.signs > 1 || l.has_one_before(i, labels)) {
                 let e = i + name.last.len()
                 if name.signs > 1 && l.has_one_of(e, titles) {

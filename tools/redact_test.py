@@ -1286,6 +1286,43 @@ def test_broken_texts():
     check("broken: running text between, said", b"nowhere" not in redact("broken: said", "one.pdf", "one.out.pdf", "--text", "Quillon Vexmoor", status=6).stderr, "found nowhere")
 
 
+def test_same_name():
+    """When two names are the same name: what goes, what is told, and what is somebody else. Each by a list and by finds."""
+    both, sisters = ["Harold Vexmoor", "Ann Vexmoor"], ["Lucía Vexal Quiñones", "Ana Vexal Quiñones"]
+    jose, maria, fran = ["José María Torrevexa de la Fuente"], ["María Ángeles Ruvexa Ortiz"], ["Francisco Javier Ibarvexa Goñi"]
+    for given, lines in (
+        # two people who share a surname
+        (both, ["Harold and Ann Vexmoor signed"]), (both, ["VEXMOOR, HAROLD AND ANN"]), (both, ["VEXMOOR HAROLD & ANN"]), (both, ["Harold/Ann Vexmoor"]), (both, ["Harold J. & Ann M. Vexmoor"]), (both, ["Mr. Harold and Mrs. Ann Vexmoor"]), (both, ["paid by Harold", "and Ann Vexmoor"]),
+        (sisters, ["Lucía y Ana Vexal Quiñones firman"]), (sisters, ["VEXAL QUIÑONES, LUCÍA Y ANA"]),
+        # two surnames, the first of them before a particle, with letters
+        (jose, ["TORREVEXA DE LA FUENTE, JOSE MARIA"]), (jose, ["Torrevexa de la Fuente, J. M."]), (jose, ["don José María Torrevexa"]), (jose, ["J.M.ª Torrevexa"]), (sisters[:1], ["VEXAL QUIÑONES, L."]), (["João Vexoeira da Silva"], ["VEXOEIRA DA SILVA, J."]),
+        # short forms
+        (maria, ["Apellidos: Ruvexa Ortiz Nombre: Mª Ángeles"]), (maria, ["D.ª M.ª Ángeles Ruvexa Ortiz"]), (maria, ["Mª de los Ángeles Ruvexa Ortiz"]), (maria, ["Ruvexa Ortiz, Mª de los Ángeles"]), (fran, ["Fco. Javier Ibarvexa"]), (fran, ["Fco. J. Ibarvexa Goñi"]), (["Mª Ángeles Ruvexa"], ["María Ángeles Ruvexa"]),
+        # without the letters that a machine does not know
+        (["Jürgen Vexmühle"], ["Juergen Vexmuehle", "JUERGEN A VEXMUEHLE"]), (["Jürgen Vexmühle"], ["J. Vexmuehle", "Herr Vexmuehle"]), (["Juergen Vexmuehle"], ["Jürgen Vexmühle"]),
+        # a double name, and a title
+        (both[:1], ["Harold Vexmoor-Lee", "Harold Vexmoor/Lee", "Vexmoor-Lee, Harold"]), (both[:1], ["Dear Mr. Vexmoor,", "Dr Vexmoor"]), (sisters[:1], ["Sra. Vexal"]),
+        (["ES91 2100 0418 4502 0005 1332"], ["CCC 2100 0418 45 0200051332"]),
+    ):
+        whole = "; ".join(given)
+        paper([(72, 740, 11, f"Seen: {whole}.")] + [(72, 700 - 14 * k, 11, t) for k, t in enumerate(lines)])
+        stems = [w for g in given for w in re.findall(r"\w{3,}", g) if w not in ("los",)] + ["Lee", "LEE", "Mª", "Fco", "VEX", "uehle", "UEHLE", "0200051332"]
+        both_ways(f"same name: {lines}", given, stems, ("Seen",))
+    alone, near, ending, part = b"the surname of a name to remove still stands", b"in two words near each other", b"with another ending", b"with one part of it alone"
+    for given, line, words in (
+        (both[:1], "then Vexmoor said so", alone), (both[:1], "the Vexmoors came", alone), (["Gustav Vexnai"], "Vexnai K. came", None), (["Tadeusz Quilczyk"], "Rozmowa z Tadeuszem Quilczykiem", ending), (["Zofia Wexowska"], "Szanowna Pani Zofio Wexowska", ending),
+        (["司徒飞岚"], "司徒夫妇来了", part), (["佐久間飛良"], "被告佐久間は来た", b"with one of its parts"), (["황보빅나"], "피고 황보는 왔다", b"with one of its parts"), (["王飞岚"], "王先生来了", b"a title only"),
+    ):
+        paper([(72, 740, 11, f"1 {given[0]} 2"), (72, 700, 11, line)])
+        both_ways(f"same name, told: {line}", given, (f"1 {given[0]}",), (), 6 if words else 0, words or b"")
+    paper([(72, 740 - 40 * k, 11, t) for k, t in enumerate(("Surname: Vexmoor", "Date of birth: 03/14/1961", "Address: 12 Larkspur Lane", "Sex: M", "Country: none", "Forename(s): Harold"))])
+    both_ways("same name, told: rows between labels", both[:1], (), ("Vexmoor", "Harold"), 6, near)
+    # somebody else, and words of the language
+    for given, line in ((both[:1], "Brisa Vexmoor came"), (both[:1], "Vexmoor, Brisa came"), (both[:1], "B. Vexmoor came"), (["Will Grant"], "the clinic does grant this, and a grant is paid"), (["Jan Smith"], "Jane Smith came"), (both[1:], "Harold and Ann Talmoor")):
+        paper([(72, 740, 11, f"1 {given[0]} 2"), (72, 700, 11, line)])
+        both_ways(f"same name, others: {line}", given, (f"1 {given[0]}",), (line,))
+
+
 def test_cases_of_letters():
     """A list in capitals, small letters or both, with a comma or without, and the paper in each of them; and a text that is the same word twice."""
     for given in ("Quillon Vexmoor", "QUILLON VEXMOOR", "quillon vexmoor", "Vexmoor, Quillon", "VEXMOOR, QUILLON"):
@@ -1330,7 +1367,7 @@ def test_forms_of_a_name():
     ):
         paper([(72, 700, 11, whole), (72, 600, 11, line)])
         (WORK / "one.txt").write_text(given + "\n")
-        r = redact(f"forms: {line}", "one.pdf", "one.out.pdf", "--text", given)
+        r = redact(f"forms: {line}", "one.pdf", "one.out.pdf", "--text", given, status=6 if goes is None else 0)
         left = run("text", "one.out.pdf").stdout.decode()
         if goes is not None:
             check(f"forms: {line}, text", ("exmoor" not in left.lower() and "quillon" not in left.lower()) == goes, (left, r.stderr))
@@ -1359,10 +1396,10 @@ def test_forms_of_a_name():
 
 def test_words_beside():
     """A word of a name that stays beside another word of it that goes is told; one in the next sentence, or with a surname of its own, is not."""
-    for lines, status in ((["Name: Vexmoor", "then all the others came, and Quillon"], 0), (["Quillon Vexmoor came. Quillon sat down."], 0), (["Anna Vexmoor, then Quillon", "Quillon Vexmoor"], 6)):
+    for lines, status, near in ((["Name: Vexmoor", "then all the others came, and Quillon"], 6, False), (["Quillon Vexmoor came. Quillon sat down."], 0, False), (["Anna Vexmoor, then Quillon", "Quillon Vexmoor"], 6, True)):
         paper([(72, 700 - 40 * k, 11, t) for k, t in enumerate(lines)])
         r = redact(f"words beside: {lines[0]}", "one.pdf", "one.out.pdf", "--text", "Quillon Vexmoor", status=status)
-        check(f"words beside: {lines[0]}, said", (b"in two words near each other on page 1" in r.stderr) == (status == 6), r.stderr)
+        check(f"words beside: {lines[0]}, said", (b"in two words near each other on page 1" in r.stderr) == near, r.stderr)
 
 
 def test_signs_of_fonts():
@@ -1560,8 +1597,8 @@ def test_halves():
     r = redact("halves: told", "halves.pdf", "halves.out.pdf", "--text", B[0], status=6)
     check("halves: told", r.stderr.startswith(b"pdfblood: error[unsupported_feature]: 1 removed text can still stand in two halves") and b"page 1" in r.stderr, r.stderr)
     book([(72, 700, 11, f"{last} on that day"), (300, 500, 11, f"then came {first}")])
-    r = redact("halves: words apart", "halves.pdf", "halves.out.pdf", "--text", A[0])
-    check("halves: words apart", b"2 single words of the removed texts still stand on page 1" in r.stderr, r.stderr)
+    r = redact("halves: words apart", "halves.pdf", "halves.out.pdf", "--text", A[0], status=6)
+    check("halves: words apart", b"the surname of a name to remove still stands alone in 1 place, on page 1" in r.stderr and b"1 single word of the removed texts still stands on page 1" in r.stderr, r.stderr)
     book(text + [(72, 400, 11, f"and so it was said by {first} Smith")] + foot, head + [(72, 690, 11, f"Anna {last} on the next day")])
     r = redact("halves: other names", "halves.pdf", "halves.out.pdf", "--text", A[0])
     check("halves: other names", first in left() and last in left() and b"halves" not in r.stderr, (left(), r.stderr))
@@ -1647,7 +1684,7 @@ def test_other_ways_to_write():
             left, err = page(f"患者 {b} 来院", a)
             check(f"other ways: {a} {b}", b not in left and "患者" in left and "来院" in left, (left, err))
     left, err = page("MUELLER<<JOHANN<PETER<<<<<\nJohann Mueller went", "Johann Müller")
-    check("other ways: a passport", "MUELLER" not in left and "Johann Mueller went" in left and b"another spelling" in err and b"page 1" in err, (left, err))
+    check("other ways: a passport", "MUELLER" not in left and "Mueller" not in left and "went" in left, (left, err))
     for given, text in (("やまだ", "ヤマダ やまだ 来"), ("ヤマダ", "やまだ 来"), ("512487731", "512487731 ❺❶❷❹❽❼❼❸❶ 来"), ("512487731", "⑤①②④⑧⑦⑦③① 来")):
         left, err = page(text, given)
         check(f"other ways: {given} in {text}", left == "来", (left, err))
@@ -1804,7 +1841,7 @@ def test_cut_cells():
     check("cut cells, surname first", run("text", "cut.out.pdf").stdout.decode().split() == ["male"], r.stderr)
     # what stands far below the surname begins another cell
     page_doc("BT /H 11 Tf 72 700 Td (Featherston) Tj 100 -30 Td (Maximil) Tj 0 -30 Td (Maximil) Tj ET").write("cut.pdf")
-    redact("cut cells, apart", "cut.pdf", "cut.out.pdf", "--text", "Maximilian Featherston")
+    redact("cut cells, apart", "cut.pdf", "cut.out.pdf", "--text", "Maximilian Featherston", status=6)
     page((72, "Maximil"), (180, "male"))
     r = redact("cut cells, short", "cut.pdf", "cut.out.pdf", "--text", B[0])
     check("cut cells: told", b"stands cut off" in r.stderr and b"on page 1" in r.stderr, r.stderr)
@@ -2142,7 +2179,7 @@ def test_names():
     r = redact("names", "names.pdf", "names.out.pdf", "--text", A[0])
     text = run("text", "names.out.pdf").stdout.decode()
     check("names", "Jane\n" not in text and "Roe," not in text and "Mr. and Janes Roe" in text, text)
-    check("names: what is said", b"nowhere" not in r.stderr and b"2 single words" in r.stderr, r.stderr)
+    check("names: what is said", b"nowhere" not in r.stderr and b"1 single word" in r.stderr, r.stderr)
 
 
 def test_area_fields():

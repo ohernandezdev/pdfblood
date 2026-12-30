@@ -3,7 +3,7 @@
 namespace pdfblood
 
 /// Pages behind a first half on which the second one can stand.
-const BREAK_PAGES: u64 = 2
+pub const BREAK_PAGES: u64 = 2
 /// So much wider than most lines of the page the next line has to stand below, and it is of another block.
 const BLOCK_GAP: f64 = 1.3
 /// A line of running text has this share of the width of most lines, and it is so many sizes of its letters long: on a page with nothing but a table most
@@ -11,7 +11,7 @@ const BLOCK_GAP: f64 = 1.3
 const RUNNING_WIDTH: f64 = 0.7
 const RUNNING_LEAST: f64 = 10.0
 /// Ends of texts that wait for the next one, and blocks of a page: more are those of a file that was made for it.
-const MOST_TAILS: u64 = 2_000
+pub const MOST_TAILS: u64 = 2_000
 
 /// Lines that follow each other as the lines of a text do.
 priv struct RunBlock {
@@ -181,8 +181,9 @@ priv fn Wanted.can_end(w: Wanted, l: TextLetters) -> bool {
         }
         e = a
     }
-    // `J. / Vexmoor`
-    l.word_before(l.codes.len()) + 1 == l.codes.len()
+    // `J. / Vexmoor`, and `Mr. / Vexmoor`
+    let a = l.word_before(l.codes.len())
+    a + 1 == l.codes.len() || l.word_in(a, l.codes.len(), SURNAME_TITLES)
 }
 
 /// Goes on with the next page: the names of which one half ends a text and the other begins the next one.
@@ -204,8 +205,14 @@ pub fn TextBreaks.next_page(mut b: TextBreaks, w: Wanted, page: PageContent, ind
             let n = l.codes.len()
             l.append(one.first)
             w.each_name(l) { kind, who, from, to =>
-                if kind == NAME_TAKEN && from < n && to > n {
-                    let name = BrokenName { text: w.people[who].text.to_u64(), source: w.people[who].source, sure: !t.passed && !(t.cells && one.cells), page: t.page, first: [], boxes: [], second: l.owners.view_of()[n..to].to_vec() }
+                // `Mr.` ends the page, and the surname begins the next one
+                if kind == NAME_TAKEN && to > n && (from < n || from == n && l.has_title_before(n)) {
+                    // `Quillon` and then `Vexmoor, Maren` are two people, as far as can be told
+                    let another = to < l.codes.len() && l.signs_at(to) & SIGN_COMMA != 0 && l.is_large_at(to) && w.is_name_like(l, to, l.word_end(to))
+                    if another && t.passed {
+                        return
+                    }
+                    let name = BrokenName { text: w.people[who].text.to_u64(), source: w.people[who].source, sure: !t.passed && !(t.cells && one.cells) && !another, page: t.page, first: [], boxes: [], second: l.owners.view_of()[n..to].to_vec() }
                     for i in from..n {
                         name.first.push(l.owners[i])
                         name.boxes.push(t.boxes[i])

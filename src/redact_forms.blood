@@ -297,3 +297,206 @@ pub fn Wanted.shared_first(w: Wanted, l: TextLetters, p: Person, i: u64, b: u64,
     }
     .None
 }
+
+// ---- A surname by itself ----
+
+/// Whether a word is a first name of the census, or none of the language: `Maren` beside a surname is somebody, and `Then` is not.
+@inline(never)
+pub fn Wanted.is_name_like(w: Wanted, l: TextLetters, a: u64, e: u64) -> bool {
+    if l.is_known_word(a, false) {
+        return true
+    }
+    let word: str = ""
+    for k in a..e {
+        word.push_char(std.text.Char.check(l.codes[k]) ?? ' ')
+    }
+    e - a > 2 && !is_figure(l.codes[a]) && w.lexicon.len() > 0 && !is_word_of_ours(word, w.lexicon[0])
+}
+
+/// Calls `each` with every surname of the list that stands by itself, also as a plural: whose it is, from and to. The surname of somebody who has another first
+/// name beside it is none, and neither is a word of the language: `will grant`, `Grant List`. The last value is false for what is of somebody else or was told
+/// as something else: another order of reading may not know that, where a line ends between.
+@inline(never)
+pub fn Wanted.each_alone(w: Wanted, l: TextLetters, each: (u64, u64, u64, bool) -> ()) {
+    let n = l.codes.len()
+    // what was said of as a name already, whole or in doubt
+    let said: Map<u64, bool> = []
+    w.each_name(l) { kind, _who, from, to =>
+        for k in from..(if kind == NAME_WAITS { from } else { to }) {
+            said.insert(k, true)
+        }
+    }
+    let known: Map<u64, bool> = []
+    let places: Vec<(u64, u64, u64, u64)> = []
+    w.each_surname(l) { i, b, who, part => places.push((i, b, who, part)) }
+    for (at, b, who, part) in places {
+        let p = w.people[who]
+        // the surname without its particle: `Tomas de la Cruz` is read as Cruz too
+        let i = at
+        for _ in 0..3 {
+            if i > 0 && l.codes[i - 1] != 0 && l.signs_at(i) & (SIGN_COMMA | SIGN_COLON | SIGN_ELSE | SIGN_QUOTE | SIGN_PIECE) == 0 && l.word_in(l.word_before(i), i, PARTICLES) {
+                i = l.word_before(i)
+            }
+        }
+        let large = l.is_large_at(at) || p.particle
+        if !(part == PART_WHOLE || part >= PART_CORE) || p.source.to_u64() >= FOUND_BY_RULE || known.contains(i) || !large && p.last_is_word {
+            continue
+        }
+        if said.contains(i) {
+            each(who, i, b, false)
+            continue
+        }
+        if l.is_small_text(i) && !large {
+            // `quinn.vexmoor@example.org`
+            continue
+        }
+        let before = i > 0 && l.codes[i - 1] != 0 && l.signs_at(i) & (SIGN_COMMA | SIGN_COLON | SIGN_ELSE | SIGN_QUOTE | SIGN_PIECE) == 0 && !is_cell(l.signs_at(i))
+        let a = if before { l.word_before(i) } else { i }
+        let behind = b < n && l.codes[b] != 0 && l.signs_at(b) & (SIGN_COLON | SIGN_ELSE | SIGN_QUOTE | SIGN_PIECE | SIGN_STOP) == 0 && !is_cell(l.signs_at(b))
+        let e = if behind { l.word_end(b) } else { b }
+        if large && before && l.is_large_at(a) && !l.word_in(a, i, SURNAME_TITLES) {
+            // `Ann Vexmoor` and `B. Vexmoor` are other people; `Q. Vexmoor` was told of before
+            let other = i - a > 1 && w.is_name_like(l, a, i) && p.first_start(l, i) is .None || i - a == 1 && l.codes[a] != p.initials[0]
+            if other && (l.signs_at(i) & SIGN_STOP == 0 || i - a == 1) {
+                each(who, i, b, false)
+                continue
+            }
+        }
+        if large && behind && e > b && l.is_large_at(b) && p.first_end(l, b) is .None {
+            // `Vexmoor, Ann`, and `James Talmoor` for the surname James
+            if l.signs_at(b) & SIGN_COMMA != 0 && w.is_name_like(l, b, e) && !l.word_in(b, e, PERSON_TITLES) || l.signs_at(b) & (SIGN_COMMA | SIGN_LINE) == 0 && l.is_known_word(i, false) && e - b > 1 {
+                each(who, i, b, false)
+                continue
+            }
+        }
+        if large && behind && e == b + 1 && l.is_large_at(b) && !is_figure(l.codes[b]) && l.codes[b] != p.initials[0] && (e == n || l.signs_at(e) & SIGN_STOP != 0) {
+            // `Vexnai K.`
+            each(who, i, b, false)
+            continue
+        }
+        if p.last_is_word {
+            // a capital has to say that it is a name: not at the beginning of a sentence or a line, and not among other capitals
+            let first = !before || l.signs_at(i) & (SIGN_STOP | SIGN_LINE) != 0
+            if first || l.is_large_at(a) || behind && l.signs_at(b) & (SIGN_COMMA | SIGN_LINE) == 0 && l.is_large_at(b) {
+                continue
+            }
+        }
+        known.insert(i, true)
+        each(who, i, b, true)
+    }
+}
+
+/// The surnames by themselves on a page: the first character of each, and whose it is; and in `lone` all their characters.
+@inline(never)
+pub fn Wanted.alone_on(w: Wanted, page: PageContent, orders: PageOrders, mut lone: Map<u32, bool>) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    if w.people.len() == 0 {
+        return out
+    }
+    let l = TextLetters {}
+    let others: Map<u32, bool> = []
+    let places: Vec<(u32, u32, Vec<u32>)> = []
+    for which in 1..orders.lists.len() {
+        if which > 1 && which < orders.flows && !orders.turned {
+            continue
+        }
+        orders.letters_of(page, which, mut l)
+        let list = orders.lists[which]
+        w.each_alone(l) { who, from, to, alone =>
+            let chars: Vec<u32> = []
+            for k in from..to {
+                chars.push(list[l.owners[k].to_u64()])
+            }
+            if alone {
+                places.push((chars[0], w.people[who].source, chars))
+            } else {
+                others.insert(chars[0], true)
+            }
+        }
+    }
+    for p in places {
+        if others.contains(p.0) || lone.contains(p.0) {
+            continue
+        }
+        out.push((p.0, p.1))
+        for i in p.2 {
+            lone.insert(i, true)
+        }
+    }
+    out
+}
+
+// ---- Parts of a name in a form ----
+
+/// The label of a form right before a word, as `Surname:` or `Forename(s)`: a number for it, or 0.
+@inline(never)
+priv fn Wanted.label_before(w: Wanted, l: TextLetters, i: u64) -> u64 {
+    let e = i
+    for _ in 0..3 {
+        if e == 0 || l.codes[e - 1] == 0 {
+            return 0
+        }
+        let a = l.word_before(e)
+        let word = letters_number(l.codes.view_of()[a..e])
+        let kind = w.labels.lookup(word) ?? 0
+        if kind == 2 {
+            return word
+        }
+        if kind == 0 && e - a > 1 {
+            return 0
+        }
+        e = a
+    }
+    0
+}
+
+/// Calls `each` with every person whose surname and first name stand behind two labels of one form, however many rows are between them: until one of the two
+/// labels comes again, which begins the form of somebody else.
+@inline(never)
+pub fn Wanted.each_apart(w: Wanted, l: TextLetters, each: (u64) -> ()) {
+    // the labels with what stands behind them: where, and which label
+    let places: Vec<(u64, u64)> = []
+    for i in 1..l.codes.len() {
+        if l.begins_word(i) && (w.labels.lookup(letters_number(l.codes.view_of()[i..l.word_end(i)])) ?? 0) == 0 {
+            let label = if w.labels.len() > 0 { w.label_before(l, i) } else { 0 }
+            if label != 0 {
+                places.push((i, label))
+            }
+        }
+        if places.len() > MOST_TAILS {
+            break
+        }
+    }
+    if places.len() < 2 {
+        return
+    }
+    let surnames: Map<u64, Vec<u32>> = []
+    w.each_surname(l) { i, _b, who, part =>
+        if part == PART_WHOLE || part >= PART_CORE {
+            let list = surnames.remove(i) ?? []
+            list.push(who.to_u32())
+            surnames.insert(i, list)
+        }
+    }
+    for k in 0..places.len() {
+        for who in surnames.lookup(places[k].0) ?? [] {
+            let p = w.people[who.to_u64()]
+            for back in [false, true] {
+                let j = k
+                for _ in 0..20 {
+                    if back && j == 0 || !back && j + 1 >= places.len() {
+                        break
+                    }
+                    j = if back { j - 1 } else { j + 1 }
+                    if places[j].1 == places[k].1 {
+                        break
+                    }
+                    if p.first_end(l, places[j].0) is .Some(_) {
+                        each(who.to_u64())
+                        break
+                    }
+                }
+            }
+        }
+    }
+}

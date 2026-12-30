@@ -13,7 +13,7 @@ pub struct ListedFinds {
 }
 
 /// How a name that stays can be somebody of the list, by the kinds of doubt.
-pub const DOUBT_WAYS: [str; 8] = [
+pub const DOUBT_WAYS: [str; 9] = [
     "with another middle name or initial than was given",
     "with the first letter of one of its names only",
     "with one of its two surnames only",
@@ -21,7 +21,8 @@ pub const DOUBT_WAYS: [str; 8] = [
     "with another ending or a small word stuck to it, as many languages have in a sentence,",
     "with one of its parts and a title only",
     "in two halves, one at the end of a text and one at the beginning of another,",
-    "with the surname alone"
+    "with the surname alone",
+    "with one part of it alone"
 ]
 
 priv struct ListedSearch {
@@ -177,8 +178,11 @@ priv fn ListedSearch.read_pages(mut s: ListedSearch, mut doc: Document, tree: Pa
             for i in one.first {
                 if one.page == index {
                     over[i.to_u64()] = GONE_WHOLE
-                } else if before.len() > 0 && before[0].index == one.page {
-                    before[0].which[i.to_u64()] = GONE_WHOLE
+                }
+                for k in 0..before.len() {
+                    if before[k].index == one.page && one.page != index {
+                        before[k].which[i.to_u64()] = GONE_WHOLE
+                    }
                 }
             }
             for i in one.second {
@@ -188,7 +192,8 @@ priv fn ListedSearch.read_pages(mut s: ListedSearch, mut doc: Document, tree: Pa
         if ends is .Some(old) && old.0 + 1 == index {
             let halves: Vec<Finding> = []
             let hits: Vec<u64> = []
-            let gone = if before.len() > 0 { before[0].which.clone() } else { [] }
+            let last = before.len()
+            let gone = if last > 0 { before[last - 1].which.clone() } else { [] }
             s.wanted.over_pages(old.1, new) { text, a, b =>
                 hits.push(text)
                 halves.push(half_find(old.1, a, old.0))
@@ -204,8 +209,8 @@ priv fn ListedSearch.read_pages(mut s: ListedSearch, mut doc: Document, tree: Pa
                     }
                 }
             }
-            if before.len() > 0 {
-                before[0].which = gone
+            if last > 0 {
+                before[last - 1].which = gone
             }
             if first {
                 for t in hits {
@@ -214,7 +219,9 @@ priv fn ListedSearch.read_pages(mut s: ListedSearch, mut doc: Document, tree: Pa
                 more.append_move(move halves)
             }
         }
-        s.tell_doubts(mut before, mut doubts)
+        while before.len() >= BREAK_PAGES {
+            s.tell_doubts(mut before, mut doubts)
+        }
         ends = .Some((index, new))
         s.note_finds(page, orders, which, index, mut more)
         if first && s.wanted.has_short(page, orders) {
@@ -226,7 +233,9 @@ priv fn ListedSearch.read_pages(mut s: ListedSearch, mut doc: Document, tree: Pa
         // what goes on on the next page is known only there
         before.push(PageBefore { page, orders, which, index })
     }
-    s.tell_doubts(mut before, mut doubts)
+    while before.len() > 0 {
+        s.tell_doubts(mut before, mut doubts)
+    }
     for one in broken {
         let list = doubts.lookup(one.0) ?? []
         if !(for d in list { if d.0 == DOUBT_HALVES && d.1 == one.1 { break true } } else { false }) {
@@ -246,15 +255,21 @@ priv struct PageBefore {
 
 priv fn ListedSearch.tell_doubts(s: ListedSearch, mut before: Vec<PageBefore>, mut doubts: Map<u64, Vec<(u8, u32)>>) {
     if before.len() > 0 {
-        let b = before[0]
+        // a name can go on over a page or two
+        let b = (try before.remove(0)).ok() ?? return
         let list = s.wanted.doubts_on(b.page, without_taken(b.page, b.orders, b.which))
         for source in s.wanted.near_taken(b.page, b.orders, b.which) {
             if !(for d in list { if d.0 == DOUBT_NEAR && d.1 == source { break true } } else { false }) {
                 list.push((DOUBT_NEAR, source))
             }
         }
+        let lone: Map<u32, bool> = []
+        for one in s.wanted.alone_on(b.page, without_taken(b.page, b.orders, b.which), mut lone) {
+            if !(for d in list { if d.0 == DOUBT_ALONE && d.1 == one.1 { break true } } else { false }) {
+                list.push((DOUBT_ALONE, one.1))
+            }
+        }
         doubts.insert(b.index, list)
-        before.clear()
     }
 }
 
@@ -439,7 +454,13 @@ priv fn ListedSearch.read_text(mut s: ListedSearch, t: FileText, mut more: Vec<F
     if s.wanted.people.len() + s.wanted.dense_names.len() > 0 {
         let page = if t.page < NO_PAGE { t.page } else { NO_PAGE }
         let list = doubts.lookup(page) ?? []
-        for d in s.wanted.doubts_in(l) {
+        let own = s.wanted.doubts_in(l)
+        s.wanted.each_alone(l) { who, _from, _to, alone =>
+            if alone {
+                own.push((DOUBT_ALONE, s.wanted.people[who].source))
+            }
+        }
+        for d in own {
             if !(for o in list { if o.0 == d.0 && o.1 == d.1 { break true } } else { false }) {
                 list.push(d)
             }
@@ -533,4 +554,4 @@ priv fn place_key(f: Finding) -> u64 {
 }
 
 /// The same kinds as a list of finds names them.
-pub const DOUBT_NAMES: [str; 8] = ["middle", "initial", "surname", "near", "ending", "title", "halves", "alone"]
+pub const DOUBT_NAMES: [str; 9] = ["middle", "initial", "surname", "near", "ending", "title", "halves", "alone", "part"]
