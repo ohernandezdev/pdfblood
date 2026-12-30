@@ -289,7 +289,9 @@ what its columns and rows are:
 - What lies wholly beyond the edges of the page is not looked at; `text` still gives it.
 
 `--strategy lines` finds only what rules enclose, and `lines_strict`, `text` and `explicit` work as in pdfplumber, as
-do `vertical_strategy` and `horizontal_strategy` with `--set`. A page with more rules, words or cells than `auto` can
+do `vertical_strategy` and `horizontal_strategy` with `--set`. Without `--compat pdfplumber` a boundary that `text`
+would draw through a word is dropped, and one that would cut cells of several words goes to where the longest begins,
+unless half the page is prose. A page with more rules, words or cells than `auto` can
 weigh in bounded time is read with `lines`.
 
 Rules of thumb do not read meaning. On 56 pages with tables from price lists, accounts, policies, forms and public
