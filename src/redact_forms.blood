@@ -14,7 +14,7 @@ const BIRTH_WORDS: str = "nee geb geborene born formerly aka"
 /// Words for a family, a couple or somebody that are written large in some languages, and are no first name of the surname behind them.
 const FAMILY_WORDS: str = "familie family families eheleute ehepaar familia familias senores srs hermanos hermanas herederos hdros hijos viuda famille famiglia signori epoux monsieurs mesdames panstwo rodzina ong ba dona dom estate heirs clan the messrs"
 /// Titles that stand right before a surname.
-const SURNAME_TITLES: str = "mr mrs ms miss mx dr drs prof professor judge justice hon rev reverend sgt lt capt captain officer detective sir madam herr herrn frau senor senora senorita sr sra srta dona monsieur mme mlle madame signor signora sig pan pani pana senhor senhora dra mevrouw meneer"
+pub const SURNAME_TITLES: str = "mr mrs ms miss mx dr drs prof professor judge justice hon rev reverend sgt lt capt captain officer detective sir madam herr herrn frau senor senora senorita sr sra srta dona monsieur mme mlle madame signor signora sig pan pani pana senhor senhora dra mevrouw meneer"
 
 /// A word as machines spell it that know no `ü`, and the other way round: `ue` for `ü`, `u` for `ue`. Letters are folded already, so `ü` is `u` in them.
 @inline(never)
@@ -409,12 +409,13 @@ pub fn Wanted.each_alone(w: Wanted, l: TextLetters, each: (u64, u64, u64, bool) 
             each(who, i, b, false)
             continue
         }
-        if p.last_is_word {
-            // a capital has to say that it is a name: not at the beginning of a sentence or a line, and not among other capitals
-            let first = !before || l.signs_at(i) & (SIGN_STOP | SIGN_LINE) != 0
-            if first || l.is_large_at(a) || behind && l.signs_at(b) & (SIGN_COMMA | SIGN_LINE) == 0 && l.is_large_at(b) {
-                continue
-            }
+        if p.last_is_word && b < n && l.codes[b] != 0 && l.signs_at(b) & SIGN_LINE == 0 && (l.signs_at(b) & SIGN_COLON != 0 || is_figure(l.codes[b])) {
+            // a capital says that it is a name, but for a label and what is counted: `Price: 12`, `Page 3`, `May 12`
+            continue
+        }
+        if p.last_is_word && p.given_is_word && (!before || l.signs_at(i) & (SIGN_STOP | SIGN_LINE) != 0) {
+            // `Boots are made` begins a sentence, and `The Boots` may be nobody
+            continue
         }
         known.insert(i, true)
         each(who, i, b, true)
@@ -456,6 +457,65 @@ pub fn Wanted.alone_on(w: Wanted, page: PageContent, orders: PageOrders, mut lon
         out.push((p.0, p.1))
         for i in p.2 {
             lone.insert(i, true)
+        }
+    }
+    out
+}
+
+/// Whether a name that goes from `from` to `to` has a first name written out that was not given: `Francisco Javier Gil` for Francisco Gil. It can be
+/// somebody else.
+@inline(never)
+priv fn Person.has_further(p: Person, l: TextLetters, from: u64, to: u64) -> bool {
+    let a = from
+    let first = false
+    let last = false
+    let quoted = false
+    while a < to {
+        let m = l.signs_at(a)
+        quoted = if m & SIGN_QUOTE != 0 && a > from { !quoted } else { quoted }
+        let own = p.first_end(l, a)
+        let known = own ?? p.middle_end(l, a) ?? begins_with_one(l, a, p.last_words) ?? begins_with_one(l, a, p.cores) ?? begins_with_one(l, a, p.first_parts) ?? a
+        first = first || own is .Some(_)
+        if known > a {
+            last = last || own is .None && p.middle_end(l, a) is .None && begins_with_one(l, a, p.first_parts) is .None
+            a = known
+            continue
+        }
+        let e = l.word_end(a)
+        let title = l.word_in(a, e, PERSON_TITLES) || l.word_in(a, e, SURNAME_TITLES)
+        let word = e - a > 2 && l.is_large_at(a) && !is_figure(l.codes[a]) && m & (SIGN_HYPHEN | SIGN_AND | SIGN_COLON | SIGN_ELSE) == 0 && !quoted && !l.word_in(a, e, PERSON_ENDINGS)
+        if word && first && (!title || !last) && !l.word_in(a, e, NO_MIDDLE) && !l.word_in(a, e, FIRST_NAME_WORDS) && !p.is_written_out(l, a, e) {
+            return true
+        }
+        a = e
+    }
+    false
+}
+
+/// The names that go on a page and have a further first name: for each place whose it is.
+@inline(never)
+pub fn Wanted.further_on(w: Wanted, page: PageContent, orders: PageOrders) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let l = TextLetters {}
+    let seen: Map<u32, bool> = []
+    let places: Vec<(u32, u32)> = []
+    for which in 1..(if w.people.len() > 0 { orders.lists.len() } else { 0 }) {
+        if which > 1 && which < orders.flows {
+            continue
+        }
+        orders.letters_of(page, which, mut l)
+        let list = orders.lists[which]
+        w.each_name(l) { kind, who, from, to =>
+            let p = w.people[who]
+            if kind == NAME_TAKEN && p.source.to_u64() < FOUND_BY_RULE && p.has_further(l, from, to) {
+                places.push((list[l.owners[from].to_u64()], p.source))
+            }
+        }
+    }
+    for one in places {
+        if !seen.contains(one.0) {
+            seen.insert(one.0, true)
+            out.push(one.1)
         }
     }
     out

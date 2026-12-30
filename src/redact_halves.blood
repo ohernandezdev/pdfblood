@@ -19,6 +19,8 @@ pub struct TextHalf {
     /// All of it goes already, with other letters; and it is parted within a word, where nobody else's name can begin or end.
     goes: bool
     within: bool
+    /// It is parted between two figures of a number.
+    number: bool
     /// It begins with a small letter where the text was given with a capital.
     small: bool
 }
@@ -205,7 +207,7 @@ priv fn add_half(mut list: Vec<TextHalf>, page: PageContent, begins: u64, which:
         false
     }
     if !known && owners.len() > 0 {
-        list.push(TextHalf { text: which.0, at: which.1, owners, line, leftward: is_leftward(t), goes: !stays, within: !t.borders[which.1.to_u64()], small: begins < t.capitals.len() && t.capitals[begins] && begins_small(char_text(page, owners[0].to_u64())) })
+        list.push(TextHalf { text: which.0, at: which.1, owners, line, leftward: is_leftward(t), goes: !stays, within: !t.borders[which.1.to_u64()], number: is_figure(t.letters[which.1.to_u64() - 1]) && is_figure(t.letters[which.1.to_u64()]), small: begins < t.capitals.len() && t.capitals[begins] && begins_small(char_text(page, owners[0].to_u64())) })
     }
 }
 
@@ -231,6 +233,30 @@ priv fn lies_at_mark(marks: Vec<Box4>, r: LineRun, behind: bool) -> bool {
         }
     }
     false
+}
+
+/// Pages behind the first half of a word or a number on which the second one is looked for: a form, a turned table or some figures can fill those between.
+const HALF_PAGES: u64 = 4
+
+/// The halves on the pages before the one at hand.
+pub struct HalvesBefore {
+    pages: Vec<(u64, PageHalves)> = []
+}
+
+/// Calls `each` with the halves on a page that can belong to each other or to those of the pages before: both, the page of the first, and whether the text
+/// surely goes on from the one to the other. Over other pages only what is parted within a word or a number, at the foot of the one page and at the head of the other.
+@inline(never)
+pub fn HalvesBefore.next_page(mut b: HalvesBefore, index: u64, move halves: PageHalves, each: (TextHalf, TextHalf, u64, bool) -> ()) {
+    join_halves(halves, halves, false) { first, second, sure => each(first, second, index, sure) }
+    b.pages.retain { p => p.0 + HALF_PAGES >= index }
+    for (page, old) in b.pages {
+        join_halves(old, halves, true) { first, second, sure =>
+            if page + 1 == index || sure && (first.within || first.number) && std.f64.abs(first.line.size - second.line.size) <= 0.06 * first.line.size {
+                each(first, second, page, sure && page + 1 == index)
+            }
+        }
+    }
+    b.pages.push((index, move halves))
 }
 
 /// Calls `each` with both halves of every text that begins on one page and goes on over its end, on another page or in another column. `next` tells

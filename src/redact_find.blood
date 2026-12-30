@@ -673,7 +673,7 @@ priv fn Wanted.take_people(mut w: Wanted, other: Wanted) {
     w.labels = other.labels.clone()
     for k in 0..other.people.len() {
         let p = other.people[k]
-        let one = Person { source: p.source, text: w.texts.len().to_u32(), given: looks_of(p.given), last: looks_of(p.last), middles: p.middles.map { m => looks_of(m) }, parts: p.parts.map { m => looks_of(m) }, particle: p.particle, as_asked: p.as_asked, initials: looks_of(p.initials), first_parts: p.first_parts.map { m => looks_of(m) }, cores: p.cores.map { m => looks_of(m) }, last_words: p.last_words.map { m => looks_of(m) }, particles: p.particles.map { m => looks_of(m) }, given_forms: p.given_forms.map { m => looks_of(m) }, middle_forms: p.middle_forms.map { m => looks_of(m) }, is_maria: p.is_maria, has_maria: p.has_maria, double: p.double, is_wordy: p.is_wordy, last_is_word: p.last_is_word, is_small: p.is_small }
+        let one = Person { source: p.source, text: w.texts.len().to_u32(), given: looks_of(p.given), last: looks_of(p.last), middles: p.middles.map { m => looks_of(m) }, parts: p.parts.map { m => looks_of(m) }, particle: p.particle, as_asked: p.as_asked, initials: looks_of(p.initials), first_parts: p.first_parts.map { m => looks_of(m) }, cores: p.cores.map { m => looks_of(m) }, last_words: p.last_words.map { m => looks_of(m) }, particles: p.particles.map { m => looks_of(m) }, given_forms: p.given_forms.map { m => looks_of(m) }, middle_forms: p.middle_forms.map { m => looks_of(m) }, is_maria: p.is_maria, has_maria: p.has_maria, double: p.double, is_wordy: p.is_wordy, last_is_word: p.last_is_word, given_is_word: p.given_is_word, is_small: p.is_small }
         w.texts.push(WantedText { letters: [], anywhere: false, label: "", keep: 0, counts_only: true })
         w.origin.push(p.text)
         w.add_surnames(one, k.to_u32())
@@ -803,9 +803,46 @@ pub fn Wanted.each(w: Wanted, l: TextLetters, each: (u64, u64, u64) -> ()) {
     w.each_place(l, false, each)
 }
 
+/// Counts the given texts that stand on a page under others that go there and have more letters or come later, as a mail address with the name in it: they
+/// were found and went. A name within an address does not stand there by itself, and is told so.
+@inline(never)
+pub fn Wanted.note_covered(w: Wanted, page: PageContent, orders: PageOrders, gone: Vec<u32>, mut hits: Vec<u64>) {
+    let l = TextLetters {}
+    for which in 0u64..std.num.min(orders.lists.len(), 2) {
+        if !(for k in 0..w.texts.len() { if hits[k] == 0 { break true } } else { false }) {
+            return
+        }
+        orders.letters_of(page, which, mut l)
+        let list = orders.lists[which]
+        w.each_given(l, false) { from, to, text =>
+            let t = w.texts[text]
+            if hits[text] == 0 && !t.turned && !t.machine && !t.counts_only && t.keep == 0 && !w.plain_names.contains(text.to_u32()) && !w.name_forms.contains(text.to_u32()) && !w.people_of.contains(text.to_u32()) {
+                let whole = for k in from..to {
+                    let i = list[l.owners[k].to_u64()]
+                    if i < MARK_PIECE && gone[i.to_u64()] == 0 {
+                        break false
+                    }
+                } else {
+                    true
+                }
+                hits[text] += if whole { 1 } else { 0 }
+            }
+        }
+    }
+}
+
 /// The same, or with `inside` those places where one stands in a longer word.
 @inline(never)
 pub fn Wanted.each_place(w: Wanted, l: TextLetters, inside: bool, each: (u64, u64, u64) -> ()) {
+    w.each_given(l, inside, each)
+    if !inside && w.people.len() > 0 {
+        w.each_person(l, each)
+    }
+}
+
+/// The same without what only the search for people finds.
+@inline(never)
+priv fn Wanted.each_given(w: Wanted, l: TextLetters, inside: bool, each: (u64, u64, u64) -> ()) {
     let n = l.codes.len()
     if w.texts.len() == 0 {
         return
@@ -869,9 +906,6 @@ pub fn Wanted.each_place(w: Wanted, l: TextLetters, inside: bool, each: (u64, u6
             }
         }
     }
-    if !inside && w.people.len() > 0 {
-        w.each_person(l, each)
-    }
 }
 
 /// A beginning of so many letters or figures can be known for the text that it is of; one that has this share of it goes as that text would.
@@ -893,6 +927,10 @@ pub fn Wanted.each_cut(w: Wanted, page: PageContent, order: Vec<u32>, l: TextLet
             let p: u64 = 3
             while p < t.letters.len() && i + p < n && l.codes[i + p] == t.letters[p] {
                 p += 1
+            }
+            if p > 1 && i + p <= n && t.borders.len() == t.letters.len() && p < t.letters.len() && t.borders[p - 1] && is_cell(l.signs_at(i + p - 1)) {
+                // `Stone | M`: a letter in a cell of its own is the sex of somebody and not what is left of a name
+                p -= 1
             }
             // the longest beginning that ends where a string does, and not where a word of the text would
             while p >= LEAST_CUT && p < t.letters.len() {
@@ -1079,6 +1117,8 @@ pub struct PageOrders {
     texts: PageTexts = PageTexts {}
     /// The characters that are in one of the lists from `flows` on: of the others nobody else says what goes on behind them.
     known: Vec<bool> = []
+    /// The upright rules that are drawn: for each whole point from the left the parts of the page that they cross, from the top.
+    uprights: Map<i64, Vec<(f64, f64)>> = []
     /// The letters of each, once they are read.
     letters: Vec<TextLetters> = []
 }
@@ -1110,6 +1150,7 @@ pub fn PageOrders.read(mut o: PageOrders, page: PageContent) {
         let l = TextLetters { flows: k >= o.flows }
         order_letters(page, list, mut l)
         o.join_unknown(k, mut l)
+        o.part_at_rules(page, list, mut l)
         o.letters.push(l)
     }
 }
@@ -1131,6 +1172,94 @@ priv fn PageOrders.join_unknown(o: PageOrders, which: u64, mut l: TextLetters) {
     }
 }
 
+/// Parts a letter that stands by itself from the word beside it where a rule is drawn between them: cells of a table can be closer than the words of a line.
+@inline(never)
+priv fn PageOrders.part_at_rules(o: PageOrders, page: PageContent, list: Vec<u32>, mut l: TextLetters) {
+    let n = l.codes.len()
+    for k in 1..(if o.uprights.len() > 0 { n } else { 0 }) {
+        if l.marks[k] & (SIGN_WIDE | SIGN_APART) != SIGN_APART || is_figure(l.codes[k]) || is_figure(l.codes[k - 1]) {
+            continue
+        }
+        // `Vexmoor | M` and `M | Vexmoor`, but not the boxes of a form with one letter in each
+        let before = k == 1 || l.marks[k - 1] & SIGN_APART != 0
+        let behind = k + 1 == n || l.marks[k + 1] & SIGN_APART != 0
+        let (a, b) = (list[l.owners[k - 1].to_u64()], list[l.owners[k].to_u64()])
+        if before == behind || a >= MARK_PIECE || b >= MARK_PIECE {
+            continue
+        }
+        let (c, d) = (page.chars[a.to_u64()], page.chars[b.to_u64()])
+        if c.direction == 0 && d.direction == 0 && o.has_rule_between(c.x1, d.x0, (d.top + d.bottom) * 0.5) {
+            l.marks[k] |= SIGN_WIDE
+        }
+    }
+}
+
+priv fn PageOrders.has_rule_between(o: PageOrders, from: f64, to: f64, y: f64) -> bool {
+    let at = std.f64.floor(from).to_i64()
+    for x in at..std.num.min(std.f64.floor(to).to_i64(), at + 40) + 1 {
+        let .Some(parts) = o.uprights.get_view(x) else { continue }
+        // the last one that begins above
+        let low: u64 = 0
+        let high = parts.len()
+        while low < high {
+            let mid = (low + high) / 2
+            if parts[mid].0 <= y {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        if low > 0 && parts[low - 1].1 >= y {
+            return true
+        }
+    }
+    false
+}
+
+/// A rule is no wider than this.
+const RULE_WIDTH: f64 = 3.0
+
+/// The upright rules of a page, and the sides of the boxes that are drawn with an outline.
+@inline(never)
+priv fn uprights_of(page: PageContent) -> Map<i64, Vec<(f64, f64)>> {
+    let all: Vec<(i64, f64, f64)> = []
+    for s in page.shapes {
+        let filled = s.paint & PAINT_FILL != 0 && s.paint & (PAINT_FILL_WHITE | PAINT_FILL_CLEAR) == 0
+        let drawn = s.paint & PAINT_STROKE != 0 && s.paint & (PAINT_STROKE_WHITE | PAINT_STROKE_CLEAR) == 0
+        if s.kind == SHAPE_CURVE || !filled && !drawn || s.bottom - s.top < RULE_WIDTH || std.f64.abs(s.x0) > 100000.0 || std.f64.abs(s.x1) > 100000.0 {
+            continue
+        }
+        if s.x1 - s.x0 <= RULE_WIDTH {
+            all.push((std.f64.floor((s.x0 + s.x1) * 0.5).to_i64(), s.top, s.bottom))
+        } else if drawn && s.kind == SHAPE_RECT {
+            all.push((std.f64.floor(s.x0).to_i64(), s.top, s.bottom))
+            all.push((std.f64.floor(s.x1).to_i64(), s.top, s.bottom))
+        }
+    }
+    let out: Map<i64, Vec<(f64, f64)>> = []
+    let list: Vec<(f64, f64)> = []
+    let x: i64 = 0
+    let order = sorted_order(all.len()) { a, b => if all[a].0 != all[b].0 { all[a].0 > all[b].0 } else { all[a].1 > all[b].1 } }
+    for k in order {
+        let r = all[k]
+        if r.0 != x && list.len() > 0 {
+            out.insert(x, list)
+            list = []
+        }
+        x = r.0
+        let last = list.len()
+        if last > 0 && r.1 <= list[last - 1].1 + 1.0 {
+            list[last - 1] = (list[last - 1].0, std.f64.max(list[last - 1].1, r.2))
+        } else {
+            list.push((r.1, r.2))
+        }
+    }
+    if list.len() > 0 {
+        out.insert(x, list)
+    }
+    out
+}
+
 /// The letters of one of them.
 @inline(never)
 pub fn PageOrders.letters_of(o: PageOrders, page: PageContent, which: u64, mut l: TextLetters) {
@@ -1140,6 +1269,7 @@ pub fn PageOrders.letters_of(o: PageOrders, page: PageContent, which: u64, mut l
         l.flows = which >= o.flows
         order_letters(page, o.lists[which], mut l)
         o.join_unknown(which, mut l)
+        o.part_at_rules(page, o.lists[which], mut l)
         l.flows = false
     }
 }
@@ -1437,7 +1567,7 @@ pub fn marked_orders(page: PageContent, lines: LineRuns, marks: Vec<Box4>) -> Pa
     // narrow columns stand closer to each other than the words of some lines, so the way down is gone twice
     let cells = runs_over_blanks(chars, across, NARROW_GAP, page.text.view_of())
     // where columns stand closer than a gap in a line, a line over both would be left out on the way down
-    let out = PageOrders { lists: [drawn, across, down_columns(with_gutters(cells, true, marks))] }
+    let out = PageOrders { lists: [drawn, across, down_columns(with_gutters(cells, true, marks))], uprights: uprights_of(page) }
     if cells.runs.len() > lines.runs.len() {
         out.lists.push(down_columns(cells))
     }
@@ -2277,6 +2407,7 @@ pub fn Wanted.on_part(w: Wanted, page: PageContent, orders: PageOrders, cuts: bo
                 break
             }
             order_letters(page, single, mut l)
+            orders.part_at_rules(page, single, mut l)
         }
         w.each(l) { from, to, text =>
             // the signs between its letters go as well
@@ -2400,6 +2531,7 @@ pub fn Wanted.on_part(w: Wanted, page: PageContent, orders: PageOrders, cuts: bo
         l.alike = true
         for order in orders.lists {
             order_letters(page, order, mut l)
+            orders.part_at_rules(page, order, mut l)
             w.alike[0].each(l) { from, to, text =>
                 if w.texts[w.alike[0].origin[text].to_u64()].turned && !is_on_one_line(page, order.view_of()[l.owners[from].to_u64()..l.owners[to - 1].to_u64() + 1]) {
                     return

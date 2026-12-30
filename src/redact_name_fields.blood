@@ -45,11 +45,18 @@ priv fn part_asked(name: str) -> (u8, str) {
 /// Fields with the surname and with the first name of one person that are compared.
 const MOST_FIELD_PAIRS: u64 = 100_000
 
-/// Finds the halves of names in two fields of one form, and has both go. `short` says that there were more than are compared.
+/// The fields that hold halves of names, each once with the text that it is of, and all those texts.
+pub struct NameFields {
+    fields: Vec<(FormField, u32)> = []
+    texts: Vec<u32> = []
+}
+
+/// Finds the halves of names in two fields of one form. `short` says that there were more than are compared.
 @inline(never)
-pub fn names_in_fields(mut doc: Document, tree: PageTree, w: Wanted, mut removal: Removal, mut hit: Vec<bool>, mut short: bool) {
+pub fn fields_with_names(mut doc: Document, tree: PageTree, w: Wanted, mut short: bool) -> NameFields {
+    let out = NameFields {}
     if w.people.len() == 0 || doc.objs.dict_of(doc.get(doc.catalog(), "AcroForm")) == 0 {
-        return
+        return out
     }
     let form = read_form(mut doc, tree)
     // fields by what they hold
@@ -81,7 +88,7 @@ pub fn names_in_fields(mut doc: Document, tree: PageTree, w: Wanted, mut removal
         }
     }
     if pairs.len() == 0 {
-        return
+        return out
     }
     form.find_labels(mut doc, tree)
     let gone: Map<u32, bool> = []
@@ -100,23 +107,34 @@ pub fn names_in_fields(mut doc: Document, tree: PageTree, w: Wanted, mut removal
         if !same {
             continue
         }
-        hit[one.2.to_u64()] = true
-        let label = w.texts[one.2.to_u64()].label.clone()
+        out.texts.push(one.2)
         for k in [one.0, one.1] {
-            if gone.contains(k) {
-                continue
+            if !gone.contains(k) {
+                gone.insert(k, true)
+                out.fields.push((form.fields[k.to_u64()].clone(), one.2))
             }
-            gone.insert(k, true)
-            let f = form.fields[k.to_u64()]
-            let places: Vec<(u32, u32)> = []
-            let _ = JoinedText { parts: [f.values[0].clone()], kind: JOINED_CHOICE }.letters(mut places)
-            if places.len() > 0 {
-                removal.strings.push(StringSpot { text: f.values[0].clone(), spans: [(0, places.len())], label: label.clone() })
-            }
-            for v in f.widgets {
-                if v.page != NO_PAGE {
-                    removal.spots.push(PageSpot { page: v.page, box: v.shown, label: label.clone() })
-                }
+        }
+    }
+    out
+}
+
+/// Has the halves of names in two fields of one form go.
+@inline(never)
+pub fn names_in_fields(mut doc: Document, tree: PageTree, w: Wanted, mut removal: Removal, mut hit: Vec<bool>, mut short: bool) {
+    let found = fields_with_names(mut doc, tree, w, mut short)
+    for t in found.texts {
+        hit[t.to_u64()] = true
+    }
+    for (f, text) in found.fields {
+        let label = w.texts[text.to_u64()].label.clone()
+        let places: Vec<(u32, u32)> = []
+        let _ = JoinedText { parts: [f.values[0].clone()], kind: JOINED_CHOICE }.letters(mut places)
+        if places.len() > 0 {
+            removal.strings.push(StringSpot { text: f.values[0].clone(), spans: [(0, places.len())], label: label.clone() })
+        }
+        for v in f.widgets {
+            if v.page != NO_PAGE {
+                removal.spots.push(PageSpot { page: v.page, box: v.shown, label: label.clone() })
             }
         }
     }

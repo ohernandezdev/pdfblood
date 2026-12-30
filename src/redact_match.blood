@@ -85,14 +85,15 @@ priv fn Person.has_letters(p: Person, letters: Vec<u32>, from: u64) -> bool {
     true
 }
 
-/// The letters of a word that is nothing but the first letters of the name, as `HJ`; empty for others.
-priv fn Person.letters_in(p: Person, l: TextLetters, a: u64, e: u64) -> Vec<u32> {
+/// The letters of a word that is nothing but the first letters of the name, as `HJ`; empty for others. In small text a sign joins them to what stands at
+/// `beside`, their end or their beginning.
+priv fn Person.letters_in(p: Person, l: TextLetters, a: u64, e: u64, beside: u64) -> Vec<u32> {
     let out: Vec<u32> = []
     if e == a || e - a > 4 {
         return out
     }
     for k in a..e {
-        if is_figure(l.codes[k]) || !l.is_large_at(k) && !(l.is_small_text(a) && e - a == 1) {
+        if is_figure(l.codes[k]) || !l.is_large_at(k) && !(e - a == 1 && l.is_joined_small(beside)) {
             return []
         }
         out.push(l.codes[k])
@@ -158,12 +159,14 @@ priv fn Person.side_before(p: Person, l: TextLetters, i: u64) -> Option<NameSide
         let a = l.word_before(e)
         let small = e - a <= 2
         quoted = if m & SIGN_QUOTE != 0 { !quoted } else { quoted }
-        let start = p.first_start(l, e)
+        let cell = is_cell(m)
+        // one letter in a cell of its own is the sex of somebody or a mark, and no part of the name
+        let mark = cell && e - a == 1
+        let start: Option<u64> = if mark && p.given.len() == 1 { .None } else { p.first_start(l, e) }
         let brief = start is .Some(from) && p.is_abbreviated(l, from, e)
         if m & (SIGN_COMMA | SIGN_COLON | SIGN_PIECE) != 0 || m & SIGN_ELSE != 0 && !l.is_small_text(a) || m & SIGN_STOP != 0 && !small && !brief && !l.is_small_text(a) {
             break
         }
-        let cell = is_cell(m)
         if start is .Some(from) {
             if strange > 1 && l.ends_with_two_people(e, i) {
                 return .None
@@ -187,7 +190,7 @@ priv fn Person.side_before(p: Person, l: TextLetters, i: u64) -> Option<NameSide
             e = a
             continue
         }
-        let own = p.letters_in(l, a, e)
+        let own = p.letters_in(l, a, e, e)
         if own.len() > 0 {
             let first = own[0] == p.initials[0]
             if short is .Some(_) && !cell {
@@ -196,7 +199,7 @@ priv fn Person.side_before(p: Person, l: TextLetters, i: u64) -> Option<NameSide
             }
             own.reverse()
             letters.append_copy(own)
-            if first {
+            if first && !mark {
                 short = .Some((a, letters.len()))
                 beyond = false
             }
@@ -207,7 +210,9 @@ priv fn Person.side_before(p: Person, l: TextLetters, i: u64) -> Option<NameSide
             // `Mary O'Vexley` for Mary-Ann
             return .Some(NameSide { from: a, to: i, whole: false, short: strange == 0, other: strange > 0 })
         }
-        if short is .Some(_) || cell || strange >= MOST_STRANGE || !l.is_strange_name(a, e) || ends_with_one(l, e, [p.last.clone()]) is .Some(_) {
+        // `Quillon Judge Vexmoor`: a title is a name where the first name stands before it
+        let named = e == i && l.is_large_at(a) && m & (SIGN_STOP | SIGN_LINE) == 0 && (l.word_in(a, e, PERSON_TITLES) || l.word_in(a, e, SURNAME_TITLES)) && l.signs_at(a) & ~(LETTER_IS_LARGE | SIGN_APART) == 0 && p.first_start(l, a) is .Some(_)
+        if short is .Some(_) || cell || strange >= MOST_STRANGE || !named && !l.is_strange_name(a, e) || ends_with_one(l, e, [p.last.clone()]) is .Some(_) {
             break
         }
         if p.middles.len() > 0 && !p.is_written_out(l, a, e) {
@@ -253,7 +258,7 @@ pub fn TextLetters.is_known_word(l: TextLetters, i: u64, last: bool) -> bool {
 }
 
 /// Whether a word is the middle name of which the list has only the letter.
-priv fn Person.is_written_out(p: Person, l: TextLetters, a: u64, e: u64) -> bool {
+pub fn Person.is_written_out(p: Person, l: TextLetters, a: u64, e: u64) -> bool {
     for m in p.middles {
         if m.len() == 1 && e - a > 1 && l.codes[a] == m[0] {
             return true
@@ -297,6 +302,10 @@ priv fn Person.side_behind(p: Person, l: TextLetters, b: u64) -> Option<NameSide
         return .None
     }
     let first = e
+    if !comma && l.word_end(e) == e + 1 && is_cell(l.signs_at(e)) && l.has_at(e, [p.initials[0]]) && !l.is_raised_m(e, e + 1) {
+        // the sex or the shift in the cell behind the name
+        return .None
+    }
     let letters: Vec<u32> = []
     let whole = false
     let short = false
@@ -312,7 +321,7 @@ priv fn Person.side_behind(p: Person, l: TextLetters, b: u64) -> Option<NameSide
         part = true
         e += p.first_parts[0].len()
     } else {
-        let own = p.letters_in(l, e, l.word_end(e))
+        let own = p.letters_in(l, e, l.word_end(e), e)
         if own.len() == 0 || own[0] != p.initials[0] {
             return .None
         }
@@ -383,7 +392,7 @@ priv fn Person.side_behind(p: Person, l: TextLetters, b: u64) -> Option<NameSide
             end = e
             continue
         }
-        let own = p.letters_in(l, e, to)
+        let own = p.letters_in(l, e, to, e)
         let next: u16 = if to < n { l.signs_at(to) } else { SIGN_WIDE | LETTER_IS_LARGE }
         if own.len() == 0 && to - e == 1 && l.is_large_at(e) && !is_figure(l.codes[e]) {
             own = [l.codes[e]]
@@ -648,7 +657,8 @@ pub fn Wanted.each_name(w: Wanted, l: TextLetters, each: (u8, u64, u64, u64) -> 
                 }
             }
         }
-        if strong && !taken && !bare && l.has_title_before(i) {
+        let other = if doubt is .Some(d) { d.0 == DOUBT_MIDDLE } else { false }
+        if strong && !taken && !bare && !other && l.has_title_before(i) {
             // `Mr. Vexmoor`, where the paper has the whole name too
             each(if p.present { NAME_TAKEN } else { NAME_WAITS }, who, i, b)
             taken = p.present
@@ -673,6 +683,10 @@ pub fn Wanted.is_stacked_name(w: Wanted, l: TextLetters, i: u64, to: u64, text: 
     for k in i + 1..to {
         if l.begins_word(k) {
             if l.signs_at(k) & (SIGN_COMMA | SIGN_COLON | SIGN_ELSE | SIGN_STOP) != 0 {
+                return false
+            }
+            if is_cell(l.signs_at(k)) && (k == i + 1 || l.word_end(k) == k + 1) {
+                // one letter in a cell of its own is no part of a name
                 return false
             }
             parted = parted || l.signs_at(k) & SIGN_WIDE != 0
