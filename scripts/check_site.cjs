@@ -208,10 +208,14 @@ async function exercise(context, width) {
       assert.deepEqual(fs.readFileSync(target), pdfblood('markdown', a))
       assert.match(await page.locator('#proof pre').innerText(), /Ink test 17/)
     }
-    else if (tool === 'tables') assert.deepEqual(fs.readFileSync(target), pdfblood('tables', '--csv', table))
+    else if (tool === 'tables') {
+      assert.deepEqual(fs.readFileSync(target), pdfblood('tables', '--csv', table))
+      assert.match(await page.locator('#proof pre').innerText(), /Ivory,14/)
+    }
     else if (tool === 'images') assert.deepEqual(fs.readFileSync(target), fs.readFileSync(path.join(out, 'pictures', fs.readdirSync(path.join(out, 'pictures'))[0])))
     else if (tool === 'render') {
       assert.equal(fs.readFileSync(target).readUInt16BE(), 0xffd8)
+      await page.waitForSelector('#proof canvas')
       // Two renderers and JPEG encoders need not emit identical bytes.
       // Compare ink in cells, so a blank page fails despite all the margins.
       const distance = await page.evaluate(async pair => {

@@ -27,10 +27,29 @@ const proofs = (() => {
         }
         requestAnimationFrame(draw)
       }
-    } else if (tool === 'markdown') {
+    } else if (tool === 'render') {
+      // Only decode the bounded JPEG produced by our renderer. Never ask the
+      // main thread to decode a visitor's embedded or uploaded image.
+      const sample = document.createElement('canvas')
+      sample.setAttribute('role', 'img')
+      sample.setAttribute('aria-label', tr('First JPEG page', 'Primera página en JPEG'))
+      sample.hidden = true
+      panel.append(sample)
+      createImageBitmap(new Blob([outputs[0].data], { type: 'image/jpeg' })).then(image => {
+        if (sample.isConnected) {
+          const scale = 480 / Math.max(image.width, image.height)
+          sample.width = Math.max(1, Math.round(image.width * scale))
+          sample.height = Math.max(1, Math.round(image.height * scale))
+          sample.getContext('2d').drawImage(image, 0, 0, sample.width, sample.height)
+          sample.hidden = false
+        }
+        image.close()
+      }).catch(() => sample.remove())
+    } else if (tool === 'markdown' || tool === 'tables') {
       const preview = document.createElement('pre')
       preview.tabIndex = 0
-      preview.setAttribute('aria-label', tr('Start of your Markdown', 'Inicio del Markdown'))
+      preview.setAttribute('aria-label', tool === 'tables' ? tr('Start of your CSV', 'Inicio del CSV')
+        : tr('Start of your Markdown', 'Inicio del Markdown'))
       const text = new TextDecoder().decode(outputs[0].data.subarray(0, 2400), { stream: true })
       for (const [i, line] of text.split('\n').slice(0, 18).entries()) {
         const row = document.createElement('span')
