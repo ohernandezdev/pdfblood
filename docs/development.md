@@ -126,7 +126,7 @@ The names of elements, attributes, properties and words have fixed numbers in `s
 What the painter finds against the standard goes into `Painter.lacks` with its page and line, and then nothing is written: no file claims what it does not keep.
 
 `src/xml.blood` reads XML, `src/invoice.blood` an invoice with the rules that it is held to, and `src/invoice_page.blood` looks for its figures on the page. A rule goes in when it is published and sure, under its own name.
-Try a new one beside the validation files of EN 16931 (github.com/ConnectingEurope/eInvoicing-EN16931), on good invoices and on ones made wrong by chance: where only one of the two speaks, look why.
+Try a new one beside the validation files of EN 16931 that the European Commission publishes, on good invoices and on ones made wrong by chance: where only one of the two speaks, look why.
 
 ## Layout of HTML
 
