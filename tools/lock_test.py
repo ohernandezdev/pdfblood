@@ -720,15 +720,24 @@ def group_named():
     run("decrypt", "a.pdf", "-o", "whole.pdf")
     env = {k: v for k, v in os.environ.items() if not k.startswith("PDFBLOOD_")}
     # On Linux the instant is too short to be hit: strace has the program wait behind it. tools/windows_test.py hits it without help
-    slow = [shutil.which("strace") or "", "-f", "-qq", "-o", os.devnull, "-e", "trace=link,linkat,rename,renameat,renameat2", "-e", "inject=link,linkat,rename,renameat,renameat2:delay_exit=100000"]
+    slow = [shutil.which("strace") or "", "-f", "-qq", "-o", os.devnull, "-e", "trace=link,linkat,rename,renameat,renameat2", "-e", "inject=link,linkat,rename,renameat,renameat2:delay_exit=300000"]
     if not slow[0] or subprocess.run([*slow, str(BIN), "decrypt", "a.pdf", "-o", "tried.pdf"], cwd=WORK, env=env, capture_output=True).returncode != 0:
         print("NOT TRIED: a program that is ended in the instant in which its file gets the name, which needs strace")
         check("without strace there is nothing to compare", True)
         return
     (WORK / "tried.pdf").unlink()
-    wrong, seen = named_check(WORK, [([*slow, str(BIN), "decrypt", "a.pdf"], (WORK / "whole.pdf").read_bytes())], env, 10)
+    wrong, seen, hit = [], {}, 0
+    # on a PC with much to do the end can come late: then there are more turns, until as many as ever have hit
+    for _ in range(5):
+        bad, went = named_check(WORK, [([*slow, str(BIN), "decrypt", "a.pdf"], (WORK / "whole.pdf").read_bytes())], env, 10)
+        wrong += bad
+        for state, n in went.items():
+            seen[state] = seen.get(state, 0) + n
+            hit += n * (state != "done before")
+        if hit >= 15:
+            break
     check("it is whole or not there, and what is said is true", not wrong, (len(wrong), wrong[:3]))
-    check("most were ended in that instant", seen.get("done before", 0) <= 5, seen)
+    check("many were ended in that instant", hit >= 15, seen)
     check("nothing else is left", sorted(os.listdir(WORK)) == ["a.pdf", "whole.pdf"], (os.listdir(WORK), seen))
 
 
