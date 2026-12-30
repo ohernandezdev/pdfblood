@@ -2,6 +2,7 @@
 and number is made up."""
 
 import collections
+import concurrent.futures
 import json
 import pathlib
 import re
@@ -970,7 +971,19 @@ def documents() -> None:
     check("a number over three fields", [b["type"] + ":" + b["value"] for b in finds(path)["findings"] if b["in"] == "field"], ["ssn:219", "ssn:09", "ssn:9998", "name:Marisol Vandermeer"])
 
 
-for part in (layouts, profiles, elsewhere, names, documents, tables, looks, columns, halves, sentences, again, output, guesses, dumps, rows_and_boxes, exports_and_heads, types, refused, small_letters, strict, long_words, long_lists, ordinary_papers, spain, beyond_the_rules, limits, speakers, nothing_lost):
+def every_case_ends() -> None:
+    """Whatever stands in a file, such as text at places that are no numbers, the search comes to an end."""
+    def one(path: pathlib.Path):
+        try:
+            return subprocess.run([BIN, "pii", "--sure", "low", "--strict", "--json", str(path)], capture_output=True, timeout=30).returncode in (0, 4, 5, 6)
+        except subprocess.TimeoutExpired:
+            return False
+    files = sorted((ROOT / "tests" / "cases").glob("*.pdf"))
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        check("every case ends", [f.name for f, fine in zip(files, pool.map(one, files)) if not fine], [])
+
+
+for part in (every_case_ends, layouts, profiles, elsewhere, names, documents, tables, looks, columns, halves, sentences, again, output, guesses, dumps, rows_and_boxes, exports_and_heads, types, refused, small_letters, strict, long_words, long_lists, ordinary_papers, spain, beyond_the_rules, limits, speakers, nothing_lost):
     part()
 print("\n".join("FAILED " + f for f in failures))
 print(f"{checks} checks, {len(failures)} failed")
