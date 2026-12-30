@@ -1545,7 +1545,7 @@ def test_surnames_by_themselves():
 
 def test_surnames_beside_letters():
     """A letter is somebody else's initial only where it can be one, and a word before a surname a first name only when it is nothing else."""
-    for line in ("VEXMOOR V. BOSTON", "LEE V. VEXMOOR", "Vexmoor v. Boston", "Roe vs. Vexmoor", "Vexmoor vs. Lee", "B. Vexmoor shall pay the rent.", "A.  Vexmoor was there.", "In June Vexmoor paid.", "Will Vexmoor pay?", "In May Vexmoor paid.", "cc: Vexmoor; Lee", "Vexmoor 3/14/61", "VEXMOOR SHALL PAY"):
+    for line in ("VEXMOOR V. BOSTON", "LEE V. VEXMOOR", "Vexmoor v. Boston", "Roe vs. Vexmoor", "Vexmoor vs. Lee", "B. Vexmoor shall pay the rent.", "A.  Vexmoor was there.", "In June Vexmoor paid.", "Will Vexmoor pay?", "In May Vexmoor paid.", "cc: Vexmoor; Lee", "Vexmoor 3/14/61", "VEXMOOR SHALL PAY", "The Vexmoor file", "Page Vexmoor came"):
         paper([(72, 700, 11, "The lease ends soon."), (72, 670, 11, line)])
         redact(f"beside letters: {line}", "one.pdf", "one.out.pdf", "--text", "Quillon Vexmoor", status=6)
     paper([(72, 700, 11, "JAMES SHALL PAY THE RENT")])
@@ -1701,13 +1701,21 @@ def test_limits():
     m.write("limit.pdf")
     r = redact("limits: pairs of fields", "limit.pdf", "limit.out.pdf", "--text", "Jane Roe", status=6)
     check("limits: pairs of fields, said", b"than are compared" in r.stderr, r.stderr)
-    m = page_doc("BT /H 12 Tf 60 740 Td (Patient Jane Roe) Tj ET", catalog="/AcroForm<</Fields[" + "".join(f"{{f{k}}}" for k in range(20_000)) + "]/DR<</Font<<" + "".join(f"/A{k} {{helv}}" for k in range(20_000)) + ">>>>>>")
-    for k in range(20_000):
-        m.add(f"f{k}", f"<</FT/Tx/T(a{k})/DA(/A{k} 1 Tf)>>")
-    m.write("limit.pdf")
-    began = time.monotonic()
-    redact("limits: names of fonts", "limit.pdf", "limit.out.pdf", "--text", "Jane Roe")
-    check("limits: names of fonts, time", time.monotonic() - began < 5, time.monotonic() - began)
+
+    def fonts(many):
+        """The seconds for a form with so many fields and names of fonts."""
+        m = page_doc("BT /H 12 Tf 60 740 Td (Patient Jane Roe) Tj ET", catalog="/AcroForm<</Fields[" + "".join(f"{{f{k}}}" for k in range(many)) + "]/DR<</Font<<" + "".join(f"/A{k} {{helv}}" for k in range(many)) + ">>>>>>")
+        for k in range(many):
+            m.add(f"f{k}", f"<</FT/Tx/T(a{k})/DA(/A{k} 1 Tf)>>")
+        m.write("limit.pdf")
+        began = time.monotonic()
+        redact("limits: names of fonts", "limit.pdf", "limit.out.pdf", "--text", "Jane Roe")
+        return time.monotonic() - began
+    # by their square a fourth of them would take a sixteenth of the time; a busy computer makes a run slow, so the least of three counts then
+    took = fonts(20_000)
+    if took >= 5:
+        took = min(took, fonts(20_000), fonts(20_000))
+    check("limits: names of fonts, time", took < 5 or took < 8 * min(fonts(5_000) for _ in range(3)), took)
 
 
 def test_same_name():
@@ -1748,7 +1756,7 @@ def test_same_name():
         paper([(72, 740, 11, "Seen: Harold Vexmoor."), (72, 700, 11, line)])
         both_ways(f"same name, joined: {line}", both[:1], ("Vexmoor",), (stay,))
     # somebody else, and words of the language
-    for given, line in ((both[:1], "Ann Vexmoor came"), (both[:1], "Vexmoor, Ann came"), (both[:1], "They saw B. Vexmoor"), (["Will Grant"], "the clinic does grant this, and a grant is paid"), (["Jan Smith"], "Jane Smith came"), (both[1:], "Harold and Ann Talmoor")):
+    for given, line in ((both[:1], "Ann Vexmoor came"), (both[:1], "Brisa Vexmoor came"), (both[:1], "Vexmoor, Ann came"), (both[:1], "Vexmoor, Brisa came"), (both[:1], "Vexcorp Vexmoor came"), (both[:1], "They saw B. Vexmoor"), (["Will Grant"], "the clinic does grant this, and a grant is paid"), (["Jan Smith"], "Jane Smith came"), (both[1:], "Harold and Ann Talmoor")):
         paper([(72, 740, 11, f"1 {given[0]} 2"), (72, 700, 11, line)])
         both_ways(f"same name, others: {line}", given, (f"1 {given[0]}",), (line,))
 
@@ -1930,7 +1938,7 @@ def test_lines_of_lists():
     check("lines of lists: a short number, text", left.count("12") == 3 and "12.5" in left and " A and 12,000" in left and "120400" in left and ", 13 and 14" in left, left)
     # a short first name is not the beginning of another one
     page_doc(lines_of([(72, 700, "Vexmoor, Quillon was here. Quil Vexmoor too, and Vexmoor, Quil.")])).write("lines.pdf")
-    redact("lines of lists: a short first name", "lines.pdf", "lines.out.pdf", "--text", "Quil Vexmoor", status=6)
+    redact("lines of lists: a short first name", "lines.pdf", "lines.out.pdf", "--text", "Quil Vexmoor")
     left = run("text", "lines.out.pdf").stdout.decode()
     check("lines of lists: a short first name, text", "Vexmoor, Quillon was here" in left and "Quil " not in left and left.count("Vexmoor") == 1, left)
 
@@ -1939,7 +1947,7 @@ def test_long_lists():
     """Ten thousand names on a small file take a second or two, not minutes."""
     names = "\n".join(f"{chr(65 + i % 26)}{chr(97 + i // 26 % 26)}{chr(97 + i // 676 % 26)}moor, {chr(65 + i * 7 % 26)}{chr(97 + i // 5 % 26)}llon {chr(65 + i % 23)}" for i in range(9_990))
     (WORK / "long.txt").write_text(names + "\nVexmoor, Quillon A\n")
-    page_doc(lines_of([(72, 700, "Seen today: Quillon Vexmoor, with Ann Talmoor.")])).write("long.pdf")
+    page_doc(lines_of([(72, 700, "Seen today: Quillon Vexmoor, with Brisa Talmoor.")])).write("long.pdf")
     began = time.monotonic()
     r = redact("long lists", "long.pdf", "long.out.pdf", "--text-file", "long.txt")
     took = time.monotonic() - began
@@ -2172,8 +2180,8 @@ def test_joined():
         for i, x in enumerate(t):
             m.add(f"b{i}", f"<</Title({x})/Parent {{o}}{f'/Next {{b{i + 1}}}' if i + 1 < len(t) else ''}{f'/Prev {{b{i - 1}}}' if i else ''}>>")
         return m
-    r = go("told", marks(A[0], f"{first} M. {last}", f"The {first}s {last}"), A[0], status=6)
-    check("joined: told", b"alone in 1 place, in bookmarks" in r.stderr and b"longer word" in r.stderr and b"bookmarks" in r.stderr, r.stderr)
+    r = go("told", marks(A[0], f"{first} M. {last}", f"The {first}s {last}"), A[0])
+    check("joined: told", b"single word" in r.stderr and b"longer word" in r.stderr and b"bookmarks" in r.stderr, r.stderr)
     r = go("halves", marks(f"File of {first}", f"{last} and others"), A[0], status=6)
     check("joined: halves", b"two halves" in r.stderr and b"bookmarks" in r.stderr, r.stderr)
 
@@ -2630,11 +2638,10 @@ def test_mirrored():
 def test_names():
     """A name in the other order goes too, and counts as found; of a surname alone the user is told."""
     page_doc("BT /H 12 Tf 72 700 Td (Roe, Jane) Tj 0 -40 Td (Mr. Roe and Janes Roe) Tj ET").write("names.pdf")
-    # no list of first names has Janes
-    r = redact("names", "names.pdf", "names.out.pdf", "--text", A[0], status=6)
+    r = redact("names", "names.pdf", "names.out.pdf", "--text", A[0])
     text = run("text", "names.out.pdf").stdout.decode()
     check("names", "Jane\n" not in text and "Roe," not in text and "Mr. and Janes Roe" in text, text)
-    check("names: what is said", b"nowhere" not in r.stderr and b"alone in 1 place" in r.stderr, r.stderr)
+    check("names: what is said", b"nowhere" not in r.stderr and b"1 single word" in r.stderr, r.stderr)
 
 
 def test_area_fields():
