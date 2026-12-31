@@ -162,11 +162,11 @@ SOURCES = [
     ("src/pii_trace.blood src/pii_many.blood", "pii"),
     ("src/redact_probe.blood", "redact"),
     # started by hand
-    ("src/pii_dump.blood src/layout_html_probe.blood src/type_probe.blood", CODE),
+    ("src/pii_dump.blood src/layout_html_probe.blood src/type_probe.blood src/string_order.blood", CODE),
     ("src/help_table.blood src/completions.blood", "cli"),
     ("pdfdata/src/licences.blood", "cli"),
     # reading any file uses these, whatever their names say
-    ("src/redact_proof.blood src/redact_map.blood src/redact_hidden.blood src/redact_picture.blood", "redact *"),
+    ("src/redact_proof.blood src/redact_map.blood src/redact_hidden.blood src/redact_picture.blood src/redact_cff.blood", "redact *"),
     ("src/images_space.blood", "images *"),
     ("src/lock_aes.blood src/anew_run.blood", "lock *"),
     ("src/content.blood src/layout.blood src/text.blood src/said.blood src/emphasis.blood", "reading *"),
@@ -185,6 +185,7 @@ SOURCES = [
     ("src/archive.blood src/attachments.blood src/invoice*.blood src/xml.blood", "html edit"),
     ("src/tag_*.blood src/css_*.blood src/html_*.blood src/layout_html*.blood src/paint_*.blood", "html"),
     ("pdfdata/src/html_*.blood", "html"),
+    ("src/type_cff.blood", "html *"),
     ("src/type_*.blood src/webp*.blood pdfdata/src/type_*.blood pdfdata/src/brotli.blood pdfdata/src/webp.blood", "html forms images redact edit pii"),
     ("src/markdown.blood src/read.blood src/blocks.blood", "reading pii redact forms lock html"),
     ("src/links.blood src/link_text.blood", "links reading html"),
