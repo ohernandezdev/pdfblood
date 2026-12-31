@@ -93,7 +93,7 @@ priv struct Hand {
 
 priv fn Hand.new(number: u64, move doc: Document) -> Hand {
     let at_first = Used { work: doc.work_left, order: doc.order_left, held: doc.held() }
-    Hand { number, scanned: doc.scanned, knots: doc.knots, limits: doc.limit_hits, at_first, doc }
+    Hand { number, scanned: doc.scanned, knots: doc.knots, limits: doc.limits_met(), at_first, doc }
 }
 
 /// Does what an order says.
@@ -116,7 +116,7 @@ priv fn Hand.obey(mut h: Hand, move todo: Order, tree: PageTree, o: Options, job
         answer.odd = page.error is .Some(e) && e.code == .LimitExceeded
         answer.page = .Some(move page)
     }
-    answer.odd = answer.odd || h.doc.gap_hits > 0 || h.doc.scanned != h.scanned || h.doc.knots != h.knots || h.doc.limit_hits != h.limits || h.doc.warnings.len() > 0
+    answer.odd = answer.odd || h.doc.gap_hits > 0 || h.doc.scanned != h.scanned || h.doc.knots != h.knots || h.doc.limits_met() != h.limits || h.doc.warnings.len() > 0
     let held = h.doc.held()
     answer.used = Used { work: h.at_first.work - h.doc.work_left, links: h.places.used(), order: h.at_first.order - h.doc.order_left, held: held - std.num.min(h.at_first.held, held) }
     answer
@@ -289,12 +289,11 @@ pub fn read_apart(mut doc: Document, mut run: PagesRun, o: Options, job: Job, jo
         size -= g.1
     }
     let hands = hands_for(size, run.pages.len(), jobs)
-    // a quarter of what may be held leaves room for the largest stream that is decoded, whoever reads it
-    let most = doc.limits.held / 4
-    if hands < 2 || doc.held() >= most {
+    if hands < 2 {
         return .NotWorth
     }
-    let limits = Used { work: doc.work_left, links: LEAST_WORK / 8, order: doc.order_left, held: most - doc.held() }
+    let .Some(room) = doc.room_apart() else { return .NotWorth }
+    let limits = Used { work: doc.work_left, links: LEAST_WORK / 8, order: doc.order_left, held: room }
     let problems = file_problems(doc, run.tree)
     let docs: std.sync.Channel<Document> = std.sync.Channel.unbounded()
     let orders: std.sync.Channel<Order> = std.sync.Channel.unbounded()

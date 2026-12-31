@@ -750,6 +750,24 @@ def capitals() -> None:
                     check(f"capitals, {size} bytes, {command} of {len(files)} with {jobs} jobs", got == alone, (got[0], got[1][:200], got[2]))
 
 
+def far_index() -> None:
+    """Bytes before the header are told whether the file is read alone or beside others, though its cross-reference stream is larger than a share of the memory."""
+    objects = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>", b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>", text_page(b"words"), b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    body, places = bytearray(b"%PDF-1.7\n"), [0]
+    for number, one in enumerate(objects, 1):
+        places.append(len(body))
+        body += b"%d 0 obj\n%s\nendobj\n" % (number, one)
+    # behind its rows there is nothing but zeros
+    places.append(len(body))
+    packed = zlib.compress(b"".join(bytes([p > 0]) + p.to_bytes(4, "big") + b"\0" for p in places) + bytes(10_000_000), 9)
+    body += b"6 0 obj\n<< /Type /XRef /Size 7 /W [1 4 1] /Root 1 0 R /Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n" % (len(packed), packed, places[-1])
+    path, other = write("far-index.pdf", b"\n" * 11 + bytes(body)), write("light-1.pdf", document([text_page(b"first")]))
+    for files in ([path], [path, other], [other, path, other]):
+        for jobs in ("1", "2", "4"):
+            code, out, err = run("text", "--jobs", jobs, *files)
+            check(f"11 bytes before the header, {len(files)} files with {jobs} jobs", code == 0 and "words" in out and err.count("11 bytes stand before the header") == 1, (code, out, err))
+
+
 def drawn_cells() -> None:
     """A table with cells drawn as outlines keeps its lines, however many points of curves stand on its page: what no longer fits is said, and with a share of
     the memory the file is read again."""
@@ -1359,5 +1377,5 @@ def ceiling_on_one() -> None:
 if __name__ == "__main__":
     # the longest first
     groups = (abandoned, halves, faults, ceiling, ceiling_on_one, blame, chart, repeated, commands, usage, damage, several, directories,
-              drawn_again, halo, not_twice, double_letters, ligatures, pictures_left_out, named_pipes, several_threads, read_once, shuffled, capitals, drawn_cells, leaders, bullets, slanted, bent, stamped)
+              drawn_again, halo, not_twice, double_letters, ligatures, pictures_left_out, named_pipes, several_threads, read_once, shuffled, capitals, far_index, drawn_cells, leaders, bullets, slanted, bent, stamped)
     sys.exit(main("cli_test", "cli tests", [g.__name__ for g in groups]))

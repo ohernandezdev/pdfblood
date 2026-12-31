@@ -361,6 +361,10 @@ def look() -> int:
                 if own not in areas_of(files[0]).split():
                     lacks.setdefault((file, files[0], own), []).append(name)
     wrong = [f"{user} uses {', '.join(names[:4])} of {file}, whose row lacks {own}" for (user, file, own), names in lacks.items()]
+    # the compiler lets nobody else set the number of a limit, but does let the whole package read it
+    caps = "|".join(re.findall(r"^    (\w+): Cap$", sources["src/limits.blood"], re.M))
+    wrong += [f"{file} compares with a limit itself: {m[0]}; Cap.fits remembers that it was met" for file, text in sources.items() if file != "src/limits.blood" for m in re.finditer(rf"\b(?:{caps}|most)\.most\b", text)]
+    wrong += [f"{file} asks what is left of a limit: {m[0]}); only those that say when it was too little may" for file, text in sources.items() if file not in ("src/limits.blood", "src/document.blood", "src/pictures.blood") for m in re.finditer(rf"\b(?:limits\.(?:{caps})|most)\.left\(", text)]
     names = [s.name for s in STEPS]
     wrong += [f"two steps {n}" for n in {n for n in names if names.count(n) > 1}]
     wrong += [f"{s.name} is left out for {n}, which is no step" for s in STEPS for n in s.unless.split() if n not in names]

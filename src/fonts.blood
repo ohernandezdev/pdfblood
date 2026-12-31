@@ -412,10 +412,7 @@ priv fn stream_bytes(mut doc: Document, h: u32) -> Vec<u8> {
     if doc.objs.kind(h) != .Stream {
         return []
     }
-    let decoded = doc.decode_stream(h, doc.limits.stream)
-    if decoded.status & DECODE_LIMIT != 0 {
-        doc.limit_hits += 1
-    }
+    let decoded = doc.unpack(h)
     if decoded.status & (DECODE_DAMAGED | DECODE_UNSUPPORTED) != 0 {
         doc.broken_hits += 1
     }
@@ -572,7 +569,7 @@ priv fn Font.to_unicode(mut f: Font, mut doc: Document, stream: u32) {
     // checksum has lost nothing
     f.unicode.odd = f.unicode.odd && !checked
     if f.unicode.cut {
-        doc.limit_hits += 1
+        doc.meet_limit()
     }
 }
 
@@ -872,11 +869,9 @@ priv fn names_choose(mut doc: Document, descriptor: u32) -> bool {
         return true
     }
     // no text is lost with a program that cannot be read
-    let (broken, limits) = (doc.broken_hits, doc.limit_hits)
+    let counts = doc.counts()
     let data = stream_bytes(mut doc, program)
-    doc.broken_hits = broken
-    // with a share of the memory it may only not have been read far enough: then the file is read again with all of it
-    doc.limit_hits = if doc.limits.light { doc.limit_hits } else { limits }
+    doc.set_back(counts)
     let read: u64 = 0
     let by_unicode = truetype_glyph_chars(data.view_of(), true, mut read).len() > 0
     let _ = doc.spend(ENTRY_WORK * read)
@@ -1165,11 +1160,11 @@ priv fn Font.width_list(mut f: Font, mut doc: Document, array: u32, values: u64)
     while i < n {
         // an array may be given again and again among the elements
         if !doc.spend(2 * ENTRY_WORK) {
-            doc.limit_hits += 1
+            doc.meet_limit()
             return
         }
         if f.ranges.len() >= 600_000 {
-            doc.limit_hits += 1
+            doc.meet_limit()
             return
         }
         let first_h = doc.item(array, i)
@@ -1320,7 +1315,7 @@ priv fn Font.load_composite(mut f: Font, mut doc: Document, dict: u32, descendan
             let turned = f.unicode.by_glyph(f.cmap)
             if turned is .Some(map) {
                 if map.cut {
-                    doc.limit_hits += 1
+                    doc.meet_limit()
                 }
                 f.unicode = map
             }
@@ -1349,7 +1344,7 @@ priv fn Font.load_composite(mut f: Font, mut doc: Document, dict: u32, descendan
             f.glyphs = truetype_glyph_chars(data.view_of(), doc.rules.has(RULE_CMAP4), mut read)
             let _ = doc.spend(ENTRY_WORK * read)
             if read >= MAX_FONT_ENTRIES {
-                doc.limit_hits += 1
+                doc.meet_limit()
             }
             f.cid_text = CID_TRUETYPE
             if f.glyphs.len() == 0 && doc.rules.has(RULE_CID_FALLBACK) && f.has_usual_order() {

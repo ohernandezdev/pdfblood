@@ -615,7 +615,7 @@ pub struct Interpreter {
     /// Of the annotations only form fields are looked at.
     fields_only: bool = false
     segments: u64 = 0
-    limits: Limits
+    limits: pdfblood.limits.Limits
     /// Operands were left out because there were too many.
     crowded: bool = false
     /// Operands read since the last operator.
@@ -689,7 +689,7 @@ pub struct Interpreter {
     op_item: u32 = 0
 }
 
-priv fn new_interpreter(ctm: Matrix, limits: Limits) -> Interpreter {
+priv fn new_interpreter(ctm: Matrix, limits: pdfblood.limits.Limits) -> Interpreter {
     let key: [u8; 16] = [0x35u8, 0x9d, 0x1c, 0x77, 0x4e, 0xa1, 0x08, 0xf3, 0x62, 0xbb, 0x90, 0x2d, 0xce, 0x41, 0x7a, 0x56]
     Interpreter { state: initial_state(ctm), limits, fonts_seen: std.SecureMap.with_key(std.crypto.SipKey.from_bytes(key)), named: std.SecureMap.with_key(std.crypto.SipKey.from_bytes(key)) }
 }
@@ -796,7 +796,7 @@ priv fn Interpreter.take_font(mut it: Interpreter, mut doc: Document, mut store:
 }
 
 /// Shows one string at the current text position.
-priv fn Interpreter.glyphs(mut it: Interpreter, font: Font, m: Matrix, data: [u8], mut need_spacing: bool, mut page: PageContent, rules: Rules, limits: Limits) {
+priv fn Interpreter.glyphs(mut it: Interpreter, font: Font, m: Matrix, data: [u8], mut need_spacing: bool, mut page: PageContent, rules: Rules, limits: pdfblood.limits.Limits) {
     let s = it.state
     let th = s.scale * 0.01
     let spacing = s.spacing * th
@@ -839,8 +839,7 @@ priv fn Interpreter.glyphs(mut it: Interpreter, font: Font, m: Matrix, data: [u8
         let .Some(glyph) = step.0 else {
             continue(end)
         }
-        if page.chars.len() >= limits.chars || page.text.len() > limits.text {
-            page.limit = true
+        if !limits.chars.fits(page.chars.len() + 1, mut page.limit) || !limits.text.fits(page.text.len(), mut page.limit) {
             it.stop = true
             break
         }
@@ -1030,7 +1029,7 @@ priv fn Interpreter.check_codes(mut it: Interpreter, font: Font, data: [u8]) {
 }
 
 /// `Tj`, `TJ`, `'` and `"`: a string operand, or an array of strings and numbers.
-priv fn Interpreter.show(mut it: Interpreter, store: FontStore, operand: Operand, mut page: PageContent, rules: Rules, limits: Limits) {
+priv fn Interpreter.show(mut it: Interpreter, store: FontStore, operand: Operand, mut page: PageContent, rules: Rules, limits: pdfblood.limits.Limits) {
     if !it.state.has_font {
         return
     }
@@ -1103,7 +1102,7 @@ priv fn Interpreter.next_line(mut it: Interpreter, tx: f64, ty: f64) {
 // ---- Paths ----
 
 priv fn Interpreter.segment(mut it: Interpreter, op: u8, x: f64, y: f64) {
-    if it.segments >= it.limits.segments {
+    if !it.limits.segments.fits(it.segments + 1, mut it.crowded) {
         it.path_broken = true
         return
     }
@@ -1125,7 +1124,7 @@ priv fn Interpreter.bend(mut it: Interpreter, cx: f64, cy: f64, x: f64, y: f64) 
 }
 
 /// Paints the current path: each subpath becomes a line, a rectangle or a curve.
-priv fn Interpreter.paint(mut it: Interpreter, mode: u8, mut page: PageContent, most: u64) {
+priv fn Interpreter.paint(mut it: Interpreter, mode: u8, mut page: PageContent, most: pdfblood.limits.Cap) {
     if it.path_broken {
         page.limit = true
     }
@@ -1142,8 +1141,7 @@ priv fn Interpreter.paint(mut it: Interpreter, mode: u8, mut page: PageContent, 
                 end += 1
             }
             if end - start > 1 {
-                if page.shapes.len() >= most {
-                    page.limit = true
+                if !most.fits(page.shapes.len() + 1, mut page.limit) {
                     break
                 }
                 it.subpath(start, end, m, paint, mut page)
@@ -1670,14 +1668,11 @@ priv fn Interpreter.subpath(it: Interpreter, from: u64, to: u64, m: Matrix, pain
     }
     let at = page.points.len()
     let kept: u64 = 0
-    if kind == SHAPE_CURVE && at + n <= it.limits.segments {
+    if kind == SHAPE_CURVE && it.limits.segments.fits(at + n, mut page.limit) {
         for p in points {
             page.points.push(p)
         }
         kept = n
-    } else if kind == SHAPE_CURVE {
-        // an outline without its points is no edge of a table any more. With a share of the memory the file is read again with all of it
-        page.limit = true
     }
     // device y grows upwards: the top of the box is its highest point
     let height = (g.height + g.y_shift - top) - (g.height + g.y_shift - bottom)
@@ -1702,7 +1697,7 @@ priv fn Interpreter.subpath(it: Interpreter, from: u64, to: u64, m: Matrix, pain
 }
 
 /// The box an image placed by the CTM covers: the unit square.
-priv fn Interpreter.image(it: Interpreter, kind: u8, object: u32, sheer: bool, mut page: PageContent, most: u64) {
+priv fn Interpreter.image(it: Interpreter, kind: u8, object: u32, sheer: bool, mut page: PageContent, most: pdfblood.limits.Cap) {
     if it.is_off() {
         page.images_unseen += 1
         if it.says {
@@ -1710,8 +1705,7 @@ priv fn Interpreter.image(it: Interpreter, kind: u8, object: u32, sheer: bool, m
         }
         return
     }
-    if page.images.len() >= most {
-        page.limit = true
+    if !most.fits(page.images.len() + 1, mut page.limit) {
         return
     }
     let m = it.state.ctm
@@ -1983,8 +1977,7 @@ priv fn Interpreter.white(it: Interpreter, kind: u8) -> bool {
 // ---- Operands ----
 
 pub fn Interpreter.push(mut it: Interpreter, operand: Operand) {
-    if it.operands.len() >= it.limits.segments {
-        it.crowded = true
+    if !it.limits.segments.fits(it.operands.len() + 1, mut it.crowded) {
         return
     }
     it.fresh += 1
@@ -2227,10 +2220,8 @@ pub fn Interpreter.array(mut it: Interpreter, d: [u8], from: u64, rules: Rules) 
         let end = found.1
         if item is .Some(o) {
             if depth == 0 {
-                if it.items.len() < it.limits.segments && it.bytes.len() < it.limits.content {
+                if it.limits.segments.fits(it.items.len() + 1, mut it.crowded) && it.limits.content.fits(it.bytes.len() + 1, mut it.crowded) {
                     it.items.push(o)
-                } else {
-                    it.crowded = true
                 }
             }
         } else if end == pos {
@@ -2242,7 +2233,7 @@ pub fn Interpreter.array(mut it: Interpreter, d: [u8], from: u64, rules: Rules) 
                 if it.compatibility == 0 && !same_bytes(word, "true") && !same_bytes(word, "false") && !same_bytes(word, "null") {
                     it.garbled = true
                 }
-                if depth == 0 && (same_bytes(word, "true") || same_bytes(word, "false")) && it.items.len() < it.limits.segments {
+                if depth == 0 && (same_bytes(word, "true") || same_bytes(word, "false")) && it.limits.segments.fits(it.items.len() + 1, mut it.crowded) {
                     it.items.push(Operand { kind: OPERAND_NUMBER, at: 0, len: 0, value: if c == 't' { 1.0 } else { 0.0 } })
                 }
             } else {
@@ -2268,9 +2259,7 @@ pub fn Interpreter.decode(mut it: Interpreter, mut doc: Document, h: u32, mut in
         doc.checked = doc.kept_checked.contains(key)
         return true
     }
-    let most = doc.limits.content
-    let room = if it.decoded > most { 0 } else { most - it.decoded }
-    let decoded = doc.decode_stream(h, if room > doc.limits.stream { doc.limits.stream } else { room })
+    let decoded = doc.unpack_content(h, it.decoded)
     if decoded.status & DECODE_UNSUPPORTED != 0 {
         page.failed = .Some(PdfError.new(.UnsupportedFeature, "a stream uses a filter that is not supported"))
         return false
@@ -2281,7 +2270,7 @@ pub fn Interpreter.decode(mut it: Interpreter, mut doc: Document, h: u32, mut in
     if decoded.status & DECODE_DAMAGED != 0 {
         page.damaged = true
         if decoded.data.len() == 0 && doc.rules.has(RULE_BROKEN_FLATE) {
-            decoded.data = doc.before_break(h, if room > doc.limits.stream { doc.limits.stream } else { room })
+            decoded.data = doc.content_before_break(h, it.decoded)
         }
     }
     it.decoded += decoded.data.len()
@@ -2598,7 +2587,7 @@ pub fn read_page_with(mut doc: Document, mut store: FontStore, info: PageRef, tr
     let page = PageContent.empty(geometry)
     page.faces = doc.faces
     let broken = doc.broken_hits
-    let limited = doc.limit_hits
+    let limited = doc.limits_met()
     let it = new_interpreter(geometry.matrix, doc.limits)
     it.traces = traces
     if traces {
@@ -2637,10 +2626,10 @@ pub fn read_page_with(mut doc: Document, mut store: FontStore, info: PageRef, tr
     if doc.broken_hits != broken || info.damaged {
         page.damaged = true
     }
-    if doc.limit_hits != limited {
+    if doc.limits_met() != limited {
         page.limit = true
     } else if page.limit {
-        doc.limit_hits += 1
+        doc.meet_limit()
     }
     if info.has_crop && rules.has(RULE_CROP_BOX) {
         count_outside_crop(mut page, info)
@@ -2847,7 +2836,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
             continue
         }
         it.tokens += 1
-        if it.tokens > MAX_TOKENS || it.bytes.len() > it.limits.content {
+        if it.tokens > MAX_TOKENS || !it.limits.content.fits(it.bytes.len(), mut page.limit) {
             page.limit = true
             it.stop = true
             break
@@ -3463,7 +3452,7 @@ priv fn Interpreter.open_mark(mut it: Interpreter, listed: bool, floor: u64, mut
             // the name is looked for among all of them
             let list = doc.get(resources, "Properties")
             if !doc.spend(doc.objs.dict_len(list)) {
-                doc.limit_hits += 1
+                doc.meet_limit()
             }
             let group = if doc.work_left == 0 { 0 } else { resource(mut doc, resources, "Properties", name.view_of()) }
             doc.broken_hits = broken
