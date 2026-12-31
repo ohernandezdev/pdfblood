@@ -2,6 +2,7 @@
 
 import collections
 import concurrent.futures
+import contextlib
 import hashlib
 import json
 import math
@@ -543,6 +544,33 @@ def pictures_left_out() -> None:
                     check("a file that stays", p.returncode == 0 and len(records) == 13 and err == b"", (p.returncode, len(records), err))
                 else:
                     check(f"a file that changes: {name}", p.returncode == 3 and err.count(b"error[io_error]") == 1 and b"the file changed while it was read" in err and len(records) == (12 if form == "--json" else 13), (p.returncode, len(records), err))
+
+
+def named_pipes() -> None:
+    """A pipe with a name is opened once: whoever writes into it gets no second reader."""
+    if WINDOWS:
+        raise NotHere("there a pipe has no name in a folder")
+    data = document([text_page(b"page %d" % i) for i in range(1, 13)])
+    pipe = WORK / "once.pipe"
+    for command in (["text"], ["markdown"], ["info", "--json"], ["read"], ["rotate", "--by", "90", "-o", "-"]):
+        for _ in range(10):
+            pipe.unlink(missing_ok=True)
+            os.mkfifo(pipe)
+            def feed() -> None:
+                with contextlib.suppress(BrokenPipeError):
+                    # at once when somebody opens it, and then it is gone
+                    end = os.open(pipe, os.O_WRONLY)
+                    os.write(end, data)
+                    os.close(end)
+
+            threading.Thread(target=feed, daemon=True).start()
+            p = subprocess.Popen([BIN, *command, str(pipe)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                out, err = p.communicate(timeout=20)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                sys.exit(f"{command[0]} of a named pipe waits for ever")
+            check(f"{command[0]} of a named pipe", p.returncode == 0 and len(out) > 80, (p.returncode, out[:200], err))
 
 
 def leaders() -> None:
@@ -1121,5 +1149,5 @@ def ceiling_on_one() -> None:
 if __name__ == "__main__":
     # the longest first
     groups = (abandoned, halves, faults, ceiling, ceiling_on_one, blame, chart, repeated, commands, usage, damage, several, directories,
-              drawn_again, halo, not_twice, double_letters, ligatures, pictures_left_out, leaders, bullets, slanted, bent, stamped)
+              drawn_again, halo, not_twice, double_letters, ligatures, pictures_left_out, named_pipes, leaders, bullets, slanted, bent, stamped)
     sys.exit(main("cli_test", "cli tests", [g.__name__ for g in groups]))
