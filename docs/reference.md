@@ -114,7 +114,8 @@ pdfblood --licenses | --version | --help
   to directories are not followed (which is said).
 - **A pipe ends in the same way when all of a file was sent and when its sender was ended in the middle.** pdfblood cannot tell the two apart by itself: it takes the part for a damaged file, and with `--force` what
   it makes of it takes the place of an older file. Who sends a file can say what is to come, before the command: `pdfblood --stdin-bytes 10394130 rotate - --by 90 -o out.pdf` takes exactly so many bytes (lines with
-  [passwords](#encrypt-decrypt) before them do not count). When the length is not known beforehand, `--stdin-end WORD` waits for a word behind the file, which is not part of it. Choose one that no PDF holds, and not `%%EOF`:
+  [passwords](#encrypt-decrypt) before them do not count). Several things can come one behind the other, each with its length: first the list of `--text-file -`, then that of `--from -`, then the PDF, as in
+  `cat names.txt chart.pdf | pdfblood --stdin-bytes 412,88213 redact - --text-file - -o clean.pdf`. If less or more comes than they say together, nothing is written. When the length is not known beforehand, `--stdin-end WORD` waits for a word behind the file, which is not part of it. Choose one that no PDF holds, and not `%%EOF`:
   `(curl -f https://example.com/a.pdf && echo all-of-it) | pdfblood --stdin-end all-of-it rotate - --by 90 -o out.pdf`. If less or more comes, or no such word, the status is 3 and nothing is written.
   The libraries for [Node.js](node.md) and [Python](python.md) always say the length. A version of pdfblood that does not know these options refuses the command.
 - In output and messages, control characters and bytes that are not UTF-8 in a file name are written `\xHH`, and a

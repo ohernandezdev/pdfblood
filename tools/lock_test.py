@@ -610,6 +610,33 @@ def group_due():
                       (["--stdin-bytes", "10", "from-html", "a.html", "-o", "no.pdf"], b"through standard input"), (["--stdin-bytes", "1", "--stdin-end", "x", "text", "-"], b"one of them"), (["text", "--stdin-bytes", "10", "-"], b"unknown option")):
         r = run(*args, stdin=word)
         check(f"usage {args}", r.returncode == 2 and why in r.stderr and not r.stdout, r)
+    # several things behind each other, each with its length: a list that ends too early would let names stand
+    names, more = b"Nobody Atall\nNoone Atall\n", b'{"findings":[],"sha256":"%s"}' % hashlib.sha256(plain).hexdigest().encode()
+    (WORK / "names.txt").write_bytes(names)
+    (WORK / "finds.json").write_bytes(more)
+    parts = {
+        "a list and the file": (["redact", "-", "--text-file", "-"], ["redact", "a.pdf", "--text-file", "names.txt"], [names, plain]),
+        "finds and the file": (["redact", "-", "--from", "-"], ["redact", "a.pdf", "--from", "finds.json"], [more, plain]),
+        "a list, finds and the file": (["redact", "-", "--from", "-", "--text-file", "-"], ["redact", "a.pdf", "--from", "finds.json", "--text-file", "names.txt"], [names, more, plain]),
+        "a list alone": (["redact", "a.pdf", "--text-file", "-"], ["redact", "a.pdf", "--text-file", "names.txt"], [names]),
+    }
+    for name, (piped, by_files, sent) in parts.items():
+        lengths, whole = ",".join(str(len(one)) for one in sent), b"".join(sent)
+        want = run(*by_files, "-o", "-")
+        good = run("--stdin-bytes", lengths, *piped, "-o", "-", stdin=whole)
+        check(f"{name}: as from files", good.returncode == want.returncode in (0, 6) and good.stdout == want.stdout and good.stdout.startswith(b"%PDF"), (good.stderr, want.stderr))
+        for what, data in (("a byte less", whole[:-1]), ("a byte more", whole + b"x"), ("the first alone", sent[0] if len(sent) > 1 else b""), ("half of the first", sent[0][:len(sent[0]) // 2])):
+            (WORK / "out.pdf").write_bytes(b"old")
+            r = run("--stdin-bytes", lengths, *piped, "-o", "out.pdf", "--force", stdin=data)
+            check(f"{name}: {what}", r.returncode == 3 and (WORK / "out.pdf").read_bytes() == b"old" and b"standard input" in r.stderr and b"Atall" not in r.stderr, r)
+    want = run("pii", "a.pdf", "--text-file", "names.txt", "--json")
+    good = run("--stdin-bytes", f"{len(names)},{len(plain)}", "pii", "-", "--text-file", "-", "--json", stdin=names + plain)
+    check("pii: a list and the file", good.returncode == want.returncode and json.loads(good.stdout)["not_found"] == json.loads(want.stdout)["not_found"] == [1, 2], (good, want))
+    r = run("--stdin-bytes", f"{len(names)},{len(plain)}", "pii", "-", "--text-file", "-", stdin=names[:9])
+    check("pii: a part of a list", r.returncode == 3 and not r.stdout, r)
+    for args in (["redact", "-", "--text-file", "-", "-o", "no.pdf"], ["--stdin-bytes", "5", "redact", "-", "--text-file", "-", "-o", "no.pdf"], ["--stdin-bytes", "5,5,5", "redact", "-", "--text-file", "-", "-o", "no.pdf"], ["--stdin-bytes", "5,", "text", "-"], ["--stdin-bytes", "5,5", "text", "-"]):
+        r = run(*args, stdin=names + plain)
+        check(f"usage {args}", r.returncode in (2, 3) and not r.stdout and not (WORK / "no.pdf").exists(), r)
     # the report beside a PDF that goes to standard output
     r = run("compress", "a.pdf", "-o", "-", "--json")
     j = json.loads(r.stderr)

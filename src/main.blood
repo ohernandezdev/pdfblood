@@ -75,6 +75,27 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Sign
         return 2
     }
     let first = std.text.from_utf8_lossy(args[0].view_of())
+    if due is .Bytes { count } && (first == "redact" || first == "pii") {
+        // a list is read from there too, and a part of a list must not pass for the whole either
+        due = .Parts { sizes: [count] }
+    }
+    if due is .Parts { sizes } {
+        return provide { PartedInput(sizes), std.tasks.Tasks.Deterministic, Processes, std.sys.Clock.Live } { run_command(args, words, due, taken) }
+    }
+    provide { std.tasks.Tasks.Deterministic, Processes, std.sys.Clock.Live } { run_command(args, words, due, taken) }
+}
+
+/// Several things are to come through standard input, and nobody can tell where one ends.
+priv fn only_once(program: str) -> u8 needs { std.sys.Stdio } {
+    let e = PdfError.new(.Usage, "standard input (-) can be named only once, unless --stdin-bytes says how long each thing is")
+    say_failure(e, program)
+    exit_status(e.code)
+}
+
+/// Does what the command line says; `words` are those with which this process was started. Threads must not begin before the second process
+/// does, so the pool for them is made in here and the caller hands in what has none.
+priv fn run_command(args: Vec<std.bytes.Bytes>, words: Vec<std.bytes.Bytes>, due: Due, taken: Option<Taken>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Signals, std.sys.Tty, std.sys.Random, std.sys.Clock, std.tasks.Tasks, Processes } {
+    let first = std.text.from_utf8_lossy(args[0].view_of())
     if first == "--help" || first == "-h" || first == "help" {
         return print_line(printed_help(USAGE))
     }
@@ -120,17 +141,17 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Sign
                     return nothing_due(program)
                 }
                 options.due = due.clone()
-                let machine = provide { Processes } { machine_memory() }
+                let machine = machine_memory()
                 let status: u8 = 0
                 let planned = plan_html(options, program, machine, taken, mut status)
                 let .Some(ready) = move planned else { return status }
                 let guard = ready
                 if taken is .None {
-                    if (provide { Processes } { guard.hand_over(words, options.input()) }) is .Some(over) {
+                    if (guard.hand_over(words, options.input())) is .Some(over) {
                         return over
                     }
                 }
-                return provide { std.tasks.PoolTasks, Processes, std.sys.Clock.Live } {
+                return provide { std.tasks.PoolTasks } {
                     if !guard.place.exact {
                         guard.place.masked = take_mask()
                     }
@@ -144,20 +165,23 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Sign
         }
     }
     if edit_command(first) is .Some(command) {
-        let machine = provide { Processes } { machine_memory() }
+        let machine = machine_memory()
         let status: u8 = 0
         let planned = plan_edit(command, args, program, machine, taken, mut status)
         let .Some(ready) = move planned else { return status }
         let plan = ready
+        if plan.is_mixed(due) {
+            return only_once(program)
+        }
         if !(due is .Open) && !plan.await_input(due) {
             return nothing_due(program)
         }
         if taken is .None {
-            if (provide { Processes } { plan.hand_over(words) }) is .Some(over) {
+            if (plan.hand_over(words)) is .Some(over) {
                 return over
             }
         }
-        return provide { std.tasks.PoolTasks, Processes } {
+        return provide { std.tasks.PoolTasks } {
             plan.mask = take_mask()
             let word = given_password()
             let status = plan.carry_out(word)
@@ -177,9 +201,16 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Sign
             return exit_status(e.code)
         }
     }
-    let password = provide { Processes } { given_password() }
+    let password = given_password()
     let inputs = if taken is .Some(t) { t.inputs.clone() } else { gather_inputs(o.files, o.recursive) }
-    if !(due is .Open) {
+    if o.pii.piped > 1 && !(due is .Parts { .. }) {
+        return only_once(program)
+    }
+    if due is .Parts { sizes } {
+        if sizes.len() != o.pii.piped {
+            return nothing_due(program)
+        }
+    } else if !(due is .Open) {
         let found = false
         for i in 0..inputs.list.len() {
             if inputs.list[i].stdin {
@@ -208,19 +239,17 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Sign
             inputs.temporary = temporary_in(o.output)
         }
     }
-    let machine = provide { Processes } { machine_memory() }
+    let machine = machine_memory()
     let role: Role = Role.Keeper { status: 1 }
     if taken is .Some(t) {
         role = .Reader { place: t.place, first: .Some(t.first) }
     } else {
-        provide { Processes } {
-            role = keep(words, inputs, o, machine)
-        }
+        role = keep(words, inputs, o, machine)
     }
     match role {
         .Keeper { status } => status
         .Reader { place, first } => {
-            provide { std.tasks.PoolTasks, Processes } {
+            provide { std.tasks.PoolTasks } {
                 if o.pii.text_file.len() > 0 && read_texts(mut o.pii) is .Some(e) {
                     say_failure(e, program)
                     // on Windows the first process takes an end that is not announced for a fault
