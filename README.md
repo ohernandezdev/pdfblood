@@ -18,7 +18,7 @@ Tables and clean Markdown come out of a PDF. HTML goes in, and a PDF comes out, 
 For people, pipelines and AI agents. Written in [Blood](https://github.com/anomalyco/blood), our own code, MIT.
 
 <!-- numbers: top -->
-- **Better.** Every table is exact on 59 % of the business pages; the next tool measured gets 41 %.
+- **Better.** Every table is exact on 61 % of the business pages; the best other tool that we measured gets 48 %.
 - **Faster.** 364 pages to Markdown in 0.40 s, 19 times as fast as the next one. Merges, splits and turns pages 2 to 4 times as fast.
 - **Lighter.** One binary of 11 MB: no Python, no Java, no models. That Markdown takes 26 MB of memory; the next lightest takes 189 MB.
 <!-- end -->
@@ -186,7 +186,8 @@ Page 1 of 1
 - **What it cannot do is said**, with exit status 6 when something is missing from the PDF.
 
 What it does not do: scripts in the page do not run, so render React or a chart to HTML first. Rows of tables and headings are kept whole, where browsers cut them; CSS changes
-that. Devanagari, Khmer and other scripts that need more than their letters in a row are not shaped yet. [What is supported](docs/reference.md#from-html)
+that. Hindi, Bengali, Tamil and the other scripts of India are shaped, but nobody who reads them has looked at the pages yet: [tell us](https://github.com/ohernandezdev/pdfblood/issues/new?template=letters.yml) if you do.
+Khmer, Burmese and some other scripts that need more than their letters in a row are not shaped yet. [What is supported](docs/reference.md#from-html)
 
 ## Edit
 
@@ -342,12 +343,12 @@ Everything happens on your computer. [What is found, what goes, and what cannot 
 [how it was done, and the full comparison](docs/benchmark.md).
 
 <!-- numbers: exact-tables -->
-| | pdfblood | PyMuPDF4LLM | opendataloader | pdfplumber |
-|---|---|---|---|---|
-| Pages with every table exact | **59 %** (`tables`: **58 %**) | 41 % | 37 % | 25 % (against `tables`) |
+| | pdfblood | OCRia-nano | Granite Docling | PyMuPDF4LLM | bloodparse | opendataloader | pdfplumber |
+|---|---|---|---|---|---|---|---|
+| Pages with every table exact | **61 %** (`tables`: **59 %**) | 48 % | 47 % | 41 % | 39 % | 37 % | 25 % (against `tables`) |
 <!-- end -->
 
-**New files**, in a test of our own as well: [what counts as right](docs/benchmark.md#new-files).
+**New files**, in a test of our own as well: [what counts as right](docs/benchmark.md#new-files). The HTML documents are of common kinds, written for this test and frozen before any program ran, on 31 December 2026.
 
 <!-- numbers: making -->
 | | pdfblood | Next best |
@@ -355,7 +356,7 @@ Everything happens on your computer. [What is found, what goes, and what cannot 
 | Edits that came out right | **268 of 268** | 240 (qpdf) |
 | Forms filled and flattened without a fault | **48 of 48** | 22 (pdf-lib) |
 | Kinds of picture with the right pixels | **55 of 55** | 48 (pdfimages) |
-| Pages of HTML printed without a visible difference from Chromium | **36 of 44** | 18 (blood-pdf) |
+| New HTML documents that look as in Chromium | **19 of 20** | 14 (blood-pdf) |
 <!-- end -->
 
 **Speed and memory** you can measure yourself: `python3 benchmark/run.py`. For the native programs (pdfblood, pdftotext, qpdf,

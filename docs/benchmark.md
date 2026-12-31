@@ -7,24 +7,26 @@ Two tests: the quality of what is read, and speed, memory and size. The best of 
 The figures in brackets are 95 % intervals.
 
 <!-- numbers: quality-full -->
-| | pdfblood | PyMuPDF4LLM | opendataloader | pdfplumber |
-|---|---|---|---|---|
-| Tables, `tables` command: every table of the page exact (97 pages) | **58 %** (47–67) | – | – | 25 % (15–34) |
-| Tables, Markdown: every table of the page exact (97 pages) | **59 %** (49–68) | 41 % (31–52) | 37 % (27–49) | – |
-| Whole page usable as it is (80 pages) | **76 %** (66–85) | 65 % (54–75) | 59 % (48–68) | – |
-| Headings (F1) (80 pages) | 0.83 (0.73–0.91) | **0.92** (0.88–0.96) | – | – |
+| | pdfblood | OCRia-nano | Granite Docling | PyMuPDF4LLM | bloodparse | opendataloader | pdfplumber |
+|---|---|---|---|---|---|---|---|
+| Tables, `tables` command: every table of the page exact (97 pages) | **59 %** (48–68) | – | – | – | – | – | 25 % (15–34) |
+| Tables, Markdown: every table of the page exact (97 pages) | **61 %** (51–70) | 48 % (39–59) | 47 % (37–58) | 41 % (31–52) | 39 % (29–49) | 37 % (27–49) | – |
+| Whole page usable as it is (80 pages) | **78 %** (68–86) | – | – | 65 % (54–75) | – | 59 % (48–68) | – |
+| Headings (F1) (80 pages) | 0.84 (0.74–0.91) | 0.85 (0.79–0.91) | **0.94** (0.91–0.97) | 0.92 (0.88–0.96) | – | – | – |
 <!-- end -->
 
 <!-- numbers: quality-source -->
-Measured on 27 December 2026, default settings, against pdfplumber 0.11.11; opendataloader 2.7.0, local mode; PyMuPDF4LLM 2.3, default layout mode, OCR off. The tables of pdfblood are those of `355973c`; the whole pages and their headings were read on `f10ff1b`, an earlier build of the same day. 0.2.0 reads the same, byte for byte. On whole pages the difference to PyMuPDF4LLM may be chance; the one to opendataloader is not.
+pdfblood measured on 31 December 2026 at `0b6d3e7`. The others, with default settings: OCRia-nano 1.5, a model, on 29 December; Granite Docling V2 500M, a model, on 29 December; PyMuPDF4LLM 2.3, default layout mode, OCR off, on 27 December; bloodparse 0.2.0, OCR off, on 31 December; opendataloader 2.7.0, local mode, on 27 December; pdfplumber 0.11.11, on 27 December. On whole pages the difference to PyMuPDF4LLM may be chance; the one to opendataloader is not.
 <!-- end -->
 
 - **Tables**: 97 pages with tables from real business documents, one page per publisher, most of them in Spanish and
   English. A page counts when every table on it has the right rows, columns and text. Few of the pages are invoices.
 - **Whole pages and headings**: 80 random pages. The examiner judged them without seeing the names of the tools.
 - It is our own test. One AI examiner chose the reference answers and gave the verdicts. The pages are not published, so
-  these figures cannot be repeated from this repository. The table pages were scored again on the later build, where
-  Markdown went from 57 % to 59 %; nobody read the whole pages again.
+  these figures cannot be repeated from this repository. The table pages have been scored for most versions since 27 December; Markdown went from
+  57 % to 61 %. For 0.7.0 the ten whole pages whose text had changed were read again.
+- **Table by table** Granite Docling is ahead: F1 0.95, against 0.87 of pdfblood, 0.86 of OCRia-nano and 0.84 of PyMuPDF4LLM. Both it and OCRia-nano are models, which
+  read scans too. pdfblood reads no scans.
 
 pdfplumber has no Markdown output, so it is compared by its tables alone, with the `tables` command.
 
@@ -65,11 +67,19 @@ Pictures:
 HTML to PDF:
 
 <!-- numbers: making-html -->
+| | Of | pdfblood | blood-pdf | bloodpdf | WeasyPrint |
+|---|---|---|---|---|---|
+| New HTML documents that look as in Chromium | 20 | **19** | 14 | 10 | 4 |
+
+Measured on 31 December 2026, pdfblood at `0b6d3e7`, against blood-pdf 0.2.15, bloodpdf 1.7.0, WeasyPrint 70.0.
+<!-- end -->
+
+An older set, apart from it. It is no longer unseen: we have known its totals since 0.4.0, and faults of its kinds have been mended since. The first look, at `88a2cc7`, gave 36.
+
+<!-- numbers: making-html-older -->
 | | Of | pdfblood | blood-pdf | WeasyPrint |
 |---|---|---|---|---|
-| Pages of HTML printed without a visible difference from Chromium | 44 | **36** | 18 | 3 |
-
-Measured on 29 December 2026, pdfblood at `88a2cc7`, against blood-pdf 0.2.13 and WeasyPrint 70.0.
+| Older HTML documents that look as in Chromium | 44 | **39** | 18 | 3 |
 <!-- end -->
 
 Time and peak memory for one PDF, with a new process each time and its start included:
@@ -86,7 +96,7 @@ Measured on 29 December 2026 with `benchmark/html.py` on an AMD Ryzen 7 9800X3D,
 kept running does not start each time: [with an open browser](node.md) the difference is smaller.
 
 <!-- numbers: making-source -->
-Measured on 28 December 2026, pdfblood at `9c1d077`, against qpdf 12.4.4, pypdf 7.4.2, pdf-lib 1.17.1; pictures also against pdfimages (`-png`) and PyMuPDF.
+pdfblood measured on 31 December 2026 at `0b6d3e7`, the others on 28 December 2026, in versions that were still the newest then: qpdf 12.4.4, pypdf 7.4.2, pdf-lib 1.17.1; pictures also against pdfimages (`-png`) and PyMuPDF.
 <!-- end -->
 
 - **Edits**: 93 PDF files. An edit counts when `qpdf --check` accepts the new file and all of this is right: the pages, to the pixel, their
@@ -98,10 +108,11 @@ Measured on 28 December 2026, pdfblood at `9c1d077`, against qpdf 12.4.4, pypdf 
 - **Forms**: 48 public forms of 26 publishers, with 1,512 values. A form counts when each value is stored, shown in its box, and still
   there when the fields are made part of the page. pdfblood found all 2,803 fields of these forms, and refused wrong data by the name of the field
   in 101 of 101 trials.
-- **HTML to PDF**: 44 pages of HTML that nobody had tuned pdfblood for, each beside Chromium's own print. A difference is visible when the colour of a dot is not
+- **HTML to PDF**: 20 documents of common kinds, such as invoices, letters, reports with long tables, CVs, contracts, newsletters and slides, in ten languages. They were written for this test and frozen before any program ran.
+  Each stands beside Chromium's own print. A difference is visible when the colour of a dot is not
   found within 3 dots of its place on the other page, at 96 dots to the inch and after a slight blur, in both of two viewers; so a line, a box or a picture that is lost
-  or moved counts, and a hair's breadth does not. The first four pages, the middle one and the last are looked at. 42 of the 44 have as many pages as in Chromium. Three pages in old encodings
-  came out unreadable; that was mended after the measurement and is not counted in.
+  or moved counts, and a hair's breadth does not. The first four pages, the middle one and the last are looked at. All 20 have as many pages as in Chromium, and so have all 44 of the older set.
+  The new documents are easier than the older ones: every program does better on them.
 - **Pictures**: 55 ways to keep a picture in a PDF: depths, colours, masks and compressions. They were chosen to be hard, not drawn at
   random. On 32 real files the tools are level: pdfblood and `pdfimages` 32 of 32, pypdf 31 of 32, PyMuPDF 29 of 30.
 - It is our own test, and its files are not published. The set was kept apart from development. The first run gave 266 of 268
