@@ -31,6 +31,8 @@ pub struct RedactOptions {
     /// What lies under filled boxes that somebody drew goes too.
     under_boxes: bool = false
     dry_run: bool = false
+    /// Where the new file goes when a person has to look at it first; then nothing is made at `-o`.
+    draft: std.path.OsPath = std.path.OsPath.new()
 }
 
 @inline(never)
@@ -116,10 +118,10 @@ pub fn parse_redact(args: Vec<std.bytes.Bytes>) -> EditOptions fails { PdfError 
             o.redact.everywhere = true
             continue
         }
-        let names: [str; 12] = ["-o", "--output", "--area", "--from", "--mark", "--keep-last", "--max-memory", "--profile", "--types", "--sure", "--text", "--text-file"]
-        let which: u64 = 12
+        let names: [str; 13] = ["-o", "--output", "--area", "--from", "--mark", "--keep-last", "--max-memory", "--profile", "--types", "--sure", "--text", "--text-file", "--draft"]
+        let which: u64 = 13
         let value: Vec<u8> = []
-        for k in 0u64..12 {
+        for k in 0u64..13 {
             let n = names[k].len()
             if same_bytes(raw, names[k]) {
                 // without one it is empty, which is said below
@@ -136,7 +138,7 @@ pub fn parse_redact(args: Vec<std.bytes.Bytes>) -> EditOptions fails { PdfError 
                 break
             }
         }
-        if which == 12 {
+        if which == 13 {
             // it may hold a value: only what stands before `=` is an option
             let end = std.bytes.find_byte(raw, 0, raw.len(), '=')
             fail redact_error("unknown option ${std.text.from_utf8_lossy(raw[..std.num.min(end, 40)])}")
@@ -182,6 +184,11 @@ pub fn parse_redact(args: Vec<std.bytes.Bytes>) -> EditOptions fails { PdfError 
                 fail redact_error("--max-memory takes a size from 64M, such as 512M or 4G, or 0 for no limit")
             }
             o.max_memory = .Some(n)
+        } else if which == 12 {
+            if o.redact.draft.len() > 0 {
+                fail redact_error("--draft is given twice")
+            }
+            o.redact.draft = std.path.OsPath.from_bytes(value.view_of())
         } else {
             if which < 9 {
                 o.redact.personal = true
@@ -207,6 +214,12 @@ pub fn parse_redact(args: Vec<std.bytes.Bytes>) -> EditOptions fails { PdfError 
     }
     if o.output.len() > 0 && r.dry_run {
         fail redact_error("--dry-run writes nothing: leave out -o")
+    }
+    if r.draft.len() > 0 && r.dry_run {
+        fail redact_error("--dry-run writes nothing: leave out --draft")
+    }
+    if r.draft.is_dash() && o.output.is_dash() {
+        fail redact_error("--draft and -o go to two places")
     }
     let dashes: u64 = 0
     for f in [o.files[0].clone(), r.query.text_file.clone(), r.from.clone()] {

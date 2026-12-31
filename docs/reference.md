@@ -96,7 +96,7 @@ pdfblood attachments FILE... [-o DIR] [--force] [--json]
 pdfblood pii      FILE... [--profile hipaa|court|all] [--types LIST] [--text WORDS]... [--text-file FILE] [--no-heading] [--sure LEVEL] [--strict] [--show] [--pages SPEC] [--json|--jsonl]
 pdfblood form     FILE [--json]
 pdfblood form     FILE [--set NAME=VALUE]... [--fill DATA.json] [--font FILE.ttf] [--flatten] -o OUT [--force] [--json]
-pdfblood redact   FILE [--text WORDS]... [--text-file FILE] [--no-heading] [--profile hipaa|court|all] [--types LIST] [--sure LEVEL] [--strict] [--from FINDS.json] [--area PAGE:BOX]... [--mark black|label|WORD] [--keep-last N] [--keep-places] -o OUT|--dry-run [--force] [--json]
+pdfblood redact   FILE [--text WORDS]... [--text-file FILE] [--no-heading] [--profile hipaa|court|all] [--types LIST] [--sure LEVEL] [--strict] [--from FINDS.json] [--area PAGE:BOX]... [--mark black|label|WORD] [--keep-last N] [--keep-places] -o OUT|--dry-run [--draft FILE] [--force] [--json]
 pdfblood merge    FILE [--pages SPEC] FILE [--pages SPEC]... -o OUT [--force] [--json]
 pdfblood split    FILE -o DIR [--every N|--ranges SPEC|--bookmarks] [--pages SPEC] [--force] [--json]
 pdfblood rotate   FILE --by 90|180|270 [--pages SPEC] -o OUT [--force] [--json]
@@ -838,6 +838,7 @@ pdfblood redact chart.pdf --from finds.json -o clean.pdf
 | `--mark black`, `label` or a word | black (default), the kind such as `[SSN]`, or your word in all of them |
 | `--keep-last N` | 1 to 4 figures or letters at the end of each text stay |
 | `--keep-places` | nothing else on the page moves; see below |
+| `--draft FILE` | where the new file goes when a person has to look at it first, with the status 6. Then nothing is made at `-o`, and an older file there stays. `-` is standard output, with the report of `--json` on standard error. Another place than `-o` and the source; `--force` holds for both. In `--json`, `output` is then this file, beside `"draft":true` |
 | `--dry-run` | says what would go, and writes nothing |
 
 <a id="writings"></a>**What is found in which writing.** Whatever is told ends with the status 6, and the message names the page and the line of the list.

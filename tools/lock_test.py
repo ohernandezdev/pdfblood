@@ -637,6 +637,44 @@ def group_due():
     for args in (["redact", "-", "--text-file", "-", "-o", "no.pdf"], ["--stdin-bytes", "5", "redact", "-", "--text-file", "-", "-o", "no.pdf"], ["--stdin-bytes", "5,5,5", "redact", "-", "--text-file", "-", "-o", "no.pdf"], ["--stdin-bytes", "5,", "text", "-"], ["--stdin-bytes", "5,5", "text", "-"]):
         r = run(*args, stdin=names + plain)
         check(f"usage {args}", r.returncode in (2, 3) and not r.stdout and not (WORK / "no.pdf").exists(), r)
+    # a file that a person has to look at first goes to a place of its own
+    two = (ROOT / "tests" / "cases" / "A8-two-pages.pdf").read_bytes()
+    (WORK / "two.pdf").write_bytes(two)
+    (WORK / "drafts").mkdir(exist_ok=True)
+    left, good = ["redact", "two.pdf", "--text", "Ann Members"], ["redact", "a.pdf", "--text", "Nobody Atall"]
+    want, clean = run(*left, "-o", "-"), run(*good, "-o", "-")
+    check("a draft: the files to try it with", want.returncode == 6 and clean.returncode == 0, (want.stderr, clean.stderr))
+    for old in (None, b"old"):
+        for place in ("drafts/d.pdf", "-"):
+            for name in ("out.pdf", "drafts/d.pdf"):
+                (WORK / name).unlink(missing_ok=True)
+            if old:
+                (WORK / "out.pdf").write_bytes(old)
+            r = run(*left, "-o", "out.pdf", "--draft", place, "--json", *(["--force"] if old else []))
+            j = json.loads(r.stderr.split(b"\n")[-2] if place == "-" else r.stdout)
+            made = r.stdout if place == "-" else (WORK / place).read_bytes()
+            there = (WORK / "out.pdf").read_bytes() if (WORK / "out.pdf").exists() else None
+            check(f"a draft to {place}, before {old}", r.returncode == 6 and made == want.stdout and there == old and j["output"] == place and j["draft"] is True and j["bytes"] == len(made), (r.stderr, there))
+            r = run(*good, "-o", "out.pdf", "--draft", place, "--json", "--force")
+            check(f"no draft to {place}", r.returncode == 0 and (WORK / "out.pdf").read_bytes() == clean.stdout and "draft" not in json.loads(r.stdout), r)
+    check("no other file is left by drafts", sorted(p.name for p in (WORK / "drafts").iterdir()) == ["d.pdf"] and not list(WORK.glob(".pdfblood*")), list(WORK.glob(".pdfblood*")))
+    r = run(*left, "-o", "-", "--draft", "drafts/d.pdf")
+    check("a draft that is there already", r.returncode == 1 and b"exists" in r.stderr and not r.stdout, r)
+    r = run(*left, "-o", "-", "--draft", "drafts/d.pdf", "--force")
+    check("a draft beside standard output", r.returncode == 6 and b"%PDF" not in r.stdout and b"a draft" in r.stdout and (WORK / "drafts/d.pdf").read_bytes() == want.stdout, r)
+    (WORK / "out.pdf").unlink(missing_ok=True)
+    same = ["out.pdf", "./out.pdf", "drafts/../out.pdf", "two.pdf"]
+    if os.name != "nt":
+        for link, to in (("here", "."), ("paper.pdf", "two.pdf")):
+            (WORK / link).unlink(missing_ok=True)
+            (WORK / link).symlink_to(to)
+        same += ["here/out.pdf", "paper.pdf"]
+    for place in same:
+        r = run(*left, "-o", "out.pdf", "--draft", place, "--force")
+        check(f"a draft to the same place: {place}", r.returncode == 2 and not (WORK / "out.pdf").exists() and (WORK / "two.pdf").read_bytes() == two, r)
+    for args in (["-o", "-", "--draft", "-"], ["--dry-run", "--draft", "d.pdf"], ["-o", "x.pdf", "--draft"], ["-o", "x.pdf", "--draft", "a", "--draft", "b"], ["-o", "x.pdf", "--draft", "drafts"]):
+        r = run(*left, *args)
+        check(f"usage {args}", r.returncode == 2 and not r.stdout and not (WORK / "x.pdf").exists(), r)
     # the report beside a PDF that goes to standard output
     r = run("compress", "a.pdf", "-o", "-", "--json")
     j = json.loads(r.stderr)

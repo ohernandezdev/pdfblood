@@ -50,6 +50,29 @@ pub fn is_same_file(a: std.sys.Stat, b: std.sys.Stat) -> bool {
     a.file_id() is .Some(x) && b.file_id() is .Some(y) && x == y
 }
 
+/// Whether two names stand for the same place: one file, or none yet in the same directory under the same name.
+pub fn is_same_place(a: std.path.OsPath, b: std.path.OsPath) -> bool needs { std.sys.Fs } {
+    let one = try std.sys.Fs.stat_follow_os(reachable(a))
+    let other = try std.sys.Fs.stat_follow_os(reachable(b))
+    if one is .Ok(x) && other is .Ok(y) {
+        return is_same_file(x, y)
+    }
+    if one is .Ok(_) || other is .Ok(_) {
+        return false
+    }
+    let here = beside(a, ".")
+    let there = beside(b, ".")
+    if !(if (try std.sys.Fs.stat_follow_os(reachable(here))) is .Ok(x) && (try std.sys.Fs.stat_follow_os(reachable(there))) is .Ok(y) { is_same_file(x, y) } else { std.bytes.eq(here.view_of(), there.view_of()) }) {
+        return false
+    }
+    let left: [u8] = a.view_of()
+    let right: [u8] = b.view_of()
+    let left_name = std.text.from_utf8_lossy(left[here.len() - 1..])
+    let right_name = std.text.from_utf8_lossy(right[there.len() - 1..])
+    // most disks there do not tell `Clean.pdf` from `clean.pdf`
+    left_name == right_name || !(std.os.target() is .Linux) && std.text.lower(left_name) == std.text.lower(right_name)
+}
+
 /// What an open descriptor of the program stands for, when it is a file: standard input (0) or standard output (1).
 pub fn standard_file(number: i32) -> Option<std.sys.Stat> needs { std.sys.Fs } {
     let fd = std.os.from_raw(number)
