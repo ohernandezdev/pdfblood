@@ -117,6 +117,18 @@ class Secret:
         self.lines[:] = bytes(len(self.lines))
 
 
+class Hidden:
+    """A list of names on its way to standard input. No exception shows it, not even through the variables of its frames."""
+
+    def __init__(self, data: bytes, blanks: Sequence[int] = ()) -> None:
+        self.data = data
+        # how many stood at the beginning of each line
+        self.blanks = blanks
+
+    def __repr__(self) -> str:
+        return "<a list>"
+
+
 class Told:
     """What a program says on standard output, none of it lost when an exception comes from outside, such as that of Ctrl+C.
 
@@ -158,8 +170,9 @@ class Running:
 
     process: "subprocess.Popen[bytes]"
 
-    def __init__(self, arguments: Sequence[str], data: Optional[bytes], password: Optional[str], secret: Optional[Secret] = None, told: Optional[Told] = None) -> None:
+    def __init__(self, arguments: Sequence[str], data: Optional[bytes], password: Optional[str], secret: Optional[Secret] = None, told: Optional[Told] = None, before: Sequence[Hidden] = ()) -> None:
         self._told = told
+        sizes = [str(len(one.data)) for one in before] + ([] if data is None else [str(len(data))])
         if secret is not None and not secret.options:
             secret = None
         # it did not take all of its input
@@ -169,8 +182,8 @@ class Running:
                 self,
                 # A pipe ends in the same way when all of the bytes were sent and when this process was ended in the middle. The program is
                 # to know the difference: it must not take a part for the whole, and put that in the place of a file.
-                [find_program(), *(["--stdin-bytes", str(len(data))] if data is not None else []), *arguments],
-                stdin=subprocess.DEVNULL if data is None and secret is None else subprocess.PIPE,
+                [find_program(), *(["--stdin-bytes", ",".join(sizes)] if sizes else []), *arguments],
+                stdin=subprocess.DEVNULL if not sizes and secret is None else subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 env=environment(password),
@@ -187,25 +200,27 @@ class Running:
             self.stop()
             raise
         try:
-            self._begin(data, secret)
+            self._begin(data, secret, before)
         except BaseException:
             # nobody has it yet who could end it
             self.stop()
             raise
 
-    def _begin(self, data: Optional[bytes], secret: Optional[Secret]) -> None:
+    def _begin(self, data: Optional[bytes], secret: Optional[Secret], before: Sequence[Hidden]) -> None:
         assert self.process.stdout is not None and self.process.stderr is not None
         self.output: IO[bytes] = self.process.stdout
         self._errors: List[bytes] = []
         # a pipe that nobody reads would stop the program once it is full
         self._reader = threading.Thread(target=_drain, args=(self.process.stderr, self._errors), daemon=True)
         self._reader.start()
-        if data is not None or secret is not None:
+        if data is not None or secret is not None or before:
             assert self.process.stdin is not None
             # the program reads all of it before it writes anything
             try:
                 if secret is not None:
                     secret.send(self.process.stdin.fileno())
+                for one in before:
+                    self.process.stdin.write(one.data)
                 if data is not None:
                     self.process.stdin.write(data)
                 self.process.stdin.close()

@@ -274,7 +274,7 @@ print(len(table), "rows, the first company is", table[1][3])
 37 rows, the first company is Maxim Integrated Product
 ```
 
-`merge`, `split`, `fill_form`, `extract_images`, `compress`, `encrypt`, `decrypt` and `from_html` are there too: [Python](docs/python.md).
+`merge`, `split`, `fill_form`, `extract_images`, `compress`, `encrypt`, `decrypt`, `pii`, `redact` and `from_html` are there too: [Python](docs/python.md).
 
 **From TypeScript and JavaScript**, after `npm install pdfblood`: Node.js, Bun and Deno
 
@@ -293,7 +293,7 @@ console.log(pdf.pageCount, 'pages,', words, 'words')
 16 pages, 7240 words
 ```
 
-With types, and `merge`, `fillForm`, `compress`, `encrypt`, `fromHtml` and the rest: [Node.js](docs/node.md). In browsers and Cloudflare Workers the same import runs as WebAssembly, 3.7 MB with
+With types, and `merge`, `fillForm`, `compress`, `encrypt`, `redact`, `fromHtml` and the rest: [Node.js](docs/node.md). In browsers and Cloudflare Workers the same import runs as WebAssembly, 4.2 MB with
 gzip, bytes in and bytes out: [how](docs/node.md#in-browsers-and-on-the-edge). `encrypt` and `decrypt` do not run there.
 
 The files of all examples are public: `python3 benchmark/files.py` downloads them, and a test compares every output on this
@@ -330,6 +330,9 @@ Ms. [REDACTED] has a cough. [REDACTED] will call.
   0.49 of 100, and 87 % of the harmless words stood. For papers that leave the house use a list or `--strict`; in other languages a list.
 - **Look at every page before you send it.** Pictures and scans are not read, and no program knows what else tells who is meant. `pii` names pages to look at first: 27 of the 39 on which it had missed something, so a page that is not named can still hold something. Exit status 6 says that there is something to look at; 0 does not say that nothing is left.
   It does not make a file meet a law.
+
+**In Python, Node.js and the browser** the same two are functions, such as `redact('chart.pdf', { texts: ['Jane Roe'] })`. A file that a person has to look at first comes back as a draft, so that nobody takes it for a finished one.
+In the browser the file never leaves the device: [Node.js and browsers](docs/node.md#personal-data), [Python](docs/python.md#personal-data).
 
 Everything happens on your computer. [What is found, what goes, and what cannot be done](docs/reference.md#redact)
 
@@ -408,7 +411,7 @@ pdfimages) the start is counted; for the tools in Python, Java and JavaScript it
 
 - No OCR: it names the pages that need it.
 - It does not change the text or the pictures on a page, but for `redact`, which takes them out.
-- `pii`, `redact`, `attachments`, PDF/A and electronic invoices are in the command only: the libraries for Python and Node.js do not have them yet.
+- `attachments`, PDF/A and electronic invoices are in the command only: the libraries for Python and Node.js do not have them yet.
 - HTML to PDF: no scripts, no pages from the web, no filters; see [above](#html-to-pdf).
 - In browsers and Workers it works in your thread. 100 MB of memory hold files of some 14 MB, and the first request of a Worker takes longer than the 10 ms of the free plan.
 - `compress` keeps the pixels that print needs, so many scans of text get hardly smaller. `encrypt` hides what is in a file, and does not show whether somebody changed it. The cryptography has had no audit.

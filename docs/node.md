@@ -35,6 +35,7 @@ console.log(JSON.stringify(items.slice(0, 2), null, 1))
 - [Text, tables and Markdown](#text-tables-and-markdown), [links](#links), [what needs OCR](#what-needs-ocr), [for agents](#for-agents)
 - [New files](#new-files): merge, split, rotate, select pages, images
 - [Smaller files](#smaller-files), [files with a password](#files-with-a-password)
+- [Personal data](#personal-data): find it, and take it out
 - [Forms](#forms)
 - [HTML to PDF](#html-to-pdf), [pages that need JavaScript](#pages-that-need-javascript), [coming from Puppeteer](#coming-from-puppeteer)
 - [Errors and warnings](#errors-and-warnings)
@@ -342,6 +343,56 @@ bytes, both go the same way, and nothing of either is written to a disk but the 
 **No new file after an error.** When one of these three functions rejects, whatever the reason, there is nothing at `output` that was not there before: also when a `signal` comes at the last
 moment, `strict` finds something missing, or your `onWarning` throws. With `overwrite: true` either the old file is there or, when the call failed after the new one had taken its place, that one, whole:
 after an error from `decrypt` this can be the file without its password. A file that somebody else has put there meanwhile is never removed.
+
+## Personal data
+
+```ts
+import { writeFile } from 'node:fs/promises'
+import { open, pii, redact } from 'pdfblood'
+
+const found = await pii('inbox/invoice.pdf', { onWarning() {} })
+for (const one of found.findings.slice(1, 3)) console.log(one.type, one.value, 'on page', one.page, one.sure)
+
+const clean = await redact('inbox/invoice.pdf', { texts: ['John Q. Doe', 'Lucy Irwin'], mark: 'label', onWarning() {} })
+if (clean.needsReview) {
+  await writeFile('look-first.pdf', clean.draft)
+  for (const one of clean.look) console.log(one.kind, 'on page', one.page, one.text)
+} else {
+  const pdf = await open(clean.data)
+  console.log(clean.marks, 'marks:', (await pdf.page(1).extractText()).split('\n')[3])
+  await pdf.close()
+}
+```
+
+```text
+name J*** Q***. D*** on page 1 medium
+address *** C*** L*** S*** B*** on page 1 medium
+2 marks: [REDACTED]
+```
+
+`pii` lists what it takes for personal data, for a person who checks it. It misses things, and takes some for what they are not; its rules are made for papers of the United States in English. `redact`
+writes a new file without what you name: the text itself goes, not only its look. The new file is read again and searched before you get it. When something of what was to go still stands there, the call ends with an
+error and there is no file.
+
+**Look at `needsReview` before you use the file.** When it is `true`, pdfblood is not sure that all is gone, such as when a surname still stands alone, and a person has to look at the file first. Then
+there is no `data` and no `path`: the file is in `draft`, or at `draftPath`, and `look` says at what to look: for each page the reason (`why`, a word from a [list](reference.md#redact)), the boxes, the numbers of the texts, and which of their `words` still stand there: `texts[word.text - 1].slice(word.from, word.to)`. Its entries of the `kind` `warning` are good to know
+and ask for no review. TypeScript does not let you take `data` before you have asked. With `strict: true` such a call ends with a
+`PartialError` and leaves no file. `false` is no promise that nothing personal is left: `notes` says more, such as on which pages there are pictures, whose text cannot be read.
+
+| Option of `redact` | |
+|---|---|
+| `texts` | names and other texts, in all the [forms](reference.md#redact) in which papers write them |
+| `finds` | what `pii` gave for the same file, whole or with only some of its `findings` |
+| `areas` | `[{ page: 1, box: [72, 90, 300, 110] }]`: all in a box, in points from the upper left corner, the pixels of pictures too |
+| `profile`, `types`, `sure`, `unexplained` | what `pii` would find with them. `unexplained` takes everything of which nothing says that it is harmless, as `--strict` of the command does |
+| `underBoxes` | all that lies under something opaque, in files that were blacked out by drawing |
+| `everywhere` | also places where a value may mean something else, and longer words that hold a text |
+| `mark` | `'black'`, `'label'` for the kind, such as `[SSN]`, or a word of your own |
+| `keepLast`, `keepPlaces`, `dryRun` | 1 to 4 letters at the end stay; nothing else on the page moves; nothing is written and you only hear what would go |
+
+`pii` takes `texts`, `profile`, `types`, `sure`, `unexplained` and `pages`, and with `show: true` gives the values whole. The [reference](reference.md#pii) says what each find holds.
+
+**Where the texts go.** They are handed to the program through its standard input, and stand in no argument, no environment, no message and no error: what is said of one gives its number in your list, from 1.
 
 ## Forms
 
@@ -753,7 +804,7 @@ cp node_modules/pdfblood-linux-x64/pdfblood dist/
 
 ## In browsers and on the edge
 
-`import { open } from 'pdfblood'` gives the same functions there, with the same results, from a WebAssembly module of 7.9 MB, 3.7 MB with gzip. Bundlers choose it by the
+`import { open } from 'pdfblood'` gives the same functions there, with the same results, from a WebAssembly module of 9.1 MB, 4.2 MB with gzip. Bundlers choose it by the
 conditions `browser`, `workerd` and `edge-light` of the package. `import { open } from 'pdfblood/wasm'` asks for it anywhere, also in Node.js, Bun and Deno, and with `require`.
 
 **Cloudflare Workers.** Nothing to set for `wrangler dev` and `wrangler deploy`, and no `nodejs_compat`:
@@ -786,9 +837,13 @@ What is different there:
   leaves room for the page.
 - **It works in your thread**, and nothing else does meanwhile. Between two calls, and between every 32 pages of `for await`, others get their turn; only there does a
   `signal` stop it. A warning about many pages comes in as many parts. In a browser, put large files into a Web Worker, which you can also end.
+- **Files stay outside the module**, which asks for their bytes as it needs them: to join or turn 100 MB it takes 107 MB of its own, to `compress` them 223, and to `redact` them 277. `open` makes a copy of what you give it, so that you can go
+  on using your bytes. `open(await file.arrayBuffer(), { transfer: true })` makes none: it takes the memory over, and your `ArrayBuffer` is empty afterwards.
+- **Personal data never leaves the device**: `pii` and `redact` work here as everywhere, and nothing is sent. The new file is searched before you get it here, too.
 - **Memory has a limit:** 1 GB in browsers and 2 GB in Node.js. In Workers and on the edge everything together may take 128 MB, and Cloudflare ends a Worker that takes more. So
-  the module gets 100 MB there, and less when the file is large, for its bytes count as well. That is enough to read common files of up to 14 MB, to edit those of up to 10 MB, to `compress` 5 MB without `for`
-  and 2 MB with `for: 'screen'` (which can take seconds of processor time), and to print 100 pages of HTML, one at a time: requests that come at the same moment share the 128 MB. `maxMemory` sets another limit.
+  the module gets 100 MB there, and less when the file is large, for its bytes count as well. That is enough to read common files of up to 24 MB, to edit those of up to 29 MB, to `compress` 10 MB without `for`
+  and 2 MB with `for: 'screen'` (which can take seconds of processor time), to search 6 MB with `pii` and clean 4 MB with `redact`, and to print 100 pages of HTML, one at a time: requests that come at the same moment
+  share the 128 MB. `maxMemory` sets another limit.
   A file that needs more ends in a `PdfbloodError` with the code `limit_exceeded`, and the next call works as before. That holds for every fault: the
   instance is thrown away, and a new one takes a millisecond or two. A page with more than 256 boxes inside one another may end so too, as the stack of the place is small.
 - **For files from strangers** the program is the better wall: it is a process of its own, which can be stopped at any time.
@@ -808,7 +863,7 @@ held.
 
 Starting a program costs two or three milliseconds each time, which shows with many small files. On Windows it costs some 25: there `pdfblood/wasm` took
 1 ms for the tables of a one-page file, where `pdfblood` took 57. pdfsheaf and @pdfs/blood-pdf are WebAssembly and run inside your
-process: they are faster there, and smaller to install (3 and 1 MB; pdfblood is 14 MB, 6 of them for WebAssembly; Chromium 261 MB). pdfsheaf gives text and words but no tables or Markdown; @pdfs/blood-pdf only makes PDFs.
+process: they are faster there, and smaller to install (3 and 1 MB; pdfblood is 21 MB, 9 of them for WebAssembly; Chromium 261 MB). pdfsheaf gives text and words but no tables or Markdown; @pdfs/blood-pdf only makes PDFs.
 `npm/tests/rivals.mjs` repeats this, and says how.
 
 [As WebAssembly](#in-browsers-and-on-the-edge) in Node.js, pdfblood takes about as long for the text, 1.6 times as long to merge, and two thirds of the time for the

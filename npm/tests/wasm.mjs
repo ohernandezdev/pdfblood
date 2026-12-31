@@ -41,7 +41,7 @@ function long (count) {
 const files = {
   'long.pdf': long(40),
   'links.pdf': links(),
-  ...Object.fromEntries(fs.readdirSync(path.join(root, 'tests', 'cases')).filter((n) => /^[A-Z][0-9]+-.*\.pdf$/.test(n)).filter((n, i) => i % 6 === 0 || /^(A3-invoice|Y9-tables|N1-filled-form)\.pdf$/.test(n)).map((n) => [n, cases(n)])),
+  ...Object.fromEntries(fs.readdirSync(path.join(root, 'tests', 'cases')).filter((n) => /^[A-Z][0-9]+-.*\.pdf$/.test(n)).filter((n, i) => i % 6 === 0 || /^(A3-invoice|A8-two-pages|A26-accounts|Y9-tables|N1-filled-form)\.pdf$/.test(n)).map((n) => [n, cases(n)])),
   'logo.png': fs.readFileSync(path.join(root, 'tests', 'paint', 'tile.png')),
   'font.ttf': fs.readFileSync(path.join(root, 'tests', 'fonts', 'axis.ttf')),
   'page.html': fs.readFileSync(path.join(root, 'tests', 'html', 'shop-invoice.html')),
@@ -214,6 +214,48 @@ let failed = 0
   WebAssembly.Memory = function () { throw new RangeError('could not allocate memory') }
   const none = await make({ pages: 100, most: 1 << 30, compile }).open(invoice).then(() => null, (error) => error)
   WebAssembly.Memory = Memory
+  // one that has some again after a moment, as a browser that has not yet taken back what was let go
+  let asked = 0
+  WebAssembly.Memory = function (o) { if (++asked < 3) throw new RangeError('could not allocate memory'); return new Memory(o) }
+  const later = await make({ pages: 100, most: 1 << 30, compile }).open(invoice).then((pdf) => pdf.pageCount, (error) => error.code)
+  // however many calls fail, they do not take new memory each time, for a browser has room for some hundred only
+  let memories = 0
+  WebAssembly.Memory = function (o) { memories++; return new Memory(o) }
+  const steady = make({ pages: 100, most: 1 << 30, compile })
+  const deep = '<span style="display:inline-block">'.repeat(1000)
+  for (let i = 0; i < 20; i++) {
+    const ended = await steady.fromHtml(deep, { fonts: [], onWarning () {} }).then(() => 'no error', (error) => error.code)
+    if (ended !== 'limit_exceeded' || (await steady.open(invoice)).pageCount !== 1) memories = NaN
+  }
+  // papers of two people can follow each other: when a call has ended, nothing of the first is left in any memory, also when it ended badly
+  const seen = []
+  WebAssembly.Memory = function (o) { const memory = new Memory(o); seen.push(memory); return memory }
+  const clean = make({ pages: 100, most: 1 << 30, compile })
+  const names_ = ['Quillon Vexmoor', 'Cable', 'geheim']
+  const stays = []
+  const look = (when) => {
+    for (const memory of seen) for (const word of names_) for (const form of ['latin1', 'utf16le']) if (Buffer.from(memory.buffer).includes(Buffer.from(word, form))) stays.push(`${word} after ${when}`)
+  }
+  const paper = await clean.fromHtml('<p>Quillon Vexmoor owes 17', { fonts: [], onWarning () {} })
+  const quiet = { onWarning () {} }
+  // that this test sees what stays: one call that is none of these
+  await (await clean.open(paper)).extractMarkdown()
+  look('a call that keeps its memory')
+  const noticed = stays.splice(0).length > 0
+  await clean.redact(paper, { texts: ['Quillon Vexmoor'], ...quiet })
+  look('redact')
+  await clean.pii(invoice, { texts: ['Cable'], show: true, ...quiet })
+  look('pii')
+  await clean.redact(paper, { texts: ['Quillon Vexmoor'], mark: 'no word at all', ...quiet }).catch(() => {})
+  look('a refusal')
+  await clean.redact(paper.subarray(0, 300), { texts: ['Quillon Vexmoor'], ...quiet }).catch(() => {})
+  look('a file that is cut')
+  await clean.open(paper, { password: 'geheim' }).then((pdf) => pdf.extractMarkdown(), () => {})
+  look('a password')
+  await clean.open(paper).then((pdf) => pdf.extractMarkdown())
+  await clean.fromHtml(deep, { fonts: [], ...quiet }).catch(() => {})
+  look('a fault')
+  WebAssembly.Memory = Memory
   // a place where all together may take 120 MB: with a file of 20 there are 80 left for the module, which one of 15 pages does not need
   const sizes = []
   WebAssembly.Memory = function (o) { sizes.push(o.maximum * 65536); return new Memory(o) }
@@ -224,44 +266,57 @@ let failed = 0
   WebAssembly.Memory = Memory
   const counted = held.join() === '1,1,limit_exceeded' && sizes[0] === 100 << 20 && sizes.at(-1) === 80 << 20
   WebAssembly.Instance = Instance
-  for (const [what, right] of Object.entries({ 'the files count too': counted, 'the names of the library': same, 'a module that cannot be had': first === 'missing_program: pdfblood.wasm cannot be loaded: no network', 'one module for all': compiled === 4 && counts.every((n) => n === 1), 'no memory at all': none?.code === 'limit_exceeded' })) {
-    if (!right) { failed++; console.log(`FAIL ${what}: ${first}, ${compiled}, ${counts}, ${none}, ${held}, ${sizes}`) }
+  for (const [what, right] of Object.entries({ 'the files count too': counted, 'the names of the library': same, 'a module that cannot be had': first === 'missing_program: pdfblood.wasm cannot be loaded: no network', 'one module for all': compiled === 7 && counts.every((n) => n === 1), 'no memory at all': none?.code === 'limit_exceeded', 'memory after a while': later === 1, 'one memory for many calls that fail': memories === 1, 'nothing of a paper stays in the memory': noticed && stays.length === 0 && seen.length === 1 })) {
+    if (!right) { failed++; console.log(`FAIL ${what}: ${first}, ${compiled}, ${counts}, ${none}, ${later}, ${memories}, ${stays}, ${noticed}, ${seen.length}, ${held}, ${sizes}`) }
   }
 }
 {
   // Every command that the program has, asked of the module itself: it does what the program does, or it refuses and gives nothing. A
   // command that is new in the program is refused until the list in src/wasm.blood has it, and then it belongs into RUNS.
-  const RUNS = 'read text words tables chars markdown links inspect info images merge split rotate pages form compress from-html'.split(' ')
-  const OPTIONS = { merge: ['-o', '/out/b.pdf'], split: ['-o', '/out'], images: ['-o', '/out'], rotate: ['--by', '90', '-o', '/out/b.pdf'], pages: ['--keep', '1', '-o', '/out/b.pdf'], compress: ['-o', '/out/b.pdf'], 'from-html': ['-o', '/out/b.pdf'] }
-  const refused = { redact: ['--text', 'Invoice', '-o', '/out/b.pdf'], pii: ['--json'], encrypt: ['-o', '/out/b.pdf'], decrypt: ['-o', '/out/b.pdf'] }
+  const RUNS = 'read text words tables chars markdown links inspect info images merge split rotate pages form compress pii redact from-html'.split(' ')
+  const OPTIONS = { merge: ['-o', '/out/b.pdf'], split: ['-o', '/out'], images: ['-o', '/out'], rotate: ['--by', '90', '-o', '/out/b.pdf'], pages: ['--keep', '1', '-o', '/out/b.pdf'], compress: ['-o', '/out/b.pdf'], redact: ['--text', 'Invoice', '-o', '/out/b.pdf'], 'from-html': ['-o', '/out/b.pdf'] }
+  const refused = { encrypt: ['-o', '/out/b.pdf'], decrypt: ['-o', '/out/b.pdf'] }
   const script = execFileSync(process.env.PDFBLOOD_BINARY, ['completions', 'bash'], { encoding: 'utf8' })
   const commands = /words='(read [^']*)'/.exec(script)?.[1].split(' ') ?? []
   const module = await WebAssembly.compile(fs.readFileSync(path.join(wasm, 'pdfblood.wasm')))
   const text = (bytes) => Buffer.from(bytes).toString()
   const ask = (args, name, data) => {
     const memory = new WebAssembly.Memory({ initial: 200, maximum: 16384 })
-    const engine = new WebAssembly.Instance(module, { env: { memory } }).exports
+    // the file stays here, and what is written comes here
+    const given = new Map()
+    const made = new Map()
+    const whole = (file) => given.get(file) ?? (made.has(file) ? Buffer.concat(made.get(file)) : undefined)
+    const engine = new WebAssembly.Instance(module, { env: {
+      memory,
+      pdfblood_host_given: (index, file) => { given.set(file >>> 0, Buffer.from(data)) },
+      pdfblood_host_size: (file) => whole(file >>> 0)?.length ?? -1,
+      pdfblood_host_read: (file, at, into, n) => { new Uint8Array(memory.buffer).set(whole(file >>> 0).subarray(at, at + n), into) },
+      pdfblood_host_write: (file, from, n) => { made.set(file >>> 0, [...made.get(file >>> 0) ?? [], Buffer.from(new Uint8Array(memory.buffer, from, n))]) }
+    } }).exports
     engine.__wasm_call_ctors?.()
     const number = (n) => { const four = Buffer.alloc(4); four.writeUInt32LE(n); return four }
     const part = (bytes) => { const all = Buffer.from(bytes); return Buffer.concat([number(all.length), all]) }
-    const request = Buffer.concat([number(args.length), ...args.map(part), part(''), number(1), part(name), part(data)])
+    const request = Buffer.concat([number(args.length), ...args.map(part), part(''), number(1), part(name)])
     const start = engine.blood_alloc(request.length, 16) >>> 0
     new Uint8Array(memory.buffer).set(request, start)
-    const given = engine.pdfblood_run(start, request.length)
-    const size = engine.pdfblood_size(given) >>> 0
+    const held = engine.pdfblood_run(start, request.length)
+    const size = engine.pdfblood_size(held) >>> 0
     const room = engine.blood_alloc(size, 16) >>> 0
-    if (room === 0 || engine.pdfblood_take(given, room, size) === 0) throw new Error('the module gives no answer')
+    if (room === 0 || engine.pdfblood_take(held, room, size) === 0) throw new Error('the module gives no answer')
     const answer = Buffer.from(memory.buffer, room, size)
-    const parts = []
-    for (let from = 0; from < answer.length;) { const n = answer.readUInt32LE(from); parts.push(answer.subarray(from + 4, from + 4 + n)); from += 4 + n }
-    return { status: parts[0][0], out: text(parts[1]), said: text(parts[2]), made: parts.length - 3 }
+    let from = 0
+    const next = () => { const n = answer.readUInt32LE(from); from += 4 + n; return answer.subarray(from - n, from) }
+    const [status, said] = [next()[0], text(next())]
+    const names = []
+    while (from < answer.length) { names.push(text(next())); from += 4 }
+    return { status, out: text(whole(0xfffffffd) ?? ''), said, made: names.length }
   }
   const wrong = []
-  if (commands.length < RUNS.length + 4 || !Object.keys(refused).every((c) => commands.includes(c))) wrong.push(`the commands of the program are ${commands}`)
+  if (commands.length < RUNS.length + 3 || !Object.keys(refused).every((c) => commands.includes(c))) wrong.push(`the commands of the program are ${commands}`)
   for (const command of new Set([...commands, 'a-new-one', ''])) {
     const html = command === 'from-html'
     const got = ask([command, html ? '/in/a.html' : '/in/a.pdf', ...(OPTIONS[command] ?? refused[command] ?? [])], html ? '/in/a.html' : '/in/a.pdf', html ? '<p>x' : files['A3-invoice.pdf'])
-    if (RUNS.includes(command) ? got.status !== 0 : got.status === 0 || got.out !== '' || got.made !== 0 || !got.said.includes(`${command} is not part of the WebAssembly version`)) wrong.push(`${command}: status ${got.status}, ${got.made / 2} files, ${got.said}`)
+    if (RUNS.includes(command) ? got.status !== 0 : got.status === 0 || got.out !== '' || got.made !== 0 || !got.said.includes(`${command} is not part of the WebAssembly version`)) wrong.push(`${command}: status ${got.status}, ${got.made} files, ${got.said}`)
   }
   const option = ask(['rotate', '/in/a.pdf', '--by', '90', '--new-one', '-o', '/out/b.pdf'], '/in/a.pdf', files['A3-invoice.pdf'])
   if (option.status === 0 || option.made !== 0 || !option.said.includes('--new-one of rotate is not part')) wrong.push(`an option that it does not know: ${option.status}, ${option.said}`)

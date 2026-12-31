@@ -99,6 +99,22 @@ export const CALLS = {
     }
     return out
   },
+  async personal (lib, files, said) {
+    const options = { onWarning: (m) => { said.push([m.partial, m.code, m.text]) } }
+    const out = []
+    for (const [name, data] of Object.entries(files).filter(([name]) => name.endsWith('.pdf'))) {
+      const calls = [() => lib.pii(data, { sure: 'low', show: true, ...options }), () => lib.pii(data, { texts: ['Cable', 'Ann Members'], unexplained: true, ...options }), () => lib.redact(data, { texts: ['Cable', 'Ann Members'], mark: 'label', ...options }),
+        () => lib.redact(data, { profile: 'all', sure: 'low', underBoxes: true, ...options }), () => lib.redact(data, { areas: [{ page: 1, box: [0, 0, 300, 200] }], dryRun: true, ...options })]
+      for (const call of calls) out.push([name, await call().catch((error) => [error.name, error.code, error.message])])
+    }
+    const a = files['A3-invoice.pdf']
+    const finds = await lib.pii(a, { texts: ['Cable'], ...options })
+    out.push(await lib.redact(a, { finds, ...options }), await lib.redact(files['locked.pdf'], { password: 'pass€', texts: ['Cable'], ...options }).catch((error) => [error.name, error.code, error.message]))
+    for (const wrong of [{}, { texts: [] }, { texts: ['Cable', ''] }, { texts: 'Cable' }, { texts: ['x\ud800'] }, { types: ['nope'] }, { texts: ['Cable'], keepLast: 9 }, { areas: [{ page: 1, box: [1] }] }, { texts: ['Ann Members'], strict: true }]) {
+      out.push(await lib.redact(files['A8-two-pages.pdf'] ?? a, wrong).then(() => 'no error', (error) => [error.name, error.code, error.message]))
+    }
+    return out
+  },
   async forms (lib, files) {
     const form = files['N1-filled-form.pdf']
     const filled = await lib.fillForm(form, { t: 'Grace' })
@@ -179,6 +195,17 @@ export async function faults (lib, files) {
       if (await got !== 'closed') problems.push(`${what} after ${way}: ${await got}`)
     }
   }
+  // a text that is to go is in no error, and the file is not in what comes back for a person to look at
+  for (const options of [{ texts: ['Zyxw Vutsr', 5] }, { texts: ['Zyxw Vutsr'], keepLast: 9 }, { texts: ['Zyxw Vutsr'], maxMemory: '1M' }, { texts: ['Zyxw Vutsr'], signal: AbortSignal.abort(new Error('enough')) }]) {
+    const e = await lib.redact(a, options).then(() => null, (e) => e)
+    if (e === null || /Zyxw|Vutsr/.test(`${e.message} ${e.stack} ${JSON.stringify(e)}`)) problems.push(`a text in an error: ${e?.message}`)
+  }
+  // memory that is given away is not copied, and nobody else has it afterwards
+  const given = new Uint8Array(files['long.pdf']).buffer
+  const taken = await lib.open(given, { transfer: true })
+  if (given.byteLength !== 0) problems.push('`transfer` leaves the memory where it was')
+  if (!(await taken.page(2).extractText()).includes('BBB')) problems.push('a file that was given away is not read')
+  await taken.close()
   // memory that the caller uses again
   const pool = new Uint8Array(files['long.pdf'])
   const opening = lib.open(pool)

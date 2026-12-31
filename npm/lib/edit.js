@@ -1,7 +1,7 @@
 // New files from old ones: merge, split, rotate, select pages, take out images, read and fill forms, compress, encrypt, decrypt; from HTML; and `read`.
 // Each function is one run of the program. A source is never changed.
 'use strict'
-const { PdfbloodError, UsageError, errorOfAll, messagesOf, fromJson } = require('./messages.js')
+const { PdfbloodError, UsageError, errorOfAll, messagesOf, fromJson, snaked, inOurWords } = require('./messages.js')
 const { waitsForScripts } = require('./scripts.js')
 
 const FINISH_FIRST = 'the page has scripts and almost nothing else, and scripts are not run: what they would show is missing. Finish the HTML first, ' +
@@ -17,7 +17,7 @@ const FINISH_FIRST = 'the page has scripts and almost nothing else, and scripts 
  * @param {ReturnType<typeof import('./run.js')>} runs
  * @param {(pages: PageSpec) => string} pagesOf
  */
-module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, pathOf, readSource, memory, tell, textOf, bytesFrom, nowhere, linesOf }, pagesOf) => {
+module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, pathOf, readSource, memory, tell, textOf, bytesFrom, nowhere, linesOf, outside }, pagesOf) => {
   let spares = 0
 
   /** One call: its sources as arguments, and a private folder, made when needed and gone afterwards. */
@@ -39,6 +39,8 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
       this.reasons = false
       /** @type {Uint8Array | null} lines with passwords, for standard input */
       this.secret = null
+      /** @type {Uint8Array[]} lists that go through standard input before the file */
+      this.before = []
     }
 
     /** A path in the folder, which nobody else can look into. @param {string} name */
@@ -85,6 +87,15 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
       return await this.place(folder)
     }
 
+    /** A list as an argument: beside the file in standard input, where nobody else can see it. The program reads texts first, then finds, then the
+     * file. @param {Uint8Array} data @param {string} name */
+    async list (data, name) {
+      // no other process, and no disk
+      if (!outside) return await this.hold(data, name)
+      this.before.push(data)
+      return '-'
+    }
+
     /** A source as an argument. @param {number} [number] */
     async source (number = 0) {
       const { path: file, data } = /** @type {import('./core').Read} */ (this.sources[number])
@@ -103,7 +114,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
     async run (args, { lost, writes = false, into, told } = {}) {
       const { signal, password, maxMemory } = this.options
       signal?.throwIfAborted()
-      const run = new Run([...args, ...memory(this.options)], { input: this.input, password, writes, fonts: this.fonts, into: into ?? null, most: maxMemory, release: this.release, secret: this.secret, tells: told !== undefined })
+      const run = new Run([...args, ...memory(this.options)], { input: this.input, password, writes, fonts: this.fonts, into: into ?? null, most: maxMemory, release: this.release, secret: this.secret, before: this.before, tells: told !== undefined })
       const forget = onAbort(signal, () => { run.stop() })
       let done
       try {
@@ -123,7 +134,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
       if (this.explain !== null) for (const one of done.said) one.text = this.explain(one.text)
       // 6: something is missing, and the messages say what
       if ((done.status !== 0 && done.status !== 6) || done.out.length === 0) throw errorOfAll(this.reasons ? withReasons(done.said) : done.said, done.status, done.signal)
-      return { out: done.out, errors: done.errors, messages: messagesOf(done.said, done.status, lost) }
+      return { out: done.out, errors: done.errors, status: done.status, messages: messagesOf(done.said, done.status, lost) }
     }
   }
 
@@ -298,8 +309,9 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
   /** compress, encrypt or decrypt: the bytes, or null for a file that has its place, and what the program tells of it. When the call fails or is
    * given up, no matter when, there is no new file where there was none before.
    * @param {string} command @param {Source} source @param {RunOptions & Output} options without passwords @param {[words: unknown, what: string, option: string, isNew: boolean][]} passwords
-   * @param {string[]} args @returns {Promise<{ data: any, report: any }>} */
-  async function anew (command, source, options, passwords, args) {
+   * @param {string[]} args @param {{ lists?: Lists }} [more]
+   * @returns {Promise<{ data: any, report: any, status: number, messages: import('./index').Message[] }>} */
+  async function anew (command, source, options, passwords, args, { lists = [] } = {}) {
     const { output, overwrite } = options
     const file = output === undefined ? null : pathOf(output, 'output')
     const full = file === null ? null : path.resolve(file)
@@ -320,22 +332,128 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
         call.secret = secret
         // the command would make a file of its own name in there
         if (full !== null && (await fs.promises.stat(full).catch(() => null))?.isDirectory()) throw new UsageError(`output takes the name of a file; ${file} is a directory`, 'usage')
-        const all = [command, await call.source(), ...names, ...args, '--json']
+        const given = []
+        for (const [option, data, name] of lists) given.push(option, await call.list(data, name))
+        const all = [command, await call.source(), ...given, ...names, ...args, '--json']
         if (full === null && !dry) {
           // the PDF takes standard output for itself, and what the program tells is a line beside its messages
-          const { out, errors, messages } = await call.run([...all, '-o', '-'])
-          return { value: { data: out, report: fromJson(errors.split('\n').findLast((line) => line.startsWith('{')) ?? '') }, messages }
+          const { out, errors, status, messages } = await call.run([...all, '-o', '-'])
+          return { value: { data: out, report: fromJson(errors.split('\n').findLast((line) => line.startsWith('{')) ?? ''), status, messages }, messages }
         }
-        const { out, messages } = await call.run([...all, ...(full === null ? [] : ['-o', full]), ...(overwrite ? ['--force'] : [])], { writes: full !== null, told })
+        const { out, status, messages } = await call.run([...all, ...(full === null ? [] : ['-o', full]), ...(overwrite ? ['--force'] : [])], { writes: full !== null, told })
         report ??= fromJson(textOf(out))
-        return { value: { data: /** @type {any} */ (null), report }, messages }
+        return { value: { data: /** @type {any} */ (null), report, status, messages }, messages }
       })
     } catch (error) {
       if (full !== null && report !== null) await takeBack(full, report)
       throw error
     } finally {
       secret?.fill(0)
+      for (const [, data] of lists) data.fill(0)
     }
+  }
+
+  // ---- Personal data ----
+
+  /** @typedef {[option: string, data: Uint8Array, name: string][]} Lists what goes in as a file, in the order in which the program reads it */
+
+  /** Texts as the lines of a list. No message ever holds one: they are what must not be seen. `at` gives the place in a text as it was given, for
+   * the program counts whole characters behind the blanks at the beginning. @param {unknown} texts
+   * @returns {{ data: Uint8Array, at: (number: number, place: number) => number }} */
+  function listOf (texts) {
+    if (typeof texts === 'string' || typeof /** @type {any} */ (texts)?.[Symbol.iterator] !== 'function') throw new TypeError('texts is an array of strings')
+    const all = [.../** @type {Iterable<unknown>} */ (texts)]
+    if (all.length === 0) throw new UsageError('texts is empty: there is nothing to look for', 'usage')
+    let out = ''
+    /** @type {string[]} */
+    const lines = []
+    for (const [i, text] of all.entries()) {
+      if (typeof text !== 'string') throw new TypeError(`texts[${i}] is a string`)
+      // half a letter would become another one on the way, and the program would look for that
+      if (/\p{Surrogate}/u.test(text)) throw new UsageError(`texts[${i}] has half a letter`, 'usage')
+      let line = ''
+      // what the program takes for the end of a line is a blank in a text
+      for (const one of text) line += '\n\r\v\f\u0085\u2028\u2029'.includes(one) ? ' ' : one
+      // else the texts behind it would have other numbers in what is said
+      if (line.trim() === '') throw new UsageError(`texts[${i}] is empty`, 'usage')
+      lines.push(line)
+      out += `${line.trim()}\n`
+    }
+    const at = (/** @type {number} */ number, /** @type {number} */ place) => {
+      const line = lines[number - 1]
+      if (line === undefined) return place
+      const rest = line.trimStart()
+      return line.length - rest.length + [...rest].slice(0, place).join('').length
+    }
+    return { data: bytesFrom(out), at }
+  }
+
+  /** The options that `pii` and `redact` share, and their lists. @param {any} options
+   * @returns {{ args: string[], lists: Lists, at: (number: number, place: number) => number }} */
+  function searchOf ({ profile, types, sure, unexplained, texts }) {
+    /** @type {string[]} */
+    const args = []
+    if (profile !== undefined) args.push('--profile', String(profile))
+    if (types !== undefined) args.push('--types', typeof types === 'string' ? types : [...types].join())
+    if (sure !== undefined) args.push('--sure', String(sure))
+    if (unexplained) args.push('--strict')
+    // a list in a file can begin with what its columns hold; an array never does
+    if (texts !== undefined) args.push('--no-heading')
+    if (texts === undefined) return { args, lists: [], at: (number, place) => place }
+    const { data, at } = listOf(texts)
+    return { args, lists: [['--text-file', data, 'texts.txt']], at }
+  }
+
+  /** @param {Source} source @param {any} [options] @returns {Promise<any>} */
+  async function pii (source, options = {}) {
+    const { args, lists } = searchOf(options)
+    if (options.show) args.push('--show')
+    if (options.pages !== undefined) args.push('--pages', pagesOf(options.pages))
+    try {
+      return await calling(options, [source], async (call) => {
+        for (const [option, data, name] of lists) args.push(option, await call.list(data, name))
+        const { out, messages } = await call.run(['pii', await call.source(), ...args, '--json'])
+        return { value: fromJson(textOf(out)), messages }
+      })
+    } finally {
+      for (const [, data] of lists) data.fill(0)
+    }
+  }
+
+  /** @param {Source} source @param {any} options @returns {Promise<any>} */
+  async function redact (source, options) {
+    const { profile, types, sure, unexplained, texts, finds, everywhere, areas, underBoxes, mark, keepLast, keepPlaces, dryRun, ...rest } = options ?? {}
+    if (dryRun && rest.output !== undefined) throw new UsageError('dryRun writes nothing: leave out output', 'usage')
+    const { args, lists, at } = searchOf({ profile, types, sure, unexplained, texts })
+    if (finds !== undefined) lists.push(['--from', bytesFrom(JSON.stringify(snaked(finds))), 'finds.json'])
+    if (everywhere) args.push('--everywhere')
+    for (const { page, box } of areas ?? []) {
+      const sides = [...box]
+      if (sides.length !== 4 || !sides.every(Number.isFinite)) throw new UsageError('the box of an area is [x0, top, x1, bottom]', 'usage')
+      args.push('--area', `${pagesOf(page)}:${sides.join()}`)
+    }
+    if (underBoxes) args.push('--under-boxes')
+    if (mark !== undefined) args.push('--mark', String(mark))
+    if (keepLast !== undefined) args.push('--keep-last', String(keepLast))
+    if (keepPlaces) args.push('--keep-places')
+    if (dryRun) args.push('--dry-run')
+    const { data, report: { input, output, outputMark, replaced, look, ...report }, status, messages } = await anew('redact', source, rest, [], args, { lists })
+    // What a person has to look at stands in the result, and with it the file has another name: who takes it without a look gets nothing
+    const missing = messages.filter((m) => m.partial)
+    // the status is the judge, whatever is explained
+    report.needsReview = status !== 0 || missing.length > 0
+    report.notes = report.notes.map(inOurWords)
+    report.look = look.map((/** @type {any} */ one) => ({
+      ...one,
+      text: inOurWords(one.text),
+      ...(one.words && { words: one.words.map((/** @type {any} */ word) => ({ text: word.text, from: at(word.text, word.from), to: at(word.text, word.to) })) })
+    }))
+    // what the program said and has no entry for: no review without its reason
+    for (const { code, text } of missing) if (!report.look.some((/** @type {any} */ one) => one.text === text)) report.look.push({ why: 'other', kind: 'error', code, page: null, in: 'file', text })
+    if (dryRun) return report
+    if (data !== null) report[report.needsReview ? 'draft' : 'data'] = data
+    else report[report.needsReview ? 'draftPath' : 'path'] = pathOf(rest.output, 'output')
+    return report
   }
 
   /** @param {string} what */
@@ -472,5 +590,5 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
     })
   }
 
-  return { merge, rotate, selectPages, split, extractImages, compress, encrypt, decrypt, readForm, fillForm, fromHtml, read }
+  return { merge, rotate, selectPages, split, extractImages, compress, encrypt, decrypt, pii, redact, readForm, fillForm, fromHtml, read }
 }

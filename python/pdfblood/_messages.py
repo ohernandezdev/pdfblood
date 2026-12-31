@@ -12,7 +12,7 @@ from typing import Any, List, NamedTuple, Optional, Type, Union
 class PdfbloodError(Exception):
     """A file or a page that cannot be read.
 
-    `code` is the program's name for the reason: `invalid_pdf`, `limit_exceeded`, `unsupported_feature`, `damaged_stream`,
+    `code` is the program's name for the reason: `invalid_pdf`, `limit_exceeded`, `unsupported_feature`, `damaged_stream`, `damaged_file`,
     `io_error`, `encrypted`, `usage`, `bad_page_range`, `bad_crop`, `bad_value`, `output_exists`, or `internal_error` for a fault
     of pdfblood itself.
     `page` is the number of the page, or None when it is about the whole file.
@@ -78,7 +78,32 @@ OUR_WORDS = {
     "--for takes": "for_ takes",
     "--max-size takes": "max_size takes",
     "--allow takes none, all, or": "allow takes none, all, or",
+    "--text, --text-file": "--text",
+    "--area takes PAGE:X0,TOP,X1,BOTTOM in points from the upper left corner, such as 1:72,90,300,110": "an area takes a page and a box, (x0, top, x1, bottom), in points from the upper left corner",
+    "which --json lists": "which `covers` lists",
+    "look_few in --json says": "`look_few` says",
+    "pdfblood pii --strict says what, and with --json where": "`pii` with unexplained says what and where",
+    "add it to the list": "add it to the texts",
+    "add what has to go to the list": "add what has to go to the texts",
+    "make it anew with pii --json": "make it anew with `pii`",
+    "; --sure low shows": '; sure="low" shows',
+    "; --sure low does": '; sure="low" does',
+    "pdfblood pii --sure low shows them, and redact --sure low removes them": '`pii` with sure="low" shows them, and `redact` with sure="low" removes them',
 }
+
+
+def in_our_words(text: str) -> str:
+    for words, better in OUR_WORDS.items():
+        text = text.replace(words, better)
+    text = SEVERAL.sub(r"\1,", PLACE.sub(r"page \1 at \2", text))
+    return OPTION.sub(lambda found: NAMES.get(found[1], found[1].replace("-", "_")) if found[1] else found[0], text)
+
+
+# options of the command that have one name in here; what stands in quotes comes from a file
+OPTION = re.compile(r'"[^"]*"|(?<![^ (])--(text-file|text|area|from|strict|profile|types|sure|everywhere|under-boxes|mark|keep-last|keep-places)(?![\w-])')
+NAMES = {"text-file": "texts", "text": "texts", "area": "areas", "from": "finds", "strict": "unexplained"}
+PLACE = re.compile(r"(?<![^ ])--area (\d+):([\d.,-]+)")
+SEVERAL = re.compile(r"(page \d+ at [\d.,-]+)(?= page \d+ at )")
 
 
 def parse(errors: bytes, status: int, lost: str = "error") -> List[Message]:
@@ -88,10 +113,7 @@ def parse(errors: bytes, status: int, lost: str = "error") -> List[Message]:
     for line in errors.decode("utf-8", "replace").split("\n"):
         match = LINE.fullmatch(line.rstrip("\r"))
         if match:
-            text = match[3]
-            for words, better in OUR_WORDS.items():
-                text = text.replace(words, better)
-            found.append(Message(match[1], match[2] or "", text))
+            found.append(Message(match[1], match[2] or "", in_our_words(match[3])))
     if status == 6 and not any(m.kind in ("error", lost) for m in found):
         found.append(Message("error", "", "something is missing, and pdfblood did not say what"))
     return found

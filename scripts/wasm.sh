@@ -5,6 +5,11 @@ set -euo pipefail
 source "$(dirname "$0")/env.sh"
 cd "$root"
 mkdir -p build
+# The module asks for the functions of src/wasm_host.blood. In package.blood the option for that would be for all programs, and other linkers
+# do not know it
+printf '#!/bin/sh\nexec "%s" "$@" --allow-undefined\n' "${BLOOD_WASM_LD:-wasm-ld}" > build/wasm-ld
+chmod +x build/wasm-ld
+export BLOOD_WASM_LD=$root/build/wasm-ld
 # For size, which counts where it is downloaded; some work takes up to a tenth longer than built for speed. The stack has room for the calls
 # that follow the nesting of a page: the deepest that were found, boxes of every kind 512 deep inside one another, need between one and two
 # megabytes, and the usual one is not enough.

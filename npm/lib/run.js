@@ -116,13 +116,13 @@ module.exports = (node) => {
     /**
      * @param {string[]} args
      * @param {{ input?: Uint8Array | null, password?: string | undefined, writes?: boolean, fonts?: string | null, release?: () => void,
-     *   owner?: Owner | null, among?: Set<any>, into?: string | null, most?: string | number | undefined, secret?: Uint8Array | null, tells?: boolean }} [options]
+     *   owner?: Owner | null, among?: Set<any>, into?: string | null, most?: string | number | undefined, secret?: Uint8Array | null, tells?: boolean, before?: Uint8Array[] }} [options]
      *   `writes`: it makes files where the caller wants them, and is asked to end instead of being killed, so that it can take back what it
      *   has begun; `fonts`: a folder that takes the place of the fonts of the computer; `release`: gives back its place among the programs;
      *   `owner`: the PDF that it belongs to; `among`: a set that it is in while it runs; `secret`: lines with passwords, which go in before
-     *   `input`; `tells`: what it says at the end is read also when it was given up, and `report` has it
+     *   `input`; `before`: lists that go in before it, one behind the other; `tells`: what it says at the end is read also when it was given up, and `report` has it
      */
-    constructor (args, { input = null, password, writes = false, fonts = null, release = () => {}, owner = null, among = new Set(), secret = null, tells = false } = {}) {
+    constructor (args, { input = null, password, writes = false, fonts = null, release = () => {}, owner = null, among = new Set(), secret = null, tells = false, before = [] } = {}) {
       this.tells = tells
       /** @type {Buffer | null} */
       this.report = null
@@ -157,15 +157,15 @@ module.exports = (node) => {
       /** @type {(() => void)[]} */
       this.waiting = []
       try {
-        this.child = this.start(args, input, password, fonts, secret)
+        this.child = this.start(args, input, password, fonts, secret, before)
       } catch (error) {
         release()
         throw error
       }
     }
 
-    /** @param {string[]} args @param {Uint8Array | null} input @param {string | undefined} password @param {string | null} fonts @param {Uint8Array | null} secret */
-    start (args, input, password, fonts, secret) {
+    /** @param {string[]} args @param {Uint8Array | null} input @param {string | undefined} password @param {string | null} fonts @param {Uint8Array | null} secret @param {Uint8Array[]} before */
+    start (args, input, password, fonts, secret, before) {
       // The password goes through the environment: the arguments of a process can be read by every user. That of the command is not ours.
       const env = { ...process.env }
       // Windows takes a name in small letters for the same one
@@ -180,11 +180,12 @@ module.exports = (node) => {
       const program = findProgram()
       // A pipe ends in the same way when all of the bytes were sent and when this process was ended in the middle. The program is to know the
       // difference: it must not take a part for the whole, and put that in the place of a file.
-      const words = input === null ? args : ['--stdin-bytes', String(input.byteLength), ...args]
+      const parts = input === null ? before : [...before, input]
+      const words = parts.length === 0 ? args : ['--stdin-bytes', parts.map((part) => part.byteLength).join(), ...args]
       /** @type {import('node:child_process').ChildProcess} */
       let child
       try {
-        child = childProcess.spawn(program, words, { stdio: [input === null && secret === null ? 'ignore' : 'pipe', 'pipe', 'pipe'], env, windowsHide: true })
+        child = childProcess.spawn(program, words, { stdio: [parts.length === 0 && secret === null ? 'ignore' : 'pipe', 'pipe', 'pipe'], env, windowsHide: true })
       } catch (cause) {
         throw cannotStart(program, cause)
       }
@@ -213,13 +214,13 @@ module.exports = (node) => {
       child.stdout?.on('end', () => { this.whole = true })
       // then the end never comes
       child.stdout?.on('error', () => {})
-      if (input !== null || secret !== null) {
+      if (parts.length > 0 || secret !== null) {
         // it may end early, and says why; but it cannot have done its work then
         child.stdin?.on('error', () => { this.cut = true })
         try {
           if (secret !== null) child.stdin?.write(secret)
-          if (input === null) child.stdin?.end()
-          else child.stdin?.end(input)
+          for (const part of parts) child.stdin?.write(part)
+          child.stdin?.end()
         } catch (cause) {
           // memory that was given to another thread meanwhile
           this.failure = new PdfbloodError('the bytes are not there any more', 'usage', null, { cause })
@@ -613,5 +614,5 @@ module.exports = (node) => {
   /** A folder that is not there and never will be: nothing can lie below something that is a file itself. */
   const nowhere = path.join(process.execPath, 'none')
 
-  return { Run, findProgram, setConcurrency, onAbort, take, keep, letGo, folders, pathOf, readSource, sameFile, memory, tell, textOf, bytesFrom: (/** @type {string} */ text) => Buffer.from(text), nowhere, atOnce: Infinity, linesOf }
+  return { Run, findProgram, setConcurrency, onAbort, take, keep, letGo, folders, pathOf, readSource, sameFile, memory, tell, textOf, bytesFrom: (/** @type {string} */ text) => Buffer.from(text), nowhere, atOnce: Infinity, linesOf, outside: true }
 }

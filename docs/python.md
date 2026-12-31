@@ -26,6 +26,7 @@ with pdfblood.open("warn-report.pdf") as pdf:
 - [What needs OCR](#what-needs-ocr)
 - [New files: merge, split, rotate, select pages](#new-files)
 - [Smaller files](#smaller-files), [files with a password](#files-with-a-password)
+- [Personal data](#personal-data): find it, and take it out
 - [Images](#images)
 - [Forms](#forms)
 - [HTML to PDF](#html-to-pdf)
@@ -370,6 +371,60 @@ others take `password` too, and hand it over in the environment of the program, 
 **No new file after an exception.** When one of these three functions raises, whatever the reason, there is nothing at the output that was not there before: also after Ctrl+C, and when you turn
 warnings into exceptions. With `overwrite=True` either the old file is there or, when the call failed after the new one had taken its place, that one, whole: after an exception from `decrypt` this can
 be the file without its password. A file that somebody else has put there meanwhile is never removed.
+
+## Personal data
+
+```python
+import pathlib
+import warnings
+
+import pdfblood
+
+warnings.simplefilter("ignore")
+found = pdfblood.pii("inbox/invoice.pdf")
+for one in found["findings"][1:3]:
+    print(one["type"], one["value"], "on page", one["page"], one["sure"])
+
+clean = pdfblood.redact("inbox/invoice.pdf", texts=["John Q. Doe", "Lucy Irwin"], mark="label")
+if clean["needs_review"]:
+    pathlib.Path("look-first.pdf").write_bytes(clean["draft"])
+    for look in clean["look"]:
+        print(look["kind"], "on page", look["page"], look["text"])
+else:
+    with pdfblood.open(clean["data"]) as pdf:
+        print(clean["marks"], "marks:", pdf.pages[0].extract_text().splitlines()[3])
+```
+
+```text
+name J*** Q***. D*** on page 1 medium
+address *** C*** L*** S*** B*** on page 1 medium
+2 marks: [REDACTED]
+```
+
+`pii` lists what it takes for personal data, for a person who checks it. It misses things, and takes some for what they are not; its rules are made for papers of the United States in English. `redact`
+writes a new file without what you name: the text itself goes, not only its look. The new file is read again and searched before you get it. When something of what was to go still stands there, the call ends with
+an exception and there is no file.
+
+**Look at `needs_review` before you use the file.** When it is true, pdfblood is not sure that all is gone, such as when a surname still stands alone, and a person has to look at the file first. Then there is
+no `data` and no `output`, and who asks for them gets a `KeyError`: the file is in `draft`, or its path in `draft_output`, and `look` says at what to look: for each page the reason (`why`, a word from a [list](reference.md#redact)), the boxes, the numbers of the texts, and which of their `words` still stand there: `texts[word["text"] - 1][word["from"]:word["to"]]`. Its entries of the `kind` `warning` are good to know
+and ask for no review. It is a `PartialWarning` as well; when you turn these into
+exceptions, no file is left. False is no promise that nothing personal is left: `notes` says more, such as on which pages there are pictures, whose text cannot be read.
+
+| Option of `redact` | |
+|---|---|
+| `texts` | names and other texts, in all the [forms](reference.md#redact) in which papers write them |
+| `finds` | what `pii` gave for the same file, whole or with only some of its `findings` |
+| `areas` | `[(1, (72, 90, 300, 110))]`: all in a box, in points from the upper left corner, the pixels of pictures too |
+| `profile`, `types`, `sure`, `unexplained` | what `pii` would find with them. `unexplained` takes everything of which nothing says that it is harmless, as `--strict` of the command does |
+| `under_boxes` | all that lies under something opaque, in files that were blacked out by drawing |
+| `everywhere` | also places where a value may mean something else, and longer words that hold a text |
+| `mark` | `"black"`, `"label"` for the kind, such as `[SSN]`, or a word of your own |
+| `keep_last`, `keep_places`, `dry_run` | 1 to 4 letters at the end stay; nothing else on the page moves; nothing is written and you only hear what would go |
+
+`pii` takes `texts`, `profile`, `types`, `sure`, `unexplained` and `pages`, and with `show=True` gives the values whole. The [reference](reference.md#pii) says what each find holds.
+
+**Where the texts go.** They are handed to the program through its standard input, and stand in no argument, no environment, no message and no exception, nor in the variables of its frames that belong to
+this package: what is said of one gives its number in your list, from 1.
 
 ## Images
 

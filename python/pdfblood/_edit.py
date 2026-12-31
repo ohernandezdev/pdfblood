@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import shutil
 import stat
 import subprocess
@@ -17,9 +18,9 @@ import weakref
 from typing import Any, Dict, Iterable, List, Literal, Mapping, Optional, Sequence, Tuple, Union, cast, overload
 
 from ._document import MOST_RANGES, Source, read_source, spec_of
-from ._messages import Message, UsageError, error_of_all, json_of, parse, warn
-from ._program import Running, Secret, Told
-from ._types import Compressed, CompressedData, CompressedFile, Form, ImageData, ImageFile, PartData, PartFile
+from ._messages import Message, UsageError, error_of_all, in_our_words, json_of, parse, warn
+from ._program import Hidden, Running, Secret, Told
+from ._types import Compressed, CompressedData, CompressedFile, Form, ImageData, ImageFile, PartData, PartFile, PersonalData, RedactedData, RedactedFile, Redaction
 
 StrPath = Union[str, "os.PathLike[str]"]
 PageSpec = Union[int, str, Iterable[int]]
@@ -51,8 +52,11 @@ class _Run:
         self.secret: Optional[Secret] = None
         # gets what the program says on standard output, also when the call is interrupted
         self.told: Optional[Told] = None
+        # lists that go through standard input before the file
+        self.before: List[Hidden] = []
         # all that it said on standard error
         self.errors = b""
+        self.status = 0
 
     def __enter__(self) -> "_Run":
         return self
@@ -89,13 +93,13 @@ class _Run:
 
     def __call__(self, *arguments: str, lost: str = "error") -> Tuple[bytes, List[Message]]:
         """`lost` is the kind of message with which the program says that something is missing."""
-        running = Running(arguments, self.input, self.password, self.secret, self.told)
+        running = Running(arguments, self.input, self.password, self.secret, self.told, self.before)
         try:
             out, errors, status = running.finish()
         except BaseException:
             _end(running)
             raise
-        self.errors = errors
+        self.errors, self.status = errors, status
         messages = parse(errors, status, lost)
         if self.folder is not None:
             inside = self.folder + os.sep
@@ -282,7 +286,10 @@ def extract_images(
     return cast(Union[List[ImageData], List[ImageFile]], images)
 
 
-def _anew(command: str, source: Source, output: Optional[StrPath], overwrite: bool, secret: Secret, arguments: Sequence[str], reports: bool = False) -> Any:
+def _anew(
+    command: str, source: Source, output: Optional[StrPath], overwrite: bool, secret: Secret, arguments: Sequence[str], reports: bool = False,
+    lists: Sequence[Tuple[str, Hidden]] = (), password: Optional[str] = None,
+) -> Any:  # fmt: skip
     """compress, encrypt or decrypt: the path of the new file or its bytes, or with `reports` what the program tells, with these in it.
     When the call does not end well, whatever the reason, there is no new file where there was none before. So all is done in here, and who calls this only returns
     what it gives: an exception from outside, such as that of Ctrl+C, can come between any two calls."""
@@ -294,11 +301,12 @@ def _anew(command: str, source: Source, output: Optional[StrPath], overwrite: bo
         if path is not None and os.path.isdir(path):
             # the command would make a file of its own name in there
             raise UsageError(f"the output takes the name of a file; {output!s} is a directory", "usage")
-        with _Run(None) as run:
+        with _Run(password) as run:
             run.secret = secret
+            run.before = [one for _, one in lists]
             data: Optional[bytes] = None
             report: Dict[str, Any] = {}
-            words = [command, run.source(source), *secret.options, *arguments, "--json"]
+            words = [command, run.source(source), *(word for option, _ in lists for word in (option, "-")), *secret.options, *arguments, "--json"]
             if path is None and "--dry-run" not in words:
                 # the PDF takes standard output for itself, and what the program tells is a line beside its messages
                 data, messages = run(*words, "-o", "-")
@@ -309,12 +317,25 @@ def _anew(command: str, source: Source, output: Optional[StrPath], overwrite: bo
                 report = json_of(out)
         _tell(messages)
         result: Any = data if output is None else pathlib.Path(output)
+        # the status is the judge, whatever is explained
+        review = command == "redact" and (run.status != 0 or any(m.kind == "error" for m in messages))
+        if command == "redact":
+            # What a person has to look at stands in the result, and with it the file has another name: who takes it without a look gets nothing
+            report["needs_review"] = review
+            report["notes"] = [in_our_words(one) for one in report["notes"]]
+            for one in report["look"]:
+                one["text"] = in_our_words(one["text"])
+                for word in one.get("words", ()):
+                    blanks = lists[0][1].blanks[word["text"] - 1 : word["text"]]
+                    word["from"], word["to"] = word["from"] + sum(blanks), word["to"] + sum(blanks)
+            # what the program said and has no entry for: no review without its reason
+            named = {one["text"] for one in report["look"]}
+            report["look"] += [{"why": "other", "kind": "error", "code": m.code or None, "page": None, "in": "file", "text": m.text} for m in messages if m.kind == "error" and m.text not in named]
         if reports:
-            del report["input"]
-            for name in ("output", "output_mark", "replaced"):
+            for name in ("input", "output", "output_mark", "replaced"):
                 report.pop(name, None)
             if result is not None:
-                report["data" if output is None else "output"] = result
+                report[("draft" if output is None else "draft_output") if review else ("data" if output is None else "output")] = result
             result = report
         secret.forget()
         return result
@@ -492,6 +513,166 @@ def decrypt(source: Source, output: Optional[StrPath] = None, *, password: Optio
     del password
     made: Union[bytes, pathlib.Path] = _anew("decrypt", source, output, overwrite, secret, ["--break-signatures"] if break_signatures else [])
     return made
+
+
+# ---- Personal data ----
+
+
+def _list_of(texts: Iterable[str]) -> Union[Hidden, Exception]:
+    """Texts as the lines of a list, or what is wrong with them: no exception ever holds one, for they are what must not be seen. The program
+    counts the characters of a line behind the blanks at its beginning, so how many these are goes with the list."""
+    if isinstance(texts, (str, bytes)):
+        return TypeError("texts is a list of strings")
+    lines, blanks = [], []
+    for number, text in enumerate([*texts]):
+        if not isinstance(text, str):
+            return TypeError(f"texts[{number}] is a string")
+        if any("\ud800" <= one <= "\udfff" for one in text):
+            return UsageError(f"texts[{number}] has half a letter", "usage")
+        # what the program takes for the end of a line is a blank in a text
+        line = "".join(" " if one in "\n\r\v\f\x85\u2028\u2029" else one for one in text)
+        if not line.strip():
+            # else the texts behind it would have other numbers in what is said
+            return UsageError(f"texts[{number}] is empty", "usage")
+        blanks.append(len(line) - len(line.lstrip()))
+        lines.append(line.strip() + "\n")
+    if not lines:
+        return UsageError("texts is empty: there is nothing to look for", "usage")
+    return Hidden("".join(lines).encode(), blanks)
+
+
+def _search(profile: Optional[str], types: Union[str, Iterable[str], None], sure: Optional[str], unexplained: bool) -> List[str]:
+    """The options that `pii` and `redact` share."""
+    arguments: List[str] = []
+    if profile is not None:
+        arguments += ["--profile", profile]
+    if types is not None:
+        arguments += ["--types", types if isinstance(types, str) else ",".join(types)]
+    if sure is not None:
+        arguments += ["--sure", sure]
+    if unexplained:
+        arguments.append("--strict")
+    return arguments
+
+
+def pii(
+    source: Source, *, texts: Optional[Iterable[str]] = None, profile: Optional[str] = None, types: Union[str, Iterable[str], None] = None, sure: Optional[str] = None,
+    unexplained: bool = False, show: bool = False, pages: Optional[PageSpec] = None, password: Optional[str] = None,
+) -> PersonalData:  # fmt: skip
+    """Lists the personal data in a file, for a person who checks it: it misses things, and takes some for what they are not.
+
+    `profile` is `"all"`, `"hipaa"` or `"court"`; the rules are made for papers of the United States in English. `texts` are names and other words
+    to find as well, in all the forms in which papers write them. `types` takes only some, `sure` is the least that counts (`"low"`, `"medium"`
+    or `"high"`), and `unexplained` takes everything of which nothing says that it is harmless. Values are half hidden unless you say `show`."""
+    given = None if texts is None else _list_of(texts)
+    del texts
+    if isinstance(given, Exception):
+        raise given
+    arguments = _search(profile, types, sure, unexplained)
+    if show:
+        arguments.append("--show")
+    if pages is not None:
+        arguments += ["--pages", _pages(pages)]
+    with _Run(password) as run:
+        if given is not None:
+            run.before = [given]
+            arguments += ["--text-file", "-", "--no-heading"]
+        out, messages = run("pii", run.source(source), *arguments, "--json")
+    _tell(messages)
+    return cast(PersonalData, json_of(out))
+
+
+@overload
+def redact(
+    source: Source, output: None = None, *, texts: Optional[Iterable[str]] = None, finds: Optional[Mapping[str, Any]] = None, profile: Optional[str] = None,
+    types: Union[str, Iterable[str], None] = None, sure: Optional[str] = None, unexplained: bool = False, everywhere: bool = False,
+    areas: Iterable[Tuple[PageSpec, Sequence[float]]] = (), under_boxes: bool = False, mark: Optional[str] = None, keep_last: Optional[int] = None, keep_places: bool = False,
+    dry_run: Literal[False] = False, password: Optional[str] = None, overwrite: bool = False,
+) -> RedactedData: ...  # fmt: skip
+
+
+@overload
+def redact(
+    source: Source, output: StrPath, *, texts: Optional[Iterable[str]] = None, finds: Optional[Mapping[str, Any]] = None, profile: Optional[str] = None,
+    types: Union[str, Iterable[str], None] = None, sure: Optional[str] = None, unexplained: bool = False, everywhere: bool = False,
+    areas: Iterable[Tuple[PageSpec, Sequence[float]]] = (), under_boxes: bool = False, mark: Optional[str] = None, keep_last: Optional[int] = None, keep_places: bool = False,
+    dry_run: Literal[False] = False, password: Optional[str] = None, overwrite: bool = False,
+) -> RedactedFile: ...  # fmt: skip
+
+
+@overload
+def redact(
+    source: Source, output: None = None, *, texts: Optional[Iterable[str]] = None, finds: Optional[Mapping[str, Any]] = None, profile: Optional[str] = None,
+    types: Union[str, Iterable[str], None] = None, sure: Optional[str] = None, unexplained: bool = False, everywhere: bool = False,
+    areas: Iterable[Tuple[PageSpec, Sequence[float]]] = (), under_boxes: bool = False, mark: Optional[str] = None, keep_last: Optional[int] = None, keep_places: bool = False,
+    dry_run: Literal[True], password: Optional[str] = None, overwrite: bool = False,
+) -> Redaction: ...  # fmt: skip
+
+
+def redact(
+    source: Source,
+    output: Optional[StrPath] = None,
+    *,
+    texts: Optional[Iterable[str]] = None,
+    finds: Optional[Mapping[str, Any]] = None,
+    profile: Optional[str] = None,
+    types: Union[str, Iterable[str], None] = None,
+    sure: Optional[str] = None,
+    unexplained: bool = False,
+    everywhere: bool = False,
+    areas: Iterable[Tuple[PageSpec, Sequence[float]]] = (),
+    under_boxes: bool = False,
+    mark: Optional[str] = None,
+    keep_last: Optional[int] = None,
+    keep_places: bool = False,
+    dry_run: bool = False,
+    password: Optional[str] = None,
+    overwrite: bool = False,
+) -> Union[Redaction, RedactedData, RedactedFile]:
+    """A PDF without the texts, areas and personal data that are named: the text itself goes, not only its look. The new file is read again and
+    searched before it is given back; if anything still stands there it is refused with an exception, and there is no file.
+
+    **Look at `needs_review` in the result.** When it is true, a person has to look at the new file first, `look` says at what, and the file is in
+    `draft` (or its path in `draft_output`), not in `data` (or `output`).
+
+    `texts` are names and other words, `finds` what `pii` gave for the same file or what you left of it, `areas` pairs of pages and a box in points
+    from the upper left corner, `(1, (72, 90, 300, 110))`. `profile`, `types`, `sure` and `unexplained` are those of `pii`. `under_boxes` takes what lies
+    under something opaque, and `everywhere` places where a value may mean something else. `mark` is `"black"`, `"label"` or a word."""
+    secret = Secret()
+    given = None if texts is None else _list_of(texts)
+    listed = None
+    if finds is not None:
+        try:
+            listed = Hidden(json.dumps(finds).encode())
+        except (TypeError, ValueError):
+            secret.problem = TypeError("finds is what pii gave, or a part of it")
+    del texts, finds
+    lists: List[Tuple[str, Hidden]] = []
+    if isinstance(given, Exception):
+        secret.problem = given
+    elif given is not None:
+        lists.append(("--text-file", given))
+    if listed is not None:
+        lists.append(("--from", listed))
+    if dry_run and output is not None:
+        secret.problem = UsageError("dry_run writes nothing: leave out the output", "usage")
+    arguments = _search(profile, types, sure, unexplained)
+    if given is not None:
+        # a list in a file can begin with what its columns hold; one of Python never does
+        arguments.append("--no-heading")
+    for pages, box in areas:
+        if len(box) != 4:
+            secret.problem = UsageError("the box of an area is (x0, top, x1, bottom)", "usage")
+        arguments += ["--area", f"{_pages(pages)}:{','.join(map(str, box))}"]
+    for option, wanted in (("--everywhere", everywhere), ("--under-boxes", under_boxes), ("--keep-places", keep_places), ("--dry-run", dry_run)):
+        if wanted:
+            arguments.append(option)
+    if mark is not None:
+        arguments += ["--mark", mark]
+    if keep_last is not None:
+        arguments += ["--keep-last", str(keep_last)]
+    result: Union[Redaction, RedactedData, RedactedFile] = _anew("redact", source, output, overwrite, secret, arguments, reports=True, lists=lists, password=password)
+    return result
 
 
 def _results(found: List[Dict[str, Any]], key: str, into: str, directory: Optional[StrPath]) -> None:

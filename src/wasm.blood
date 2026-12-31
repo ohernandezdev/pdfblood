@@ -49,7 +49,7 @@ priv layer NoTerminal: std.sys.Tty {
 
 /// What there is here: each command with its options, `=` behind those that take a value. Nothing else runs. A command that this function
 /// does not know could otherwise do something else than it says and call that a success, as `redact` once gave back a copy of the file.
-priv const KNOWN_HERE: [(str, str); 18] = [
+priv const KNOWN_HERE: [(str, str); 20] = [
     ("read", "--pages= --find= --max-bytes= --links= --no-emphasis --max-memory="),
     ("text", "--pages= --json --jsonl --layout --crop= --set= --compat= --max-memory="),
     ("words", "--pages= --json --jsonl --crop= --set= --compat= --max-memory="),
@@ -66,6 +66,8 @@ priv const KNOWN_HERE: [(str, str); 18] = [
     ("pages", "--keep= --drop= -o= --output= --force --json --max-memory="),
     ("form", "--set= --fill= --flatten --font= -o= --output= --force --json --max-memory="),
     ("compress", "--for= --max-size= --decrypt --break-signatures --dry-run -o= --output= --force --json --max-memory="),
+    ("pii", "--profile= --types= --sure= --text= --text-file= --no-heading --strict --show --pages= --json --max-memory="),
+    ("redact", "--text= --text-file= --no-heading --profile= --types= --sure= --strict --from= --everywhere --area= --under-boxes --mark= --keep-last= --keep-places --dry-run -o= --output= --force --json --max-memory="),
     ("from-html", "--paper= --landscape --margin= --scale= --header= --footer= --tagged --pdf-ua --base= --allow= -o= --output= --force --json --max-memory="),
     ("--version", ""),
 ]
@@ -148,16 +150,24 @@ priv fn run_here(args: Vec<std.bytes.Bytes>, password: Option<Vec<u8>>) -> u8 ne
         if command == EDIT_COMPRESS {
             return plan.run_anew(plan.o, .None)
         }
+        if command == EDIT_REDACT {
+            return plan.run_redact(plan.o, password)
+        }
         if command == EDIT_MERGE || command == EDIT_SPLIT || command == EDIT_ROTATE || command == EDIT_PAGES {
             return plan.work(plan.o, password, "pdfblood")
         }
         // Not one of those that `work` knows, though the list above has it. `encrypt` and `decrypt` need random numbers of the system,
-        // which are not there, and a memory that nobody else looks into; `redact` is not tried here
+        // which are not there, and a memory that nobody else looks into
         say_failure(PdfError.new(.UnsupportedFeature, "$first is not part of the WebAssembly version"), "pdfblood")
         return exit_status(.UnsupportedFeature)
     }
     match (try parse_options(args)) {
-        .Ok(o) => {
+        .Ok(parsed) => {
+            let o = parsed
+            if o.pii.text_file.len() > 0 && read_texts(mut o.pii) is .Some(e) {
+                say_failure(e, "pdfblood")
+                return exit_status(e.code)
+            }
             let inputs = gather_inputs(o.files, o.recursive)
             let state: u8 = WRITE_OK
             if o.command == COMMAND_READ {
@@ -177,32 +187,33 @@ priv fn run_here(args: Vec<std.bytes.Bytes>, password: Option<Vec<u8>>) -> u8 ne
     }
 }
 
-/// `request`: the arguments, the password (empty for none), and names with their bytes; each list behind its length. The answer holds the
-/// status, standard output, standard error, and the files that were written. It stays here, under the number that is given back, until
-/// `pdfblood_take` puts it where the caller has made room for it: so no address is ever made up or handed out.
+/// `request`: the arguments, the password (empty for none), and the names of the files that are given; each list behind its length. Their bytes
+/// stay outside, see `wasm_host.blood`; the one called `-` is standard input. The answer: the status, standard error, and name and number of each
+/// file that was written. It stays here, under the number that is given back, until `pdfblood_take` puts it where the caller has made room for
+/// it: so no address is ever made up or handed out.
 @export("pdfblood_run")
 @target(os: "wasm")
 pub fn pdfblood_run(request: [u8]) -> u64 {
     let out = std.bytes.Bytes.new()
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, NoRandom, NoTerminal, std.tasks.PoolTasks, Processes } {
+    provide { std.sys.MemFs, HostFiles, std.sys.Stdio.Capture, HostStreams, std.sys.Env.Test, NoRandom, NoTerminal, std.tasks.PoolTasks, Processes, Host } {
         let r = Request {}
         let args: Vec<std.bytes.Bytes> = []
         for _ in 0..r.number(request) {
             args.push(std.bytes.Bytes.from_vec(r.bytes(request).to_vec()))
         }
         let secret = r.bytes(request)
-        let names: Vec<str> = []
-        for _ in 0..r.number(request) {
+        for i in 0..r.number(request) {
             let name = std.text.from_utf8_lossy(r.bytes(request))
-            let data = r.bytes(request)
             if name == "-" {
-                std.sys.Stdio.Capture.feed(data)
-            } else {
-                if (try std.path.parent_in(.Posix, name)) is .Ok(folder) {
-                    let _ = try std.sys.Fs.make_dir_all(folder.clone())
-                }
-                let _ = try std.sys.Fs.write(name, data.to_vec())
-                names.push(name)
+                Host.given(i.to_u32(), HOST_INPUT)
+                continue
+            }
+            if (try std.path.parent_in(.Posix, name)) is .Ok(folder) {
+                let _ = try std.sys.Fs.make_dir_all(folder.clone())
+            }
+            let _ = try std.sys.Fs.write(name, [])
+            if (try std.sys.Fs.stat(name)) is .Ok(s) {
+                Host.given(i.to_u32(), s.inode.to_u32())
             }
         }
         // the fonts that the caller gives are the only ones there are
@@ -210,12 +221,13 @@ pub fn pdfblood_run(request: [u8]) -> u64 {
         let _ = try std.sys.Fs.make_dir_all("/out")
         let status = run_here(args, if secret.len() > 0 { .Some(secret.to_vec()) } else { .None })
         answer(mut out, [status])
-        answer(mut out, std.sys.Stdio.Capture.stdout_bytes())
         answer(mut out, std.sys.Stdio.Capture.stderr_bytes())
         let made = std.sys.Fs.list("/out") ?? []
         for e in made {
-            answer(mut out, std.bytes.of_str(e.name))
-            answer(mut out, std.sys.Fs.read("/out/${e.name}") ?? [])
+            if (try std.sys.Fs.stat("/out/${e.name}")) is .Ok(s) {
+                answer(mut out, std.bytes.of_str(e.name))
+                out.push_u32_le(s.inode.to_u32())
+            }
         }
     }
     std.hot.box_new(std.bytes.Bytes.into_vec(move out))

@@ -1,5 +1,5 @@
 // What the types promise and what they refuse. Only compiled, never run.
-import { compress, decrypt, encrypt, extractImages, fillForm, fromHtml, merge, open, PartialError, PasswordError, PdfbloodError, readForm, rotate, selectPages, split } from 'pdfblood'
+import { compress, decrypt, encrypt, extractImages, fillForm, fromHtml, merge, open, PartialError, PasswordError, PdfbloodError, pii, readForm, redact, rotate, selectPages, split } from 'pdfblood'
 import type { Bytes, Message, PDF, Table } from 'pdfblood'
 
 type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false
@@ -102,6 +102,40 @@ export async function anew (): Promise<void> {
   const open: Bytes = await decrypt(locked, { password: 'x' })
   const same: string = await decrypt('a.pdf', { output: 'b.pdf' })
   void [path, file, open, same, await decrypt('a.pdf')]
+}
+
+export async function personal (): Promise<void> {
+  const found = await pii('a.pdf', { profile: 'hipaa', texts: new Set(['Jane Roe']), sure: 'low', show: true, pages: 1 })
+  for (const one of found.findings) void [one.type === 'ssn', one.page?.toFixed(), one.boxes?.[0]?.[3].toFixed(), one.value.trim()]
+  const clean = await redact('a.pdf', { texts: ['Jane Roe'], areas: [{ page: 1, box: [0, 0, 9, 9] }], mark: 'label', keepLast: 4 })
+  // @ts-expect-error a person may have to look first: then there is no data
+  clean.data.length
+  if (clean.needsReview) {
+    is<Same<typeof clean.data, undefined>>()
+    void [clean.draft.length, clean.look[0].text.trim(), clean.look[0].page?.toFixed()]
+  } else {
+    is<Same<typeof clean.data, Bytes>>()
+    // @ts-expect-error there is no draft of what is done
+    clean.draft.length
+  }
+  const file = await redact('a.pdf', { finds: { ...found, findings: found.findings.filter((one) => one.type !== 'url') }, output: 'b.pdf', overwrite: true })
+  const path: string = file.needsReview ? file.draftPath : file.path
+  // @ts-expect-error it can be at draftPath
+  const only: string = file.path
+  const dry = await redact('a.pdf', { profile: 'court', dryRun: true })
+  // @ts-expect-error nothing was written
+  dry.data
+  // @ts-expect-error nothing is written, so there is no output
+  await redact('a.pdf', { profile: 'court', dryRun: true, output: 'b.pdf' })
+  // @ts-expect-error no such profile
+  await pii('a.pdf', { profile: 'gdpr' })
+  // @ts-expect-error no such type
+  await redact('a.pdf', { types: ['names'] })
+  // @ts-expect-error a box has four sides
+  await redact('a.pdf', { areas: [{ page: 1, box: [0, 0, 9] }] })
+  // @ts-expect-error it says what has to go
+  await redact('a.pdf')
+  void [path, only, dry.marks]
 }
 
 export async function forms (): Promise<void> {

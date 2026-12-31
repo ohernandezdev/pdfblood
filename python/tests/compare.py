@@ -10,9 +10,11 @@ taken apart and put together again, and its pictures and form fields are read.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -89,6 +91,32 @@ def made(path: pathlib.Path) -> "list[str]":
     same("rotate", lambda: pdfblood.rotate(path, 90), run("rotate", name, "--by", "90", "-o", "-"))
     same("select_pages", lambda: pdfblood.select_pages(path.read_bytes(), keep=1), run("pages", name, "--keep", "1", "-o", "-"))
     same("merge", lambda: pdfblood.merge([path, (path, 1)]), run("merge", name, name, "--pages", "1", "-o", "-"))
+    # one of its own words, always the same one, and one that no file has; and all that the rules find
+    words = sorted(set(re.findall(r"[^\W\d_]{5,}", run("text", "--pages", "1", name)[0].decode("utf-8", "replace"))), key=lambda one: hashlib.sha256(one.encode()).digest())
+    texts = [*words[:1], "Nobody Atall"]
+    with tempfile.TemporaryDirectory() as folder:
+        list_ = pathlib.Path(folder) / "texts.txt"
+        list_.write_text("\n".join(texts) + "\n", "utf-8")
+
+        def redacted(**options) -> bytes:
+            got = pdfblood.redact(path, **options)
+            if got["needs_review"] != any(one["kind"] == "error" for one in got["look"]) or got["needs_review"] == ("data" in got):
+                wrong.append("redact: a review that is needed is not said")
+            reviews.append(got["needs_review"])
+            return got["draft"] if got["needs_review"] else got["data"]
+
+        def found(**options) -> bytes:
+            return json.dumps({k: v for k, v in pdfblood.pii(path, **options).items() if k != "input"}).encode()
+
+        for options, arguments in (({"sure": "low", "show": True}, ["--sure", "low", "--show"]), ({"texts": texts, "profile": "hipaa"}, ["--text-file", str(list_), "--no-heading", "--profile", "hipaa"])):
+            out, status = run("pii", name, *arguments, "--json")
+            same("pii", lambda: found(**options), (json.dumps({k: v for k, v in json.loads(out).items() if k != "input"}).encode() if out else b"", status))
+        for options, arguments in (({"texts": texts, "mark": "label"}, ["--text-file", str(list_), "--no-heading", "--mark", "label"]), ({"profile": "all", "sure": "low"}, ["--profile", "all", "--sure", "low"])):
+            reviews: "list[bool]" = []
+            want = run("redact", name, *arguments, "-o", "-")
+            same("redact", lambda: redacted(**options), want)
+            if reviews and reviews[0] != (want[1] == 6):
+                wrong.append("redact: the status differs")
     fields = run("form", name, "--json")
     same("read_form", lambda: json.dumps(pdfblood.read_form(path)).encode(), (json.dumps(json.loads(fields[0])).encode() if fields[0] else b"", fields[1]))
     with tempfile.TemporaryDirectory() as folder:
@@ -101,14 +129,17 @@ def made(path: pathlib.Path) -> "list[str]":
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--part", default="1/1")
+    parser.add_argument("--files", type=int, default=10**9, help="so many of them at most, by the digest of their names")
+    parser.add_argument("--only-made", action="store_true", help="only the functions that make files")
     parser.add_argument("folders", nargs="+", type=pathlib.Path)
     args = parser.parse_args()
     warnings.simplefilter("ignore")
     part, parts = map(int, args.part.split("/"))
-    files = sorted(p for folder in args.folders for p in folder.rglob("*.pdf") if p.is_file())[part - 1 :: parts]
+    files = sorted(p for folder in args.folders for p in folder.rglob("*.pdf") if p.is_file())
+    files = sorted(files, key=lambda p: hashlib.sha256(p.name.encode()).digest())[: args.files][part - 1 :: parts]
     pages = bad = opened = 0
     for path in files:
-        count, wrong = differences(path)
+        count, wrong = (0, []) if args.only_made else differences(path)
         wrong += made(path)
         pages += count
         opened += count > 0

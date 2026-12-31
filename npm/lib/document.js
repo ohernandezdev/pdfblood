@@ -1,6 +1,6 @@
 // An open PDF and its pages.
 'use strict'
-const { PdfbloodError, PasswordError, UsageError, isAboutPages, errorOf, errorOfAll, messagesOf, jsonOf, camelled, fromJson, viewOf } = require('./messages.js')
+const { PdfbloodError, PasswordError, UsageError, isAboutPages, errorOf, errorOfAll, messagesOf, jsonOf, camelled, fromJson, viewOf, takenOver } = require('./messages.js')
 
 /** @typedef {import('./index').Message} Message */
 /** @typedef {import('./index').Box} Box */
@@ -545,7 +545,7 @@ module.exports = (runs) => {
     // A copy, for these bytes are read again with every run of the program, and the caller may have other plans for the memory: as soon as
     // the call returns, so nothing may wait before this
     const view = viewOf(source)
-    if (view !== null) source = new Uint8Array(view)
+    if (view !== null) source = options.transfer ? takenOver(view) : new Uint8Array(view)
     /** @type {number[] | null} */
     let wanted = null
     if (options.pages !== undefined) {

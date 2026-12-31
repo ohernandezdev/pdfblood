@@ -941,6 +941,166 @@ test('a password is seen by nobody', async () => {
   for (const data of written) assert(data.every((byte) => byte === 0) && data.buffer.byteLength === data.length)
 })
 
+// ---- Personal data ----
+
+const ACCOUNTS = 'A26-accounts.pdf'
+const INVOICE = 'A3-invoice.pdf'
+/** A list as the command takes it. */
+function listed (name, words) {
+  const file = path.join(folder, name)
+  fs.writeFileSync(file, words.map((word) => `${word}\n`).join(''))
+  return file
+}
+
+test('personal data is that of the command', async () => {
+  const list = listed('names.txt', ['Cable', 'Ann'])
+  let found = 0
+  for (const name of [ACCOUNTS, INVOICE, 'A1-statement.pdf', 'A8-two-pages.pdf']) {
+    const file = one(name)
+    for (const [options, args] of [[{}, []], [{ profile: 'court', sure: 'low' }, ['--profile', 'court', '--sure', 'low']], [{ types: ['name', 'date'], show: true, pages: 1 }, ['--types', 'name,date', '--show', '--pages', '1']],
+      [{ texts: ['Cable', 'Ann'], unexplained: true }, ['--text-file', list, '--strict']]]) {
+      const want = camel(json('pii', file, ...args, '--json'))
+      delete want.input
+      for (const source of [file, fs.readFileSync(file)]) {
+        const got = await pdfblood.pii(source, { ...options, ...quiet })
+        assert.deepEqual(got, want, `${name} ${args}`)
+        found += got.findings.length
+      }
+    }
+    for (const [options, args] of [[{ texts: ['Cable', 'Ann'] }, ['--text-file', list]], [{ profile: 'all', sure: 'low', mark: 'label' }, ['--profile', 'all', '--sure', 'low', '--mark', 'label']],
+      [{ areas: [{ page: 1, box: [0, 0, 200, 200] }], underBoxes: true, mark: 'GONE' }, ['--area', '1:0,0,200,200', '--under-boxes', '--mark', 'GONE']]]) {
+      const want = command(['redact', file, ...args, '-o', '-'])
+      for (const source of [file, fs.readFileSync(file)]) {
+        const got = await pdfblood.redact(source, { ...options, ...quiet })
+        assert(want.length > 500 && want.equals(got.needsReview ? got.draft : got.data), `${name} ${args}`)
+        assert.equal(got.bytes, want.length)
+      }
+    }
+  }
+  assert(found > 5)
+})
+
+test('redact', async () => {
+  const file = one(INVOICE)
+  assert((await texts(file)).join().includes('Cable'))
+  const output = path.join(folder, 'new.pdf')
+  const done = await pdfblood.redact(file, { texts: ['Cable'], output })
+  assert(done.path === output && !('data' in done) && !done.needsReview && done.marks === 1 && done.look.length === 0)
+  assert(!(await texts(output)).join().includes('Cable') && !fs.readFileSync(output).includes('Cable'))
+  await assert.rejects(pdfblood.redact(file, { texts: ['Cable'], output }), OutputExistsError)
+  assert.equal((await pdfblood.redact(file, { texts: ['Cable'], output, overwrite: true })).path, output)
+  fs.unlinkSync(output)
+  // what pii found, whole or less of it
+  const finds = await pdfblood.pii(one(ACCOUNTS), { sure: 'low', ...quiet })
+  assert(finds.findings.length > 0)
+  const by = await pdfblood.redact(one(ACCOUNTS), { finds, ...quiet })
+  assert(by.marks > 0 && Object.keys(by.types).length > 0)
+  assert.equal((await pdfblood.redact(one(ACCOUNTS), { finds: { ...finds, findings: [] }, dryRun: true, ...quiet })).marks, 0)
+  await assert.rejects(pdfblood.redact(file, { finds }), { name: 'UsageError', message: 'the list of finds is of another file; make it anew with `pii`' })
+  // a list of names has numbers, and each keeps its own
+  const told = []
+  await pdfblood.redact(file, { texts: ['Cable', 'Nobody\nAtall', 'Cable'], onWarning: (m) => told.push(m.text) })
+  assert(told.some((text) => text.includes('number 2 in the order given')), told.join())
+  // a list in a file can begin with a heading, and an array never does
+  for (const word of ['Item', 'Name', 'Last name, First name']) {
+    const all = await pdfblood.pii(file, { texts: [word, 'Cable'], ...quiet })
+    assert.deepEqual(all.notFound ?? [], (await texts(file)).join().includes(word) ? [] : [1], word)
+    assert.equal((await pdfblood.redact(file, { texts: [word, 'Cable'], dryRun: true, ...quiet })).marks, all.notFound ? 1 : 2, word)
+  }
+  // with a password, which the new file does not have
+  const locked = await pdfblood.encrypt(file, { password: SECRET })
+  await assert.rejects(pdfblood.redact(locked, { texts: ['Cable'] }), PasswordError)
+  await assert.rejects(pdfblood.pii(locked, {}), PasswordError)
+  assert.deepEqual((await pdfblood.pii(locked, { password: SECRET, texts: ['Cable'], ...quiet })).findings.length, (await pdfblood.pii(file, { texts: ['Cable'], ...quiet })).findings.length)
+  for (const wrong of [undefined, {}, { texts: [] }, { texts: ['Cable', ' '] }, { texts: ['x\ud800'] }, { types: ['nope'] }, { profile: 'nope' }, { texts: ['Cable'], keepLast: 9 },
+    { areas: [{ page: 1, box: [1, 2] }] }, { areas: [{ page: 9, box: [1, 2, 3, 4] }] }, { texts: ['Cable'], dryRun: true, output }]) await assert.rejects(pdfblood.redact(file, wrong), UsageError, JSON.stringify(wrong))
+  for (const texts of ['Cable', [5], 5, [null]]) for (const call of [pdfblood.redact, pdfblood.pii]) await assert.rejects(call(file, { texts }), TypeError)
+  assert(!fs.existsSync(output))
+})
+
+test('what a person has to look at cannot be overlooked', async () => {
+  const file = one('A8-two-pages.pdf')
+  const output = path.join(folder, 'new.pdf')
+  const told = []
+  const texts = ['Ann Members']
+  for (const to of [undefined, output]) {
+    const got = await pdfblood.redact(file, { texts, output: to, onWarning: (m) => told.push(m) })
+    assert.equal(got.needsReview, true)
+    // under the usual names there is nothing
+    assert(!('data' in got) && !('path' in got))
+    assert(to ? got.draftPath === output && fs.existsSync(output) : got.draft.length === got.bytes)
+    assert(got.look.some((one) => one.kind === 'error' && one.code === 'unsupported_feature') && got.look.every((one) => typeof one.why === 'string' && one.text && 'page' in one && one.in))
+    const alone = got.look.filter((one) => one.why === 'alone')
+    assert(alone.every((one) => one.words.length === 1 && texts[one.words[0].text - 1].slice(one.words[0].from, one.words[0].to) === 'Members'))
+    assert.deepEqual(alone.map((one) => [one.page, one.texts, one.boxes.length, one.count]), [[1, [1], 1, 1], [2, [1], 1, 1]])
+  }
+  assert(told.some((m) => m.partial))
+  // it is said where nobody listens, too
+  assert((await warned(() => pdfblood.redact(file, { texts }))).length > 0)
+  fs.unlinkSync(output)
+  await assert.rejects(pdfblood.redact(file, { texts, output, strict: true }), PartialError)
+  assert(!fs.existsSync(output))
+  const dry = await pdfblood.redact(file, { texts, dryRun: true, ...quiet })
+  assert(!('data' in dry) && !('draft' in dry))
+})
+
+test('which word it is, as a place in the text that was given', async () => {
+  const file = one('A8-two-pages.pdf')
+  // blanks at the beginning, whole letters that JavaScript counts as two, and the end of a line
+  for (const before of ['', '  ', '\t\u00a0', '\n', '\u{1f511} ', ' \u{1f511}\u{20000} ']) {
+    const texts = ['Nobody Atall', `${before}Ann Members `]
+    const { look } = await pdfblood.redact(file, { texts, ...quiet })
+    const words = look.flatMap((one) => one.words ?? []).filter((word) => word.text === 2)
+    assert(words.length > 0, JSON.stringify([before, look]))
+    for (const { text, from, to } of words) assert(['Ann', 'Members', 'Ann Members'].includes(texts[text - 1].slice(from, to)), JSON.stringify([before, texts[text - 1].slice(from, to)]))
+  }
+})
+
+test('the status is the judge of a review', async () => {
+  // programs that end with 6 and explain it badly or not at all
+  const warning = '{"why":"width","kind":"warning","code":null,"page":1,"in":"page","text":"w"}'
+  for (const [look, said, status, review, whys] of [['[]', '', 6, true, ['other']], ['[]', 'error[unsupported_feature]: another language', 6, true, ['other']], [`[${warning}]`, 'warning: w', 6, true, ['width', 'other']], [`[${warning}]`, 'warning: w', 0, false, ['width']]]) {
+    const program = path.join(folder, `says${status}${whys.length}${said.length}`)
+    const report = `{"bytes":13,"pages":1,"marks":1,"marked_pages":[],"types":{},"covers":[],"notes":["n"],"look":${look}}`
+    fs.writeFileSync(program, `#!/bin/sh\ncat > /dev/null\nprintf '%s' '%PDF-made up.'\n${said ? `echo 'pdfblood: ${said}' >&2\n` : ''}echo '${report}' >&2\nexit ${status}\n`, { mode: 0o755 })
+    await withProgram(program, async () => {
+      const got = await pdfblood.redact(manyPages(1), { texts: ['x'], ...quiet })
+      assert.equal(got.needsReview, review)
+      assert(review ? got.draft.length === 13 && !('data' in got) : got.data.length === 13 && !('draft' in got))
+      assert.deepEqual(got.look.map((one) => one.why), whys)
+      assert(got.look.every((one) => one.text.length > 0))
+      if (review) await assert.rejects(pdfblood.redact(manyPages(1), { texts: ['x'], strict: true }), PartialError)
+    })
+  }
+}, WINDOWS)
+
+test('a text to remove is seen by nobody', async () => {
+  const file = one(INVOICE)
+  const real = childProcess.spawn
+  const seen = []
+  childProcess.spawn = (program, args, options) => {
+    seen.push(inspect([args, options], { depth: null, maxArrayLength: null, maxStringLength: null }))
+    const child = real(program, args, options)
+    if (LINUX && child.pid) for (const name of ['cmdline', 'environ']) seen.push(fs.readFileSync(`/proc/${child.pid}/${name}`, 'latin1'))
+    return child
+  }
+  const onWarning = (m) => seen.push(inspect(m))
+  const texts = ['Cable', 'Zyxw Vutsr']
+  try {
+    for (const source of [file, fs.readFileSync(file)]) {
+      seen.push(inspect({ ...await pdfblood.redact(source, { texts, onWarning }), data: null }, { depth: null }))
+      seen.push(inspect(await pdfblood.pii(source, { texts, onWarning }), { depth: null }))
+    }
+    const wrong = [{ texts: [...texts, ' '] }, { texts: [...texts, 5] }, { texts: 'Zyxw' }, { texts: ['Zyxw\ud800'] }, { texts, keepLast: 9 }, { texts, output: path.join(folder, 'no', 'folder.pdf') }, { texts, output: folder }, { texts, signal: AbortSignal.timeout(1) }, { texts, strict: true }]
+    const calls = [...wrong.map((options) => pdfblood.redact(file, options)), pdfblood.redact(Buffer.from('no PDF'), { texts }), pdfblood.pii(path.join(folder, 'none.pdf'), { texts })]
+    for (const result of await Promise.allSettled(calls)) if (result.status === 'rejected') seen.push(inspect(result.reason, { depth: null, showHidden: true }), String(result.reason.stack))
+  } finally {
+    childProcess.spawn = real
+  }
+  assert(seen.length > 20)
+  for (const text of seen) assert(!/Zyxw|Vutsr/.test(text), text)
+})
+
 test('a call that fails leaves no new file', async () => {
   const two = one('A8-two-pages.pdf')
   const locked = await pdfblood.encrypt(manyPages(3, 2), { password: SECRET, ...quiet })
@@ -994,6 +1154,7 @@ test('a call that is given up leaves no new file', async () => {
   const bytes = { [source]: fs.readFileSync(source), [locked]: fs.readFileSync(locked) }
   const calls = [
     (options) => pdfblood.encrypt(source, { password: SECRET, ownerPassword: OWNER, ...options }), (options) => pdfblood.encrypt(bytes[source], { password: SECRET, ...options }),
+    async (options) => (await pdfblood.redact(source, { texts: ['Nobody Atall'], ...quiet, ...options })).path, async (options) => (await pdfblood.redact(bytes[source], { texts: ['Nobody Atall'], ...quiet, ...options })).path,
     (options) => pdfblood.decrypt(locked, { password: SECRET, ...options }), (options) => pdfblood.decrypt(bytes[locked], { password: SECRET, ...options }),
     async (options) => (await pdfblood.compress(locked, { password: SECRET, ...options })).path, async (options) => (await pdfblood.compress(bytes[source], options)).path
   ]
@@ -1050,12 +1211,12 @@ test('a sender that is ended in the middle', async () => {
   const html = await pdfblood.fromHtml({ file: path.join(folder, 'page.html') })
   fs.writeFileSync(path.join(folder, 'send.mjs'), `
 import fs from 'node:fs'
-const { rotate, encrypt, compress, fromHtml } = await import(process.argv[2])
+const { rotate, encrypt, compress, fromHtml, redact } = await import(process.argv[2])
 const [, , , call, output] = process.argv
 const [pdf, html] = ['large.pdf', 'page.html'].map((name) => fs.readFileSync(name))
 process.stdout.write('go')
 const to = { output, overwrite: true, onWarning () {} }
-await { rotate: () => rotate(pdf, 90, to), encrypt: () => encrypt(pdf, { password: 'geheim', ...to }), compress: () => compress(pdf, to), html: () => fromHtml(html, to) }[call]()
+await { rotate: () => rotate(pdf, 90, to), encrypt: () => encrypt(pdf, { password: 'geheim', ...to }), compress: () => compress(pdf, to), html: () => fromHtml(html, to), redact: () => redact(pdf, { texts: ['Nobody Atall'], ...to }) }[call]()
 `)
   const module = MODULE.startsWith('file:') ? MODULE : pathToFileURL(createRequire(import.meta.url).resolve(MODULE)).href
   let ended = 0
@@ -1070,7 +1231,7 @@ await { rotate: () => rotate(pdf, 90, to), encrypt: () => encrypt(pdf, { passwor
     return { call, output }
   }
   const all = []
-  for (let n = 0; n < 6; n++) all.push(...await Promise.all(['rotate', 'encrypt', 'compress', 'html'].map((call) => once(call, n))))
+  for (let n = 0; n < 6; n++) all.push(...await Promise.all(['rotate', 'encrypt', 'compress', 'html', 'redact'].map((call) => once(call, n))))
   await nothingLeft(0, 20_000)
   for (const { call, output } of all) {
     if (fs.readFileSync(output, 'latin1').slice(0, 3) === 'old') { ended++; continue }
@@ -1483,6 +1644,19 @@ test('bytes belong to the caller', async () => {
   await using_(open(memory), async (pdf) => {
     structuredClone(memory, { transfer: [memory] })
     assert.equal(memory.byteLength, 0)
+    assert.equal(await pdf.page(3).extractText(), line(3))
+  })
+  // or that the library is to take over, without a copy; a part of a buffer is copied, for the rest of it is not ours
+  const whole = new Uint8Array(alice).buffer
+  await using_(open(whole, { transfer: true }), async (pdf) => {
+    assert.equal(whole.byteLength, 0)
+    assert.equal(await pdf.page(3).extractText(), line(3))
+  })
+  const larger = new Uint8Array(alice.length + 8)
+  larger.set(alice)
+  await using_(open(larger.subarray(0, alice.length), { transfer: true }), async (pdf) => {
+    assert.equal(larger.buffer.byteLength, alice.length + 8)
+    larger.fill(0)
     assert.equal(await pdf.page(3).extractText(), line(3))
   })
   const before = left()
