@@ -746,6 +746,11 @@ def main():
         check("filter: a colour", r.returncode == 0 and not r.stderr and re.search(rb"\.212 g\b", content) and b" rg" not in content, (r.returncode, r.stderr, content[-300:]))
         r, data, content = filtered("filter:grayscale(1)", "<p style='color:#f00;filter:invert(1)'>word")
         check("filter: one in the other", re.search(rb"\.78[89] g\b", content), content[-300:])
+        # inside of something filtered or turned a fixed box stays with that, and not with the page
+        for style, there in (("filter:grayscale(0)", True), ("transform:scale(1)", True), ("", False)):
+            r, data, content = filtered(f"margin:100px;width:200px;height:100px;{style}", "<b style='position:fixed;left:0;top:0;width:40px;height:20px;background:#f00'></b>")
+            at = re.search(rb"1 0 0 rg\n([\d.]+) ([\d.]+) 40 20 re", content)
+            check(f"a fixed box in one with '{style}'", at and (float(at[1]) >= 100) == there, at)
         # a shadow holds no text that any reader finds: shapes of the letters, or a picture of the box
         for name, style, body in (
             ("letters", "color:#f00;filter:drop-shadow(2px 2px 3px rgb(0 0 0/.5)) drop-shadow(1px 1px #00f)", "<p>shadowed"), ("a card", "background:#fff;padding:9px;filter:drop-shadow(0 2px 3px #0008)", "<p>shadowed"),
@@ -804,7 +809,8 @@ def main():
         middle = re.search(rb"/C1\[\.33\d* 0 \.66\d*\]", content)
         check("a gradient between two clear colours", r.returncode == 0 and middle, re.findall(rb"/C1\[[^\]]*\]", content))
         # one colour made from another, and mixtures: the numbers are those of Chromium
-        for value, want in (("rgb(from #3b82f6 r g b / 50%)", b".232 .51 .965 rg"), ("oklch(from #3b82f6 calc(l + .1) c h)", b".353 .636 1 rg"), ("color-mix(in oklch,red,blue)", b".73 0 .761 rg"), ("hsl(from red calc(h + 120) s l)", b"0 1 0 rg")):
+        for value, want in (("oklch(from gray .65 .12 h)", b".808 .44 .42 rg"), ("color-mix(in srgb,red 0%,rgb(0 0 255 / none))", b"0 0 1 rg"), ("color-mix(in hsl,hsl(720deg 80% 40%),hsl(-90deg 80% 40%))", b".722 .079 .561 rg"),
+                            ("color-mix(in srgb,red calc(1% * 40),blue)", b".4 0 .6 rg"), ("rgb(calc(NaN) 100 0)", b"0 .393 0 rg"), ("rgb(from #3b82f6 r g b / 50%)", b".232 .51 .965 rg"), ("oklch(from #3b82f6 calc(l + .1) c h)", b".353 .636 1 rg"), ("color-mix(in oklch,red,blue)", b".73 0 .761 rg"), ("hsl(from red calc(h + 120) s l)", b"0 1 0 rg")):
             r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<!DOCTYPE html><title>T</title><div style='height:20px;background:{value}'>".encode())
             content = (folder / "o.pdf").read_bytes() + b"\n".join(unpacked((folder / "o.pdf").read_bytes()))
             check(f"a colour: {value}", r.returncode == 0 and not r.stderr and want in content, (r.stderr, re.findall(rb"[\d. ]+ rg", content)))

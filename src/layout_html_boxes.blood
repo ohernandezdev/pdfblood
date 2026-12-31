@@ -6,6 +6,8 @@ namespace pdfblood.html
 pub struct Around {
     /// The box that boxes out of the flow are placed against.
     holder: u32
+    /// The one that is turned or filtered, for those inside with `position: fixed`; 0 for the page.
+    fixer: u32 = 0
     depth: u32
     /// How many boxes with columns it is in.
     columns: u32 = 0
@@ -228,7 +230,8 @@ pub fn Layout.make(mut l: Layout, doc: Doc, styles: Styles, images: Images, node
         if st.was_inline {
             flags = flags | LAY_WAS_INLINE
         }
-        if st.position == .Fixed {
+        // inside of something turned or filtered it stays with that, as an absolute one does
+        if st.position == .Fixed && around.fixer == 0 {
             flags = flags | LAY_FIXED
         }
     } else if st.float != .None && !item {
@@ -282,7 +285,7 @@ pub fn Layout.make(mut l: Layout, doc: Doc, styles: Styles, images: Images, node
     } else if kind == .Block && n.space == .Html && n.tag == TAG_LEGEND && flags & (LAY_FLOAT | LAY_OUT | LAY_INLINE) == 0 && is_first_legend(doc, node) {
         flags = flags | LAY_ROOT | LAY_LEGEND
     }
-    l.add(LayBox { kind, flags, node, style: styles.of_node[node.to_u64()], text: st.text, extra, holder: if flags & LAY_FIXED != 0 { 0 } else { around.holder } })
+    l.add(LayBox { kind, flags, node, style: styles.of_node[node.to_u64()], text: st.text, extra, holder: if flags & LAY_FIXED != 0 { 0 } else if st.position == .Fixed { around.fixer } else { around.holder } })
 }
 
 /// The overflow of `<body>` is that of the page, unless the root element has its own; for the box itself it counts as visible.
@@ -349,8 +352,10 @@ pub fn Layout.make_whole(mut l: Layout, doc: Doc, styles: Styles, images: Images
         return b
     }
     let st = styles.of(node)
-    let holds = st.position != .Static || styles.ground(st).transform_count > 0 || styles.ground(st).filter_count > 0
-    let inside = Around { holder: if holds { b } else { around.holder }, depth: around.depth + 1, columns: around.columns }
+    let ground = styles.ground(st)
+    // the root element with a filter is the page itself
+    let holds_all = ground.transform_count > 0 || ground.filter_count > 0 && doc.nodes[doc.nodes[node.to_u64()].parent.to_u64()].kind == .Element
+    let inside = Around { holder: if holds_all || st.position != .Static || ground.filter_count > 0 { b } else { around.holder }, fixer: if holds_all { b } else { around.fixer }, depth: around.depth + 1, columns: around.columns }
     let kids = shown_children(doc, styles, node)
     let clamps: u32 = if st.box != 0 && styles.box(st).clamp > 0 { 1 } else { 0 }
     l.clamps += clamps
@@ -664,7 +669,7 @@ pub fn Layout.gather(mut l: Layout, doc: Doc, styles: Styles, images: Images, mu
             g.shows = g.shows || edges
         }
         g.open.push(open)
-        let inside = Around { holder: if st.position != .Static { node | HOLDER_INLINE } else { around.holder }, depth: around.depth + 1, columns: around.columns }
+        let inside = Around { holder: if st.position != .Static || styles.ground(st).filter_count > 0 { node | HOLDER_INLINE } else { around.holder }, fixer: around.fixer, depth: around.depth + 1, columns: around.columns }
         let kids = shown_children(doc, styles, node)
         for k in kids {
             l.gather(doc, styles, images, mut fonts, mut notes, mut g, k, inside)
