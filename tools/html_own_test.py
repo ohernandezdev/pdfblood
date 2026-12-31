@@ -693,6 +693,17 @@ def main():
             check(f"letters over a gradient, {name}", text.split() == ["Big", "title"], text)
             content = b"".join(unpacked((folder / "o.pdf").read_bytes()))
             check(f"the gradient in the letters, {name}", (b" sh" in content) == (name != "covered") and (b"3 Tr" in content) == name.startswith("clear"), name)
+        # also inside of a box that cuts off what looks out: its content is painted in two goes, the backgrounds and then the letters, each in a clip of its own
+        inside = f"<h1 style='{title}color:transparent;margin:0'>Big title</h1>"
+        for name, page in (
+            ("hidden", f"<div style='overflow:hidden'>{inside}</div>"), ("auto, with round corners", f"<div style='overflow:auto;border-radius:9px'>{inside}</div>"), ("two of them", f"<div style='overflow:hidden'><div style='overflow:clip'>{inside}</div></div>"),
+            ("turned", f"<div style='overflow:hidden;transform:rotate(3deg)'>{inside}</div>"), ("in something turned", f"<div style='transform:rotate(3deg)'><div style='overflow:hidden'>{inside}</div></div>"), ("faded", f"<div style='overflow:hidden;opacity:.5'>{inside}</div>"),
+            ("a cell", f"<table><td style='overflow:hidden'>{inside}</table>"), ("a part of a line", f"<div style='overflow:hidden'><p>x <span style='{title}color:transparent'>Big title</span></div>"), ("over the end of a page", f"<style>@page{{size:200px 100px;margin:0}}h1{{width:90px}}</style><div style='overflow:hidden'><div style='height:60px'></div>{inside}</div>"),
+        ):
+            r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"{page}<p>x".encode())
+            text = run(args.binary, "text", folder / "o.pdf").stdout.decode()
+            content = b"".join(unpacked((folder / "o.pdf").read_bytes()))
+            check(f"letters over a gradient in a box with overflow: {name}", r.returncode == 0 and [w for w in text.split() if w != "x"] == ["Big", "title"] and b" sh" in content and b"3 Tr" in content, (r.returncode, r.stderr, text))
         # lines after the last one that is asked for are not there, and an ellipsis says so
         some = " ".join(f"w{n}" for n in range(40))
         cut = places(f"<div style='width:120px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden'>{some}</div>after")
