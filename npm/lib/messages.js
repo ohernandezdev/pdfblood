@@ -32,15 +32,16 @@ function pagesIn (pages) {
 }
 
 class NeedsReviewError extends PdfbloodError {
-  /** `there`: where nothing was written, and whether an older file is there. @param {any} result @param {{ file: string, older: boolean } | null} [there] */
-  constructor (result, there = null) {
+  /** `older`: a file is at the output that this call has not made. @param {any} result @param {boolean} [older] */
+  constructor (result, older = false) {
     const left = result.look.filter((/** @type {any} */ one) => one.kind === 'error')
     const places = left.reduce((/** @type {number} */ sum, /** @type {any} */ one) => sum + (one.count || one.boxes?.length || 1), 0)
     const pages = /** @type {number[]} */ ([...new Set(left.map((/** @type {any} */ one) => one.page).filter((/** @type {any} */ page) => page !== null))].sort((a, b) => a - b))
     const outside = left.some((/** @type {any} */ one) => one.page === null)
     const where = pages.length === 0 ? '' : ` on page${pages.length === 1 ? '' : 's'} ${pagesIn(pages)}${outside ? ' and beside the pages' : ''}`
-    super(`${counted(places, 'place', 'places')}${where} may still have what was to go, and a person has to look first. So there is no new file${there === null ? '' : `, and nothing was written at '${there.file}'`}${
-      there?.older ? '; the file that is there is an older one and not of this call' : ''}. \`look\` of this error says what it is; \`draft: true\` or \`draftOutput\` gives the file to whoever looks (${[...new Set(left.map((/** @type {any} */ one) => one.text))].slice(0, 3).join('; ')})`, 'needs_review')
+    const reasons = [...new Set(left.map((/** @type {any} */ one) => one.text))].slice(0, 3).join('; ')
+    super(`${counted(places, 'place', 'places')}${where} may still have what was to go, so there is no new file. Look at them, and add what has to go to \`texts\`: ${reasons}. \`look\` of this error has the places.${
+      older ? ' The file that is at `output` is an older one, and not of this call.' : ''} A draft (\`draft\`, \`draftOutput\`) is only for a person who looks at it, and is not to be sent`, 'needs_review')
     const { look, marks, notes, notFound } = result
     // all of it, for of an error that is sent to another thread nothing else is kept
     Object.defineProperty(this, 'cause', { value: { code: 'needs_review', look, marks, notes, notFound }, enumerable: false, configurable: true, writable: true })
@@ -71,14 +72,14 @@ const ABOUT_PAGES = /^pages? [0-9][^:]*: /
 /** @typedef {{ kind: string, code: ErrorCode | null, text: string }} Said one line of the program */
 
 // options of the command, as they are called here; what stands in quotes comes from a file
-const OPTION = /"[^"]*"|(?<![^ (])--(crop|max-memory|max-bytes|find|pages|by|keep|drop|every|ranges|bookmarks|links|min-size|font|flatten|paper|margin|base|allow|force|for|max-size|decrypt|break-signatures|profile|types|sure|everywhere|area|under-boxes|mark|keep-last|keep-places|dry-run|strict|text-file|text|from|show)(?![\w-])/g
+const OPTION = /"[^"]*"|(?<![^ (])--(crop|max-memory|max-bytes|find|pages|by|keep|drop|every|ranges|bookmarks|links|min-size|font|flatten|paper|margin|base|allow|force|for|max-size|decrypt|break-signatures|profile|types|sure|everywhere|area|under-boxes|mark|keep-last|keep-places|dry-run|draft|strict|text-file|text|from|show)(?![\w-])/g
 // an area as the command takes it
 const PLACE = /(?<![^ ])--area (\d+):([\d.,-]+)/g
 /** Those that are switched on @type {Record<string, string>} */
-const SWITCHES = { force: 'overwrite: true', strict: 'unexplained', 'text-file': 'texts', text: 'texts', from: 'finds', area: 'areas', decrypt: 'decrypt: true', 'break-signatures': 'breakSignatures: true' }
+const SWITCHES = { draft: 'draftOutput', force: 'overwrite: true', strict: 'unexplained', 'text-file': 'texts', text: 'texts', from: 'finds', area: 'areas', decrypt: 'decrypt: true', 'break-signatures': 'breakSignatures: true' }
 
 /** @param {string} text */
-const inOurWords = (text) => text.replace('--text, --text-file', '--text-file').replace('pdfblood form FILE lists them', 'readForm lists them').replace('--allow DIR lets', '`allow` lets')
+const inOurWords = (text) => text.replace('--draft and -o go to two places, and these are one', 'draftOutput and output are one place, and have to be two').replace('--text, --text-file', '--text-file').replace('pdfblood form FILE lists them', 'readForm lists them').replace('--allow DIR lets', '`allow` lets')
   .replace('add it to the list', 'add it to the texts').replace('add what has to go to the list', 'add what has to go to the texts').replace('make it anew with pii --json', 'make it anew with `pii`')
   .replace('pdfblood pii --sure low shows them, and redact --sure low removes', '`pii` with sure: \'low\' shows them, and `redact` with sure: \'low\' removes').replace('; --sure low ', '; sure: \'low\' ')
   .replace('which --json lists', 'which `covers` lists').replace('look_few in --json says', '`lookFew` says').replace('pdfblood pii --strict says what, and with --json where', '`pii` with unexplained says what and where')
@@ -122,6 +123,8 @@ function errorOf (code, text, page = null) {
 /** One error for a run that gave nothing, with all its reasons, such as each value of a form that was not accepted.
  * @param {Said[]} said @param {number | null} status @param {string | null} signal */
 function errorOfAll (said, status, signal) {
+  // whatever it had said by then is not why; 128 and more is how the program tells that its second process was ended
+  if (signal || (status ?? 0) >= 128) return new PdfbloodError(`pdfblood was ended by ${signal ? `the signal ${signal}` : `signal ${(status ?? 0) - 128}`} before it was done`)
   const errors = said.filter((m) => m.kind === 'error')
   if (errors[0]) return errorOf(errors[0].code ?? 'internal_error', errors.map((m) => m.text).join('; '))
   return new PdfbloodError(`pdfblood ended with ${signal ? `signal ${signal}` : `status ${status}`} and did not say why`)

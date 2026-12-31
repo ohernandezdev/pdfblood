@@ -102,6 +102,11 @@ function checked (what, options) {
   }
 }
 
+/** All options stand in one object: what is behind it would be passed over. @param {string} what @param {unknown[]} more */
+function alone (what, more) {
+  if (more.length > 0) throw new TypeError(`${what} takes all its options in one object, and there is something behind it`)
+}
+
 /** The same function, which says what options it does not know: the one at the place `at`. @template {(...args: any[]) => Promise<any>} F
  * @param {string} what @param {number} at @param {F} work @param {(messages: any[], all: any[], options: any, loud: string[]) => void} tell @returns {F} */
 function noticing (what, at, work, tell) {
@@ -118,4 +123,4 @@ function noticing (what, at, work, tell) {
   })
 }
 
-module.exports = { checked, noticing }
+module.exports = { alone, checked, noticing }

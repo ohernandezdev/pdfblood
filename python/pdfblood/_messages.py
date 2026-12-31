@@ -57,8 +57,8 @@ class NeedsReviewError(PdfbloodError):
         return type(self), (self.message, self.look, self.marks, self.notes, self.not_found)
 
 
-def needs_review(result: Mapping[str, Any], path: Optional[str], older: bool) -> NeedsReviewError:
-    """The exception for a result in which something may be left. `path` is where nothing was written; `older` says that a file is there."""
+def needs_review(result: Mapping[str, Any], older: bool) -> NeedsReviewError:
+    """The exception for a result in which something may be left. `older`: a file is at the output that this call has not made."""
     left = [one for one in result["look"] if one["kind"] == "error"]
     places = sum(one.get("count") or len(one.get("boxes", ())) or 1 for one in left)
     pages = sorted({one["page"] for one in left if one["page"] is not None})
@@ -67,11 +67,11 @@ def needs_review(result: Mapping[str, Any], path: Optional[str], older: bool) ->
     if shown:
         where = f" on page{'' if len(pages) == 1 else 's'} " + (", ".join(shown[:-1]) + " and " + shown[-1] if len(shown) > 1 else shown[0])
         where += " and beside the pages" if any(one["page"] is None for one in left) else ""
-    there = "" if path is None else f", and nothing was written at '{path}'" + ("; the file that is there is an older one and not of this call" if older else "")
+    there = " The file that is at the output is an older one, and not of this call." if older else ""
     reasons = "; ".join(list(dict.fromkeys(one["text"] for one in left))[:3])
     return NeedsReviewError(
-        f"{places} place{'' if places == 1 else 's'}{where} may still have what was to go, and a person has to look first. So there is no new file{there}. "
-        f"`look` of this exception says what it is; `draft=True` or `draft_output` gives the file to whoever looks ({reasons})",
+        f"{places} place{'' if places == 1 else 's'}{where} may still have what was to go, so there is no new file. Look at them, and add what has to go to `texts`: "
+        f"{reasons}. `look` of this exception has the places.{there} A draft (`draft`, `draft_output`) is only for a person who looks at it, and is not to be sent",
         result["look"], result["marks"], result["notes"], result["not_found"],
     )  # fmt: skip
 
@@ -116,6 +116,9 @@ OUR_WORDS = {
     "--allow takes none, all, or": "allow takes none, all, or",
     "--text, --text-file": "--text",
     "--area takes PAGE:X0,TOP,X1,BOTTOM in points from the upper left corner, such as 1:72,90,300,110": "an area takes a page and a box, (x0, top, x1, bottom), in points from the upper left corner",
+    "--draft and -o go to two places, and these are one": "draft_output and the output are one place, and have to be two",
+    "--draft takes": "draft_output takes",
+    "--max-memory": "max_memory",
     "which --json lists": "which `covers` lists",
     "look_few in --json says": "`look_few` says",
     "pdfblood pii --strict says what, and with --json where": "`pii` with unexplained says what and where",
@@ -181,6 +184,9 @@ def error_of(code: str, text: str, page: Optional[int] = None) -> PdfbloodError:
 
 def error_of_all(messages: List[Message], status: int) -> PdfbloodError:
     """One exception for a run that gave nothing, with all its reasons, such as each value of a form that was not accepted."""
+    if status < 0 or status >= 128:
+        # whatever it had said by then is not why; 128 and more is how the program tells that its second process was ended
+        return PdfbloodError(f"pdfblood was ended by signal {-status if status < 0 else status - 128} before it was done")
     errors = [m for m in messages if m.kind == "error"]
     if not errors:
         return PdfbloodError(f"pdfblood ended with status {status} and did not say why")

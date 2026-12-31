@@ -996,7 +996,7 @@ test('redact', async () => {
   const by = await pdfblood.redact(one(ACCOUNTS), { finds, ...quiet })
   assert(by.marks > 0 && Object.keys(by.types).length > 0)
   // a filter that leaves nothing is no order to give the paper back as it is
-  for (const more of [{}, { dryRun: true }, { draft: true }]) await assert.rejects(pdfblood.redact(one(ACCOUNTS), { finds: { ...finds, findings: [] }, ...more }), /finds has no findings/)
+  for (const more of [{}, { dryRun: true }, { draft: true }, { areas: [] }, { texts: [], types: [], profile: undefined }, { types: '' }]) await assert.rejects(pdfblood.redact(one(ACCOUNTS), { finds: { ...finds, findings: [] }, ...more }), /finds has no findings/)
   assert.equal((await pdfblood.redact(one(ACCOUNTS), { finds: { ...finds, findings: [] }, areas: [{ page: 1, box: [0, 0, 9, 9] }], dryRun: true, ...quiet })).marks, 1)
   await assert.rejects(pdfblood.redact(file, { finds }), { name: 'UsageError', message: 'the list of finds is of another file; make it anew with `pii`' })
   // a list of names has numbers, and each keeps its own
@@ -1035,6 +1035,8 @@ test('a file that a person has to look at first is no result', async () => {
       assert(/^[1-9][0-9]* places? /.test(error.message))
       assert(error.look.some((one) => one.why === 'alone') && error.marks === 0 && error.notes.length > 0 && error.notFound.length === 1)
       // no bytes and no path to a file, and nothing of the paper for whoever prints or sends it
+      // names of files can be names of people
+      assert(!error.message.includes('.pdf') && !error.message.includes(folder))
       for (const text of [inspect(error, { depth: null, showHidden: true }), JSON.stringify(error)]) assert(!/%PDF|Members|Ann\b/.test(text), text)
       const { cause, message } = globalThis.Bun ? error : structuredClone(error)
       assert(message === error.message)
@@ -1044,7 +1046,7 @@ test('a file that a person has to look at first is no result', async () => {
     assert.deepEqual(seen, [])
   }
   for (const source of [file, fs.readFileSync(file)]) for (const more of [{}, quiet, { strict: true }, { strict: true, draft: true }, { draft: false }]) await fails(more, [], source)
-  await fails({ output }, [`nothing was written at '${output}'`])
+  await fails({ output }, ['add what has to go', 'not to be sent'])
   assert.deepEqual(all(), [])
   // an older file is the caller's, and stays
   fs.writeFileSync(output, 'older')
@@ -1090,7 +1092,7 @@ test('a file that a person has to look at first is no result', async () => {
     fs.symlinkSync(copy, path.join(folder, 'other.pdf'))
     same.push(path.join(folder, 'link', 'new.pdf'), path.join(folder, 'other.pdf'))
   }
-  for (const draftOutput of same) await assert.rejects(pdfblood.redact(copy, { texts, output, draftOutput, overwrite: true, ...quiet }), UsageError, draftOutput)
+  for (const draftOutput of same) await assert.rejects(pdfblood.redact(copy, { texts, output, draftOutput, overwrite: true, ...quiet }), (e) => e instanceof UsageError && !/--draft|-o /.test(e.message), draftOutput)
   assert(!fs.existsSync(output) && fs.readFileSync(copy).equals(fs.readFileSync(file)))
   await assert.rejects(pdfblood.redact(copy, { texts, output: copy, overwrite: true }), UsageError)
   for (const wrong of [{ draft: true, draftOutput: 'x.pdf' }, { dryRun: true, draft: true }, { dryRun: true, draftOutput: 'x.pdf' }]) await assert.rejects(pdfblood.redact(file, { texts, ...wrong }), UsageError)
@@ -1100,6 +1102,16 @@ test('a file that a person has to look at first is no result', async () => {
   // whether something is left is known only of a finished file
   assert(!('needsReview' in dry) && !('data' in dry) && !('draft' in dry) && !('bytes' in dry) && dry.look.length > 0)
 })
+
+test('a program that was ended says so, whatever it had said before', async () => {
+  for (const [end, name] of [['kill -KILL $$', 'SIGKILL'], ['exit 137', 'signal 9']]) {
+    const program = path.join(folder, `ended${name.length}`)
+    fs.writeFileSync(program, `#!/bin/sh\ncat > /dev/null\necho 'pdfblood: error[unsupported_feature]: the surname of a name still stands alone' >&2\n${end}\n`, { mode: 0o755 })
+    await withProgram(program, async () => {
+      for (const call of [() => pdfblood.redact(manyPages(1), { texts: ['x'] }), () => pdfblood.pii(manyPages(1)), () => pdfblood.rotate(manyPages(1), 90)]) await assert.rejects(call(), (e) => e.code === 'internal_error' && e.message.includes(`ended by`) && e.message.includes(name) && !/surname/.test(e.message))
+    })
+  }
+}, WINDOWS)
 
 test('texts that are found nowhere are told for each call', async () => {
   const file = one(INVOICE)
@@ -1135,6 +1147,7 @@ test('options that nobody knows, and values of the wrong kind', async () => {
   const wrong = { everywhere: 'no', underBoxes: 1, unexplained: null, keepPlaces: 'false', dryRun: 0, draft: 'yes', overwrite: 'no', keepLast: '4', mark: true, profile: ['all'], sure: 1, types: 5, finds: 'x', areas: { page: 1 }, output: 5, draftOutput: true, onWarning: 'x', signal: {}, password: 5, strict: 'no' }
   for (const [name, value] of Object.entries(wrong)) await assert.rejects(pdfblood.redact(file, { texts, [name]: value }), (e) => e instanceof TypeError && e.message.startsWith(`${name} is `), name)
   for (const area of [{ page: 1 }, { box: [0, 0, 1, 1] }, { page: 1, box: [0, 0, 1, 1], pages: 2 }, [1, [0, 0, 1, 1]], 5]) await assert.rejects(pdfblood.redact(file, { areas: [area] }), TypeError)
+  for (const call of ['redact', 'pii', 'compress', 'encrypt']) await assert.rejects(pdfblood[call](file, {}, { output: 'x.pdf' }), { name: 'TypeError', message: `${call} takes all its options in one object, and there is something behind it` })
   for (const options of [['Cable'], 'Cable', 5, null]) await assert.rejects(pdfblood.redact(file, options), TypeError)
   // so are those of encrypt and compress: with a misspelled password of the owner everybody would have the rights of one
   await assert.rejects(pdfblood.encrypt(file, { password: SECRET, ownerpassword: OWNER }), { name: 'TypeError', message: "encrypt has no option 'ownerpassword': did you mean 'ownerPassword'?" })

@@ -386,8 +386,8 @@ warning missing on page null 1
 - **Texts that are found nowhere** are no failure, since one list can be for many papers. They are a warning, and `notFound` has their numbers, from 1. With a list for one paper add a line:
   `if (notFound.length > 0) throw new Error(`not found: ${notFound}`)`.
 - **A result is no promise** that nothing personal is left. `notes` says more, such as on which pages there are pictures, whose text cannot be read.
-- Without `output` the new file is in `data`. The error has no bytes, no path and no text of the paper, so it can go into a log. Another thread gets an error without its own fields, as JavaScript has it; in Node.js
-  `error.cause` has them there.
+- Without `output` the new file is in `data`. The error has no bytes, no path and no text of the paper, so it can go into a log. Another thread gets an error without its own fields, as JavaScript has it;
+  `error.cause` has them there, but in Bun.
 - The command `pdfblood redact` differs on purpose: it writes the file that needs a look at `-o`, with the status 6, unless `--draft` names another place.
 
 | Option of `redact` | |
@@ -658,7 +658,7 @@ code `closed`, also when the result was nearly there.
 What can be read of a damaged file is given, and what is missing is never passed over in silence: it is a warning of the process
 (`process.on('warning')`), or yours with `onWarning`. That also gets what is only good to know, with `partial: false`; the program says this after its last
 page, so a loop can miss some of it. With `strict: true` something missing is an error. Then too a file named by `output` is there, but for
-[`compress`, `encrypt` and `decrypt`](#files-with-a-password).
+[`compress`, `encrypt`, `decrypt`](#files-with-a-password) and [`redact`](#personal-data).
 
 ```ts
 import { fromHtml, open, PdfbloodError } from 'pdfblood'

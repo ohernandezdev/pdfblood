@@ -325,7 +325,7 @@ def _anew(
         if command == "redact":
             _explain(report, messages, run.status, lists)
             if report["needs_review"] and "--dry-run" not in words and not draft and aside is None:
-                problem = needs_review(report, None if output is None else os.fspath(output), path is not None and os.path.lexists(path))
+                problem = needs_review(report, path is not None and os.path.lexists(path))
                 del data, out, report
                 report = {}
                 raise problem

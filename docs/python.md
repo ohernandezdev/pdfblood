@@ -411,7 +411,7 @@ warning missing on page None 1
   fail when something may be left: `needs_review` is true in the result, which has neither `output` nor `data`.
 - **An older file at the output is yours and stays** when the call fails, also with `overwrite=True`. So take the `output` that the result gives, and a new name for each paper.
 - **Texts that are found nowhere** are no failure, since one list can be for many papers. They are a warning, for each call, and `not_found` has their numbers, from 1. With a list for one paper add a line:
-  `assert not clean["not_found"], clean["not_found"]`.
+  `if clean["not_found"]: raise ValueError(f"not found: {clean['not_found']}")`.
 - **A result is no promise** that nothing personal is left. `notes` says more, such as on which pages there are pictures, whose text cannot be read.
 - Without an output the new file is in `data`. The exception has no bytes, no path and no text of the paper, so it can go into a log, and it comes whole out of a pool of processes.
 - The command `pdfblood redact` differs on purpose: it writes the file that needs a look at `-o`, with the status 6, unless `--draft` names another place.
@@ -556,10 +556,10 @@ A file or a page that cannot be read raises an exception.
 | `pdfblood.NeedsReviewError` | `redact` made no file: something may be left in it, and a person has to look first |
 | `FileNotFoundError`, `PermissionError`, ... | as for any file |
 
-The first four are all `PdfbloodError`. What can be read of a damaged file is given, and what is missing is said with a Python
+All but the last are `PdfbloodError`. What can be read of a damaged file is given, and what is missing is said with a Python
 warning, once for each file and trouble: `pdfblood.PartialWarning` when something is missing, and its parent
 `pdfblood.PdfbloodWarning` for what is good to know. `pdf.messages` lists them too.
-When you turn warnings into exceptions, a file that was being written is there all the same, but for [`compress`, `encrypt` and `decrypt`](#files-with-a-password).
+When you turn warnings into exceptions, a file that was being written is there all the same, but for [`compress`, `encrypt`, `decrypt`](#files-with-a-password) and [`redact`](#personal-data).
 
 ```python
 import warnings

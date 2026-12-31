@@ -528,6 +528,8 @@ class Test(unittest.TestCase):
             self.assertRegex(str(error), "^[1-9][0-9]* places? on pages 1 and 2 ")
             for word in ("draft", "no new file", *words):
                 self.assertIn(word, str(error))
+            # names of files can be names of people
+            self.assertNotIn(".pdf", str(error))
             self.assertIn("alone", [one["why"] for one in error.look])
             self.assertEqual((error.marks, error.not_found), (0, [1]))
             self.assertTrue(error.notes)
@@ -542,7 +544,7 @@ class Test(unittest.TestCase):
         data = pathlib.Path(file).read_bytes()
         for source in (file, data):
             fails(source=source)
-        fails(f"nothing was written at '{out}'", output=out)
+        fails("add what has to go", "not to be sent", output=out)
         self.assertEqual([one.name for one in self.folder.rglob("*.pdf")], ["ten.pdf"])
         # an older file is the caller's, and stays
         out.write_bytes(b"older")
@@ -592,8 +594,9 @@ class Test(unittest.TestCase):
             (self.folder / "other.pdf").symlink_to(copy)
             same += [self.folder / "link" / "new.pdf", self.folder / "other.pdf"]
         for place in same:
-            with self.assertRaises(pdfblood.UsageError, msg=str(place)):
+            with self.assertRaises(pdfblood.UsageError, msg=str(place)) as refused:
                 pdfblood.redact(copy, out, texts=texts, draft_output=place, overwrite=True)
+            self.assertNotRegex(str(refused.exception), "--draft|-o ")
         self.assertEqual((out.exists(), copy.read_bytes()), (False, data))
         for wrong in ({"draft": True, "draft_output": "x.pdf"}, {"dry_run": True, "draft": True}, {"dry_run": True, "draft_output": "x.pdf"}):
             with self.assertRaises(pdfblood.UsageError):
@@ -611,6 +614,20 @@ class Test(unittest.TestCase):
         # whether something is left is known only of a finished file
         self.assertTrue(dry["look"])
         self.assertFalse({"needs_review", "data", "draft", "bytes"} & set(dry))
+
+    @unittest.skipIf(os.name == "nt", "it is a script for a shell")
+    def test_a_program_that_was_ended_says_so(self) -> None:
+        old = os.environ.get("PDFBLOOD_BINARY")
+        self.addCleanup(lambda: os.environ.pop("PDFBLOOD_BINARY") if old is None else os.environ.__setitem__("PDFBLOOD_BINARY", old))
+        for end in ("kill -KILL $$", "exit 137"):
+            program = self.folder / "ended"
+            program.write_text(f"#!/bin/sh\ncat > /dev/null\necho 'pdfblood: error[unsupported_feature]: the surname of a name still stands alone' >&2\n{end}\n")
+            program.chmod(0o755)
+            os.environ["PDFBLOOD_BINARY"] = str(program)
+            for call in (lambda: pdfblood.redact(many_pages(1), texts=["x"]), lambda: pdfblood.pii(many_pages(1)), lambda: pdfblood.rotate(many_pages(1), 90)):
+                with self.assertRaisesRegex(pdfblood.PdfbloodError, "ended by signal 9") as caught:
+                    call()
+                self.assertEqual((caught.exception.code, "surname" in str(caught.exception)), ("internal_error", False))
 
     def test_texts_that_are_found_nowhere_are_told_for_each_call(self) -> None:
         file = case("A3-invoice.pdf")

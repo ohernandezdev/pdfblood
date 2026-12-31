@@ -2,7 +2,7 @@
 // Each function is one run of the program. A source is never changed.
 'use strict'
 const { PdfbloodError, UsageError, NeedsReviewError, errorOfAll, messagesOf, fromJson, snaked, inOurWords } = require('./messages.js')
-const { checked, noticing } = require('./options.js')
+const { alone, checked, noticing } = require('./options.js')
 const { waitsForScripts } = require('./scripts.js')
 
 const FINISH_FIRST = 'the page has scripts and almost nothing else, and scripts are not run: what they would show is missing. Finish the HTML first, ' +
@@ -411,8 +411,9 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
     return { args, lists: [['--text-file', data, 'texts.txt']], at }
   }
 
-  /** @param {Source} source @param {any} [options] @returns {Promise<any>} */
-  async function pii (source, options = {}) {
+  /** @param {Source} source @param {any} [options] @param {unknown[]} more @returns {Promise<any>} */
+  async function pii (source, options = {}, ...more) {
+    alone('pii', more)
     checked('pii', options)
     const { args, lists } = searchOf(options)
     if (options.show) args.push('--show')
@@ -428,19 +429,22 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
     }
   }
 
-  /** @param {Source} source @param {any} options @returns {Promise<any>} */
-  async function redact (source, options) {
+  /** @param {Source} source @param {any} options @param {unknown[]} more @returns {Promise<any>} */
+  async function redact (source, options, ...more) {
+    alone('redact', more)
     checked('redact', options)
     const { profile, types, sure, unexplained, texts, finds, everywhere, areas, underBoxes, mark, keepLast, keepPlaces, dryRun, draft, draftOutput, ...rest } = options ?? {}
     if (dryRun && (rest.output !== undefined || draftOutput !== undefined || draft)) throw new UsageError('dryRun writes nothing: leave out output, draft and draftOutput', 'usage')
     if (draft && draftOutput !== undefined) throw new UsageError('draft gives the bytes back, and draftOutput writes them: take one of them', 'usage')
-    if (finds?.findings.length === 0 && texts === undefined && !areas && !underBoxes && profile === undefined && types === undefined && !unexplained) {
+    const places = [...areas ?? []]
+    // an empty list asks for nothing
+    if (finds?.findings.length === 0 && places.length === 0 && ![texts, types].some((one) => one !== undefined && [...one].length > 0) && !underBoxes && !profile && !unexplained) {
       throw new UsageError('finds has no findings, so there is nothing to remove: the paper would come out as it is', 'usage')
     }
     const { args, lists, at } = searchOf({ profile, types, sure, unexplained, texts })
     if (finds !== undefined) lists.push(['--from', bytesFrom(JSON.stringify(snaked(finds))), 'finds.json'])
     if (everywhere) args.push('--everywhere')
-    for (const area of areas ?? []) {
+    for (const area of places) {
       checked('an area', area)
       const { page, box } = area
       if (page === undefined || box === undefined) throw new TypeError('an area has a page and a box')
@@ -475,7 +479,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
         const nowhere = report.look.filter((/** @type {any} */ one) => one.why === 'missing' && (texts === undefined || !one.text.includes('that pii was given')))
         report.notFound = [...new Set(nowhere.flatMap((/** @type {any} */ one) => one.names ? [] : one.texts ?? []))].sort((a, b) => a - b)
         if (report.needsReview && !dryRun && (rest.strict || !(draft || aside !== null))) {
-          throw new NeedsReviewError(report, file === null ? null : { file, older: await fs.promises.lstat(path.resolve(file)).then(() => true, () => false) })
+          throw new NeedsReviewError(report, file !== null && await fs.promises.lstat(path.resolve(file)).then(() => true, () => false))
         }
         // only the finished file is searched, so without one nobody knows whether something would be left
         if (dryRun) delete report.needsReview
@@ -492,8 +496,9 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
     if (linesOf === null) throw new PdfbloodError(`${what} is not part of the WebAssembly version: it takes the pdfblood program, in Node.js, Bun or Deno`, 'unsupported_feature')
   }
 
-  /** @param {Source} source @param {any} [options] @returns {Promise<any>} */
-  async function compress (source, options = {}) {
+  /** @param {Source} source @param {any} [options] @param {unknown[]} more @returns {Promise<any>} */
+  async function compress (source, options = {}, ...more) {
+    alone('compress', more)
     checked('compress', options)
     const { password, for: purpose, maxSize, decrypt: unlocks, breakSignatures, dryRun, ...rest } = options
     if (password !== undefined && password !== '') needsLocks('compress with a password')
@@ -515,9 +520,10 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
     return report
   }
 
-  /** @param {Source} source @param {any} options @returns {Promise<any>} */
-  async function encrypt (source, options) {
+  /** @param {Source} source @param {any} options @param {unknown[]} more @returns {Promise<any>} */
+  async function encrypt (source, options, ...more) {
     needsLocks('encrypt')
+    alone('encrypt', more)
     checked('encrypt', options)
     const { password, ownerPassword, allow, breakSignatures, ...rest } = options ?? {}
     if (password === undefined) throw new UsageError('encrypt takes a password', 'usage')
