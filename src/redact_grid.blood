@@ -87,6 +87,10 @@ pub struct ShapeEdges {
     by_left: Vec<u32> = []
     by_right: Vec<u32> = []
     by_top: Vec<u32> = []
+    /// Shapes and characters by the height of their middles.
+    by_middle: Vec<u32> = []
+    letters: Vec<u32> = []
+    sorted: bool = false
 }
 
 pub const SIDE_LEFT: u8 = 0
@@ -101,14 +105,17 @@ priv fn side_of(s: Shape, side: u8) -> f64 {
 @inline(never)
 pub fn PageContent.sort_edges(mut page: PageContent) {
     let n = page.shapes.len()
-    if page.edges.by_top.len() == n {
+    if page.edges.sorted && page.edges.by_top.len() == n && page.edges.letters.len() == page.chars.len() {
         return
     }
     let shapes = page.shapes.view_of()
     let left = sorted_order(n, { a, b => shapes[a].x0 > shapes[b].x0 }).map { i => i.to_u32() }
     let right = sorted_order(n, { a, b => shapes[a].x1 > shapes[b].x1 }).map { i => i.to_u32() }
     let top = sorted_order(n, { a, b => shapes[a].top > shapes[b].top }).map { i => i.to_u32() }
-    page.edges = ShapeEdges { by_left: left, by_right: right, by_top: top }
+    let middle = sorted_order(n, { a, b => shapes[a].top + shapes[a].bottom > shapes[b].top + shapes[b].bottom }).map { i => i.to_u32() }
+    let chars = page.chars.view_of()
+    let letters = sorted_order(chars.len(), { a, b => chars[a].top + chars[a].bottom > chars[b].top + chars[b].bottom }).map { i => i.to_u32() }
+    page.edges = ShapeEdges { by_left: left, by_right: right, by_top: top, by_middle: middle, letters, sorted: true }
 }
 
 priv fn shapes_by(page: PageContent, side: u8) -> [u32] from { page } {
@@ -127,6 +134,47 @@ priv fn first_edge(page: PageContent, order: [u32], side: u8, at: f64) -> u64 {
         }
     }
     low
+}
+
+/// Where in an order by height what has its middle at `y` or below it begins.
+priv fn first_middle(page: PageContent, letters: bool, y: f64) -> u64 {
+    let order: [u32] = if letters { page.edges.letters.view_of() } else { page.edges.by_middle.view_of() }
+    let (low, high) = (0u64, order.len())
+    while low < high {
+        let m = (low + high) / 2
+        let i = order[m].to_u64()
+        let middle = if letters { (page.chars[i].top + page.chars[i].bottom) * 0.5 } else { (page.shapes[i].top + page.shapes[i].bottom) * 0.5 }
+        if middle < y {
+            low = m + 1
+        } else {
+            high = m
+        }
+    }
+    low
+}
+
+/// How many shapes and characters have their middle between two heights.
+@inline(never)
+pub fn PageContent.count_middles(page: PageContent, y0: f64, y1: f64) -> u64 {
+    if !page.edges.sorted {
+        return page.shapes.len() + page.chars.len()
+    }
+    first_middle(page, true, y1) - std.num.min(first_middle(page, true, y0), first_middle(page, true, y1)) + first_middle(page, false, y1) - std.num.min(first_middle(page, false, y0), first_middle(page, false, y1))
+}
+
+/// Calls `each` with the shapes, or the characters, that have their middle between two heights, and perhaps with some others. Their order says nothing.
+@inline(never)
+pub fn PageContent.each_middle(page: PageContent, letters: bool, y0: f64, y1: f64, each: (u64) -> ()) {
+    if !page.edges.sorted {
+        for i in 0..(if letters { page.chars.len() } else { page.shapes.len() }) {
+            each(i)
+        }
+        return
+    }
+    let order: [u32] = if letters { page.edges.letters.view_of() } else { page.edges.by_middle.view_of() }
+    for k in first_middle(page, letters, y0 - 0.001)..first_middle(page, letters, y1 + 0.001) {
+        each(order[k].to_u64())
+    }
 }
 
 /// How many shapes have an edge nearer than `far` to a place, or about so many.

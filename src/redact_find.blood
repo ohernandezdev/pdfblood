@@ -543,6 +543,9 @@ pub struct Wanted {
     texts: Vec<WantedText> = []
     /// By the first letters, three where there are so many.
     starts: Map<u64, Vec<u32>> = []
+    /// Those with fewer than eight letters by the first three, and the others by the first eight.
+    short: Map<u64, Vec<u32>> = []
+    longer: Map<u64, Vec<u32>> = []
     /// Lengths of beginnings that occur: 1, 2, 3.
     lengths: [bool; 4] = [false, false, false, false]
     /// Longer words in which one of them stands go too.
@@ -604,9 +607,59 @@ const LONG_NUMBER: u64 = 6
 pub fn beginning(codes: [u32], from: u64, n: u64) -> u64 {
     let key: u64 = n
     for k in 0..n {
-        key = (key << 20) ^ codes[from + k].to_u64()
+        // more letters than three do not fit side by side
+        key = if n > 3 { (key ^ codes[from + k].to_u64()).wrapping_mul(0x9e3779b97f4a7c15) ^ (key >> 29) } else { (key << 20) ^ codes[from + k].to_u64() }
     }
     key
+}
+
+/// Texts of so many letters are kept by as many of them too: a list can have ten thousand telephones of one town, which begin alike.
+const LONG_BEGINNING: u64 = 8
+/// Where no more begin alike each is compared.
+const MANY_ALIKE: u64 = 32
+
+/// Of the texts that begin with the three letters at `i` the shorter ones, and of those with eight letters or more the ones that have the first eight in common
+/// with the page. Their order is that of the list.
+@inline(never)
+priv fn Wanted.alike_at(w: Wanted, l: TextLetters, i: u64) -> Vec<u32> {
+    let short: Vec<u32> = []
+    if w.short.get_view(beginning(l.codes.view_of(), i, 3)) is .Some(list) {
+        short = list.view_of().to_vec()
+    }
+    if i + LONG_BEGINNING > l.codes.len() {
+        return short
+    }
+    let .Some(long) = w.longer.get_view(beginning(l.codes.view_of(), i, LONG_BEGINNING)) else { return short }
+    let out: Vec<u32> = []
+    let (a, b) = (0u64, 0u64)
+    while a < short.len() || b < long.len() {
+        if b == long.len() || a < short.len() && short[a] < long[b] {
+            out.push(short[a])
+            a += 1
+        } else {
+            out.push(long[b])
+            b += 1
+        }
+    }
+    out
+}
+
+/// Keeps a text by its beginning.
+priv fn Wanted.keep_beginning(mut w: Wanted, letters: Vec<u32>, index: u32) {
+    if letters.len() < 3 {
+        return
+    }
+    let long = letters.len() >= LONG_BEGINNING
+    let key = beginning(letters.view_of(), 0, if long { LONG_BEGINNING } else { 3 })
+    if long {
+        let list = w.longer.remove(key) ?? []
+        list.push(index)
+        w.longer.insert(key, list)
+    } else {
+        let list = w.short.remove(key) ?? []
+        list.push(index)
+        w.short.insert(key, list)
+    }
 }
 
 /// Adds a text. False when it has no letters or figures, so that nothing could be compared.
@@ -668,6 +721,7 @@ pub fn Wanted.add(mut w: Wanted, text: [u8], label: str, keep: u64) -> bool {
     let list = w.starts.remove(key) ?? []
     list.push(index)
     w.starts.insert(key, list)
+    w.keep_beginning(l.codes, index)
     w.lengths[first] = true
     let given: Vec<Vec<u16>> = [l.way_of(0, n)]
     let ways: Vec<Vec<u16>> = if figures == n { given.clone() } else { [] }
@@ -1020,6 +1074,7 @@ priv fn Wanted.add_letters(mut w: Wanted, letters: Vec<u32>, index: u32) {
     let list = w.starts.remove(key) ?? []
     list.push(w.texts.len().to_u32())
     w.starts.insert(key, list)
+    w.keep_beginning(letters, w.texts.len().to_u32())
     w.lengths[first] = true
     w.texts.push(WantedText { letters: letters.clone(), anywhere: false, label: "", keep: 0 })
     w.origin.push(index)
@@ -1594,8 +1649,9 @@ priv fn Wanted.each_given(w: Wanted, l: TextLetters, inside: bool, each: (u64, u
                 continue
             }
             let found = w.starts.get_view(beginning(l.codes.view_of(), i, first))
-            let .Some(list) = found else { continue }
-            for index in list {
+            let .Some(whole_list) = found else { continue }
+            let few: Vec<u32> = if first == 3 && whole_list.len() > MANY_ALIKE { w.alike_at(l, i) } else { whole_list.view_of().to_vec() }
+            for index in few {
                 let t = w.texts[index.to_u64()]
                 let to = i + t.letters.len()
                 if to > n {
@@ -1766,8 +1822,21 @@ pub fn Wanted.each_cut(w: Wanted, page: PageContent, order: Vec<u32>, l: TextLet
         if !l.starts[i] || i + 3 > n || !w.lengths[3] {
             continue
         }
-        let .Some(list) = w.starts.get_view(beginning(l.codes.view_of(), i, 3)) else { continue }
-        for index in list {
+        let .Some(whole_list) = w.starts.get_view(beginning(l.codes.view_of(), i, 3)) else { continue }
+        // a beginning ends where a word and a string do: that has to be so for as many letters as the text and the page have in common
+        let least = LEAST_CUT
+        let few: Vec<u32> = if whole_list.len() > MANY_ALIKE {
+            while i + least < n && !(l.starts[i + least] && ends_string(page, order, l.owners[i + least - 1].to_u64())) {
+                least += 1
+            }
+            if least >= LONG_BEGINNING { w.alike_at(l, i) } else { whole_list.view_of().to_vec() }
+        } else {
+            whole_list.view_of().to_vec()
+        }
+        for index in few {
+            if whole_list.len() > MANY_ALIKE && (i + least > n || w.texts[index.to_u64()].letters.len() < least || w.texts[index.to_u64()].letters[least - 1] != l.codes[i + least - 1]) {
+                continue
+            }
             if w.is_end_of_other(l, i, index) {
                 continue
             }

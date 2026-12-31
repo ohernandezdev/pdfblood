@@ -4085,15 +4085,67 @@ def test_dense_pages():
         check(f"dense pages: {what}: status", r.returncode in (0, 6) or r.returncode == 4 and b"limit_exceeded" in r.stderr and not (WORK / "dense.out.pdf").exists(), (r.returncode, r.stderr[-300:]))
         if r.returncode in (0, 6):
             check(f"dense pages: {what}: gone", b"Vexmoor" not in run("text", "dense.out.pdf").stdout)
-    # more than is spent on one file: it says so, and what needs none of that work goes on
-    page_doc(strings(16000, "{a:.2f} {b:.2f} 75 11 re S", width=1e9)).write("dense.pdf")
+    # more than is spent on one page: it says so, and what needs none of that work goes on
+    page_doc(strings(30000, "{a:.2f} {b:.2f} 75 11 re S", width=1e9)).write("dense.pdf")
     (WORK / "dense.out.pdf").unlink(missing_ok=True)
     begun = spent()
     r = run("redact", "dense.pdf", "--text", "Quillon Vexmoor", "-o", "dense.out.pdf", "--force")
     check("dense pages: the limit", r.returncode == 4 and b"limit_exceeded" in r.stderr and b"--keep-places" in r.stderr and not (WORK / "dense.out.pdf").exists(), (r.returncode, r.stderr[-300:]))
-    check("dense pages: the limit: time", spent() - begun < 20 * (4 if os.name == "nt" else 1), spent() - begun)
+    check("dense pages: the limit: time", spent() - begun < 60 * (4 if os.name == "nt" else 1), spent() - begun)
     r = run("redact", "dense.pdf", "--text", "Quillon Vexmoor", "-o", "dense.out.pdf", "--force", "--keep-places")
     check("dense pages: the limit, all in its place", r.returncode in (0, 6) and b"Vexmoor" not in run("text", "dense.out.pdf").stdout, (r.returncode, r.stderr[-300:]))
+
+
+def test_long_lists():
+    """What people do with a list of patients: a table of many pages with a frame around each cell, some names in each row, and plans with thousands of strokes. None
+    is refused, only the names go, and it takes some seconds of the processor."""
+    name = "Karen Vexmoor"
+
+    def table(rows, cols, names):
+        w, h, out = 540 / cols, 720 / rows, []
+        for i in range(rows):
+            for j in range(cols):
+                x, y = 30 + w * j, 40 + h * i
+                out.append(f"{x:.2f} {y:.2f} {w:.2f} {h:.2f} re S BT /H {min(7, h * .7, w / 7):.2f} Tf {x + 2:.2f} {y + 3:.2f} Td ({name if j < names else f'{i},{j * 7:03}.00'}) Tj ET")
+        return " ".join(out)
+
+    def plan(kind, shapes, finds):
+        r = random.Random(8)
+        at = lambda: f"{r.randrange(10, 600)} {r.randrange(10, 600)}"
+        drawn = [f"{at()} m {at()} l {at()} l h S" if kind == "triangles" else f"{20 + 8 * (i % 70)} {20 + 4 * (i // 70 % 185)} 8 4 re S" for i in range(shapes)]
+        return " ".join(drawn + [f"BT /H 5 Tf 40 {760 - 12 * i} Td ({(name + ' came with ') * 8}us) Tj ET" for i in range(finds // 8)])
+
+    for what, pages, content, most in (("100 pages", 100, table(70, 12, 4), 12), ("40 pages of small cells", 40, table(120, 30, 2), 14), ("a plan of triangles", 1, plan("triangles", 30000, 480), 7), ("a plan of cells", 1, plan("cells", 30000, 480), 4)):
+        m = Maker()
+        m.add("root", "<</Type/Catalog/Pages {tree}>>")
+        m.add("tree", f"<</Type/Pages/Count {pages}/Kids[{' '.join('{p%d}' % i for i in range(pages))}]>>")
+        for i in range(pages):
+            m.add(f"p{i}", "<</Type/Page/Parent {tree}/MediaBox[0 0 612 792]/Contents {content}/Resources<</Font<</H {helv}>>>>>>")
+        m.add("helv", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>")
+        m.add("content", "<<>>", content.encode())
+        m.write("long.pdf")
+        begun = spent()
+        r = run("redact", "long.pdf", "--text", name, "-o", "long.out.pdf", "--force")
+        took = spent() - begun
+        check(f"long lists: {what}: status", r.returncode == 0, (r.returncode, r.stderr[-300:]))
+        check(f"long lists: {what}: time", took < most * (4 if os.name == "nt" else 1), took)
+        # all other letters stay, as often as they were
+        old, new = (sorted("".join(run("text", f).stdout.decode().replace(name, " ").split())) for f in ("long.pdf", "long.out.pdf"))
+        check(f"long lists: {what}: only the names", old == new, (len(old), len(new)))
+    # three thousand telephones of one town begin alike, and each is looked for on each page
+    phones = [f"(910) 555-{k:04}" for k in range(3000)]
+    paper(*([(72 + 130 * (k % 4), 760 - 12 * (k // 4), 8, p) for k, p in enumerate(phones[a:a + 240])] for a in range(0, 3000, 240)))
+    (WORK / "one.txt").write_text("\n".join(phones) + "\n")
+    begun = spent()
+    redact("long lists: telephones", "one.pdf", "one.out.pdf", "--text-file", "one.txt")
+    took = spent() - begun
+    check("long lists: telephones: time", took < 6 * (4 if os.name == "nt" else 1), took)
+    check("long lists: telephones: text", "555" not in run("text", "one.out.pdf").stdout.decode())
+    # the beginnings of many alike right at the end of a page
+    for last in ("(910)", "(910) 5", "(910) 555", "(910) 555-0", "910555", "9105"):
+        paper([(72, 700, 11, "Call us"), (72, 680, 11, last)])
+        r = run("redact", "one.pdf", "--text-file", "one.txt", "-o", "one.out.pdf", "--force")
+        check(f"long lists: ends with {last}", r.returncode in (0, 6), (r.returncode, r.stderr[-300:]))
 
 
 def test_lying():

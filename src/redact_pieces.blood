@@ -5,6 +5,8 @@ namespace pdfblood
 /// A piece has so many letters or figures, and this share of the text; less than that is told.
 const PIECE_LETTERS: u64 = 6
 const PIECE_SHARE: f64 = 0.4
+/// Where no more texts have the same six letters each is compared.
+const MANY_PIECES: u64 = 32
 
 /// Where the fields of reports begin on a page: by the count of characters in a line that is one string, with where that string begins, and by the
 /// place on the page.
@@ -168,9 +170,27 @@ pub fn Wanted.each_piece(w: Wanted, page: PageContent, order: Vec<u32>, l: TextL
     let done: Map<u32, u64> = []
     for i in 0..n - PIECE_LETTERS + 1 {
         let .Some(list) = index.get_view(beginning(l.codes.view_of(), i, PIECE_LETTERS)) else { continue }
+        // a piece of a number ends where the figures of the page do
+        let least = PIECE_LETTERS
+        let many = list.len() > MANY_PIECES
+        while many && i + least < n && l.is_joined_at(i + least) {
+            least += 1
+        }
+        let inside = many && l.is_joined_at(i)
+        // and one that begins where a number of the list does, only where the string ends or stars follow, or the next letter stands right behind it
+        let end = least
+        while many && l.starts[i] && i + end < n && (l.is_joined_at(i + end) || l.owners[i + end] != l.owners[i + end - 1] + 1 && !ends_string(page, order, l.owners[i + end - 1].to_u64()) && !is_masked_behind(page, order, l.owners[i + end - 1].to_u64())) {
+            end += 1
+        }
         for one in list {
-            let t = w.texts[one.0.to_u64()]
             let at = one.1.to_u64()
+            if many && w.texts[one.0.to_u64()].ways.len() > 0 {
+                let need = if l.starts[i] && (at == 0 || w.texts[one.0.to_u64()].borders.len() > at && w.texts[one.0.to_u64()].borders[at]) { end } else { least }
+                if inside || at + need > w.texts[one.0.to_u64()].letters.len() || w.texts[one.0.to_u64()].letters[at + need - 1] != l.codes[i + need - 1] {
+                    continue
+                }
+            }
+            let t = w.texts[one.0.to_u64()]
             if (done.lookup(one.0) ?? 0) > i {
                 continue
             }

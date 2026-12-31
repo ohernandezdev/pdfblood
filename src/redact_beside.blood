@@ -69,14 +69,15 @@ priv fn held_sides(page: PageContent, b: LineBand, box: Box4, l: f64, r: f64) ->
     let right = false
     let end = 0.0 - 1000000000.0f64
     let others: Vec<(Box4, bool)> = []
-    for i in 0..page.chars.len() {
+    page.each_middle(true, box.y0, box.y1) { i =>
         let c = page.chars[i]
         let y = (c.top + c.bottom) * 0.5
         if y > box.y0 && y < box.y1 && !(y > b.old.y0 && y < b.old.y1) && !is_blank(char_text(page, i)) {
             others.push((Box4 { x0: c.x0, y0: c.top, x1: c.x1, y1: c.bottom }, false))
         }
     }
-    for s in page.shapes {
+    page.each_middle(false, box.y0, box.y1) { i =>
+        let s = page.shapes[i]
         others.push((Box4 { x0: s.x0, y0: s.top, x1: s.x1, y1: s.bottom }, true))
     }
     for p in page.images {
@@ -114,6 +115,23 @@ pub fn stands_by(page: PageContent, b: LineBand, box: Box4) -> bool {
     false
 }
 
+/// Whether a box begins a little before one of some texts of a line and ends a little behind one: only then it is asked what else holds it open.
+@inline(never)
+pub fn is_around(old: Box4, gone: Vec<Box4>, box: Box4) -> bool {
+    let size = old.y1 - old.y0
+    if box.y1 - box.y0 >= 3.0 && std.f64.min(box.y1, old.y1) - std.f64.max(box.y0, old.y0) < 0.4 * std.f64.min(box.y1 - box.y0, size) || box.y1 - box.y0 > 60.0 * size {
+        return false
+    }
+    let (some, pad) = (0.31 * size, 1.51 * size)
+    let left = old.x0 - box.x0 > 0.0 - some && old.x0 - box.x0 < pad
+    let right = box.x1 - old.x1 > 0.0 - some && box.x1 - old.x1 < pad
+    for g in gone {
+        left = left || g.x0 - box.x0 > 0.0 - some && g.x0 - box.x0 < pad
+        right = right || box.x1 - g.x1 > 0.0 - some && box.x1 - g.x1 < pad
+    }
+    left && right
+}
+
 /// What it takes to compare a box with the lines set anew, in steps: each line, and for one that it lies beside all shapes and letters of the page.
 @inline(never)
 pub fn cost_beside(page: PageContent, plan: ScenePlan, box: Box4) -> u64 {
@@ -135,8 +153,8 @@ pub fn cost_beside(page: PageContent, plan: ScenePlan, box: Box4) -> u64 {
         if rule || left || right {
             out += (2 + b.gone.len()) * (page.count_edges(SIDE_LEFT, box.x0, 1.0) + page.count_edges(SIDE_RIGHT, box.x0, 1.0) + page.count_edges(SIDE_LEFT, box.x1, 1.0) + page.count_edges(SIDE_RIGHT, box.x1, 1.0))
         }
-        // what stands around a text is compared with all that is in it
-        out += if left && right { 2 * page.shapes.len() + 2 * page.chars.len() } else { 0 }
+        // what stands around a text is compared with all that is as high
+        out += if (left || right) && is_around(b.old, b.gone, box) { 10 * page.count_middles(box.y0, box.y1) + page.images.len() } else { 0 }
     }
     out
 }
