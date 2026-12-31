@@ -3268,6 +3268,44 @@ def test_menus_under_a_box():
     check("menu under a box: told", b"lies over fields" in r.stderr and len(left()) == 3, r.stderr[-300:])
 
 
+def test_initials_and_things():
+    """A name with initials beside a number goes or is told, also where the surname counts something; what stands for a thing takes nothing from others; and a line above changes nothing."""
+    def both(x, number):
+        """What is left on two pages, one of them with a line above that ends in a small letter before a capital I."""
+        out = []
+        for above in ("", "BT /H 11 Tf 72 740 Td (List of today) Tj ET "):
+            page_doc(f"{above}BT /H 11 Tf 72 700 Td (It says {x} there.) Tj ET").write("one.pdf")
+            (WORK / "who.txt").write_text(f"{x} {number}\n")
+            r = run("redact", "one.pdf", "--text-file", "who.txt", "-o", "one.out.pdf", "--force")
+            out.append((r.returncode, f"It says {x} there." in run("text", "one.out.pdf").stdout.decode(), x.split()[-1] in run("text", "one.out.pdf").stdout.decode()))
+        check(f"{x} {number}: a line above changes nothing", out[0] == out[1], out)
+        return out[1]
+    for x in ("S. Ferry", "J. Ferry", "K.P. Room", "J.T. Code", "S. Ward", "Karen B. Ward", "Karen Ward", "Karen B. Page", "S. Vexmoor", "K.P. Vexmoor", "S. Prado", "Peter J. Hall"):
+        for number in ("441", "A-441", "69686130"):
+            status, whole, last = both(x, number)
+            check(f"{x} {number}: goes or is told", status == 6 or status == 0 and not last, (status, whole, last))
+    for x in ("N.Y. Times", "L.A. Times", "S.D. Card", "T.V. Channel", "C.D. Player", "C. Sol", "C. Mayor", "P.O. Box", "U.S. Route", "D.C. Circuit", "E. Market", "S.E. Asia"):
+        for number in ("441", "69686130"):
+            status, whole, last = both(x, number)
+            check(f"{x} {number}: stays", whole and status in (0, 6), (status, whole, last))
+    # Karen B. on ward 4 is no Karen B. Ward
+    paper([(72, 700, 11, "Karen B. was here on Ward 4.")])
+    (WORK / "who.txt").write_text("Karen B., Ward 4\n")
+    run("redact", "one.pdf", "--text-file", "who.txt", "-o", "one.out.pdf", "--force")
+    check("the ward of a patient stays", "Ward 4" in run("text", "one.out.pdf").stdout.decode(), run("text", "one.out.pdf").stdout)
+    # an address of mail of others that is written in pieces and begins like one of the list
+    for listed, other in (("contact@bank.example", "contact@bakery.example"), ("info@smith.example", "info@smithson.example"), ("anna.hill@example.org", "anna.hill@example.com")):
+        for step in (1, 2, 3, 5, 7, 10, 12):
+            x, ops = 72, []
+            for k in range(0, len(other), step):
+                piece = other[k:k + step]
+                ops.append(f"BT /H 11 Tf {x:.3f} 700 Td ({piece}) Tj ET")
+                x += sum({"@": 1015, ".": 278}.get(c) or HELVETICA[c] for c in piece) * 0.011
+            page_doc(" ".join(ops)).write("one.pdf")
+            r = run("redact", "one.pdf", "--text", listed, "-o", "one.out.pdf", "--force")
+            check(f"mail in pieces of {step}: {other} beside {listed}", other in run("text", "one.out.pdf").stdout.decode().replace(" ", ""), (r.returncode, run("text", "one.out.pdf").stdout))
+
+
 def test_registers():
     """A register of many people over pages, some of them to go: nobody else goes, and what stands beside the places that were emptied is not read as somebody of the list."""
     def register(kind, pages, name="reg.pdf"):
