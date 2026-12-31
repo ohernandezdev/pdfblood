@@ -3880,14 +3880,14 @@ def test_along_a_curve():
 
 def test_climbing_a_little():
     """A line that leans by some degrees, word by word or letter by letter: the name is whole there, and nothing says that a longer one was."""
-    for tenths in range(40, 60, 2):
+    for tenths in (*range(40, 60, 2), 946, 952, 1846, 1852, 2746, 2752):
         a = math.radians(tenths / 10)
         for text in ("Dear Quillon Vexmoor and others", "Dear Jane Roe and others"):
             for part in ("words", "letters"):
                 out, way = [], 0
                 for piece in (text.split(" ") if part == "words" else text):
                     if piece != " ":
-                        out.append(f"BT /H 11 Tf {math.cos(a):.5f} {math.sin(a):.5f} {-math.sin(a):.5f} {math.cos(a):.5f} {100 + way * math.cos(a):.3f} {300 + way * math.sin(a):.3f} Tm ({piece}) Tj ET")
+                        out.append(f"BT /H 11 Tf {math.cos(a):.5f} {math.sin(a):.5f} {-math.sin(a):.5f} {math.cos(a):.5f} {300 + way * math.cos(a):.3f} {400 + way * math.sin(a):.3f} Tm ({piece}) Tj ET")
                     way += helvetica(piece + (" " if part == "words" else ""), 11)
                 page_doc("\n".join(out)).write("climb.pdf")
                 name = text[5:-11]
