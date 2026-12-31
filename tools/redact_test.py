@@ -3209,6 +3209,59 @@ def test_cut_cells():
     check("cut: another word", run("text", "cut.out.pdf").stdout.decode().split()[:2] == ["consult", "male"] and b"cut off" not in r.stderr, r.stderr)
 
 
+def test_menus_under_a_box():
+    """A menu says all its lines in the file, whichever is shown: a box over it takes them all, and they are told where nothing takes them."""
+    names = ("Karen Vexmoor", "Quillon Lund", "Peter Stonebridge")
+    flat = f"[{''.join(f'({n})' for n in names)}]"
+    pairs = f"[{''.join(f'[({i})({n})]' for i, n in enumerate(names))}]"
+    square = "/Type/Annot/Subtype/Square/F 4/Rect[90 682 310 717]/IC[0 0 0]/C[0 0 0]"
+
+    def menu(flags, value, lines, drawn, above=False, second=False, box=False):
+        entries = f"/FT/Ch/T(who)/Ff {flags}/Opt{lines}{value}/DA(/H 11 Tf 0 g)"
+        look = "/AP<</N {look}>>" if drawn else ""
+        kid = f"/Type/Annot/Subtype/Widget/Rect[100 690 300 710]/F 4{look}"
+        m = page_doc("BT /H 11 Tf 72 740 Td (Who came today) Tj ET", more=f"/Annots[{{w}}{'{q}' if box else ''}{'{x}' if second else ''}]", catalog="/AcroForm<</Fields[{f}]/DA(/H 11 Tf 0 g)/DR<</Font<</H {helv}>>>>>>" if above else "/AcroForm<</Fields[{w}]/DA(/H 11 Tf 0 g)/DR<</Font<</H {helv}>>>>>>")
+        if above:
+            m.add("f", f"<<{entries}/Kids[{{w}}{'{x}' if second else ''}]>>")
+            m.add("w", f"<<{kid}/Parent {{f}}>>")
+            if second:
+                m.add("x", "<</Type/Annot/Subtype/Widget/Rect[100 300 300 320]/F 4/Parent {f}>>")
+        else:
+            m.add("w", f"<<{entries}{kid}>>")
+        if drawn:
+            shown = "BT /H 11 Tf 2 5 Td (Quillon Lund) Tj ET" if "/V(Q" in value else ""
+            m.add("look", "<</Type/XObject/Subtype/Form/BBox[0 0 200 20]/Resources<</Font<</H {helv}>>>>>>", f"/Tx BMC {shown} EMC".encode())
+        if box:
+            m.add("q", f"<<{square}>>")
+        m.write("menu.pdf")
+
+    def left():
+        data = (WORK / "menu.out.pdf").read_bytes()
+        data += b"".join(zlib.decompressobj().decompress(m) for m in re.findall(rb"stream\r?\n(.*?)endstream", data, re.S) if m[:1] == b"x")
+        return [n for n in names if n.encode() in data]
+    for flags in (131072, 393216, 0, 2097152):
+        for value in ("", "/V()", "/DV(Quillon Lund)", "/I[1]", "/V(Quillon Lund)/DV(Karen Vexmoor)"):
+            for lines, drawn, above in ((flat, False, False), (flat, True, False), (pairs, True, True)):
+                name = f"menu {flags} {value or 'with nothing chosen'}{', drawn' if drawn else ''}{', a field above it' if above else ''}"
+                menu(flags, value, lines, drawn, above)
+                redact(f"{name}: an area", "menu.pdf", "menu.out.pdf", "--area", "1:90,75,310,110")
+                check(f"{name}: an area takes all lines", left() == [], left())
+                menu(flags, value, lines, drawn, above, box=True)
+                redact(f"{name}: a box", "menu.pdf", "menu.out.pdf", "--under-boxes")
+                check(f"{name}: a box takes all lines", left() == [], left())
+    # the same field at two places: an area over one of them is enough
+    menu(131072, "", flat, True, above=True, second=True)
+    redact("menu shown twice", "menu.pdf", "menu.out.pdf", "--area", "1:90,465,310,505")
+    check("menu shown twice: all lines go", left() == [], left())
+    # beside it nothing goes, and without --under-boxes the box is told
+    menu(131072, "", flat, True)
+    redact("menu beside an area", "menu.pdf", "menu.out.pdf", "--area", "1:90,300,310,340")
+    check("menu beside an area: its lines stay", len(left()) == 3, left())
+    menu(131072, "", flat, True, box=True)
+    r = redact("menu under a box, not asked for", "menu.pdf", "menu.out.pdf", "--text", "Nobody Atall")
+    check("menu under a box: told", b"lies over fields" in r.stderr and len(left()) == 3, r.stderr[-300:])
+
+
 def test_cut_before_the_next_column():
     """A report cuts its texts at the width of a column itself, without a clip: what is left of an entry goes, or is told with its page, however close the next column begins."""
     def row(cut, gap, behind="male"):

@@ -66,6 +66,10 @@ pub fn Redactor.notes(mut r: Redactor, mut doc: Document, mut store: FontStore, 
         }
         if doc.objs.is_name(kind, "Widget") {
             number = r.field(mut doc, mut store, h, note, rect, info, index, what, s, page, mut form, mut count)
+            let what_kind = doc.objs.bytes(inherited_entry(mut doc, note, "FT")).to_vec()
+            if r.dry && (same_bytes(what_kind, "Ch") || same_bytes(what_kind, "Tx") && !r.shows_text && field_value(mut doc, note).len() > 0) {
+                r.so_far.fields.push(shown_box(s.page.geometry, rect))
+            }
         } else if doc.objs.is_name(kind, "Link") {
             number = r.link(mut doc, mut store, note, rect, info, index, what, s, mut count)
         } else if is_listed(doc.objs.bytes(kind), KEPT_NOTES) {
@@ -830,8 +834,13 @@ priv fn Redactor.field(mut r: Redactor, mut doc: Document, mut store: FontStore,
         }
     } else {
         r.note_unseen(box, index, if elsewhere { own } else { what })
-        if hides_letters_of(what.covers, index, before, r.before.letters) || is_under_cover(what.covers, index, before, box) {
+        let hidden = hides_letters_of(what.covers, index, before, r.before.letters) || is_under_cover(what.covers, index, before, box)
+        let under = is_field_under_cover(what.covers, index, before, box)
+        if hidden || under && !r.shows_text {
             r.pieces.push(TextPiece { text: "", label: "" })
+        }
+        if (here || elsewhere || hidden || under) && doc.objs.is_name(inherited_entry(mut doc, note, "FT"), "Ch") {
+            r.cover_menu(mut doc, h)
         }
     }
     let pieces = std.mem.take(mut r.pieces)
@@ -892,11 +901,26 @@ priv fn Redactor.field(mut r: Redactor, mut doc: Document, mut store: FontStore,
         form.written.insert(num, true)
     }
     let _ = r.lost.remove(0)
+    let _ = r.covered_menus.remove(0)
     if !r.dry {
         r.w.add(number, body.view_of())
     }
     r.fields_above(mut doc, h, mut form)
     number
+}
+
+/// Notes a menu whose lines all go, and the fields above it: the lines can stand in any of them.
+@inline(never)
+priv fn Redactor.cover_menu(mut r: Redactor, mut doc: Document, h: u32) {
+    let at = h
+    for _ in 0..MAX_FIELD_DEPTH {
+        let node = doc.objs.node(at)
+        r.covered_menus.insert(if node.kind == .Ref { node.a } else { 0 }, true)
+        at = doc.objs.lookup(doc.resolve(at), "Parent")
+        if at == 0 || doc.leads_nowhere(at) {
+            return
+        }
+    }
 }
 
 /// The number of a field in the new file.
@@ -986,10 +1010,17 @@ priv fn Redactor.field_entries(mut r: Redactor, mut doc: Document, field: u32, n
                 lost.push(p.clone())
             }
         }
-        for key in ["V", "DV"] {
-            r.value_entry(mut doc, field, key, lost, mut out)
-        }
         let list = doc.get(field, "Opt")
+        let covered = r.covered_menus.contains(num)
+        if covered && (doc.objs.array_len(list) > 0 || doc.objs.lookup(field, "DV") != 0) {
+            r.left.texts += 1
+        }
+        for key in ["V", "DV"] {
+            // the line that is chosen when a form is cleared
+            if !covered || key == "V" {
+                r.value_entry(mut doc, field, key, lost, mut out)
+            }
+        }
         if doc.objs.array_len(list) > 0 && r.left.texts != named {
             // the one that is missing among the choices would be the one that went
             put(mut out, "/Opt[([REDACTED])]")
