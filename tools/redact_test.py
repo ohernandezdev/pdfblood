@@ -1847,6 +1847,34 @@ def test_pieces_under_clips():
             check(f"pieces under clips: {'|'.join(parts)}, text", left == "We go on here", left)
 
 
+def test_no_figure_is_cut():
+    """What is taken begins and ends where a figure does: the last `1` of a price before a telephone is no code of a country, and neither is a `1` that stands loose."""
+    at = lambda t, x, y=700: f"BT /H 11 Tf {x:g} {y:g} Td ({t}) Tj ET "
+    plain = lambda t: t.replace("(", "\\(").replace(")", "\\)")
+    us, es, uk = "(910) 799-1411", "612 34 56 78", "+44 20 7946 0018"
+    for given, before, number in ((us, "Paid 4,501", us), (us, "(910) 285-5711", us), (us, "Room 1", us), (us, "at 201", "910-799-1411"), (us, "Paid 4,501.", "910.799.1411"), (us, "(1)", us), (us, "1", us), (us, "1 -", us), (es, "Paid 40,034", es), (es, "Nr 5734", es), ("+34 " + es, "Nr 5734", es), (uk, "Nr 5744", "20 7946 0018"), ("+1 " + us, "Room 1", us)):
+        for gap in (3, 6, 20, 60):
+            page_doc(at(plain(before), 72) + at(plain(number), 72 + 0.333 * 11 * len(re.findall("[()]", before)) + helvetica(re.sub("[()]", "", before), 11) + gap)).write("one.pdf")
+            redact(f"no figure is cut: {given}, {before}, {gap}", "one.pdf", "one.out.pdf", "--text", given)
+            left = " ".join(run("text", "one.out.pdf").stdout.decode().split())
+            check(f"no figure is cut: {given}, {before}, {gap}, text", left == before, left)
+        for sign in ("  ", "; ", "/"):
+            paper([(72, 700, 11, before + sign + number)])
+            both_ways(f"no figure is cut: {given}, {before}{sign}", [given], (number[-4:],), (before,))
+    for given, line in ((us, "Call +1 (910) 799-1411 now"), (us, "Call 1-910-799-1411 now"), (us, "Call 1.910.799.1411 now"), (us, "Tel 1 (910) 799-1411 now"), (us, "Call 001 910 799 1411 now"), (us, "Call 19107991411 now"), (es, "Llame +34 612 34 56 78 now"), (es, "Llame 0034 612 34 56 78 now"), (es, "Llame 34-612-34-56-78 now"), (uk, "Call 0044 20 7946 0018 now")):
+        paper([(72, 700, 11, line)])
+        redact(f"the code of a country: {line}", "one.pdf", "one.out.pdf", "--text", given)
+        left = run("text", "one.out.pdf").stdout.decode()
+        check(f"the code of a country: {line}, text", not re.search(r"\d", left) and "now" in left, left)
+    # two cells that have the figures of an amount together
+    page_doc(at("Over 200,000 +", 72) + "".join(at(t, 200 + 40 * k) for k, t in enumerate("0007"))).write("one.pdf")
+    redact("no figure is cut: two cells", "one.pdf", "one.out.pdf", "--text", "2,000,000")
+    # another number that has the figures of the list within it, in groups
+    for given, line in ((us, "Paid 910 799 14115 now"), ("219-09-9999", "Nr 5219 09 9999 there"), ("219-09-9999", "Nr 219 09 99995 there"), ("44172209", "Nr 994417 2209 there"), ("555-010-0142", "Nr 7555 010 0142 there")):
+        paper([(72, 700, 11, line)])
+        both_ways(f"no figure is cut: {line}", [given], (), (line,))
+
+
 def test_cut_by_a_string():
     """The end of a string is no end of a cell: a word that goes on in the next string is another one."""
     cell = lambda t: t.replace("(", "\\(").replace(")", "\\)")
