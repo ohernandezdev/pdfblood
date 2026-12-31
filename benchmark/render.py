@@ -35,6 +35,12 @@ def one(engine: str, task: str) -> dict:
     return next(r for r in SPEED["results"] if (r["engine"], r["task"]) == (engine, task))
 
 
+def days(results: list[dict]) -> str:
+    """The days on which these were measured."""
+    *first, last = sorted({r["date"] for r in results})
+    return f"{', '.join(first)} and {last}" if first else last
+
+
 def number(value: float) -> str:
     return f"{value:.0f}" if value >= 10 else f"{value:.1f}"
 
@@ -230,7 +236,7 @@ def conditions() -> str:
     m = SPEED["machine"]
     runs = {r["runs"] for r in SPEED["results"]}
     many = f"medians of {runs.pop()} runs" if len(runs) == 1 else f"medians of {min(runs)} to {max(runs)} runs"
-    return f"{SPEED['files']} public PDFs, {SPEED['pages']} pages, one process per file, {many}, {m['cpu']}, {' and '.join(sorted({r['date'] for r in SPEED['results']}))}, pdfblood at `{SPEED['commit']}`."
+    return f"{SPEED['files']} public PDFs, {SPEED['pages']} pages, one process per file, {many}, {m['cpu']}, {days(SPEED['results'])}, pdfblood at `{SPEED['commit']}`."
 
 
 def quality_source() -> str:
@@ -305,7 +311,7 @@ def load() -> str:
     averages = [x for r in seen for x in r["load"]]
     older = sorted({f"{r['engine']} ({r['task']})" for r in SPEED["results"] if "others" not in r})
     rest = f" Those of {', '.join(older)} are from {min(r['date'] for r in SPEED['results'])}, from the same computer when it was idle." if older else ""
-    return (f"In the rounds of {max(r['date'] for r in seen)} other programs kept {number(threads[len(threads) // 2])} of the {SPEED['machine']['threads']} threads busy in the median and {number(threads[-1])} at most; "
+    return (f"In the rounds of {days(seen)} other programs kept {number(threads[len(threads) // 2])} of the {SPEED['machine']['threads']} threads busy in the median and {number(threads[-1])} at most; "
             f"the load of the system was {min(averages)} to {max(averages)}. {sum(r['repeated'] for r in seen)} rounds with more were repeated.{rest}")
 
 
@@ -316,7 +322,7 @@ def animation() -> str:
     return (
         "Red ink drips from the page in the pdfblood logo. A PDF invoice turns into Markdown with its table intact. "
         f"In the benchmark, pdfblood markdown reads {ours['pages']} pages in {seconds(ours['seconds'])}. "
-        "pdfblood from-html prints the same invoice from HTML in 8 ms, compared with 69 ms for Chromium. "
+        "pdfblood from-html prints the same invoice from HTML in 6 ms, compared with 68 ms for Chromium. "
         f"One {number(program_size())} MB program. No Python, no Java, no browser."
     )
 
