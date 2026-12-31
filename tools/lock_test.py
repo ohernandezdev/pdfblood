@@ -411,6 +411,21 @@ def group_kept():
                 check(f"{f.name}: AES-256", opened(WORK / "small.pdf", word) and b"AES-256" in r.stderr, r)
         r = run("compress", f, "-o", "open.pdf", "--force", "--decrypt", PDFBLOOD_PASSWORD=user)
         check(f"{f.name}: --decrypt", r.returncode == 0 and b"/Encrypt" not in (WORK / "open.pdf").read_bytes() and not r.stderr, r)
+    # the hashes in objects of their own: they are not encrypted, and must not be opened like other strings when they are looked at again
+    for name in ("qpdf-r4", "qpdf-r6"):
+        data, apart = (LOCKED / f"{name}.pdf").read_bytes(), b""
+        for number, key in ((900, b"O"), (901, b"U")):
+            value = re.search(rb"/%s *(<[0-9a-f]+>)" % key, data)[1]
+            data = data.replace(value, b"%d 0 R" % number)
+            apart += b"%d 0 obj\n%s\nendobj\n" % (number, value)
+        end = data.rindex(b"xref", 0, data.rindex(b"startxref"))
+        (WORK / "apart.pdf").write_bytes(data[:end] + apart + data[end:])
+        for word in (WORD, "owner"):
+            # the cross-reference data does not know them, so that the file is read by scanning
+            r = run("rotate", "apart.pdf", "--by", "90", "-o", "small.pdf", "--force", PDFBLOOD_PASSWORD=word)
+            check(f"{name} with its hashes apart: rotate", r.returncode in (0, 6) and Pdf((WORK / "small.pdf").read_bytes()).pages, r)
+            r = run("compress", "apart.pdf", "-o", "small.pdf", "--force", PDFBLOOD_PASSWORD=word)
+            check(f"{name} with its hashes apart: compress", r.returncode in (0, 6) and run("text", "small.pdf", PDFBLOOD_PASSWORD=word).stdout == run("text", LOCKED / f"{name}.pdf", PDFBLOOD_PASSWORD=word).stdout, r)
     (WORK / "a.pdf").write_bytes(sample(more=[stream(b"", b"0 0 m 1 1 l S\n" * 400)] * 3))
     (WORK / "word.txt").write_text(STRONG)
     (WORK / "owner.txt").write_text("the owner of it")
