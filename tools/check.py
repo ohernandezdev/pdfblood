@@ -176,6 +176,8 @@ SOURCES = [
     ("src/pii_rules.blood", "pii rules redact html"),
     ("src/pii*.blood pdfdata/src/person_names.blood", "pii rules redact"),
     ("pdfdata/src/safe_words.blood src/type_words.blood", "pii redact html"),
+    # what is drawn on a page, in the order of its sides, is kept with the page as it is read
+    ("src/redact_grid.blood", "redact pii reading"),
     ("src/redact*.blood", "redact pii"),
     ("src/compress*.blood", "compress lock edit"),
     ("src/lock.blood src/anew.blood", "lock compress edit"),
