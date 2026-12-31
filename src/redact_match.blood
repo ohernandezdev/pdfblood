@@ -21,6 +21,10 @@ pub const DOUBT_ALONE: u8 = 7
 pub const DOUBT_PIECE: u8 = 8
 /// It went, and another surname of the same person stands behind it.
 pub const DOUBT_SECOND: u8 = 9
+/// A date that is a day of the list when the one number is the month, and another when it is the day.
+pub const DOUBT_DATE: u8 = 10
+/// Words of a line of the list that says more, of which nobody knows whether they are a name.
+pub const DOUBT_LINE: u8 = 11
 
 /// Which words of a person a surname in the text is.
 const PART_WHOLE: u64 = 0
@@ -247,7 +251,7 @@ priv fn TextLetters.ends_with_two_people(l: TextLetters, from: u64, to: u64) -> 
 /// Whether a word is a surname of the census, or a first name of it.
 pub fn TextLetters.is_known_word(l: TextLetters, i: u64, last: bool) -> bool {
     let word: Vec<u8> = []
-    for k in i..l.word_end(i) {
+    for k in i..l.whole_end(i) {
         if l.codes[k] >= 128 {
             return false
         }
@@ -565,6 +569,11 @@ priv fn TextLetters.is_first_name(l: TextLetters, i: u64) -> bool {
     l.is_known_word(i, false)
 }
 
+/// `Peter J. Harbor` is no J. Harbor: a first name stands right before the letter.
+priv fn TextLetters.has_first_before(l: TextLetters, i: u64) -> bool {
+    i > 0 && l.codes[i - 1] != 0 && !is_figure(l.codes[i - 1]) && l.is_only_blank(i) && l.signs_at(i) & SIGN_LINE == 0 && l.is_large_at(l.whole_before(i)) && i - l.whole_before(i) > 1 && l.is_first_name(l.whole_before(i))
+}
+
 /// `A. Vexmoor, Rosalind`: the first letter counts a line of a list, and the surname is that of somebody else.
 priv fn TextLetters.counts_a_line(l: TextLetters, b: u64) -> bool {
     let n = l.codes.len()
@@ -580,6 +589,17 @@ priv fn TextLetters.counts_a_line(l: TextLetters, b: u64) -> bool {
 /// two places comes twice.
 @inline(never)
 pub fn Wanted.each_name(w: Wanted, l: TextLetters, each: (u8, u64, u64, u64) -> ()) {
+    w.each_named(l) { kind, who, from, to =>
+        if !w.people[who].unsure {
+            each(kind, who, from, to)
+        } else if kind == NAME_TAKEN {
+            each(DOUBT_LINE, who, from, to)
+        }
+    }
+}
+
+@inline(never)
+priv fn Wanted.each_named(w: Wanted, l: TextLetters, each: (u8, u64, u64, u64) -> ()) {
     w.each_surname(l, false) { i, end, who, part =>
         let p = w.people[who]
         let strong = part == PART_WHOLE || part >= PART_CORE
@@ -619,7 +639,7 @@ pub fn Wanted.each_name(w: Wanted, l: TextLetters, each: (u8, u64, u64, u64) -> 
             } else if s.whole {
                 doubt = .Some((DOUBT_MIDDLE, s.from, b))
             } else if strong {
-                let sure = s.short && !l.counts_a_line(b)
+                let sure = s.short && !l.counts_a_line(b) && !l.has_first_before(s.from)
                 if sure && p.present && !bare {
                     each(NAME_TAKEN, who, s.from, b)
                     taken = true
@@ -630,7 +650,15 @@ pub fn Wanted.each_name(w: Wanted, l: TextLetters, each: (u8, u64, u64, u64) -> 
         }
         if large && p.side_behind(l, b) is .Some(s) {
             let first = l.first_behind(b, p)
-            if p.are_two(l, i, first) {
+            let between = w.parts_people(p, l, i, b, s.to)
+            if between == COMMA_OF_OTHERS || l.is_of_two_entries(i, s.to) {
+                // `Carlos Vexmoor, Carlos Harbor and Ana Reis`: the second first name is that of the next one
+            } else if between == COMMA_IN_DOUBT {
+                doubt = if doubt is .None { .Some((DOUBT_PART, i, s.to)) } else { doubt }
+            } else if p.halves.len() == 0 && l.is_second_half(i) && !p.has_part_before(l, i) {
+                // `Brown-Smith A` is no Anna Smith
+                doubt = .Some((DOUBT_PART, i, s.to))
+            } else if p.are_two(l, i, first) {
                 // two people, or two short forms of the one who stands there whole elsewhere
                 if i > 0 && p.present && !bare && p.are_two_short(l, l.word_before(i), i, first) {
                     each(NAME_TAKEN, who, l.word_before(i), first + 1)
@@ -731,6 +759,84 @@ pub fn Wanted.is_half_of_other(w: Wanted, p: Person, l: TextLetters, i: u64, b: 
     false
 }
 
+const COMMA_OF_HER: u8 = 0
+const COMMA_OF_OTHERS: u8 = 1
+const COMMA_IN_DOUBT: u8 = 2
+
+/// Whether the comma behind a surname, from `i` to `b`, stands between two people and not before the first name of this one, which would end at `to`: when a first name or
+/// an initial stands right before the surname already. In doubt where the word before it is in no list of names.
+@inline(never)
+priv fn Wanted.parts_people(w: Wanted, p: Person, l: TextLetters, i: u64, b: u64, to: u64) -> u8 {
+    let n = l.codes.len()
+    // the comma for two fillers in a passport is always hers
+    if b >= n || l.signs_at(b) & SIGN_COMMA == 0 || l.signs_at(b) & SIGN_FILLER != 0 {
+        return COMMA_OF_HER
+    }
+    // back over the rest of the surname
+    let a = i
+    for _ in 0..3 {
+        if a == 0 || l.codes[a - 1] == 0 || !(l.is_only_blank(a) || l.is_dash_before(a)) {
+            break
+        }
+        let c = l.whole_before(a)
+        let own = for word in p.parts { if word.len() == a - c && l.has_at(c, word) { break true } } else { p.has_word(l, c, a) }
+        if !own || p.first_start(l, a) is .Some(_) {
+            break
+        }
+        a = c
+    }
+    if a == 0 || l.codes[a - 1] == 0 || is_figure(l.codes[a - 1]) || l.signs_at(a) & (SIGN_COMMA | SIGN_COLON | SIGN_QUOTE | SIGN_ELSE | SIGN_HYPHEN | SIGN_WIDE | SIGN_LINE | SIGN_PIECE | SIGN_COLUMN) != 0 && l.signs_at(a) & SIGN_TURN == 0 {
+        return COMMA_OF_HER
+    }
+    let c = l.whole_before(a)
+    if !l.is_large_at(c) || l.word_in(c, a, SURNAME_TITLES) || l.word_in(c, a, PERSON_TITLES) {
+        return COMMA_OF_HER
+    }
+    if p.first_start(l, a) is .Some(_) {
+        return COMMA_OF_OTHERS
+    }
+    // whether another surname stands behind that first name or initial; behind `G.` any word with a capital is one
+    let next = to < n && l.codes[to] != 0 && l.signs_at(to) & (SIGN_COMMA | SIGN_COLON | SIGN_QUOTE | SIGN_ELSE | SIGN_WIDE | SIGN_PIECE) == 0 && l.whole_end(to) - to > 1 && (w.is_surname_like(l, to, l.whole_end(to)) || l.whole_end(b) == b + 1 && l.is_large_at(to) && !is_figure(l.codes[to]) && !l.word_in(to, l.whole_end(to), PERSON_ENDINGS))
+    if a - c == 1 {
+        // but `A. Vexmoor, Quillon` can be the first of a list with letters
+        let begins = c == 0 || l.codes[c - 1] == 0 || l.signs_at(c) & SIGN_LINE != 0 && l.signs_at(c) & SIGN_TURN == 0
+        return if !begins || next { COMMA_OF_OTHERS } else { COMMA_OF_HER }
+    }
+    if !w.is_surely_given(l, c, a) || l.signs_at(a) & SIGN_STOP != 0 {
+        return COMMA_OF_HER
+    }
+    if next || l.is_known_word(c, false) { COMMA_OF_OTHERS } else { COMMA_IN_DOUBT }
+}
+
+/// Whether a name that would begin at `i` is the second half of somebody else's surname: `Jones A` in `Brown-Jones A` at the end of a line.
+@inline(never)
+pub fn Wanted.is_end_of_other(w: Wanted, l: TextLetters, i: u64, index: u32) -> bool {
+    if i == 0 || !w.name_forms.contains(index) {
+        return false
+    }
+    if w.half_forms.lookup(index) is .Some(who) {
+        let p = w.people[who.to_u64()]
+        return l.has_at(i, p.last) && w.is_half_of_other(p, l, i, i + p.last.len())
+    }
+    l.is_second_half(i)
+}
+
+/// Whether a surname is joined by a hyphen or a dash to a word with a capital before it.
+priv fn TextLetters.is_second_half(l: TextLetters, i: u64) -> bool {
+    i > 0 && l.codes[i - 1] != 0 && !is_figure(l.codes[i - 1]) && l.is_dash_before(i) && l.is_near(i) && l.is_large_at(i) && l.is_large_at(l.word_before(i))
+}
+
+/// Whether the word before a part of a surname is another part of it: `Vexmoor-Talmoor, Anna`, of which the second half was found.
+priv fn Person.has_part_before(p: Person, l: TextLetters, i: u64) -> bool {
+    let a = l.word_before(i)
+    for part in p.parts {
+        if part.len() == i - a && l.has_at(a, part) {
+            return true
+        }
+    }
+    false
+}
+
 priv fn Person.has_word(p: Person, l: TextLetters, a: u64, e: u64) -> bool {
     for word in p.halves {
         if word.len() <= e - a && l.has_at(a, word) || l.genitive_end(a, word, true) is .Some(_) {
@@ -746,7 +852,7 @@ priv fn TextLetters.is_dash_before(l: TextLetters, i: u64) -> bool {
     m & (SIGN_HYPHEN | SIGN_ELSE) != 0 && m & (SIGN_AND | SIGN_COMMA | SIGN_COLON | SIGN_QUOTE | SIGN_STOP) == 0
 }
 
-priv fn TextLetters.is_only_blank(l: TextLetters, i: u64) -> bool {
+pub fn TextLetters.is_only_blank(l: TextLetters, i: u64) -> bool {
     l.signs_at(i) & (SIGN_HYPHEN | SIGN_ELSE | SIGN_COMMA | SIGN_COLON | SIGN_QUOTE | SIGN_STOP | SIGN_WIDE | SIGN_PIECE | SIGN_COLUMN) == 0 || l.signs_at(i) & SIGN_TURN != 0 && l.signs_at(i) & (SIGN_HYPHEN | SIGN_ELSE | SIGN_COMMA | SIGN_COLON | SIGN_QUOTE | SIGN_STOP | SIGN_PIECE | SIGN_COLUMN) == 0
 }
 

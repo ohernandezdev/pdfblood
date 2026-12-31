@@ -19,6 +19,11 @@ pub struct TextLetters {
     overs: Vec<u32> = []
     over: bool = false
     linked: bool = false
+    /// Where figures begin that another order of the page shows to be none of a day, as behind `Section`.
+    coded: Vec<u32> = []
+    /// Those before which a semicolon stands.
+    semis: Vec<u32> = []
+    semi: bool = false
     /// What stood there since the last letter, and how many blanks in a row.
     signs: u16 = 0
     blanks: u64 = 0
@@ -316,6 +321,7 @@ priv fn TextLetters.one(mut l: TextLetters, given: u32, owner: u32) {
         l.linked = l.linked && !blank
         l.signs |= sign_kind(c) | (if c == '<' { SIGN_FILLER } else { 0 })
         l.fillers = l.fillers || c == '<'
+        l.semi = l.semi || c == ';' || c == 0xff1b
         l.blanks = if c == 32 || c == 0xa0 { l.blanks + 1 } else { 0 }
         l.signs |= if l.blanks >= 3 { SIGN_WIDE } else { 0 }
         return
@@ -353,6 +359,10 @@ priv fn TextLetters.push(mut l: TextLetters, c: u32, owner: u32, begins: bool) {
     if l.over && l.linked && l.codes.len() > 1 {
         l.overs.push((l.codes.len() - 1).to_u32())
     }
+    if l.semi {
+        l.semis.push((l.codes.len() - 1).to_u32())
+    }
+    l.semi = false
     l.signs = 0
     l.near = true
     l.linked = true
@@ -367,6 +377,9 @@ pub fn TextLetters.clear(mut l: TextLetters) {
     l.marks.clear()
     l.nears.clear()
     l.overs.clear()
+    l.semis.clear()
+    l.coded.clear()
+    l.semi = false
     l.near = false
     l.linked = false
     l.over = false
@@ -477,6 +490,12 @@ pub struct Wanted {
     known: Map<u64, Vec<u32>> = []
     /// Names in their parts, and where their surnames are among them by the first letters.
     people: Vec<Person> = []
+    /// The days of the list, by their figures, and the letters with which a month begins.
+    dates: Vec<ListedDate> = []
+    /// How the list writes each of them.
+    day_ways: Vec<Vec<u16>> = []
+    days: Map<u32, Vec<u32>> = []
+    month_letters: u32 = 0
     /// Texts that are a name with one half of its surname, and whose.
     half_forms: Map<u32, u32> = []
     /// Every word of their names, with whose it is and which one.
@@ -592,7 +611,7 @@ priv fn is_amount(way: Vec<u16>) -> bool {
     way.len() < LONG_NUMBER || others == 0 && (commas > 0 || stops == 1) && way.len() < 16
 }
 
-const NUMBER_SIGNS: u16 = 14 | 48 | 2048
+pub const NUMBER_SIGNS: u16 = 14 | 48 | 2048
 
 /// How the figures from `i` on are written, `n` of them: for each what signs stand before it, and `SIGN_APART` for a blank or a gap; nothing for the first.
 @inline(never)
@@ -647,6 +666,53 @@ pub fn WantedText.has_way(t: WantedText, l: TextLetters, i: u64, at: u64, m: u64
         }
     }
     false
+}
+
+/// What stands before each letter of a line, as `is_written_so` compares it.
+pub fn TextLetters.written_way(l: TextLetters) -> Vec<u16> {
+    if l.codes.len() == 0 { [] } else { l.way_of(0, l.codes.len()) }
+}
+
+/// Whether the letters from `i` on stand there in one writing, sign for sign; a line of a text can end where a blank is.
+pub fn TextLetters.is_written_so(l: TextLetters, i: u64, letters: Vec<u32>, way: Vec<u16>) -> bool {
+    if way.len() != letters.len() || i + letters.len() > l.codes.len() {
+        return false
+    }
+    // drawn with room between all its letters, as in the boxes of a form
+    let spread = letters.len() > 3 && (for k in 1..letters.len() { if l.is_near(i + k) { break false } } else { true })
+    for k in 0..letters.len() {
+        if l.codes[i + k] != letters[k] {
+            return false
+        }
+        if k == 0 || l.is_joint(i + k) && way[k] == 0 {
+            continue
+        }
+        let here = l.sign_between(i + k)
+        let same = here & (NUMBER_SIGNS | SIGN_APART) == way[k] & (NUMBER_SIGNS | SIGN_APART)
+        // two cells, or the end of one text and the beginning of another, are not the writing of the list
+        let m = l.signs_at(i + k)
+        let apart = m & (SIGN_COLUMN | SIGN_PIECE) != 0 || m & SIGN_LINE != 0 && m & SIGN_TURN == 0
+        if spread && !apart && here & NUMBER_SIGNS == way[k] & NUMBER_SIGNS {
+            continue
+        }
+        if !same || apart || here & SIGN_LINE == 0 && here & SIGN_WIDE != way[k] & SIGN_WIDE {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether no letter and no figure is joined to what begins at `i`, or ends before it: a sign, a blank or another day is nothing joined.
+pub fn TextLetters.is_free_at(l: TextLetters, i: u64) -> bool {
+    if i == 0 || i >= l.codes.len() || l.codes[i] == 0 || l.codes[i - 1] == 0 {
+        return true
+    }
+    l.starts[i] && !l.is_joint(i) && !(l.is_near(i) && l.signs_at(i) & ~LETTER_IS_LARGE == 0)
+}
+
+/// Whether no other figure stands right before the one at `i`, with a sign between them or without.
+pub fn TextLetters.is_clean_at(l: TextLetters, i: u64) -> bool {
+    i == 0 || i >= l.codes.len() || !is_figure(l.codes[i]) || !is_figure(l.codes[i - 1]) || !l.is_near(i)
 }
 
 /// Whether some figures of a page are parted as those of a short number or an amount can be: `12.50` is neither `12 | 50` in two cells nor `1250`.
@@ -967,6 +1033,49 @@ pub fn TextLetters.is_joined_at(l: TextLetters, i: u64) -> bool {
     commas < 2 || thousands && since == 3
 }
 
+/// Whether a semicolon between two words parts two entries of a list, each with a comma of its own: `Vexmoor, Laura; Vexmoor, Peter` has one Laura Vexmoor and no
+/// second one.
+@inline(never)
+pub fn TextLetters.is_of_two_entries(l: TextLetters, i: u64, to: u64) -> bool {
+    if l.semis.len() == 0 || i == 0 || to >= l.codes.len() || l.codes[i - 1] == 0 || !(for k in l.semis { if k.to_u64() > i && k.to_u64() < to { break true } } else { false }) {
+        return false
+    }
+    for k in [i, to] {
+        if l.signs_at(k) & SIGN_COMMA == 0 || l.semis.contains(k.to_u32()) {
+            return false
+        }
+    }
+    l.is_large_at(l.word_before(i)) && l.is_large_at(to) && !is_figure(l.codes[to]) && !is_figure(l.codes[i - 1])
+}
+
+/// A number with as many figures is nobody else's when it is put together from several, as in the boxes of a form; one with fewer can be.
+const WHOLE_NUMBER: u64 = 9
+
+/// Whether some figures are the end of one number and the beginning of another, or stand in two lines without a sign between.
+@inline(never)
+priv fn TextLetters.is_joined_of_others(l: TextLetters, i: u64, to: u64, ways: Vec<Vec<u16>>) -> bool {
+    let spread = for k in i + 1..to {
+        if l.is_near(k) {
+            break false
+        }
+    } else {
+        true
+    }
+    if spread {
+        // each figure by itself, in boxes or one below the other
+        return false
+    }
+    let within = !l.starts[i] || to < l.codes.len() && !l.starts[to]
+    for k in i + 1..to {
+        let m = l.signs_at(k)
+        if within && (m & SIGN_APART != 0 && !l.is_joint(k)) || m & SIGN_LINE != 0 && m & NUMBER_SIGNS == 0 && !(for w in ways { if k - i < w.len() && w[k - i] & NUMBER_SIGNS == 0 && w[k - i] & SIGN_APART != 0 { break true } } else { false }) {
+            // but `12 34` at the end of a line and `56 78` below it are parted as the list parts them
+            return true
+        }
+    }
+    false
+}
+
 priv fn same_figures(codes: Vec<u32>, i: u64, letters: Vec<u32>) -> bool {
     for k in 0..letters.len() {
         if codes[i + k] != letters[k] {
@@ -1028,9 +1137,49 @@ pub fn Wanted.note_covered(w: Wanted, page: PageContent, orders: PageOrders, gon
 /// The same, or with `inside` those places where one stands in a longer word.
 @inline(never)
 pub fn Wanted.each_place(w: Wanted, l: TextLetters, inside: bool, each: (u64, u64, u64) -> ()) {
-    w.each_given(l, inside, each)
+    if inside || w.dates.len() == 0 {
+        w.each_given(l, inside, each)
+    } else {
+        // a day that stands as the list writes it was found so already
+        let places: Vec<(u64, u64, u64)> = []
+        let known: Map<u64, bool> = []
+        let days = w.days_in(l)
+        w.each_given(l, inside) { from, to, which =>
+            if !l.raw && w.dates.len() > 0 && w.how_day_stands(l, days, from, to, which) != DAY_STANDS {
+                return
+            }
+            known.insert(from << 32 | to, true)
+            places.push((from, to, which))
+        }
+        w.match_days(l, days) { from, to, day, sure =>
+            if sure && !known.contains(from << 32 | to) {
+                places.push((from, to, day.text.to_u64()))
+            }
+        }
+        for one in places {
+            each(one.0, one.1, one.2)
+        }
+    }
     if !inside && w.people.len() > 0 {
         w.each_person(l, each)
+    }
+}
+
+/// Calls `each` with every day of the list whose figures stand on a page in a way that can be chance.
+@inline(never)
+pub fn Wanted.each_doubtful_day(w: Wanted, l: TextLetters, each: (u64) -> ()) {
+    if w.dates.len() == 0 || l.raw {
+        return
+    }
+    let days = w.days_in(l)
+    w.each_given(l, false) { from, to, which =>
+        if w.how_day_stands(l, days, from, to, which) == DAY_IN_DOUBT {
+            for d in w.dates {
+                if d.text.to_u64() == which {
+                    each(d.source.to_u64())
+                }
+            }
+        }
     }
 }
 
@@ -1075,6 +1224,9 @@ priv fn Wanted.each_given(w: Wanted, l: TextLetters, inside: bool, each: (u64, u
                 } else {
                     true
                 }
+                if same && !plain && !t.strict && t.ways.len() > 0 && t.letters.len() < WHOLE_NUMBER && !w.is_day_text(index.to_u64()) && l.is_joined_of_others(i, to, t.ways) {
+                    continue
+                }
                 // the last part of a syllable of Korean makes another one of it
                 if same && !whole && to < n && l.codes[to] >= 0x1161 && l.codes[to] <= 0x11ff {
                     continue
@@ -1082,7 +1234,10 @@ priv fn Wanted.each_given(w: Wanted, l: TextLetters, inside: bool, each: (u64, u
                 if same && !plain && t.strict && !(for w in t.ways { if l.is_parted_as(i, w) { break true } } else { false }) {
                     continue
                 }
-                if same && whole && !inside && w.name_forms.contains(index) && (!t.turned && (l.is_of_another(i, to) || l.has_comma_and_line(i, to)) || l.is_over_piece(i, to)) {
+                if same && whole && !inside && w.name_forms.contains(index) && (!t.turned && (l.is_of_another(i, to) || l.has_comma_and_line(i, to)) || l.is_over_piece(i, to) || l.is_of_two_entries(i, to)) {
+                    continue
+                }
+                if same && whole && !inside && t.turned && w.is_end_of_other(l, i, index) {
                     continue
                 }
                 if same && whole && !inside && w.half_forms.lookup(index) is .Some(who) && w.is_half_of_other(w.people[who.to_u64()], l, i, to) {
@@ -1197,6 +1352,9 @@ pub fn Wanted.each_cut(w: Wanted, page: PageContent, order: Vec<u32>, l: TextLet
         }
         let .Some(list) = w.starts.get_view(beginning(l.codes.view_of(), i, 3)) else { continue }
         for index in list {
+            if w.is_end_of_other(l, i, index) {
+                continue
+            }
             let t = w.texts[index.to_u64()]
             let p: u64 = 3
             while p < t.letters.len() && i + p < n && l.codes[i + p] == t.letters[p] {
@@ -1210,7 +1368,7 @@ pub fn Wanted.each_cut(w: Wanted, page: PageContent, order: Vec<u32>, l: TextLet
             while p >= LEAST_CUT && p < t.letters.len() {
                 // `30,000` is no `300,000` that was cut off, but another number, and neither is `15,450` the beginning of
                 // `1545-0074`, or `5/31/202` that of `5/31/2024` where a 6 follows
-                if (t.ways.len() == 0 || (!l.is_joined_at(i) || begins_string(page, order, l.owners[i].to_u64())) && !l.is_joined_at(i + p) && t.has_way(l, i, 0, p)) && t.borders.len() == t.letters.len() && !t.borders[p] && (t.is_more_than_a_word(p) || t.is_more_than_a_word(t.letters.len())) && (i + p == n || l.starts[i + p]) && ends_string(page, order, l.owners[i + p - 1].to_u64()) && !(w.apart && has_letter_behind(page, order, l.owners[i + p - 1].to_u64())) {
+                if (t.ways.len() == 0 || (!l.is_joined_at(i) || begins_string(page, order, l.owners[i].to_u64())) && !l.is_joined_at(i + p) && t.has_way(l, i, 0, p)) && t.borders.len() == t.letters.len() && !t.borders[p] && (t.is_more_than_a_word(p) || t.is_more_than_a_word(t.letters.len())) && (i + p == n || l.starts[i + p]) && ends_string(page, order, l.owners[i + p - 1].to_u64()) && !l.is_joint(i + p) && !(w.apart && has_letter_behind(page, order, l.owners[i + p - 1].to_u64())) {
                     // of an amount that can be another one as well: a person has to look
                     each(i, i + p, index.to_u64(), !t.strict && t.is_more_than_a_word(p) && p.to_f64() >= CUT_SHARE * t.letters.len().to_f64())
                     break
@@ -1434,6 +1592,23 @@ pub fn PageOrders.read(mut o: PageOrders, page: PageContent) {
         o.join_unknown(k, mut l)
         o.part_at_rules(page, list, mut l)
         o.letters.push(l)
+    }
+    // where a blank is wide one order has `Section` right before `4-15-13` and another has the figures in a cell of their own
+    let coded: Map<u32, bool> = []
+    for k in 0..o.letters.len() {
+        for i in o.letters[k].figures_of_no_day() {
+            coded.insert(o.lists[k][o.letters[k].owners[i].to_u64()], true)
+        }
+    }
+    if coded.len() == 0 {
+        return
+    }
+    for k in 0..o.letters.len() {
+        for i in 0..o.letters[k].codes.len() {
+            if is_figure(o.letters[k].codes[i]) && coded.contains(o.lists[k][o.letters[k].owners[i].to_u64()]) {
+                o.letters[k].coded.push(i.to_u32())
+            }
+        }
     }
 }
 
@@ -3076,7 +3251,7 @@ const END_LINES: u64 = 9
 const MOST_SKIPPED: u64 = 3
 
 pub fn TextLetters.again(l: TextLetters) -> TextLetters {
-    TextLetters { codes: l.codes.clone(), owners: l.owners.clone(), starts: l.starts.clone(), marks: l.marks.clone(), nears: l.nears.clone(), overs: l.overs.clone() }
+    TextLetters { codes: l.codes.clone(), owners: l.owners.clone(), starts: l.starts.clone(), marks: l.marks.clone(), nears: l.nears.clone(), overs: l.overs.clone(), semis: l.semis.clone(), semi: l.semi, coded: l.coded.clone() }
 }
 
 /// Adds another reading of the same page.
@@ -3330,9 +3505,11 @@ pub fn TextLetters.append(mut l: TextLetters, line: TextLetters) {
         // with what stood behind the last letter, such as the comma of `Vexmoor,`
         l.signs = own | (if k == 0 && l.codes.len() > 0 { l.signs | SIGN_APART | SIGN_WIDE | SIGN_TURN | SIGN_LINE } else { 0 })
         l.near = k > 0 && line.is_near(k)
+        l.semi = l.semi && k == 0 || line.semis.contains(k.to_u32())
         l.push(line.codes[k], line.owners[k], line.starts[k] || k == 0)
     }
     l.signs = line.signs
+    l.semi = line.semi
 }
 
 /// Whether two lines are of different sizes, or further from each other than the lines of one text.

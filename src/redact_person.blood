@@ -45,6 +45,8 @@ pub struct Person {
     present: bool = false
     /// Of a name with a hyphen that was read as two: all its words. A half of it that another word is joined to is none of it.
     halves: Vec<Vec<u32>> = []
+    /// Only some words of a line that can be a name: it is told and never taken.
+    unsure: bool = false
 }
 
 /// Words with which forms ask for the parts of a name; one of the first ones has to be there.
@@ -79,6 +81,37 @@ pub fn TextLetters.word_before(l: TextLetters, i: u64) -> u64 {
     let a = i - 1
     while a > 0 && !l.begins_word(a) {
         a -= 1
+    }
+    a
+}
+
+/// Whether a word goes on at a letter with which another string of the page begins, as kerning parts `J` from `uly`: nothing stands between the two, not even a gap.
+pub fn TextLetters.is_joint(l: TextLetters, i: u64) -> bool {
+    if i == 0 || i >= l.codes.len() || !l.is_near(i) || l.signs_at(i) & ~(LETTER_IS_LARGE | SIGN_APART) != 0 {
+        return false
+    }
+    let (a, b) = (l.codes[i - 1], l.codes[i])
+    // in scripts without blanks every letter begins a word
+    a != 0 && b != 0 && a < 0x530 && b < 0x530 && is_figure(a) == is_figure(b) && !(l.is_large_at(i) && !l.is_large_at(i - 1) && !is_figure(b))
+}
+
+/// The same as `begins_word`, `word_end` and `word_before`, over the ends of strings within a word.
+pub fn TextLetters.begins_whole(l: TextLetters, i: u64) -> bool {
+    l.begins_word(i) && !l.is_joint(i)
+}
+
+pub fn TextLetters.whole_end(l: TextLetters, i: u64) -> u64 {
+    let e = l.word_end(i)
+    while e < l.codes.len() && l.is_joint(e) {
+        e = l.word_end(e)
+    }
+    e
+}
+
+pub fn TextLetters.whole_before(l: TextLetters, i: u64) -> u64 {
+    let a = l.word_before(i)
+    while a > 0 && l.is_joint(a) {
+        a = l.word_before(a)
     }
     a
 }
@@ -430,7 +463,7 @@ pub fn Wanted.near_taken(w: Wanted, page: PageContent, orders: PageOrders, gone:
 @inline(never)
 pub fn Wanted.doubts_on(w: Wanted, page: PageContent, orders: PageOrders) -> Vec<(u8, u32)> {
     let out: Vec<(u8, u32)> = []
-    if w.people.len() + w.dense_names.len() == 0 || page.chars.len() == 0 {
+    if w.people.len() + w.dense_names.len() + w.dates.len() == 0 || page.chars.len() == 0 {
         return out
     }
     let l = TextLetters {}
@@ -508,6 +541,16 @@ pub fn Wanted.doubts_in(w: Wanted, l: TextLetters) -> Vec<(u8, u32)> {
             out.push((DOUBT_NEAR, source))
         }
     }
+    w.each_doubtful_day(l) { source =>
+        if !(for d in out { if d.0 == DOUBT_DATE && d.1.to_u64() == source { break true } } else { false }) {
+            out.push((DOUBT_DATE, source.to_u32()))
+        }
+    }
+    w.each_date(l) { _from, _to, day, sure =>
+        if !sure && !(for d in out { if d.0 == DOUBT_DATE && d.1 == day.source { break true } } else { false }) {
+            out.push((DOUBT_DATE, day.source))
+        }
+    }
     out
 }
 
@@ -536,7 +579,8 @@ pub fn Wanted.add_person(mut w: Wanted, one: ListedName, source: u32, text: u32,
     for word in one.halves {
         person.halves.push(folded_letters(std.bytes.of_str(word).view_of()))
     }
-    if one.halves.len() > 0 && !one.last.contains(" ") {
+    person.unsure = one.unsure
+    if one.halves.len() > 0 && !one.last.contains(" ") && !one.unsure {
         // `Anna Jones` of Anna Smith-Jones
         for f in [text, turned] {
             w.half_forms.insert(f, who)
@@ -622,7 +666,9 @@ pub fn Wanted.add_person(mut w: Wanted, one: ListedName, source: u32, text: u32,
         }
     }
     w.add_words(person, who)
-    w.plain_names.insert(text, true)
+    if !one.unsure {
+        w.plain_names.insert(text, true)
+    }
     for f in forms {
         w.name_forms.insert(f, true)
     }
@@ -745,6 +791,10 @@ pub fn ListedName.with_surname_first(n: ListedName, all: bool) -> str {
 pub fn Wanted.add_listed(mut w: Wanted, l: ListedText, source: u64, word: str, keep: u64, mut added: Vec<str>, mut others: Vec<str>) -> Vec<u64> {
     let out: Vec<u64> = []
     for p in l.people {
+        if p.unsure {
+            w.add_person(p, source.to_u32(), source.to_u32(), source.to_u32(), l.reversed, [])
+            continue
+        }
         // `Anna Jones` of Anna Smith-Jones can stand in a paper as a part of somebody else, so its letters by themselves are no proof that something was left
         let half: Vec<str> = []
         let is_half = p.halves.len() > 0 && !p.last.contains(" ")
@@ -778,12 +828,13 @@ pub fn Wanted.add_listed(mut w: Wanted, l: ListedText, source: u64, word: str, k
     for t in l.numbers {
         out.push(w.add_form(t, false, l.reversed, source, word, keep, mut added))
     }
+    out.append_move(w.add_dates(l, source, word, keep, mut added))
     out
 }
 
 /// Adds one form of a name, or finds it among the texts.
 @inline(never)
-priv fn Wanted.add_form(mut w: Wanted, form: str, turned: bool, reversed: bool, source: u64, word: str, keep: u64, mut added: Vec<str>) -> u64 {
+pub fn Wanted.add_form(mut w: Wanted, form: str, turned: bool, reversed: bool, source: u64, word: str, keep: u64, mut added: Vec<str>) -> u64 {
     if w.place_of(form) is .Some(known) {
         // the given text itself, which has the surname first
         if turned && reversed && known == source {
