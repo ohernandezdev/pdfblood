@@ -406,18 +406,41 @@ pub fn page_notes(page: PageContent) -> Vec<PageNote> {
     out
 }
 
-/// Whether a page has pictures and no text: `inspect` calls it a scan. Without a word its output would look like that of a blank page.
-priv fn is_unread_picture(page: PageContent) -> bool {
-    if page.failed is .Some(_) || page.images.len() == 0 || has_text(page) {
-        return false
+/// A stamp, a page number or the line of a fax over a scan has fewer characters than this.
+const FEW_CHARACTERS: u64 = 100
+
+/// What to say of a page, or of the part of it in `box`, that is a picture. Without a word its output would look like that of
+/// a blank page, or like all that the page holds.
+priv fn picture_note(mut doc: Document, page: PageContent, dict: u32, box: Box4) -> Option<PageNote> {
+    if page.failed is .Some(_) || page.images.len() == 0 {
+        return .None
+    }
+    let letters: u64 = 0
+    for c in page.chars {
+        if !is_blank(page.text.view_of()[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()]) {
+            letters += 1
+            if letters >= FEW_CHARACTERS {
+                return .None
+            }
+        }
     }
     let cells: Vec<bool> = Vec.filled(4096, false)
-    image_coverage(page.images, page.geometry.box, mut cells) >= LISTED_SHARE
-}
-
-priv fn unread_note() -> PageNote {
-    let text: str = "a picture without text: nothing of it is in the output, look at the page itself"
-    PageNote { kind: "note", one: text.clone(), many: text }
+    let covered = image_coverage(page.images, box, mut cells)
+    if letters == 0 && covered >= LISTED_SHARE {
+        let text: str = "a picture without text: nothing of it is in the output, look at the page itself"
+        return .Some(PageNote { kind: "note", one: text.clone(), many: text })
+    }
+    if covered < 0.5 {
+        return .None
+    }
+    // a good text layer says what the picture under it holds
+    for area in inspect_page(mut doc, page, dict, false).areas {
+        if area.reason == REASON_PICTURE {
+            let text: str = "almost all a picture: only the few words over it are in the output, look at the page itself"
+            return .Some(PageNote { kind: "note", one: text.clone(), many: text })
+        }
+    }
+    .None
 }
 
 /// What one page gives: its content in the chosen format and its error.
@@ -443,17 +466,17 @@ priv fn page_output(mut doc: Document, mut store: FontStore, tree: PageTree, mut
             for note in change_notes(changes) {
                 said.add(number, note)
             }
-            // nothing but the quotes of an empty text: read once more to tell a picture from a blank page
-            if content.len() <= 2 && is_unread_picture(read_page(mut doc, mut store, info)) {
-                said.add(number, unread_note())
+            // next to nothing: read once more to tell a picture from a blank page
+            if content.len() < 8 * FEW_CHARACTERS {
+                let again = read_page(mut doc, mut store, info)
+                if picture_note(mut doc, again, info.dict, again.geometry.box) is .Some(n) {
+                    said.add(number, n)
+                }
             }
             return PageOutput { content, has_content: true, error: .None, continues: .None }
         }
     }
     let page = read_page(mut doc, mut store, info)
-    if (o.command == COMMAND_TEXT || o.command == COMMAND_WORDS || o.command == COMMAND_TABLES || o.command == COMMAND_MARKDOWN) && is_unread_picture(page) {
-        said.add(number, unread_note())
-    }
     if (o.command == COMMAND_TEXT || o.command == COMMAND_TABLES || o.command == COMMAND_MARKDOWN) && (o.rules.has(RULE_COLUMNS) || o.rules.has(RULE_AUTO)) {
         weigh_page(mut doc, mut page)
     }
@@ -471,6 +494,11 @@ priv fn page_output(mut doc: Document, mut store: FontStore, tree: PageTree, mut
                 box = crop
             }
             .Err(e) => crop_error = .Some(PdfError.new(e.code, e.message))
+        }
+    }
+    if o.command == COMMAND_TEXT || o.command == COMMAND_WORDS || o.command == COMMAND_TABLES || o.command == COMMAND_MARKDOWN {
+        if picture_note(mut doc, page, info.dict, box) is .Some(n) {
+            said.add(number, n)
         }
     }
     let produce = page.failed is .None && crop_error is .None

@@ -230,6 +230,14 @@ def main() -> None:
         code, out, err = run(*command, only, blank, two)
         check(f"{command} has one line for a file", code == 0 and err.count(said) == 1 and "read-only-scan.pdf: pages 1-2: " in err, err)
         check(f"{command} says nothing of a blank page", run(*command, blank)[2] == "", run(*command, blank))
+    stamped = write("read-stamped.pdf", pdf([
+        b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 400] >>",
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /I 5 0 R >> /Font << /F1 6 0 R >> >> >>",
+        stream(b"q 600 0 0 340 0 60 cm /I Do Q BT /F1 9 Tf 20 20 Td (Scanned with a telephone, page 7) Tj ET"), image, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]))
+    for command in ("text", "words", "markdown", "tables"):
+        code, out, err = run(command, stamped)
+        check(f"{command} names a scan with a stamp", code == 0 and err.startswith("pdfblood: note: page 1: almost all a picture: only the few words over it") and err.count("\n") == 1, err)
+        check(f"{command} looks at the part that is asked for", said in run(command, stamped, "--crop", "0,0,600,300")[2] and run(command, stamped, "--crop", "0,345,600,400")[2] == "", (run(command, stamped, "--crop", "0,0,600,300"), run(command, stamped, "--crop", "0,345,600,400")))
     for command in ("info", "inspect", "links", "chars"):
         check(f"{command} is as before", said not in run(command, scan)[2], run(command, scan))
 
@@ -319,6 +327,7 @@ def main() -> None:
     bad = write("read-bad.pdf", document([text_page(b"fine"), stream(b"not zlib at all", b"/Filter /FlateDecode ")]))
     code, out, err = run("read", bad)
     check("damaged page", code == 6 and "fine" in out and re.search(r"^<!-- page 2: .*could not be read", out, re.M) and re.search("^try: ", err, re.M) and "<!--" not in err, (code, out, err))
+    check("no match names a damaged page", "may have the words" in run("read", bad, "--find", "zzz")[1] or "NOTHING HAS" in run("read", bad, "--find", "zzz")[1], run("read", bad, "--find", "zzz"))
     check("damaged page when searching", run("read", bad, "--find", "zzz")[0] == 6, "find")
     # an agent may keep 10,000 characters of a command that ends with another status than 0, and cut out the middle
     hurt = write("read-hurt.pdf", document([tall(b"Hurt %d" % i, 34) for i in range(1, 60)]) + b"\n999 0 obj\n<< /A (cut")
