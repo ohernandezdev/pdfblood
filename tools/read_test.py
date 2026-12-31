@@ -129,6 +129,14 @@ def main() -> None:
         check(f"a table with a head of its own keeps it: {name}", f"| {' | '.join(cells)} |" in out and "Headcount" not in out and "seems to go on" not in out, out)
     out = turned("no-head", "", "")
     check("a row of data is not shown as a head", "Split0" not in out.split("<!-- page")[1] or "lines with" not in out, out)
+    out = run("read", str(WORK / "words.pdf"), "--find", "Split3")[1]
+    check("a match in a table is its row and the head, not the page", "Split2" not in out and "| Place | Sold | Left |\n| --- | --- | --- |\n| Split3 | 4,100 | 603 |" in out, out)
+    run("from-html", write("beside.html", b"<title>t</title><p>The kiln is new.<p>Second words.<table border=1><tr><th>What<th>Number<tr><td>Kiln<td>7<tr><td>Tile<td>9</table>"), "-o", str(WORK / "beside.pdf"), "--force")
+    check("with one in the text too the page is whole", "Second words" in run("read", str(WORK / "beside.pdf"), "--find", "kiln")[1] and "Tile" in run("read", str(WORK / "beside.pdf"), "--find", "kiln")[1])
+    wide = "".join(f"<th>Head{n}" for n in range(14)), "".join(f"<td>value{n}" for n in range(14))
+    run("from-html", write("wide.html", f"<title>t</title><style>@page {{ size: A3 landscape }}</style><table border=1><tr>{wide[0]}<tr>{wide[1]}<tr>{wide[1].replace('value', 'other')}</table>".encode()), "-o", str(WORK / "wide.pdf"), "--force")
+    out = run("read", str(WORK / "wide.pdf"), "--find", "value13")[1]
+    check("a row is not cut", "| value0 |" in out and "\u2026" not in out, out)
     many = "".join(f"<tr><td>Zagreb{n}<td>{n % 9 + 1},100<td>{600 + n}" for n in range(200))
     run("from-html", write("no-head.html", f"<title>t</title><style>@page {{ size: A5 }} td {{ border: 1px solid }}</style><table>{many}</table>".encode()), "-o", str(WORK / "no-head.pdf"), "--force")
     out = run("read", str(WORK / "no-head.pdf"), "--find", "Zagreb77|Zagreb155", "--max-bytes", "1500")[1]

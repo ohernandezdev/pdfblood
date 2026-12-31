@@ -158,7 +158,7 @@ each page, and at most 25,000 bytes (`--max-bytes` changes that; 0 is no limit).
 outline by page, the first pages, and the exact command that prints the following ones.
 
 `--find` looks for words, in any case and with or without accents; `'a|b'` finds either. It prints the lines that hold
-them with their pages, and the pages that say most about them whole when they are short. It looks at the words that a reader sees, not at the
+them with their pages, and the pages that say most about them whole when they are short, unless all matches of a page are rows of tables. It looks at the words that a reader sees, not at the
 targets of links, and the lines are given without them; [links](#links) has these. When no line has the words as
 given, the closest lines are shown and said to be that. A row of a table comes with the head of the table above it. When the table
 seems to have begun on an earlier page, that is said, and its first row there is shown. A first row with amounts or dates like the row under it is taken for data, and not shown as a head. Matches in text that cannot be seen on the page are counted, not shown.

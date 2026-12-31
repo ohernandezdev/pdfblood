@@ -29,7 +29,7 @@ const MAX_OUTLINE_ENTRIES: u64 = 50000
 const PAGE_LIST_BYTES: u64 = 200
 /// A match is shown with this much of its line on each side.
 const AROUND_MATCH: u64 = 120
-/// The head of a table over its rows with matches is cut here.
+/// The head of a table over its rows with matches is cut here, and a row up to this size is shown whole.
 const TABLE_HEAD_BYTES: u64 = 600
 /// Words compared one by one when no phrase is found: enough for a sentence, and it bounds the work.
 const MAX_SEARCH_WORDS: u64 = 20
@@ -663,8 +663,9 @@ priv struct Matches {
 /// next, and one more exchange costs an agent about as much as 2,000 tokens.
 const WHOLE_PAGES_BYTES: u64 = 8000
 
-/// Adds a page: its lines with matches, and the page itself if it is among the best.
-priv fn Matches.add(mut m: Matches, found: PageMatches, score: u64, whole: PageBlock, limit: u64) {
+/// Adds a page: its lines with matches, and the page itself if it is among the best. Of a page with matches in tables only the
+/// rows say all, with the head over them: among the other rows of the page a reader easily takes the wrong one.
+priv fn Matches.add(mut m: Matches, found: PageMatches, score: u64, whole: PageBlock, rows_only: bool, limit: u64) {
     m.kept += found.lines.len()
     m.pages.push(PageMatches { page: found.page, count: found.count, lines: if m.kept > 2 * limit + WHOLE_PAGES_BYTES { [] } else { found.lines.clone() } })
     if score > m.top {
@@ -675,7 +676,9 @@ priv fn Matches.add(mut m: Matches, found: PageMatches, score: u64, whole: PageB
     }
     if score == m.top && !m.too_many {
         m.full_bytes += whole.text.len()
-        if m.full_bytes > std.num.min(WHOLE_PAGES_BYTES, limit / 2) {
+        if rows_only {
+            m.full_bytes -= whole.text.len()
+        } else if m.full_bytes > std.num.min(WHOLE_PAGES_BYTES, limit / 2) {
             // nothing says which of them are better
             m.too_many = true
             m.full.clear()
@@ -752,8 +755,10 @@ priv fn place_of(text: [u8], what: [u8], from: u64) -> Option<u64> {
 
 /// Appends a match with some of its line on each side, after a mark for the page; returns where the part shown ends.
 priv fn push_match(mut out: Vec<u8>, page: u64, line: [u8], first: u64, end: u64) -> u64 {
-    let from = if first > AROUND_MATCH { whole_before(line, first - AROUND_MATCH) } else { 0 }
-    let to = whole_before(line, end + AROUND_MATCH)
+    // cells that are cut off no longer stand under their heads
+    let row = line.len() > 0 && line[0] == '|' && line.len() <= TABLE_HEAD_BYTES
+    let from = if !row && first > AROUND_MATCH { whole_before(line, first - AROUND_MATCH) } else { 0 }
+    let to = if row { line.len() } else { whole_before(line, end + AROUND_MATCH) }
     if out.len() == 0 {
         push_text(mut out, note("page $page, lines with matches"))
     }
@@ -1030,6 +1035,9 @@ priv fn Search.page(mut s: Search, page: ReadPage, number: u64, began: Option<Ta
     // the tables whose heads stand over their matches already, by number from 1
     let exact_head: u64 = 0
     let loose_head: u64 = 0
+    // whether there is a match outside of tables, or in a first row
+    let exact_outside = false
+    let loose_outside = false
     let exact = PageMatches { page: number, count: 0, lines: [] }
     let loose = PageMatches { page: number, count: 0, lines: [] }
     let here: Vec<bool> = Vec.filled(s.phrases.len(), false)
@@ -1073,6 +1081,7 @@ priv fn Search.page(mut s: Search, page: ReadPage, number: u64, began: Option<Ta
             }
             known = true
             let .Some(found) = first else { break }
+            exact_outside = exact_outside || !headed
             if headed && exact_head != table {
                 push_head_of(mut exact.lines, number, text, heads[table - 1], if table == 1 { began } else { .None })
                 exact_head = table
@@ -1107,7 +1116,9 @@ priv fn Search.page(mut s: Search, page: ReadPage, number: u64, began: Option<Ta
             s.loose = Matches {}
             loose = PageMatches { page: number, count: 0, lines: [] }
             loose_head = 0
+            loose_outside = false
         }
+        loose_outside = loose_outside || !headed
         if headed && loose_head != table {
             push_head_of(mut loose.lines, number, text, heads[table - 1], if table == 1 { began } else { .None })
             loose_head = table
@@ -1139,9 +1150,9 @@ priv fn Search.page(mut s: Search, page: ReadPage, number: u64, began: Option<Ta
                 s.met[n] = true
             }
         }
-        s.exact.add(exact, score, whole, s.limit)
+        s.exact.add(exact, score, whole, !exact_outside, s.limit)
     } else {
-        s.loose.add(loose, 1, whole, s.limit)
+        s.loose.add(loose, 1, whole, !loose_outside, s.limit)
     }
 }
 
