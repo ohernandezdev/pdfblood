@@ -221,9 +221,9 @@ let failed = 0
 {
   // Every command that the program has, asked of the module itself: it does what the program does, or it refuses and gives nothing. A
   // command that is new in the program is refused until the list in src/wasm.blood has it, and then it belongs into RUNS.
-  const RUNS = 'read text words tables chars markdown links inspect info images merge split rotate pages form compress tag from-html'.split(' ')
-  const OPTIONS = { merge: ['-o', '/out/b.pdf'], split: ['-o', '/out'], images: ['-o', '/out'], rotate: ['--by', '90', '-o', '/out/b.pdf'], pages: ['--keep', '1', '-o', '/out/b.pdf'], compress: ['-o', '/out/b.pdf'], tag: ['-o', '/out/b.pdf'], 'from-html': ['-o', '/out/b.pdf'] }
-  const refused = { redact: ['--text', 'Invoice', '-o', '/out/b.pdf'], pii: ['--json'], encrypt: ['-o', '/out/b.pdf'], decrypt: ['-o', '/out/b.pdf'] }
+  const RUNS = 'read text words tables chars markdown links inspect info images merge split rotate pages form compress from-html'.split(' ')
+  const OPTIONS = { merge: ['-o', '/out/b.pdf'], split: ['-o', '/out'], images: ['-o', '/out'], rotate: ['--by', '90', '-o', '/out/b.pdf'], pages: ['--keep', '1', '-o', '/out/b.pdf'], compress: ['-o', '/out/b.pdf'], 'from-html': ['-o', '/out/b.pdf'] }
+  const refused = { redact: ['--text', 'Invoice', '-o', '/out/b.pdf'], pii: ['--json'], encrypt: ['-o', '/out/b.pdf'], decrypt: ['-o', '/out/b.pdf'], tag: ['-o', '/out/b.pdf'] }
   const script = execFileSync(process.env.PDFBLOOD_BINARY, ['completions', 'bash'], { encoding: 'utf8' })
   const commands = /words='(read [^']*)'/.exec(script)?.[1].split(' ') ?? []
   const module = await WebAssembly.compile(fs.readFileSync(path.join(wasm, 'pdfblood.wasm')))
@@ -251,8 +251,7 @@ let failed = 0
   for (const command of new Set([...commands, 'a-new-one', ''])) {
     const html = command === 'from-html'
     const got = ask([command, html ? '/in/a.html' : '/in/a.pdf', ...(OPTIONS[command] ?? refused[command] ?? [])], html ? '/in/a.html' : '/in/a.pdf', html ? '<p>x' : files['A3-invoice.pdf'])
-    // a page without a title or a language leaves something open: 6
-    if (RUNS.includes(command) ? got.status !== (command === 'tag' ? 6 : 0) : got.status === 0 || got.out !== '' || got.made !== 0 || !got.said.includes(`${command} is not part of the WebAssembly version`)) wrong.push(`${command}: status ${got.status}, ${got.made / 2} files, ${got.said}`)
+    if (RUNS.includes(command) ? got.status !== 0 : got.status === 0 || got.out !== '' || got.made !== 0 || !got.said.includes(`${command} is not part of the WebAssembly version`)) wrong.push(`${command}: status ${got.status}, ${got.made / 2} files, ${got.said}`)
   }
   const option = ask(['rotate', '/in/a.pdf', '--by', '90', '--new-one', '-o', '/out/b.pdf'], '/in/a.pdf', files['A3-invoice.pdf'])
   if (option.status === 0 || option.made !== 0 || !option.said.includes('--new-one of rotate is not part')) wrong.push(`an option that it does not know: ${option.status}, ${option.said}`)

@@ -1200,6 +1200,8 @@ pdfblood tag report.pdf -o tagged.pdf --answers open.json
 - Arabic, Hebrew and Persian are not ready. A file that is written from right to left by a twentieth or more is refused: with the letters in their order Edge reads Arabic right and Acrobat parts its words, with them as they were drawn it is
   the other way round, and nobody has listened to Hebrew. Where there is less of it, that is told.
 
+The module for browsers and Workers does not have it, and says so. The libraries for Python and Node.js have no function for it yet; the program that they bring along knows the command.
+
 Puts a structure into a PDF that has none, for screen readers and other programs: headings with their levels, paragraphs, lists, tables with their head cells, links,
 figures, fields of forms, and the order in which all of it is read. The numbers of the pages, lines and grounds are marked as decoration, and a running head from the second time on. It finds
 what [markdown](#markdown) finds. Marks are put between the operators of a page. An array of strings that holds text of several cells or paragraphs is ended between them, which draws the same. What one string holds stays together: a table of which each row is one string becomes a paragraph for each row, which is said with the page.
