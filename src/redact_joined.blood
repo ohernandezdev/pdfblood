@@ -282,6 +282,21 @@ pub struct OutsideRest {
 /// In `OutsideRest.places`: the text that is said for some letters of a page, and drawings that no page draws, such as those of a mask, a pattern or a hidden note.
 const NOT_SHOWN: u64 = 4
 
+/// Numbers of texts beside the pages that are not in the list of `file_texts`.
+const LABELS: u64 = 1_000_000_000
+
+/// The same for what no page shows.
+@inline(never)
+pub fn LineSpots.note_unseen(mut v: LineSpots, given: GivenLines, whole: Wanted, doubts: Vec<(u8, u32)>, lone: Vec<u32>, l: TextLetters) {
+    v.unseen += 1
+    for d in doubts {
+        v.note(given, whole, d.1.to_u64(), d.0, LineSpot { why: SPOT_FORM, line: 0, from: 0, to: 0, place: 4, text: 2 * LABELS + v.unseen }, l)
+    }
+    for source in lone {
+        v.note(given, whole, source.to_u64(), DOUBT_ALONE, LineSpot { why: DOUBT_ALONE, line: 0, from: 0, to: 0, place: 4, text: 2 * LABELS + v.unseen }, l)
+    }
+}
+
 /// Adds what can be somebody of the list in a text that no page shows.
 @inline(never)
 pub fn OutsideRest.add_unseen(mut o: OutsideRest, doubts: Vec<u32>, lone: Vec<u32>) {
@@ -299,7 +314,7 @@ pub fn OutsideRest.add_unseen(mut o: OutsideRest, doubts: Vec<u32>, lone: Vec<u3
 
 /// The same for what is said for the letters of a page, unless these say it too.
 @inline(never)
-pub fn OutsideRest.add_spoken(mut o: OutsideRest, whole: Wanted, page: PageContent, orders: PageOrders, info: PageRef) {
+pub fn OutsideRest.add_spoken(mut o: OutsideRest, whole: Wanted, page: PageContent, orders: PageOrders, info: PageRef, given: GivenLines, mut spots: LineSpots) {
     if page.spoken.len() == 0 {
         return
     }
@@ -310,7 +325,8 @@ pub fn OutsideRest.add_spoken(mut o: OutsideRest, whole: Wanted, page: PageConte
     for t in texts {
         l.clear()
         l.add(std.bytes.of_str(t.text).view_of(), 0)
-        let doubts: Vec<u32> = whole.doubts_in(l).map { d => d.1 }
+        let seen = whole.doubts_in(l)
+        let doubts: Vec<u32> = seen.map { d => d.1 }
         let lone: Vec<u32> = []
         whole.each_alone(l) { who, _from, _to, alone =>
             if alone {
@@ -327,12 +343,13 @@ pub fn OutsideRest.add_spoken(mut o: OutsideRest, whole: Wanted, page: PageConte
         }
         if !there {
             o.add_unseen(doubts, lone)
+            spots.note_unseen(given, whole, seen, lone, l)
         }
     }
 }
 
 /// Whether some letters stand in it one after the other.
-priv fn TextLetters.has_row(l: TextLetters, letters: Vec<u32>) -> bool {
+pub fn TextLetters.has_row(l: TextLetters, letters: Vec<u32>) -> bool {
     let n = letters.len()
     if n == 0 || n > l.codes.len() {
         return n == 0
@@ -346,7 +363,7 @@ priv fn TextLetters.has_row(l: TextLetters, letters: Vec<u32>) -> bool {
 }
 
 @inline(never)
-pub fn outside_rest(mut doc: Document, tree: PageTree, whole: Wanted, words: Wanted, joined: Vec<JoinedText>, mut all: bool) -> OutsideRest {
+pub fn outside_rest(mut doc: Document, tree: PageTree, whole: Wanted, words: Wanted, joined: Vec<JoinedText>, given: GivenLines, mut spots: LineSpots, mut all: bool) -> OutsideRest {
     let out = OutsideRest {}
     let labels: Map<str, bool> = []
     for j in joined {
@@ -358,6 +375,7 @@ pub fn outside_rest(mut doc: Document, tree: PageTree, whole: Wanted, words: Wan
             for d in whole.doubts_in(one) {
                 out.doubts.push(d.1)
                 out.places[3] = true
+                spots.note(given, whole, d.1.to_u64(), d.0, LineSpot { why: SPOT_FORM, line: 0, from: 0, to: 0, place: 3, text: LABELS + labels.len() }, one)
             }
         }
     }
@@ -370,7 +388,8 @@ pub fn outside_rest(mut doc: Document, tree: PageTree, whole: Wanted, words: Wan
     let named: Map<u32, bool> = []
     let before: str = ""
     let l = TextLetters {}
-    for t in texts.list {
+    for at in 0..texts.list.len() {
+        let t = texts.list[at]
         if t.place == IN_METADATA || t.text.len() > 1_000_000 {
             before = ""
             continue
@@ -379,14 +398,25 @@ pub fn outside_rest(mut doc: Document, tree: PageTree, whole: Wanted, words: Wan
         l.add(std.bytes.of_str(t.text).view_of(), 0)
         let (n, m, k) = (out.words, out.inside, out.halves)
         let doubts = out.doubts.len()
+        let place: u8 = if t.place == IN_BOOKMARK { 0 } else if t.place == IN_NOTE { 1 } else if t.place == IN_FIELD { 2 } else { 3 }
+        let own = LineSpot { why: SPOT_FORM, line: 0, from: 0, to: 0, place, text: at }
         for d in whole.doubts_in(l) {
             let who = d.1
             out.doubts.push(who)
+            spots.note(given, whole, who.to_u64(), d.0, own, l)
         }
+        // surnames, words and longer words, each noted when its search is through
+        let alones: Vec<u32> = []
+        let singles: Vec<u64> = []
+        let longer: Vec<u64> = []
+        let longer_words: Vec<u64> = []
         let lone = out.alone
         let there: Map<u64, bool> = []
         whole.each_alone(l) { who, from, to, alone =>
             out.alone += if alone { 1 } else { 0 }
+            if alone {
+                alones.push(whole.people[who].source)
+            }
             if alone && !named.contains(whole.people[who].source) {
                 named.insert(whole.people[who].source, true)
                 out.lone.push((DOUBT_ALONE, whole.people[who].source, 0))
@@ -399,19 +429,56 @@ pub fn outside_rest(mut doc: Document, tree: PageTree, whole: Wanted, words: Wan
             if !there.contains(from) {
                 out.words += 1
                 out.words_found.insert(letters_number(words.texts[which].letters.view_of()), true)
+                singles.push(letters_number(words.texts[which].letters.view_of()))
             }
         }
-        whole.each_place(l, true) { _from, _to, which => out.inside += if whole.texts[which].letters.len() >= 3 { 1 } else { 0 } }
-        words.each_place(l, true) { _from, _to, which => out.inside += if words.texts[which].letters.len() >= 4 { 1 } else { 0 } }
+        whole.each_place(l, true) { _from, _to, which =>
+            if whole.texts[which].letters.len() >= 3 {
+                out.inside += 1
+                longer.push(if whole.texts[which].form_of > 0 { whole.texts[which].form_of - 1 } else { which })
+            }
+        }
+        words.each_place(l, true) { _from, _to, which =>
+            if words.texts[which].letters.len() >= 4 {
+                out.inside += 1
+                longer_words.push(letters_number(words.texts[which].letters.view_of()))
+            }
+        }
+        for source in alones {
+            spots.note(given, whole, source.to_u64(), DOUBT_ALONE, LineSpot { why: DOUBT_ALONE, line: 0, from: 0, to: 0, place, text: at }, l)
+        }
+        for key in singles {
+            spots.note_word(given, key, LineSpot { why: SPOT_WORDS, line: 0, from: 0, to: 0, place, text: at })
+        }
+        for source in longer {
+            spots.note(given, whole, source, SPOT_LONGER, LineSpot { why: SPOT_LONGER, line: 0, from: 0, to: 0, place, text: at }, l)
+        }
+        for key in longer_words {
+            spots.note_word(given, key, LineSpot { why: SPOT_LONGER, line: 0, from: 0, to: 0, place, text: at })
+        }
         if before.len() > 0 && t.text.len() < 1000 && before.len() < 1000 {
             let pair = JoinedText { parts: [before.clone(), t.text.clone()], kind: JOINED_NOTE }
-            out.halves += if pair.says(whole) { 1 } else { 0 }
+            if pair.says(whole) {
+                out.halves += 1
+                let ends: Vec<(u32, u32)> = []
+                let both = pair.letters(mut ends)
+                let which: Vec<u64> = []
+                whole.each(both) { from, to, text =>
+                    if ends[both.owners[from].to_u64()].0 != ends[both.owners[to - 1].to_u64()].0 {
+                        which.push(if whole.texts[text].form_of > 0 { whole.texts[text].form_of - 1 } else { text })
+                    }
+                }
+                for source in which {
+                    spots.note(given, whole, source, SPOT_HALVES, LineSpot { why: SPOT_HALVES, line: 0, from: 0, to: 0, place, text: at }, both)
+                }
+            }
         }
         if out.words + out.inside + out.halves + out.alone + out.doubts.len() > n + m + k + lone + doubts {
-            out.places[if t.place == IN_BOOKMARK { 0 } else if t.place == IN_NOTE { 1 } else if t.place == IN_FIELD { 2 } else { 3 }] = true
+            out.places[place.to_u64()] = true
         }
         before = t.text.clone()
     }
+    spots.count_places(mut doc, tree, texts.list)
     out
 }
 

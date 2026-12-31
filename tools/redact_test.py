@@ -2321,6 +2321,19 @@ def test_places_to_look_at():
     said = "\n".join(got["notes"])
     check("look: its sentences are those of the notes", all(e["text"] in said for e in look), look)
     check("look: no value", not any(v in json.dumps(look) for v in ("Roe", "Jane", "Nobody")), look)
+    check("look: which word", [(e.get("places"), e["words"]) for e in alone] == [(None, [{"text": 2, "from": 5, "to": 8}]), ([1], [{"text": 2, "from": 5, "to": 8}])], look)
+    # an entry for each line and each kind of place, with the words that stand there and the number of the bookmark, note or field
+    given = ["Quelbeth, Zorina", "Tarn Osk, 219-09-9999", "P\u00e9rez, \u00c5sa", "Vexmoor, Ann"]
+    note = "<</Type/Annot/Subtype/Text/Rect[9 9 20 20]/Contents(%s)>>"
+    m = page_doc("BT /H 12 Tf 72 700 Td (Nothing of them is here.) Tj ET", catalog="/Outlines {marks}/AcroForm<</Fields[{f1} {f2}]/DR<</Font<</H {helv}>>>>/DA(/H 9 Tf)>>", more="/Annots[{f1} {n1} {n2} {f2}]")
+    m.add("marks", "<</Type/Outlines/First {one}/Last {two}/Count 3>>").add("one", "<</Title(The first part)/Parent {marks}/Dest[{page}/Fit]/Next {two}/First {below}/Last {below}/Count 1>>").add("below", "<</Title(Statement of Quelbeth)/Parent {one}/Dest[{page}/Fit]>>").add("two", "<</Title(Quelbeth and 5219 09 9999)/Parent {marks}/Dest[{page}/Fit]>>")
+    m.add("n1", note % "One word").add("n2", note % "for Mr. P\\351rez").add("f1", "<</Type/Annot/Subtype/Widget/FT/Tx/T(a)/V(none)/Rect[9 99 90 115]>>").add("f2", "<</Type/Annot/Subtype/Widget/FT/Tx/T(b)/V(Vexmoor)/Rect[9 129 90 145]>>")
+    m.write("look.pdf")
+    (WORK / "look.txt").write_text("\n".join(["", "  " + given[0] + " "] + given[1:]) + "\n")
+    r = redact("look: each line and place", "look.pdf", "look.out.pdf", "--text-file", "look.txt", "--json", status=6)
+    got = {(e["why"], e["in"], e["texts"][0]): ([given[w["text"] - 1][w["from"]:w["to"]] for w in e["words"]], e["places"], e["count"]) for e in json.loads(r.stdout)["look"] if e["why"] in ("alone", "form") and e["page"] is None}
+    check("look: each line and place, all", got == {("alone", "bookmark", 1): (["Quelbeth"], [2, 3], 2), ("form", "bookmark", 2): (["219-09-9999"], [3], 1), ("alone", "note", 3): (["P\u00e9rez"], [2], 1), ("alone", "field", 4): (["Vexmoor"], [2], 1)}, (got, r.stdout))
+    check("look: each line and place, no text of the file", not any(v in r.stdout.decode() for v in ("Quelbeth", "rez", "Statement", "5219")), r.stdout)
     # every reason of the program is one that the reference names
     root = pathlib.Path(ROOT)
     code = (root / "src/redact_run.blood").read_text()

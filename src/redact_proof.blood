@@ -343,6 +343,8 @@ pub struct ProofResult {
     /// The page, how many stand on it, and the boxes of the first of them.
     words_at: Vec<(u64, u64, Vec<Box4>)> = []
     inside_at: Vec<(u64, u64)> = []
+    /// Which words of the lines of the list these are.
+    spots: LineSpots = LineSpots {}
     /// Objects that nothing leads to.
     loose: Vec<u32> = []
 }
@@ -358,6 +360,8 @@ pub struct ProofTexts {
     whole: Wanted
     words: Wanted = Wanted {}
     net: ListNet = ListNet {}
+    /// The lines of the list, to say which words of them still stand somewhere.
+    given: GivenLines = GivenLines {}
     spelled: Wanted = Wanted {}
     bytes: ByteSearch = ByteSearch {}
     /// The same without those that count up, such as 123456789: the tables of a font are full of them.
@@ -937,6 +941,43 @@ priv fn box_of_letters(page: PageContent, letters: Vec<u32>) -> Box4 {
     out ?? Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
 }
 
+/// Notes which words of the list are meant by what is told of a page.
+@inline(never)
+priv fn ProofResult.note_page_spots(mut out: ProofResult, texts: ProofTexts, page: PageContent, orders: PageOrders, number: u64, doubted: Vec<(u8, u32)>, stood: u64, neared: u64, inside: bool) {
+    let l = TextLetters {}
+    orders.letters_of(page, 0, mut l)
+    for d in doubted {
+        out.spots.note(texts.given, texts.whole, d.1.to_u64(), d.0, LineSpot { why: d.0, line: 0, from: 0, to: 0, page: number }, l)
+    }
+    for k in stood..out.net.still.len() {
+        out.spots.note_line(texts.given, out.net.still[k].0.to_u64(), [], SPOT_STILL, LineSpot { why: SPOT_STILL, line: 0, from: 0, to: 0, page: number }, l)
+    }
+    for k in neared..out.net.near.len() {
+        out.spots.note_line(texts.given, out.net.near[k].0.to_u64(), [], SPOT_NET, LineSpot { why: SPOT_NET, line: 0, from: 0, to: 0, page: number }, l)
+    }
+    if inside {
+        let longer: Vec<u64> = []
+        texts.whole.each_place(l, true) { _from, _to, which =>
+            let t = texts.whole.texts[which]
+            if t.letters.len() >= 3 {
+                longer.push(if t.form_of > 0 { t.form_of - 1 } else { which })
+            }
+        }
+        let keys: Vec<u64> = []
+        texts.words.each_place(l, true) { _from, _to, which =>
+            if texts.words.texts[which].letters.len() >= 4 {
+                keys.push(letters_number(texts.words.texts[which].letters.view_of()))
+            }
+        }
+        for source in longer {
+            out.spots.note(texts.given, texts.whole, source, SPOT_LONGER, LineSpot { why: SPOT_LONGER, line: 0, from: 0, to: 0, page: number }, l)
+        }
+        for key in keys {
+            out.spots.note_word(texts.given, key, LineSpot { why: SPOT_LONGER, line: 0, from: 0, to: 0, page: number })
+        }
+    }
+}
+
 /// Searches a finished file; its bytes come back in `data`. `bare` are boxes in which nothing may stand, `marked` those of marks.
 pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageArea>, marked: Vec<PageArea>, covered: bool) -> ProofResult fails { PdfError } {
     let out = ProofResult {}
@@ -1021,6 +1062,8 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
         }
         for one in halves_here {
             out.halves_at.push((i + 1, one.0, one.1))
+            let t = texts.whole.texts[one.0.to_u64()]
+            out.spots.note(texts.given, texts.whole, if t.form_of > 0 { t.form_of - 1 } else { one.0.to_u64() }, SPOT_HALVES, LineSpot { why: SPOT_HALVES, line: 0, from: 0, to: 0, page: i + 1 }, TextLetters {})
         }
         for one in breaks.next_page(texts.whole, page, i, orders.texts, ends, marks) {
             if !(for d in out.doubts { if d.0 == DOUBT_HALVES && d.1 == one.source && d.2 == i + 1 { break true } } else { false }) {
@@ -1098,9 +1141,14 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
             out.inside_at.push((i + 1, inside))
             out.inside_on.push(i + 1)
         }
+        let (stood, neared) = (out.net.still.len(), out.net.near.len())
         texts.net.look(page, orders, i, mut out.net)
-        for d in texts.whole.doubts_on(page, orders) {
+        let doubted = texts.whole.doubts_on(page, orders)
+        for d in doubted {
             out.doubts.push((d.0, d.1, i + 1))
+        }
+        if doubted.len() > 0 || inside > 0 || out.net.still.len() > stood || out.net.near.len() > neared {
+            out.note_page_spots(texts, page, orders, i + 1, doubted, stood, neared, inside > 0)
         }
         if texts.spelled.texts.len() > 0 {
             let before: u32 = 0
@@ -1114,7 +1162,7 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
                 out.spelled_on.push(i + 1)
             }
         }
-        out.outside.add_spoken(texts.whole, page, orders, tree.pages[i])
+        out.outside.add_spoken(texts.whole, page, orders, tree.pages[i], texts.given, mut out.spots)
         for at in page.forms_drawn {
             drawn.insert(at, true)
         }
@@ -1125,6 +1173,8 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
             out.alone += places.len()
             out.alone_on.push(i + 1)
             let known: Map<u32, bool> = []
+            let letters = TextLetters {}
+            orders.letters_of(page, 0, mut letters)
             for one in places {
                 if out.alone_at.len() < MOST_LOOKED {
                     out.alone_at.push((i + 1, one.1, box_of_letters(page, one.2)))
@@ -1132,6 +1182,7 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
                 if !known.contains(one.1) {
                     known.insert(one.1, true)
                     out.doubts.push((DOUBT_ALONE, one.1, i + 1))
+                    out.spots.note(texts.given, texts.whole, one.1.to_u64(), DOUBT_ALONE, LineSpot { why: DOUBT_ALONE, line: 0, from: 0, to: 0, page: i + 1 }, letters)
                 }
             }
         }
@@ -1139,6 +1190,7 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
             let before: u32 = 0
             let any = false
             let so_far = out.words
+            let keys: Map<u64, bool> = []
             let boxes: Vec<Box4> = []
             let found = texts.words.on_page(page, orders)
             for k in 0..found.len() {
@@ -1146,7 +1198,12 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
                 let v = if lone.contains(k.to_u32()) { 0 } else { found[k] }
                 if v != 0 && v != before {
                     out.words += 1
-                    out.words_found.insert(letters_number(texts.words.texts[v.to_u64() - 1].letters.view_of()), true)
+                    let key = letters_number(texts.words.texts[v.to_u64() - 1].letters.view_of())
+                    out.words_found.insert(key, true)
+                    if !keys.contains(key) {
+                        keys.insert(key, true)
+                        out.spots.note_word(texts.given, key, LineSpot { why: SPOT_WORDS, line: 0, from: 0, to: 0, page: i + 1 })
+                    }
                     any = true
                     if boxes.len() < 200 {
                         boxes.push(letter_box(page.chars[k]))
@@ -1183,7 +1240,7 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
         }
     }
     let on_pages = std.mem.replace(mut out.outside, OutsideRest {})
-    out.outside = outside_rest(mut doc, tree, texts.whole, texts.words, joined, mut all)
+    out.outside = outside_rest(mut doc, tree, texts.whole, texts.words, joined, texts.given, mut out.spots, mut all)
     out.outside.add_unseen(on_pages.doubts, on_pages.lone.map { d => d.1 })
     if !all {
         fail not_searched()
@@ -1242,7 +1299,13 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
                 let orders = page_orders(s.page, line_runs(s.page.chars.view_of()))
                 let lone: Map<u32, bool> = []
                 let alone = texts.whole.alone_on(s.page, orders, mut lone)
-                out.outside.add_unseen(texts.whole.doubts_on(s.page, orders).map { d => d.1 }, alone.map { a => a.1 })
+                let doubted = texts.whole.doubts_on(s.page, orders)
+                out.outside.add_unseen(doubted.map { d => d.1 }, alone.map { a => a.1 })
+                if doubted.len() + alone.len() > 0 {
+                    let l = TextLetters {}
+                    orders.letters_of(s.page, 0, mut l)
+                    out.spots.note_unseen(texts.given, texts.whole, doubted, alone.map { a => a.1 }, l)
+                }
             }
         }
         doc.let_go(mark, scanned)

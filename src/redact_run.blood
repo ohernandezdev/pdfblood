@@ -35,6 +35,10 @@ priv struct RedactPlace {
     names: Vec<u64> = []
     boxes: Vec<Box4> = []
     count: u64 = 0
+    /// Words of lines of the list that still stand there: the line, from 0, and from which character to which.
+    words: Vec<(u64, u64, u64)> = []
+    /// Which bookmarks, notes or fields, from 1.
+    places: Vec<u64> = []
 }
 
 priv fn kilobytes(n: u64) -> u64 {
@@ -65,19 +69,94 @@ priv fn RedactOutcome.look_on(mut r: RedactOutcome, why: str, pages: Vec<u64>) {
     }
 }
 
-/// The same for the parts of a file beside its pages.
-priv fn RedactOutcome.look_beside(mut r: RedactOutcome, why: str, o: OutsideRest, texts: Vec<u64>, count: u64) {
+/// The same for the parts of a file beside its pages: an entry for each kind of place and each line of the list, with the words of it that stand there.
+@inline(never)
+priv fn RedactOutcome.look_beside(mut r: RedactOutcome, why: str, own: u8, o: OutsideRest, spots: LineSpots, texts: Vec<u64>, count: u64) {
     let parts: [str; 5] = ["bookmark", "note", "field", "other", "other"]
+    let any = false
     for k in 0u64..5 {
+        let lines: Vec<u64> = []
+        let of_line: Map<u64, Vec<u64>> = []
+        for i in 0..spots.list.len() {
+            let one = spots.list[i]
+            if one.page == 0 && one.why == own && one.place.to_u64() == k {
+                let list = of_line.remove(one.line) ?? []
+                if list.len() == 0 {
+                    lines.push(one.line)
+                }
+                list.push(i)
+                of_line.insert(one.line, list)
+            }
+        }
+        lines.sort()
+        for line in lines {
+            any = true
+            let words: Vec<(u64, u64, u64)> = []
+            let there: Vec<u64> = []
+            let places: Vec<u64> = []
+            for i in of_line.lookup(line) ?? [] {
+                let one = spots.list[i]
+                if !words.contains((line, one.from, one.to)) {
+                    words.push((line, one.from, one.to))
+                }
+                if !there.contains(one.text) {
+                    there.push(one.text)
+                }
+                if one.number > 0 && !places.contains(one.number) {
+                    places.push(one.number)
+                }
+            }
+            r.look_at(why, 0, parts[k], [line], [], there.len())
+            let last = r.look.len() - 1
+            words.sort()
+            places.sort()
+            r.look[last].words = words
+            r.look[last].places = places
+        }
+        // finds of rules and of a list of finds have no line
+        let others: Vec<u64> = []
+        for one in spots.without {
+            if one.0 == own && one.1.to_u64() == k && !others.contains(one.2) {
+                others.push(one.2)
+            }
+        }
+        if others.len() > 0 {
+            any = true
+            r.look_at(why, 0, parts[k], [], [], others.len())
+        }
+    }
+    for k in 0u64..(if any { 0 } else { 5 }) {
         if o.places[k] {
             r.look_at(why, 0, parts[k], texts, [], count)
         }
     }
 }
 
+/// Says in the last entry, which is about a page, which words of the list are meant.
+@inline(never)
+priv fn RedactOutcome.look_words(mut r: RedactOutcome, spots: LineSpots, own: u8, page: u64) {
+    if r.look.len() == 0 {
+        return
+    }
+    let last = r.look.len() - 1
+    if r.look[last].page is .Some(p) && p == page {
+        let words: Vec<(u64, u64, u64)> = []
+        for one in spots.list {
+            if one.page == page && one.why == own && !words.contains((one.line, one.from, one.to)) {
+                words.push((one.line, one.from, one.to))
+                if !r.look[last].texts.contains(one.line) {
+                    r.look[last].texts.push(one.line)
+                }
+            }
+        }
+        words.sort()
+        r.look[last].words = words
+    }
+}
+
 /// The same for places that have a page, a text and a box: an entry for each page.
 @inline(never)
-priv fn RedactOutcome.look_boxes(mut r: RedactOutcome, why: str, places: Vec<(u64, u32, Box4)>, pages: Vec<u64>, numbers: Vec<u64>) {
+priv fn RedactOutcome.look_boxes(mut r: RedactOutcome, why: str, own: u8, spots: LineSpots, places: Vec<(u64, u32, Box4)>, pages: Vec<u64>, numbers: Vec<u64>) {
     for page in pages {
         let texts: Vec<u64> = []
         let boxes: Vec<Box4> = []
@@ -90,6 +169,7 @@ priv fn RedactOutcome.look_boxes(mut r: RedactOutcome, why: str, places: Vec<(u6
             }
         }
         r.look_at(why, page, "page", texts, boxes, boxes.len())
+        r.look_words(spots, own, page)
     }
 }
 
@@ -146,6 +226,24 @@ priv fn RedactOutcome.put_look(mut r: RedactOutcome) {
                 r.out.push_str(",\"names\":[")
                 for k in 0..one.names.len() {
                     r.number_entry(if k > 0 { "," } else { "" }, one.names[k] + 1)
+                }
+                r.out.push_str("]")
+            }
+            if one.words.len() > 0 {
+                r.out.push_str(",\"words\":[")
+                for k in 0..std.num.min(one.words.len(), 200) {
+                    let w = one.words[k]
+                    r.number_entry(if k > 0 { ",{\"text\":" } else { "{\"text\":" }, w.0 + 1)
+                    r.number_entry(",\"from\":", w.1)
+                    r.number_entry(",\"to\":", w.2)
+                    r.out.push_str("}")
+                }
+                r.out.push_str("]")
+            }
+            if one.places.len() > 0 {
+                r.out.push_str(",\"places\":[")
+                for k in 0..std.num.min(one.places.len(), 200) {
+                    r.number_entry(if k > 0 { "," } else { "" }, one.places[k])
                 }
                 r.out.push_str("]")
             }
@@ -566,6 +664,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         let looked_for = proof_texts(move same, removed)
         looked_for.spelled = move spelled
         looked_for.net = net.clone()
+        looked_for.given = given_lines(query.texts, listed, order, numbers)
         for round in 0..MOST_TAKEN_MORE {
             outcomes.clear()
             bytes.clear()
@@ -809,7 +908,7 @@ priv fn lines_with(found: Map<u64, bool>, words_of: Vec<(u64, u64)>) -> Vec<u64>
 priv fn RedactOutcome.tell_rest(mut r: RedactOutcome, proof: ProofResult, numbers: Vec<u64>, words_of: Vec<(u64, u64)>) {
     if proof.halves > 0 {
         r.tell_count("error", code_name(.UnsupportedFeature), proof.halves, "removed text can still stand in two halves", "removed texts can still stand in two halves", ", at the end of one line and at the beginning of another, on ${page_words(proof.halves_on.view_of())} or the page before: a person has to look")
-        r.look_boxes("halves", proof.halves_at, proof.halves_on, numbers)
+        r.look_boxes("halves", SPOT_HALVES, proof.spots, proof.halves_at, proof.halves_on, numbers)
     }
     if proof.in_names > 0 {
         r.tell_count("error", code_name(.UnsupportedFeature), proof.in_names, "removed name can still stand in the names of two parts of the file", "removed names can still stand in the names of two parts of the file", ", such as two inks or fonts, one with the first name and one with the surname: a person has to look")
@@ -822,23 +921,23 @@ priv fn RedactOutcome.tell_rest(mut r: RedactOutcome, proof: ProofResult, number
     let o = proof.outside
     if o.halves > 0 {
         r.tell_count("error", code_name(.UnsupportedFeature), o.halves, "removed text can still stand in two halves", "removed texts can still stand in two halves", ", in two texts that follow each other in ${o.where_it_is()}: a person has to look")
-        r.look_beside("halves", o, [], o.halves)
+        r.look_beside("halves", SPOT_HALVES, o, proof.spots, [], o.halves)
     }
     if o.words > 0 {
         r.tell_count("warning", "", o.words, "single word", "single words", " of the removed texts still ${if o.words == 1 { "stands" } else { "stand" }} in ${o.where_it_is()}${in_the_order(lines_with(o.words_found, words_of))}; name them too if they have to go")
-        r.look_beside("words", o, [], o.words)
+        r.look_beside("words", SPOT_WORDS, o, proof.spots, [], o.words)
     }
     if o.inside > 0 {
         r.tell_count("warning", "", o.inside, "longer word in ${o.where_it_is()} holds", "longer words in ${o.where_it_is()} hold", " a removed text or a name of it, as a plural does; --everywhere takes out those with the text or the surname")
-        r.look_beside("longer_words", o, [], o.inside)
+        r.look_beside("longer_words", SPOT_LONGER, o, proof.spots, [], o.inside)
     }
     if proof.alone > 0 {
         r.tell("error", code_name(.UnsupportedFeature), "the surname of a name to remove still stands ${if proof.alone == 1 { "alone in 1 place" } else { "alone in ${proof.alone} places" }}, on ${page_words(proof.alone_on.view_of())}${lone_words(proof.doubts, numbers)}; add it to the list if it has to go")
-        r.look_boxes("alone", proof.alone_at, proof.alone_on, numbers)
+        r.look_boxes("alone", DOUBT_ALONE, proof.spots, proof.alone_at, proof.alone_on, numbers)
     }
     if o.alone > 0 {
         r.tell("error", code_name(.UnsupportedFeature), "the surname of a name to remove still stands ${if o.alone == 1 { "alone in 1 place" } else { "alone in ${o.alone} places" }}, in ${o.where_it_is()}${lone_words(o.lone, numbers)}; add it to the list if it has to go")
-        r.look_beside("alone", o, lone_numbers(o.lone, numbers), o.alone)
+        r.look_beside("alone", DOUBT_ALONE, o, proof.spots, lone_numbers(o.lone, numbers), o.alone)
     }
     if proof.spelled > 0 {
         r.tell_count("warning", "", proof.spelled, "removed name still stands", "removed names still stand", " in another spelling, such as ue for ü or the letter O for a zero, on ${page_words(proof.spelled_on.view_of())}: give that spelling as a text too if it has to go")
@@ -848,6 +947,7 @@ priv fn RedactOutcome.tell_rest(mut r: RedactOutcome, proof: ProofResult, number
         r.tell_count("warning", "", proof.words, "single word", "single words", " of the removed texts still ${if proof.words == 1 { "stands" } else { "stand" }} on ${page_words(proof.words_on.view_of())}${in_the_order(lines_with(proof.words_found, words_of))}; name them too if they have to go")
         for one in proof.words_at {
             r.look_at("words", one.0, "page", [], one.2, one.1)
+            r.look_words(proof.spots, SPOT_WORDS, one.0)
         }
     }
 }
@@ -944,6 +1044,7 @@ priv fn RedactOutcome.tell_doubts(mut r: RedactOutcome, proof: ProofResult, numb
         r.tell_count("error", code_name(.UnsupportedFeature), which.len() + found.len(), "${doubted_things(kind).0} to remove can still stand", "${doubted_things(kind).1} to remove can still stand", " ${DOUBT_WAYS[kind]} on ${page_words(pages.view_of())}${in_the_order(which)}; look at it, and add what has to go to the list")
         for page in pages {
             r.look_at(DOUBT_NAMES[kind], page, "page", texts_on(proof.doubts, kind, page, numbers), [], 0)
+            r.look_words(proof.spots, kind.to_u8(), page)
         }
     }
     let which: Vec<u64> = []
@@ -953,7 +1054,7 @@ priv fn RedactOutcome.tell_doubts(mut r: RedactOutcome, proof: ProofResult, numb
     }
     if which.len() + found.len() > 0 {
         r.tell_count("error", code_name(.UnsupportedFeature), which.len() + found.len(), "name to remove can still stand", "names to remove can still stand", " in another form in ${proof.outside.where_it_is()}${in_the_order(which)}; a person has to look")
-        r.look_beside("form", proof.outside, which, 0)
+        r.look_beside("form", SPOT_FORM, proof.outside, proof.spots, which, 0)
     }
 }
 
@@ -1088,6 +1189,7 @@ priv fn RedactOutcome.tell_scattered(mut r: RedactOutcome, m: Redactor, proof: P
                 }
             }
             r.look_at("still", page, "page", own, [], own.len())
+            r.look_words(proof.spots, SPOT_STILL, page)
         }
     }
     let near: Vec<u64> = []
@@ -1112,6 +1214,7 @@ priv fn RedactOutcome.tell_scattered(mut r: RedactOutcome, m: Redactor, proof: P
                 }
             }
             r.look_at("net", page, "page", own, [], own.len())
+            r.look_words(proof.spots, SPOT_NET, page)
         }
     }
     let (astray, all) = net.lines_astray(proof.net, found)
@@ -1521,6 +1624,7 @@ priv fn RedactOutcome.tell_redaction(mut r: RedactOutcome, m: Redactor, proof: P
         r.tell_count("warning", "", proof.inside, "longer word holds", "longer words hold", " a removed text or a name of it, as a plural does, on ${page_words(proof.inside_on.view_of())}; --everywhere takes out those with the text or the surname")
         for one in proof.inside_at {
             r.look_at("longer_words", one.0, "page", [], [], one.1)
+            r.look_words(proof.spots, SPOT_LONGER, one.0)
         }
     }
     if m.dense > 0 {

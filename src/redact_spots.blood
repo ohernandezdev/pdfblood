@@ -1,0 +1,323 @@
+// Which words of a line of the list still stand somewhere, as places in that line: so that whoever shows them needs no text of the file.
+namespace pdfblood
+
+/// A word of a line: its number and its letters as `TextLetters` has them, and the characters of the line that it takes.
+priv struct LineWord {
+    key: u64
+    letters: Vec<u32>
+    from: u64
+    to: u64
+    /// A small word, an initial or a figure or two, which stand everywhere.
+    small: bool
+}
+
+/// A number or a day in a line, with all its figures and the characters that it takes.
+priv struct LineNumber {
+    letters: Vec<u32>
+    from: u64
+    to: u64
+}
+
+/// A line of the list. It has none for a text that a list of finds names.
+pub struct GivenLine {
+    words: Vec<LineWord> = []
+    numbers: Vec<LineNumber> = []
+    long: u64 = 0
+}
+
+pub struct GivenLines {
+    list: Vec<GivenLine> = []
+    /// For each text of the search its line.
+    line_of: Vec<u64> = []
+    /// The lines that have a word, by its number: the line, and which of its words.
+    by_word: Map<u64, Vec<(u32, u32)>> = []
+}
+
+/// Some characters of a line that still stand somewhere: why that is told, the page from 1 or 0 for a place beside the pages, the kind of that place as in
+/// `OutsideRest.places`, and which place it is: the how manieth of the texts beside the pages.
+pub struct LineSpot {
+    why: u8
+    line: u64
+    from: u64
+    to: u64
+    page: u64 = 0
+    place: u8 = 0
+    text: u64 = 0
+    /// Of a bookmark, a note or a field: its place among all of them, from 1; 0 when that is not known.
+    number: u64 = 0
+}
+
+/// Whys that are no kind of doubt.
+pub const SPOT_WORDS: u8 = 32
+pub const SPOT_LONGER: u8 = 33
+pub const SPOT_HALVES: u8 = 34
+pub const SPOT_FORM: u8 = 35
+pub const SPOT_STILL: u8 = 36
+pub const SPOT_NET: u8 = 37
+
+/// More are not kept: a person looks at some of them.
+const MOST_SPOTS: u64 = 20_000
+/// So many lines are told of one word.
+const MOST_LINES_OF_WORD: u64 = 50
+/// Two words of a line with no more words between them belong together.
+const SPOT_WORDS_APART: u64 = 6
+
+/// The letters of a text, each with the character that it is of.
+priv fn letters_by_character(text: str) -> TextLetters {
+    let l = TextLetters {}
+    let at: u32 = 0
+    for c in text.chars() {
+        let one: str = ""
+        one.push_char(c)
+        l.add(std.bytes.of_str(one).view_of(), at)
+        at += 1
+    }
+    l
+}
+
+/// `order` has the number of each text; those that stand in a list of finds have no line.
+@inline(never)
+pub fn given_lines(texts: Vec<str>, listed: Vec<ListedText>, order: Vec<u64>, numbers: Vec<u64>) -> GivenLines {
+    let out = GivenLines { line_of: numbers.clone() }
+    for k in 0..texts.len() {
+        if order[k] != k {
+            break
+        }
+        let line = GivenLine { long: texts[k].char_count() }
+        let l = letters_by_character(texts[k])
+        let i: u64 = 0
+        while i < l.codes.len() {
+            let e = l.whole_end(i)
+            let letters: Vec<u32> = l.codes.view_of()[i..e].to_vec()
+            let small = e - i < (if is_figure(l.codes[i]) { 3 } else { 2 }) || l.word_in(i, e, PARTICLES)
+            let key = letters_number(letters.view_of())
+            let list = out.by_word.remove(key) ?? []
+            if list.len() < MOST_LINES_OF_WORD {
+                list.push((k.to_u32(), line.words.len().to_u32()))
+            }
+            out.by_word.insert(key, list)
+            line.words.push(LineWord { key, letters, from: l.owners[i].to_u64(), to: l.owners[e - 1].to_u64() + 1, small })
+            i = e
+        }
+        let written: Vec<str> = [texts[k].clone()]
+        for t in listed[k].numbers {
+            written.push(t.clone())
+        }
+        for d in listed[k].dates {
+            written.push(d.0.clone())
+        }
+        for t in written {
+            let own = letters_by_character(t)
+            let n = own.codes.len()
+            if n == 0 || n > l.codes.len() || !(for c in own.codes { if is_figure(c) { break true } } else { false }) || t == texts[k] && !(for c in own.codes { if !is_figure(c) { break false } } else { true }) {
+                continue
+            }
+            for i in 0..l.codes.len() - n + 1 {
+                if l.codes.view_of()[i..i + n] == own.codes.view_of() {
+                    let (from, to) = (l.owners[i].to_u64(), l.owners[i + n - 1].to_u64() + 1)
+                    if !(for one in line.numbers { if one.from == from && one.to == to { break true } } else { false }) {
+                        line.numbers.push(LineNumber { letters: own.codes.clone(), from, to })
+                    }
+                    break
+                }
+            }
+        }
+        out.list.push(line)
+    }
+    out
+}
+
+/// The line of a text of the search, if it is one.
+pub fn GivenLines.line(g: GivenLines, source: u64) -> Option<u64> {
+    if source < g.line_of.len() && g.line_of[source] < g.list.len() { .Some(g.line_of[source]) } else { .None }
+}
+
+/// Which words of a line stand among some letters: those of its surname when only that is meant, a number, or any. Where two of them stand near each other, only such.
+@inline(never)
+pub fn GivenLines.spans(g: GivenLines, line: u64, why: u8, last: Vec<u32>, l: TextLetters) -> Vec<(u64, u64)> {
+    let own = g.list[line]
+    let out: Vec<(u64, u64)> = []
+    if why == DOUBT_DATE || why == DOUBT_AMOUNT || why == SPOT_STILL {
+        for n in own.numbers {
+            if n.letters.len() > 0 && l.has_row(n.letters) {
+                out.push((n.from, n.to))
+            }
+        }
+        if out.len() == 0 {
+            // a day in another writing, or a telephone without the code of its country
+            for n in own.numbers {
+                out.push((n.from, n.to))
+            }
+        }
+        if out.len() > 0 {
+            return out
+        }
+    }
+    let alone = why == DOUBT_ALONE || why == DOUBT_INITIAL || why == DOUBT_PART || why == DOUBT_ENDING || why == DOUBT_TITLE || why == DOUBT_PIECE
+    if alone {
+        // of a surname of several words those that stand there
+        let keys: Map<u64, bool> = []
+        let i: u64 = 0
+        while i < l.codes.len() {
+            let e = l.whole_end(i)
+            keys.insert(letters_number(l.codes.view_of()[i..e]), true)
+            i = e
+        }
+        for present in [true, false] {
+            for w in own.words {
+                if !w.small && is_part_of(w.letters, last) && (!present || keys.contains(w.key)) {
+                    out.push((w.from, w.to))
+                }
+            }
+            if out.len() > 0 {
+                return out
+            }
+        }
+    }
+    // the words of the line among the words of the text, each with its place there
+    let there: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    let n: u64 = 0
+    while i < l.codes.len() {
+        let e = l.whole_end(i)
+        let key = letters_number(l.codes.view_of()[i..e])
+        for k in 0..own.words.len() {
+            if own.words[k].key == key && !own.words[k].small {
+                there.push((k, n))
+            }
+        }
+        n += 1
+        i = e
+    }
+    let near: Vec<bool> = Vec.filled(own.words.len(), false)
+    let any: Vec<bool> = Vec.filled(own.words.len(), false)
+    let some = false
+    for k in 0..there.len() {
+        any[there[k].0] = true
+        if k > 0 && there[k].0 != there[k - 1].0 && there[k].1 - there[k - 1].1 <= SPOT_WORDS_APART {
+            near[there[k].0] = true
+            near[there[k - 1].0] = true
+            some = true
+        }
+    }
+    for k in 0..own.words.len() {
+        if if some { near[k] } else { any[k] } {
+            out.push((own.words[k].from, own.words[k].to))
+        }
+    }
+    if out.len() == 0 {
+        for w in own.words {
+            if !w.small && (last.len() == 0 || is_part_of(w.letters, last)) {
+                out.push((w.from, w.to))
+            }
+        }
+    }
+    if out.len() == 0 && own.long > 0 {
+        out.push((0, own.long))
+    }
+    out
+}
+
+/// Whether some letters stand in a row within others.
+priv fn is_part_of(letters: Vec<u32>, whole: Vec<u32>) -> bool {
+    let n = letters.len()
+    if n == 0 || n > whole.len() {
+        return false
+    }
+    for i in 0..whole.len() - n + 1 {
+        if whole.view_of()[i..i + n] == letters.view_of() {
+            return true
+        }
+    }
+    false
+}
+
+/// The surname of a text of the search, as its letters; none where it is no name.
+pub fn Wanted.surname_of(w: Wanted, source: u64) -> Vec<u32> {
+    for p in w.people {
+        if p.source.to_u64() == source {
+            return p.last.clone()
+        }
+    }
+    []
+}
+
+/// The spots of a file, and those places beside the pages where a text stands that has no line: why, the kind of the place, and which.
+pub struct LineSpots {
+    list: Vec<LineSpot> = []
+    without: Vec<(u8, u8, u64)> = []
+    /// How many texts that no page shows were counted.
+    unseen: u64 = 0
+}
+
+priv fn LineSpots.add(mut v: LineSpots, s: LineSpot) {
+    if v.list.len() < MOST_SPOTS {
+        v.list.push(s.clone())
+    }
+}
+
+/// Notes which words of a text still stand among some letters. `kind` is the kind of doubt, which says what of the line is meant.
+@inline(never)
+pub fn LineSpots.note(mut v: LineSpots, g: GivenLines, w: Wanted, source: u64, kind: u8, own: LineSpot, l: TextLetters) {
+    if g.line(source) is .Some(line) {
+        v.note_line(g, line, if own.why == SPOT_HALVES || own.why == SPOT_LONGER { [] } else { w.surname_of(source) }, kind, own, l)
+    } else if own.page == 0 && v.without.len() < MOST_SPOTS {
+        v.without.push((own.why, own.place, own.text))
+    }
+}
+
+pub fn LineSpots.note_line(mut v: LineSpots, g: GivenLines, line: u64, last: Vec<u32>, kind: u8, own: LineSpot, l: TextLetters) {
+    if line >= g.list.len() {
+        return
+    }
+    for (from, to) in g.spans(line, kind, last, l) {
+        v.add(LineSpot { why: own.why, line, from, to, page: own.page, place: own.place, text: own.text })
+    }
+}
+
+/// The same for a single word, for all lines that have it.
+pub fn LineSpots.note_word(mut v: LineSpots, g: GivenLines, key: u64, own: LineSpot) {
+    if g.by_word.lookup(key) is .Some(list) {
+        for (line, word) in list {
+            let w = g.list[line.to_u64()].words[word.to_u64()]
+            v.add(LineSpot { why: own.why, line: line.to_u64(), from: w.from, to: w.to, page: own.page, place: own.place, text: own.text })
+        }
+    }
+}
+
+/// Counts the bookmarks, notes and fields in which something stands: which of them each is, from 1, as the commands of this program list them.
+@inline(never)
+pub fn LineSpots.count_places(mut v: LineSpots, mut doc: Document, tree: PageTree, texts: Vec<FileText>) {
+    let marks: Map<u32, u64> = []
+    let fields: Map<u32, u64> = []
+    if for one in v.list { if one.page == 0 && one.place == 0 { break true } } else { false } {
+        let n: u64 = 0
+        for one in doc.mark_numbers() {
+            n += 1
+            marks.insert(one, n)
+        }
+    }
+    if for one in v.list { if one.page == 0 && one.place == 2 { break true } } else { false } {
+        let form = read_form(mut doc, tree)
+        for k in 0..form.fields.len() {
+            for one in form.fields[k].nodes {
+                if one.1 != 0 && !fields.contains(one.1) {
+                    fields.insert(one.1, k + 1)
+                }
+            }
+            for one in form.fields[k].widgets {
+                if one.num != 0 && !fields.contains(one.num) {
+                    fields.insert(one.num, k + 1)
+                }
+            }
+        }
+    }
+    for k in 0..v.list.len() {
+        let one = v.list[k]
+        if one.page != 0 || one.text >= texts.len() {
+            continue
+        }
+        let t = texts[one.text]
+        v.list[k].number = if one.place == 0 { marks.lookup(t.object) ?? 0 } else if one.place == 1 { t.note } else if one.place == 2 { fields.lookup(t.object) ?? 0 } else { 0 }
+    }
+}
