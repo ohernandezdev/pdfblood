@@ -844,51 +844,97 @@ priv fn Search.in_first_table(s: Search, page: ReadPage) -> bool {
     false
 }
 
-/// Whether there are figures in a text, a year alone not counted: `2025` stands over a column as often as in it.
-priv fn has_figures(text: [u8]) -> bool {
-    let i: u64 = 0
-    while i < text.len() {
-        if !is_digit(text[i]) {
-            i += 1
-            continue
+/// What a cell holds: nothing, words, an amount, a date in figures or a year. `Q1 2025` and `30 June 2025` are words: they
+/// stand over columns.
+const CELL_EMPTY: u8 = 0
+const CELL_WORDS: u8 = 1
+const CELL_AMOUNT: u8 = 2
+const CELL_DATE: u8 = 3
+const CELL_YEAR: u8 = 4
+
+priv fn cell_kind(cell: [u8]) -> u8 {
+    let digits: u64 = 0
+    let bars: u64 = 0
+    let others = false
+    let kind = CELL_EMPTY
+    for i in 0..cell.len() {
+        let b = cell[i]
+        if is_digit(b) {
+            digits += 1
+        } else if b == '/' || b == '-' && i > 0 && is_digit(cell[i - 1]) || b == '.' && bars > 0 {
+            bars += 1
+        } else if b > ' ' && b != '*' && b != '.' && b != ',' && b != '-' && b != '+' && b != '(' && b != ')' && b != '%' && b != '$' && b < 0x80 {
+            others = true
         }
-        let from = i
-        while i < text.len() && is_digit(text[i]) {
-            i += 1
-        }
-        let year = i - from == 4 && ((text[from] == '1' && text[from + 1] == '9') || (text[from] == '2' && text[from + 1] == '0'))
-        if !year {
-            return true
+        if b > ' ' && b != '*' {
+            kind = CELL_WORDS
         }
     }
-    false
+    if kind == CELL_EMPTY || others || digits == 0 {
+        return kind
+    }
+    // in other scripts a character of several bytes is a word, but for the signs of money and the minus
+    let rest = std.text.from_utf8_lossy(cell).replace("\u{20ac}", "").replace("\u{a3}", "").replace("\u{a5}", "").replace("\u{2212}", "").replace("\u{a0}", "").replace("\u{202f}", "")
+    for b in std.bytes.of_str(rest) {
+        if b >= 0x80 {
+            return CELL_WORDS
+        }
+    }
+    if bars == 2 && digits >= 4 && digits <= 8 {
+        return CELL_DATE
+    }
+    let bare = std.text.from_utf8_lossy(cell).replace("*", "").trim()
+    if bare.len() == 4 && digits == 4 && (bare.starts_with("19") || bare.starts_with("20")) { CELL_YEAR } else { CELL_AMOUNT }
 }
 
-/// Whether the first row of a page's first table is one of figures, and so no head of its own.
-priv fn starts_with_figures(found: Tables) -> bool {
-    if found.tables.len() == 0 {
-        return false
-    }
-    let t: view Table = found.tables[0]
-    for c in 0..std.num.min(t.cols, t.cells.len()) {
-        let cell = t.cells[c]
-        let text: [u8] = found.text.view_of()
-        if cell.present && has_figures(text[cell.at..cell.at + cell.len]) {
-            return true
+/// The cells of a table row in Markdown; a sign in one is written `\|`.
+priv fn row_kinds(row: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let from: u64 = 1
+    for i in 1..std.num.max(row.len(), 1) {
+        if row[i] == '|' && row[i - 1] != '\\' {
+            out.push(cell_kind(row[from..i]))
+            from = i + 1
         }
     }
-    false
+    out
 }
 
-/// The cells of a table row in Markdown: how many, a sign written `\|` not counted.
-priv fn row_cells(row: [u8]) -> u64 {
-    let n: u64 = 0
-    for i in 0..row.len() {
-        if row[i] == '|' && (i == 0 || row[i - 1] != '\\') {
-            n += 1
+priv fn table_kinds(found: Tables, r: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if found.tables.len() > 0 && r < found.tables[0].rows {
+        let t: view Table = found.tables[0]
+        for c in 0..t.cols {
+            let cell = t.cells[r * t.cols + c]
+            let text: [u8] = found.text.view_of()
+            out.push(if cell.present { cell_kind(text[cell.at..cell.at + cell.len]) } else { CELL_EMPTY })
         }
     }
-    n
+    out
+}
+
+/// Whether the first row of a table is one like the second, with amounts or dates, and so no head. Years over amounts are a head.
+priv fn is_data(first: Vec<u8>, second: Vec<u8>) -> bool {
+    let figures = false
+    for i in 0..first.len() {
+        if i < second.len() && first[i] != CELL_EMPTY && second[i] != CELL_EMPTY && first[i] != second[i] {
+            return false
+        }
+        figures = figures || first[i] == CELL_AMOUNT || first[i] == CELL_DATE
+    }
+    figures
+}
+
+/// Whether the first row of a table in Markdown is data; `at` is where the table starts and where its second line ends.
+priv fn starts_with_data(text: [u8], at: (u64, u64)) -> bool {
+    let next: [u8] = if at.1 + 1 < text.len() && text[at.1 + 1] == '|' { text[at.1 + 1..row_end(text, at.1 + 1)] } else { b"" }
+    is_data(row_kinds(text[at.0..row_end(text, at.0)]), row_kinds(next))
+}
+
+/// Whether a row can be the head of a table with so many columns: no amount and no date in it.
+priv fn can_be_head(row: [u8], columns: u64) -> bool {
+    let kinds = row_kinds(row)
+    kinds.len() == columns && !kinds.contains(CELL_AMOUNT) && !kinds.contains(CELL_DATE)
 }
 
 /// The tables of a page as `tables` finds them, and the page.
@@ -906,8 +952,8 @@ priv fn tables_of(mut doc: Document, mut store: FontStore, tree: PageTree, numbe
 }
 
 /// The head of the first table of a page when that table began on an earlier one. That the columns lie in the same places
-/// is not enough here, as a wrong head is worse than none: each page has to start with a row of figures, and the head
-/// has none. Those pages are read again, once for
+/// is not enough here, as a wrong head is worse than none: each page has to start with a row like the
+/// one under it, and the head has neither amounts nor dates. Those pages are read again, once for
 /// the whole search: few pages have a match in such a table.
 priv fn head_before(mut doc: Document, mut store: FontStore, tree: PageTree, mut places: Places, number: u64, profile: Profile, o: Options, mut trail: Trail) -> Option<TableHead> {
     let at = number
@@ -916,7 +962,7 @@ priv fn head_before(mut doc: Document, mut store: FontStore, tree: PageTree, mut
         if trail.seen[at] == 0 {
             let here = tables_of(mut doc, mut store, tree, at, o)
             let before = tables_of(mut doc, mut store, tree, at - 1, o)
-            let goes_on = tail_table(before.0, before.1, at - 1) is .Some(t) && starts_with_figures(here.1) && continues_table(here.0, here.1, t, at)
+            let goes_on = tail_table(before.0, before.1, at - 1) is .Some(t) && is_data(table_kinds(here.1, 0), table_kinds(here.1, 1)) && continues_table(here.0, here.1, t, at)
             // a page with another table under the first one ends the way back: the later one is what goes on
             trail.seen[at] = if !goes_on { 3 } else if before.1.tables.len() == 1 { 2 } else { 1 }
         }
@@ -938,19 +984,21 @@ priv fn head_before(mut doc: Document, mut store: FontStore, tree: PageTree, mut
     }
     for h in trail.heads {
         if h.page == at {
-            return .Some(h.clone())
+            return if h.row.len() > 0 { .Some(h.clone()) } else { .None }
         }
     }
     let first = read_one(mut doc, mut store, tree, mut places, at - 1, profile, o, false)
+    let whole = first.problem is .None
     let text: [u8] = first.words()
     let heads = table_heads(text)
-    if heads.len() == 0 {
-        return .None
+    let head = TableHead { page: at, row: [] }
+    // a page that could not be read as a whole may have lost its head
+    if heads.len() > 0 && whole {
+        let last = heads[heads.len() - 1]
+        head.row = text[last.0..last.1].to_vec()
     }
-    let last = heads[heads.len() - 1]
-    let head = TableHead { page: at, row: text[last.0..last.1].to_vec() }
     trail.heads.push(head.clone())
-    .Some(head)
+    if head.row.len() > 0 { .Some(head) } else { .None }
 }
 
 /// Looks for the phrases in what was left out of a page.
@@ -996,8 +1044,8 @@ priv fn Search.page(mut s: Search, page: ReadPage, number: u64, began: Option<Ta
             table += 1
         }
         let row = table > 0 && i < end && text[i] == '|'
-        // the first row is no head when the table began on another page
-        let headed = row && (heads[table - 1].0 < i || (table == 1 && began is .Some(_)))
+        // a first row of data is no head: then only that of the page where the table began is shown, if it was found
+        let headed = row && (if table == 1 && began is .Some(_) { true } else { heads[table - 1].0 < i && !starts_with_data(text, heads[table - 1]) })
         i = end + 1
         let folded = fold(line)
         let at: u64 = 0
@@ -1313,8 +1361,7 @@ pub fn run_read(input: Input, o: Options, password: Option<Vec<u8>>, program: st
                 let own = table_heads(text)[0]
                 if began is .Some(b) {
                     let row: [u8] = b.row.view_of()
-                    let head = row[0..row_end(row, 0)]
-                    if has_figures(head) || row_cells(head) != row_cells(text[own.0..row_end(text, own.0)]) {
+                    if !starts_with_data(text, own) || !can_be_head(row[0..row_end(row, 0)], row_kinds(text[own.0..row_end(text, own.0)]).len()) {
                         began = .None
                     }
                 }

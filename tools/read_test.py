@@ -118,6 +118,21 @@ def main() -> None:
     run("from-html", write("read-apart.html", f"<title>t</title><style>td, th {{ border: 1px solid }}</style>{two_tables}".encode()), "-o", str(apart), "--force")
     out = run("read", str(apart), "--find", "kiln")[1]
     check("a table with a head of its own goes on from nowhere", "seems to go on" not in out and "| Place | Thing | 2025 |" in out, out)
+    # tables of other things in the same columns on the next page: a head from the wrong table is worse than none
+    def turned(name: str, first: str, second: str) -> str:
+        rows = "".join(f"<tr><td>Zagreb{n}<td>{n + 1},100<td>{600 + n}" for n in range(4))
+        run("from-html", write(f"{name}.html", f"<title>t</title><style>table {{ width: 100%; table-layout: fixed }} td, th {{ border: 1px solid }}</style><table style='break-after: page'>{first}{rows}</table><table>{second}{rows.replace('Zagreb', 'Split')}</table>".encode()), "-o", str(WORK / f"{name}.pdf"), "--force")
+        return run("read", str(WORK / f"{name}.pdf"), "--find", "Split3", "--max-bytes", "1000")[1]
+    for name, head in (("quarters", "<tr><th>Revenue, $m<th>Q1 2025<th>Q2 2025"), ("days", "<tr><th>Assets<th>30 June 2025<th>30 June 2024"), ("years", "<tr><th>Assets<th>2025<th>2024"), ("dates", "<tr><th>Assets<th>31/12/2025<th>31/12/2024"), ("words", "<tr><th>Place<th>Sold<th>Left")):
+        out = turned(name, "<tr><th>Headcount<th>North<th>South", head)
+        cells = re.findall(r"<th>([^<]+)", head)
+        check(f"a table with a head of its own keeps it: {name}", f"| {' | '.join(cells)} |" in out and "Headcount" not in out and "seems to go on" not in out, out)
+    out = turned("no-head", "", "")
+    check("a row of data is not shown as a head", "Split0" not in out.split("<!-- page")[1] or "lines with" not in out, out)
+    many = "".join(f"<tr><td>Zagreb{n}<td>{n % 9 + 1},100<td>{600 + n}" for n in range(200))
+    run("from-html", write("no-head.html", f"<title>t</title><style>@page {{ size: A5 }} td {{ border: 1px solid }}</style><table>{many}</table>".encode()), "-o", str(WORK / "no-head.pdf"), "--force")
+    out = run("read", str(WORK / "no-head.pdf"), "--find", "Zagreb77|Zagreb155", "--max-bytes", "1500")[1]
+    check("nor in a long table without a head", "Zagreb77 " in out and "Zagreb155 " in out and "---" not in out and out.count("| Zagreb") == 2, out)
     code, out, _ = run("read", long, "--find", "filler")
     check("find nothing", code == 0 and "no match" in out, out)
     code, out, _ = run("read", long, "--find", "line", "--max-bytes", "2000")

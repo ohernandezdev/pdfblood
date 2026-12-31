@@ -14,13 +14,13 @@ const GUESSES: [(str, str); 21] = [
     ("image picture pictures photos extract-images get-images pdfimages", "pdfblood images FILE -o DIR"),
     ("urls uris hyperlinks annotations", "pdfblood links FILE"),
     ("fields forms list-fields form-fields get-fields", "pdfblood form FILE"),
-    ("fill fill-form form-fill set-fields flatten", "pdfblood form FILE --set 'NAME=VALUE' -o out.pdf"),
+    ("fill fill-form form-fill set-fields", "pdfblood form FILE --set 'NAME=VALUE' -o out.pdf"),
     ("combine join concat concatenate append cat-pages unite pdfunite", "pdfblood merge A.pdf B.pdf -o out.pdf"),
     ("burst separate divide pdfseparate", "pdfblood split FILE -o DIR"),
     ("extract-pages select select-pages reorder rearrange keep page range subset", "pdfblood pages FILE --keep 3,1-2 -o out.pdf"),
     ("delete delete-pages remove remove-pages drop", "pdfblood pages FILE --drop 2 -o out.pdf"),
     ("turn rotate-pages", "pdfblood rotate FILE --by 90 --pages 2 -o out.pdf"),
-    ("html html2pdf html-to-pdf fromhtml from_html to-pdf topdf create make generate new convert", "pdfblood from-html page.html -o out.pdf"),
+    ("html html2pdf html-to-pdf fromhtml from_html to-pdf topdf create make generate new", "pdfblood from-html page.html -o out.pdf"),
     ("shrink optimize optimise reduce smaller resize", "pdfblood compress FILE -o out.pdf"),
     ("lock protect password set-password", "pdfblood encrypt FILE -o out.pdf --password-file password.txt"),
     ("unlock unprotect remove-password", "pdfblood decrypt FILE -o out.pdf --password-file password.txt"),
@@ -31,12 +31,22 @@ const GUESSES: [(str, str); 21] = [
 const NOT_HERE: str = " render draw screenshot rasterize rasterise to-image to-images to-png topng png pdftoppm ocr recognize recognise "
 
 priv fn among(list: str, word: str) -> bool {
-    list.split(" ").contains(word)
+    word.len() > 0 && list.split(" ").contains(word)
 }
 
 /// The step for a word that is no command, if it can be told what was meant.
-pub fn guessed_command(name: str) -> Option<Step> {
+pub fn guessed_command(name: str, args: Vec<std.bytes.Bytes>) -> Option<Step> {
     let word = std.text.lower(name).replace("_", "-")
+    if word == "convert" {
+        // to a PDF or from one: the files tell
+        for a in args {
+            let file = std.text.lower(std.text.from_utf8_lossy(a.view_of()))
+            if file.ends_with(".html") || file.ends_with(".htm") {
+                return .Some(Step.Try { command: "pdfblood from-html page.html -o out.pdf" })
+            }
+        }
+        return .Some(Step.Try { command: "pdfblood markdown FILE" })
+    }
     if among(NOT_HERE, word) {
         return .Some(Step.Try { command: "pdftoppm -r 150 -png -f 1 -l 1 FILE page" })
     }
@@ -52,6 +62,13 @@ pub fn guessed_command(name: str) -> Option<Step> {
                 return .Some(Step.Try { command: "pdfblood ${c.name} --help" })
             }
         }
+        for g in GUESSES {
+            for other in g.0.split(" ") {
+                if other.len() >= 6 && letters_apart(word, other) <= 2 {
+                    return .Some(Step.Try { command: g.1.clone() })
+                }
+            }
+        }
     }
     .None
 }
@@ -61,12 +78,25 @@ pub fn is_not_here(name: str) -> bool {
     among(NOT_HERE, std.text.lower(name).replace("_", "-"))
 }
 
+/// An option as it is repeated in a message: what stands behind it can be a password.
+pub fn option_alone(arg: str) -> str {
+    let end = arg.find("=") ?? arg.len()
+    if !arg.starts_with("--") && arg.starts_with("-") {
+        // -Psecret; the second character may take several bytes
+        end = std.num.min(end, whole_before(std.bytes.of_str(arg).view_of(), 2))
+    }
+    arg[..end].clone()
+}
+
 /// What a command that reads calls an option that somebody named in another way.
 pub fn guessed_option(command: str, arg: str) -> Option<str> {
-    let equal = arg.find("=") ?? arg.len()
-    let word = arg[..equal].clone()
-    let form: str = if among("--page -p --page-range --range --pages-range -pages -f -l --first --last", word) {
-        "$command FILE --pages 1-3"
+    let word = option_alone(arg)
+    // these two write files, and one takes no pages
+    let whole: str = if command == "images" || command == "attachments" { "$command FILE -o DIR" } else { "$command FILE" }
+    let form: str = if command == "attachments" && among("--page -p --page-range --range -f -l --first --last", word) {
+        whole
+    } else if among("--page -p --page-range --range --pages-range -pages -f -l --first --last", word) {
+        "$whole --pages 1-3"
     } else if among("--search --grep --query --filter --match --pattern --keyword --keywords --words -q -s -e", word) {
         "read FILE --find 'WORDS'"
     } else if among("--markdown --md", word) {
@@ -74,15 +104,18 @@ pub fn guessed_option(command: str, arg: str) -> Option<str> {
     } else if among("--tables --table", word) {
         "tables --csv FILE"
     } else if among("--password --pass --pw -P -upw --user-password", word) {
-        "$command FILE --password-file password.txt"
+        "$whole --password-file password.txt"
     } else if among("--limit --max-chars --max-tokens --max-length --max", word) {
         "read FILE --max-bytes 10000"
     } else if among("--format --output-format -t --type --to", word) {
-        if command == "tables" { "tables --csv FILE" } else { "$command --json FILE" }
+        if command == "tables" { "tables --csv FILE" } else if command == "read" { "markdown --json FILE" } else { "$whole --json" }
     } else if among("--file --input -i --in", word) {
-        "$command FILE"
-    } else if among("-r --recurse", word) {
-        "$command --recursive DIR"
+        whole
+    } else if among("--out --outfile --out-file --save --to-file --output-file --output-dir --outdir", word) {
+        // to standard output, which the shell can send into a file
+        whole
+    } else if among("-r --recurse", word) && whole.ends_with("FILE") {
+        "${if command == "read" { "markdown" } else { command.clone() }} --recursive FOLDER"
     } else {
         ""
     }
@@ -94,8 +127,8 @@ pub fn guessed_option(command: str, arg: str) -> Option<str> {
             if c.name == command {
                 for o in c.options {
                     for n in o.names {
-                        if letters_apart(word, n) <= 2 {
-                            return .Some("pdfblood $command FILE $n${if o.value.len() > 0 { " ${o.value}" } else { "" }}")
+                        if letters_apart(word, n) <= (if word.len() < 8 { 1u64 } else { 2u64 }) {
+                            return .Some("pdfblood $whole $n${if o.value.len() > 0 { " ${o.value}" } else { "" }}")
                         }
                     }
                 }

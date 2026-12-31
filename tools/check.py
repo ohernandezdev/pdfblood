@@ -164,7 +164,8 @@ SOURCES = [
     ("src/redact_probe.blood", "redact"),
     # started by hand
     ("src/pii_dump.blood src/layout_html_probe.blood src/type_probe.blood src/string_order.blood", CODE),
-    ("src/help_table.blood src/completions.blood src/hints.blood", "cli"),
+    ("src/help_table.blood src/completions.blood", "cli"),
+    ("src/hints.blood", "cli html forms redact edit"),
     ("pdfdata/src/licences.blood", "cli"),
     # reading any file uses these, whatever their names say
     ("src/redact_proof.blood src/redact_map.blood src/redact_hidden.blood src/redact_picture.blood src/redact_cff.blood src/redact_grid.blood", "redact *"),

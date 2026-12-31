@@ -109,9 +109,10 @@ pub fn edit_help(command: u8) -> str {
 const EDIT_HELP: str = """
       --force                replace files that are there; a file that is read is never changed
       --json                 tell what was written as JSON
+      --password-file FILE   the first line of this file is the password of the files that are read
       --max-memory SIZE      the most memory to use, such as 512M or 4G; 0 for no limit
 
-    FILE can be - for standard input. A password is read from the environment variable PDFBLOOD_PASSWORD.
+    FILE can be - for standard input. A password can also come from the environment variable PDFBLOOD_PASSWORD.
 
     """
 
@@ -162,6 +163,25 @@ priv fn looks_like_pages(word: str) -> bool {
     word.len() > 0 && is_digit(word.byte(0)) && (try parse_pages(word)) is .Ok(_)
 }
 
+/// Takes `--password-file FILE`, whose first line opens the files that are read. `i` is the place after `raw`.
+pub fn EditOptions.take_password_file(mut o: EditOptions, raw: [u8], args: Vec<std.bytes.Bytes>, mut i: u64) -> bool fails { PdfError } {
+    if same_bytes(raw, "--password-file") {
+        if i >= args.len() || args[i].len() == 0 {
+            fail edit_error("--password-file needs a value", o.command)
+        }
+        o.anew.password_file = std.path.OsPath.from_bytes(args[i].view_of())
+        i += 1
+    } else if std.bytes.starts_with(raw, b"--password-file=") && raw.len() > 16 {
+        o.anew.password_file = std.path.OsPath.from_bytes(raw[16..])
+    } else {
+        return false
+    }
+    if o.anew.password_file.is_dash() {
+        fail edit_error("--password-file takes the name of a file here, not standard input", o.command)
+    }
+    true
+}
+
 /// Parses what follows an editing command.
 pub fn parse_edit(command: u8, args: Vec<std.bytes.Bytes>) -> EditOptions fails { PdfError } {
     if command == EDIT_FORM {
@@ -187,6 +207,9 @@ pub fn parse_edit(command: u8, args: Vec<std.bytes.Bytes>) -> EditOptions fails 
         if only_files || raw.len() < 2 || raw[0] != '-' {
             o.files.push(std.path.OsPath.from_bytes(raw))
             o.pages.push([])
+            continue
+        }
+        if o.take_password_file(raw, args, mut i)? {
             continue
         }
         let arg = std.text.from_utf8_lossy(raw)
@@ -226,7 +249,7 @@ pub fn parse_edit(command: u8, args: Vec<std.bytes.Bytes>) -> EditOptions fails 
                 break
             }
         }
-        let .Some(k) = which else { fail edit_error("unknown option $arg", command) }
+        let .Some(k) = which else { fail edit_error("unknown option ${option_alone(arg)}", command) }
         let text = std.text.from_utf8_lossy(value.view_of())
         if k < 2 {
             if has_output {

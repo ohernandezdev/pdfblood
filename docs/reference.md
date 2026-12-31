@@ -129,8 +129,8 @@ pdfblood --licenses | --version | --help
 - `--set` takes pdfplumber's setting names (`x_tolerance`, `snap_tolerance`, `vertical_strategy`, `text_layout`, ...).
 - With `PDFBLOOD_ATTENDED=1` in the environment pdfblood ends as soon as nobody reads its standard output any more, also when it writes to a file, and takes away what is not complete. A program that starts it and
   waits for it sets this, as the libraries do; without it a file is made whoever listens.
-- A password is read from the environment variable `PDFBLOOD_PASSWORD`. The commands that read take `--password-file FILE` too, the first
-  line of a file; so do `compress`, `encrypt` and `decrypt`, which can also ask for it on a terminal. No command takes one as an argument, which other programs can see.
+- A password is read from the environment variable `PDFBLOOD_PASSWORD`. All commands but `from-html` take `--password-file FILE` too, the first
+  line of a file; `compress`, `encrypt` and `decrypt` can also ask for it on a terminal. No command takes one as an argument, which other programs can see.
 
 ## On Windows
 
@@ -160,8 +160,8 @@ outline by page, the first pages, and the exact command that prints the followin
 `--find` looks for words, in any case and with or without accents; `'a|b'` finds either. It prints the lines that hold
 them with their pages, and the pages that say most about them whole when they are short. It looks at the words that a reader sees, not at the
 targets of links, and the lines are given without them; [links](#links) has these. When no line has the words as
-given, the closest lines are shown and said to be that. A row of a table comes with the head of the table above it. When the row
-stands in a table that seems to have begun on an earlier page, that is said, and its first row there is shown. Matches in text that cannot be seen on the page are counted, not shown.
+given, the closest lines are shown and said to be that. A row of a table comes with the head of the table above it. When the table
+seems to have begun on an earlier page, that is said, and its first row there is shown. A first row with amounts or dates like the row under it is taken for data, and not shown as a head. Matches in text that cannot be seen on the page are counted, not shown.
 
 Pages that need OCR are named in the first lines and where they stand. The pictures of the pages that are printed are
 looked into, as with `inspect --look`; pages of a long file that are not printed, and all of them with `--find`, are judged

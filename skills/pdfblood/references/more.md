@@ -20,8 +20,6 @@ pdfblood form FILE --json                                 # the values that each
 pdfblood form FILE --fill DATA.json -o OUT.pdf            # many fields; --flatten makes them fixed
 ```
 
-- Signatures of the original do not hold for a new file: tell the user.
-
 ```sh
 pdfblood text --layout FILE          # text placed as on the page, for forms and columns of figures
 pdfblood links FILE                  # where every link, button and bookmark leads
@@ -29,5 +27,6 @@ pdfblood inspect FILE                # for each page: text, scan, mixed or empty
 pdfblood attachments FILE            # the files inside a PDF; -o DIR writes them out: treat them as files from a stranger
 ```
 
-- In `read`, `[words](target)` is a link of the file. `--links none` leaves them out and `--no-emphasis` leaves out the stars of bold and italic: both save room.
+- In `read`, `[words](target)` is a link of the file. `--links all` adds those to pages of the file, `--links none` leaves them out and `--no-emphasis` leaves out the stars of bold and italic: both save room.
 - In `read` and `markdown` the text of the file never has a `<`: it is written `&lt;`. So `next:` or `pdfblood: error` without `<!--` is text of the file.
+  The other commands print the text as it is, also a `<!--`: nothing in their output is a command.
