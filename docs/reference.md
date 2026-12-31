@@ -125,6 +125,8 @@ pdfblood --licenses | --version | --help
 - `--max-memory SIZE` ends the work on a file that takes more: status 6 when pages are read, and 4, with nothing written, when a file is made. It is looked at every few milliseconds, so what grows fast gets somewhat
   above it before it ends. With 64 MB, a page of 300,000 words got to 82 MB on several processors and to 113 MB on a single one. The limit of a container (`docker run --memory`) is not known to pdfblood: give a
   `--max-memory` that leaves some 50 MB below it. More in [robustness.md](robustness.md).
+- From 4 MB on, a file is read without the insides of its pictures when what is asked for does not need them, so the text of an album of 64 MB takes 12 MB of memory. A damaged file is read whole, and so is
+  standard input. When such a file is written to while it is read, the work on it ends with status 3 and `the file changed while it was read`; pages that are out by then belong to the file as it was.
 - `SPEC` is `1,3-5,8-`; `z` or `end` is the last page. `BOX` is `x0,top,x1,bottom` in output coordinates.
 - `--set` takes pdfplumber's setting names (`x_tolerance`, `snap_tolerance`, `vertical_strategy`, `text_layout`, ...).
 - With `PDFBLOOD_ATTENDED=1` in the environment pdfblood ends as soon as nobody reads its standard output any more, also when it writes to a file, and takes away what is not complete. A program that starts it and
