@@ -326,6 +326,8 @@ pub struct ProofTexts {
     net: ListNet = ListNet {}
     spelled: Wanted = Wanted {}
     bytes: ByteSearch = ByteSearch {}
+    /// The texts that were removed, as they were written.
+    removed: Vec<str> = []
     /// The same without those that count up, such as 123456789: the tables of a font are full of them.
     uncounted: ByteSearch = ByteSearch {}
     numbers: Vec<NumberGroups> = []
@@ -365,6 +367,7 @@ pub fn proof_texts(move whole: Wanted, texts: Vec<str>) -> ProofTexts {
             }
         }
     }
+    p.removed = texts.clone()
     for text in texts {
         p.bytes.add_text(text)
         p.add_number(text)
@@ -827,12 +830,76 @@ priv fn ProofTexts.note_names(t: ProofTexts, d: [u8], mut named: Map<u64, bool>)
     }
 }
 
+/// What can still be read in the content of a finished file is a doubt where the search was at its place on the page and held it back: a person has to look there, and the
+/// file is written. All else is found, and refuses it.
+@inline(never)
+priv fn ProofResult.tell_left(mut out: ProofResult, mut doc: Document, mut store: FontStore, tree: PageTree, texts: ProofTexts, in_content: Vec<(u64, str)>, read_there: Map<u32, bool>, in_bytes: bool) {
+    let left: Vec<(u64, u64)> = []
+    let l = TextLetters {}
+    for i in 0..tree.pages.len() {
+        let page = read_page(mut doc, mut store, tree.pages[i])
+        let orders = page_orders(page, line_runs(page.chars.view_of()))
+        for which in 0..orders.lists.len() {
+            orders.letters_of(page, which, mut l)
+            texts.whole.each_left(l) { text =>
+                if !left.contains((text, i + 1)) {
+                    left.push((text, i + 1))
+                }
+            }
+        }
+    }
+    // the same search without those
+    let rest = texts.clone()
+    rest.bytes = ByteSearch {}
+    for text in texts.removed {
+        let own = TextLetters {}
+        own.add(std.bytes.of_str(text).view_of(), 0)
+        if !(for one in left { if texts.whole.texts[one.0].letters == own.codes { break true } } else { false }) {
+            rest.bytes.add_text(text)
+            rest.bytes.add_text(plain_letters(text))
+        }
+    }
+    let held = in_bytes
+    if in_bytes && rest.bytes.finds(doc.data.view_of(), true, false, false) {
+        out.found.push("the bytes of the file")
+    }
+    for (num, what) in in_content {
+        let mark = doc.pass_by()
+        let scanned = doc.scanned
+        let h = doc.load(num)
+        let read = doc.decode_stream(h, doc.limits.stream)
+        let apart = false
+        if rest.reads_stream(mut doc, mut store, h, read.data.view_of(), read_there.contains(num.to_u32()), mut apart) is .Some(_) {
+            out.found.push(what.clone())
+        } else {
+            held = true
+        }
+        doc.let_go(mark, scanned)
+    }
+    for (text, page) in if held { left } else { [] } {
+        let t = texts.whole.texts[text]
+        let source = (if t.form_of > 0 { t.form_of - 1 } else { text }).to_u32()
+        if !(for d in out.doubts { if d.1 == source && d.2 == page { break true } } else { false }) {
+            out.doubts.push((if t.ways.len() > 0 { DOUBT_DATE } else { DOUBT_NEAR }, source, page))
+        }
+    }
+}
+
+/// The letters and figures of a text without all else.
+priv fn plain_letters(text: str) -> str {
+    let out: str = ""
+    for c in text.chars() {
+        if !is_no_letter(c) {
+            out.push_char(c)
+        }
+    }
+    out
+}
+
 /// Searches a finished file; its bytes come back in `data`. `bare` are boxes in which nothing may stand, `marked` those of marks.
 pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageArea>, marked: Vec<PageArea>, covered: bool) -> ProofResult fails { PdfError } {
     let out = ProofResult {}
-    if texts.bytes.finds(data.view_of(), true, false, false) {
-        out.found.push("the bytes of the file")
-    }
+    let in_bytes = texts.bytes.finds(data.view_of(), true, false, false)
     let doc = Document.empty()
     let opened = try open_document(std.mem.take(mut data), .None, pii_rules(Rules.better()), mut doc)
     if opened is .Err(_) {
@@ -1049,6 +1116,8 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
     // what each object leads to, in one list, and where each begins in it
     let leads: Vec<u32> = []
     let begins: Vec<u64> = [0]
+    // content in which a text can still be read
+    let in_content: Vec<(u64, str)> = []
     // the names of the parts of the file that no format knows
     let named: Map<u64, bool> = []
     let roots = doc.root_numbers()
@@ -1085,13 +1154,20 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
                 texts.note_names(bytes.view_of(), mut named)
             }
             if texts.reads_stream(mut doc, mut store, h, bytes.view_of(), read_there.contains(num.to_u32()), mut apart) is .Some(what) {
-                out.found.push(what)
+                if read_there.contains(num.to_u32()) || doc.objs.is_name(doc.get(h, "Subtype"), "Form") {
+                    in_content.push((num, what))
+                } else {
+                    out.found.push(what)
+                }
             }
             out.drawn += if apart { 1 } else { 0 }
         }
         doc.let_go(mark, scanned)
     }
     begins.push(leads.len())
+    if in_content.len() > 0 || in_bytes {
+        out.tell_left(mut doc, mut store, tree, texts, in_content, read_there, in_bytes)
+    }
     // what was not loaded any more has not been looked at
     if doc.work_left == 0 || doc.limit_hits > 0 || tags.cut || looks.cut {
         fail not_searched()

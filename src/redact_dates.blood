@@ -537,12 +537,23 @@ pub fn Wanted.how_day_stands(w: Wanted, l: TextLetters, days: Vec<FoundDay>, fro
     let best = DAY_OF_OTHERS
     let any = false
     let touched = false
+    // the figures of the day in the order of the list with one sign between them or none, and whether no figure is joined to them
+    let alike = false
+    let free = false
     for d in w.dates {
         if d.text.to_u64() != which || d.at.to_u64() >= w.day_ways.len() {
             continue
         }
         any = true
         let way = w.day_ways[d.at.to_u64()]
+        if to - from >= 6 && l.has_one_sign(from, to, way) {
+            alike = true
+            free = l.begins_free(from) && l.ends_free(to)
+            if free && l.is_bare_row(from, to) {
+                // `03141961-001`, `19610314-1234` and `KV03141961.5` are numbers made of the day
+                return DAY_STANDS
+            }
+        }
         if (l.is_free_at(from) && l.is_free_at(to) || l.is_clean_at(from) && l.is_clean_at(to)) && l.is_written_so(from, w.texts[which].letters, way) {
             // the very writing of the list goes wherever no figure is joined to it, whatever else can be read there; also in `DOB4-15-13`
             return DAY_STANDS
@@ -566,10 +577,14 @@ pub fn Wanted.how_day_stands(w: Wanted, l: TextLetters, days: Vec<FoundDay>, fro
         if d.from < to && d.to > from && (d.from < from || d.to > to) {
             // `3/14/1961` in `03141961` is that day all the same
             let same = d.plain && (for own in w.dates { if own.text.to_u64() == which && compare_dates(own.day, d) != DATE_NOT { break true } } else { false })
-            return if same { DAY_STANDS } else if best == DAY_STANDS { DAY_IN_DOUBT } else { DAY_OF_OTHERS }
+            // `1/02/1961` in `11/02/1961` is another day, and `07-20-2016` in `2016-07-20-2016` can be either
+            return if same { DAY_STANDS } else if best == DAY_STANDS || alike && free { DAY_IN_DOUBT } else { DAY_OF_OTHERS }
         }
     }
-    if best == DAY_OF_OTHERS && (touched || l.cuts_a_bare_figure(from, to)) { DAY_IN_DOUBT } else { best }
+    if alike && free && to - from >= 7 {
+        return DAY_STANDS
+    }
+    if best == DAY_OF_OTHERS && (touched || alike || l.cuts_a_bare_figure(from, to)) { DAY_IN_DOUBT } else { best }
 }
 
 /// Whether a day that stands as the list writes it is whole although something is joined to it: letters, or figures beside a year of four or a group of two. The `1/02/1961`
@@ -591,9 +606,49 @@ priv fn TextLetters.is_whole_beside(l: TextLetters, from: u64, to: u64, way: Vec
 
 /// Whether some figures without anything between them are the middle of a longer row of such.
 priv fn TextLetters.cuts_a_bare_figure(l: TextLetters, from: u64, to: u64) -> bool {
-    if to - from < 7 || !l.is_bare_joined(from) && !l.is_bare_joined(to) {
+    to - from >= 6 && (l.is_bare_joined(from) || l.is_bare_joined(to)) && l.is_bare_row(from, to)
+}
+
+/// Whether the figures of a day stand in the groups of the list with the same sign, or the same blank, between all of them, or with nothing between any.
+@inline(never)
+priv fn TextLetters.has_one_sign(l: TextLetters, from: u64, to: u64, way: Vec<u16>) -> bool {
+    if way.len() != to - from {
         return false
     }
+    let sign: Option<u16> = .None
+    for k in from + 1..to {
+        if way[k - from] & (NUMBER_SIGNS | SIGN_APART) == 0 {
+            if !l.is_bare_joined(k) {
+                return false
+            }
+            continue
+        }
+        let m = l.signs_at(k)
+        // a blank is none of the signs, and is not nothing either
+        let own: u16 = if l.is_bare_joined(k) { 0 } else if m & NUMBER_SIGNS == 0 { SIGN_APART } else { m & NUMBER_SIGNS }
+        if m & (SIGN_WIDE | SIGN_LINE | SIGN_COLUMN | SIGN_PIECE | SIGN_COMMA | SIGN_COLON | SIGN_QUOTE) != 0 || sign is .Some(s) && s != own {
+            return false
+        }
+        sign = .Some(own)
+    }
+    true
+}
+
+/// Whether no figure is joined to the one at `i` in the same string; naughts before a number are of it.
+priv fn TextLetters.begins_free(l: TextLetters, i: u64) -> bool {
+    let a = i
+    while l.is_bare_joined(a) && l.codes[a - 1] == '0' && !l.begins_a_string(a) {
+        a -= 1
+    }
+    !l.is_bare_joined(a) || l.begins_a_string(a)
+}
+
+priv fn TextLetters.ends_free(l: TextLetters, to: u64) -> bool {
+    !l.is_bare_joined(to) || l.begins_a_string(to)
+}
+
+/// Whether nothing stands between some figures.
+priv fn TextLetters.is_bare_row(l: TextLetters, from: u64, to: u64) -> bool {
     for k in from + 1..to {
         if !l.is_bare_joined(k) {
             break false

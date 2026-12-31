@@ -1175,7 +1175,7 @@ priv fn TextLetters.has_figure_of_other_line(l: TextLetters, i: u64, to: u64, gi
 }
 
 /// Whether another string of the page begins at a figure that goes on the one before it.
-priv fn TextLetters.begins_a_string(l: TextLetters, i: u64) -> bool {
+pub fn TextLetters.begins_a_string(l: TextLetters, i: u64) -> bool {
     l.is_joint(i) && l.signs_at(i) & SIGN_APART != 0
 }
 
@@ -1283,8 +1283,12 @@ priv fn TextLetters.is_joined_of_others(l: TextLetters, i: u64, to: u64, ways: V
         // each figure by itself, in boxes or one below the other
         return false
     }
-    // a naught in front is of the same number
-    let within = !l.starts[i] && !(l.codes[i - 1] == '0' && l.is_bare_joined(i) && !l.is_bare_joined(i - 1)) || to < l.codes.len() && !l.starts[to]
+    // naughts in front are of the same number
+    let a = i
+    while l.is_bare_joined(a) && l.codes[a - 1] == '0' {
+        a -= 1
+    }
+    let within = !l.starts[i] && (a == i || l.is_bare_joined(a)) || to < l.codes.len() && !l.starts[to]
     for k in i + 1..to {
         let m = l.signs_at(k)
         if within && (m & SIGN_APART != 0 && !l.is_joint(k)) || m & SIGN_LINE != 0 && m & NUMBER_SIGNS == 0 && !(for w in ways { if k - i < w.len() && w[k - i] & NUMBER_SIGNS == 0 && w[k - i] & SIGN_APART != 0 { break true } } else { false }) {
@@ -1659,6 +1663,25 @@ pub fn ends_string(page: PageContent, order: Vec<u32>, k: u64) -> bool {
         next += 1
     }
     next == k + 1 || dots
+}
+
+/// Calls `each` with every text whose letters stand in a row on a finished page, whatever is between them: the search was there and held it back.
+@inline(never)
+pub fn Wanted.each_left(w: Wanted, l: TextLetters, each: (u64) -> ()) {
+    for i in 0..l.codes.len() {
+        for first in 1u64..4 {
+            if !w.lengths[first] || i + first > l.codes.len() {
+                continue
+            }
+            let .Some(list) = w.starts.get_view(beginning(l.codes.view_of(), i, first)) else { continue }
+            for index in list {
+                let t = w.texts[index.to_u64()]
+                if !t.counts_only && i + t.letters.len() <= l.codes.len() && same_figures(l.codes, i, t.letters) {
+                    each(index.to_u64())
+                }
+            }
+        }
+    }
 }
 
 /// Whether a wanted text stands in `text`.

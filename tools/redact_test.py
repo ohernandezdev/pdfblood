@@ -1890,6 +1890,25 @@ def test_no_figure_is_cut():
     for given, line, left in (("03/04/61", "On 03/04/61B7 there", "On B7 there"), ("03/14/1961", "On 219-09-999903/14/1961 there", "On 219-09-9999 there")):
         paper([(72, 700, 11, line)])
         both_ways(f"a figure touches a day: {line}", [given], (), (left,))
+    # numbers that are made of a day, and a day with another sign beside a figure
+    for given, line, left in (("03/14/1961", "Nr 03141961-001 there", "Nr -001 there"), ("03/14/1961", "Nr 03141961/2 there", "Nr /2 there"), ("03/14/1961", "Nr KV03141961-2 there", "Nr KV -2 there"), ("03/14/1961", "Nr 03141961.5 there", "Nr .5 there"), ("03/14/1961", "Nr 12-03141961 there", "Nr 12- there"), ("1961-03-14", "Nr 19610314-1234 there", "Nr -1234 there"), ("14/03/61", "Nr 140361-1234 there", "Nr -1234 there"), ("3/14/1961", "Nr 03141961-001 there", "-001 there"), ("03/14/1961", "Nr 001-03-14-1961 there", "Nr 001- there")):
+        paper([(72, 700, 11, line)])
+        redact(f"a number of a day: {given}, {line}", "one.pdf", "one.out.pdf", "--text", given)
+        text = " ".join(run("text", "one.out.pdf").stdout.decode().split())
+        check(f"a number of a day: {given}, {line}, text", left.replace(" ", "") in text.replace(" ", "") and "1961" not in text and "0361" not in text, text)
+    page_doc(at("44172", 72) + at("14.05.1985", 72 + helvetica("44172", 11))).write("one.pdf")
+    redact("a day beside a figure, two strings", "one.pdf", "one.out.pdf", "--text", "14/05/1985")
+    check("a day beside a figure, two strings, text", run("text", "one.out.pdf").stdout.decode().strip() == "44172", run("text", "one.out.pdf").stdout)
+    for given, line in (("14/05/1985", "Nr 4417214.05.1985 there"), ("14/03/61", "Nr 14036112345 there"), ("03/14/1961", "Nr 2016-03-14-1961 there"), ("07/20/2016", "Nr 2016-07-20-2016 there")):
+        paper([(72, 700, 11, line)])
+        r = run("redact", "one.pdf", "-o", "one.out.pdf", "--force", "--text", given)
+        text = run("text", "one.out.pdf").stdout.decode().strip()
+        check(f"a day in doubt: {given}, {line}, told or gone", r.returncode == (6 if text == line else 0), (r.returncode, text, r.stderr))
+    # what the search holds back and the content still says is told and never refused
+    for given, line in (("1,250.00", "Nr 125000A there"),):
+        paper([(72, 700, 11, line)])
+        redact(f"held back, not refused: {line}", "one.pdf", "one.out.pdf", "--text", given, status=6)
+        check(f"held back, not refused: {line}, text", run("text", "one.out.pdf").stdout.decode().strip() == line, run("text", "one.out.pdf").stdout)
     # telephones as other programs write them, in one piece
     for given, line, left in (("19107991411", "Call (910) 799-1411 now", "Call  now"), ("09876543210", "Call (+91) 98765 43210 now", ""), ("+74951234567", "Call 495 123 45 67 now", ""), ("9107991411", "Call 1910-799-1411 now", ""), ("05321234567", "Call 90 532 123 4567 now", "")):
         paper([(72, 700, 11, line)])
