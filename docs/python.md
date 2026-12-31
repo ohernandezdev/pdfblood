@@ -181,13 +181,14 @@ with pdfblood.open("warn-report.pdf") as pdf:
 import pdfblood
 
 with pdfblood.open("server-energy.pdf") as pdf:
-    print("\n".join(pdf.extract_markdown().splitlines()[2:6]))
+    print("\n".join(pdf.extract_markdown().splitlines()[2:7]))
 ```
 
 ```text
-| Improved operation scenario |  |  |  |  |  |
-| --- | --- | --- | --- | --- | --- |
+Improved operation scenario
+
 | Volume servers in: | 2007 | 2008 | 2009 | 2010 | 2011 |
+| --- | --- | --- | --- | --- | --- |
 | Server closets | 1,505 | 1,580 | 1,643 | 1,673 | 1,689 |
 ```
 
