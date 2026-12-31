@@ -826,6 +826,23 @@ def main():
             check(f"a tower of paper: {name}", r.returncode == 6 and told.encode() in r.stderr and (folder / "o.pdf").stat().st_size < 60_000_000, (r.returncode, r.stderr[-200:], (folder / "o.pdf").stat().st_size))
         r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=("<!DOCTYPE html><title>t</title><style>p{break-after:page}</style>" + "<div style='border:1px solid'>" * 40 + "<p>word" * 3000).encode())
         check("three thousand pages with forty boxes around", r.returncode == 0 and not r.stderr, (r.returncode, r.stderr[-200:]))
+        # the background of a row, a group of rows or a column is behind its cells and not between them, unless borders collapse; the places are those of Chromium
+        sheet = "<!DOCTYPE html><title>t</title><style>@page{size:400px 300px;margin:0}body{margin:0}table{border-spacing:%s}td{padding:0;width:40px;height:20px;font-size:1px}%s</style><table>%s</table>"
+        two, red = "<tr><td>a<td>b<tr><td>c<td>d", "background:#f00"
+        for name, gap, rule, rows, want in (
+            ("a row", "4px", f"tr:first-child{{{red}}}", two, [(4, 4, 40, 20), (48, 4, 40, 20)]), ("a group of rows", "4px 0", f"tbody{{{red}}}", two, [(4, 0, 40, 20), (48, 0, 40, 20), (4, 20, 40, 20), (48, 20, 40, 20)]),
+            ("a column", "4px", "", f"<col><col style='{red}'>{two}", [(48, 4, 40, 20), (48, 28, 40, 20)]), ("a group of columns", "4px", "", f"<colgroup span=2 style='{red}'></colgroup>{two}", [(4, 4, 40, 20), (48, 4, 40, 20), (4, 28, 40, 20), (48, 28, 40, 20)]),
+            ("a cell over two rows", "4px", f"tr:first-child{{{red}}}", "<tr><td rowspan=2>a<td>b<tr><td>d", [(4, 4, 40, 44), (48, 4, 40, 20)]), ("a row with a cell less", "0", f"tr{{{red}}}", "<tr><td>a<td>b<tr><td>c", [(0, 0, 80, 20), (0, 20, 40, 20)]),
+            ("a hidden cell", "4px", f"tr:first-child{{{red}}}td:first-child{{visibility:hidden}}", two, [(48, 4, 40, 20)]), ("cells without room between them", "0", f"tbody{{{red}}}", two, [(0, 0, 80, 40)]),
+            ("borders that collapse", "4px", f"table{{border-collapse:collapse}}tr:first-child{{{red}}}", two, [(0, 0, 80, 20)]),
+        ):
+            r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=(sheet % (gap, rule, rows)).encode())
+            found = re.search(rb"1 0 0 rg\n((?:[\d.]+ [\d.]+ [\d.]+ [\d.]+ re\nf\n)*)", b"".join(unpacked((folder / "o.pdf").read_bytes())))
+            got = [tuple(float(v) for v in line.split()[:4]) for line in found[1].splitlines()[::2]] if found else []
+            check(f"the background of {name}", r.returncode == 0 and got == want, (r.returncode, r.stderr[-200:], got))
+        run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=(sheet % ("4px", f"tr:first-child{{{red}}}td{{border-radius:5px}}", two)).encode())
+        round_ones = re.search(rb"1 0 0 rg\n([^r]*?)0 g", b"".join(unpacked((folder / "o.pdf").read_bytes())))
+        check("the background of a row has the corners of its cells", round_ones and round_ones[1].count(b" c\n") == 8 and round_ones[1].count(b"\nf\n") == 2, round_ones)
         # tables as mails have them; the places are those of Chromium
         table = "<style>@page{size:1600px 400px;margin:0}body{margin:0}td{padding:0}table{border-spacing:0}i{display:block;height:5px}</style><table width=%s>%s</table>"
         wide = "<i style='width:%dpx'></i>"
