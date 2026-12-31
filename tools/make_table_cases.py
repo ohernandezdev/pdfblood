@@ -1096,7 +1096,12 @@ def framed_page() -> None:
         late.text(72, y, t)
         for c in range(4):
             late.right(300 + 78 * c, y, str(110 + 13 * i + 7 * c))
-    write("A46-framed-page", p, hung, contents, late)
+    # a list whose items open with a dash set apart
+    dashes = Page()
+    for i, t in enumerate(("bending stiffness", "shear stiffness", "bending strength", "compression", "buckling", "tension")):
+        dashes.text(90, 700 - 16 * i, "-")
+        dashes.text(110, 700 - 16 * i, t)
+    write("A46-framed-page", p, hung, contents, late, dashes)
 
 
 for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills, bare, notes, words, drawn, parts_in_grid, halves, skewed, half_drawn, flat, spaced, passages, signs, titled, whole, bars, boxes, spread, framed_page):
