@@ -147,11 +147,19 @@ class Tagged:
                 self.decoration.append(words(ops))
             else:
                 self.parts[(where, n)] = (page, words(ops))
+        self.inside(page, node, seen)
+
+    def inside(self, page, node, seen):
+        """The forms that a stream can draw. One without marks is marked from outside, or draws another that has some."""
         inner = self.pdf.get(node, "Resources", "XObject") or {}
         for ref in inner.values():
             one = self.pdf[ref]
-            if one.get("Subtype") == "Form" and hasattr(one, "data") and ref not in seen and any(op == b"BDC" or op == b"BMC" for op, _ in operators(one.data())):
+            if ref in seen or not hasattr(one, "data") or one.get("Subtype") != "Form":
+                continue
+            if any(op == b"BDC" or op == b"BMC" for op, _ in operators(one.data())):
                 self.stream(page, ref, one, one.data(), seen | {ref})
+            else:
+                self.inside(page, one, seen | {ref})
 
     def element(self, ref, parent, page):
         d, e = self.pdf, self.pdf[ref]
@@ -529,7 +537,12 @@ def beside():
     for name, (content, texts) in drawn.items():
         file(f"{name}.pdf", content, info="<</Title(Beside)>>")
         t, j = tagged(f"{name}.pdf", "--lang", "en", status=6)
-        check(f"{name}: one block after the other", " ".join(texts) in " ".join(spoken(t).split()) and "order" not in j["doubts"], (spoken(t), j["doubts"]))
+        check(f"{name}: one block after the other", " ".join(texts) in " ".join(spoken(t).split()) and "order" in j["doubts"] and any("rows are lost" in x for x in j["look_at"]), (spoken(t), j["doubts"], j["look_at"]))
+    # a table of words without lines that is drawn by columns looks the same, so that is told
+    pills = (("Aspirin", "Insulin", "Vitamin C"), ("in the morning", "before each meal", "in the evening"), ("one tablet", "ten units", "two tablets"))
+    file("words.pdf", "".join(column(72 + 160 * i, 740, c, 20) for i, c in enumerate(pills)) + after, info="<</Title(Pills)>>")
+    t, j = tagged("words.pdf", "--lang", "en", status=6)
+    check("a table of words that is drawn by columns", "Aspirin in the morning one tablet" in " ".join(spoken(t).split()) or "order" in j["doubts"], (spoken(t), j["doubts"]))
     # drawn line by line it is read so, and labels keep their values whatever the file does
     labels, values = ("Date:", "Number:", "Customer:", "To pay:"), ("1 May 2026", "85873", "9501", "EUR 12.50")
     rows_ = "".join(line(72, 740 - 14 * i, a) + line(200, 740 - 14 * i, b) for i, (a, b) in enumerate(zip(labels, values)))
@@ -537,6 +550,21 @@ def beside():
         file(f"{name}.pdf", content + after, info="<</Title(Labels)>>")
         t, j = tagged(f"{name}.pdf", "--lang", "en", status=6)
         check(f"{name}: each label with its value", " ".join(f"{a} {b}" for a, b in zip(labels, values)) in " ".join(spoken(t).split()) and ("order" in j["doubts"] or "Table" in t.line or not doubt), (spoken(t), j["doubts"], t.line))
+
+
+def moved_with_forms():
+    """The text of a page is brought together, and then that of the forms that it draws. In both the last words of a line are drawn first; the file has marks of its own that go."""
+    old = lambda text: "/P<</MCID 0>>BDC\n" + text + "EMC\n"
+    turned = lambda y, a, b, mark: mark(line(135, y, b)) + mark(line(72, y, a))
+    for name, mark in (("plain", str), ("tagged", old)):
+        inner = "".join(turned(y, "The boats of", "the harbour lie here.", mark) for y in (640, 600, 560))
+        content = turned(500, "The gate of", "the town is shut here.", mark) + "".join(turned(y, "The wall of", "the town is old here.", mark) for y in (740, 700)) + "/X Do\n"
+        form = {"x": ("<</Type/XObject/Subtype/Form/BBox[0 0 612 792]/Resources<</Font<</F{f}>>>>>>", inner.encode())}
+        root = "/MarkInfo<</Marked true>>/StructTreeRoot<</Type/StructTreeRoot>>" if name == "tagged" else ""
+        file(f"forms-{name}.pdf", content, resources="/XObject<</X{x}>>", more=form, root=root, info="<</Title(Forms)>>")
+        t, j = tagged(f"forms-{name}.pdf", "--lang", "en", "--replace", status=6, same_lines=False)
+        heard = t.line.replace("\\040", "").replace("040", "").replace(" ", "")
+        check(f"forms of a {name} page: all is brought together", j["borders"]["in_line"] == 0 and heard.count("Theboatsoftheharbourliehere.") == 3 and heard.count("Thewallofthetownisoldhere.") == 2 and heard.count("Thegateofthetownisshuthere.") == 1, (t.line, j["borders"]))
 
 
 def drawn_signs():
@@ -1003,7 +1031,7 @@ def main():
     WORK.mkdir(parents=True, exist_ok=True)
     for f in WORK.iterdir():
         f.unlink()
-    for test in (plain_text, blanks, questions, answers_for_one_file, in_order, together, beside, drawn_signs, words_of_the_maker, all_is_read, tables, links, heads_and_feet, forms, marks_there, tags_there, archives, refused):
+    for test in (plain_text, blanks, questions, answers_for_one_file, in_order, together, beside, drawn_signs, moved_with_forms, words_of_the_maker, all_is_read, tables, links, heads_and_feet, forms, marks_there, tags_there, archives, refused):
         try:
             test()
         except Exception as e:  # noqa: BLE001

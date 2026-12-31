@@ -1193,7 +1193,7 @@ pdfblood tag report.pdf -o tagged.pdf --answers open.json
 
 **What it is not.** It puts in a structure, so that a screen reader finds headings, lists, tables and the order. It does not make a PDF accessible, and status 0 does not say so.
 
-- **Listen to the result before you give it to somebody, and compare it with the original.** A file can be heard worse than before: tables that are drawn in pieces, blocks side by side, pages that `Print to PDF` made.
+- **Listen to the result before you give it to somebody, and compare it with the original.** A file can be heard worse than before: tables that are drawn in pieces, tables of words without lines that the file draws by columns, blocks side by side, pages that `Print to PDF` made.
 - Leave files whose maker wrote tags.
 - Edge can join two words where the output names `borders`, and counts columns wrong where cells are empty.
 - Signs that are drawn and not written, such as a cross in a box, are not read. They are listed with their places.
@@ -1214,8 +1214,8 @@ is said. Two pictures or drawings are the same, and are told once, only when wha
 colour and the place that each had, and the rules between them go behind them. That is done only where the page stays the same: nothing passes over or under something else of another colour, nor anything that is transparent there, nor a pattern, letters with thick outlines, or a layer that is switched off. Elsewhere a mark ends where the next piece of text is not the next to be read, and some programs, such as Edge, read the last word before that border and the first after it as one; that is told as a doubt, with how many such places there are and on which pages. Should the tags of a file still give a worse order
 than its content does, because much of it is drawn in one go and cannot be parted, or should so many of these places be left that it would be heard worse in some programs, no file is written and the reason is said.
 
-**Blocks side by side**, such as two addresses, cards or the foot of an invoice, are read one after the other where the file draws them so. Labels stay with the values in their line. Where the file draws the sides one by one and that
-cannot be right, the lines are read across, and that is told as a doubt.
+**Blocks side by side**, such as two addresses, cards or the foot of an invoice, are read one after the other where the file draws them so. A table of words without lines looks the same when the file draws it column by column, and loses its rows
+then; so the doubt `order` is told wherever lines of the sides stand level. Labels that end in a colon stay with the values in their line, and so do figures. Where the file draws those one side after the other, the lines are read across, which is told too.
 
 **Words are parted by blanks.** Many programs, LaTeX among them, write no blanks and leave a gap instead. A screen reader that finds tags takes the characters as they come, and reads such a line as one word. So a blank is
 put behind each word that has none. It draws nothing and takes no room, so all letters stay where they are; where that ends an array of strings, a viewer that rounds each letter to whole pixels can

@@ -122,7 +122,8 @@ def verify(path, only=None, source=None, said=b""):
             Tagged(data, {p for x in json.loads(said)["refused"] if x["rule"] == "7.1" for p in x["pages"]})
         except AssertionError as e:
             # a filter that the reader of the tests does not have, and what was broken before; pictures in the content end elsewhere for it when they are damaged
-            if not str(e).startswith("(b'EI'") and str(e) not in ("LZWDecode", "a text object has no end", "operands without an operator"):
+            kept = traceback.extract_tb(e.__traceback__)[-1].name == "data"  # a stream whose end is damaged, as below
+            if not kept and not str(e).startswith("(b'EI'") and str(e) not in ("LZWDecode", "a text object has no end", "operands without an operator"):
                 raise
         except zlib.error:
             # a stream that was damaged before stays so, on a page without tags
@@ -200,7 +201,13 @@ def main():
     o = p.parse_args()
     os.makedirs(o.keep, exist_ok=True)
     files = o.files or sorted(map(str, (ROOT / "tests" / "cases").glob("*.pdf"))) + sorted(map(str, (ROOT / "build" / "edit").glob("[a-z]*.pdf")))
-    files = [f for f in files if os.path.isfile(f) and 0 < os.path.getsize(f) < 60_000]
+    if o.only == "tag" and not o.files:
+        # what tag_test.py made: forms in pages, marks and tags that go, text out of its order
+        files += sorted(map(str, (ROOT / "build" / "tag").glob("[a-z]*.pdf")))
+    # those that were named are taken whatever their size
+    files = [f for f in files if os.path.isfile(f) and 0 < os.path.getsize(f) < (60_000 if not o.files else 5_000_000)]
+    if not files:
+        p.error("none of these files can be damaged")
     size = 100
     jobs = [(o.seed * 1_000_000 + i, min(size, o.cases - i * size), files, o.keep, o.only) for i in range((o.cases + size - 1) // size)]
     total, faults = {"cases": 0, "written": 0, "refused": 0, "reported": 0}, []
