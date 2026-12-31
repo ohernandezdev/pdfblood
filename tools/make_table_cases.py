@@ -1043,5 +1043,50 @@ def spread() -> None:
     write("A45-spread", p, contents, signs)
 
 
-for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills, bare, notes, words, drawn, parts_in_grid, halves, skewed, half_drawn, flat, spaced, passages, signs, titled, whole, bars, boxes, spread):
+def framed_page() -> None:
+    """A frame around the paper with two statements in it whose heads alone are drawn; a label with its figures set lower; a list of
+    contents in two columns, of which the first is longer."""
+    p = Page()
+    for x0, y0, x1, y1 in ((7, 7, 605, 7), (7, 785, 605, 785), (7, 7, 7, 785), (605, 7, 605, 785)):
+        p.rule(x0, y0, x1, y1)
+    edges = (72, 252, 332, 412, 492)
+    y = 700
+    for k, (title, names) in enumerate((("What the town owns", ("Money", "Goods", "Land", "Roads", "Boats", "Debts")), ("What came in and went out", ("Fees", "Rents", "Wages", "Repairs", "Lamps", "Taxes")))):
+        p.text(72, y, title)
+        y = box_rows(p, y - 16, edges, [("On 31 March", "2023", "2024", "2025")])
+        for i, t in enumerate(names):
+            p.text(76, y - 12, t)
+            for c in range(3):
+                p.text(edges[c + 1] + 4, y - 12, f"{k + 1},{100 + 37 * i + 11 * c}")
+            y -= 16
+        p.rule(72, y, 492, y)
+        if k == 1:
+            # a band of its own with one row, whose label has four lines
+            for i, t in enumerate(("Money held at the end", "of the year, with all", "that can be turned into", "money within a month")):
+                p.text(76, y - 12 - 11 * i, t)
+            for c in range(3):
+                p.text(edges[c + 1] + 4, y - 45, f"3,{100 + c}")
+            y -= 50
+            p.rule(72, y, 492, y)
+        y -= 40
+    p.text(300, 30, "Plan of the town in short    48")
+    hung = Page()
+    y = 700
+    for c, t in enumerate(("Outturn", "Estimate", "Change")):
+        hung.right(330 + 90 * c, y, t)
+    for t, down, *figures in (("Wear of the houses", 0, 595, 605, 10), ("Other things", 0, 102, 79, 23), ("Rise in what is owed to us", 0, 451, 400, 51), ("Rise in what we owe", 0, 568, 500, 68), ("rise in what we lent", 6, 335, 433, 98), ("In all", 0, 2051, 2017, 34)):
+        y -= 14 if not down else 11
+        hung.text(72, y, t)
+        for c, n in enumerate(figures):
+            hung.right(330 + 90 * c, y - down, str(n))
+        y -= down + 2 if down else 0
+    contents = Page()
+    for x, lines in ((72, (("About the town", 4), ("What we did", 6), ("The year in brief", 6), ("Roads and lamps", 9), ("Schools", 14), ("Water", 15), ("Trees", 17), ("Thanks", 20))), (322, (("Money", 22), ("What came in", 22), ("What went out", 27), ("Debts", 31), ("Later events", 38), ("Names", 40)))):
+        for i, (t, n) in enumerate(lines):
+            contents.text(x, 700 - 16 * i, t)
+            contents.right(x + 200, 700 - 16 * i, str(n))
+    write("A46-framed-page", p, hung, contents)
+
+
+for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills, bare, notes, words, drawn, parts_in_grid, halves, skewed, half_drawn, flat, spaced, passages, signs, titled, whole, bars, boxes, spread, framed_page):
     case()

@@ -3615,6 +3615,43 @@ priv fn is_note_over(area: Region, spots: Vec<Spot>, a: BandLine, b: BandLine) -
     !note.value && !name.value && note.bottom - note.top < SMALLER_PRINT * large
 }
 
+/// Whether line `i` is a label alone and the next one has its figures, set lower by less than a line: 0.7 of its height, as in
+/// `centred_rows`, where lines of one text are a whole height apart. Two figures at least, and half as many as the row above has: less
+/// is the second line of a cell or the scale of a chart. Where the label goes on below them the figures stand at its middle.
+priv fn hangs_figures(area: Region, spots: Vec<Spot>, lines: Vec<BandLine>, i: u64) -> bool {
+    let b = lines[i]
+    if b.to - b.from != 1 || spots[b.from].from != 0 || spots[b.from].to != 0 || area.segs[spots[b.from].seg].value || i + 1 >= lines.len() {
+        return false
+    }
+    let height = b.bottom - b.top
+    let next = lines[i + 1]
+    if !next.values || spots[next.from].from == 0 || next.top - b.top >= 0.7 * height {
+        return false
+    }
+    if i + 2 < lines.len() && spots[lines[i + 2].from].from == 0 && lines[i + 2].top - b.top < 1.25 * height {
+        return false
+    }
+    let held = figures_beside_label(area, spots, next)
+    if held < 2 || i > 0 && held * 2 < figures_beside_label(area, spots, lines[i - 1]) {
+        return false
+    }
+    // a row of a table is not the only one of its kind
+    for k in 0..lines.len() {
+        if k != i + 1 && figures_beside_label(area, spots, lines[k]) >= held {
+            return true
+        }
+    }
+    false
+}
+
+priv fn figures_beside_label(area: Region, spots: Vec<Spot>, l: BandLine) -> u64 {
+    let n: u64 = 0
+    for p in l.from..l.to {
+        n += if area.segs[spots[p].seg].value { 1u64 } else { 0u64 }
+    }
+    n
+}
+
 /// Cuts one ruled band into rows, adding the cuts below its top to `cuts`. The first `skip` lines
 /// are a heading that has been dealt with.
 priv fn band_rows(ink: Ink, area: Region, horizontal: Vec<Edge>, blocks: Vec<Block>, spots: Vec<Spot>, widest: Vec<f64>, rights: Vec<f64>, r: u64, floor: f64, open: bool, skip: u64, mut cuts: Vec<f64>) {
@@ -3724,6 +3761,11 @@ priv fn band_rows(ink: Ink, area: Region, horizontal: Vec<Edge>, blocks: Vec<Blo
                 breaks = 1
             }
         }
+        // or with its figures a little lower than itself, on a line that still overlaps it
+        if breaks == 0 && a.values && spots[a.from].from == 0 && hangs_figures(area, spots, lines, i) {
+            breaks = 1
+            holds = 0
+        }
         // the second lines of a few cells; a row of its own would have a label
         let above_all: u64 = 0
         for c in last {
@@ -3737,7 +3779,7 @@ priv fn band_rows(ink: Ink, area: Region, horizontal: Vec<Edge>, blocks: Vec<Blo
         }
         let height = a.bottom - a.top
         let far = b.top - a.top > 1.5 * pitch && b.top - a.bottom > 0.3 * height
-        if b.top - a.top < 0.6 * height && b.top > a.top && shared < (b.to - b.from) + (a.to - a.from) {
+        if b.top - a.top < 0.6 * height && b.top > a.top && shared < (b.to - b.from) + (a.to - a.from) || apart_at[i - 1] && hangs_figures(area, spots, lines, i - 1) {
             // half a line lower: cells of one row set at different heights
             apart_at[i] = false
         } else if open {
@@ -6629,6 +6671,10 @@ priv fn tables_among(page: PageContent, words: WordList, settings: TableSettings
     join_parts(ink, mut found)
     part_at_repeats(lined, mut found)
     part_beside(lined.vertical, mut found)
+    let listed = found.tables.filter { t => !runs_on_drawn(lined.vertical, t) && lists_pages(found.text, t) }
+    if listed.len() > 0 {
+        found.tables = found.tables.filter { t => runs_on_drawn(lined.vertical, t) || !lists_pages(found.text, t) }
+    }
     found
 }
 
@@ -6771,6 +6817,70 @@ priv fn one_text_a_line(ink: Ink, area: Region, prose: Vec<bool>, first: Edge, s
         }
     }
     .Some((members, chars_of))
+}
+
+/// Whether a table is a list of contents set in columns: all its figures are whole numbers without a name over them that only grow,
+/// down one column and on in the next, each beside a text. A chapter begins on the page of its first section and goes on for
+/// several: a number comes again and another is left out, where the lines of a form are counted. `is_contents` sees the last figure
+/// of a line alone.
+priv fn lists_pages(text: Vec<u8>, t: Table) -> bool {
+    let numbers: u64 = 0
+    let named: u64 = 0
+    let columns: u64 = 0
+    let again: u64 = 0
+    let left_out: u64 = 0
+    let before: u64 = 0
+    for c in 1..t.cols {
+        let filled: u64 = 0
+        let figures: u64 = 0
+        for r in 0..t.rows {
+            let x = t.cells[r * t.cols + c]
+            filled += if x.len > 0 { 1u64 } else { 0u64 }
+            figures += if x.len > 0 && is_value(text.view_of()[x.at..x.at + x.len]) { 1u64 } else { 0u64 }
+        }
+        // the number of a chapter may stand in a column of texts
+        if figures * 2 <= filled {
+            continue
+        }
+        columns += 1
+        for r in 0..t.rows {
+            let x = t.cells[r * t.cols + c]
+            if x.len == 0 {
+                continue
+            }
+            let n: u64 = 0
+            let digits: u64 = 0
+            for k in x.at..=x.at + x.len {
+                let ends = k == x.at + x.len || text[k] == '\n'
+                if !ends && (!is_digit(text[k]) || digits == 4) {
+                    return false
+                }
+                if !ends {
+                    n = n * 10 + (text[k] - '0').to_u64()
+                    digits += 1
+                    continue
+                }
+                if digits == 0 || n < before {
+                    return false
+                }
+                again += if n == before { 1u64 } else { 0u64 }
+                left_out += if n > before + 1 && numbers > 0 { 1u64 } else { 0u64 }
+                numbers += 1
+                before = n
+                n = 0
+                digits = 0
+            }
+            let label = t.cells[r * t.cols + c - 1]
+            for k in label.at..label.at + label.len {
+                if is_letter(text[k]) {
+                    named += 1
+                    break
+                }
+            }
+        }
+    }
+    // as many as `is_contents` asks for, and more where no second column goes on from the first; the same number again and again is none
+    numbers >= (if columns >= 2 { 5u64 } else { 8u64 }) && again > 0 && left_out > 0 && again * 2 < numbers && named * 10 >= numbers * 6
 }
 
 /// Parts a table where the row of its headings comes again: another table with the same columns
@@ -7706,6 +7816,10 @@ priv fn is_plot(page: PageContent, area: Region, cells: [Member], box: Box4) -> 
     lines >= 4 && named * 2 >= lines
 }
 
+/// A frame as near as this to all four sides of the page goes around the page, not around a table.
+/// A quarter of an inch: many printers cannot reach nearer to the side of the paper, so no table is set there.
+const PAPER_EDGE: f64 = 18.0
+
 /// The tables that the given edges enclose. `shaded` tells that they include the sides of filled
 /// areas.
 priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, edges: Edges, settings: TableSettings, shaded: bool, mut frames: Vec<Member>) -> Vec<Candidate> fails { PdfError } {
@@ -7791,7 +7905,9 @@ priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, edg
         let made = refine(ink, none, edges.vertical, edges.horizontal, trimmed.view_of(), open, mut looks, mut chars_of)
         let box = box_of(made.view_of())
         // what is filled from the top of the page to its foot is the paper, not a table
-        if looks.bands < 2 && box.y0 <= page.geometry.box.y0 + 1.0 && box.y1 >= page.geometry.box.y1 - 1.0 {
+        let paper = page.geometry.box
+        let framed = trimmed.len() == 1 && box.x0 <= paper.x0 + PAPER_EDGE && box.x1 >= paper.x1 - PAPER_EDGE && box.y0 <= paper.y0 + PAPER_EDGE && box.y1 >= paper.y1 - PAPER_EDGE
+        if looks.bands < 2 && (framed || box.y0 <= paper.y0 + 1.0 && box.y1 >= paper.y1 - 1.0) {
             continue
         }
         if in_figure(page, box, looks) || (open || looks.filled * 2 < looks.cells || trimmed.len() * 2 < looks.cells || looks.lumps > 0 && looks.filled < 12 || looks.filled * 10 < looks.cells * 9 && looks.values * 4 >= looks.filled * 3) && plotted(page, box) {
@@ -8567,7 +8683,11 @@ priv fn drop_beside_grid(area: Region, vertical: Vec<Edge>, members: Vec<Member>
         return inner
     }
     let cut = if at_end { 1000000000.0 } else { -1000000000.0 }
-    for m in members {
+    let bands = members.clone()
+    bands.sort_by { a, b => order_of(a.top, b.top) }
+    // whether the bands so far hold the rows under headings that alone are drawn: three at least, and then one is enough
+    let goes_on = false
+    for m in bands {
         let beside = if at_end { m.top >= bottom - 1.0 } else { m.bottom <= top + 1.0 }
         if !beside || is_closed(vertical, Edge { pos: m.top, start: m.x0, end: m.x1 }, Edge { pos: m.bottom, start: m.x0, end: m.x1 }) {
             continue
@@ -8580,7 +8700,12 @@ priv fn drop_beside_grid(area: Region, vertical: Vec<Edge>, members: Vec<Member>
                 lines += 1
             }
         }
-        if lines >= 4 {
+        if at_end && lines > 0 {
+            let rows = rows_under(area, members, m, bottom)
+            // a title of a group between two of them holds none
+            goes_on = rows >= 3 || goes_on && (rows >= 1 || lines < 4)
+        }
+        if lines >= 4 && !goes_on {
             cut = if at_end { std.f64.min(cut, m.top) } else { std.f64.max(cut, m.bottom) }
         }
     }
@@ -8591,6 +8716,45 @@ priv fn drop_beside_grid(area: Region, vertical: Vec<Edge>, members: Vec<Member>
         }
     }
     out
+}
+
+/// How many lines of a band below a drawn grid have a figure in each of more than half of the lowest cells of the grid, as the rows
+/// have under headings that alone are drawn. Terms and sums under the items of an invoice fill one or two. Where lines have two
+/// texts in one cell the headings do not show all columns, and the text has to tell them.
+priv fn rows_under(area: Region, members: Vec<Member>, m: Member, bottom: f64) -> u64 {
+    let columns = members.filter { c => std.f64.abs(c.bottom - bottom) < 1.0 && c.x1 - c.x0 < 0.95 * (m.x1 - m.x0) }
+    if columns.len() < 3 {
+        return 0
+    }
+    let rows: u64 = 0
+    let shared: u64 = 0
+    for l in area.lines {
+        let y = (area.segs[l.0].top + area.segs[l.0].bottom) * 0.5
+        if y < m.top || y >= m.bottom {
+            continue
+        }
+        let held: u64 = 0
+        let two = false
+        for c in columns {
+            let figures: u64 = 0
+            let others: u64 = 0
+            for k in l.0..l.1 {
+                let s = area.segs[k]
+                if s.x1 > c.x0 && s.x0 < c.x1 {
+                    if s.value && s.x0 > c.x0 - 1.0 && s.x1 < c.x1 + 1.0 {
+                        figures += 1
+                    } else {
+                        others += 1
+                    }
+                }
+            }
+            held += if figures == 1 && others == 0 { 1u64 } else { 0u64 }
+            two = two || figures + others >= 2
+        }
+        rows += if held * 2 > columns.len() { 1u64 } else { 0u64 }
+        shared += if two { 1u64 } else { 0u64 }
+    }
+    if shared * 4 <= rows { rows } else { 0 }
 }
 
 /// Whether a band outside the frame of a table holds what is said about it: a caption, or the title
