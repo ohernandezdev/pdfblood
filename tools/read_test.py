@@ -110,9 +110,14 @@ def main() -> None:
         check(f"rows over pages, head {name}", code == 0, err)
         out = run("read", str(made), "--find", "tile 9|kiln", "--max-bytes", "3000")[1]
         check(f"the head stands over a match, {name}", re.search(re.escape(head) + r"\| 004 \|", out), out)
-        began = "<!-- this table seems to go on from page 1; its first row there: -->\n" if name != "again" else ""
-        check(f"and over one on a later page, {name}", (began + head) in out[out.index("| 004 |"):] and re.search(re.escape(began + head) + r"(\| 09\d .*\n)*\| 099 .*Kiln 99", out), out)
-        check(f"and once for a table on a page, {name}", out.count(head) == len(re.findall(r"^<!-- page \d+, lines", out, re.M)), out)
+        began = "<!-- this table seems to go on from page 1, where it begins with: -->\n" if name != "again" else ""
+        above = "The first list\n\nSome words.\n\n" if name == "titled" else ""
+        own = r"<!-- and on this page with: -->\n\| \d.*\n" if name != "again" else ""
+        check(f"and over one on a later page, {name}", re.search(re.escape(began) + r"(#+ )?" + re.escape(above + head) + own + r"(\| 09\d .*\n)*\| 099 .*Kiln 99", out[out.index("| 004 |"):]), out)
+        if name != "again":
+            out = run("read", str(made), "--find", "tile 9|kiln", "--max-bytes", "6000")[1]
+            more = out.count("the same table from page 1 seems to go on")
+            check(f"the beginning on another page is shown once, {name}", out.count(began) == 1 and out.count("and on this page with:") == 1 + more, out)
     apart = WORK / "read-apart.pdf"
     two_tables = "".join(f"<table style='break-after: page; width: 100%'><tr><th>{a}<th>{b}<th>2025<tr><td>{c}<td>Kiln<td>7.10<tr><td>{c}<td>Tile<td>8.20</table>" for a, b, c in (("Code", "Name", "A1"), ("Place", "Thing", "B2")))
     run("from-html", write("read-apart.html", f"<title>t</title><style>td, th {{ border: 1px solid }}</style>{two_tables}".encode()), "-o", str(apart), "--force")
@@ -128,7 +133,7 @@ def main() -> None:
         cells = re.findall(r"<th>([^<]+)", head)
         check(f"a table with a head of its own keeps it: {name}", f"| {' | '.join(cells)} |" in out and "Headcount" not in out and "seems to go on" not in out, out)
     out = turned("no-head", "", "")
-    check("a row of data is not shown as a head", "Split0" not in out.split("<!-- page")[1] or "lines with" not in out, out)
+    check("a row of data is not shown as a head", "<!-- the first row of this table on this page: -->\n| Split0 | 1,100 | 600 |" in out or "seems to go on" in out, out)
     out = run("read", str(WORK / "words.pdf"), "--find", "Split3")[1]
     check("a match in a table is its row and the head, not the page", "Split2" not in out and "| Place | Sold | Left |\n| --- | --- | --- |\n| Split3 | 4,100 | 603 |" in out, out)
     run("from-html", write("beside.html", b"<title>t</title><p>The kiln is new.<p>Second words.<table border=1><tr><th>What<th>Number<tr><td>Kiln<td>7<tr><td>Tile<td>9</table>"), "-o", str(WORK / "beside.pdf"), "--force")
@@ -140,7 +145,20 @@ def main() -> None:
     many = "".join(f"<tr><td>Zagreb{n}<td>{n % 9 + 1},100<td>{600 + n}" for n in range(200))
     run("from-html", write("no-head.html", f"<title>t</title><style>@page {{ size: A5 }} td {{ border: 1px solid }}</style><table>{many}</table>".encode()), "-o", str(WORK / "no-head.pdf"), "--force")
     out = run("read", str(WORK / "no-head.pdf"), "--find", "Zagreb77|Zagreb155", "--max-bytes", "1500")[1]
-    check("nor in a long table without a head", "Zagreb77 " in out and "Zagreb155 " in out and "---" not in out and out.count("| Zagreb") == 2, out)
+    check("nor in a long table without a head", "Zagreb77 " in out and "Zagreb155 " in out and out.count("the first row of this table on this page: -->") == 2 and "seems to go on" not in out, out)
+    # what a row means can stand in the lines over its table and in a second row of the head
+    def made(name: str, body: str, find: str) -> str:
+        run("from-html", write(f"{name}.html", f"<title>t</title><style>td, th {{ border: 1px solid }} table {{ width: 100% }}</style>{body}".encode()), "-o", str(WORK / f"{name}.pdf"), "--force")
+        return run("read", str(WORK / f"{name}.pdf"), "--find", find)[1]
+    out = made("unit", "<h2>Sales</h2><p>In thousands of EUR<table><tr><th>Region<th>2025<th>2025<th>2024<th>2024<tr><td><td>Q1<td>Q2<td>Q1<td>Q2<tr><td>Split<td>11<td>12<td>13<td>14<tr><td>Zagreb<td>21<td>22<td>23<td>24</table>", "Zagreb")
+    check("the unit and both rows of the head stand over a row", re.search(r"Sales\n\nIn thousands of EUR\n\n\| Region .*\n\| --- .*\n\|.*Q1 \| Q2 .*\n\| Zagreb \|", out) and "Split" not in out, out)
+    out = made("nil", "<table><tr><td>Zagreb<td>-<td>600<tr><td>Split<td>2,000<td>601<tr><td>Osijek<td>2,100<td>602</table>", "Osijek")
+    check("a dash does not make a head", "first row of this table on this page: -->\n| Zagreb | - | 600 |" in out, out)
+    out = made("people", "<table><tr><td>Ana Lopez<td>Madrid<td>Sales<tr><td>Bo Lind<td>Oslo<td>Stock<tr><td>Cy Poe<td>Bern<td>Office</table>", "Cy Poe")
+    check("in a table of words the head is not sure", "first row of this table on this page: -->\n| Ana Lopez |" in out, out)
+    colours = "<table style='break-after: page; table-layout: fixed'><tr><th>Colour<th>Red<th>Blue<tr><td>Oak<td>5<td>7<tr><td>Ash<td>6<td>8</table><table style='table-layout: fixed'><tr><th>Size<th>10<th>12<tr><td>Fir<td>3<td>4<tr><td>Pine<td>5<td>6</table>"
+    out = made("sizes", colours, "Pine")
+    check("a head of numbers is shown whatever comes before", "| Size | 10 | 12 |" in out, out)
     code, out, _ = run("read", long, "--find", "filler")
     check("find nothing", code == 0 and "no match" in out, out)
     code, out, _ = run("read", long, "--find", "line", "--max-bytes", "2000")

@@ -160,8 +160,9 @@ outline by page, the first pages, and the exact command that prints the followin
 `--find` looks for words, in any case and with or without accents; `'a|b'` finds either. It prints the lines that hold
 them with their pages, and the pages that say most about them whole when they are short, unless all matches of a page are rows of tables. It looks at the words that a reader sees, not at the
 targets of links, and the lines are given without them; [links](#links) has these. When no line has the words as
-given, the closest lines are shown and said to be that. A row of a table comes with the head of the table above it. When the table
-seems to have begun on an earlier page, that is said, and its first row there is shown. A first row with amounts or dates like the row under it is taken for data, and not shown as a head. Matches in text that cannot be seen on the page are counted, not shown.
+given, the closest lines are shown and said to be that. A row of a table comes whole, with what it needs to be understood: the two lines
+over the table, which can hold its unit, and the rows of its head. A first row with amounts or dates like the row under it, and that of a table of words, is said to be the first row and no more.
+When the table seems to have begun on an earlier page, that is said, and its beginning there is shown. Matches in text that cannot be seen on the page are counted, not shown.
 
 Pages that need OCR are named in the first lines and where they stand. The pictures of the pages that are printed are
 looked into, as with `inspect --look`; pages of a long file that are not printed, and all of them with `--find`, are judged

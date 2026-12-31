@@ -100,14 +100,20 @@ Notice Date,Effective,Received,Company,City,No. Of,Layoff/Closure
 $ pdfblood read warn-report.pdf --find 'Motorola|NetApp'
 <!-- warn-report.pdf, 16 pages -->
 <!-- page 3, lines with matches -->
-<!-- this table seems to go on from page 1; its first row there: -->
+<!-- this table seems to go on from page 1, where it begins with: -->
+Fiscal Year
+
+*Publication Note: This bi-weekly report is updated on the 10th and 25th of each month, if these dates fall on a weekend or holiday then the report is published the following working day.
+
 | Notice Date | Effective | Received | Company | City | No. Of | Layoff/Closure |
 | --- | --- | --- | --- | --- | --- | --- |
+<!-- and on this page with: -->
+| 08/03/2015 | 10/05/2015 | 08/04/2015 | Owens-Brockway Glass Container Inc. | Oakland | 202 | Closure Permanent |
 | 08/13/2015 | 10/23/2015 | 08/13/2015 | Motorola Mobility LLC | Sunnyvale | 213 | Layoff Permanent |
 <!-- page 14, lines with matches -->
-<!-- this table seems to go on from page 1; its first row there: -->
-| Notice Date | Effective | Received | Company | City | No. Of | Layoff/Closure |
-| --- | --- | --- | --- | --- | --- | --- |
+<!-- the same table from page 1 seems to go on -->
+<!-- and on this page with: -->
+| 02/19/2016 | 04/19/2016 | 02/22/2016 | Vintage Estates | Yountville | 326 | Layoff Permanent |
 | 03/01/2016 | 04/30/2016 | 03/03/2016 | NetApp, Inc. | Sunnyvale | 376 | Layoff Permanent |
 
 <!-- next: pdfblood read warn-report.pdf --pages 3,14 -->
