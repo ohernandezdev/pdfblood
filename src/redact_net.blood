@@ -33,10 +33,15 @@ priv struct NetWriting {
     figures: u64
     /// It is a day: `4-15-13` has five of them.
     day: bool
+    /// Only the last figures of a telephone.
+    tail: bool = false
 }
 
 /// So many figures in a row, whatever stands between them, are hardly those of others.
 const ROW_FIGURES: u64 = 6
+
+/// So many figures at the end of a telephone are nobody else's.
+const TAIL_FIGURES: u64 = 9
 
 /// The lines of a list by their words.
 pub struct ListNet {
@@ -103,6 +108,15 @@ priv fn ListNet.add_writing(mut n: ListNet, k: u64, text: str) {
     list.push(n.writings.len().to_u32())
     n.begin.insert(key, list)
     n.writings.push(NetWriting { text: k.to_u32(), letters: whole.codes.clone(), way: whole.written_way(), number: count == whole.codes.len() && !is_whole_date(text), figures: count, day: is_whole_date(text) })
+    if count == whole.codes.len() && count >= TAIL_FIGURES && count <= TAIL_FIGURES + (if text.trim().starts_with("00") { 6 } else { 5 }) && !is_whole_date(text) && !(whole.codes[count - TAIL_FIGURES] == '0' && whole.codes[count - TAIL_FIGURES + 1] == '0') {
+        // a telephone ends so whatever is dialled before it; with two naughts there it counts something, as `2026-000441722`
+        let letters: Vec<u32> = whole.codes.view_of()[count - TAIL_FIGURES..].to_vec()
+        let last = beginning(letters.view_of(), 0, 3)
+        let others = n.begin.remove(last) ?? []
+        others.push(n.writings.len().to_u32())
+        n.begin.insert(last, others)
+        n.writings.push(NetWriting { text: k.to_u32(), letters, way: [], number: true, figures: TAIL_FIGURES, day: false, tail: true })
+    }
 }
 
 /// Makes the net of the given texts, of which `listed` says how each was read.
@@ -184,6 +198,18 @@ priv fn TextLetters.is_row_of(l: TextLetters, i: u64, letters: Vec<u32>) -> bool
     l.is_clean_at(i) && l.is_clean_at(i + letters.len())
 }
 
+/// Whether the last figures of a telephone stand from `i` on, with any blanks and signs between them, and no figure behind them.
+priv fn TextLetters.ends_so(l: TextLetters, i: u64, letters: Vec<u32>) -> bool {
+    for k in 0..letters.len() {
+        let m = l.signs_at(i + k)
+        // `536-22-81` at the end of a line and `47 beds` in the next are two
+        if l.codes[i + k] != letters[k] || k > 0 && m & (SIGN_COMMA | SIGN_COLON) != 0 || k > 0 && m & SIGN_LINE != 0 && (k < 3 || letters.len() - k < 3) {
+            return false
+        }
+    }
+    l.is_clean_at(i + letters.len())
+}
+
 /// Looks for the words of the lines on a page, in some of the orders in which it can be read.
 @inline(never)
 pub fn ListNet.look(n: ListNet, page: PageContent, orders: PageOrders, index: u64, mut out: NetFinds) {
@@ -198,6 +224,12 @@ pub fn ListNet.look(n: ListNet, page: PageContent, orders: PageOrders, index: u6
             for at in list {
                 let t = n.writings[at.to_u64()]
                 let to = i + t.letters.len()
+                if t.tail && to <= l.codes.len() {
+                    if l.ends_so(i, t.letters) && !out.still.contains((t.text, index + 1)) {
+                        out.still.push((t.text, index + 1))
+                    }
+                    continue
+                }
                 if to > l.codes.len() || t.number && (l.is_joined_at(i) || l.is_joined_at(to)) {
                     continue
                 }

@@ -1571,7 +1571,8 @@ def test_days_in_all_writings():
         (WORK / "one.txt").write_text(given + "\n")
         (WORK / "one.json").write_bytes(run("pii", "one.pdf", "--text-file", "one.txt", "--types", "iban", "--json").stdout)
         for way in ("--text-file", "one.txt"), ("--from", "one.json"):
-            redact(f"days: {given}", "one.pdf", "one.out.pdf", *way)
+            # a find says `3/14/1961`, and `13/14/1961` has that with a figure before it
+            redact(f"days: {given}", "one.pdf", "one.out.pdf", *way, status=6 if way[0] == "--from" else 0)
             left = run("text", "one.out.pdf").stdout.decode()
             stay = [t for t in ways if re.search(rf"has {re.escape(t)} here", left)]
             # what the list or a find writes just so goes wherever it stands
@@ -1871,7 +1872,41 @@ def test_no_figure_is_cut():
     # another number that has the figures of the list within it, in groups
     for given, line in ((us, "Paid 910 799 14115 now"), ("219-09-9999", "Nr 5219 09 9999 there"), ("219-09-9999", "Nr 219 09 99995 there"), ("44172209", "Nr 994417 2209 there"), ("555-010-0142", "Nr 7555 010 0142 there")):
         paper([(72, 700, 11, line)])
-        both_ways(f"no figure is cut: {line}", [given], (), (line,))
+        both_ways(f"no figure is cut: {line}", [given], (), (line,), 6)
+    # the writing of the list goes whatever figure touches it, and that stays
+    for given in ("219-09-9999", "4111-1111-1111-1111", "2019-004417", "44172209", "910-799-1411", "ES91 2100 0418 4502 0005 1332", "43768122-F"):
+        for before, after in (("", "5"), ("", "03/15/1961 Boston"), ("5", "")):
+            paper([(72, 700, 11, f"And {before}{given}{after} there")])
+            both_ways(f"a figure touches it: {before}, {given}, {after}", [given], (given,), (f"And {before}{after} there" if before or after else "And there",))
+    for given, first, number in (("910-799-1411", "$7", "910.799.1411"), ("4111111111111111", "at 201", "4111 1111 1111 1111"), ("43768122-F", "Nr 5734", "43768122F"), ("00351 912 345 678", "at 201", "00351912345678"), ("+351912345678", "No. 12", "351912345678")):
+        page_doc(at(first, 72) + at(number, 72 + helvetica(first.replace("$", "0"), 11))).write("one.pdf")
+        redact(f"a string touches it: {given}, {first}", "one.pdf", "one.out.pdf", "--text", given)
+        left = " ".join(run("text", "one.out.pdf").stdout.decode().split())
+        check(f"a string touches it: {given}, {first}, text", left == first, left)
+    # a day is another one with a figure more
+    for given, line, status in (("1/02/1961", "On 11/02/1961 there", 0), ("03/04/19", "On 03/04/1961 there", 0), ("3/14/1961", "On 031419611 there", 6)):
+        paper([(72, 700, 11, line)])
+        both_ways(f"a figure touches a day: {line}", [given], (), (line,), status)
+    for given, line, left in (("03/04/61", "On 03/04/61B7 there", "On B7 there"), ("03/14/1961", "On 219-09-999903/14/1961 there", "On 219-09-9999 there")):
+        paper([(72, 700, 11, line)])
+        both_ways(f"a figure touches a day: {line}", [given], (), (left,))
+    # telephones as other programs write them, in one piece
+    for given, line, left in (("19107991411", "Call (910) 799-1411 now", "Call  now"), ("09876543210", "Call (+91) 98765 43210 now", ""), ("+74951234567", "Call 495 123 45 67 now", ""), ("9107991411", "Call 1910-799-1411 now", ""), ("05321234567", "Call 90 532 123 4567 now", "")):
+        paper([(72, 700, 11, line)])
+        both_ways(f"in one piece: {given}, {line}", [given], (re.sub(r"\D", "", given)[-4:],), ("now",))
+    # a code that the list writes is one only where it is a word of its own
+    for given in ("1-910-555-0134", "1 (910) 555-0134", "+1 910 555 0134", "001 910 555 0134"):
+        for before in ("Paid 45.01", "Paid 45.001", "Nr 45-1", "x1", "A-1", "0.1"):
+            for gap in (" ", "  ", ") Tj 40 0 Td ("):
+                page_doc(f"BT /H 11 Tf 72 700 Td ({before}{gap}\\(910\\) 555-0134) Tj ET").write("one.pdf")
+                redact(f"a word of its own: {given}, {before}", "one.pdf", "one.out.pdf", "--text", given)
+                left = run("text", "one.out.pdf").stdout.decode().strip()
+                check(f"a word of its own: {given}, {before}, text", left == before, left)
+    # the figures of the line above are of somebody else, and what stays of a telephone behind another code is told
+    paper([(72, 714, 11, "Room 1"), (72, 700, 11, us)])
+    both_ways("the line above", ["19107991411"], ("1411",), ("Room 1",))
+    paper([(72, 700, 11, "Call 8912 345-67-89 now")])
+    both_ways("another head of a telephone", ["9123456789"], (), ("8912 345-67-89",), 6)
 
 
 def test_cut_by_a_string():
