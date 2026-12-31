@@ -54,6 +54,8 @@ priv struct Answer {
     draft: Option<PageDraft> = .None
     page: Option<PageOutput> = .None
     notes: Vec<PageNote> = []
+    /// It was a page read before, which was only finished.
+    finished: bool = false
     /// Something was met that hangs on the order of the pages.
     odd: bool = false
     used: Used = Used {}
@@ -97,7 +99,7 @@ priv fn Hand.new(number: u64, move doc: Document) -> Hand {
 /// Does what an order says.
 priv fn Hand.obey(mut h: Hand, move todo: Order, tree: PageTree, o: Options, job: Job) -> Answer {
     let Order { kind, k, index, draft, after: _ } = move todo
-    let answer = Answer { k, hand: h.number }
+    let answer = Answer { k, hand: h.number, finished: kind == ORDER_FINISH }
     if kind == ORDER_SAMPLE {
         answer.draft = sample_page(mut h.doc, mut h.store, tree, mut h.places, index, o)
     } else if kind == ORDER_FINISH {
@@ -170,7 +172,13 @@ priv fn Hand.next_answer(mut h: Hand, orders: std.sync.Channel<Order>, answers: 
 priv struct Meter {
     hands: Vec<Used>
     most: Used
+    /// How often a page was read, and how often that will have been in the end.
+    done: u64 = 0
+    all: u64
 }
+
+/// After so many pages it is told from them what all will take.
+const ENOUGH_PAGES: u64 = 4
 
 /// Lets the work done so far not count.
 priv fn Meter.forget_work(mut m: Meter) {
@@ -179,9 +187,16 @@ priv fn Meter.forget_work(mut m: Meter) {
     }
 }
 
-/// Counts an answer; false when one thread alone might have reached a limit by now.
+/// Whether `used` is within `most`, and will be when all pages take as much as those that are done. A file that is made to reach a limit
+/// costs its time twice when that is found out late.
+priv fn Meter.fits(m: Meter, used: u64, most: u64) -> bool {
+    used < most && (m.done < ENOUGH_PAGES || used / m.done < most / m.all)
+}
+
+/// Counts an answer; false when one thread alone might have reached a limit by now, or will.
 priv fn Meter.add(mut m: Meter, a: Answer) -> bool {
     m.hands[a.hand] = a.used
+    m.done += if a.finished { 0 } else { 1 }
     let sum = Used {}
     for u in m.hands {
         sum.work += u.work
@@ -189,7 +204,7 @@ priv fn Meter.add(mut m: Meter, a: Answer) -> bool {
         sum.order += u.order
         sum.held += u.held
     }
-    !a.odd && sum.work < m.most.work && sum.links < m.most.links && sum.order < m.most.order && sum.held < m.most.held
+    !a.odd && m.fits(sum.work, m.most.work) && m.fits(sum.links, m.most.links) && m.fits(sum.order, m.most.order) && sum.held < m.most.held
 }
 
 /// Less of a picture is not worth a gap; and so much is left at either end of one, for what looks at how a stream begins and ends.
@@ -277,6 +292,8 @@ pub fn read_apart(mut doc: Document, mut run: PagesRun, o: Options, job: Job, jo
     let answers: std.sync.Channel<Answer> = std.sync.Channel.unbounded()
     // one for each thread but this one: what the pages have in common
     let told: Vec<std.sync.Channel<Profile>> = Vec.new_linear()
+    // a page that needs more than its part has the file read in turn, with all of it
+    doc.limits = doc.limits.of_a_hand()
     let whole = std.mem.take(mut doc.data)
     for _ in 1..hands {
         // made by this thread: what a new one asks for first the system library takes from pages of its own, and writes the zeros
@@ -294,7 +311,7 @@ pub fn read_apart(mut doc: Document, mut run: PagesRun, o: Options, job: Job, jo
         for h in 1..hands {
             tasks.push_linear(fork { lend_a_hand(docs, orders, answers, told.view_of(), h, tree, o, job) })
         }
-        let meter = Meter { hands: Vec.filled(hands, Used {}), most: limits }
+        let meter = Meter { hands: Vec.filled(hands, Used {}), most: limits, all: run.pages.len() + if o.command == COMMAND_MARKDOWN { sample_size(tree.pages.len()) } else { 0 } }
         end.store(hand_out(mut run, tree, o, job, mut mine, mut meter, orders, answers, told.view_of(), mut out, keeper), .SeqCst)
         orders.close()
         for t in told {
