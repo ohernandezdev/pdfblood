@@ -17,6 +17,12 @@ pub struct TextLetters {
     /// Those whose box, or that of a sign before them, reaches over the one before, which another string shows: figures of one number that is set so, or of two cells.
     /// Nothing else than that parts them from the letter before.
     overs: Vec<u32> = []
+    /// Figures with an apostrophe before them, as in `1'250`: it is no sign of any kind, and the end of a string is none either.
+    ticks: Vec<u32> = []
+    tick: bool = false
+    /// Letters that touch the one before them and are parted from it by a clip of its own alone, as in two cells.
+    cells: Vec<u32> = []
+    cell: bool = false
     over: bool = false
     linked: bool = false
     /// Where figures begin that another order of the page shows to be none of a day, as behind `Section`.
@@ -328,6 +334,7 @@ priv fn TextLetters.one(mut l: TextLetters, given: u32, owner: u32) {
         let blank = c <= 32 || c == 0xa0 || c >= 0x2000 && c <= 0x200a || c == 0x202f || c == 0x205f || c == 0x3000
         l.near = l.near && !blank
         l.linked = l.linked && !blank
+        l.tick = l.tick || c == '\'' || c == 0x2019
         l.signs |= sign_kind(c) | (if c == '<' { SIGN_FILLER } else { 0 })
         l.fillers = l.fillers || c == '<'
         l.semi = l.semi || c == ';' || c == 0xff1b
@@ -370,6 +377,14 @@ priv fn TextLetters.push(mut l: TextLetters, c: u32, owner: u32, begins: bool) {
     l.starts.push(begins)
     l.marks.push(l.signs)
     l.nears.push(l.near && l.codes.len() > 1)
+    if l.tick && l.codes.len() > 1 {
+        l.ticks.push((l.codes.len() - 1).to_u32())
+    }
+    l.tick = false
+    if l.cell && l.codes.len() > 1 {
+        l.cells.push((l.codes.len() - 1).to_u32())
+    }
+    l.cell = false
     if l.over && l.linked && l.codes.len() > 1 {
         l.overs.push((l.codes.len() - 1).to_u32())
     }
@@ -397,6 +412,10 @@ pub fn TextLetters.clear(mut l: TextLetters) {
     l.marks.clear()
     l.nears.clear()
     l.overs.clear()
+    l.cells.clear()
+    l.ticks.clear()
+    l.tick = false
+    l.cell = false
     l.semis.clear()
     l.coded.clear()
     l.semi = false
@@ -476,6 +495,8 @@ pub struct WantedText {
     strict: bool = false
     /// Nothing is looked for by it: it counts places of another text.
     counts_only: bool = false
+    /// The list has it behind a label, as `MRN 44-17-22`: `$441,722` is an amount and not that.
+    labelled: bool = false
     /// It is a number with zeros that the list does not have, whose figures have to stand together: a `0` in the cell before it is none of them.
     tight: bool = false
     /// The list has it in another writing: it is no part of a word that goes on in the next string, as `12 Quay St` in `12 Quay Station`.
@@ -1542,7 +1563,10 @@ priv fn Wanted.each_given(w: Wanted, l: TextLetters, inside: bool, each: (u64, u
                 if same && t.closed && (l.is_joint(i) || l.is_joint(to)) {
                     continue
                 }
-                if same && t.tight && !(for k in i + 1..to { if !l.is_near(k) || l.signs_at(k) & (NUMBER_SIGNS | SIGN_APART) != 0 { break false } } else { true }) && !(t.letters[0] != '0' && l.is_in_groups(i, to)) {
+                if same && t.labelled && !inside && (l.has_coin(i) || (for k in i + 1..to { if l.signs_at(k) & SIGN_COMMA != 0 { break true } } else { false })) {
+                    continue
+                }
+                if same && t.tight && !(for k in i + 1..to { if !l.is_bare_joined(k) { break false } } else { true }) && !(t.letters[0] != '0' && l.is_in_groups(i, to)) {
                     continue
                 }
                 if same && !plain && t.strict && !(for w in t.ways { if l.is_parted_as(i, w) { break true } } else { false }) {
@@ -1831,6 +1855,15 @@ pub fn ends_string(page: PageContent, order: Vec<u32>, k: u64) -> bool {
         next += 1
     }
     next == k + 1 || dots
+}
+
+/// The same letters as if no clip parted any that touch.
+pub fn TextLetters.without_cells(l: TextLetters) -> TextLetters {
+    let out = l.clone()
+    for k in l.cells {
+        out.nears[k.to_u64()] = true
+    }
+    out
 }
 
 /// Whether a wanted text stands in `text`.
@@ -2987,6 +3020,7 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
                 // a narrow blank counts where the letters before it stand close
                 let gap = (b.0 - a.1) / std.f64.max(em_of(c), 0.1)
                 l.apart = l.apart || gap > NARROW_BLANK && gap > usual + NARROW_BLANK
+                l.cell = l.cell || l.near && gap > -NARROW_BLANK && gap <= NARROW_BLANK && are_in_two_cells(page, before, i.to_u64())
                 l.near = l.near && !(gap > NARROW_BLANK && gap > usual + NARROW_BLANK) && !are_in_two_cells(page, before, i.to_u64())
                 l.linked = l.linked && !(gap > NARROW_BLANK && gap > usual + NARROW_BLANK) && !are_in_two_cells(page, before, i.to_u64())
                 // another string can be another text, however close it begins: that of the next column, where this one fills its own to

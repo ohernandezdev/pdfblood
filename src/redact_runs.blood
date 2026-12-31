@@ -244,12 +244,66 @@ priv fn without_run_ends(mut words: Vec<str>) {
     }
 }
 
+/// `Jane "Jay" Roe 44172209`: the line without what she is called, and that.
+priv fn nick_in_line(line: str) -> Option<(str, str)> {
+    for (open, close) in [("\"", "\""), ("\u{201c}", "\u{201d}"), ("(", ")")] {
+        let a = line.find(open) ?? continue
+        let from = a + open.len()
+        let long = line[from..].find(close) ?? continue
+        let word = line[from..from + long]
+        let (before, behind) = (line[..a].trim(), line[from + long + close.len()..].trim())
+        if word.char_count() >= 2 && is_run_word(word, false) && !is_in_list(std.text.lower(word), LIST_PARTS) && before.len() > 0 && behind.len() > 0 && is_run_word(last_word(before), false) && is_run_word(first_word(behind), false) {
+            return .Some(("$before $behind", word.clone()))
+        }
+    }
+    .None
+}
+
+priv fn last_word(text: str) -> str {
+    let out: str = ""
+    for w in text.split(" ") {
+        out = w.clone()
+    }
+    out
+}
+
+priv fn first_word(text: str) -> str {
+    for w in text.split(" ") {
+        return w.clone()
+    }
+    ""
+}
+
+/// `D.R. Roe` in the words of `D. R. Roe`.
+priv fn with_single_initials(words: Vec<str>) -> Vec<str> {
+    let first = words[0].clone()
+    let plain = plain_word(first)
+    if words.len() < 2 || plain.char_count() < 2 || plain.char_count() > 3 || first.char_count() != 2 * plain.char_count() || !is_capitals(first) {
+        return words.clone()
+    }
+    let out: Vec<str> = []
+    for part in first.split(".") {
+        if part.char_count() > 1 {
+            return words.clone()
+        }
+        if part.char_count() == 1 {
+            out.push("$part.")
+        }
+    }
+    for k in 1..words.len() {
+        out.push(words[k].clone())
+    }
+    out
+}
+
 const RUN_NONE: u8 = 0
 const RUN_MAYBE: u8 = 1
 const RUN_NAME: u8 = 2
 
 /// First names that are the beginning of a surname as well: `Di Roe`, `Van Roe`.
 const RUN_SHORT_FIRST: str = "di da do van al ben"
+/// Those of them with which no surname of three words begins.
+const RUN_BOTH: str = "di do al ben"
 
 /// Whether a row of words reads as a name.
 @inline(never)
@@ -286,11 +340,15 @@ priv fn WordRun.kind(r: WordRun, lexicon: PiiLexicon) -> u8 {
         // `D. R. Roe 69686130`
         return RUN_NAME
     }
-    if long < 1 || !(n == 2 && is_in_list(first, RUN_SHORT_FIRST)) && long == 1 && first.char_count() > 1 && last.char_count() > 1 {
+    if long < 1 || !(is_in_list(first, RUN_SHORT_FIRST) && n == 2 || is_in_list(first, RUN_BOTH)) && long == 1 && first.char_count() > 1 && last.char_count() > 1 {
         return RUN_NONE
     }
     let given = is_first_of_run(first)
     if n == 2 && is_in_list(first, RUN_SHORT_FIRST) && !is_in_list(last, RUN_STREETS) {
+        return if !is_word_of_ours(last, lexicon) || is_surname(word_hash(last)) { RUN_NAME } else { RUN_MAYBE }
+    }
+    if n > 2 && long == 1 && is_in_list(first, RUN_BOTH) && is_in_list(std.text.lower(plain_word(words[1])), PARTICLES) && !is_in_list(last, RUN_STREETS) {
+        // `Di van Roe`
         return if !is_word_of_ours(last, lexicon) || is_surname(word_hash(last)) { RUN_NAME } else { RUN_MAYBE }
     }
     // `12 Quay Street`, `Quay Street 12`, `Quay Street`
@@ -353,7 +411,9 @@ pub fn ListedText.read_runs(mut l: ListedText, line: str, turned: bool, mut lexi
     if line.len() > 600 || is_whole_date(line) {
         return
     }
-    let parts = parts_of_run_line(line)
+    // `Jane "Jay" Roe` is Jane Roe and Jay Roe
+    let called = nick_in_line(line)
+    let parts = parts_of_run_line(if called is .Some(c) { c.0.clone() } else { line.clone() })
     if parts.runs.len() == 0 || parts.words > MOST_RUN_WORDS {
         return
     }
@@ -400,6 +460,7 @@ pub fn ListedText.read_runs(mut l: ListedText, line: str, turned: bool, mut lexi
             // `Vexmoor Q 44172209`
             r.words = [r.words[1].clone(), r.words[0].clone()]
         }
+        r.words = with_single_initials(r.words)
         let kind = r.kind(lexicon[0])
         if kind == RUN_NONE {
             let last = std.text.lower(plain_word(whole[whole.len() - 1]))
@@ -410,7 +471,7 @@ pub fn ListedText.read_runs(mut l: ListedText, line: str, turned: bool, mut lexi
         }
         if known > 0 {
             // `Vexmoor Hale, Quillon` was read well, and `Quillon Vexmoor, Boston` was not
-            if r.words.len() > 2 && r.words[0] == "D." {
+            if r.words.len() > 2 && r.words[0] == "D." && plain_word(r.words[1]).char_count() > 1 {
                 // Don, as in Spain
                 r.words = r.words.view_of()[1..].to_vec()
             }
@@ -448,15 +509,15 @@ pub fn ListedText.read_runs(mut l: ListedText, line: str, turned: bool, mut lexi
             // `Don Prado Ruiz`: a title, or a first name
             names_in_words(whole, turned, mut one)
         }
-        if r.words.len() > 2 && plain_word(r.words[0]).char_count() == 1 {
+        if r.words.len() > 2 && plain_word(r.words[0]).char_count() == 1 && plain_word(r.words[1]).char_count() > 1 {
             // `D. Quillon Vexmoor`: a title, or an initial
             names_in_words(r.words.view_of()[1..].to_vec(), turned, mut one)
         }
-        if r.words.len() == 2 && kind == RUN_NAME && is_in_list(r.words[0], RUN_SHORT_FIRST) {
-            // `Da Roe`: as the paper would write it, both ways
+        if kind == RUN_NAME && (r.words.len() == 2 && is_in_list(r.words[0], RUN_SHORT_FIRST) || r.words.len() > 2 && is_in_list(r.words[0], RUN_BOTH) && is_in_list(r.words[1], PARTICLES)) {
+            // `Da Roe`, `Di van Roe`: as the paper would write it, both ways
             names += if one.people.len() == 0 { 1 } else { 0 }
             l.add_part(one_name(r.words))
-            l.add_part("${r.words[1]}, ${r.words[0]}")
+            l.add_part("${one_name(r.words.view_of()[1..].to_vec())}, ${r.words[0]}")
         }
         if one.people.len() == 0 {
             continue
@@ -472,6 +533,12 @@ pub fn ListedText.read_runs(mut l: ListedText, line: str, turned: bool, mut lexi
             for t in one.turned {
                 l.turned.push(t.clone())
             }
+        }
+    }
+    if called is .Some(c) {
+        for k in known..l.people.len() {
+            let p = l.people[k].clone()
+            l.people.push(ListedName { given: c.1.clone(), middles: [], last: p.last.clone(), parts: p.parts.clone(), unsure: p.unsure })
         }
     }
     if l.people.len() == known && names == 0 {

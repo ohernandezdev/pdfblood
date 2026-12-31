@@ -566,6 +566,29 @@ priv fn Wanted.of_family(w: Wanted, l: TextLetters, from: u64, to: u64) -> Vec<u
     out
 }
 
+/// Labels behind which a name stands by itself.
+const NAME_LABELS: str = "signed signature sign by name names tenant from to attn cc bcc sender recipient author owner contact fdo firmado firma nombre remitente destinatario unterschrift gezeichnet gez"
+
+/// Whether a word is set off as a name is: behind a label (`Signed: Sailors`), before a role in brackets (`Sailors (tenant)`), or against another in the head of a
+/// case (`SAILORS V. BOSTON`).
+priv fn TextLetters.is_set_off(l: TextLetters, i: u64, e: u64) -> bool {
+    let n = l.codes.len()
+    if i > 0 && l.codes[i - 1] != 0 && l.signs_at(i) & SIGN_COLON != 0 && l.signs_at(i) & (SIGN_PIECE | SIGN_COLUMN) == 0 {
+        let a = l.word_before(i)
+        if l.word_in(a, i, NAME_LABELS) || l.word_in(a, i, ROLE_WORDS) {
+            return true
+        }
+    }
+    if i > 0 && l.codes[i - 1] != 0 && l.signs_at(i) & (SIGN_COMMA | SIGN_COLON | SIGN_WIDE | SIGN_LINE) == 0 && l.word_in(l.word_before(i), i, "v vs versus") {
+        return true
+    }
+    if e >= n || l.codes[e] == 0 || l.signs_at(e) & (SIGN_COMMA | SIGN_COLON | SIGN_WIDE | SIGN_LINE) != 0 {
+        return false
+    }
+    let b = l.word_end(e)
+    l.signs_at(e) & SIGN_QUOTE != 0 && l.word_in(e, b, ROLE_WORDS) || l.word_in(e, b, "v vs versus")
+}
+
 /// Notes the words of a page.
 @inline(never)
 pub fn Wanted.note_use(w: Wanted, l: TextLetters, mut usage: WordUse) {
@@ -617,7 +640,7 @@ pub fn Wanted.note_use(w: Wanted, l: TextLetters, mut usage: WordUse) {
                 }
                 if !large {
                     usage.small.insert(one, (usage.small.lookup(one) ?? 0) + 1)
-                } else if joined && !large_before && !large_behind {
+                } else if joined && !large_before && !large_behind || l.is_set_off(i, e) {
                     // `they saw Vexmoor`
                     usage.within.insert(one, true)
                 } else {
@@ -786,6 +809,14 @@ priv fn Wanted.all_doubts_in(w: Wanted, l: TextLetters) -> Vec<(u8, u32)> {
     w.each_date(l) { _from, _to, day, sure =>
         if !sure && !(for d in out { if d.0 == DOUBT_DATE && d.1 == day.source { break true } } else { false }) {
             out.push((DOUBT_DATE, day.source))
+        }
+    }
+    if l.cells.len() > 0 && w.dates.len() > 0 {
+        // a day whose pieces have a clip each, in another writing than the list has, reads like the ends of two cells
+        w.each_date(l.without_cells()) { _from, _to, day, _sure =>
+            if !(for d in out { if d.0 == DOUBT_DATE && d.1 == day.source { break true } } else { false }) {
+                out.push((DOUBT_DATE, day.source))
+            }
         }
     }
     w.each_amount(l) { _from, _to, one, sure =>
@@ -1104,14 +1135,20 @@ pub fn Wanted.add_listed(mut w: Wanted, l: ListedText, source: u64, word: str, k
         let text = if is_letter(t.byte(t.len() - 1)) { w.add_form(t, false, false, source, word, keep, mut open) } else { w.add_form(t, false, false, source, word, keep, mut added) }
         if text >= known {
             w.texts[text].closed = true
+            // only what the list writes itself goes with a figure that touches it
+            w.texts[text].is_number_of_letters = false
+            w.texts[text].labelled = figures_in(t) > 0 && !(for b in std.bytes.of_str(t) { if is_letter(b) || b >= 0x80 { break true } } else { false })
         }
         out.push(text)
     }
     for t in l.zeros {
         let known = w.texts.len()
-        let text = w.add_form(t, false, false, source, word, keep, mut added)
+        // `24-cv-1234` stands in the bytes of `24-cv-12340` too, and says there that something was left
+        let open: Vec<str> = []
+        let text = if figures_in(t) < t.len() { w.add_form(t, false, false, source, word, keep, mut open) } else { w.add_form(t, false, false, source, word, keep, mut added) }
         if text >= known {
             w.texts[text].anywhere = false
+            w.texts[text].is_number_of_letters = false
             w.texts[text].tight = figures_in(t) == t.len()
         }
         out.push(text)

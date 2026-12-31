@@ -45,7 +45,7 @@ pub fn is_currency_sign(c: u32) -> bool {
 }
 
 /// Whether the sign of a currency stands before a letter.
-priv fn TextLetters.has_coin(l: TextLetters, i: u64) -> bool {
+pub fn TextLetters.has_coin(l: TextLetters, i: u64) -> bool {
     coin_stands_at(l.coins, i)
 }
 
@@ -85,7 +85,7 @@ priv fn TextLetters.read_amount(l: TextLetters, i: u64, blanks: bool) -> Option<
         if k > i {
             let sign = l.signs_at(k) & (SIGN_COMMA | SIGN_STOP)
             if l.goes_on_in_amount(k) {
-                if sign != 0 || l.signs_at(k) & SIGN_APART != 0 {
+                if sign != 0 || coin_stands_at(l.ticks, k) {
                     groups.push((0, 0, if sign != 0 { sign } else { SIGN_OF_THOUSANDS }))
                 }
             } else if blanks && !l.is_near(k) && l.signs_at(k) & (NUMBER_SIGNS | SIGN_WIDE | SIGN_LINE | SIGN_COLUMN | SIGN_PIECE) == 0 && !l.has_coin(k) && !l.has_coin_behind(k) && k + 3 <= n && is_figure(l.codes[k + 1]) && is_figure(l.codes[k + 2]) {
@@ -180,6 +180,17 @@ priv fn TextLetters.is_part_of_code(l: TextLetters, a: WrittenAmount) -> bool {
     false
 }
 
+/// Whether neither a word nor a figure stands right beside an amount: it is all of a cell or of a line, or a sign parts it from what stands there, as in
+/// `total: 1,250, paid`; and `1,250.-` has the sign of its cents.
+priv fn TextLetters.stands_alone(l: TextLetters, a: WrittenAmount) -> bool {
+    let parted = SIGN_WIDE | SIGN_LINE | SIGN_COLUMN | SIGN_PIECE | SIGN_COMMA | SIGN_COLON | SIGN_QUOTE
+    let behind = if a.to < l.codes.len() { l.signs_at(a.to) } else { parted }
+    if behind & (SIGN_STOP | SIGN_HYPHEN) == SIGN_STOP | SIGN_HYPHEN {
+        return true
+    }
+    (a.from == 0 || l.codes[a.from - 1] == 0 || l.signs_at(a.from) & parted != 0) && (a.to >= l.codes.len() || l.codes[a.to] == 0 || behind & (parted | SIGN_STOP) != 0)
+}
+
 /// Calls `each` with every amount in some letters that is one of the list, or can be: from, to, which, and whether it surely is.
 @inline(never)
 pub fn Wanted.each_amount(w: Wanted, l: TextLetters, each: (u64, u64, ListedAmount, bool) -> ()) {
@@ -206,7 +217,9 @@ pub fn Wanted.each_amount(w: Wanted, l: TextLetters, each: (u64, u64, ListedAmou
                     each(there.from, there.to, one, false)
                 }
             } else {
-                each(there.from, there.to, one, !there.cut && (!there.open || own != 0 && there.thousands != 0 && there.thousands != decimals || own == 0 && there.thousands == SIGN_COMMA))
+                // `1,250 people` and `Page 1,250` are numbers of something else: a currency, the cents or a place of its own make an amount of it
+                let own_place = there.money || there.cents || there.cut || l.stands_alone(there)
+                each(there.from, there.to, one, own_place && !there.cut && (!there.open || own != 0 && there.thousands != 0 && there.thousands != decimals || own == 0 && there.thousands == SIGN_COMMA))
             }
         }
     }

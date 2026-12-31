@@ -2200,7 +2200,7 @@ def test_one_number_of_many():
     before = run("text", "amounts.pdf").stdout.decode().split()
     before.remove("18.00")
     check("one number, all others stay", sorted(left) == sorted(before), set(before) ^ set(left))
-    for given, gone, stays in (("0,49", ["0,49"], ["10,49", "0,4", "49", "0,495"]), ("11.1", ["11.1"], ["1.1", "1.11", "11", "1", "11.12"]), ("12,5", ["12,5"], ["1", "2", "5", "12", "112,5"]), ("555-0142", ["555-0142", "555 0142", "555.0142", "5550142"], ["Room 555", "Code 0142", "555-0199"]), ("4929 1234 5678 9010", ["4929-1234-5678-9010", "4929123456789010", "4929 1234 5678 9010"], ["1234", "9010"]), ("1,250.00", ["1,250.00", "1250.00", "1,250"], ["11,250.00", "250.00"]), ("300,000", ["300,000"], ["30,000", "3,000", "1,300,000"]), ("7,12", ["7,12"], ["(1,3,7) 12", "7) 12"]), ("1545-0074", ["1545-0074"], ["15,450", "15450"]), ("1,500,000,000", ["1,500,000,000"], ["15,000,000", "500,000,000"]), ("5/31/2024", ["5/31/2024"], ["5/31/2026", "5/31/202"]),
+    for given, gone, stays in (("0,49", ["0,49"], ["10,49", "0,4", "49", "0,495"]), ("11.1", ["11.1"], ["1.1", "1.11", "11", "1", "11.12"]), ("12,5", ["12,5"], ["1", "2", "5", "12", "112,5"]), ("555-0142", ["555-0142", "555 0142", "555.0142", "5550142"], ["Room 555", "Code 0142", "555-0199"]), ("4929 1234 5678 9010", ["4929-1234-5678-9010", "4929123456789010", "4929 1234 5678 9010"], ["1234", "9010"]), ("1,250.00", ["1,250.00", "1250.00"], ["11,250.00", "250.00"]), ("300,000", ["300,000"], ["30,000", "3,000", "1,300,000"]), ("7,12", ["7,12"], ["(1,3,7) 12", "7) 12"]), ("1545-0074", ["1545-0074"], ["15,450", "15450"]), ("1,500,000,000", ["1,500,000,000"], ["15,000,000", "500,000,000"]), ("5/31/2024", ["5/31/2024"], ["5/31/2026", "5/31/202"]),
                                 ("0.33", ["0.33µF", "$0.33", "(0.33)", "0.33%", "-0.33"], ["10.33", "0.335", "0.33.1", "1,0.33"]), ("250.00", ["250.00"], ["1,250.00", "1'250.00"])):
         texts = [t for k in range(max(len(gone), len(stays))) for t in (stays[k:k + 1] + gone[k:k + 1])]
         paper([(72, 740 - 30 * i, 11, t + " here") for i, t in enumerate(texts)], name="amounts.pdf")
@@ -2324,6 +2324,74 @@ def test_text_as_samples():
             m.add("p", "<</Type/XObject/Subtype/Image/Width 200/Height 100/ColorSpace/DeviceGray/BitsPerComponent 8>>", samples).write("said.pdf")
             r = run("redact", "said.pdf", "-o", "said.out.pdf", "--force", "--text", "Quillon Vexmoor")
             check(f"text as samples: {way}", r.returncode == 4, (head[:9], r.returncode, r.stderr))
+
+
+def test_everyday_figures():
+    """An amount in another writing is one with a currency, with cents or in a place of its own; beside another word it is told. A number behind a label has no thousands."""
+    for given in ("1,250.00", "$1,250.00"):
+        for line in ("1,250 people came", "It has 1,250 square feet", "Page 1,250", "No. 1,250", "See lines 1,250-1,251 there"):
+            paper([(72, 700, 11, line)])
+            both_ways(f"everyday figures: {given}, {line}", [given], (), (line,), 6)
+        for line, left in (("Paid $1,250 there", "Paid"), ("Paid 1,250 USD there", "Paid"), ("The total: 1,250, and more", "total"), ("Paid 1,250.- there", "Paid")):
+            paper([(72, 700, 11, line)])
+            both_ways(f"everyday figures: {given}, {line}", [given], ("1,250",), (left,))
+        paper([(72, 700, 11, "Rent"), (240, 700, 11, "1,250"), (400, 700, 11, "3,480"), (72, 660, 11, "1,250")])
+        both_ways(f"everyday figures: {given} in a cell", [given], ("1,250",), ("Rent", "3,480"))
+    # the end of a string is no sign of thousands
+    for given, parts, gone in (("$1,250.00", ("$1,2", "5", "0"), "1,2"), ("$84,000.00", ("$84,0", "00"), "84,"), ("$250,000.00", ("250,0", "0", "0 USD"), "250,"), ("0044172", ("441", "72"), "441")):
+        at = 120.0
+        text = "BT /H 11 Tf 72 700 Td (It is ) Tj ET "
+        for part in parts:
+            text += f"BT /H 11 Tf {at:g} 700 Td ({part}) Tj ET "
+            at += helvetica(part.replace("$", "0"), 11)
+        page_doc(text).write("one.pdf")
+        redact(f"everyday figures: pieces of {given}", "one.pdf", "one.out.pdf", "--text", given)
+        check(f"everyday figures: pieces of {given}, text", gone not in run("text", "one.out.pdf").stdout.decode(), run("text", "one.out.pdf").stdout)
+    for given, goes, stays in (("MRN 44-17-22", "441722", "$441,722"), ("MRN 44-17-22", "44 17 22", "441,722"), ("Acct. 73905518", "7390 5518", "73,905,518"), ("Case No. 24-cv-01234", "24-cv-01234", "24-cv-012345"), ("Case No. 24-cv-01234", "2024-cv-1234", "24-cr-01234"), ("24-cv-01234", "24-cv-1234", "24-cv-12340"), ("Claim #AB-123456", "AB-123456", "AB-123457"), ("P\u00f3liza n.\u00ba VX-0044172", "VX-0044172", "VX-0044173"), ("Expediente 1234/2019-B", "1234/2019-B", "1235/2019-B"), ("Invoice INV-20417", "INV-20417", "INV-20418")):
+        paper([(72, 700, 11, f"It says {goes} there"), (72, 660, 11, f"It says {stays} here")])
+        redact(f"everyday figures: {given}, {goes}", "one.pdf", "one.out.pdf", "--text", given)
+        left = " ".join(run("text", "one.out.pdf").stdout.decode().split())
+        check(f"everyday figures: {given}, {goes}, text", f"says {goes} there" not in left and f"says {stays} here" in left, left)
+    paper([(72, 700, 11, "What we do here is known at www.we.do too")])
+    both_ways("everyday figures: a short link", ["www.we.do"], ("www",), ("What we do here",))
+
+
+def test_known_until_now():
+    """Days behind a number and in a range, days whose pieces have a clip each, and names of initials or two particles beside a number."""
+    for given, line, left, status in (("01/13/1961", "Section 4 January 13th, 1961", "Section 4", 0), ("01/13/1961", "Room 4 January 13th 1961", "Room 4", 0), ("12/16/2020", "from 1 October - 16 December 2020 with us", "from 1 October - with us", 0), ("10/01/2020", "from 1 October - 16 December 2020 with us", "from 1 October - 16 December 2020 with us", 6)):
+        paper([(72, 700, 11, line)])
+        redact(f"known until now: {given}, {line}", "one.pdf", "one.out.pdf", "--text", given, status=status)
+        text = " ".join(run("text", "one.out.pdf").stdout.decode().split())
+        check(f"known until now: {given}, {line}, text", text == left, text)
+    for given in ("Di van Harbor 71386688", "71386688 Di van Harbor", "Di de la Harbor 71386688"):
+        name = re.sub(r" ?\d+ ?", "", given)
+        paper([(72, 700, 11, f"It was signed by {name} in Boston.")])
+        both_ways(f"known until now: {given}", [given], ("Harbor",), ("signed by", "in Boston"))
+    for given in ("D. R. Harbor 69686130", "D.R. Harbor 69686130"):
+        for line, status in (("Seen by D. R. Harbor there", 0), ("Seen by Mr. Harbor there", 6)):
+            paper([(72, 700, 11, line)])
+            both_ways(f"known until now: {given}, {line}", [given], ("Harbor",) if not status else (), ("Seen by", "there"), status)
+    pieces = [("Seen on ", 72), ("1", 116.03), ("4.05.1985", 122.15), (" at the desk", 171.08)]
+    page_doc("".join(f"q {x} 672 {helvetica(t, 11):.3f} 14 re W* n BT /H 11 Tf {x} 676 Td ({t}) Tj ET Q " for t, x in pieces)).write("one.pdf")
+    redact("known until now: a clip for each piece", "one.pdf", "one.out.pdf", "--text", "1985-05-14", status=6)
+
+
+def test_one_text_for_the_net():
+    """An address of mail is one text: its words near each other in another address say nothing. What is set off as a name is one, also a trade in the plural."""
+    mail = "p.schaefer@alisa-stiftung.de"
+    for line, stays in (("See www.alisa-stiftung.com for more", "www.alisa-stiftung.com"), ("The Alisa Stiftung GmbH in Bonn", "Alisa Stiftung"), (f"Mail {mail} or see www.alisa-stiftung.de", "www.alisa-stiftung.de"), ("Mail info@alisa-stiftung.de", "info@alisa-stiftung.de")):
+        paper([(72, 700, 11, line)])
+        both_ways(f"one text for the net: {line}", [mail], (mail,), (stays,))
+    for line in ("Signed: Sailors", "Name: Sailors", "Sailors (tenant)", "SAILORS V. BOSTON", "Mr. Sailors came"):
+        paper([(72, 700, 11, line), (72, 660, 11, "All the sailors went home, and other sailors came.")])
+        redact(f"set off as a name: {line}", "one.pdf", "one.out.pdf", "--text", "Al Sailors", status=6)
+    for given in ('Grace "Pete" Hope 44172209', '44172209 Grace "Pete" Hope', "Grace (Pete) Hope 44172209"):
+        paper([(72, 700, 11, "Grace Hope came"), (72, 660, 11, "Pete Hope came")])
+        both_ways(f"what she is called: {given}", [given], ("Grace", "Pete", "Hope"), ("came",))
+    paper([(72, 700, 11, "Ms. Hill came")])
+    r = redact("two on a line", "one.pdf", "one.out.pdf", "--text", "Karen Vexmoor; Mary Hill", "--json", status=6)
+    got = [e["words"] for e in json.loads(r.stdout)["look"] if e["why"] == "alone"]
+    check("two on a line: whose surname it is", got == [[{"text": 1, "from": 20, "to": 24}]], got)
 
 
 def test_table_of_writings():

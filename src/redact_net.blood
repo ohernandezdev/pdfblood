@@ -33,6 +33,8 @@ priv struct NetWriting {
     figures: u64
     /// It is a day: `4-15-13` has five of them.
     day: bool
+    /// Its letters count wherever they stand in a row.
+    row: bool = false
     /// Only the last figures of a telephone.
     tail: bool = false
 }
@@ -119,6 +121,39 @@ priv fn ListNet.add_writing(mut n: ListNet, k: u64, text: str) {
     }
 }
 
+/// A line without its addresses of mail and its links, and these.
+priv fn without_net_addresses(line: str) -> (str, Vec<str>) {
+    let rest: str = ""
+    let out: Vec<str> = []
+    for w in line.replace("\t", " ").replace(",", " ").replace(";", " ").replace("<", " ").replace(">", " ").split(" ") {
+        let low = std.text.lower(w)
+        if low.contains("@") && low.contains(".") || low.contains("://") || low.starts_with("www.") {
+            out.push(w.clone())
+        } else {
+            rest.push(" ")
+            rest.push(w)
+        }
+    }
+    (rest, out)
+}
+
+/// Notes an address of mail in any writing: all its letters in a row, whatever signs stand between them.
+priv fn ListNet.add_address(mut n: ListNet, k: u64, address: str) {
+    if !address.contains("@") {
+        return
+    }
+    let l = TextLetters {}
+    l.add(std.bytes.of_str(address).view_of(), 0)
+    if l.codes.len() < 6 {
+        return
+    }
+    let key = beginning(l.codes.view_of(), 0, 3)
+    let list = n.begin.remove(key) ?? []
+    list.push(n.writings.len().to_u32())
+    n.begin.insert(key, list)
+    n.writings.push(NetWriting { text: k.to_u32(), letters: l.codes.clone(), way: [], number: false, figures: 0, day: false, row: true })
+}
+
 /// Makes the net of the given texts, of which `listed` says how each was read.
 @inline(never)
 pub fn net_of_list(texts: Vec<str>, listed: Vec<ListedText>) -> ListNet {
@@ -137,7 +172,12 @@ pub fn net_of_list(texts: Vec<str>, listed: Vec<ListedText>) -> ListNet {
         }
         let line = NetLine { text: k.to_u32(), columned: listed[k].columned }
         let any = false
-        for (key, long, figures, word) in net_words(texts[k]) {
+        // an address of mail or a link is one text: its words stand near each other in many others, and only all of them together are that address
+        let (rest, addresses) = without_net_addresses(texts[k])
+        for one in addresses {
+            net.add_address(k, one)
+        }
+        for (key, long, figures, word) in net_words(rest) {
             if long < (if figures { 3u64 } else { 2u64 }) || line.words.contains(key) || !figures && (is_in_list(word, PARTICLES) || is_in_list(word, LIST_HEADINGS) || is_in_list(word, LIST_TITLES) || is_in_list(word, LIST_DEGREES)) {
                 continue
             }
@@ -187,6 +227,16 @@ priv fn TextLetters.is_of_two_figures(l: TextLetters, i: u64, way: Vec<u16>) -> 
     false
 }
 
+priv fn TextLetters.has_row_at(l: TextLetters, i: u64, letters: Vec<u32>) -> bool {
+    for k in 0..letters.len() {
+        if l.codes[i + k] != letters[k] {
+            break false
+        }
+    } else {
+        true
+    }
+}
+
 /// Whether some letters stand from `i` on in a row, with any blanks and signs between them, and no figure is joined to them on either side.
 priv fn TextLetters.is_row_of(l: TextLetters, i: u64, letters: Vec<u32>) -> bool {
     for k in 0..letters.len() {
@@ -223,6 +273,12 @@ pub fn ListNet.look(n: ListNet, page: PageContent, orders: PageOrders, index: u6
             for at in list {
                 let t = n.writings[at.to_u64()]
                 let to = i + t.letters.len()
+                if t.row {
+                    if to <= l.codes.len() && l.is_free_at(i) && l.is_free_at(to) && l.has_row_at(i, t.letters) && !out.still.contains((t.text, index + 1)) {
+                        out.still.push((t.text, index + 1))
+                    }
+                    continue
+                }
                 if t.tail && to <= l.codes.len() {
                     if l.ends_so(i, t.letters) && !out.still.contains((t.text, index + 1)) {
                         out.still.push((t.text, index + 1))
