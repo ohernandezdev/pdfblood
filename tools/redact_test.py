@@ -3291,6 +3291,39 @@ def test_box_over_a_part_of_a_field():
     for area in ("1:60,168,90,192", "1:60,368,90,392"):
         data = kept(f"a field at two places, {area}", "--area", area)
         check(f"a field at two places, {area}: both drawings go", b"Kwelmora" not in data and b"Perla" not in data, data[-800:])
+    # a value that stands in the field above and in each place that shows it, and two fields of one name
+    look = b"BT /H 12 Tf 2 7 Td (Perla Kwelmora) Tj ET"
+    for how in ("above and in each", "in each", "two fields of one name", "two parents of one name", "one of them on no page"):
+        kids = how in ("above and in each", "in each")
+        roots = "{f}" if kids else "{f}{g}" if "parents" in how else "{a}{b}"
+        m = Maker()
+        m.add("root", f"<</Type/Catalog/Pages {{tree}}/AcroForm<</Fields[{roots}]/DA(/H 12 Tf 0 g)/DR<</Font<</H {{helv}}>>>>>>>>")
+        m.add("tree", "<</Type/Pages/Count 2/Kids[{p}{q}]>>")
+        m.add("helv", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>")
+        for page, note in (("p", "a"), ("q", "" if "no page" in how else "b")):
+            m.add(page, f"<</Type/Page/Parent {{tree}}/MediaBox[0 0 612 792]/Resources<</Font<</H {{helv}}>>>>/Annots[{f'{{{note}}}' if note else ''}]>>")
+        if kids:
+            m.add("f", f"<</FT/Tx/T(t){'/V(Perla Kwelmora)/DV(Perla Kwelmora)' if 'above' in how else ''}/Kids[{{a}}{{b}}]>>")
+        elif "parents" in how:
+            m.add("f", "<</T(t)/Kids[{a}]>>")
+            m.add("g", "<</T(t)/Kids[{b}]>>")
+        for k in "ab":
+            own = "/Parent {f}" if kids else f"/FT/Tx/T(name)/Parent {{{'f' if k == 'a' else 'g'}}}" if "parents" in how else "/FT/Tx/T(t)"
+            m.add(k, f"<</Type/Annot/Subtype/Widget{own}/V(Perla Kwelmora)/DA(/H 12 Tf 0 g)/F 4/Rect[60 600 240 624]/AP<</N {{look}}>>>>")
+        m.add("look", "<</Type/XObject/Subtype/Form/BBox[0 0 180 24]/Resources<</Font<</H {helv}>>>>>>", look)
+        m.write("part.pdf")
+        for page in (1,) if "no page" in how else (1, 2):
+            data = kept(f"a value {how}, a box on page {page}", "--area", f"{page}:60,168,90,192")
+            check(f"a value {how}, a box on page {page}: nothing stays", b"Kwelmora" not in data and b"Perla" not in data, data[-900:])
+            r = run("redact", "part.pdf", "--area", f"{page}:60,168,90,192", "-o", "part.out.pdf", "--force", "--json")
+            pages = sorted(e["page"] for e in json.loads(r.stdout)["look"] if e["why"] == "field_emptied")
+            check(f"a value {how}, a box on page {page}: every page is named", pages == ([1] if "no page" in how else [1, 2]), pages)
+    # a default value that says more than the value is named, and goes by a list
+    field("nobody", ["nobody"], kind="/FT/Tx/T(t)/DV(Perla Kwelmora)")
+    check("a default that nobody sees: named", {w[0] for w in whys("--text", "Zorina")} == {"field_beyond"}, whys("--text", "Zorina"))
+    check("a default that nobody sees: by a list", whys("--text", "Perla Kwelmora") == set() and b"Kwelmora" not in kept("a default by a list", "--text", "Perla Kwelmora"), whys("--text", "Perla Kwelmora"))
+    field("Perla Kwelmora", ["Perla Kwelmora"], kind="/FT/Tx/T(t)/DV(Perla Kwelmora)")
+    check("a default that is the value: not named", whys("--text", "Zorina") == set(), whys("--text", "Zorina"))
     # the same for a note whose words stand on the page
     for value, look in ((long, [long]), (long, ["The key is with"])):
         top, low = field(value, look, note=True)
@@ -3370,7 +3403,7 @@ def test_initials_and_things():
             out.append((r.returncode, f"It says {x} there." in run("text", "one.out.pdf").stdout.decode(), x.split()[-1] in run("text", "one.out.pdf").stdout.decode()))
         check(f"{x} {number}: a line above changes nothing", out[0] == out[1], out)
         return out[1]
-    for x in ("S. Ferry", "J. Ferry", "K.P. Room", "J.T. Code", "S. Ward", "Karen B. Ward", "Karen Ward", "Karen B. Page", "S. Vexmoor", "K.P. Vexmoor", "S. Prado", "Peter J. Hall"):
+    for x in ("S.D. Station", "P.C. Station", "S.D. Berry", "S. Ferry", "J. Ferry", "K.P. Room", "J.T. Code", "S. Ward", "Karen B. Ward", "Karen Ward", "Karen B. Page", "S. Vexmoor", "K.P. Vexmoor", "S. Prado", "Peter J. Hall"):
         for number in ("441", "A-441", "69686130"):
             status, whole, last = both(x, number)
             check(f"{x} {number}: goes or is told", status == 6 or status == 0 and not last, (status, whole, last))
@@ -3419,6 +3452,38 @@ def test_short_words_drawn_twice():
             redact(f"twice: {text}, {off}", "one.pdf", "one.out.pdf", "--text", "Karen Vexmoor")
             before = sorted(w for w in re.findall(r"\w", run("text", "one.pdf").stdout.decode().replace("Karen", "").replace("Vexmoor", "")))
             check(f"twice: {text}, {off}: stays", sorted(re.findall(r"\w", run("text", "one.out.pdf").stdout.decode())) == before, (run("text", "one.pdf").stdout, run("text", "one.out.pdf").stdout))
+
+
+def test_words_drawn_again_on_a_curve():
+    """Along a curve the way from a letter to its copy turns with the line: no copy of a word that goes stays without a word."""
+    def page(text, size, off, way, times, bend):
+        x, ops = 0, []
+        for w in text.split(" "):
+            for k in range(times):
+                u, v = (0, 0) if k == times - 1 else (off * size * math.cos(way + 2 * math.pi * k / max(times - 1, 1)), off * size * math.sin(way + 2 * math.pi * k / max(times - 1, 1)))
+                at = x + u
+                for c in w:
+                    wide = HELVETICA.get(c, 278) * size / 1000
+                    turn = (at + wide / 2 - 60) / bend
+                    ops.append(f"BT /H {size} Tf {math.cos(turn):.5f} {-math.sin(turn):.5f} {math.sin(turn):.5f} {math.cos(turn):.5f} {300 + (bend + v) * math.sin(turn) - wide / 2 * math.cos(turn):.3f} {400 + (bend + v) * math.cos(turn) - bend + wide / 2 * math.sin(turn):.3f} Tm ({c}) Tj ET")
+                    at += wide
+            x += helvetica(w, size) + 0.278 * size
+        page_doc(" ".join(ops)).write("one.pdf")
+    for name in ("Luis de la O", "Al Vexmoor", "Karen Vexmoor", "Li Harbor"):
+        for bend in (90, 200, -150):
+            for off, way, times in ((0.08, math.pi, 2), (0.25, 0.8, 3), (0.2, math.pi, 4)):
+                page(f"Seen by {name}", 14, off, way, times, bend)
+                r = run("redact", "one.pdf", "--text", name, "-o", "one.out.pdf", "--force")
+                left = re.sub(r"\s", "", run("text", "one.out.pdf").stdout.decode()) if r.returncode != 4 else ""
+                check(f"drawn again on a curve: {name}, {bend}, {off}, {times}", r.returncode in (4, 6) or r.returncode == 0 and not set(left) - set("Seenby"), (r.returncode, left))
+
+
+def test_amounts_on_each_other():
+    """Two figures of one amount that lie on those of another by chance are no copy of it."""
+    for given, other in (("107", "104"), ("967", "96"), ("558", "55"), ("44172209", "44179913"), ("7159875", "71598")):
+        page_doc(f"BT /H 11 Tf 72 700 Td ({given}) Tj ET BT /H 11 Tf 73 699 Td ({other}) Tj ET BT /H 11 Tf 72 660 Td (Another line) Tj ET").write("one.pdf")
+        r = run("redact", "one.pdf", "--text", given, "-o", "one.out.pdf", "--force")
+        check(f"amounts on each other: {given} and {other}", r.returncode in (0, 6) and other in re.sub(r"\s", "", run("text", "one.out.pdf").stdout.decode()), (r.returncode, run("text", "one.out.pdf").stdout, r.stderr[-200:]))
 
 
 def test_halo_on_a_curve():
@@ -3477,6 +3542,28 @@ def test_registers():
         register(kind, [others + ["Karen"], ["Selenfield"] + others])
         r = run("redact", "reg.pdf", "-o", "reg.out.pdf", "--force", "--text", "Karen Selenfield")
         check(f"register, {kind}: a name in two halves over the end of a page", r.returncode == 6 or r.returncode == 0 and "Selenfield" not in words(), r.stderr[-300:])
+    # two people below each other are nobody of the list; a name that a cell or a sentence wraps is one
+    for given, above, below in (("Garc\u00eda, Mar\u00eda", "Juan Garc\\355a", "Mar\\355a L\\363pez"), ("Rita Soren", "Sven Soren", "Rita Dorset"), ("Marta Lindholm", "Hartley, Marta", "Lindholm, Rita"), ("Mary Hill", "Baker, Mary", "Hill, Peter")):
+        plain = [t.replace("\\355", "\u00ed").replace("\\363", "\u00f3") for t in (above, below)]
+        for kind in ("cells", "names"):
+            register(kind, [others[:2] + [above, below] + others[2:]])
+            r = run("redact", "reg.pdf", "-o", "reg.out.pdf", "--force", "--text", given)
+            check(f"rows, {kind}: {given} in {plain}", r.returncode in (0, 6) and all(t in words() for t in plain), (r.returncode, words()[:300], r.stderr[-200:]))
+            register(kind, [others[:2] + [above], [below] + others[2:]])
+            r = run("redact", "reg.pdf", "-o", "reg.out.pdf", "--force", "--text", given)
+            check(f"rows, {kind}: {given} in {plain}, over the end of a page", r.returncode in (0, 6) and all(t in words() for t in plain), (r.returncode, words()[:300], r.stderr[-200:]))
+    for lines in (["Rita", "Soren"], ["we met Rita", "Soren there and"], ["and then Dr. Rita", "Soren came to us"]):
+        paper([(72, 700 - 13 * i, 11, t) for i, t in enumerate(lines)])
+        redact(f"rows: one name in {lines}", "one.pdf", "one.out.pdf", "--text", "Rita Soren")
+        left = run("text", "one.out.pdf").stdout.decode()
+        check(f"rows: one name in {lines}, goes", "Rita" not in left and "Soren" not in left, left)
+    # the town at the end of a row is no first name of the surname that begins the next
+    for towns in (("Salem", "Boston"), ("Boston", "Salem"), ("Girona", "Girona")):
+        paper([(60, 740 - 12 * i, 10, f"{n} {7260042 + i} {t}") for i, (n, t) in enumerate(zip(("Wendmark, Emil", "Soren, Irene", "Harbor, Otto"), towns + ("Salem",)))])
+        for given in ("Soren, Irene", "Irene Soren"):
+            redact(f"rows that end with a town, {towns}, {given}", "one.pdf", "one.out.pdf", "--text", given)
+            left = run("text", "one.out.pdf").stdout.decode()
+            check(f"rows that end with a town, {towns}, {given}: goes alone", "Soren" not in left and "Irene" not in left and all(w in left for w in ("Wendmark, Emil", "Harbor, Otto", *towns)), left)
     # the rests of the lines that lost their names begin at one place: that is no column, and Mary Quinurkin is nobody of the list
     gone = ["Mary Torison", "Karen Braoson", "Bjarte Polaton", "Peter Rasarner", "Ngozi Zamodorf"]
     for kind in ("cells", "lines"):

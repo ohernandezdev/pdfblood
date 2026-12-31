@@ -815,6 +815,96 @@ priv fn field_node(mut doc: Document, h: u32) -> u32 {
     if node.kind == .Ref { node.a } else { 0 }
 }
 
+/// The names of a field and of those above it, from the outermost on: `patient.name`.
+@inline(never)
+priv fn full_name_of(mut doc: Document, h: u32) -> str {
+    let out: str = ""
+    let at = h
+    for _ in 0..MAX_FIELD_DEPTH {
+        let dict = doc.resolve(at)
+        let own = doc.get(dict, "T")
+        if doc.objs.kind(own) == .Text {
+            let name = whole_text(doc.objs.bytes(own))
+            out = if out.len() > 0 { "$name.$out" } else { name }
+        }
+        at = doc.objs.lookup(dict, "Parent")
+        if at == 0 || doc.leads_nowhere(at) {
+            break
+        }
+    }
+    out
+}
+
+/// All places of the fields that went whole.
+@inline(never)
+pub fn Redactor.emptied_places(r: Redactor) -> Vec<PageArea> {
+    let out = r.emptied.clone()
+    for one in r.field_places {
+        if (r.covered_fields.contains(one.0) || one.1 != 0 && r.covered_fields.contains(one.1) || one.2.len() > 0 && r.covered_names.contains(one.2)) && !(for p in out {
+            if p.page == one.3.page && p.box.x0 == one.3.box.x0 && p.box.y0 == one.3.box.y0 && p.box.x1 == one.3.box.x1 {
+                break true
+            }
+        } else {
+            false
+        }) {
+            out.push(one.3.clone())
+        }
+    }
+    out
+}
+
+/// Whether the default value of a field says a word that its value does not say, and that is not removed anyway: nobody sees it before the form is cleared.
+@inline(never)
+priv fn Redactor.has_other_default(r: Redactor, mut doc: Document, note: u32) -> bool {
+    let h = inherited_entry(mut doc, note, "DV")
+    if doc.objs.kind(h) != .Text && doc.objs.kind(h) != .Stream {
+        return false
+    }
+    let text = if doc.objs.kind(h) == .Text { whole_text(doc.objs.bytes(h)) } else { written_value(mut doc, h) }
+    let clean = r.wanted.cleaned(text) ?? text.clone()
+    let value = net_words(field_value(mut doc, note))
+    let words = net_words(text)
+    for one in net_words(clean) {
+        // and not what stands in the place of a removed one
+        if (for w in words { if w.0 == one.0 { break true } } else { false }) && !(for w in value { if w.0 == one.0 { break true } } else { false }) {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether the form has another field of the same full name.
+@inline(never)
+priv fn Redactor.has_twin(mut r: Redactor, mut doc: Document, h: u32) -> bool {
+    if r.field_names.len() == 0 {
+        let stack: Vec<u32> = []
+        let fields = doc.get(doc.get(doc.catalog(), "AcroForm"), "Fields")
+        for i in 0..std.num.min(doc.objs.array_len(fields), MOST_FIELD_NODES) {
+            stack.push(doc.objs.item(fields, i))
+        }
+        let seen: Map<u32, bool> = []
+        while (try stack.pop()).ok() is .Some(at) {
+            let node = doc.objs.node(at)
+            if node.kind != .Ref || seen.contains(node.a) || seen.len() > MOST_FIELD_NODES || doc.leads_nowhere(at) {
+                continue
+            }
+            seen.insert(node.a, true)
+            let kids = doc.get(doc.resolve(at), "Kids")
+            for i in 0..std.num.min(doc.objs.array_len(kids), MOST_FIELD_NODES) {
+                stack.push(doc.objs.item(kids, i))
+            }
+            if doc.objs.lookup(doc.resolve(at), "T") != 0 {
+                let name = full_name_of(mut doc, at)
+                let count = (r.field_names.lookup(name) ?? 0) + 1
+                r.field_names.insert(name, count)
+            }
+        }
+        // so that a form without names is not gone through again
+        r.field_names.insert("", 0)
+    }
+    (r.field_names.lookup(full_name_of(mut doc, h)) ?? 0) > 1
+}
+
 /// Whether the middle of a character lies in a box and in the boxes of its clips.
 priv fn is_seen_in(page: PageContent, i: u64, box: Box4) -> bool {
     let c = page.chars[i]
@@ -928,7 +1018,7 @@ priv fn Redactor.touch_of(mut r: Redactor, mut doc: Document, mut store: FontSto
     for s in what.spots {
         sure = sure && !(s.page == index && overlaps(s.box, box))
     }
-    if !sure || plain != shown {
+    if !sure || plain != shown || r.has_twin(mut doc, h) {
         return out
     }
     let i: u64 = 0
@@ -1023,10 +1113,19 @@ priv fn Redactor.field(mut r: Redactor, mut doc: Document, mut store: FontStore,
     // a field is written once, for all the pages that show it, and it is one wherever it stands: what an area takes of it goes everywhere
     let root = field_node(mut doc, h)
     let touch = if button || same_bytes(kind, "Sig") { FieldTouch {} } else { r.touch_of(mut doc, mut store, h, note, rect, info, index, what, menu) }
+    if r.dry && !button && num != 0 {
+        r.field_places.push((num, root, full_name_of(mut doc, h), PageArea { page: index, box }))
+    }
     if r.dry && num != 0 && (button && here || touch.takes) {
         r.covered_fields.insert(num, true)
         if !button && root != 0 {
             r.covered_fields.insert(root, true)
+        }
+        if !button {
+            let name = full_name_of(mut doc, h)
+            if name.len() > 0 {
+                r.covered_names.insert(name, true)
+            }
         }
         if form.written.contains(num) {
             let holder = value_holder(mut doc, h)
@@ -1041,7 +1140,7 @@ priv fn Redactor.field(mut r: Redactor, mut doc: Document, mut store: FontStore,
         return number
     }
     let hits: u64 = 0
-    let whole = !button && (touch.takes || !r.dry && (num != 0 && r.covered_fields.contains(num) || root != 0 && r.covered_fields.contains(root)))
+    let whole = !button && (touch.takes || !r.dry && (num != 0 && r.covered_fields.contains(num) || root != 0 && r.covered_fields.contains(root) || r.covered_names.len() > 0 && r.covered_names.contains(full_name_of(mut doc, h))))
     let elsewhere = whole || !r.dry && !here && num != 0 && button && r.covered_fields.contains(num)
     let own = Removal {}
     if elsewhere {
@@ -1081,9 +1180,10 @@ priv fn Redactor.field(mut r: Redactor, mut doc: Document, mut store: FontStore,
             r.note_unseen(box, index, what)
         }
         if whole || touch.dropped.len() > 0 {
-            r.cover_entries(mut doc, h)
+            r.cover_entries(mut doc, h, if whole { "" } else { touch.rest.clone() })
         }
-        if r.dry && num != 0 && (whole || touch.dropped.len() > 0 || touch.near && touch.keeps || r.unseen > 0) {
+        let other = r.dry && !whole && r.has_other_default(mut doc, note)
+        if r.dry && num != 0 && (whole || touch.dropped.len() > 0 || touch.near && touch.keeps || r.unseen > 0 || other) {
             let place = PageArea { page: index, box }
             if whole {
                 r.emptied.push(place)
@@ -1129,7 +1229,7 @@ priv fn Redactor.field(mut r: Redactor, mut doc: Document, mut store: FontStore,
             }
         }
         for key in ["CA", "RC", "AC"] {
-            if captioned {
+            if captioned || whole || touch.dropped.len() > 0 {
                 continue
             }
             r.text_without(mut doc, how, key, pieces, false, mut body)
@@ -1164,11 +1264,14 @@ priv fn Redactor.field(mut r: Redactor, mut doc: Document, mut store: FontStore,
 
 /// Notes a field whose default and lines all go, and the fields above it: they can stand in any of them.
 @inline(never)
-priv fn Redactor.cover_entries(mut r: Redactor, mut doc: Document, h: u32) {
+priv fn Redactor.cover_entries(mut r: Redactor, mut doc: Document, h: u32, rest: str) {
     let at = h
     for _ in 0..MAX_FIELD_DEPTH {
         let node = doc.objs.node(at)
-        r.covered_entries.insert(if node.kind == .Ref { node.a } else { 0 }, true)
+        let num = if node.kind == .Ref { node.a } else { 0 }
+        r.covered_entries.insert(num, true)
+        // where two parts of one field stay, nobody can say which one the field above says
+        r.left_values.insert(num, if (r.left_values.lookup(num) ?? rest) == rest { rest.clone() } else { "" })
         at = doc.objs.lookup(doc.resolve(at), "Parent")
         if at == 0 || doc.leads_nowhere(at) {
             return
@@ -1264,14 +1367,18 @@ priv fn Redactor.field_entries(mut r: Redactor, mut doc: Document, field: u32, n
             }
         }
         let list = doc.get(field, "Opt")
-        let covered = r.covered_entries.contains(num)
-        if covered && (doc.objs.array_len(list) > 0 || doc.objs.lookup(field, "DV") != 0) {
+        // one that no page shows can have the name of one that went
+        let covered = r.covered_entries.contains(num) || num != 0 && r.covered_names.len() > 0 && !doc.objs.is_name(inherited_entry(mut doc, field, "FT"), "Btn") && r.covered_names.contains(full_name_of(mut doc, field))
+        if covered && (doc.objs.array_len(list) > 0 || doc.objs.lookup(field, "DV") != 0 || doc.objs.lookup(field, "V") != 0) {
             r.left.texts += 1
         }
         for key in ["V", "DV"] {
-            // what stands there when a form is cleared
-            if !covered || key == "V" {
+            if !covered {
                 r.value_entry(mut doc, field, key, lost, mut out)
+            } else if key == "V" && doc.objs.lookup(field, "V") != 0 {
+                // a value can stand in the field above and in each place that shows it; what stands there when a form is cleared goes
+                put(mut out, "/V")
+                put_text(mut out, r.clean_text(r.left_values.lookup(num) ?? ""))
             }
         }
         if doc.objs.array_len(list) > 0 && r.left.texts != named {

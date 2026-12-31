@@ -30,6 +30,8 @@ pub fn copies_on(page: PageContent, mut skip: Vec<bool>) -> Vec<(u32, u32)> {
     let next: u64 = 0
     // the word before that is drawn again: where its copies lie, and where they end
     let around: Vec<(f64, f64)> = []
+    // the same of its last letter
+    let ends: Vec<(f64, f64)> = []
     let end: u64 = 0
     let i: u64 = 0
     while i + 1 < n && work > 0 {
@@ -75,8 +77,10 @@ pub fn copies_on(page: PageContent, mut skip: Vec<bool>) -> Vec<(u32, u32)> {
             mark_again(page, i, wide, times, mut skip, mut pairs)
             to = i + times * wide
             around.clear()
+            ends.clear()
             for k in 1..times {
                 around.push(way_between(page.chars[i], page.chars[i + k * wide]))
+                ends.push(way_between(page.chars[i + wide - 1], page.chars[i + k * wide + wide - 1]))
             }
             // the short words before it, which say nothing by themselves: `5` of `5 Elm St.`
             let first = i
@@ -102,7 +106,7 @@ pub fn copies_on(page: PageContent, mut skip: Vec<bool>) -> Vec<(u32, u32)> {
         if to == i && around.len() > 0 && i >= end && i <= end + 2 && (for k in end..i { if !is_blank(char_text(page, k)) { break false } } else { true }) {
             // and those behind it: `II` of `Quillon Vexmoor II`
             for m in 1..SHORT_WORD + 1 {
-                if to == i && is_short_again(page, i, m, around, mut work) {
+                if to == i && is_short_again(page, i, m, ends, mut work) {
                     mark_again(page, i, m, around.len() + 1, mut skip, mut pairs)
                     to = i + m * (around.len() + 1)
                     end = to
@@ -153,8 +157,9 @@ priv fn is_short_again(page: PageContent, i: u64, wide: u64, around: Vec<(f64, f
         if is_blank(char_text(page, i + m)) {
             return false
         }
-        let off = 0.05 * em_of(page.chars[i + m])
         for k in 1..times {
+            let (p, q) = around[k - 1]
+            let off = 0.05 * em_of(page.chars[i + m]) + (if page.chars[i + m].direction == 4 { 0.35 * std.f64.sqrt(p * p + q * q) } else { 0.0 })
             if !is_same_near(page, i + m, i + k * wide + m) {
                 return false
             }
@@ -197,6 +202,283 @@ pub fn take_copies(pairs: Vec<(u32, u32)>, mut gone: Vec<u32>) {
             }
         }
     }
+}
+
+/// So near, in sizes, each letter of a word lies on the same one of the word that goes: no letter of a text stands so close to the same one before it but the
+/// narrow ones.
+const ON_WORD: f64 = 0.35
+/// The sides of the fields in which letters that go are looked up, in points.
+const FIELD_SIDE: f64 = 16.0
+
+/// Lets a word go that is drawn nearly on one that goes, letter on letter. Along a curve the way from a letter to its copy turns with it, and no copy of a
+/// word is found by one and the same way.
+@inline(never)
+pub fn take_words_on_words(page: PageContent, mut gone: Vec<u32>) {
+    let n = std.num.min(page.chars.len(), gone.len())
+    let fields: Map<(i64, i64), Vec<u32>> = []
+    for i in 0..n {
+        if gone[i] != 0 && !is_blank(char_text(page, i)) {
+            let key = field_of(page.chars[i], 0.0, 0.0)
+            let list = fields.remove(key) ?? []
+            list.push(i.to_u32())
+            fields.insert(key, list)
+        }
+    }
+    if fields.len() == 0 {
+        return
+    }
+    let work = n * COPY_WORK + 10000
+    // one more copy can lie on this one
+    for _ in 0..4 {
+        let more = false
+        let i: u64 = 0
+        while i < n {
+            if gone[i] != 0 || is_blank(char_text(page, i)) {
+                i += 1
+                continue
+            }
+            let to = i
+            // the letters that lie on such as go, and where those in a row begin
+            let on: u64 = 0
+            let text: u32 = 0
+            let run = i
+            // the longest part that is all of a word that goes, and whether it lies on one and not on parts of two
+            let whole: (u64, u64, bool) = (i, i, false)
+            // the same of one that has its beginning or its end
+            let best: (u64, u64) = (i, i)
+            let (first, steady) = (false, false)
+            let before: u64 = 0
+            while to < n && gone[to] == 0 && !is_blank(char_text(page, to)) && (to == i || is_next_of_word(page, to - 1, to)) {
+                let under = gone_under(page, fields, to, mut work)
+                to += 1
+                if under >= n {
+                    run = to
+                    continue
+                }
+                on += 1
+                text = gone[under]
+                if to == run + 1 {
+                    // whether it begins where the one that goes does
+                    first = under == 0 || gone[under - 1] == 0 || !is_next_of_word(page, under - 1, under)
+                    steady = true
+                } else {
+                    steady = steady && under == before + 1
+                }
+                before = under
+                let last = under + 1 >= n || gone[under + 1] == 0 || !is_next_of_word(page, under, under + 1)
+                if first && last && to - run > whole.1 - whole.0 {
+                    whole = (run, to, steady)
+                }
+                if (first || last) && to - run > best.1 - best.0 {
+                    best = (run, to)
+                }
+            }
+            // the first word that goes can touch the one before it, by its copy: `byKaren`
+            let (a, b) = if on == 0 {
+                (i, i)
+            } else if !has_letter(page, i, to) {
+                // another amount can have the same figures but one: `967` and `96`
+                if whole.0 == i && whole.1 == to && whole.2 { (i, to) } else { (i, i) }
+            } else if page.chars[i].direction != 4 && page.chars[to - 1].direction != 4 {
+                // on a level line copies are found by their one way, and here only the very word is one more
+                if whole.2 && whole.1 - whole.0 > 1 { (whole.0, whole.1) } else { (i, i) }
+            } else if on * 5 >= (to - i) * 4 {
+                (i, to)
+            } else if best.1 - best.0 > 1 && has_letter(page, best.0, best.1) {
+                best
+            } else {
+                (i, i)
+            }
+            for k in a..b {
+                gone[k] = text
+                let key = field_of(page.chars[k], 0.0, 0.0)
+                let list = fields.remove(key) ?? []
+                list.push(k.to_u32())
+                fields.insert(key, list)
+                more = true
+            }
+            i = to
+        }
+        if !more || work == 0 {
+            return
+        }
+    }
+}
+
+/// Whether a word of a text that goes stays right beside it though it is drawn more than once: the copies of one word were not told from each other there, as along
+/// a curve, and what is left says a part of the text.
+@inline(never)
+pub fn Wanted.has_doubled_rest(w: Wanted, page: PageContent, gone: Vec<u32>) -> bool {
+    let n = std.num.min(page.chars.len(), gone.len())
+    let going: Map<(i64, i64), Vec<u32>> = []
+    for i in 0..n {
+        if gone[i] != 0 && gone[i].to_u64() <= w.texts.len() && !is_blank(char_text(page, i)) {
+            let key = field_of(page.chars[i], 0.0, 0.0)
+            let list = going.remove(key) ?? []
+            list.push(i.to_u32())
+            going.insert(key, list)
+        }
+    }
+    if going.len() == 0 {
+        return false
+    }
+    let staying: Map<(i64, i64), Vec<u32>> = []
+    let work = n * COPY_WORK + 10000
+    let i: u64 = 0
+    while i < n && work > 0 {
+        if gone[i] != 0 || is_blank(char_text(page, i)) {
+            i += 1
+            continue
+        }
+        let to = i + 1
+        while to < n && gone[to] == 0 && !is_blank(char_text(page, to)) && is_next_of_word(page, to - 1, to) {
+            to += 1
+        }
+        let word: Vec<u8> = []
+        for k in i..to {
+            word.push_bytes(char_text(page, k))
+        }
+        let from = i
+        i = to
+        let codes = folded_letters(word.view_of())
+        if codes.len() == 0 || to - from > MOST_WORD {
+            continue
+        }
+        let text = letter_near(page, going, from, 2.0, false, mut work)
+        text = if text < n { text } else { letter_near(page, going, to - 1, 2.0, false, mut work) }
+        if text >= n || !w.has_word_of(gone[text].to_u64() - 1, codes) {
+            continue
+        }
+        if staying.len() == 0 {
+            for k in 0..n {
+                if gone[k] == 0 && !is_blank(char_text(page, k)) {
+                    let key = field_of(page.chars[k], 0.0, 0.0)
+                    let list = staying.remove(key) ?? []
+                    list.push(k.to_u32())
+                    staying.insert(key, list)
+                }
+            }
+        }
+        // another one of it went, or stays as well
+        let last = to - 1
+        if letter_near(page, going, from, 0.8, true, mut work) < n && (last == from || letter_near(page, going, last, 0.8, true, mut work) < n) {
+            return true
+        }
+        if letter_near(page, staying, from, 0.8, true, mut work) < n && (last == from || letter_near(page, staying, last, 0.8, true, mut work) < n) {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether some letters are a word of what was given, for which a text stands.
+priv fn Wanted.has_word_of(w: Wanted, text: u64, codes: Vec<u32>) -> bool {
+    let source = w.texts[text].form_of
+    // finds have numbers of their own there
+    let t = w.texts[if source > 0 && source <= w.texts.len() { source - 1 } else { text }]
+    if t.borders.len() != t.letters.len() {
+        return false
+    }
+    let from: u64 = 0
+    for k in 1..t.letters.len() + 1 {
+        if k < t.letters.len() && !t.borders[k] {
+            continue
+        }
+        if k - from == codes.len() && (for m in 0..codes.len() {
+            if t.letters[from + m] != codes[m] {
+                break false
+            }
+        } else {
+            true
+        }) {
+            return true
+        }
+        from = k
+    }
+    false
+}
+
+/// The place of a letter within a reach, in sizes, of another one; the highest number for none. `same` asks for the same letter in another string.
+@inline(never)
+priv fn letter_near(page: PageContent, fields: Map<(i64, i64), Vec<u32>>, k: u64, sizes: f64, same: bool, mut work: u64) -> u64 {
+    let c = page.chars[k]
+    let reach = sizes * em_of(c)
+    let (a, b) = (field_of(c, 0.0 - reach, 0.0 - reach), field_of(c, reach, reach))
+    for x in a.0..std.num.min(b.0, a.0 + 12) + 1 {
+        for y in a.1..std.num.min(b.1, a.1 + 12) + 1 {
+            if fields.get_view((x, y)) is .Some(list) {
+                for i in list {
+                    if work == 0 {
+                        return 0xffffffffffffffff
+                    }
+                    work -= 1
+                    let d = page.chars[i.to_u64()]
+                    let (p, q) = ((c.x0 + c.x1 - d.x0 - d.x1) * 0.5, (c.top + c.bottom - d.top - d.bottom) * 0.5)
+                    if i.to_u64() != k && p * p + q * q <= reach * reach && (!same || show_of(page, i.to_u64()) != show_of(page, k) && std.bytes.eq(char_text(page, i.to_u64()), char_text(page, k))) {
+                        return i.to_u64()
+                    }
+                }
+            }
+        }
+    }
+    0xffffffffffffffff
+}
+
+/// Whether some characters are more than figures and signs: two figures of one amount lie on those of another by chance.
+priv fn has_letter(page: PageContent, from: u64, to: u64) -> bool {
+    for k in from..to {
+        let text = char_text(page, k)
+        if text.len() > 0 && (text[0] >= 128 || is_letter(text[0])) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn field_of(c: Char, x: f64, y: f64) -> (i64, i64) {
+    (std.f64.floor(((c.x0 + c.x1) * 0.5 + x) / FIELD_SIDE).to_i64(), std.f64.floor(((c.top + c.bottom) * 0.5 + y) / FIELD_SIDE).to_i64())
+}
+
+/// The place of a letter that goes on which the same one lies; the highest number for none.
+@inline(never)
+priv fn gone_under(page: PageContent, fields: Map<(i64, i64), Vec<u32>>, k: u64, mut work: u64) -> u64 {
+    let reach = ON_WORD * em_of(page.chars[k])
+    let (a, b) = (field_of(page.chars[k], 0.0 - reach, 0.0 - reach), field_of(page.chars[k], reach, reach))
+    for x in a.0..std.num.min(b.0, a.0 + 8) + 1 {
+        for y in a.1..std.num.min(b.1, a.1 + 8) + 1 {
+            if fields.get_view((x, y)) is .Some(list) {
+                for i in list {
+                    if work == 0 {
+                        return 0xffffffffffffffff
+                    }
+                    work -= 1
+                    if lies_on(page, i.to_u64(), k) {
+                        return i.to_u64()
+                    }
+                }
+            }
+        }
+    }
+    0xffffffffffffffff
+}
+
+/// Whether a character is the same as another one and lies nearly on it.
+@inline
+priv fn lies_on(page: PageContent, i: u64, k: u64) -> bool {
+    if i == k || page.chars[i].len != page.chars[k].len || !std.bytes.eq(char_text(page, i), char_text(page, k)) {
+        return false
+    }
+    let (a, b) = (page.chars[i], page.chars[k])
+    let (x, y) = ((a.x0 + a.x1 - b.x0 - b.x1) * 0.5, (a.top + a.bottom - b.top - b.bottom) * 0.5)
+    std.f64.abs(em_of(a) - em_of(b)) <= 0.1 * em_of(a) && x * x + y * y <= ON_WORD * ON_WORD * em_of(a) * em_of(a)
+}
+
+/// Whether a character is the next one of a word, right behind the one before it.
+@inline
+priv fn is_next_of_word(page: PageContent, i: u64, k: u64) -> bool {
+    let (a, b) = (page.chars[i], page.chars[k])
+    let gap = if a.direction == 4 || b.direction == 4 { slanted_gap(a, b) ?? return false } else { (gap_along(a, b) ?? return false) / em_of(a) }
+    gap > -0.2 && gap < 0.15
 }
 
 /// Whether a level character begins to the right of another and on its line, as the next one does.
@@ -342,7 +624,7 @@ priv fn is_word_again(page: PageContent, i: u64, k: u64, wide: u64, mut work: u6
         return false
     }
     let (x, y) = way_between(page.chars[i], page.chars[k])
-    let off = 0.05 * em_of(page.chars[i])
+    let off = 0.05 * em_of(page.chars[i]) + (if is_on_curve(page, i, i + wide - 1) { 0.25 * std.f64.sqrt(x * x + y * y) } else { 0.0 })
     let differ = false
     let visible: u64 = 0
     for m in 0..wide {
@@ -354,13 +636,26 @@ priv fn is_word_again(page: PageContent, i: u64, k: u64, wide: u64, mut work: u6
         if std.f64.abs(p - x) > off || std.f64.abs(q - y) > off {
             return false
         }
+        if is_on_curve(page, i, i + wide - 1) {
+            // the way from a letter to its copy turns with the line, by a little at each
+            x = p
+            y = q
+        }
         visible += if is_blank(char_text(page, i + m)) { 0 } else { 1 }
         differ = differ || !std.bytes.eq(char_text(page, i), char_text(page, i + m))
     }
     // `lala` is no copy of a syllable: the second begins where the first ends
     let (p, q) = way_between(page.chars[i], page.chars[i + wide - 1])
+    let (x, y) = way_between(page.chars[i], page.chars[k])
     let long = std.f64.sqrt(p * p + q * q) + 0.2 * em_of(page.chars[i])
     visible > 1 && differ && std.f64.sqrt(x * x + y * y) < (if visible > 2 { 0.8 } else { 0.5 }) * long
+}
+
+/// Whether the letters of a word are not all turned alike.
+@inline
+priv fn is_on_curve(page: PageContent, i: u64, k: u64) -> bool {
+    let (a, b) = (page.chars[i], page.chars[k])
+    a.turn != b.turn || (a.direction == 4) != (b.direction == 4)
 }
 
 /// Which of the copies is read: the one in the middle of all, where the letter would stand without a halo, and of two the last, which lies on top.
