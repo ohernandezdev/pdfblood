@@ -869,7 +869,56 @@ pub fn resolved_stops(styles: Styles, first: u32, count: u32, length: f32) -> Ve
             done.push(ColorStop { at: a.at + t * (b.at - a.at), color: mixed(a.color, b.color, std.f32.pow(t, power)) })
         }
     }
-    done
+    spelled_out(done)
+}
+
+/// A PDF changes colour and opacity apart. Where both change the colour goes a curved way, as the clearer end counts less: there are stops in between, as many as
+/// it takes for nobody to see the difference.
+priv fn spelled_out(stops: Vec<ColorStop>) -> Vec<ColorStop> {
+    let out: Vec<ColorStop> = []
+    for i in 0..stops.len() {
+        if i > 0 {
+            let a = stops[i - 1]
+            let b = stops[i]
+            let x = a.color & 255
+            let y = b.color & 255
+            if x != y && x > 0 && y > 0 && a.color >> 8 != b.color >> 8 && b.at - a.at >= 0.0001 {
+                spell(a, b, 0.0, a.color, 1.0, b.color, 0, mut out)
+            }
+        }
+        out.push(stops[i])
+    }
+    out
+}
+
+/// Adds stops between the parts `t0` and `t1` of the way from `a` to `b`, where the colours are `c0` and `c1`.
+priv fn spell(a: ColorStop, b: ColorStop, t0: f32, c0: u32, t1: f32, c1: u32, depth: u64, mut out: Vec<ColorStop>) {
+    let t = (t0 + t1) / 2.0
+    let c = mixed(a.color, b.color, t)
+    // what the shading makes of it in the middle: colour by colour
+    if depth >= 6 || are_close(c, halfway(c0, c1)) {
+        return
+    }
+    spell(a, b, t0, c0, t, c, depth + 1, mut out)
+    out.push(ColorStop { at: a.at + t * (b.at - a.at), color: c })
+    spell(a, b, t, c, t1, c1, depth + 1, mut out)
+}
+
+/// The mean of each channel by itself.
+pub fn halfway(a: u32, b: u32) -> u32 {
+    // the bits that both have, and half of the others
+    (a & b) + (((a ^ b) & 0xfefe_fefe) >> 1)
+}
+
+pub fn are_close(a: u32, b: u32) -> bool {
+    for shift in [0u32, 8, 16, 24] {
+        let x = (a >> shift) & 255
+        let y = (b >> shift) & 255
+        if std.num.max(x, y) - std.num.min(x, y) > 2 {
+            return false
+        }
+    }
+    true
 }
 
 /// Between two colours, with the opacity multiplied in as CSS wants it.

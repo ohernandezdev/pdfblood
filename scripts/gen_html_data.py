@@ -240,6 +240,7 @@ simp-chinese-informal simp-chinese-formal trad-chinese-informal trad-chinese-for
 arabic-indic bengali cambodian devanagari gujarati gurmukhi kannada khmer lao malayalam mongolian myanmar oriya persian tamil telugu thai tibetan
 vertical-rl vertical-lr sideways-rl sideways-lr tb tb-rl lr lr-tb rl
 calc min max clamp var env rgb rgba hsl hsla hwb lab lch oklab oklch color-mix srgb srgb-linear light-dark
+contrast-color display-p3 a98-rgb prophoto-rgb rec2020 xyz xyz-d50 xyz-d65 shorter longer increasing decreasing hue
 linear-gradient radial-gradient conic-gradient repeating-linear-gradient repeating-radial-gradient repeating-conic-gradient
 -webkit-linear-gradient -webkit-radial-gradient -webkit-gradient image-set -webkit-image-set url
 matrix translatex translatey scalex scaley skew skewx skewy rotatez rotatex rotatey translate3d translatez scale3d rotate3d matrix3d

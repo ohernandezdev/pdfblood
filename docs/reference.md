@@ -1339,6 +1339,9 @@ transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
 - `-webkit-text-stroke` draws a line along the edges of letters, and with clear letters the line alone; they stay text.
 - `background-clip: text` shows a background in the letters alone, with `color: transparent` or `-webkit-text-fill-color: transparent`; the words can be found and copied like any others.
 - `-webkit-line-clamp` ends a text after some lines with an ellipsis, in the form that browsers know: `display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden`.
+- Colours in every form of CSS Color 4 and 5: `oklch()`, `lab()`, `color(display-p3 ...)` and the other spaces, colours made from another one (`rgb(from var(--brand) r g b / 50%)`), `color-mix()` in all spaces and ways round
+  the hues, `contrast-color()`. They end up in sRGB; what it cannot show is cut off, channel by channel, as browsers do on such a screen. A gradient that names a space (`in oklab`)
+  is mixed in sRGB all the same, as browsers do on paper.
 - Not supported: scripts, frames, filters, `background-blend-mode`, pictures as borders. The readings of
   `<ruby>` stand after their characters.
 

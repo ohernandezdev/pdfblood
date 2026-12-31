@@ -728,6 +728,16 @@ def main():
             r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=("<!DOCTYPE html><meta charset=utf-8>" + boxes % (rules, plain)).encode())
             told.append((r.returncode, sorted(r.stderr.splitlines())))
         check("containers: characters that no font has", told[0][0] == 6 and len(told[0][1]) == 2 and told[0] == told[1] == told[2], told)
+        # two colours that let different amounts through: the clearer one counts less in the middle; the numbers are those that Chromium prints
+        r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<!DOCTYPE html><title>T</title><div style='height:20px;background:linear-gradient(90deg,#ff000080,#0000ff)'>")
+        content = b"\n".join(unpacked((folder / "o.pdf").read_bytes())) + (folder / "o.pdf").read_bytes()
+        middle = re.search(rb"/C1\[\.33\d* 0 \.66\d*\]", content)
+        check("a gradient between two clear colours", r.returncode == 0 and middle, re.findall(rb"/C1\[[^\]]*\]", content))
+        # one colour made from another, and mixtures: the numbers are those of Chromium
+        for value, want in (("rgb(from #3b82f6 r g b / 50%)", b".232 .51 .965 rg"), ("oklch(from #3b82f6 calc(l + .1) c h)", b".353 .636 1 rg"), ("color-mix(in oklch,red,blue)", b".73 0 .761 rg"), ("hsl(from red calc(h + 120) s l)", b"0 1 0 rg")):
+            r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<!DOCTYPE html><title>T</title><div style='height:20px;background:{value}'>".encode())
+            content = (folder / "o.pdf").read_bytes() + b"\n".join(unpacked((folder / "o.pdf").read_bytes()))
+            check(f"a colour: {value}", r.returncode == 0 and not r.stderr and want in content, (r.stderr, re.findall(rb"[\d. ]+ rg", content)))
         # a long table is laid out piece by piece, but not with tags: both ways give the same pages
         row = "<tr class=r%d>%s<td>%s<td>%d.50"
         plain = [row % (i % 9, f"<td>{i}", "some words of it " * (i % 5 + 1), i * 37 % 9973) for i in range(9000)]
