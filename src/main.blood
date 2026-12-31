@@ -132,6 +132,8 @@ priv fn run_command(args: Vec<std.bytes.Bytes>, words: Vec<std.bytes.Bytes>, due
     if std.sys.Env.var("PDFBLOOD_COMMAND") is .Some(name) && name.len() > 0 {
         program = program_name(name)
     }
+    // a library says that it waits, so that what it has started does not go on when it is gone
+    let attended = std.sys.Env.var("PDFBLOOD_ATTENDED") is .Some(_)
     if is_html_command(first) {
         let parsed = try parse_html_options(args)
         match parsed {
@@ -146,6 +148,7 @@ priv fn run_command(args: Vec<std.bytes.Bytes>, words: Vec<std.bytes.Bytes>, due
                 let planned = plan_html(options, program, machine, taken, mut status)
                 let .Some(ready) = move planned else { return status }
                 let guard = ready
+                guard.attended = attended
                 if taken is .None {
                     if (guard.hand_over(words, options.input())) is .Some(over) {
                         return over
@@ -170,6 +173,7 @@ priv fn run_command(args: Vec<std.bytes.Bytes>, words: Vec<std.bytes.Bytes>, due
         let planned = plan_edit(command, args, program, machine, taken, mut status)
         let .Some(ready) = move planned else { return status }
         let plan = ready
+        plan.attended = attended
         if plan.is_mixed(due) {
             return only_once(program)
         }
@@ -256,7 +260,9 @@ priv fn run_command(args: Vec<std.bytes.Bytes>, words: Vec<std.bytes.Bytes>, due
                     end_in_order(if first is .Some(f) { .Some(f.0) } else { .None })
                     return exit_status(e.code)
                 }
-                read_files(inputs, o, password, program, Keeper.new(o, machine, first, inputs.temporary), place)
+                let keeper = Keeper.new(o, machine, first, inputs.temporary)
+                keeper.attended = attended
+                read_files(inputs, o, password, program, keeper, place)
             }
         }
     }
