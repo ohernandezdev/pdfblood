@@ -246,6 +246,15 @@ pub fn Redactor.text_entry(mut r: Redactor, mut doc: Document, dict: u32, key: s
 priv fn Redactor.text_without(mut r: Redactor, mut doc: Document, dict: u32, key: str, pieces: Vec<TextPiece>, whole: bool, mut out: Vec<u8>) {
     let h = doc.get(dict, key)
     let text: str = if doc.objs.kind(h) == .Text { whole_text(doc.objs.bytes(h)) } else if doc.objs.kind(h) == .Stream { written_value(mut doc, h) } else { "" }
+    for p in pieces {
+        if whole && text.len() > 0 && p.text.len() == 0 {
+            // all of it goes, whatever else is known of it
+            put_key(mut out, key)
+            put_text(mut out, r.clean_text(p.label))
+            r.left.texts += 1
+            return
+        }
+    }
     if text.len() > 0 {
         put_key(mut out, key)
         // what is known by its whole text goes first
@@ -660,6 +669,9 @@ priv fn Redactor.look(mut r: Redactor, mut doc: Document, mut store: FontStore, 
     }
     for i in 0..s.page.chars.len() {
         r.shows_text = r.shows_text || !is_blank(char_text(s.page, i))
+        if r.touched && !(i < s.plan.deeds.len() && s.plan.deeds[i] == DEED_DROP) {
+            r.rest.push(std.text.from_utf8_lossy(char_text(s.page, i)))
+        }
     }
     let data = content_of(mut doc, object, mut s.page)
     let inner = matrix.then(ctm)
@@ -814,7 +826,16 @@ priv fn Redactor.field(mut r: Redactor, mut doc: Document, mut store: FontStore,
         // all of it, as the area lies on another page, which can be cropped or turned
         own.areas.push(PageArea { page: index, box: grown_box(box, 1.0) })
     }
+    r.touched = !button && (here || (for c in what.covers {
+        if c.page == index && (c.after > before || c.fields && c.after >= before) && overlaps(c.around, box) {
+            break true
+        }
+    } else {
+        false
+    }))
+    r.rest = ""
     let looks = r.looks(mut doc, mut store, note, rect, info, index, if elsewhere { own } else { what }, mut hits)
+    let touched = std.mem.replace(mut r.touched, false)
     // a caption is not drawn by the file but by the program that shows it
     let captioned = button && (here || elsewhere) && !r.shows_text
     if button {
@@ -844,6 +865,9 @@ priv fn Redactor.field(mut r: Redactor, mut doc: Document, mut store: FontStore,
         }
     }
     let pieces = std.mem.take(mut r.pieces)
+    if touched {
+        r.leave_what_is_seen(field_value(mut doc, note), mut pieces)
+    }
     let holder = value_holder(mut doc, h)
     if pieces.len() > 0 && (r.dry || holder == 0) {
         let list = r.lost.remove(holder) ?? []
@@ -921,6 +945,32 @@ priv fn Redactor.cover_entries(mut r: Redactor, mut doc: Document, h: u32) {
             return
         }
     }
+}
+
+/// Of a value of which a part lies under an area only that stays which the drawing still shows: a program can show a value in part, or in another writing.
+@inline(never)
+priv fn Redactor.leave_what_is_seen(mut r: Redactor, value: str, mut pieces: Vec<TextPiece>) {
+    let before = r.left.texts
+    let left = folded_letters(std.bytes.of_str(r.without_pieces(value, pieces, true)).view_of())
+    r.left.texts = before
+    let seen = folded_letters(std.bytes.of_str(r.rest).view_of())
+    let n = left.len()
+    if n == 0 {
+        return
+    }
+    for i in 0..(if seen.len() < n { 0 } else { seen.len() - n + 1 }) {
+        if seen[i] == left[0] && (for k in 1..n {
+            if seen[i + k] != left[k] {
+                break false
+            }
+        } else {
+            true
+        }) {
+            return
+        }
+    }
+    pieces.clear()
+    pieces.push(TextPiece { text: "", label: r.rest.trim().clone() })
 }
 
 /// The number of a field in the new file.

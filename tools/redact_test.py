@@ -3209,6 +3209,50 @@ def test_cut_cells():
     check("cut: another word", run("text", "cut.out.pdf").stdout.decode().split()[:2] == ["consult", "male"] and b"cut off" not in r.stderr, r.stderr)
 
 
+def test_box_over_a_part_of_a_field():
+    """What the edge of a field cuts off goes with what a box over the field takes, and of its value only that stays which is still seen."""
+    long = "The key is with the neighbour, Perla Kwelmora"
+
+    def field(value, look, high=24, kind="/FT/Tx/T(t)", box=False, note=False):
+        lines = " 0 -14 Td ".join(f"({t}) Tj" for t in look)
+        entries = f"/Type/Annot/Subtype/FreeText/Contents({value})/DA(/H 12 Tf 0 g)" if note else f"/Type/Annot/Subtype/Widget{kind}/V({value})/DA(/H 12 Tf 0 g)"
+        m = page_doc("BT /H 11 Tf 60 740 Td (Name of the tenant:) Tj ET", more=f"/Annots[{{w}}{'{q}' if box else ''}]", catalog="" if note else "/AcroForm<</Fields[{w}]/DA(/H 12 Tf 0 g)/DR<</Font<</H {helv}>>>>>>")
+        m.add("w", f"<<{entries}/F 4/Rect[60 600 240 {600 + high}]/AP<</N {{look}}>>>>")
+        m.add("look", f"<</Type/XObject/Subtype/Form/BBox[0 0 180 {high}]/Resources<</Font<</H {{helv}}>>>>>>", f"q 0 0 180 {high} re W n BT /H 12 Tf 2 {high - 17} Td {lines} ET Q".encode())
+        if box:
+            m.add("q", f"<</Type/Annot/Subtype/Square/F 4/Rect[{box}]/IC[0 0 0]/C[0 0 0]>>")
+        m.write("part.pdf")
+        return 792 - 600 - high, 192
+
+    def kept(name, *args, status=0):
+        redact(name, "part.pdf", "part.out.pdf", *args, status=status)
+        data = (WORK / "part.out.pdf").read_bytes()
+        data += b"".join(zlib.decompressobj().decompress(m) for m in re.findall(rb"stream\r?\n(.*?)endstream", data, re.S) if m[:1] == b"x")
+        return data
+    for name, value, look, high in (("cut at the right", long, [long], 24), ("cut below", long + " and two more lines", ["The key is with the", "neighbour, Perla", "Kwelmora and two"], 24), ("in part", long, ["The key is with"], 24), ("another writing", "1961-03-14 Kwelmora", ["March 14, 1961"], 24)):
+        top, low = field(value, look, high)
+        for how, area in (("the whole field", f"1:60,{top},240,{low}"), ("a point inside", f"1:61,{top + 1},239,{low - 1}"), ("a point outside", f"1:59,{top - 1},241,{low + 1}"), ("five points inside", f"1:65,{top + 5},235,{low - 5}")):
+            data = kept(f"a box over a field, {name}, {how}", "--area", area)
+            check(f"a box over a field, {name}, {how}: nothing stays", not any(w in data for w in (b"Kwel", b"mora", b"key", b"1961", b"March", b"more")), data[-1500:])
+        for how, area in (("left", f"1:59,{top - 1},100,{low + 1}"), ("right", f"1:100,{top - 1},241,{low + 1}")):
+            data = kept(f"a box over a field, {name}, {how}", "--area", area)
+            check(f"a box over a field, {name}, {how}: only what is seen stays", not any(w in data for w in (b"Kwel", b"mora", b"more")), data[-1500:])
+        field(value, look, high, box="59 599 241 625")
+        data = kept(f"a square over a field, {name}", "--under-boxes")
+        check(f"a square over a field, {name}: nothing stays", not any(w in data for w in (b"Kwel", b"mora", b"key", b"1961", b"March", b"more")), data[-1500:])
+    # beside the field, and over its empty end, nothing goes
+    top, low = field("Perla Kwelmora", ["Perla Kwelmora"])
+    for how, area in (("below it", f"1:60,{low + 5},240,{low + 30}"), ("over its empty end", f"1:200,{top},240,{low}")):
+        data = kept(f"a box beside a value, {how}", "--area", area)
+        check(f"a box beside a value, {how}: it stays", b"(Perla Kwelmora)" in data, data[-1500:])
+    # the same for a note whose words stand on the page
+    for value, look in ((long, [long]), (long, ["The key is with"])):
+        top, low = field(value, look, note=True)
+        for area in (f"1:60,{top},240,{low}", f"1:61,{top + 1},239,{low - 1}"):
+            data = kept(f"a box over a note, {look}, {area}", "--area", area)
+            check(f"a box over a note, {look}, {area}: nothing stays", b"Kwel" not in data and b"mora" not in data, data[-1500:])
+
+
 def test_menus_under_a_box():
     """A menu says all its lines in the file, whichever is shown: a box over it takes them all, and they are told where nothing takes them."""
     names = ("Karen Vexmoor", "Quillon Lund", "Peter Stonebridge")
