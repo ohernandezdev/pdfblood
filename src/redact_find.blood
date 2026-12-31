@@ -482,7 +482,7 @@ pub struct WantedText {
     closed: bool = false
     /// It is a telephone that begins with the code of a country, of so many figures.
     code: u64 = 0
-    /// It begins with a 1, a 7 or 34 that can be the code of a country, without a `+`, and is looked for without it too.
+    /// It begins with the code of a country without a `+`, and is looked for without that too.
     loose_code: bool = false
     /// It has letters and a long number, as the number of an account.
     is_number_of_letters: bool = false
@@ -646,7 +646,7 @@ pub fn Wanted.add(mut w: Wanted, text: [u8], label: str, keep: u64) -> bool {
     let strict = figures == n && is_amount(ways[0])
     // where the code cannot be told from the rest, the number is not looked for without it, and is one like any other
     let code = if figures == n && other_telephone(std.text.from_utf8_lossy(text)).len() > 0 { country_code(std.text.from_utf8_lossy(text)) } else { 0 }
-    let loose_code = figures == n && (l.codes[0] == '1' || l.codes[0] == '7' || l.codes[0] == '3') && has_loose_code(std.text.from_utf8_lossy(text))
+    let loose_code = figures == n && has_loose_code(std.text.from_utf8_lossy(text))
     code = if loose_code { n - other_telephone(std.text.from_utf8_lossy(text)).len() } else { code }
     w.texts.push(WantedText { code, loose_code, is_number_of_letters: figures >= LONG_NUMBER && figures < n && 2 * figures > n, given, ways, strict, letters: std.mem.take(mut l.codes), anywhere: figures == n && n >= LONG_NUMBER && !strict, label: label.clone(), keep: if keep < n { keep } else { 0 }, head, tail, borders: std.mem.take(mut l.starts), capitals })
     true
@@ -661,6 +661,10 @@ priv fn is_amount(way: Vec<u16>) -> bool {
         commas += if m & SIGN_COMMA != 0 { 1 } else { 0 }
         stops += if m & SIGN_STOP != 0 { 1 } else { 0 }
         others += if m & (SIGN_HYPHEN | SIGN_COLON | SIGN_ELSE | SIGN_QUOTE) != 0 { 1 } else { 0 }
+    }
+    if way.len() == 10 && commas == 0 && others == 0 && stops == 1 && (way[3] | way[5]) & SIGN_STOP != 0 {
+        // `910.5550134` and `98200.12345` are telephones: no amount has as many figures behind the point
+        return false
     }
     // three points are those of a date or a telephone
     way.len() < LONG_NUMBER || others == 0 && (commas > 0 || stops == 1) && way.len() < 16
@@ -1135,6 +1139,10 @@ pub fn TextLetters.cuts_a_figure(l: TextLetters, from: u64, to: u64) -> bool {
 priv fn TextLetters.holds_back(l: TextLetters, i: u64, to: u64, t: WantedText, day: bool) -> bool {
     let front = l.is_bare_joined(i)
     let written = l.is_as_written(i, t.given)
+    if t.code > 0 && i + t.code < to && l.begins_a_string(i + t.code) {
+        // `Room 1` and `9105550134` in two strings that touch
+        return true
+    }
     if t.code > 0 && !l.has_code_at(i, i + t.code) {
         // as it was given, and the `+` alone can be missing before a number in one piece
         let own = t.loose_code || t.letters[0] == '0' || !(for m in t.given[0] { if m != 0 { break true } } else { false })
@@ -1145,7 +1153,7 @@ priv fn TextLetters.holds_back(l: TextLetters, i: u64, to: u64, t: WantedText, d
         } else {
             true
         }
-        if !(written && own) && !one_piece || (if front { !l.begins_a_string(i) } else { !l.is_word_of_its_own(i) }) {
+        if !one_piece && (!(written && own) || (if front { !l.begins_a_string(i) } else { !l.is_word_of_its_own(i) })) {
             return true
         }
     }
@@ -1223,7 +1231,7 @@ const TELEPHONE_FIGURES: u64 = 10
 
 /// Whether one of the texts is a number that is taken wherever it stands.
 pub fn Wanted.has_long_number(w: Wanted) -> bool {
-    for t in w.texts { if t.anywhere || t.is_number_of_letters { break true } } else { false }
+    for t in w.texts { if t.anywhere || t.tight || t.is_number_of_letters { break true } } else { false }
 }
 
 /// Calls `each` with every text that is a long number and of which a place was not taken by `holds_back`: a person has to look there.
@@ -1236,7 +1244,7 @@ pub fn Wanted.each_held(w: Wanted, l: TextLetters, each: (u64) -> ()) {
         let .Some(list) = w.starts.get_view(beginning(l.codes.view_of(), i, 3)) else { continue }
         for index in list {
             let t = w.texts[index.to_u64()]
-            if t.anywhere && !t.counts_only && i + t.letters.len() <= l.codes.len() && same_figures(l.codes, i, t.letters) && l.holds_back(i, i + t.letters.len(), t, w.is_day_text(index.to_u64())) && !(t.letters.len() < WHOLE_NUMBER && l.is_bare_joined(i) && l.is_bare_joined(i + t.letters.len()) && !w.is_day_with_one_sign(l, i, index)) {
+            if (t.anywhere || t.tight && t.letters[0] != '0' && t.letters.len() >= LONG_NUMBER) && !t.counts_only && i + t.letters.len() <= l.codes.len() && same_figures(l.codes, i, t.letters) && l.holds_back(i, i + t.letters.len(), t, w.is_day_text(index.to_u64())) && !(t.letters.len() < WHOLE_NUMBER && l.is_bare_joined(i) && l.is_bare_joined(i + t.letters.len()) && !w.is_day_with_one_sign(l, i, index)) {
                 each(if t.form_of > 0 { t.form_of - 1 } else { index.to_u64() })
             } else if t.is_number_of_letters && i + t.letters.len() <= l.codes.len() && same_figures(l.codes, i, t.letters) && (l.is_bare_joined(i) || l.is_bare_joined(i + t.letters.len())) && !l.is_written_beside(i, t) {
                 // the number of an account that is written in another way, with a figure right behind it
@@ -1256,12 +1264,41 @@ priv fn TextLetters.is_behind_plus(l: TextLetters, i: u64) -> bool {
     i < l.codes.len() && l.signs_at(i) & (SIGN_AND | SIGN_COLON) == SIGN_AND | SIGN_COLON
 }
 
+/// Whether some figures stand by themselves in a few groups, with a hyphen or a blank between them: `4417 2209`. Three and three with blanks are an amount.
+@inline(never)
+priv fn TextLetters.is_in_groups(l: TextLetters, i: u64, to: u64) -> bool {
+    if to - i < 7 || !l.is_clean_at(i) || !l.is_clean_at(to) || !l.is_word_of_its_own(i) || to < l.codes.len() && l.is_near(to) && l.signs_at(to) & (SIGN_APART | NUMBER_SIGNS) == 0 {
+        return false
+    }
+    let groups: u64 = 1
+    let since: u64 = 1
+    let thousands = true
+    for k in i + 1..to {
+        if l.is_bare_joined(k) {
+            since += 1
+            continue
+        }
+        let m = l.signs_at(k)
+        if m & (SIGN_WIDE | SIGN_LINE | SIGN_COLUMN | SIGN_PIECE | NUMBER_SIGNS & ~SIGN_HYPHEN) != 0 || since < 2 && groups > 1 {
+            return false
+        }
+        thousands = thousands && m & SIGN_HYPHEN == 0 && (groups == 1 || since == 3)
+        groups += 1
+        since = 1
+    }
+    groups <= 4 && since >= 2 && !(thousands && since == 3)
+}
+
 /// Whether nothing goes on before the figure at `i`: neither the figures of `45.01` nor the letter of `x1` or `A-1`.
 priv fn TextLetters.is_word_of_its_own(l: TextLetters, i: u64) -> bool {
     if i == 0 || i >= l.codes.len() || l.codes[i - 1] == 0 || !l.is_near(i) {
         return true
     }
     let m = l.signs_at(i)
+    if i > 1 && l.codes[i - 1] == '0' && m & (SIGN_ELSE | SIGN_QUOTE) != 0 && l.signs_at(i - 1) & (SIGN_ELSE | SIGN_QUOTE) != 0 {
+        // `+49 (0)151`
+        return true
+    }
     !is_figure(l.codes[i - 1]) && m & (SIGN_COLON | SIGN_STOP | SIGN_ELSE) != 0 && m & SIGN_HYPHEN == 0
 }
 
@@ -1277,7 +1314,8 @@ priv fn TextLetters.has_code_at(l: TextLetters, i: u64, e: u64) -> bool {
         while l.is_bare_joined(a) {
             a -= 1
         }
-        return i - a == 2 && l.codes[a] == '0' && l.codes[a + 1] == '0' && l.is_word_of_its_own(a)
+        // and `0151 2345 6789` for `15123456789`, of which nobody knows that it is no number of the USA
+        return l.is_word_of_its_own(a) && l.codes[a] == '0' && (i - a == 2 && l.codes[a + 1] == '0' || i - a == 1 && l.is_bare_joined(e))
     }
     if !l.is_behind_plus(i) && !l.is_word_of_its_own(i) {
         return false
@@ -1504,7 +1542,7 @@ priv fn Wanted.each_given(w: Wanted, l: TextLetters, inside: bool, each: (u64, u
                 if same && t.closed && (l.is_joint(i) || l.is_joint(to)) {
                     continue
                 }
-                if same && t.tight && !(for k in i + 1..to { if !l.is_near(k) || l.signs_at(k) & (NUMBER_SIGNS | SIGN_APART) != 0 { break false } } else { true }) {
+                if same && t.tight && !(for k in i + 1..to { if !l.is_near(k) || l.signs_at(k) & (NUMBER_SIGNS | SIGN_APART) != 0 { break false } } else { true }) && !(t.letters[0] != '0' && l.is_in_groups(i, to)) {
                     continue
                 }
                 if same && !plain && t.strict && !(for w in t.ways { if l.is_parted_as(i, w) { break true } } else { false }) {
@@ -1528,7 +1566,10 @@ priv fn Wanted.each_given(w: Wanted, l: TextLetters, inside: bool, each: (u64, u
                         taken.insert(i << 32 | index.to_u64(), true)
                     }
                     // with the `00` before the code of a country
-                    each(if t.code > 0 && l.is_bare_joined(i) && t.letters[0] != '0' && i >= 2 && l.codes[i - 1] == '0' && l.codes[i - 2] == '0' && l.is_bare_joined(i - 1) { i - 2 } else { i }, to, index.to_u64())
+                    each(if t.code > 0 && l.is_bare_joined(i) && t.letters[0] != '0' && i >= 2 && l.codes[i - 1] == '0' && l.codes[i - 2] == '0' && l.is_bare_joined(i - 1) { i - 2 } else if t.anywhere && !w.is_day_text(index.to_u64()) && t.letters.len() >= 8 && t.letters.len() <= TELEPHONE_FIGURES + 1 && i > 0 && l.codes[i - 1] == '0' && l.is_bare_joined(i) && l.is_word_of_its_own(i - 1) {
+                        // with the naught that is dialled at home
+                        i - 1
+                    } else { i }, to, index.to_u64())
                 } else if same {
                     // the longer word
                     let a = i

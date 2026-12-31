@@ -2094,6 +2094,30 @@ def test_telephones_with_a_country():
             both_ways(f"telephones: {given}", [given], [t.lstrip("+0") for t in ways], ("555-010-0143", "219-09-9999"))
 
 
+def test_telephones_of_the_world():
+    """A telephone of any country is the same with its code, with what is dialled at home and with neither, in every writing of both."""
+    lands = {"Spain": ("34", "", "612 34 56 78"), "India": ("91", "0", "98200 12345"), "Russia": ("7", "8", "912 345 67 89"), "Britain": ("44", "0", "20 7946 0018"), "Germany": ("49", "0", "151 2345 6789"), "Portugal": ("351", "", "912 345 678"), "Brazil": ("55", "0", "11 91234 5678"), "Turkey": ("90", "0", "532 123 4567"), "Ireland": ("353", "0", "1 677 8512"), "Norway": ("47", "", "22 86 43 17"), "Italy": ("39", "", "06 698 1234")}
+    for land, (code, home, number) in lands.items():
+        bare = number.replace(" ", "")
+        ways = [f"+{code} {number}", f"+{code}{bare}", f"00{code} {number}", number.replace(" ", "-"), bare] + ([f"{home}{number}", f"{home}{bare}"] if home else []) + ([f"+{code} (0){number}", f"({home}{number.split()[0]}) {' '.join(number.split()[1:])}"] if home == "0" else [])
+        for given in ways if len(bare) > 8 else [t for t in ways if t != home + bare]:
+            # `8912 345 67 89` is one of Russia only for a list that has its code
+            shown = [t for t in ways if land != "Russia" or t != home + number or given.startswith(("+7", "007", "8"))]
+            paper([(72, 740 - 20 * k, 11, f"Call {t} now") for k, t in enumerate(shown)] + [(72, 400, 11, "Code 555-010-0143 and 219-09-9999 stay")])
+            redact(f"telephones of the world: {land}, {given}", "one.pdf", "one.out.pdf", "--text", given)
+            left = run("text", "one.out.pdf").stdout.decode()
+            check(f"telephones of the world: {land}, {given}, text", number.split()[-1] not in left and bare[-5:] not in left and "555-010-0143 and 219-09-9999" in left, left)
+    # what cannot be known is told: whose country a number in one piece is of
+    for given, line in (("9123456789", "Call 8912 345-67-89 now"), ("044172209", "Nr 94417 2209 there")):
+        paper([(72, 700, 11, line)])
+        both_ways(f"telephones of the world: {given}, {line}", [given], (), (line,), 6)
+    # a number that begins like a code is none for that
+    for given, line in (("351.234.567-89", "Nr 234567890 there"), ("441722", "Nr 1722 there"), ("4111 1111 1111 1111", "Nr 11 1111 1111 1112 there")):
+        paper([(72, 700, 11, line)])
+        redact(f"telephones of the world: {given} is none", "one.pdf", "one.out.pdf", "--text", given)
+        check(f"telephones of the world: {given} is none, text", line in " ".join(run("text", "one.out.pdf").stdout.decode().split()), line)
+
+
 def test_half_a_surname():
     """A half of a surname with a hyphen goes with the first name, but never when another word is joined to it: that is somebody else, and is told."""
     dashes = ("-", "\\226", "\\227", " - ", " \\226 ", "-) Tj 0 -14 Td (")
@@ -2300,6 +2324,20 @@ def test_text_as_samples():
             m.add("p", "<</Type/XObject/Subtype/Image/Width 200/Height 100/ColorSpace/DeviceGray/BitsPerComponent 8>>", samples).write("said.pdf")
             r = run("redact", "said.pdf", "-o", "said.out.pdf", "--force", "--text", "Quillon Vexmoor")
             check(f"text as samples: {way}", r.returncode == 4, (head[:9], r.returncode, r.stderr))
+
+
+def test_table_of_writings():
+    """The table of the reference that says what goes, what is told and what stays is true, cell by cell."""
+    text = (pathlib.Path(ROOT) / "docs/reference.md").read_text()
+    rows = [[re.findall(r"`([^`]+)`", c) for c in row.strip("|").split("|")] for row in text[text.index("| a line of the list | goes |"):].split("\n\n")[0].splitlines()[2:]]
+    check("table of writings", len(rows) >= 14 and all(len(r) == 4 and len(r[0]) == 1 and r[1] for r in rows), rows)
+    for (given,), goes, told, stays in rows:
+        for kind, examples in (("goes", goes), ("told", told), ("stays", stays)):
+            for t in examples:
+                paper([(72, 720, 11, "The lease ends soon."), (72, 690, 11, f"Paid by {t} then")])
+                r = redact(f"table: {given}, {t}, {kind}", "one.pdf", "one.out.pdf", "--text", given, status=6 if kind == "told" else 0)
+                left = " ".join(run("text", "one.out.pdf").stdout.decode().split())
+                check(f"table: {given}, {t}, {kind}, text", (t in left) == (kind != "goes") and "Paid by" in left and "then" in left, (left, r.stderr[-300:]))
 
 
 def test_places_to_look_at():
@@ -3308,6 +3346,9 @@ def test_other_writings():
              ("1250", ["1250"], ["$1,250.00"], []),
              ("MRN 44-17-22", ["441722", "44 17 22", "MRN: 441722"], ["44-17-23", "44-17"], []),
              ("0044172", ["44172"], ["0144172"], []),
+             ("044172209", ["4417 2209", "4417-2209", "44172209"], ["4417 2208", "44 | 172209"], []),
+             ("0441722", ["441722"], ["441 722"], []),
+             ("910.5550134", ["910-5550134", "910 555 0134"], ["910.55501"], []),
              ("44172", ["0044172"], ["1044172"], []),
              ("24-cv-01234", ["24-CV-1234", "2024-cv-01234", "1:24-cv-01234"], ["23-cv-01234", "24-cr-01234"], []),
              ("2024-cv-1234", ["24-cv-01234"], ["2023-cv-1234"], []),
