@@ -2,6 +2,7 @@
 
 import collections
 import concurrent.futures
+import contextlib
 import hashlib
 import json
 import math
@@ -543,6 +544,101 @@ def pictures_left_out() -> None:
                     check("a file that stays", p.returncode == 0 and len(records) == 13 and err == b"", (p.returncode, len(records), err))
                 else:
                     check(f"a file that changes: {name}", p.returncode == 3 and err.count(b"error[io_error]") == 1 and b"the file changed while it was read" in err and len(records) == (12 if form == "--json" else 13), (p.returncode, len(records), err))
+
+
+def named_pipes() -> None:
+    """A pipe with a name is opened once: whoever writes into it gets no second reader."""
+    if WINDOWS:
+        raise NotHere("there a pipe has no name in a folder")
+    data = document([text_page(b"page %d" % i) for i in range(1, 13)])
+    pipe = WORK / "once.pipe"
+    for command in (["text"], ["markdown"], ["info", "--json"], ["read"], ["rotate", "--by", "90", "-o", "-"]):
+        for _ in range(10):
+            pipe.unlink(missing_ok=True)
+            os.mkfifo(pipe)
+            def feed() -> None:
+                with contextlib.suppress(BrokenPipeError):
+                    # at once when somebody opens it, and then it is gone
+                    end = os.open(pipe, os.O_WRONLY)
+                    os.write(end, data)
+                    os.close(end)
+
+            threading.Thread(target=feed, daemon=True).start()
+            p = subprocess.Popen([BIN, *command, str(pipe)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                out, err = p.communicate(timeout=20)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                sys.exit(f"{command[0]} of a named pipe waits for ever")
+            check(f"{command[0]} of a named pipe", p.returncode == 0 and len(out) > 80, (p.returncode, out[:200], err))
+
+
+def capitals() -> None:
+    """Text typed small and set in capitals, in a font whose table of characters stands behind more than a share of the memory lets be read: with
+    several threads, and with several files in one run, it is read as with all of it."""
+
+    def made(size: int) -> bytes:
+        table = struct.pack(">HHHHL", 0, 1, 3, 1, 12) + struct.pack(">7H", 4, 32, 0, 4, 4, 1, 0) + struct.pack(">9H", 0x5A, 0xFFFF, 0, 0x41, 0xFFFF, (1 - 0x41) & 0xFFFF, 1, 0, 0)
+        table += bytes(-len(table) % 4)
+        head = struct.pack(">LHHHH", 0x10000, 2, 0, 0, 0) + struct.pack(">4sLLL", b"cmap", 0, 44 + size, len(table)) + struct.pack(">4sLLL", b"glyf", 0, 44, size)
+        program = zlib.compress(head + bytes(size) + table, 9)
+        text = b"begincmap 1 begincodespacerange <00> <ff> endcodespacerange 1 beginbfrange <41> <5a> <0061> endbfrange endcmap"
+        objects = [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Count 12 /MediaBox [0 0 600 800] /Kids [%s] >>" % b" ".join(b"%d 0 R" % (7 + 2 * i) for i in range(12)),
+            stream(program, b"/Filter /FlateDecode /Length1 %d " % (44 + size + len(table))),
+            b"<< /Type /FontDescriptor /FontName /ABCDEF+Big /Flags 32 /FontFile2 3 0 R /ItalicAngle 0 /Ascent 800 /Descent -200 /FontBBox [0 0 1000 1000] >>",
+            stream(text),
+            b"<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Big /Encoding /WinAnsiEncoding /FirstChar 65 /LastChar 90 /Widths [%s] /FontDescriptor 4 0 R /ToUnicode 5 0 R >>" % (b"600 " * 26),
+        ]
+        for i in range(12):
+            objects.append(b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 6 0 R >> >> /Contents %d 0 R >>" % (8 + 2 * i))
+            objects.append(stream(b"BT /F1 14 Tf 50 700 Td (HEADING) Tj 0 -30 Td (SECOND) Tj ET %% %d" % i))
+        return pdf(objects)
+
+    other = write("light-1.pdf", document([text_page(b"first")]))
+    for size in (10_000_000, 20_000_000):
+        path = write("capitals.pdf", made(size))
+        for command in ("text", "markdown"):
+            for files in ([path], [path, other], [other, path, other]):
+                alone = run(command, "--jobs", "1", *files)
+                check(f"capitals, {size} bytes, {command} of {len(files)}", alone[0] == 0 and alone[1].count("HEADING") == 12 and "heading" not in alone[1], (alone[0], alone[1][:200], alone[2]))
+                for jobs in ("2", "4", "16"):
+                    got = run(command, "--jobs", jobs, *files)
+                    check(f"capitals, {size} bytes, {command} of {len(files)} with {jobs} jobs", got == alone, (got[0], got[1][:200], got[2]))
+
+
+def drawn_cells() -> None:
+    """A table with cells drawn as outlines keeps its lines, however many points of curves stand on its page: what no longer fits is said, and with a share of
+    the memory the file is read again."""
+    cells = b"".join(b"%d %d m %d %d l %d %d l %d %d l %d %d l h S " % (x, y, x + 25, y, x + 50, y, x + 50, y + 20, x, y + 20) for x in (20, 70, 120) for y in (100, 120, 140))
+    words = b"BT /F1 9 Tf " + b"".join(b"1 0 0 1 %d %d Tm (%s) Tj " % (23 + 50 * c, 146 - 20 * r, w) for r, row in enumerate([(b"Name", b"Town", b"Sum"), (b"Ada", b"Oslo", b"12"), (b"Bob", b"Bergen", b"79")]) for c, w in enumerate(row)) + b"ET"
+
+    def outlines(points: int, each: int) -> bytes:
+        return (b"20 20 m " + b"21 22 l 23 20 l " * (each // 2) + b"S ") * (points // each)
+
+    def made(points: int) -> bytes:
+        # ever smaller ones, so that the list is full to the last when the table comes
+        full = outlines(points, 5000) + outlines(20_000, 500) + b"20 20 m 21 22 l 23 20 l 24 24 l S " * 400
+        return document([stream(zlib.compress(full + cells + words), b"/Filter /FlateDecode "), stream(cells + words)])
+
+    other = write("light-1.pdf", document([text_page(b"first")]))
+    wanted = [[["Name", "Town", "Sum"], ["Ada", "Oslo", "12"], ["Bob", "Bergen", "79"]]]
+    for points in (1000, 215_000, 900_000):
+        path = write("cells.pdf", made(points))
+        for command in (("tables", "--jsonl"), ("markdown",)):
+            alone = run(*command, "--jobs", "1", path, other)
+            if command[0] == "tables":
+                records = [json.loads(line) for line in alone[1].splitlines()]
+                rows = [[t["rows"] if isinstance(t, dict) and "rows" in t else t for t in r["result"]] for r in records[:2]]
+                check(f"a table beside {points} points", alone[0] == 0 and rows == [wanted, wanted], (alone[0], rows, alone[2]))
+            else:
+                check(f"a table beside {points} points in Markdown", alone[0] == 0 and alone[1].count("| Ada | Oslo | 12 |") == 2, alone)
+            for jobs in ("2", "4", "16"):
+                got = run(*command, "--jobs", jobs, path, other)
+                check(f"a table beside {points} points, {command[0]} with {jobs} jobs", got == alone, (got[0], got[1][:300], got[2]))
+    code, out, err = run("tables", "--jsonl", write("cells.pdf", made(2_000_000)))
+    check("more points than are kept", code == 6 and "limit_exceeded" in err and "Bergen" in out.splitlines()[1], (code, out[:300], err))
 
 
 def leaders() -> None:
@@ -1121,5 +1217,5 @@ def ceiling_on_one() -> None:
 if __name__ == "__main__":
     # the longest first
     groups = (abandoned, halves, faults, ceiling, ceiling_on_one, blame, chart, repeated, commands, usage, damage, several, directories,
-              drawn_again, halo, not_twice, double_letters, ligatures, pictures_left_out, leaders, bullets, slanted, bent, stamped)
+              drawn_again, halo, not_twice, double_letters, ligatures, pictures_left_out, named_pipes, capitals, drawn_cells, leaders, bullets, slanted, bent, stamped)
     sys.exit(main("cli_test", "cli tests", [g.__name__ for g in groups]))
