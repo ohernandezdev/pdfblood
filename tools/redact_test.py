@@ -3249,6 +3249,12 @@ def test_menus_under_a_box():
                 menu(flags, value, lines, drawn, above, box=True)
                 redact(f"{name}: a box", "menu.pdf", "menu.out.pdf", "--under-boxes")
                 check(f"{name}: a box takes all lines", left() == [], left())
+    # a text that stands there when the form is cleared
+    for value in ("/V(Quillon Lund)", ""):
+        m = page_doc("BT /H 11 Tf 72 740 Td (Who came today) Tj ET", more="/Annots[{w}]", catalog="/AcroForm<</Fields[{w}]/DA(/H 11 Tf 0 g)/DR<</Font<</H {helv}>>>>>>")
+        m.add("w", f"<</FT/Tx/T(who){value}/DV(Karen Vexmoor)/DA(/H 11 Tf 0 g)/Type/Annot/Subtype/Widget/Rect[100 690 300 710]/F 4>>").write("menu.pdf")
+        redact(f"the default of a text field, {value or 'empty'}", "menu.pdf", "menu.out.pdf", "--area", "1:90,75,310,110")
+        check(f"the default of a text field, {value or 'empty'}: goes", left() == [], left())
     # the same field at two places: an area over one of them is enough
     menu(131072, "", flat, True, above=True, second=True)
     redact("menu shown twice", "menu.pdf", "menu.out.pdf", "--area", "1:90,465,310,505")
