@@ -1,0 +1,154 @@
+// The files of a call, which stay outside: JavaScript has their bytes, and hands over what is read and takes what is written, piece by piece.
+// So the module holds only the document that it works on, and neither the others nor what comes out.
+//
+// In the file system in memory each file that is given stands as an empty one. Its number there tells the page outside which one is meant, and
+// that of a new file where its pieces belong, whatever name it gets in the end.
+namespace pdfblood
+
+shareable extern service Host {
+    /// How many bytes the file with this number has, one that is given or one that was written; less than 0 for any other.
+    @target(os: "wasm")
+    fn size(file: u32) -> i32 = "pdfblood_host_size"
+    @target(os: "wasm")
+    fn read(file: u32, at: u32, @ptr mut into: [u8], n: u32) = "pdfblood_host_read"
+    /// Puts bytes behind those that a file has already.
+    @target(os: "wasm")
+    fn write(file: u32, @ptr bytes: [u8], n: u32) = "pdfblood_host_write"
+    /// Says which number the `index`th file that is given has.
+    @target(os: "wasm")
+    fn given(index: u32, file: u32) = "pdfblood_host_given"
+}
+
+/// The numbers of standard input and standard output, which no file has: those of files begin with 1 and are below.
+const HOST_INPUT: u32 = 0xffff_fffe
+const HOST_OUTPUT: u32 = 0xffff_fffd
+
+/// More than any file has.
+const WHOLE: u64 = 0xffff_ffff
+/// What a way to read or write answers that does not know of the files outside.
+const NOT_THIS_WAY: i32 = 95
+
+priv fn inside_only(s: std.sys.Stat) needs { Host } fails { std.sys.IoError } {
+    if Host.size(s.inode.to_u32()) >= 0 {
+        fail std.sys.IoError { kind: .Other { code: NOT_THIS_WAY }, path: "" }
+    }
+}
+
+/// Reads up to `most` bytes of a file from `at` on behind those that `into` has; how many it were.
+priv fn host_part(file: u32, at: u64, most: u64, mut into: std.bytes.Bytes) -> u64 needs { Host } {
+    let size = Host.size(file)
+    if size < 0 || at >= size.to_u64() {
+        return 0
+    }
+    let n = std.num.min(most, size.to_u64() - at)
+    let part: Vec<u8> = Vec.filled(n, 0u8)
+    Host.read(file, at.to_u32(), mut part, n.to_u32())
+    if into.len() == 0 {
+        // the largest pieces are whole files: without a copy
+        into = std.bytes.Bytes.from_vec(move part)
+    } else {
+        into.push_bytes(part)
+    }
+    n
+}
+
+/// What the file system in memory says of a file, with the size that it has outside.
+priv fn with_host_size(s: std.sys.Stat) -> std.sys.Stat needs { Host } {
+    let out = s
+    let size = Host.size(s.inode.to_u32())
+    if size >= 0 {
+        out.len = size.to_u64()
+    }
+    out
+}
+
+layer HostFiles: std.sys.Fs needs { std.sys.Fs, Host } {
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        with_host_size(std.sys.Fs.stat(path)?)
+    }
+    fn stat_fd(fd: std.os.Fd) -> std.sys.Stat fails { std.sys.IoError } {
+        with_host_size(std.sys.Fs.stat_fd(fd)?)
+    }
+    fn stat_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        with_host_size(std.sys.Fs.stat_os(path)?)
+    }
+    fn stat_follow_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        with_host_size(std.sys.Fs.stat_follow_os(path)?)
+    }
+    fn size(fd: std.os.Fd) -> u64 fails { std.sys.IoError } {
+        with_host_size(std.sys.Fs.stat_fd(fd)?).len
+    }
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        let s = std.sys.Fs.stat(path)?
+        if Host.size(s.inode.to_u32()) < 0 {
+            return std.sys.Fs.read(path)?
+        }
+        let out = std.bytes.Bytes.new()
+        let _ = host_part(s.inode.to_u32(), 0, WHOLE, mut out)
+        std.bytes.Bytes.into_vec(move out)
+    }
+    fn read_into(path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError } {
+        let s = std.sys.Fs.stat(path)?
+        if Host.size(s.inode.to_u32()) < 0 {
+            return std.sys.Fs.read_into(path, mut into)?
+        }
+        let _ = host_part(s.inode.to_u32(), 0, WHOLE, mut into)
+    }
+    fn read_into_os(path: std.path.OsPath, mut into: std.bytes.Bytes) fails { std.sys.IoError } {
+        let s = std.sys.Fs.stat_follow_os(path)?
+        if Host.size(s.inode.to_u32()) < 0 {
+            return std.sys.Fs.read_into_os(path, mut into)?
+        }
+        let _ = host_part(s.inode.to_u32(), 0, WHOLE, mut into)
+    }
+    // In the file system in memory these files are empty, and an empty file is not to be taken for what is in it: the ways to read that nobody uses fail
+    fn read_some(fd: std.os.Fd, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        inside_only(std.sys.Fs.stat_fd(fd)?)?
+        std.sys.Fs.read_some(fd, mut into)?
+    }
+    fn read_some_max(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        inside_only(std.sys.Fs.stat_fd(fd)?)?
+        std.sys.Fs.read_some_max(fd, mut into, max_bytes)?
+    }
+    fn read_text(path: str) -> str fails { std.sys.IoError, std.Malformed } {
+        inside_only(std.sys.Fs.stat(path)?)?
+        std.sys.Fs.read_text(path)?
+    }
+    fn copy_file_with(from: str, _to: str, _opts: std.sys.CopyOptions) -> u64 fails { std.sys.IoError } {
+        fail std.sys.IoError { kind: .Other { code: NOT_THIS_WAY }, path: from.clone() }
+    }
+    fn write(path: str, bytes: Vec<u8>) fails { std.sys.IoError } {
+        std.sys.Fs.write(path, [])?
+        Host.write(std.sys.Fs.stat(path)?.inode.to_u32(), bytes, bytes.len().to_u32())
+    }
+    fn write_at(fd: std.os.Fd, _at: u64, _bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        let _ = fd
+        fail std.sys.IoError { kind: .Other { code: NOT_THIS_WAY }, path: "" }
+    }
+    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let s = std.sys.Fs.stat_fd(fd)?
+        if Host.size(s.inode.to_u32()) < 0 {
+            return std.sys.Fs.read_at(fd, at, len, mut into)?
+        }
+        host_part(s.inode.to_u32(), at, len, mut into)
+    }
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        let s = std.sys.Fs.stat_fd(fd)?
+        Host.write(s.inode.to_u32(), bytes, bytes.len().to_u32())
+    }
+    ..
+}
+
+layer HostStreams: std.sys.Stdio needs { std.sys.Stdio, Host } {
+    fn read_in(mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        // all of it at once, so what was there before tells where to go on
+        host_part(HOST_INPUT, into.len(), WHOLE, mut into)
+    }
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
+        Host.write(HOST_OUTPUT, bytes, bytes.len().to_u32())
+    }
+    fn write_out_no_sigpipe(bytes: [u8]) fails { std.sys.IoError } {
+        Host.write(HOST_OUTPUT, bytes, bytes.len().to_u32())
+    }
+    ..
+}

@@ -30,6 +30,9 @@ export interface OpenOptions extends RunOptions {
   pages?: Iterable<number> | undefined
   /** `'pdfplumber'` gives what pdfplumber gives; or names of rules, with commas. */
   compat?: string | undefined
+  /** Gives the bytes away instead of having them copied, which saves the memory of a copy: the `ArrayBuffer` of the caller is empty afterwards. A
+   * part of a buffer is copied all the same. */
+  transfer?: boolean | undefined
 }
 
 export interface ToFile {
@@ -608,6 +611,216 @@ export interface DecryptOptions extends RunOptions {
 export function decrypt(source: Source, options: DecryptOptions & ToFile): Promise<string>
 export function decrypt(source: Source, options?: DecryptOptions & ToBytes): Promise<Bytes>
 
+// ---- Personal data ----
+
+/** What `pii` finds. `text` is one that was given, `unknown` a number of which nothing says what it is. */
+export type PiiType = 'ssn' | 'itin' | 'atin' | 'ein' | 'card' | 'account' | 'routing' | 'iban' | 'medicare' | 'medicaid' | 'health_plan' | 'mrn' | 'npi' | 'dea' | 'license' |
+  'driver_license' | 'passport' | 'green_card' | 'visa' | 'mrz' | 'vin' | 'plate' | 'device' | 'birth_date' | 'date' | 'age' | 'name' | 'minor' | 'address' | 'phone' | 'fax' |
+  'email' | 'url' | 'ip' | 'mac' | 'text' | 'id' | 'unknown' | 'national_id'
+
+/** Where something stands. */
+export type Place = 'page' | 'field' | 'note' | 'bookmark' | 'metadata' | 'attachment' | 'tags' | 'link' | 'script' | 'other'
+
+export interface SearchOptions extends RunOptions {
+  /** Which types, and what of them may stay: `'all'`, `'hipaa'` or `'court'`. The rules are made for papers of the United States in English. */
+  profile?: 'all' | 'hipaa' | 'court' | undefined
+  /** Only these types. */
+  types?: Iterable<PiiType> | undefined
+  /** The least that counts; `'medium'` unless something else is given. */
+  sure?: 'low' | 'medium' | 'high' | undefined
+  /** Also everything of which nothing says that it is harmless: `--strict` of the command. */
+  unexplained?: boolean | undefined
+  /** Names and other texts, each found in all the forms in which papers write it. They are in no message, no error and no argument of a process. */
+  texts?: Iterable<string> | undefined
+}
+
+export interface PiiOptions extends SearchOptions {
+  /** Values whole, and not half hidden. */
+  show?: boolean | undefined
+  /** These pages only. */
+  pages?: PageSpec | undefined
+}
+
+/** One find. */
+export interface Finding {
+  /** Its number in the list, from 1. */
+  id: number
+  type: PiiType
+  /** Half hidden, unless `show` was asked for. */
+  value: string
+  sure: 'low' | 'medium' | 'high'
+  /** What speaks for it, in words of pdfblood. */
+  why: string
+  in: Place
+  /** `null` for what is on no page. */
+  page: number | null
+  /** All of the value, a box for each line. */
+  boxes?: Box[]
+  /** What the profile wants gone: boxes on a page, else from and to in the characters of the text. */
+  remove?: number[][] | number[]
+  object?: number
+  path?: string
+  /** What the profile lets stand. */
+  keeps?: string
+  /** The find whose name this repeats. */
+  sameAs?: number
+  repeats?: true
+  incomplete?: true
+  unseen?: true
+  mayBeAskedFor?: true
+}
+
+/** A place with numbers and words that are in no find. */
+export interface Unexplained {
+  page: number
+  numbers: number
+  words: number
+  boxes: Box[]
+  /** The rules do not reach this page: it is in another language, or has too much that is in no find. */
+  beyondRules?: 'language' | 'many'
+}
+
+/** A given name that may be meant at a place, which only a person can judge. `text` is its number among the texts, from 1. */
+export interface Doubt {
+  text: number
+  page: number | null
+  kind: 'middle' | 'initial' | 'surname' | 'near' | 'ending' | 'title' | 'halves' | 'alone' | 'part' | 'second'
+}
+
+/** What `pii` found. It can be given to `redact` as `finds`, whole or with fewer `findings`; it knows by its digest of which file it is. */
+export interface PersonalData {
+  profile: 'all' | 'hipaa' | 'court'
+  sha256: string
+  values: 'hidden' | 'shown'
+  findings: Finding[]
+  /** What cannot be read here, such as a scan, a picture or an attached file: a person has to look. */
+  unread: { page: number | null, in: Place, why: string, boxes?: Box[], object?: number }[]
+  /** Where a person has to look on pages that were read. */
+  look: Unexplained[]
+  lookFew: Unexplained[]
+  columns: { page: number, head: string, values: number }[]
+  /** How many finds were left out as less sure than asked for. */
+  lessSure: number
+  /** With `unexplained`: what stays on each page, and why. */
+  kept?: { page: number, groups: { numbers?: number, words?: number, keptAs: string, boxes: Box[] }[] }[]
+  /** The numbers of the texts that are nowhere, from 1. */
+  notFound?: number[]
+  further?: { text: number, page: number | null }[]
+  doubts?: Doubt[]
+  /** Something was not searched: the list is not complete. */
+  error?: Problem
+  errors?: Problem[]
+}
+
+/** Lists the personal data in a file, for a person who checks it: it misses things, and takes some for what they are not. */
+export function pii(source: Source, options?: PiiOptions): Promise<PersonalData>
+
+export interface RedactOptions extends SearchOptions {
+  /** What `pii` gave for the same file, or what you left of its `findings`. */
+  finds?: Pick<PersonalData, 'findings'> & Partial<PersonalData> | undefined
+  /** All that lies in a box goes, the pixels of pictures too. */
+  areas?: Iterable<{ page: PageSpec, box: Readonly<Box> }> | undefined
+  /** All that lies under something opaque goes: for files that were blacked out by drawing. */
+  underBoxes?: boolean | undefined
+  /** Also places where a value may mean something else, and longer words that hold a text. */
+  everywhere?: boolean | undefined
+  /** `'black'` unless something else is given; `'label'` for the kind, such as `[SSN]`; or your word in all marks. */
+  mark?: 'black' | 'label' | (string & {}) | undefined
+  /** So many figures or letters at the end of each text stay. */
+  keepLast?: 1 | 2 | 3 | 4 | undefined
+  /** Nothing else on the page moves; the marks then show how wide the texts were. */
+  keepPlaces?: boolean | undefined
+}
+
+/** Something for a person to look at, on one page or in one part of the file. */
+export interface Look {
+  /** What it is; the reference says what each of them means. */
+  why: 'alone' | 'middle' | 'initial' | 'surname' | 'near' | 'ending' | 'title' | 'halves' | 'part' | 'second' | 'date' | 'still' | 'cut_name' | 'net' | 'columns' |
+    'guessed' | 'line' | 'amount' | 'form' | 'further' | 'spelling' | 'words' | 'longer_words' | 'names_of_parts' | 'drawing' | 'missing' | 'few_found' | 'heading' |
+    'other_parts' | 'beyond_rules' | 'no_finds' | 'finds' | 'search' | 'no_letter' | 'no_cover' | 'file' | 'unlocked' | 'file_name' | 'other' | 'cut' | 'cut_amount' |
+    'letters_unknown' | 'signs_unknown' | 'unread' | 'limit' | 'picture' | 'picture_kept' | 'picture_unseen' | 'shapes' | 'thin_text' | 'covered' | 'covered_picture' |
+    'partly_hidden' | 'mixture' | 'ground_colour' | 'paper_colour' | 'pattern' | 'proposed' | 'addresses' | 'width' | 'repeated' | 'same_page'
+  /** With an `error` the file needs a review; a `warning` is good to know. */
+  kind: 'error' | 'warning'
+  code: ErrorCode | null
+  /** From 1; `null` when it is on no page. */
+  page: number | null
+  /** `other`: titles, attachments, metadata and the like. */
+  in: 'page' | 'bookmark' | 'note' | 'field' | 'other' | 'file'
+  /** Of which texts, by their numbers from 1. The texts themselves are in nothing that comes back. */
+  texts?: number[]
+  /** Of a text with several names, such as `Jane Roe; Ann Vexmoor`, those that are meant, from 1. */
+  names?: number[]
+  /** The words of a text that still stand there: `texts[text - 1].slice(from, to)`, with the array that you gave. */
+  words?: { text: number, from: number, to: number }[]
+  /** Which bookmarks, notes or fields, from 1; the reference says how they are counted. */
+  places?: number[]
+  /** On a page, where the places are known, 200 at most. */
+  boxes?: Box[]
+  /** How many places there are. */
+  count?: number
+  /** The sentence, the same for all the pages that it names. */
+  text: string
+}
+
+export interface Redaction {
+  pages: number
+  marks: number
+  markedPages: { page: number, marks: number }[]
+  /** How many finds of each type went. */
+  types: Partial<Record<PiiType, number>>
+  /** What lay under something opaque. */
+  covers: { page: number, box: Box, letters: number, picture: boolean, colour?: 'paper' | 'ground' }[]
+  notes: string[]
+  /** The numbers of the texts that were found nowhere, from 1. */
+  notFound: number[]
+  look: Look[]
+}
+
+/** Nothing of what was asked for was found in the new file. */
+export interface Redacted extends Redaction {
+  needsReview: false
+}
+
+/** A person has to look at the new file first. */
+export interface RedactedDraft extends Redaction {
+  needsReview: true
+  look: [Look, ...Look[]]
+}
+
+/** `bytes`: the size of the new file. */
+export type RedactedData = Redacted & { bytes: number, data: Bytes, draft?: undefined, draftPath?: undefined }
+export type RedactedFile = Redacted & { bytes: number, path: string, draft?: undefined, draftPath?: undefined }
+export type DraftData = RedactedDraft & { bytes: number, draft: Bytes, data?: undefined, path?: undefined }
+export type DraftFile = RedactedDraft & { bytes: number, draftPath: string, data?: undefined, path?: undefined }
+
+/** Without one of these a file that a person has to look at first is a `NeedsReviewError`. */
+export interface NoDraft {
+  draft?: false | undefined
+  draftOutput?: undefined
+}
+export interface DraftBack {
+  /** `true`: when a person has to look first, the call does not fail, and the bytes come back as `draft`. */
+  draft: boolean
+  draftOutput?: undefined
+}
+export interface DraftAside {
+  /** When a person has to look first, the call does not fail, and the file goes to this path: another one than `output`, best in a folder for drafts. */
+  draftOutput: string | URL
+  draft?: false | undefined
+}
+
+/** A PDF without the texts, areas and personal data that are named: the text itself goes, not only its look. The new file is read again and searched
+ * before it is given back. When something may be left and a person has to look first, the call is rejected with a `NeedsReviewError`, nothing is written,
+ * and `look` of the error says at what; `draft` or `draftOutput` ask for the file all the same, and then `needsReview` is `true` in the result. */
+export function redact(source: Source, options: RedactOptions & ToBytes & { dryRun: true, draft?: false | undefined, draftOutput?: undefined }): Promise<Redaction>
+export function redact(source: Source, options: RedactOptions & ToFile & NoDraft & { dryRun?: false | undefined }): Promise<RedactedFile>
+export function redact(source: Source, options: RedactOptions & ToFile & DraftBack & { dryRun?: false | undefined }): Promise<RedactedFile | DraftData>
+export function redact(source: Source, options: RedactOptions & ToFile & DraftAside & { dryRun?: false | undefined }): Promise<RedactedFile | DraftFile>
+export function redact(source: Source, options: RedactOptions & ToBytes & NoDraft & { dryRun?: false | undefined }): Promise<RedactedData>
+export function redact(source: Source, options: RedactOptions & ToBytes & DraftBack & { dryRun?: false | undefined }): Promise<RedactedData | DraftData>
+export function redact(source: Source, options: RedactOptions & DraftAside & { output?: undefined, overwrite?: boolean | undefined, dryRun?: false | undefined }): Promise<RedactedData | DraftFile>
+
 /** The fields of a form with their values and what they take. */
 export function readForm(source: Source, options?: RunOptions): Promise<Form>
 
@@ -673,6 +886,8 @@ export type ErrorCode =
   | 'limit_exceeded'
   | 'unsupported_feature'
   | 'damaged_stream'
+  /** Something of the file could not be read, and is not in the new one. */
+  | 'damaged_file'
   | 'io_error'
   /** `PasswordError` */
   | 'encrypted'
@@ -688,6 +903,8 @@ export type ErrorCode =
   | 'closed'
   /** A `PartialError` whose messages have no code. */
   | 'partial'
+  /** `NeedsReviewError` */
+  | 'needs_review'
   /** A fault of pdfblood itself. */
   | 'internal_error'
 
@@ -707,6 +924,17 @@ export class UsageError extends PdfbloodError {}
 
 /** There is a file already where the output is to go; `overwrite: true` replaces it. */
 export class OutputExistsError extends PdfbloodError {}
+
+/** `redact` has made no file, since something may be left in it and a person has to look first. It holds nothing of the paper. Of what is sent to another
+ * thread or cloned, `cause` keeps all this in Node.js. */
+export class NeedsReviewError extends PdfbloodError {
+  readonly look: [Look, ...Look[]]
+  readonly marks: number
+  readonly notes: string[]
+  /** The numbers of the texts that were found nowhere, from 1. */
+  readonly notFound: number[]
+  readonly cause: { code: 'needs_review', look: [Look, ...Look[]], marks: number, notes: string[], notFound: number[] }
+}
 
 /** Something is missing, and `strict` was asked for. */
 export class PartialError extends PdfbloodError {

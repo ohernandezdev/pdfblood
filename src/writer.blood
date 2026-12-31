@@ -303,6 +303,8 @@ pub struct PdfWriter {
     scratch: std.compress.deflate.CompressScratch
     buffer: Vec<u8> = []
     digest: std.hash.Xxh64
+    /// Length and digest of the file that `take_all` gave.
+    whole: Option<(u64, u64)> = .None
     /// Of an update: where the newest cross-reference data of the file is.
     previous: u64 = 0
     finished: bool = false
@@ -753,6 +755,21 @@ priv fn PdfWriter.add_places(mut w: PdfWriter, num: u32, trailer: Vec<u8>) {
     put(mut w.out, ">>\nstream\n")
     w.out.push_bytes(packed.view_of())
     w.close_stream()
+}
+
+/// The whole file, from a writer that has handed nothing on and was given no parts of the source document: the bytes themselves and no copy
+/// of them. The file ends here; `gave` tells when more was written afterwards.
+pub fn PdfWriter.take_all(mut w: PdfWriter) -> Vec<u8> fails { PdfError } {
+    if w.passed > 0 || w.pieces.len() > 0 || w.pack.len() > 0 || w.whole is .Some(_) {
+        fail PdfError.new(.Internal, "the new file was taken before it was complete")
+    }
+    w.whole = .Some((w.out.len(), std.hash.xxh64(w.out.view_of(), 0)))
+    std.mem.take(mut w.out)
+}
+
+/// Whether these are the bytes that `take_all` gave, from the first to the last, and nothing was written after them.
+pub fn PdfWriter.gave(w: PdfWriter, bytes: [u8]) -> bool {
+    w.whole is .Some(one) && one.0 == bytes.len() && one.1 == std.hash.xxh64(bytes, 0) && w.out.len() == 0 && w.pieces.len() == 0 && w.pack.len() == 0
 }
 
 /// Takes out what is written, for whoever puts it into the file. `put_out` gets either bytes, or none and the start and length

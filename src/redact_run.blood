@@ -11,6 +11,8 @@ priv struct RedactOutcome {
     out: std.bytes.Bytes
     err: std.bytes.Bytes
     status: u8 = 0
+    /// The new file is a draft, and went to where these go.
+    drafted: bool = false
     notes: Vec<str> = []
     /// What is said of the new file: kind, code and text, in the order in which it was found.
     told: Vec<(str, str, str)> = []
@@ -279,7 +281,7 @@ pub fn Plan.run_redact(p: Plan, o: EditOptions, password: Option<Vec<u8>>) -> u8
     match done {
         .Ok(_) => {
             write_errors(r.err.view_of())
-            if p.place.stdout {
+            if (if r.drafted && p.draft is .Some(d) { d.stdout } else { p.place.stdout }) {
                 // the PDF has the other way out for itself
                 write_errors(r.out.view_of())
                 return r.status
@@ -670,18 +672,17 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         looked_for.given = given_lines(query.texts, listed, order, numbers)
         for round in 0..MOST_TAKEN_MORE {
             outcomes.clear()
-            bytes.clear()
+            bytes = []
             maker.settle_fonts(mut doc, store)
             maker.begin_writing()
+            // the new file is about as long as the old one: one piece of memory, and not one that grows
+            maker.w.out.reserve(doc.data.len() + 65536)
             maker.go_through(mut doc, mut store, tree, removal, mut outcomes)
             maker.check_work(doc)
             if maker.problem is .Some(e) {
                 fail e.clone()
             }
-            let _ = maker.w.hand_on() { part, _from, _len, _digest =>
-                bytes.push_bytes(part)
-                true
-            }
+            bytes = maker.w.take_all()?
             proof = prove(mut bytes, looked_for, count, maker.bare, maker.marked, what.under_boxes)?
             for _ in 0u64..MOST_AGAIN {
                 let held = false
@@ -694,8 +695,10 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
                     break
                 }
                 outcomes.clear()
-                bytes.clear()
+                bytes = []
                 maker.begin_writing()
+                // the new file is about as long as the old one: one piece of memory, and not one that grows
+                maker.w.out.reserve(doc.data.len() + 65536)
                 let unused: Vec<u32> = if held { [] } else { proof.loose.clone() }
                 for number in unused {
                     // a drawing under an area was made, and then nothing drew with it: once more without what nothing leads to
@@ -706,10 +709,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
                 if maker.problem is .Some(e) {
                     fail e.clone()
                 }
-                let _ = maker.w.hand_on() { part, _from, _len, _digest =>
-                    bytes.push_bytes(part)
-                    true
-                }
+                bytes = maker.w.take_all()?
                 proof = prove(mut bytes, looked_for, count, maker.bare, maker.marked, what.under_boxes)?
             }
             // where nothing moved and a text can still be read, it stands there in an order that was not thought of: those letters go as well
@@ -861,14 +861,24 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         r.redaction(o, count, marks, 0, [], outcomes, kinds, maker.covers, maker.on_paper)
         return
     }
-    let opened = try p.begin_file(p.place)
+    if !maker.w.gave(bytes.view_of()) {
+        // what goes out is what was searched, from the first byte to the last
+        fail PdfError.new(.Internal, "the new file is not the one that was searched")
+    }
+    // where the finished file was to be nobody finds one that a person has to look at first
+    let place = p.place.clone()
+    if r.status != 0 && p.draft is .Some(d) {
+        place = d.clone()
+        r.drafted = true
+    }
+    let opened = try p.begin_file(place)
     match move opened {
         .Ok(made) => {
             let file = made
             let w = PdfWriter.new(PdfWriterOptions {})
             w.out = move bytes
             let written = p.commit_file(file, mut w, [])?
-            if !p.place.stdout || o.json {
+            if !place.stdout || o.json {
                 let known = std.bytes.Bytes.new()
                 p.made_fields(mut known)
                 r.redaction(o, count, marks, written, known.view_of(), outcomes, kinds, maker.covers, maker.on_paper)
@@ -1813,10 +1823,14 @@ priv fn RedactOutcome.count_entry(mut r: RedactOutcome, before: str, n: u64, one
 @inline(never)
 priv fn RedactOutcome.redaction(mut r: RedactOutcome, o: EditOptions, pages: u64, marks: u64, bytes: u64, known: [u8], outcomes: Vec<PageOutcome>, kinds: Vec<u64>, covers: Vec<PageCover>, on_paper: Vec<PageCover>) {
     let dry = o.redact.dry_run
+    let output = if r.drafted { o.redact.draft.clone() } else { o.output.clone() }
     if o.json {
         r.out.push_str("{")
         if !dry {
-            json_path(mut r.out, o.output)
+            json_path(mut r.out, output)
+            if r.drafted {
+                r.out.push_str(",\"draft\":true")
+            }
             r.number_entry(",\"bytes\":", bytes)
             r.out.push_bytes(known)
             r.out.push_str(",")
@@ -1872,7 +1886,8 @@ priv fn RedactOutcome.redaction(mut r: RedactOutcome, o: EditOptions, pages: u64
         r.out.push_str("; nothing was written\n")
         return
     }
-    r.out.push_str(shown_path(o.output))
+    r.out.push_str(shown_path(output))
+    r.out.push_str(if r.drafted { ", a draft for a person to look at" } else { "" })
     r.count_entry(": ", pages, "page", "pages")
     r.count_entry(", ", marks, "mark", "marks")
     r.number_entry(", ", bytes)

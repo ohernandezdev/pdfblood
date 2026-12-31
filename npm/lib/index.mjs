@@ -13,6 +13,6 @@ const here = import.meta.url ? path.dirname(url.fileURLToPath(import.meta.url)) 
 const resolve = (name) => module.createRequire(path.join(here, 'x.js')).resolve(name)
 
 export const {
-  open, read, merge, rotate, selectPages, split, extractImages, compress, encrypt, decrypt, readForm, fillForm, fromHtml, findProgram, setConcurrency,
-  PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError
+  open, read, merge, rotate, selectPages, split, extractImages, compress, encrypt, decrypt, pii, redact, readForm, fillForm, fromHtml, findProgram, setConcurrency,
+  PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError, NeedsReviewError
 } = core({ childProcess, fs, os, path, url, here, resolve })

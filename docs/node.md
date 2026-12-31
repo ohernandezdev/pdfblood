@@ -35,6 +35,7 @@ console.log(JSON.stringify(items.slice(0, 2), null, 1))
 - [Text, tables and Markdown](#text-tables-and-markdown), [links](#links), [what needs OCR](#what-needs-ocr), [for agents](#for-agents)
 - [New files](#new-files): merge, split, rotate, select pages, images
 - [Smaller files](#smaller-files), [files with a password](#files-with-a-password)
+- [Personal data](#personal-data): find it, and take it out
 - [Forms](#forms)
 - [HTML to PDF](#html-to-pdf), [pages that need JavaScript](#pages-that-need-javascript), [coming from Puppeteer](#coming-from-puppeteer)
 - [Errors and warnings](#errors-and-warnings)
@@ -232,7 +233,7 @@ const pdf = await open('short.pdf')
 console.log(await Promise.all(pdf.pages.map(async (page) => (await page.size()).rotation)))
 await pdf.close()
 
-const parts = await split('attention-paper.pdf', { bookmarks: true, directory: 'chapters', onWarning() {} })
+const parts = await split('attention-paper.pdf', { bookmarks: true, directory: 'chapters' })
 console.log(parts[1])
 
 for (const image of await extractImages('attention-paper.pdf', { pages: '1-3' })) {
@@ -343,6 +344,87 @@ bytes, both go the same way, and nothing of either is written to a disk but the 
 moment, `strict` finds something missing, or your `onWarning` throws. With `overwrite: true` either the old file is there or, when the call failed after the new one had taken its place, that one, whole:
 after an error from `decrypt` this can be the file without its password. A file that somebody else has put there meanwhile is never removed.
 
+## Personal data
+
+```ts
+import { redact } from 'pdfblood'
+
+const { path, marks, notFound } = await redact('inbox/invoice.pdf', { texts: ['John Q. Doe', 'Lucy Irwin'], mark: 'label', output: 'clean.pdf' })
+console.log(path, marks, notFound)
+```
+
+```text
+clean.pdf 2 []
+```
+
+`redact` writes a new file without what you name: the text itself goes, not only its look. The new file is read again and searched before you get it. **When something may be left in it, the call fails**, with a
+`NeedsReviewError`, and nothing is written: neither at `output` nor anywhere else. That is so when a surname still stands alone, for example, since only a person can tell whether it is the same one:
+
+```ts
+import { NeedsReviewError, redact } from 'pdfblood'
+
+try {
+  await redact('inbox/invoice.pdf', { texts: ['Peter Kraxi'], output: 'clean-2.pdf' })
+} catch (error) {
+  if (!(error instanceof NeedsReviewError)) throw error
+  for (const one of error.look) console.log(one.kind, one.why, 'on page', one.page, one.count)
+}
+```
+
+```text
+error alone on page 1 3
+warning words on page 1 2
+warning missing on page null 1
+```
+
+`look` says at what a person has to look, for each page: the reason (`why`, a word from a [list](reference.md#redact)), the boxes, the numbers of the texts, and which of their `words` still stand there,
+`texts[word.text - 1].slice(word.from, word.to)`. What has the `kind` `error` made the call fail; a `warning` is good to know. Name what has to go as well, and call again.
+
+- **For whoever looks**, ask for the file as a draft. `draftOutput: 'drafts/clean-2.pdf'` writes it there, best into a folder of its own, and `draft: true` gives its bytes back as `draft`. Then the call does not
+  fail when something may be left: `needsReview` is `true` in the result, which has neither `path` nor `data`, and TypeScript does not let you take these before you have asked.
+- **An older file at `output` is yours and stays** when the call fails, also with `overwrite: true`. So take the `path` that the result gives, and a new name for each paper.
+- **Texts that are found nowhere** are no failure, since one list can be for many papers. They are a warning, and `notFound` has their numbers, from 1. With a list for one paper add a line:
+  `if (notFound.length > 0) throw new Error(`not found: ${notFound}`)`.
+- **A result is no promise** that nothing personal is left. `notes` says more, such as on which pages there are pictures, whose text cannot be read.
+- Without `output` the new file is in `data`. The error has no bytes, no path and no text of the paper, so it can go into a log. Another thread gets an error without its own fields, as JavaScript has it;
+  `error.cause` has them there, but in Bun.
+- The command `pdfblood redact` differs on purpose: it writes the file that needs a look at `-o`, with the status 6, unless `--draft` names another place.
+
+| Option of `redact` | |
+|---|---|
+| `texts` | names and other texts, in all the [forms](reference.md#redact) in which papers write them |
+| `finds` | what `pii` gave for the same file, whole or with only some of its `findings` |
+| `areas` | `[{ page: 1, box: [72, 90, 300, 110] }]`: all in a box, in points from the upper left corner, the pixels of pictures too |
+| `profile`, `types`, `sure`, `unexplained` | what `pii` would find with them. `unexplained` takes everything of which nothing says that it is harmless, as `--strict` of the command does |
+| `underBoxes` | all that lies under something opaque, in files that were blacked out by drawing |
+| `everywhere` | also places where a value may mean something else, and longer words that hold a text |
+| `mark` | `'black'`, `'label'` for the kind, such as `[SSN]`, or a word of your own |
+| `keepLast`, `keepPlaces`, `dryRun` | 1 to 4 letters at the end stay; nothing else on the page moves; nothing is written and you only hear what would go. Whether something would be left is not known then, for that takes the finished file |
+| `draftOutput`, `draft` | where a file goes that a person has to look at first; see above |
+
+An option that `redact` or `pii` does not know, and a value of the wrong kind, is a `TypeError`, and nothing is done; so it is with `encrypt` and `compress`. All other functions go on, with a warning that names the
+option; in 0.8 that will be an error too.
+
+**To find what there is** in a paper, take `pii`:
+
+```ts
+import { pii } from 'pdfblood'
+
+const found = await pii('inbox/invoice.pdf')
+for (const one of found.findings.slice(1, 3)) console.log(one.type, one.value, 'on page', one.page, one.sure)
+```
+
+```text
+name J*** Q***. D*** on page 1 medium
+address *** C*** L*** S*** B*** on page 1 medium
+```
+
+It lists what it takes for personal data, for a person who checks it. It misses things, and takes some for what they are not; its rules are made for papers of the United States in English. `pii` takes `texts`,
+`profile`, `types`, `sure`, `unexplained` and `pages`, and with `show: true` gives the values whole. The [reference](reference.md#pii) says what each find holds. What is left of the list after you have gone through it
+goes to `redact` as `finds`.
+
+**Where the texts go.** They are handed to the program through its standard input, and stand in no argument, no environment, no message and no error: what is said of one gives its number in your list, from 1. `mark` is an argument, which other users of the computer can see: put no initials into it.
+
 ## Forms
 
 ```ts
@@ -408,7 +490,7 @@ await pdf.close()
 - Media queries see the whole sheet, 794 pixels for A4, as with Puppeteer and Playwright, less a `margin` that you name.
 - `tagged: true` writes the structure of the page into the PDF, for screen readers: headings, lists, tables, links and the `alt` of pictures. `pdfUa: true` also keeps to
   PDF/UA-1, the standard that laws on accessibility ask for. A page that lacks what this needs, such as a `<title>`, is refused, and the error says what.
-- PDF/A for archives, electronic invoices and files inside the PDF are not here yet. The command has them: [`pdfblood from-html --pdf-a`, `--invoice` and `--attach`](reference.md#from-html).
+- PDF/A for archives, electronic invoices and files inside a PDF are not here yet. The command has them: [`pdfblood from-html --pdf-a`, `--invoice` and `--attach`](reference.md#from-html), and `pdfblood attachments`, which lists and takes out the files inside a PDF.
 - Pictures, fonts and style sheets are read from the folder of the file and below it. A string has no folder: name one with `base`, and more with
   `allow`. So a page that somebody else wrote reaches none of your files unless you say so.
 - What you have as bytes or as text needs no folder: `files: { 'style.css': css, 'images/logo.png': logo }` takes the place of `base`, with the names
@@ -566,6 +648,7 @@ There is no browser to start, no page to open and nothing to close: `setContent`
 | `UsageError` | a setting, a page number, a box or the value of a field does not fit |
 | `OutputExistsError` | there is a file already where the output is to go |
 | `PartialError` | something is missing, and you asked for `strict` |
+| `NeedsReviewError` | `redact` made no file: something may be left in it, and a person has to look first |
 
 All are `PdfbloodError`. A file that is not there gives the error of Node.js, with the code `ENOENT`; one that goes away after `open` is `io_error`.
 
@@ -575,7 +658,7 @@ code `closed`, also when the result was nearly there.
 What can be read of a damaged file is given, and what is missing is never passed over in silence: it is a warning of the process
 (`process.on('warning')`), or yours with `onWarning`. That also gets what is only good to know, with `partial: false`; the program says this after its last
 page, so a loop can miss some of it. With `strict: true` something missing is an error. Then too a file named by `output` is there, but for
-[`compress`, `encrypt` and `decrypt`](#files-with-a-password).
+[`compress`, `encrypt`, `decrypt`](#files-with-a-password) and [`redact`](#personal-data).
 
 ```ts
 import { fromHtml, open, PdfbloodError } from 'pdfblood'
@@ -753,7 +836,7 @@ cp node_modules/pdfblood-linux-x64/pdfblood dist/
 
 ## In browsers and on the edge
 
-`import { open } from 'pdfblood'` gives the same functions there, with the same results, from a WebAssembly module of 7.9 MB, 3.7 MB with gzip. Bundlers choose it by the
+`import { open } from 'pdfblood'` gives the same functions there, with the same results, from a WebAssembly module of 9.4 MB, 4.3 MB with gzip. Bundlers choose it by the
 conditions `browser`, `workerd` and `edge-light` of the package. `import { open } from 'pdfblood/wasm'` asks for it anywhere, also in Node.js, Bun and Deno, and with `require`.
 
 **Cloudflare Workers.** Nothing to set for `wrangler dev` and `wrangler deploy`, and no `nodejs_compat`:
@@ -786,9 +869,13 @@ What is different there:
   leaves room for the page.
 - **It works in your thread**, and nothing else does meanwhile. Between two calls, and between every 32 pages of `for await`, others get their turn; only there does a
   `signal` stop it. A warning about many pages comes in as many parts. In a browser, put large files into a Web Worker, which you can also end.
+- **Files stay outside the module**, which asks for their bytes as it needs them: to join or turn 100 MB it takes 107 MB of its own, to `compress` them 223, and to `redact` them 277. `open` makes a copy of what you give it, so that you can go
+  on using your bytes. `open(await file.arrayBuffer(), { transfer: true })` makes none: it takes the memory over, and your `ArrayBuffer` is empty afterwards.
+- **Personal data never leaves the device**: `pii` and `redact` work here as everywhere, and nothing is sent. The new file is searched before you get it here, too.
 - **Memory has a limit:** 1 GB in browsers and 2 GB in Node.js. In Workers and on the edge everything together may take 128 MB, and Cloudflare ends a Worker that takes more. So
-  the module gets 100 MB there, and less when the file is large, for its bytes count as well. That is enough to read common files of up to 14 MB, to edit those of up to 10 MB, to `compress` 5 MB without `for`
-  and 2 MB with `for: 'screen'` (which can take seconds of processor time), and to print 100 pages of HTML, one at a time: requests that come at the same moment share the 128 MB. `maxMemory` sets another limit.
+  the module gets 100 MB there, and less when the file is large, for its bytes count as well. That is enough to read common files of up to 24 MB, to edit those of up to 29 MB, to `compress` 10 MB without `for`
+  and 2 MB with `for: 'screen'` (which can take seconds of processor time), to search 6 MB with `pii` and clean 4 MB with `redact`, and to print 100 pages of HTML, one at a time: requests that come at the same moment
+  share the 128 MB. `maxMemory` sets another limit.
   A file that needs more ends in a `PdfbloodError` with the code `limit_exceeded`, and the next call works as before. That holds for every fault: the
   instance is thrown away, and a new one takes a millisecond or two. A page with more than 256 boxes inside one another may end so too, as the stack of the place is small.
 - **For files from strangers** the program is the better wall: it is a process of its own, which can be stopped at any time.
@@ -808,7 +895,7 @@ held.
 
 Starting a program costs two or three milliseconds each time, which shows with many small files. On Windows it costs some 25: there `pdfblood/wasm` took
 1 ms for the tables of a one-page file, where `pdfblood` took 57. pdfsheaf and @pdfs/blood-pdf are WebAssembly and run inside your
-process: they are faster there, and smaller to install (3 and 1 MB; pdfblood is 14 MB, 6 of them for WebAssembly; Chromium 261 MB). pdfsheaf gives text and words but no tables or Markdown; @pdfs/blood-pdf only makes PDFs.
+process: they are faster there, and smaller to install (3 and 1 MB; pdfblood is 21 MB, 9 of them for WebAssembly; Chromium 261 MB). pdfsheaf gives text and words but no tables or Markdown; @pdfs/blood-pdf only makes PDFs.
 `npm/tests/rivals.mjs` repeats this, and says how.
 
 [As WebAssembly](#in-browsers-and-on-the-edge) in Node.js, pdfblood takes about as long for the text, 1.6 times as long to merge, and two thirds of the time for the
@@ -824,6 +911,6 @@ stays there: memory, time and faults are its own, and your process gets an error
 and an older file at the `output` stays. Only `merge` with several of
 them, `fillForm` with bytes, `fromHtml` with `files` or `fonts`, and `split` and `extractImages` without a `directory` use a private folder for temporary files. It is gone
 when they return, and when your process ends by `process.exit` or an error. When a signal ends it, such as that of Ctrl+C, or a worker thread is terminated, in the middle of such a call, a folder
-`pdfblood-...` stays among the temporary files of the system. The programs end with your process in every case. [In browsers and on the edge](#in-browsers-and-on-the-edge) the same code runs as WebAssembly, inside your process.
+`pdfblood-...` stays among the temporary files of the system. When your process ends, however it does, the programs that it has started notice it at once, end too, and take away what they were writing. [In browsers and on the edge](#in-browsers-and-on-the-edge) the same code runs as WebAssembly, inside your process.
 
 `findProgram()` gives the path of the program, and the environment variable `PDFBLOOD_BINARY` names another one to use.

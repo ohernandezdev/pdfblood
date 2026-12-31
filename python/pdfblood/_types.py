@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import builtins
 from pathlib import Path
-from typing import List, Optional, Sequence, TypedDict, Union
+from typing import Any, Dict, List, Optional, Sequence, TypedDict, Union
 
 Table = List[List[Optional[str]]]
 """Rows of cells. `None` is a cell that is not there, such as those a heading over several columns covers."""
@@ -244,6 +244,151 @@ class CompressedFile(Compressed):
 
 class CompressedData(Compressed):
     data: "builtins.bytes"
+
+
+class _Finding(TypedDict):
+    id: int
+    type: str
+    value: str
+    sure: str
+    why: str
+    page: Optional[int]
+
+
+_Where = TypedDict("_Where", {"in": str})
+
+
+class Finding(_Finding, _Where, total=False):
+    """One find of `pii`. `value` is half hidden unless `show` was asked for. On a page it has `boxes`, and in `remove` what the profile wants gone;
+    elsewhere the `object`, the `path` in it and from and to in its text."""
+
+    boxes: List[List[float]]
+    remove: List[Any]
+    object: int
+    path: str
+    keeps: str
+    same_as: int
+    repeats: bool
+    incomplete: bool
+    unseen: bool
+    may_be_asked_for: bool
+
+
+class _Unexplained(TypedDict):
+    page: int
+    numbers: int
+    words: int
+    boxes: List[List[float]]
+
+
+class Unexplained(_Unexplained, total=False):
+    """A page with numbers and words that are in no find. `beyond_rules` says that the rules do not reach it: `language` or `many`."""
+
+    beyond_rules: str
+
+
+class Doubt(TypedDict):
+    """A given name that may be meant at a place, which only a person can judge. `text` is its number among the texts, from 1."""
+
+    text: int
+    page: Optional[int]
+    kind: str
+
+
+class _PersonalData(TypedDict):
+    profile: str
+    sha256: str
+    values: str
+    findings: List[Finding]
+    unread: List[Dict[str, Any]]
+    look: List[Unexplained]
+    look_few: List[Unexplained]
+    columns: List[Dict[str, Any]]
+    less_sure: int
+
+
+class PersonalData(_PersonalData, total=False):
+    """What `pii` found. It can be given to `redact` as `finds`, whole or with fewer `findings`. `not_found` has the numbers of the texts that are
+    nowhere. With `error` something was not searched, and the list is not complete."""
+
+    kept: List[Dict[str, Any]]
+    not_found: List[int]
+    further: List[Dict[str, Any]]
+    doubts: List[Doubt]
+    error: Problem
+    errors: List[Problem]
+
+
+class _Look(TypedDict):
+    why: str
+    kind: str
+    code: Optional[str]
+    page: Optional[int]
+    text: str
+
+
+LookWord = TypedDict("LookWord", {"text": int, "from": int, "to": int})
+
+
+class Look(_Look, _Where, total=False):
+    """Something for a person to look at, on one page or in one part of the file. With the `kind` `"error"` the file needs a review, a `"warning"` is
+    good to know. `why` is a word from the list in the reference. `texts` has the numbers of the texts, from 1, never the texts, and
+    `words` which words of them still stand there: `texts[one["text"] - 1][one["from"]:one["to"]]`, with the list that you gave. `names` are those that
+    are meant of a text with several, and `places` the numbers of the bookmarks, notes or fields, all from 1. `boxes` are 200 at most, and `count` says
+    how many places there are."""
+
+    texts: List[int]
+    names: List[int]
+    words: List[LookWord]
+    places: List[int]
+    boxes: List[List[float]]
+    count: int
+
+
+class Redaction(TypedDict):
+    """What `redact` tells. `look` says at what a person has to look, and `not_found` has the numbers of the texts that were found nowhere, from 1.
+    This is all for `dry_run`: whether something would be left is known only of a finished file, which has `needs_review` beside it."""
+
+    pages: int
+    marks: int
+    marked_pages: List[Dict[str, int]]
+    types: Dict[str, int]
+    covers: List[Dict[str, Any]]
+    notes: List[str]
+    look: List[Look]
+    not_found: List[int]
+
+
+class RedactedData(Redaction):
+    """The new file is in `data`, and `bytes` is its size."""
+
+    needs_review: bool
+    bytes: int
+    data: "builtins.bytes"
+
+
+class RedactedFile(Redaction):
+    """The new file is at `output`, and `bytes` is its size."""
+
+    needs_review: bool
+    bytes: int
+    output: Path
+
+
+class DraftData(Redaction):
+    """A file that a person has to look at first, as `draft=True` asks for it: `needs_review` is true."""
+
+    needs_review: bool
+    bytes: int
+    draft: "builtins.bytes"
+
+
+class DraftFile(Redaction):
+    """The same, at the path that `draft_output` gave."""
+
+    needs_review: bool
+    bytes: int
+    draft_output: Path
 
 
 class _FieldPlace(TypedDict):

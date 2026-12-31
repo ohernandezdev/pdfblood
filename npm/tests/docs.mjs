@@ -18,6 +18,13 @@ const files = path.join(root, '.cache', 'benchmark', 'files')
 const [modules, show] = process.argv.slice(2)
 if (!modules || !fs.existsSync(files)) throw new Error('name the folder with the packages, and run python3 benchmark/files.py first')
 
+// the reasons of `look` in the types are those of the reference, which the program has
+const reasons = (text, begin, end, quoted) => [...text.slice(text.indexOf(begin), text.indexOf(end, text.indexOf(begin))).matchAll(quoted)].map((one) => one[1]).sort().join()
+const table = fs.readFileSync(path.join(root, 'docs', 'reference.md'), 'utf8').split('| `why` | What a person has to look at |\n|---|---|\n')[1]
+const rows = table.slice(0, table.indexOf('\n\n')).split('\n').map((row) => row.split('|')[1]).join()
+const inTypes = reasons(fs.readFileSync(path.join(root, 'npm', 'lib', 'index.d.ts'), 'utf8').split('export interface Look {')[1], "why: '", '/**', /'([a-z_]+)'/g)
+if (inTypes !== reasons(`${rows}END`, '', 'END', /`([a-z_]+)`/g)) throw new Error('`why` of `Look` in index.d.ts has other words than docs/reference.md')
+
 const WORDS = {
   react: 'Invoice 17\nOak shelf', vue: 'Invoice 17\nOak shelf', svelte: 'Invoice 17\nOak shelf', echarts: 'Jan Feb Mar', vega: 'month', d3: '', chartjs: 'Sales'
 }

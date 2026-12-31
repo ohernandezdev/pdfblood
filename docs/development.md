@@ -61,10 +61,11 @@ command and option, and fails when one of them is behind.
 
 ## WebAssembly
 
-`src/wasm.blood` is the entry: one function that takes the arguments and files of a command as bytes, and gives back its status, output, messages and new files. Files, output and
-environment are services in Blood, and have a form in memory. The answer stays in the module until `pdfblood_take` copies it to where the caller has made room. The second process, the watch on memory, threads and signals of the program are not in it.
+`src/wasm.blood` is the entry: one function that takes the arguments of a command and the names of its files, and gives back its status, its messages and the names of the new files. A command or an option that its
+list `KNOWN_HERE` does not name is refused. The files themselves stay in JavaScript: `src/wasm_host.blood` asks for their bytes piece by piece, and hands over what is written in the same way, so that the module holds
+only the document that it works on. The environment and all else are services in Blood, and have a form in memory. The answer stays in the module until `pdfblood_take` copies it to where the caller has made room. The second process, the watch on memory, threads and signals of the program are not in it.
 
-`scripts/wasm.sh` builds the module for size and writes `npm/wasm`. `scripts/wasm_files.py` gives it `env.memory` as its only import, so that the caller sets the limit, and
+`scripts/wasm.sh` builds the module for size and writes `npm/wasm`. `scripts/wasm_files.py` gives it `env.memory` as an import beside the four functions for files, so that the caller sets the limit, checks that it asks for nothing else, and
 puts `npm/lib` into one file for places without `require`. `npm/lib/wasm/run.js` stands where `npm/lib/run.js` starts programs; all else of the library is
 the same code. A fault is an exception of JavaScript: the instance is dropped, and the next call gets a new one.
 

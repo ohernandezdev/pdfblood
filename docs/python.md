@@ -26,6 +26,7 @@ with pdfblood.open("warn-report.pdf") as pdf:
 - [What needs OCR](#what-needs-ocr)
 - [New files: merge, split, rotate, select pages](#new-files)
 - [Smaller files](#smaller-files), [files with a password](#files-with-a-password)
+- [Personal data](#personal-data): find it, and take it out
 - [Images](#images)
 - [Forms](#forms)
 - [HTML to PDF](#html-to-pdf)
@@ -371,6 +372,86 @@ others take `password` too, and hand it over in the environment of the program, 
 warnings into exceptions. With `overwrite=True` either the old file is there or, when the call failed after the new one had taken its place, that one, whole: after an exception from `decrypt` this can
 be the file without its password. A file that somebody else has put there meanwhile is never removed.
 
+## Personal data
+
+```python
+import pdfblood
+
+clean = pdfblood.redact("inbox/invoice.pdf", "clean.pdf", texts=["John Q. Doe", "Lucy Irwin"], mark="label")
+print(clean["output"], clean["marks"], clean["not_found"])
+```
+
+```text
+clean.pdf 2 []
+```
+
+`redact` writes a new file without what you name: the text itself goes, not only its look. The new file is read again and searched before you get it. **When something may be left in it, the call fails**, with a
+`NeedsReviewError`, and nothing is written: neither at the output nor anywhere else. That is so when a surname still stands alone, for example, since only a person can tell whether it is the same one:
+
+```python
+import pdfblood
+
+try:
+    pdfblood.redact("inbox/invoice.pdf", "clean-2.pdf", texts=["Peter Kraxi"])
+except pdfblood.NeedsReviewError as error:
+    for one in error.look:
+        print(one["kind"], one["why"], "on page", one["page"], one["count"])
+```
+
+```text
+error alone on page 1 3
+warning words on page 1 2
+warning missing on page None 1
+```
+
+`look` says at what a person has to look, for each page: the reason (`why`, a word from a [list](reference.md#redact)), the boxes, the numbers of the texts, and which of their `words` still stand there,
+`texts[word["text"] - 1][word["from"]:word["to"]]`. What has the `kind` `"error"` made the call fail; a `"warning"` is good to know. Name what has to go as well, and call again.
+
+- **For whoever looks**, ask for the file as a draft. `draft_output="drafts/clean-2.pdf"` writes it there, best into a folder of its own, and `draft=True` gives its bytes back as `draft`. Then the call does not
+  fail when something may be left: `needs_review` is true in the result, which has neither `output` nor `data`.
+- **An older file at the output is yours and stays** when the call fails, also with `overwrite=True`. So take the `output` that the result gives, and a new name for each paper.
+- **Texts that are found nowhere** are no failure, since one list can be for many papers. They are a warning, for each call, and `not_found` has their numbers, from 1. With a list for one paper add a line:
+  `if clean["not_found"]: raise ValueError(f"not found: {clean['not_found']}")`.
+- **A result is no promise** that nothing personal is left. `notes` says more, such as on which pages there are pictures, whose text cannot be read.
+- Without an output the new file is in `data`. The exception has no bytes, no path and no text of the paper, so it can go into a log, and it comes whole out of a pool of processes.
+- The command `pdfblood redact` differs on purpose: it writes the file that needs a look at `-o`, with the status 6, unless `--draft` names another place.
+
+| Option of `redact` | |
+|---|---|
+| `texts` | names and other texts, in all the [forms](reference.md#redact) in which papers write them |
+| `finds` | what `pii` gave for the same file, whole or with only some of its `findings` |
+| `areas` | `[(1, (72, 90, 300, 110))]`: all in a box, in points from the upper left corner, the pixels of pictures too |
+| `profile`, `types`, `sure`, `unexplained` | what `pii` would find with them. `unexplained` takes everything of which nothing says that it is harmless, as `--strict` of the command does |
+| `under_boxes` | all that lies under something opaque, in files that were blacked out by drawing |
+| `everywhere` | also places where a value may mean something else, and longer words that hold a text |
+| `mark` | `"black"`, `"label"` for the kind, such as `[SSN]`, or a word of your own |
+| `keep_last`, `keep_places`, `dry_run` | 1 to 4 letters at the end stay; nothing else on the page moves; nothing is written and you only hear what would go. Whether something would be left is not known then, for that takes the finished file |
+| `draft_output`, `draft` | where a file goes that a person has to look at first; see above |
+
+**To find what there is** in a paper, take `pii`:
+
+```python
+import pdfblood
+
+found = pdfblood.pii("inbox/invoice.pdf")
+for one in found["findings"][1:3]:
+    print(one["type"], one["value"], "on page", one["page"], one["sure"])
+```
+
+```text
+name J*** Q***. D*** on page 1 medium
+address *** C*** L*** S*** B*** on page 1 medium
+```
+
+It lists what it takes for personal data, for a person who checks it. It misses things, and takes some for what they are not; its rules are made for papers of the United States in English. `pii` takes `texts`,
+`profile`, `types`, `sure`, `unexplained` and `pages`, and with `show=True` gives the values whole. Both take `max_memory`, such as `"512M"`, for papers from strangers;
+for a limit of time run them in a process of their own, with which the program ends. The [reference](reference.md#pii) says what each find holds. What is left of the list after you have gone through it
+goes to `redact` as `finds`.
+
+**Where the texts go.** They are handed to the program through its standard input, and stand in no argument, no environment, no message and no exception, nor in the variables of its frames that belong to
+this package: what is said of one gives its number in your list, from 1. The paper itself, when you give it as bytes, and `mark` are in these frames; `mark` is
+an argument too, which other users of the computer can see: put no initials into it.
+
 ## Images
 
 `extract_images(source, directory)` writes the pictures that the pages draw, each once, and tells where they stand. Without a directory
@@ -456,7 +537,7 @@ invoice.pdf 1 [['Oak shelf', '129.50'], ['Brackets', '12.00']]
   `pageNumber`, `totalPages`, `title` or `date` are filled in, and each text needs a `font-size`.
 - `tagged=True` writes the structure of the page into the PDF, for screen readers. `pdf_ua=True` also keeps to PDF/UA-1, the standard that laws on
   accessibility ask for; a page that lacks what this needs, such as a `<title>`, is refused, and the exception says what.
-- PDF/A for archives, electronic invoices and files inside the PDF are not here yet. The command has them: [`pdfblood from-html --pdf-a`, `--invoice` and `--attach`](reference.md#from-html).
+- PDF/A for archives, electronic invoices and files inside a PDF are not here yet. The command has them: [`pdfblood from-html --pdf-a`, `--invoice` and `--attach`](reference.md#from-html), and `pdfblood attachments`, which lists and takes out the files inside a PDF.
 - Pictures, fonts and style sheets are read from the folder of the page and below it, and from the folders of `allow`. For a page given as
   bytes that folder is `base`, or the current directory: name an empty one when the page comes from somebody you do not trust.
 - Nothing comes from the network, and scripts do not run. What is missing from the PDF is a `PartialWarning`, what only looks different a
@@ -472,12 +553,13 @@ A file or a page that cannot be read raises an exception.
 | `pdfblood.PasswordError` | it is encrypted, and the password is missing or wrong |
 | `pdfblood.UsageError` | a setting, a page number, a crop box or the value of a field does not fit; it is a `ValueError` too |
 | `pdfblood.OutputExistsError` | there is a file already where the output is to go; it is a `FileExistsError` too |
+| `pdfblood.NeedsReviewError` | `redact` made no file: something may be left in it, and a person has to look first |
 | `FileNotFoundError`, `PermissionError`, ... | as for any file |
 
-The first four are all `PdfbloodError`. What can be read of a damaged file is given, and what is missing is said with a Python
+All but the last are `PdfbloodError`. What can be read of a damaged file is given, and what is missing is said with a Python
 warning, once for each file and trouble: `pdfblood.PartialWarning` when something is missing, and its parent
 `pdfblood.PdfbloodWarning` for what is good to know. `pdf.messages` lists them too.
-When you turn warnings into exceptions, a file that was being written is there all the same, but for [`compress`, `encrypt` and `decrypt`](#files-with-a-password).
+When you turn warnings into exceptions, a file that was being written is there all the same, but for [`compress`, `encrypt`, `decrypt`](#files-with-a-password) and [`redact`](#personal-data).
 
 ```python
 import warnings

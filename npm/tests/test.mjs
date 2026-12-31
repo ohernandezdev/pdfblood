@@ -941,6 +941,293 @@ test('a password is seen by nobody', async () => {
   for (const data of written) assert(data.every((byte) => byte === 0) && data.buffer.byteLength === data.length)
 })
 
+// ---- Personal data ----
+
+const ACCOUNTS = 'A26-accounts.pdf'
+const INVOICE = 'A3-invoice.pdf'
+/** A list as the command takes it. */
+function listed (name, words) {
+  const file = path.join(folder, name)
+  fs.writeFileSync(file, words.map((word) => `${word}\n`).join(''))
+  return file
+}
+
+test('personal data is that of the command', async () => {
+  const list = listed('names.txt', ['Cable', 'Ann'])
+  let found = 0
+  for (const name of [ACCOUNTS, INVOICE, 'A1-statement.pdf', 'A8-two-pages.pdf']) {
+    const file = one(name)
+    for (const [options, args] of [[{}, []], [{ profile: 'court', sure: 'low' }, ['--profile', 'court', '--sure', 'low']], [{ types: ['name', 'date'], show: true, pages: 1 }, ['--types', 'name,date', '--show', '--pages', '1']],
+      [{ texts: ['Cable', 'Ann'], unexplained: true }, ['--text-file', list, '--strict']]]) {
+      const want = camel(json('pii', file, ...args, '--json'))
+      delete want.input
+      for (const source of [file, fs.readFileSync(file)]) {
+        const got = await pdfblood.pii(source, { ...options, ...quiet })
+        assert.deepEqual(got, want, `${name} ${args}`)
+        found += got.findings.length
+      }
+    }
+    for (const [options, args] of [[{ texts: ['Cable', 'Ann'] }, ['--text-file', list]], [{ profile: 'all', sure: 'low', mark: 'label' }, ['--profile', 'all', '--sure', 'low', '--mark', 'label']],
+      [{ areas: [{ page: 1, box: [0, 0, 200, 200] }], underBoxes: true, mark: 'GONE' }, ['--area', '1:0,0,200,200', '--under-boxes', '--mark', 'GONE']]]) {
+      const want = command(['redact', file, ...args, '-o', '-'])
+      for (const source of [file, fs.readFileSync(file)]) {
+        const got = await pdfblood.redact(source, { ...options, ...quiet, draft: true })
+        assert(want.length > 500 && want.equals(got.needsReview ? got.draft : got.data), `${name} ${args}`)
+        assert.equal(got.bytes, want.length)
+      }
+    }
+  }
+  assert(found > 5)
+})
+
+test('redact', async () => {
+  const file = one(INVOICE)
+  assert((await texts(file)).join().includes('Cable'))
+  const output = path.join(folder, 'new.pdf')
+  const done = await pdfblood.redact(file, { texts: ['Cable'], output })
+  assert(done.path === output && !('data' in done) && !done.needsReview && done.marks === 1 && done.look.length === 0)
+  assert(!(await texts(output)).join().includes('Cable') && !fs.readFileSync(output).includes('Cable'))
+  await assert.rejects(pdfblood.redact(file, { texts: ['Cable'], output }), OutputExistsError)
+  assert.equal((await pdfblood.redact(file, { texts: ['Cable'], output, overwrite: true })).path, output)
+  fs.unlinkSync(output)
+  // what pii found, whole or less of it
+  const finds = await pdfblood.pii(one(ACCOUNTS), { sure: 'low', ...quiet })
+  assert(finds.findings.length > 0)
+  const by = await pdfblood.redact(one(ACCOUNTS), { finds, ...quiet })
+  assert(by.marks > 0 && Object.keys(by.types).length > 0)
+  // a filter that leaves nothing is no order to give the paper back as it is
+  for (const more of [{}, { dryRun: true }, { draft: true }, { areas: [] }, { texts: [], types: [], profile: undefined }, { types: '' }]) await assert.rejects(pdfblood.redact(one(ACCOUNTS), { finds: { ...finds, findings: [] }, ...more }), /finds has no findings/)
+  assert.equal((await pdfblood.redact(one(ACCOUNTS), { finds: { ...finds, findings: [] }, areas: [{ page: 1, box: [0, 0, 9, 9] }], dryRun: true, ...quiet })).marks, 1)
+  await assert.rejects(pdfblood.redact(file, { finds }), { name: 'UsageError', message: 'the list of finds is of another file; make it anew with `pii`' })
+  // a list of names has numbers, and each keeps its own
+  const told = []
+  await pdfblood.redact(file, { texts: ['Cable', 'Nobody\nAtall', 'Cable'], onWarning: (m) => told.push(m.text) })
+  assert(told.some((text) => text.includes('number 2 in the order given')), told.join())
+  // a list in a file can begin with a heading, and an array never does
+  for (const word of ['Item', 'Name', 'Last name, First name']) {
+    const all = await pdfblood.pii(file, { texts: [word, 'Cable'], ...quiet })
+    assert.deepEqual(all.notFound ?? [], (await texts(file)).join().includes(word) ? [] : [1], word)
+    assert.equal((await pdfblood.redact(file, { texts: [word, 'Cable'], dryRun: true, ...quiet })).marks, all.notFound ? 1 : 2, word)
+  }
+  // with a password, which the new file does not have
+  const locked = await pdfblood.encrypt(file, { password: SECRET })
+  await assert.rejects(pdfblood.redact(locked, { texts: ['Cable'] }), PasswordError)
+  await assert.rejects(pdfblood.pii(locked, {}), PasswordError)
+  assert.deepEqual((await pdfblood.pii(locked, { password: SECRET, texts: ['Cable'], ...quiet })).findings.length, (await pdfblood.pii(file, { texts: ['Cable'], ...quiet })).findings.length)
+  for (const wrong of [undefined, {}, { texts: [] }, { texts: ['Cable', ' '] }, { texts: ['x\ud800'] }, { types: ['nope'] }, { profile: 'nope' }, { texts: ['Cable'], keepLast: 9 },
+    { areas: [{ page: 1, box: [1, 2] }] }, { areas: [{ page: 9, box: [1, 2, 3, 4] }] }, { texts: ['Cable'], dryRun: true, output }]) await assert.rejects(pdfblood.redact(file, wrong), UsageError, JSON.stringify(wrong))
+  for (const texts of ['Cable', [5], 5, [null]]) for (const call of [pdfblood.redact, pdfblood.pii]) await assert.rejects(call(file, { texts }), TypeError)
+  assert(!fs.existsSync(output))
+})
+
+test('a file that a person has to look at first is no result', async () => {
+  const file = one('A8-two-pages.pdf')
+  const output = path.join(folder, 'new.pdf')
+  const drafts = path.join(folder, 'drafts')
+  const texts = ['Ann Members']
+  fs.mkdirSync(drafts)
+  const all = () => fs.readdirSync(folder, { recursive: true }).filter((name) => /pdf/.test(name)).sort()
+  const fails = async (options, words = [], source = file) => {
+    const seen = await warned(async () => {
+      const error = await pdfblood.redact(source, { texts, ...options }).then(() => assert.fail('no error'), (e) => e)
+      assert(error instanceof pdfblood.NeedsReviewError && error instanceof PdfbloodError && error.name === 'NeedsReviewError' && error.code === 'needs_review', String(error))
+      for (const word of ['on pages 1 and 2', 'draft', 'no new file', ...words]) assert(error.message.includes(word), `${word}: ${error.message}`)
+      assert(/^[1-9][0-9]* places? /.test(error.message))
+      assert(error.look.some((one) => one.why === 'alone') && error.marks === 0 && error.notes.length > 0 && error.notFound.length === 1)
+      // no bytes and no path to a file, and nothing of the paper for whoever prints or sends it
+      // names of files can be names of people
+      assert(!error.message.includes('.pdf') && !error.message.includes(folder))
+      for (const text of [inspect(error, { depth: null, showHidden: true }), JSON.stringify(error)]) assert(!/%PDF|Members|Ann\b/.test(text), text)
+      const { cause, message } = globalThis.Bun ? error : structuredClone(error)
+      assert(message === error.message)
+      assert.deepEqual([cause.code, cause.look, cause.marks, cause.notFound], ['needs_review', error.look, error.marks, error.notFound])
+    })
+    // the error says it all
+    assert.deepEqual(seen, [])
+  }
+  for (const source of [file, fs.readFileSync(file)]) for (const more of [{}, quiet, { strict: true }, { strict: true, draft: true }, { draft: false }]) await fails(more, [], source)
+  await fails({ output }, ['add what has to go', 'not to be sent'])
+  assert.deepEqual(all(), [])
+  // an older file is the caller's, and stays
+  fs.writeFileSync(output, 'older')
+  for (const more of [quiet, { strict: true }, { strict: true, draftOutput: path.join(drafts, 'a.pdf') }]) await fails({ output, overwrite: true, ...more }, ['is an older one'])
+  assert.equal(fs.readFileSync(output, 'latin1'), 'older')
+  assert.deepEqual(all(), ['new.pdf'])
+
+  // who asks for a draft gets one, under a name of its own
+  const drafted = command(['redact', file, '--text-file', listed('l.txt', texts), '-o', '-'])
+  for (const to of [undefined, output]) {
+    const got = await pdfblood.redact(file, { texts, output: to, overwrite: to && true, draft: true, ...quiet })
+    assert(got.needsReview === true && !('data' in got) && !('path' in got) && !('draftPath' in got))
+    assert(drafted.equals(got.draft) && got.bytes === got.draft.length)
+    const aside = path.join(drafts, to ? 'b.pdf' : 'c.pdf')
+    const told = []
+    const set = await pdfblood.redact(file, { texts, output: to, overwrite: to && true, draftOutput: to ? aside : pathToFileURL(aside), onWarning: (m) => told.push(m) })
+    assert(set.needsReview === true && set.draftPath === aside && !('data' in set) && !('path' in set) && !('draft' in set))
+    assert(drafted.equals(fs.readFileSync(aside)) && told.some((m) => m.partial))
+    await assert.rejects(pdfblood.redact(file, { texts, draftOutput: aside, ...quiet }), OutputExistsError)
+    // one that comes to nothing after all leaves none
+    const boom = new Error('boom')
+    const gone = path.join(drafts, 'gone.pdf')
+    await assert.rejects(pdfblood.redact(file, { texts, draftOutput: gone, onWarning () { throw boom } }), (error) => error === boom)
+    assert(!fs.existsSync(gone))
+  }
+  assert.equal(fs.readFileSync(output, 'latin1'), 'older')
+  // a file with nothing to look at goes to where it was to go, whatever was said of drafts
+  const invoice = one(INVOICE)
+  for (const more of [{ draft: true }, { draftOutput: path.join(drafts, 'none.pdf') }]) {
+    const done = await pdfblood.redact(invoice, { texts: ['Cable'], output, overwrite: true, ...more })
+    assert(done.needsReview === false && done.path === output && !('draft' in done) && !('draftPath' in done))
+    const { data } = await pdfblood.redact(invoice, { texts: ['Cable'], ...more })
+    assert(data.equals(fs.readFileSync(output)))
+  }
+  assert(!fs.existsSync(path.join(drafts, 'none.pdf')))
+  // drafts have a place of their own
+  fs.unlinkSync(output)
+  const copy = path.join(folder, 'paper.pdf')
+  fs.copyFileSync(file, copy)
+  const same = [output, `${folder}${path.sep}.${path.sep}new.pdf`, path.join(drafts, '..', 'new.pdf'), copy]
+  if (!WINDOWS) {
+    fs.symlinkSync(folder, path.join(folder, 'link'))
+    fs.symlinkSync(copy, path.join(folder, 'other.pdf'))
+    same.push(path.join(folder, 'link', 'new.pdf'), path.join(folder, 'other.pdf'))
+  }
+  for (const draftOutput of same) await assert.rejects(pdfblood.redact(copy, { texts, output, draftOutput, overwrite: true, ...quiet }), (e) => e instanceof UsageError && !/--draft|-o /.test(e.message), draftOutput)
+  assert(!fs.existsSync(output) && fs.readFileSync(copy).equals(fs.readFileSync(file)))
+  await assert.rejects(pdfblood.redact(copy, { texts, output: copy, overwrite: true }), UsageError)
+  for (const wrong of [{ draft: true, draftOutput: 'x.pdf' }, { dryRun: true, draft: true }, { dryRun: true, draftOutput: 'x.pdf' }]) await assert.rejects(pdfblood.redact(file, { texts, ...wrong }), UsageError)
+  // the reason that counts is the one for which there is no file
+  await assert.rejects(pdfblood.redact(file, { texts, draftOutput: path.join(folder, 'no', 'folder.pdf') }), (e) => e.code !== 'unsupported_feature' && !/surname/.test(e.message) && /folder/.test(e.message))
+  const dry = await pdfblood.redact(file, { texts, dryRun: true, ...quiet })
+  // whether something is left is known only of a finished file
+  assert(!('needsReview' in dry) && !('data' in dry) && !('draft' in dry) && !('bytes' in dry) && dry.look.length > 0)
+})
+
+test('a program that was ended says so, whatever it had said before', async () => {
+  for (const [end, name] of [['kill -KILL $$', 'SIGKILL'], ['exit 137', 'signal 9']]) {
+    const program = path.join(folder, `ended${name.length}`)
+    fs.writeFileSync(program, `#!/bin/sh\ncat > /dev/null\necho 'pdfblood: error[unsupported_feature]: the surname of a name still stands alone' >&2\n${end}\n`, { mode: 0o755 })
+    await withProgram(program, async () => {
+      for (const call of [() => pdfblood.redact(manyPages(1), { texts: ['x'] }), () => pdfblood.pii(manyPages(1)), () => pdfblood.rotate(manyPages(1), 90)]) await assert.rejects(call(), (e) => e.code === 'internal_error' && e.message.includes(`ended by`) && e.message.includes(name) && !/surname/.test(e.message))
+    })
+  }
+}, WINDOWS)
+
+test('texts that are found nowhere are told for each call', async () => {
+  const file = one(INVOICE)
+  const seen = await warned(async () => {
+    for (let i = 0; i < 3; i++) {
+      const got = await pdfblood.redact(file, { texts: ['Cable', 'Nobody Atall', 'Cable', 'Noone Atall'] })
+      assert.deepEqual([got.notFound, got.needsReview], [[2, 4], false])
+    }
+    assert.deepEqual((await pdfblood.redact(file, { texts: ['Nobody Atall'] })).notFound, [1])
+    assert.deepEqual((await pdfblood.redact(file, { texts: ['Cable'] })).notFound, [])
+  })
+  assert.equal(seen.length, 4, JSON.stringify(seen))
+  assert(seen.every((one) => one.code === 'redact' && !/Atall|Cable/.test(one.text)), JSON.stringify(seen))
+  // and so is what the new file has lost, and a name in its name
+  const locked = await pdfblood.encrypt(file, { password: SECRET })
+  const told = await warned(async () => {
+    await pdfblood.redact(locked, { texts: ['Cable'], password: SECRET })
+    await pdfblood.redact(file, { texts: ['Cable'], output: path.join(folder, 'Cable.pdf') })
+  })
+  assert(told.length === 2 && told[0].text.includes('needs a password') && told[1].text.includes('the name of the new file'), JSON.stringify(told))
+  // whoever listens hears it there
+  assert.deepEqual(await warned(() => pdfblood.redact(file, { texts: ['Nobody Atall'], ...quiet })), [])
+})
+
+test('options that nobody knows, and values of the wrong kind', async () => {
+  const file = one(INVOICE)
+  const texts = ['Cable']
+  const meant = { type: 'types', find: 'finds', area: 'areas', under_boxes: 'underBoxes', strickt: 'strict', text: 'texts', dry_run: 'dryRun', keep_last: 'keepLast', draft_output: 'draftOutput', ouput: 'output', onwarning: 'onWarning', force: 'overwrite', names: 'texts' }
+  for (const [name, right] of Object.entries(meant)) await assert.rejects(pdfblood.redact(file, { texts, [name]: 'geheim' }), (e) => e instanceof TypeError && e.message === `redact has no option '${name}': did you mean '${right}'?`, name)
+  await assert.rejects(pdfblood.redact(file, { texts, something: 1 }), /redact has no option 'something'; it has .*texts/)
+  await assert.rejects(pdfblood.pii(file, { mark: 'label' }), /pii has no option 'mark'/)
+  await assert.rejects(pdfblood.pii(file, { type: ['ssn'] }), /did you mean 'types'/)
+  const wrong = { everywhere: 'no', underBoxes: 1, unexplained: null, keepPlaces: 'false', dryRun: 0, draft: 'yes', overwrite: 'no', keepLast: '4', mark: true, profile: ['all'], sure: 1, types: 5, finds: 'x', areas: { page: 1 }, output: 5, draftOutput: true, onWarning: 'x', signal: {}, password: 5, strict: 'no' }
+  for (const [name, value] of Object.entries(wrong)) await assert.rejects(pdfblood.redact(file, { texts, [name]: value }), (e) => e instanceof TypeError && e.message.startsWith(`${name} is `), name)
+  for (const area of [{ page: 1 }, { box: [0, 0, 1, 1] }, { page: 1, box: [0, 0, 1, 1], pages: 2 }, [1, [0, 0, 1, 1]], 5]) await assert.rejects(pdfblood.redact(file, { areas: [area] }), TypeError)
+  for (const call of ['redact', 'pii', 'compress', 'encrypt']) await assert.rejects(pdfblood[call](file, {}, { output: 'x.pdf' }), { name: 'TypeError', message: `${call} takes all its options in one object, and there is something behind it` })
+  for (const options of [['Cable'], 'Cable', 5, null]) await assert.rejects(pdfblood.redact(file, options), TypeError)
+  // so are those of encrypt and compress: with a misspelled password of the owner everybody would have the rights of one
+  await assert.rejects(pdfblood.encrypt(file, { password: SECRET, ownerpassword: OWNER }), { name: 'TypeError', message: "encrypt has no option 'ownerpassword': did you mean 'ownerPassword'?" })
+  await assert.rejects(pdfblood.compress(file, { maxsize: '1KB' }), { name: 'TypeError', message: "compress has no option 'maxsize': did you mean 'maxSize'?" })
+  // the others go on, and say it, once for each call
+  const form = one('N1-filled-form.pdf')
+  const calls = {
+    open: async (o) => (await pdfblood.open(file, o)).close(), read: (o) => pdfblood.read(file, o), merge: (o) => pdfblood.merge([file], o), rotate: (o) => pdfblood.rotate(file, 90, o), selectPages: (o) => pdfblood.selectPages(file, { keep: 1, ...o }),
+    split: (o) => pdfblood.split(file, o), extractImages: (o) => pdfblood.extractImages(file, o), decrypt: (o) => pdfblood.decrypt(file, o), readForm: (o) => pdfblood.readForm(form, o), fillForm: (o) => pdfblood.fillForm(form, { t: 'x' }, o), fromHtml: (o) => pdfblood.fromHtml('<p>x', { fonts: [], ...o })
+  }
+  for (const [name, call] of Object.entries(calls)) {
+    const partials = (seen) => seen.map((one) => one.text ?? one).filter((text) => text.includes('has no option'))
+    assert.deepEqual(partials(await warned(() => call({ onwarning: 'geheim' }))), [`${name} has no option 'onwarning': did you mean 'onWarning'?`], name)
+    const heard = []
+    await call({ pasword: 'x', onWarning: (m) => heard.push(m.text) })
+    assert.deepEqual(partials(heard), [`${name} has no option 'pasword': did you mean 'password'?`], name)
+    assert.deepEqual(partials(await warned(() => call({}))), [], name)
+  }
+  assert((await warned(() => pdfblood.merge([{ source: file, page: 1 }]))).some((one) => one.text === "a source of merge has no option 'page': did you mean 'pages'?"))
+  // what is not given is not wrong
+  assert.equal((await pdfblood.redact(file, { texts, types: undefined, output: undefined, ...quiet })).marks, 1)
+})
+
+test('which word it is, as a place in the text that was given', async () => {
+  const file = one('A8-two-pages.pdf')
+  // blanks at the beginning, whole letters that JavaScript counts as two, and the end of a line
+  for (const before of ['', '  ', '\t\u00a0', '\n', '\u{1f511} ', ' \u{1f511}\u{20000} ']) {
+    const texts = ['Nobody Atall', `${before}Ann Members `]
+    const { look } = await pdfblood.redact(file, { texts, draft: true, ...quiet })
+    const words = look.flatMap((one) => one.words ?? []).filter((word) => word.text === 2)
+    assert(words.length > 0, JSON.stringify([before, look]))
+    for (const { text, from, to } of words) assert(['Ann', 'Members', 'Ann Members'].includes(texts[text - 1].slice(from, to)), JSON.stringify([before, texts[text - 1].slice(from, to)]))
+  }
+})
+
+test('the status is the judge of a review', async () => {
+  // programs that end with 6 and explain it badly or not at all
+  const warning = '{"why":"width","kind":"warning","code":null,"page":1,"in":"page","text":"w"}'
+  for (const [look, said, status, review, whys] of [['[]', '', 6, true, ['other']], ['[]', 'error[unsupported_feature]: another language', 6, true, ['other']], [`[${warning}]`, 'warning: w', 6, true, ['width', 'other']], [`[${warning}]`, 'warning: w', 0, false, ['width']]]) {
+    const program = path.join(folder, `says${status}${whys.length}${said.length}`)
+    const report = `{"bytes":13,"pages":1,"marks":1,"marked_pages":[],"types":{},"covers":[],"notes":["n"],"look":${look}}`
+    fs.writeFileSync(program, `#!/bin/sh\ncat > /dev/null\nprintf '%s' '%PDF-made up.'\n${said ? `echo 'pdfblood: ${said}' >&2\n` : ''}echo '${report}' >&2\nexit ${status}\n`, { mode: 0o755 })
+    await withProgram(program, async () => {
+      const got = await pdfblood.redact(manyPages(1), { texts: ['x'], draft: true, ...quiet })
+      assert.equal(got.needsReview, review)
+      assert(review ? got.draft.length === 13 && !('data' in got) : got.data.length === 13 && !('draft' in got))
+      assert.deepEqual(got.look.map((one) => one.why), whys)
+      assert(got.look.every((one) => one.text.length > 0))
+      if (review) for (const options of [{}, { strict: true }, { strict: true, draft: true }, { output: path.join(folder, 'no.pdf') }]) await assert.rejects(pdfblood.redact(manyPages(1), { texts: ['x'], ...options }), pdfblood.NeedsReviewError)
+    })
+  }
+}, WINDOWS)
+
+test('a text to remove is seen by nobody', async () => {
+  const file = one(INVOICE)
+  const real = childProcess.spawn
+  const seen = []
+  childProcess.spawn = (program, args, options) => {
+    seen.push(inspect([args, options], { depth: null, maxArrayLength: null, maxStringLength: null }))
+    const child = real(program, args, options)
+    if (LINUX && child.pid) for (const name of ['cmdline', 'environ']) seen.push(fs.readFileSync(`/proc/${child.pid}/${name}`, 'latin1'))
+    return child
+  }
+  const onWarning = (m) => seen.push(inspect(m))
+  const texts = ['Cable', 'Zyxw Vutsr']
+  try {
+    for (const source of [file, fs.readFileSync(file)]) {
+      seen.push(inspect({ ...await pdfblood.redact(source, { texts, onWarning }), data: null }, { depth: null }))
+      seen.push(inspect(await pdfblood.pii(source, { texts, onWarning }), { depth: null }))
+    }
+    const wrong = [{ texts: [...texts, ' '] }, { texts: [...texts, 5] }, { texts: 'Zyxw' }, { texts: ['Zyxw\ud800'] }, { texts, keepLast: 9 }, { texts, output: path.join(folder, 'no', 'folder.pdf') }, { texts, output: folder }, { texts, signal: AbortSignal.timeout(1) }, { texts, strict: true }]
+    const calls = [...wrong.map((options) => pdfblood.redact(file, options)), pdfblood.redact(Buffer.from('no PDF'), { texts }), pdfblood.pii(path.join(folder, 'none.pdf'), { texts })]
+    for (const result of await Promise.allSettled(calls)) if (result.status === 'rejected') seen.push(inspect(result.reason, { depth: null, showHidden: true }), String(result.reason.stack))
+  } finally {
+    childProcess.spawn = real
+  }
+  assert(seen.length > 20)
+  for (const text of seen) assert(!/Zyxw|Vutsr/.test(text), text)
+})
+
 test('a call that fails leaves no new file', async () => {
   const two = one('A8-two-pages.pdf')
   const locked = await pdfblood.encrypt(manyPages(3, 2), { password: SECRET, ...quiet })
@@ -994,6 +1281,7 @@ test('a call that is given up leaves no new file', async () => {
   const bytes = { [source]: fs.readFileSync(source), [locked]: fs.readFileSync(locked) }
   const calls = [
     (options) => pdfblood.encrypt(source, { password: SECRET, ownerPassword: OWNER, ...options }), (options) => pdfblood.encrypt(bytes[source], { password: SECRET, ...options }),
+    async (options) => (await pdfblood.redact(source, { texts: ['Nobody Atall'], ...quiet, ...options })).path, async (options) => (await pdfblood.redact(bytes[source], { texts: ['Nobody Atall'], ...quiet, ...options })).path,
     (options) => pdfblood.decrypt(locked, { password: SECRET, ...options }), (options) => pdfblood.decrypt(bytes[locked], { password: SECRET, ...options }),
     async (options) => (await pdfblood.compress(locked, { password: SECRET, ...options })).path, async (options) => (await pdfblood.compress(bytes[source], options)).path
   ]
@@ -1050,12 +1338,12 @@ test('a sender that is ended in the middle', async () => {
   const html = await pdfblood.fromHtml({ file: path.join(folder, 'page.html') })
   fs.writeFileSync(path.join(folder, 'send.mjs'), `
 import fs from 'node:fs'
-const { rotate, encrypt, compress, fromHtml } = await import(process.argv[2])
+const { rotate, encrypt, compress, fromHtml, redact } = await import(process.argv[2])
 const [, , , call, output] = process.argv
 const [pdf, html] = ['large.pdf', 'page.html'].map((name) => fs.readFileSync(name))
 process.stdout.write('go')
 const to = { output, overwrite: true, onWarning () {} }
-await { rotate: () => rotate(pdf, 90, to), encrypt: () => encrypt(pdf, { password: 'geheim', ...to }), compress: () => compress(pdf, to), html: () => fromHtml(html, to) }[call]()
+await { rotate: () => rotate(pdf, 90, to), encrypt: () => encrypt(pdf, { password: 'geheim', ...to }), compress: () => compress(pdf, to), html: () => fromHtml(html, to), redact: () => redact(pdf, { texts: ['Nobody Atall'], ...to }) }[call]()
 `)
   const module = MODULE.startsWith('file:') ? MODULE : pathToFileURL(createRequire(import.meta.url).resolve(MODULE)).href
   let ended = 0
@@ -1070,7 +1358,7 @@ await { rotate: () => rotate(pdf, 90, to), encrypt: () => encrypt(pdf, { passwor
     return { call, output }
   }
   const all = []
-  for (let n = 0; n < 6; n++) all.push(...await Promise.all(['rotate', 'encrypt', 'compress', 'html'].map((call) => once(call, n))))
+  for (let n = 0; n < 6; n++) all.push(...await Promise.all(['rotate', 'encrypt', 'compress', 'html', 'redact'].map((call) => once(call, n))))
   await nothingLeft(0, 20_000)
   for (const { call, output } of all) {
     if (fs.readFileSync(output, 'latin1').slice(0, 3) === 'old') { ended++; continue }
@@ -1082,6 +1370,64 @@ await { rotate: () => rotate(pdf, 90, to), encrypt: () => encrypt(pdf, { passwor
   assert(ended > 5, `${ended}`)
   assert.deepEqual(fs.readdirSync(folder).filter((name) => name.startsWith('.')), [])
 }, WINDOWS)
+
+test('a program does not outlive who has started it', async () => {
+  fs.writeFileSync(path.join(folder, 'long.pdf'), manyPages(20000))
+  fs.writeFileSync(path.join(folder, 'ends.mjs'), `
+import childProcess from 'node:child_process'
+import { Worker, isMainThread, parentPort } from 'node:worker_threads'
+const [module, call, way, output] = process.argv.slice(2)
+if (way === 'worker' && isMainThread) {
+  const worker = new Worker(new URL(import.meta.url), { argv: process.argv.slice(2) })
+  worker.on('message', () => { process.stdout.write('started') })
+  // this process lives on, and only the thread is gone
+  process.stdin.on('data', async () => { await worker.terminate(); process.stdout.write('ended') }).on('end', () => process.exit())
+} else {
+  const real = childProcess.spawn
+  childProcess.spawn = (...args) => { const child = real(...args); if (isMainThread) process.stdout.write('started'); else parentPort.postMessage('started'); return child }
+  const lib = await import(module)
+  await { redact: () => lib.redact('long.pdf', { texts: ['Nobody Atall'], output, onWarning () {} }), compress: () => lib.compress('long.pdf', { for: 'archive', output }), rotate: () => lib.rotate('long.pdf', 90, { output }) }[call]()
+}
+`)
+  const module = MODULE.startsWith('file:') ? MODULE : pathToFileURL(createRequire(import.meta.url).resolve(MODULE)).href
+  const start = async (call, way, output) => {
+    const child = spawn(process.execPath, [...process.execArgv, ...(globalThis.Deno ? ['run', '-A'] : []), 'ends.mjs', module, call, way, output], { cwd: folder, stdio: ['pipe', 'pipe', 'ignore'] })
+    const over = new Promise((resolve) => child.once('exit', resolve))
+    await new Promise((resolve) => { child.stdout.once('data', resolve); child.once('exit', resolve) })
+    return { child, over }
+  }
+  const before = left()
+  let early = 0
+  // no list of processes, which every system has in its own way: what counts is that no file comes, however long one waits
+  await Promise.all(['redact', 'compress', 'rotate'].map(async (call) => {
+    const begun = Date.now()
+    await (await start(call, 'none', `${call}.pdf`)).over
+    const usual = Date.now() - begun
+    assert(fs.existsSync(path.join(folder, `${call}.pdf`)), call)
+    await Promise.all((globalThis.Deno || globalThis.Bun ? ['SIGKILL'] : ['SIGKILL', 'SIGTERM', 'worker']).map(async (way) => {
+      const output = `${call}-${way}.pdf`
+      const { child, over } = await start(call, way, output)
+      await sleep(20)
+      const done = fs.existsSync(path.join(folder, output))
+      if (way === 'worker') {
+        const answer = new Promise((resolve) => child.stdout.once('data', resolve))
+        child.stdin.write('end')
+        await answer
+      } else {
+        child.kill(way)
+        await over
+      }
+      if (!done) early++
+      await sleep(3 * usual + 1000)
+      assert(done || !fs.existsSync(path.join(folder, output)), `${call} ${way} wrote its file for nobody`)
+      child.stdin.end()
+      await over
+    }))
+  }))
+  assert(early >= 2, `${early}`)
+  await nothingLeft(before, 2000)
+  assert.deepEqual(fs.readdirSync(folder).filter((name) => name.startsWith('.')), [])
+})
 
 test('nothing of a file with a password lies in the folder for temporary files', async () => {
   const two = fs.readFileSync(one('A8-two-pages.pdf'))
@@ -1483,6 +1829,19 @@ test('bytes belong to the caller', async () => {
   await using_(open(memory), async (pdf) => {
     structuredClone(memory, { transfer: [memory] })
     assert.equal(memory.byteLength, 0)
+    assert.equal(await pdf.page(3).extractText(), line(3))
+  })
+  // or that the library is to take over, without a copy; a part of a buffer is copied, for the rest of it is not ours
+  const whole = new Uint8Array(alice).buffer
+  await using_(open(whole, { transfer: true }), async (pdf) => {
+    assert.equal(whole.byteLength, 0)
+    assert.equal(await pdf.page(3).extractText(), line(3))
+  })
+  const larger = new Uint8Array(alice.length + 8)
+  larger.set(alice)
+  await using_(open(larger.subarray(0, alice.length), { transfer: true }), async (pdf) => {
+    assert.equal(larger.buffer.byteLength, alice.length + 8)
+    larger.fill(0)
     assert.equal(await pdf.page(3).extractText(), line(3))
   })
   const before = left()

@@ -610,6 +610,83 @@ def group_due():
                       (["--stdin-bytes", "10", "from-html", "a.html", "-o", "no.pdf"], b"through standard input"), (["--stdin-bytes", "1", "--stdin-end", "x", "text", "-"], b"one of them"), (["text", "--stdin-bytes", "10", "-"], b"unknown option")):
         r = run(*args, stdin=word)
         check(f"usage {args}", r.returncode == 2 and why in r.stderr and not r.stdout, r)
+    # several things behind each other, each with its length: a list that ends too early would let names stand
+    names, more = b"Nobody Atall\nNoone Atall\n", b'{"findings":[],"sha256":"%s"}' % hashlib.sha256(plain).hexdigest().encode()
+    (WORK / "names.txt").write_bytes(names)
+    (WORK / "finds.json").write_bytes(more)
+    parts = {
+        "a list and the file": (["redact", "-", "--text-file", "-"], ["redact", "a.pdf", "--text-file", "names.txt"], [names, plain]),
+        "finds and the file": (["redact", "-", "--from", "-"], ["redact", "a.pdf", "--from", "finds.json"], [more, plain]),
+        "a list, finds and the file": (["redact", "-", "--from", "-", "--text-file", "-"], ["redact", "a.pdf", "--from", "finds.json", "--text-file", "names.txt"], [names, more, plain]),
+        "a list alone": (["redact", "a.pdf", "--text-file", "-"], ["redact", "a.pdf", "--text-file", "names.txt"], [names]),
+    }
+    for name, (piped, by_files, sent) in parts.items():
+        lengths, whole = ",".join(str(len(one)) for one in sent), b"".join(sent)
+        want = run(*by_files, "-o", "-")
+        good = run("--stdin-bytes", lengths, *piped, "-o", "-", stdin=whole)
+        check(f"{name}: as from files", good.returncode == want.returncode in (0, 6) and good.stdout == want.stdout and good.stdout.startswith(b"%PDF"), (good.stderr, want.stderr))
+        for what, data in (("a byte less", whole[:-1]), ("a byte more", whole + b"x"), ("the first alone", sent[0] if len(sent) > 1 else b""), ("half of the first", sent[0][:len(sent[0]) // 2])):
+            (WORK / "out.pdf").write_bytes(b"old")
+            r = run("--stdin-bytes", lengths, *piped, "-o", "out.pdf", "--force", stdin=data)
+            check(f"{name}: {what}", r.returncode == 3 and (WORK / "out.pdf").read_bytes() == b"old" and b"standard input" in r.stderr and b"Atall" not in r.stderr, r)
+    want = run("pii", "a.pdf", "--text-file", "names.txt", "--json")
+    good = run("--stdin-bytes", f"{len(names)},{len(plain)}", "pii", "-", "--text-file", "-", "--json", stdin=names + plain)
+    check("pii: a list and the file", good.returncode == want.returncode and json.loads(good.stdout)["not_found"] == json.loads(want.stdout)["not_found"] == [1, 2], (good, want))
+    r = run("--stdin-bytes", f"{len(names)},{len(plain)}", "pii", "-", "--text-file", "-", stdin=names[:9])
+    check("pii: a part of a list", r.returncode == 3 and not r.stdout, r)
+    for args in (["redact", "-", "--text-file", "-", "-o", "no.pdf"], ["--stdin-bytes", "5", "redact", "-", "--text-file", "-", "-o", "no.pdf"], ["--stdin-bytes", "5,5,5", "redact", "-", "--text-file", "-", "-o", "no.pdf"], ["--stdin-bytes", "5,", "text", "-"], ["--stdin-bytes", "5,5", "text", "-"]):
+        r = run(*args, stdin=names + plain)
+        check(f"usage {args}", r.returncode in (2, 3) and not r.stdout and not (WORK / "no.pdf").exists(), r)
+    # a file that a person has to look at first goes to a place of its own
+    two = (ROOT / "tests" / "cases" / "A8-two-pages.pdf").read_bytes()
+    (WORK / "two.pdf").write_bytes(two)
+    (WORK / "drafts").mkdir(exist_ok=True)
+    left, good = ["redact", "two.pdf", "--text", "Ann Members"], ["redact", "a.pdf", "--text", "Nobody Atall"]
+    want, clean = run(*left, "-o", "-"), run(*good, "-o", "-")
+    check("a draft: the files to try it with", want.returncode == 6 and clean.returncode == 0, (want.stderr, clean.stderr))
+    for old in (None, b"old"):
+        for place in ("drafts/d.pdf", "-"):
+            for name in ("out.pdf", "drafts/d.pdf"):
+                (WORK / name).unlink(missing_ok=True)
+            if old:
+                (WORK / "out.pdf").write_bytes(old)
+            r = run(*left, "-o", "out.pdf", "--draft", place, "--json", *(["--force"] if old else []))
+            j = json.loads(r.stderr.split(b"\n")[-2] if place == "-" else r.stdout)
+            made = r.stdout if place == "-" else (WORK / place).read_bytes()
+            there = (WORK / "out.pdf").read_bytes() if (WORK / "out.pdf").exists() else None
+            check(f"a draft to {place}, before {old}", r.returncode == 6 and made == want.stdout and there == old and j["output"] == place and j["draft"] is True and j["bytes"] == len(made), (r.stderr, there))
+            r = run(*good, "-o", "out.pdf", "--draft", place, "--json", "--force")
+            check(f"no draft to {place}", r.returncode == 0 and (WORK / "out.pdf").read_bytes() == clean.stdout and "draft" not in json.loads(r.stdout), r)
+    check("no other file is left by drafts", not list((WORK / "drafts").iterdir()) and not list(WORK.glob(".pdfblood*")), list(WORK.glob(".pdfblood*")))
+    (WORK / "drafts/d.pdf").write_bytes(b"old")
+    r = run(*left, "-o", "-", "--draft", "drafts/d.pdf")
+    check("a draft that is there already", r.returncode == 1 and b"exists" in r.stderr and not r.stdout, r)
+    r = run(*left, "-o", "-", "--draft", "drafts/d.pdf", "--force")
+    check("a draft beside standard output", r.returncode == 6 and b"%PDF" not in r.stdout and b"a draft" in r.stdout and (WORK / "drafts/d.pdf").read_bytes() == want.stdout, r)
+    (WORK / "out.pdf").unlink(missing_ok=True)
+    same = ["out.pdf", "./out.pdf", "drafts/../out.pdf", "two.pdf"]
+    if os.name != "nt":
+        for link, to in (("here", "."), ("paper.pdf", "two.pdf")):
+            (WORK / link).unlink(missing_ok=True)
+            (WORK / link).symlink_to(to)
+        same += ["here/out.pdf", "paper.pdf"]
+    for place in same:
+        r = run(*left, "-o", "out.pdf", "--draft", place, "--force")
+        check(f"a draft to the same place: {place}", r.returncode == 2 and not (WORK / "out.pdf").exists() and (WORK / "two.pdf").read_bytes() == two, r)
+    for args in (["-o", "-", "--draft", "-"], ["--dry-run", "--draft", "d.pdf"], ["-o", "x.pdf", "--draft"], ["-o", "x.pdf", "--draft", "a", "--draft", "b"], ["-o", "x.pdf", "--draft", "drafts"]):
+        r = run(*left, *args)
+        check(f"usage {args}", r.returncode == 2 and not r.stdout and not (WORK / "x.pdf").exists(), r)
+    # a library says that it waits: when it is gone, so is what it has started, and there is no file. Without the word a file is wanted whoever listens
+    # some seconds of work: a page with much text
+    words = b"BT /F 9 Tf " + b"".join(b"1 0 0 1 %d %d Tm (word %d) Tj " % (i % 500, i % 700, i * 7919) for i in range(900_000)) + b"ET"
+    many = document([b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>", b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Contents 4 0 R>>", b"<</Length %d>>stream\n%s\nendstream" % (len(words), words)])
+    (WORK / "many.pdf").write_bytes(many)
+    for word, there in (({"PDFBLOOD_ATTENDED": "1"}, False), ({}, True)):
+        (WORK / "out.pdf").unlink(missing_ok=True)
+        p = subprocess.Popen([BIN, "compress", "many.pdf", "--for", "archive", "-o", "out.pdf", "--json"], cwd=WORK, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={**os.environ, **word})
+        p.stdout.close()
+        p.wait(60)
+        check(f"nobody listens any more, {word}", (WORK / "out.pdf").exists() == there and not list(WORK.glob(".pdfblood*")), p.returncode)
     # the report beside a PDF that goes to standard output
     r = run("compress", "a.pdf", "-o", "-", "--json")
     j = json.loads(r.stderr)

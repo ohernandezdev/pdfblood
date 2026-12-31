@@ -11,6 +11,8 @@ pub enum Due {
     Open,
     /// So many bytes, not counting lines with passwords before them.
     Bytes { count: u64 },
+    /// Several things one behind the other, each with so many bytes. `PartedInput` tells them apart.
+    Parts { sizes: Vec<u64> },
     /// Whatever comes before this word, which is not part of it: for who does not know the length beforehand.
     Word { word: Vec<u8> },
 }
@@ -29,14 +31,18 @@ pub fn due_of(mut args: Vec<std.bytes.Bytes>) -> Due fails { PdfError } {
             fail usage_hint("--stdin-bytes takes a number and --stdin-end a word; one of them, before the command", Step.Next { args: "--help" })
         }
         if count {
-            let n: u64 = 0
+            let sizes: Vec<u64> = [0]
             for b in value {
-                if !is_digit(b) || n > 1_000_000_000_000 {
-                    fail usage_hint("--stdin-bytes takes the number of bytes that will come", Step.Next { args: "--help" })
+                let last = sizes.len() - 1
+                if b == ',' && sizes.len() < 3 {
+                    sizes.push(0)
+                } else if is_digit(b) && sizes[last] <= 1_000_000_000_000 {
+                    sizes[last] = sizes[last] * 10 + (b - '0').to_u64()
+                } else {
+                    fail usage_hint("--stdin-bytes takes the number of bytes that will come, or with commas those of a list of texts, of finds and of the file, as far as they come from there", Step.Next { args: "--help" })
                 }
-                n = n * 10 + (b - '0').to_u64()
             }
-            due = .Bytes { count: n }
+            due = if sizes.len() > 1 { .Parts { sizes } } else { .Bytes { count: sizes[0] } }
         } else {
             due = .Word { word: value }
         }
@@ -53,6 +59,8 @@ pub fn due_of(mut args: Vec<std.bytes.Bytes>) -> Due fails { PdfError } {
 pub fn Due.check(due: Due, mut data: std.bytes.Bytes) -> Option<PdfError> {
     match due {
         .Open => .None
+        // seen to while it is read
+        .Parts { .. } => .None
         .Bytes { count } => if data.len() == count {
             .None
         } else if data.len() < count {
@@ -76,6 +84,43 @@ pub fn Due.check(due: Due, mut data: std.bytes.Bytes) -> Option<PdfError> {
             .None
         }
     }
+}
+
+/// What reading from standard input fails with when a part of it is short, or something comes behind the last.
+const PART_SHORT: i32 = 9001
+const PARTS_OVER: i32 = 9002
+
+/// Standard input that holds several things: each ends where the next one begins, so that whoever reads one gets the end of a file there.
+layer PartedInput(sizes: Vec<u64>): std.sys.Stdio needs { std.sys.Stdio } {
+    /// Which part is read, and how much of it was.
+    let part: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let read: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+
+    fn read_in(mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let k = part.load(.SeqCst)
+        if k >= sizes.len() {
+            return 0
+        }
+        let left = sizes[k] - read.load(.SeqCst)
+        if left == 0 {
+            part.store(k + 1, .SeqCst)
+            read.store(0, .SeqCst)
+            if k + 1 == sizes.len() {
+                let more = std.bytes.Bytes.new()
+                if std.sys.Stdio.read_in_max(mut more, 1)? > 0 {
+                    fail std.sys.IoError { kind: .Other { code: PARTS_OVER }, path: "" }
+                }
+            }
+            return 0
+        }
+        let n = std.sys.Stdio.read_in_max(mut into, std.num.min(left, 1_048_576))?
+        if n == 0 {
+            fail std.sys.IoError { kind: .Other { code: PART_SHORT }, path: "" }
+        }
+        let _ = read.fetch_add(n, .SeqCst)
+        n
+    }
+    ..
 }
 
 pub struct Input {
@@ -248,6 +293,12 @@ priv fn list_directory(path: std.path.OsPath, recursive: bool, depth: u64, mut o
 /// Why a file cannot be read. `named` when the message starts with its name already.
 pub fn unreadable(input: Input, kind: std.sys.IoKind, named: bool) -> PdfError needs { std.sys.Fs } {
     if input.stdin {
+        if kind is .Other { code } && code == PART_SHORT {
+            return PdfError.new(.IoError, "standard input ended before all of it had come: whoever sent it was ended or has failed, and a part is not taken for the whole")
+        }
+        if kind is .Other { code } && code == PARTS_OVER {
+            return PdfError.new(.IoError, "more bytes than were announced came through standard input")
+        }
         return PdfError.new(.IoError, "cannot read standard input")
     }
     let it: str = if named { "" } else { " \"${input.name}\"" }

@@ -96,7 +96,7 @@ pdfblood attachments FILE... [-o DIR] [--force] [--json]
 pdfblood pii      FILE... [--profile hipaa|court|all] [--types LIST] [--text WORDS]... [--text-file FILE] [--no-heading] [--sure LEVEL] [--strict] [--show] [--pages SPEC] [--json|--jsonl]
 pdfblood form     FILE [--json]
 pdfblood form     FILE [--set NAME=VALUE]... [--fill DATA.json] [--font FILE.ttf] [--flatten] -o OUT [--force] [--json]
-pdfblood redact   FILE [--text WORDS]... [--text-file FILE] [--no-heading] [--profile hipaa|court|all] [--types LIST] [--sure LEVEL] [--strict] [--from FINDS.json] [--area PAGE:BOX]... [--mark black|label|WORD] [--keep-last N] [--keep-places] -o OUT|--dry-run [--force] [--json]
+pdfblood redact   FILE [--text WORDS]... [--text-file FILE] [--no-heading] [--profile hipaa|court|all] [--types LIST] [--sure LEVEL] [--strict] [--from FINDS.json] [--area PAGE:BOX]... [--mark black|label|WORD] [--keep-last N] [--keep-places] -o OUT|--dry-run [--draft FILE] [--force] [--json]
 pdfblood merge    FILE [--pages SPEC] FILE [--pages SPEC]... -o OUT [--force] [--json]
 pdfblood split    FILE -o DIR [--every N|--ranges SPEC|--bookmarks] [--pages SPEC] [--force] [--json]
 pdfblood rotate   FILE --by 90|180|270 [--pages SPEC] -o OUT [--force] [--json]
@@ -114,7 +114,8 @@ pdfblood --licenses | --version | --help
   to directories are not followed (which is said).
 - **A pipe ends in the same way when all of a file was sent and when its sender was ended in the middle.** pdfblood cannot tell the two apart by itself: it takes the part for a damaged file, and with `--force` what
   it makes of it takes the place of an older file. Who sends a file can say what is to come, before the command: `pdfblood --stdin-bytes 10394130 rotate - --by 90 -o out.pdf` takes exactly so many bytes (lines with
-  [passwords](#encrypt-decrypt) before them do not count). When the length is not known beforehand, `--stdin-end WORD` waits for a word behind the file, which is not part of it. Choose one that no PDF holds, and not `%%EOF`:
+  [passwords](#encrypt-decrypt) before them do not count). Several things can come one behind the other, each with its length: first the list of `--text-file -`, then that of `--from -`, then the PDF, as in
+  `cat names.txt chart.pdf | pdfblood --stdin-bytes 412,88213 redact - --text-file - -o clean.pdf`. If less or more comes than they say together, nothing is written. When the length is not known beforehand, `--stdin-end WORD` waits for a word behind the file, which is not part of it. Choose one that no PDF holds, and not `%%EOF`:
   `(curl -f https://example.com/a.pdf && echo all-of-it) | pdfblood --stdin-end all-of-it rotate - --by 90 -o out.pdf`. If less or more comes, or no such word, the status is 3 and nothing is written.
   The libraries for [Node.js](node.md) and [Python](python.md) always say the length. A version of pdfblood that does not know these options refuses the command.
 - In output and messages, control characters and bytes that are not UTF-8 in a file name are written `\xHH`, and a
@@ -126,6 +127,8 @@ pdfblood --licenses | --version | --help
   `--max-memory` that leaves some 50 MB below it. More in [robustness.md](robustness.md).
 - `SPEC` is `1,3-5,8-`; `z` or `end` is the last page. `BOX` is `x0,top,x1,bottom` in output coordinates.
 - `--set` takes pdfplumber's setting names (`x_tolerance`, `snap_tolerance`, `vertical_strategy`, `text_layout`, ...).
+- With `PDFBLOOD_ATTENDED=1` in the environment pdfblood ends as soon as nobody reads its standard output any more, also when it writes to a file, and takes away what is not complete. A program that starts it and
+  waits for it sets this, as the libraries do; without it a file is made whoever listens.
 - A password is read from the environment variable `PDFBLOOD_PASSWORD`. `compress`, `encrypt` and `decrypt` also take
   `--password-file`, or ask for it on a terminal. No command takes one as an argument, which other programs can see.
 
@@ -837,6 +840,7 @@ pdfblood redact chart.pdf --from finds.json -o clean.pdf
 | `--mark black`, `label` or a word | black (default), the kind such as `[SSN]`, or your word in all of them |
 | `--keep-last N` | 1 to 4 figures or letters at the end of each text stay |
 | `--keep-places` | nothing else on the page moves; see below |
+| `--draft FILE` | where the new file goes when a person has to look at it first, with the status 6. Then nothing is made at `-o`, and an older file there stays. `-` is standard output, with the report of `--json` on standard error. Another place than `-o` and the source; `--force` holds for both. In `--json`, `output` is then this file, beside `"draft":true` |
 | `--dry-run` | says what would go, and writes nothing |
 
 <a id="writings"></a>**What is found in which writing.** Whatever is told ends with the status 6, and the message names the page and the line of the list.
@@ -1003,7 +1007,7 @@ So a warning that a width stands in the file can be trusted, and that there is n
 {"why":"alone","kind":"error","code":"unsupported_feature","page":null,"in":"bookmark","texts":[2],"words":[{"text":2,"from":5,"to":8}],"places":[4],"count":1,"text":"the surname of a name to remove still stands alone in 1 place, in bookmarks: ..."}
 ```
 
-`kind` is `error` or `warning`, and `code` that of the error, null for a warning. `page` counts from 1 and is null outside the pages; `in` says where it is: `page`, `bookmark`, `note`, `field`, `other` (titles, attachments, metadata, labels of pages, and what no page shows: the text that is said for some letters, a mask, a pattern, a hidden note) or `file` for the whole of it. `texts` are the numbers of the lines in the order given, never the texts themselves. `boxes` are x0, top, x1, bottom in points, where the places are known, 200 at most, and `count` says how many places there are. Beside the pages there is an entry for each line of the list and each kind of place, and `count` is that of its places there. `words` says which words of the line still stand there, as characters of the line without the blanks at its ends: `from` is counted from 0, and `to` is the first one behind the word, so that no text of the file comes back; of a day or a number in another writing it is the one that the line has. `places` are the numbers of the bookmarks, the notes or the fields, from 1: bookmarks from the top down with those below each, notes over all pages without the boxes of fields, and fields in the order of `pdfblood form`. In Python a word is `line.strip()[from:to]`; JavaScript needs `[...line.trim()].slice(from, to)`. `names` stands beside the number of a line with several names, such as `Jane Roe; Ann Vexmoor`, when only some of them are meant: 2 is the second. A key that is not known is left out. `text` is the sentence, which is the same for all the pages it names. `why` is one of these:
+`kind` is `error` or `warning`, and `code` that of the error, null for a warning. `page` counts from 1 and is null outside the pages; `in` says where it is: `page`, `bookmark`, `note`, `field`, `other` (titles, attachments, metadata, labels of pages, and what no page shows: the text that is said for some letters, a mask, a pattern, a hidden note) or `file` for the whole of it. `texts` are the numbers of the lines in the order given, never the texts themselves. `boxes` are x0, top, x1, bottom in points, where the places are known, 200 at most, and `count` says how many places there are. Beside the pages there is an entry for each line of the list and each kind of place, and `count` is that of its places there. `words` says which words of the line still stand there, as characters of the line without the blanks at its ends: `from` is counted from 0, and `to` is the first one behind the word, so that no text of the file comes back; of a day or a number in another writing it is the one that the line has. `places` are the numbers of the bookmarks, the notes or the fields, from 1: bookmarks from the top down with those below each, notes over all pages without the boxes of fields, and fields in the order of `pdfblood form`. In Python a word is `line.strip()[from:to]`; JavaScript needs `[...line.trim()].slice(from, to)`. In the results of the libraries both count in the text as it was given: `text.slice(from, to)`. `names` stands beside the number of a line with several names, such as `Jane Roe; Ann Vexmoor`, when only some of them are meant: 2 is the second. A key that is not known is left out. `text` is the sentence, which is the same for all the pages it names. `why` is one of these:
 
 | `why` | What a person has to look at |
 |---|---|
