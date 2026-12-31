@@ -35,8 +35,9 @@ for name, data in {"linux-x64/pdfblood": elf(62), "linux-arm64/pdfblood": elf(18
     path = pathlib.Path(sys.argv[1], name)
     path.parent.mkdir(parents=True)
     path.write_bytes(data + b"\0 pdfblood 9.9.9 " + name.encode())
-# no functions, one page of memory, where the stack begins, and the version in a section of its own
-module = b"\0asm\1\0\0\0" + b"\1\1\0" + b"\5\3\1\0\1" + b"\6\x09\1\x7f\1\x41\x80\x80\x80\2\x0b" + b"\x0b\x0c\1\1\x09 9.9.9  \0"
+# no functions but the four that the module asks for, one page of memory, where the stack begins, and the version in the data
+asked = b"".join(b"\3env" + bytes([len(name)]) + name + b"\0\0" for name in (b"pdfblood_host_given", b"pdfblood_host_read", b"pdfblood_host_size", b"pdfblood_host_write"))
+module = b"\0asm\1\0\0\0" + b"\1\4\1\x60\0\0" + b"\2" + bytes([len(asked) + 1]) + b"\4" + asked + b"\5\3\1\0\1" + b"\6\x09\1\x7f\1\x41\x80\x80\x80\2\x0b" + b"\x0b\x0c\1\1\x09 9.9.9  \0"
 path = pathlib.Path(sys.argv[1], "wasm", "pdfblood.wasm")
 path.parent.mkdir()
 path.write_bytes(module)

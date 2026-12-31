@@ -225,19 +225,34 @@ priv fn add_line(mut out: Vec<u8>, from: u64, line: [u8]) {
 
 // ---- What a line says ----
 
+/// Whether a text begins with a word and not with a part of a formula: `The`, `A test`, `without`, but not `log(x)`, `pr` or `G(0)`.
+priv fn opens_with_word(t: [u8]) -> bool {
+    let n: u64 = 0
+    while n < t.len() && (is_letter(t[n]) || t[n] >= 0x80 && t[n] != 0xe2 && t[n] < 0xf0) {
+        n += 1
+    }
+    let large = n > 0 && (t[0] >= 'A' && t[0] <= 'Z' || t[0] == 0xc3 && n > 1 && t[1] < 0xa0)
+    n > 3 || large && n > 1 || n == 1 && (t[0] == 'A' || t[0] == 'I') && t.len() > 2 && t[1] == ' ' && is_letter(t[2])
+}
+
 /// The length of the list marker a line starts with, and whether it is numbered.
 pub fn list_marker(t: [u8]) -> Option<(u64, bool)> {
     let n = t.len()
     if n == 0 {
         return .None
     }
-    // bullet characters: • ◦ ▪ ‣ ● ○ ■ □ ➢ ►, the private-use bullets of symbol fonts, and - * · –
+    // bullet characters: • ◦ ▪ ▫ ‣ ● ○ ■ □ ◆ ◇ ◼ ◾ ➢ ➤ ► ∙ ⋅, the private-use bullets of symbol fonts, and - * · –
     if t[0] == 0xe2 && n >= 3 {
-        if (t[1] == 0x80 && (t[2] == 0xa2 || t[2] == 0xa3)) || (t[1] == 0x97 && (t[2] == 0xa6 || t[2] == 0x8f || t[2] == 0x8b)) || (t[1] == 0x96 && (t[2] == 0xaa || t[2] == 0xa0 || t[2] == 0xa1 || t[2] == 0xba || t[2] == 0xb6)) || (t[1] == 0x9e && t[2] == 0xa2) {
+        if (t[1] == 0x80 && (t[2] == 0xa2 || t[2] == 0xa3)) || (t[1] == 0x97 && (t[2] == 0xa6 || t[2] == 0x8f || t[2] == 0x8b)) || (t[1] == 0x96 && (t[2] == 0xaa || t[2] == 0xab || t[2] == 0xa0 || t[2] == 0xa1 || t[2] == 0xba || t[2] == 0xb6)) || (t[1] == 0x9e && t[2] == 0xa2) {
             return .Some((3, false))
         }
-        // a dash and a blank
-        if t[1] == 0x80 && (t[2] == 0x93 || t[2] == 0x94) && n > 4 && t[3] == ' ' {
+        // others, set off by a blank
+        if n > 4 && t[3] == ' ' && (t[1] == 0x97 && (t[2] == 0x86 || t[2] == 0x87 || t[2] == 0xbc || t[2] == 0xbe) || t[1] == 0x9e && t[2] == 0xa4 || t[1] == 0x88 && t[2] == 0x99 || t[1] == 0x8b && t[2] == 0x85) && !std.bytes.eq(t[0..3], t[n - 3..n]) {
+            // `◆ Complete section A ◆` is an ornament on both sides
+            return .Some((3, false))
+        }
+        // a dash and a blank: ‐ ‑ ‒ – — ― ⁃; a minus sign before a word, as formulas go on with one too
+        if n > 4 && t[3] == ' ' && (t[1] == 0x80 && t[2] >= 0x90 && t[2] <= 0x95 || t[1] == 0x81 && t[2] == 0x83 || t[1] == 0x88 && t[2] == 0x92 && opens_with_word(t[4..])) {
             return .Some((3, false))
         }
     }

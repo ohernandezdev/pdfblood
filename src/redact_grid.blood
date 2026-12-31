@@ -1,0 +1,220 @@
+// Boxes of a page by where they lie. A page can have ten thousand marks and as many letters beside each other: to compare each with each takes minutes.
+namespace pdfblood
+
+/// The cells in which boxes are kept, in points, and in how many of them one can be before it is asked each time.
+const GRID_WIDE: f64 = 48.0
+const GRID_HIGH: f64 = 12.0
+const MOST_GRID_CELLS: f64 = 400.0
+
+pub struct BoxGrid {
+    boxes: Vec<Box4> = []
+    cells: Map<u64, Vec<u32>> = []
+    /// Those that are in too many cells, or nowhere.
+    large: Vec<u32> = []
+}
+
+@inline
+priv fn grid_cell(x: f64, y: f64) -> u64 {
+    (x + 1048576.0).to_u64() << 32 | (y + 1048576.0).to_u64()
+}
+
+/// The cells that a box touches, as columns and rows from the first to the last; none for one that is in too many.
+priv fn cells_of_box(b: Box4) -> Option<(f64, f64, f64, f64)> {
+    let (x0, y0, x1, y1) = (std.f64.floor(b.x0 / GRID_WIDE), std.f64.floor(b.y0 / GRID_HIGH), std.f64.floor(b.x1 / GRID_WIDE), std.f64.floor(b.y1 / GRID_HIGH))
+    if x0 > -1000000.0 && y0 > -1000000.0 && x1 < 1000000.0 && y1 < 1000000.0 && x1 >= x0 && y1 >= y0 && (x1 - x0 + 1.0) * (y1 - y0 + 1.0) <= MOST_GRID_CELLS { .Some((x0, y0, x1, y1)) } else { .None }
+}
+
+@inline(never)
+pub fn BoxGrid.new(boxes: Vec<Box4>) -> BoxGrid {
+    let g = BoxGrid { boxes: boxes.clone() }
+    for i in 0..boxes.len() {
+        let .Some(c) = cells_of_box(boxes[i]) else {
+            g.large.push(i.to_u32())
+            continue
+        }
+        let y = c.1
+        while y <= c.3 {
+            let x = c.0
+            while x <= c.2 {
+                let key = grid_cell(x, y)
+                let list = g.cells.remove(key) ?? []
+                list.push(i.to_u32())
+                g.cells.insert(key, list)
+                x += 1.0
+            }
+            y += 1.0
+        }
+    }
+    g
+}
+
+/// Whether one of those that can touch a box, with its edges, is what `asked` says. It is asked of others too, and of some more than once.
+@inline(never)
+pub fn BoxGrid.any_near(g: BoxGrid, b: Box4, asked: (Box4) -> bool) -> bool {
+    let .Some(c) = cells_of_box(b) else {
+        for one in g.boxes {
+            if asked(one) {
+                return true
+            }
+        }
+        return false
+    }
+    for i in g.large {
+        if asked(g.boxes[i.to_u64()]) {
+            return true
+        }
+    }
+    let y = c.1
+    while y <= c.3 {
+        let x = c.0
+        while x <= c.2 {
+            if g.cells.get_view(grid_cell(x, y)) is .Some(list) {
+                for i in list {
+                    if asked(g.boxes[i.to_u64()]) {
+                        return true
+                    }
+                }
+            }
+            x += 1.0
+        }
+        y += 1.0
+    }
+    false
+}
+
+/// The numbers of the shapes of a page by their left sides, their right sides and their tops.
+pub struct ShapeEdges {
+    by_left: Vec<u32> = []
+    by_right: Vec<u32> = []
+    by_top: Vec<u32> = []
+    /// Shapes and characters by the height of their middles.
+    by_middle: Vec<u32> = []
+    letters: Vec<u32> = []
+    sorted: bool = false
+}
+
+pub const SIDE_LEFT: u8 = 0
+pub const SIDE_RIGHT: u8 = 1
+pub const SIDE_TOP: u8 = 2
+
+@inline
+priv fn side_of(s: Shape, side: u8) -> f64 {
+    if side == SIDE_LEFT { s.x0 } else if side == SIDE_RIGHT { s.x1 } else { s.top }
+}
+
+@inline(never)
+pub fn PageContent.sort_edges(mut page: PageContent) {
+    let n = page.shapes.len()
+    if page.edges.sorted && page.edges.by_top.len() == n && page.edges.letters.len() == page.chars.len() {
+        return
+    }
+    let shapes = page.shapes.view_of()
+    let left = sorted_order(n, { a, b => shapes[a].x0 > shapes[b].x0 }).map { i => i.to_u32() }
+    let right = sorted_order(n, { a, b => shapes[a].x1 > shapes[b].x1 }).map { i => i.to_u32() }
+    let top = sorted_order(n, { a, b => shapes[a].top > shapes[b].top }).map { i => i.to_u32() }
+    let middle = sorted_order(n, { a, b => shapes[a].top + shapes[a].bottom > shapes[b].top + shapes[b].bottom }).map { i => i.to_u32() }
+    let chars = page.chars.view_of()
+    let letters = sorted_order(chars.len(), { a, b => chars[a].top + chars[a].bottom > chars[b].top + chars[b].bottom }).map { i => i.to_u32() }
+    page.edges = ShapeEdges { by_left: left, by_right: right, by_top: top, by_middle: middle, letters, sorted: true }
+}
+
+priv fn shapes_by(page: PageContent, side: u8) -> [u32] from { page } {
+    if side == SIDE_LEFT { page.edges.by_left.view_of() } else if side == SIDE_RIGHT { page.edges.by_right.view_of() } else { page.edges.by_top.view_of() }
+}
+
+/// Where in an order the shapes with an edge at a place or behind it begin.
+priv fn first_edge(page: PageContent, order: [u32], side: u8, at: f64) -> u64 {
+    let (low, high) = (0u64, order.len())
+    while low < high {
+        let m = (low + high) / 2
+        if side_of(page.shapes[order[m].to_u64()], side) < at {
+            low = m + 1
+        } else {
+            high = m
+        }
+    }
+    low
+}
+
+/// Where in an order by height what has its middle at `y` or below it begins.
+priv fn first_middle(page: PageContent, letters: bool, y: f64) -> u64 {
+    let order: [u32] = if letters { page.edges.letters.view_of() } else { page.edges.by_middle.view_of() }
+    let (low, high) = (0u64, order.len())
+    while low < high {
+        let m = (low + high) / 2
+        let i = order[m].to_u64()
+        let middle = if letters { (page.chars[i].top + page.chars[i].bottom) * 0.5 } else { (page.shapes[i].top + page.shapes[i].bottom) * 0.5 }
+        if middle < y {
+            low = m + 1
+        } else {
+            high = m
+        }
+    }
+    low
+}
+
+/// How many shapes and characters have their middle between two heights.
+@inline(never)
+pub fn PageContent.count_middles(page: PageContent, y0: f64, y1: f64) -> u64 {
+    if !page.edges.sorted {
+        return page.shapes.len() + page.chars.len()
+    }
+    first_middle(page, true, y1) - std.num.min(first_middle(page, true, y0), first_middle(page, true, y1)) + first_middle(page, false, y1) - std.num.min(first_middle(page, false, y0), first_middle(page, false, y1))
+}
+
+/// Calls `each` with the shapes, or the characters, that have their middle between two heights, and perhaps with some others. Their order says nothing.
+@inline(never)
+pub fn PageContent.each_middle(page: PageContent, letters: bool, y0: f64, y1: f64, each: (u64) -> ()) {
+    if !page.edges.sorted {
+        for i in 0..(if letters { page.chars.len() } else { page.shapes.len() }) {
+            each(i)
+        }
+        return
+    }
+    let order: [u32] = if letters { page.edges.letters.view_of() } else { page.edges.by_middle.view_of() }
+    for k in first_middle(page, letters, y0 - 0.001)..first_middle(page, letters, y1 + 0.001) {
+        each(order[k].to_u64())
+    }
+}
+
+/// How many shapes have an edge nearer than `far` to a place, or about so many.
+@inline(never)
+pub fn PageContent.count_edges(page: PageContent, side: u8, at: f64, far: f64) -> u64 {
+    if page.edges.by_top.len() != page.shapes.len() {
+        return page.shapes.len()
+    }
+    let order = shapes_by(page, side)
+    first_edge(page, order, side, at + far + 0.001) - first_edge(page, order, side, at - far - 0.001)
+}
+
+/// Whether one of the shapes that have an edge no further than `far` from a place is what `asked` says. Who asks compares the edge himself.
+@inline(never)
+pub fn PageContent.any_edge(page: PageContent, side: u8, at: f64, far: f64, asked: (Shape) -> bool) -> bool {
+    if page.edges.by_top.len() != page.shapes.len() {
+        for s in page.shapes {
+            if asked(s) {
+                return true
+            }
+        }
+        return false
+    }
+    let order = shapes_by(page, side)
+    let k = first_edge(page, order, side, at - far - 0.001)
+    while k < order.len() {
+        let s = page.shapes[order[k].to_u64()]
+        if side_of(s, side) > at + far + 0.001 {
+            return false
+        }
+        if asked(s) {
+            return true
+        }
+        k += 1
+    }
+    false
+}
+
+/// The same for the left sides and the right ones.
+@inline(never)
+pub fn PageContent.any_side(page: PageContent, at: f64, far: f64, asked: (Shape) -> bool) -> bool {
+    page.any_edge(SIDE_LEFT, at, far) { s => asked(s) } || page.any_edge(SIDE_RIGHT, at, far) { s => asked(s) }
+}

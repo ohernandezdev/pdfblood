@@ -800,6 +800,7 @@ def main() -> None:
         ("Arimo and Noto Sans Symbols 2 (SIL Open Font License 1.1)", (ROOT / "third_party" / "fonts.txt").read_text()),
         ("Brotli: static dictionary and word transformations (RFC 7932, Simplified BSD License)", (ROOT / "third_party" / "brotli.txt").read_text()),
         ("WebP: probabilities and quantizer steps of VP8 (RFC 6386, 3-clause BSD License)", (ROOT / "third_party" / "webp.txt").read_text()),
+        ("Microsoft font tools: letters and vowel signs of India that make no syllable together (MIT License)", (ROOT / "third_party" / "indic.txt").read_text()),
         ("Unicode data: normalisation tables, character properties, variants of ideographs, radicals, and tables inside the Blood standard library (Unicode License V3)", unicode_license),
         ("WHATWG: named character references and character encodings (HTML and Encoding standards)", (ROOT / "third_party" / "whatwg.txt").read_text()),
         ("Names of people: United States Census Bureau and New York City", (ROOT / "third_party" / "census.txt").read_text()),

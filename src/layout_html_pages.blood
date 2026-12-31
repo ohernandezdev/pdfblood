@@ -113,7 +113,23 @@ pub enum Phase { Boxes, Floats, Lines }
 
 /// More pieces than this are not painted, a hundred for each of 50,000 pages: a hostile page could otherwise cut a million boxes
 /// over a million pages.
-priv const MOST_ITEMS: u64 = 5_000_000
+pub const MOST_ITEMS: u64 = 5_000_000
+
+/// So many a document may have however short it is. What it says itself makes a piece of a few bytes; only what comes again on every page, such as the edges of
+/// boxes around all of it, makes more: a hundred boxes around a line as high as 40,000 pages are 12 KB, and made a PDF of 200 MB in ten seconds.
+priv const LEAST_ITEMS: u64 = 500_000
+
+/// So many letters, or bytes of a margin box, take about as long as a piece.
+priv const LETTERS_A_PIECE: u64 = 128
+pub const MARGIN_A_PIECE: u64 = 32
+
+pub const TOO_MANY_PIECES: str = "the document has too many pieces for its size; the rest is left out"
+
+/// How much may be painted of a document with so many nodes and bytes of text.
+pub fn most_work(nodes: u64, text: u64) -> u64 {
+    // all of its text once is no part of the bound
+    std.num.min(LEAST_ITEMS + 64 * nodes + 16 * text, MOST_ITEMS) + text / LETTERS_A_PIECE
+}
 
 /// How far capital letters go above the line, and the ends of letters below it, in the size of the font: about the same in all fonts.
 priv const HIGH_LETTER: f64 = 0.74
@@ -134,6 +150,9 @@ pub struct PagePainter {
     /// Elements whose place is known already, and those that need one: a level from 1 to 6, or 7 for a target.
     spots: Vec<u8> = []
     full: bool = false
+    /// What was painted, in pieces, and how much may be: see `most_work`.
+    work: u64 = 0
+    most: u64 = MOST_ITEMS
     /// The page that fixed boxes are painted on now; -1 when places are on the strip.
     page: i64 = -1
     /// `Put.order` of what is painted now.
@@ -199,7 +218,7 @@ pub fn Layout.origin(mut l: Layout, mut p: PagePainter, s: Styles, page: u64) ->
 }
 
 /// Something goes on after the last page that there may be: the whole is refused then.
-priv fn Layout.is_last_page(mut l: Layout, page: u64) -> bool {
+pub fn Layout.is_last_page(mut l: Layout, page: u64) -> bool {
     if page + 1 < MOST_PAGES {
         return false
     }
@@ -214,7 +233,7 @@ pub fn Layout.page_of(mut l: Layout, mut p: PagePainter, s: Styles, at: Where, y
 
 /// The same for something from `y` to `end`: when all of it was pulled up over the start of that page, by a negative margin for
 /// instance, it is on the page before.
-priv fn Layout.page_from(mut l: Layout, mut p: PagePainter, s: Styles, at: Where, y: f64, end: f64) -> u64 {
+pub fn Layout.page_from(mut l: Layout, mut p: PagePainter, s: Styles, at: Where, y: f64, end: f64) -> u64 {
     let page = l.page_of(mut p, s, at, y)
     if p.page < 0 && page > 0 && page < l.sheets.len() && end <= l.sheets[page].top + CLOSE && end > 0.0 {
         return l.sheet_at(s, std.f64.max(y, 0.0))
@@ -224,8 +243,7 @@ priv fn Layout.page_from(mut l: Layout, mut p: PagePainter, s: Styles, at: Where
 
 /// Appends an item to a page, inside the clips and layers of `wrap`.
 pub fn PagePainter.put(mut p: PagePainter, page: u64, wrap: u32, item: Item) {
-    if p.puts.len() >= MOST_ITEMS {
-        p.full = true
+    if !p.spend(0) {
         return
     }
     let w = p.wraps[wrap.to_u64()]
@@ -236,7 +254,15 @@ pub fn PagePainter.put(mut p: PagePainter, page: u64, wrap: u32, item: Item) {
     if p.open[page] != wrap {
         p.turn(page, wrap)
     }
+    p.work += 1 + if item is .Text { from, to, .. } { (to - from).to_u64() / LETTERS_A_PIECE } else { 0 }
     p.puts.push(Put { page: page.to_u32(), item, order: p.order, shared: p.shared, aside: p.aside })
+}
+
+/// Counts work that makes no piece of its own; false when there was too much of it.
+pub fn PagePainter.spend(mut p: PagePainter, work: u64) -> bool {
+    p.work += work
+    p.full = p.full || p.work >= p.most
+    !p.full
 }
 
 /// Whether what is in the fragment `f`, which lies at `y`, is all in one piece and yet on more than one page.
@@ -275,6 +301,7 @@ priv fn Layout.put_over(mut l: Layout, mut p: PagePainter, s: Styles, at: Where,
 priv fn moved(item: Item, x: f32, y: f32) -> Item {
     match item {
         .Box { rect, style, node, open, whole, before } => Item.Box { rect: Rect { x: rect.x + x, y: rect.y + y, ..rect }, style, node, open, whole, before }
+        .Ground { rect, of, style, node, cell, open } => Item.Ground { rect: Rect { x: rect.x + x, y: rect.y + y, ..rect }, of: Rect { x: of.x + x, y: of.y + y, ..of }, style, node, cell, open }
         .Bullet { rect, shape, color, node } => Item.Bullet { rect: Rect { x: rect.x + x, y: rect.y + y, ..rect }, shape, color, node }
         .Line { x0, y0, x1, y1, width, style, color } => Item.Line { x0: x0 + x, y0: y0 + y, x1: x1 + x, y1: y1 + y, width, style, color }
         .Text { x: left, y: line, run, from, to, node } => Item.Text { x: left + x, y: line + y, run, from, to, node }
@@ -509,8 +536,7 @@ priv fn Layout.put_turned(l: Layout, mut p: PagePainter, s: Styles, g: Turned, t
         if g.from[k] > to || g.to[k] < to {
             continue
         }
-        if p.puts.len() >= MOST_ITEMS {
-            p.full = true
+        if !p.spend(1) {
             break
         }
         let i = g.items[k].to_u64() - start
@@ -522,7 +548,7 @@ priv fn Layout.put_turned(l: Layout, mut p: PagePainter, s: Styles, g: Turned, t
         }
         // read where it is seen first
         let again = g.from[k] != to || g.from[k] <= g.page && g.page <= g.to[k]
-        p.puts.push(Put { page: to, item: moved(put.item, x, y), aside: if again && put.item is .Text { .. } | .Image { .. } | .Svg { .. } | .Bullet { .. } | .Box { .. } { std.num.max(put.aside, ASIDE_AGAIN) } else { put.aside }, ..put })
+        p.puts.push(Put { page: to, item: moved(put.item, x, y), aside: if again && put.item is .Text { .. } | .Image { .. } | .Svg { .. } | .Bullet { .. } | .Box { .. } | .Ground { .. } { std.num.max(put.aside, ASIDE_AGAIN) } else { put.aside }, ..put })
     }
     // those that were open when the page was closed
     while depth > 0 {
@@ -546,6 +572,7 @@ priv fn Layout.ink_of(l: Layout, item: Item) -> (Rect, bool) {
         .Image { rect, .. } => (rect, true)
         .Svg { rect, .. } => (rect, true)
         .Box { rect, .. } => (rect, false)
+        .Ground { rect, .. } => (rect, false)
         .Bullet { rect, .. } => (rect, false)
         .Line { x0, y0, x1, y1, width, .. } => {
             let half = width / 2.0
@@ -677,7 +704,7 @@ priv fn Layout.wrap_of_words(l: Layout, mut p: PagePainter, s: Styles, c: Frag, 
 }
 
 /// A box with its edges on whole pixels, as browsers paint them: boxes that touch then show no seam.
-priv fn whole_rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
+pub fn whole_rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
     let x0 = std.f64.round(x)
     let y0 = std.f64.round(y)
     // something that is there does not disappear
@@ -1040,10 +1067,17 @@ pub fn Layout.paint_own(mut l: Layout, mut p: PagePainter, s: Styles, frag: Frag
     if box.kind == .Cell && text.hide_empty_cells && frag.count == 0 {
         return
     }
+    if box.kind == .Column && l.is_behind(frag.of) {
+        // it was painted behind the cells
+        return
+    }
     if box.edges != 0 || box.kind is .Row | .Group {
         // collapsed borders are painted as lines of the table; rows and groups have none of their own
         let ground = s.ground(st)
         if ground.color & 0xff == 0 && ground.layer_count == 0 && ground.shadow_count == 0 {
+            return
+        }
+        if box.kind is .Row | .Group && l.put_row_ground(mut p, s, frag, at, area) {
             return
         }
         l.put_box(mut p, s, at, area, box.style, box.node, if box.kind is .Row | .Group { SIDE_TOP | SIDE_RIGHT | SIDE_BOTTOM | SIDE_LEFT } else { SIDE_BARE | open })
@@ -1096,6 +1130,9 @@ pub fn Layout.paint_kids(mut l: Layout, mut p: PagePainter, s: Styles, frag: Fra
             return
         }
         here = l.inside(mut p, s, frag, at)
+        if box.kind == .Table && phase == .Boxes {
+            l.put_column_grounds(mut p, s, frag, here)
+        }
     }
     here.whole = at.whole || l.is_over(p, s, frag, at.y)
     if frag.kind == .Line && !here.whole {
@@ -1182,7 +1219,8 @@ pub fn Layout.paint_kids(mut l: Layout, mut p: PagePainter, s: Styles, frag: Fra
         }
     }
     if phase == .Boxes && frag.kind == .Box && l.boxes[frag.of.to_u64()].kind == .Table && l.boxes[frag.of.to_u64()].edges != 0 {
-        l.paint_edges(mut p, s, frag, Where { whole: here.whole, ..at })
+        // of a table that is broken between its rows the line over a row is on the page of the row, and on no other
+        l.paint_edges(mut p, s, frag, Where { whole: here.whole && frag.flags & FRAG_BROKEN == 0, ..at })
     }
 }
 
@@ -2337,7 +2375,7 @@ pub fn Layout.gather_pages(mut l: Layout, mut p: PagePainter, s: Styles, mut not
         let area = Rect { x: style.margin[LEFT], y: style.margin[TOP], w: style.width - style.margin[LEFT] - style.margin[RIGHT], h: style.height - style.margin[TOP] - style.margin[BOTTOM] }
         let width = if style.paper_width > 0.0 { style.paper_width } else { style.width }
         let height = if style.paper_height > 0.0 { style.paper_height } else { style.height }
-        l.out.pages.push(Page { width, height, from: starts[i * 3], to: starts[i * 3 + 3], area })
+        l.out.pages.push(Page { width, height, from: starts[i * 3], content: starts[i * 3 + 1], to: starts[i * 3 + 3], area })
     }
     if tagged {
         for i in 0..l.out.targets.len() {

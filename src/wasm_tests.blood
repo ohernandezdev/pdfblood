@@ -35,7 +35,7 @@ test "the module runs no command that its list does not name" {
     }
     // whoever adds one of these to the list has to take it away here, and to say how it is tested
     refused.sort()
-    assert std.text.join(refused, " ") == "attachments completions decrypt encrypt pii redact tag"
+    assert std.text.join(refused, " ") == "attachments completions decrypt encrypt"
 }
 
 test "the module runs what its list names, and refuses other options" {
@@ -61,6 +61,23 @@ test "the module runs what its list names, and refuses other options" {
             assert got.0 == exit_status(.UnsupportedFeature) && got.2 == 0
             assert got.1.contains("not part of the WebAssembly version") && !got.1.contains("secret")
         }
+    }
+}
+
+// that what they give is that of the program, byte for byte, is tested by npm/tests/wasm.mjs and npm/tests/compare.mjs --wasm
+test "redact in the module takes out what was named, and is no copy of the file" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, NoRandom, NoTerminal, std.tasks.PoolTasks, Processes } {
+        let content = "BT /F 12 Tf 10 50 Td (Jane Roe owes 7) Tj ET"
+        let page = "%PDF-1.4\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n3 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 99]/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>>>\nendobj\n4 0 obj\n<</Length ${content.len()}>>stream\n$content\nendstream\nendobj\n5 0 obj\n<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>\nendobj\ntrailer\n<</Size 6/Root 1 0 R>>\n%%EOF\n"
+        std.sys.Fs.write("note.pdf", std.bytes.of_str(page))?
+        let found = asked_here(["pii", "note.pdf", "--text", "Jane Roe"])
+        assert found.0 == 0 && found.2 == 0
+        assert std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()).contains("text")
+        let got = asked_here(["redact", "note.pdf", "--text", "Jane Roe", "-o", "/out/b.pdf"])
+        assert got.0 == 0 && got.2 == 1
+        let seen = asked_here(["text", "/out/b.pdf"])
+        let said = std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes())
+        assert seen.0 == 0 && said.contains("owes 7") && !said.contains("Jane") && !said.contains("Roe")
     }
 }
 

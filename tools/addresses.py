@@ -62,9 +62,39 @@ def problems(text: str, notices: bool = False) -> list[str]:
     return found
 
 
+# What npm writes when it notes the packages that our tests install: it names their projects and who pays for them, and nobody follows that from here.
+# By name, so that no other file is passed over
+LOCKS = {"npm/tests/packages-lock.json"}
+MAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+# a computer or a folder of somebody, or a name and a password before a host
+PRIVATE = re.compile(r"""//(?:[^/\s"@]*@|localhost\b|\[|(?:127|10)\.\d|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|[^/\s":]*\.(?:local|internal|lan|corp|home)\b)|\bfile:|/home/|/Users/|[A-Za-z]:\\\\""")
+
+
+def lock_problems(text: str) -> list[str]:
+    """What must not be in such a list either: our name with another owner, a package from elsewhere than npm, and what tells of a computer or a person."""
+    found = [*problems(text, notices=True), *(f"a private address, {m[0]}" for m in PRIVATE.finditer(text)), *(f"a mail address, {m[0]}" for m in MAIL.finditer(text))]
+    for name, package in json.loads(text)["packages"].items():
+        if name and not package.get("resolved", "").startswith("https://registry.npmjs.org/"):
+            found.append(f"{name} is from {package.get('resolved')}")
+    return found
+
+
 def package_problems(text: str) -> list[str]:
     package = json.loads(text)
     return [f"{key} is {package.get(key)!r}, not {value!r}" for key, value in PACKAGE.items() if package.get(key) != value]
+
+
+def wrong_in(name: str, data: bytes) -> list[str]:
+    """The wrong addresses of one file."""
+    if name in LOCKS:
+        return lock_problems(data.decode())
+    # a program holds the licences of others, and bytes that look like paths: only whole addresses count there
+    program = b"\0" in data[:1024]
+    text = data.decode("utf-8", "replace")
+    if program:
+        text = "\n".join(m[0] for m in HOSTED.finditer(text))
+    notices = program or "THIRD_PARTY" in name or name.startswith("third_party/") or name == "site/FONTS.md"
+    return problems(text, notices) + (package_problems(text) if name.endswith("package.json") else [])
 
 
 def self_test() -> None:
@@ -83,6 +113,17 @@ def self_test() -> None:
         assert problems(bad), bad
     assert problems("https://github.com/someone/pdfblood", notices=True) and not problems("https://github.com/someone/else", notices=True)
     assert package_problems("{}") and not package_problems(json.dumps(PACKAGE))
+    # the list of the packages of the tests may name the projects of others, and no other file may
+    package = {"resolved": "https://registry.npmjs.org/parser/-/parser-1.0.0.tgz", "funding": {"url": "https://github.com/sponsors/someone"}, "repository": "https://github.com/rival/parser"}
+    listed = lambda **more: json.dumps({"packages": {"": {}, "node_modules/parser": package | more}}).encode()  # noqa: E731
+    lock = next(iter(LOCKS))
+    assert not wrong_in(lock, listed()), wrong_in(lock, listed())
+    for other in ("README.md", "docs/node.md", "npm/README.md", "npm/package-lock.json", "npm/tests/other-lock.json", "npm/tests/test.mjs", f"python/{lock}", "skills/pdfblood/SKILL.md"):
+        assert wrong_in(other, listed()) and wrong_in(other, b"see https://github.com/rival/parser"), other
+    for bad in ("https://github.com/someone/pdfblood", "http://192.168.1.20/x.tgz", "https://someone:word@example.org/x", "http://build.internal/x", "file:../mine", "/home/someone/x", "C:\\Users\\someone", "someone@example.org"):
+        assert wrong_in(lock, listed(author=bad)), bad
+    for elsewhere in ("https://example.org/parser.tgz", "git+https://github.com/rival/parser.git"):
+        assert wrong_in(lock, listed(resolved=elsewhere)), elsewhere
 
 
 def main() -> None:
@@ -107,15 +148,7 @@ def main() -> None:
 
     wrong = []
     for name, data in files.items():
-        # a program holds the licences of others, and bytes that look like paths: only whole addresses count there
-        program = b"\0" in data[:1024]
-        text = data.decode("utf-8", "replace")
-        if program:
-            text = "\n".join(m[0] for m in HOSTED.finditer(text))
-        notices = program or "THIRD_PARTY" in name or name.startswith("third_party/") or name == "site/FONTS.md"
-        wrong += [f"{name}: {p}" for p in problems(text, notices)]
-        if name.endswith("package.json"):
-            wrong += [f"{name}: {p}" for p in package_problems(text)]
+        wrong += [f"{name}: {p}" for p in wrong_in(name, data)]
     if not re.search(rf"npx (-y )?skills add {REPOSITORY}\b", files["README.md"].decode()):
         wrong.append("README.md does not say how to add the skill")
     if wrong:

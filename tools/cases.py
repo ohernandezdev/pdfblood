@@ -416,6 +416,19 @@ def layout_model_cases() -> None:
     check("M19 no listing", not any("```" in b for b in out), out)
     out = "\n".join(blocks("M20-typed-columns"))
     check("M20 a remark stays beside its line", all(re.search(rf"load r{i}, .*; remark{i} says", out) for i in range(12)), out)
+    code, out, _ = run("M21-touching-strings", "text")
+    want = ["days during", "Test and", "substantial amount", "within ninety calendar", "days during", "Wavering", "Heading", "cafés here", "one register of all"] + ["If you only owe the tax"] * 3 + ["the Service Mr. Lee", "a_long_Touring_car", "the smaller of two", "Do not include the meals and entertainment of others in the amount on line three of the worksheet",
+        "If you were a full-year resident, go to line two of the form", "the lower of line one or the smaller of line two",
+        "this applies only if both of them were residents", "in all 1,395 and 1,395 20"]
+    check("M21 a stroke breaks no word", "Lukasz" in out.replace("\u00b7", ""), out)
+    _, below, _ = run("M22-beside-cells", "text")
+    check("M22 a word that the next one covers keeps its place", "If you were a part-year resident, skip line seven" in below, below)
+    check("M22 a text over another one does not change places with it", 0 <= below.find("Do not") < below.find("include"), below)
+    check("M22 also in Markdown", "were a **part-year resident,** skip" in run("M22-beside-cells", "markdown")[1], run("M22-beside-cells", "markdown")[1])
+    # with a third string on the same spot nothing says which goes on with which, but each stays whole
+    layered = [x for x in out.strip().split("\n") if "meals, " in x or "did not" in x]
+    check("M21 three strings on one spot", any("meals, lodging, etc., that" in x for x in layered) and any("did not" in x for x in layered) and "overnight travel" in out, layered)
+    check("M21 strings stay whole", code == 0 and [x for x in out.strip().split("\n") if "ukasz" not in x and x not in layered] == want, out)
     in_order("M16", blocks("M16-shadow"), ["# Spring Newsletter", "Once "])
     check("M16 once", "".join(blocks("M16-shadow")).count("Newsletter") == 1, "")
     in_order("M14", blocks("M14-numbered-notes"), [f"{n} Note{n} " for n in range(1, 16)])
@@ -552,8 +565,52 @@ def found_table_cases() -> None:
         code, out, _ = run("A28-bare", "tables", "--json", "--strategy", "text", "--pages", str(n))
         check(f"A28 text strategy, {what}", not json.loads(out)["pages"][0]["tables"], out)
     found("A29-notes", [["White ale 33 cl", "45,00 kr."], ["Dry beer 33 cl", "45,00 kr."], ["Light, a classic of its kind", ""], ["Rice beer 33 cl", "45,00 kr."], ["Rice beer brewed with green the", ""], ["Malt beer 33 cl", "45,00 kr."], ["Cold beer after an old recipe, on malt", ""], ["Red ale 33 cl", "45,00 kr."], ["Japanese beer with a fresh and most obliging scent of hop and lime", ""], ["Black beer 65 cl", "65,00 kr."]])
+    found("A30-words", [["Material", "Landfill", "Recycling"], ["Green waste", "Yes", "Yes"], ["Scrap metal", "No", "Yes"], ["Old tires", "No", "Yes"], ["Manure", "Yes", "No"], ["Batteries", "No", "Yes"]], [["", "Appointed", "Ends"], ["David North (chair)", "01 May 2008", "30 April 2011"], ["Terry East", "01 September 2008", "31 August 2011"], ["Rose South", "01 September 2008", "31 August 2011"], ["Will West", "01 September 2008", "31 August 2011"], ["Chris Hill", "01 January 2009", "31 August 2011"]], [["Odor", "Not available."], ["Form", "Liquid."], ["Color", "Pale."], ["Flash point", "Not available."], ["Vapor pressure", "Not available."], ["Density", "Not available."], ["Viscosity", "Not available."], ["Solubility", "Not available."]], [["Streets", "Least", "Most"], ["Mews", "1: 1.15", "1: 1"], ["Usual ones", "1: 3", "1: 1.5"], ["Squares", "1: 6", "1: 4"]])
+    found("A31-drawn")
+    usual, best = [["Servers in", "2007", "2008"], ["Closets", "1,505", "1,580"], ["Rooms", "1,512", "1,586"]], [["Servers in", "2007", "2008"], ["Closets", "1,456", "1,439"], ["Rooms", "1,465", "1,472"]]
+    found("A32-parts-in-grid", [["Usual work", None, None], *usual, ["Best practice", None, None], *best], usual, best)
+    found("A33-halves", [[str(i + 1), str(100 + i), str(200 + i)] for i in range(9)], [[str(i + 10), str(109 + i), str(209 + i)] for i in range(7)], [[str(i + 1), str(40 + 3 * i), str(11 + i), str(95 - 7 * i)] for i in range(9)])
     found("A34-skewed", [["Month", "Paid", "Seen"], ["June", "222", "16"], ["July", "518", "48"]])
+    figures = [[f"{50 + 3 * i}.{i}", f"{48 + 4 * i}.{i}", f"{61 - 2 * i}.{i}"] for i in range(7)]
+    passage = "These rates were asked\nfor in all the towns of\nthe coast in the summer\nand do not hold for the\nislands, where they are\ntaken once a year only.\nSee the notes at the end"
+    code, out, _ = run("A35-half-drawn", "tables", "--json")
+    half = [p["tables"] for p in json.loads(out)["pages"]]
+    check("A35 labels beside their rows", half[0] == [[[t, *f] for t, f in zip(("Work of all ages", "Work, women", "Work, men", "Farms", "Building", "Trade", "Services"), figures)]], half[0])
+    check("A35 a passage in a tall cell", half[1] == [[[passage if i == 0 else None, *f] for i, f in enumerate(figures)]], half[1])
+    check("A35 the second line of a label is no row", len(half[2]) == 1 and not any(row[0] == "forests" for row in half[2][0]), half[2])
     found("A36-flat")
+    people = [["Name", "Rate", "Fields"], ["Ana North", "$350", "Trade"], ["Ben South", "$300", "Farms"], ["Cy West", "$450", "Ships"], ["Di East", "$275", "Trade"]]
+    found("A37-spaced", people, people[:3], people[3:], [["", "2022", "2021"], ["Farms", "298", "320"], ["Ships", "280", "297"]], [["", "Net 2022", "Net 2021"], ["Levy", "26", "28"]])
+    code, out, _ = run("A38-passages", "tables", "--json")
+    passages = [[[[(c or "")[:9] for c in row] for row in t] for t in p["tables"]] for p in json.loads(out)["pages"]]
+    check("A38 long passages in four drawn columns", passages == [[[["Focus: ne", "", "", ""], ["T4", "The first", "Trials\nPl", "People"]]], []], passages)
+    found("A39-signs")
+    code, out, _ = run("A40-titled", "markdown", "--json")
+    heads = [p["markdown"].strip().splitlines()[:3] for p in json.loads(out)["pages"]]
+    check("A40 the title of a table stands above it", heads == [["Surcharge of the year", "", "| Code | ALL | BI |"], ["Surcharge of the year", "", "| Servers | 2007 | 2008 |"], ["| Surcharge of the year |  |  |", "| --- | --- | --- |", "| Widget | 3.10 | 4.50 |"], ["2016", "", "| Code | ALL | BI |"], ["| 174.572 |  |  |", "| --- | --- | --- |", "| Code | ALL | BI |"], ["| Versions of the text |  |  |", "| --- | --- | --- |", "| 1 | March | First |"], ["| Will it be looked at? It will be. |  |  |", "| --- | --- | --- |", "| Code | ALL | BI |"]], heads)
+    code, out, _ = run("A40-titled", "tables", "--json")
+    check("A40 and stays a row of it in tables", [p["tables"][0][0] for p in json.loads(out)["pages"]] == [["Surcharge of the year", None, None]] * 3 + [["2016", None, None], ["174.572", None, None], ["Versions of the text", None, None], ["Will it be looked at? It will be.", None, None]], out)
+    code, out, _ = run("A42-whole", "tables", "--json")
+    whole = [p["tables"] for p in json.loads(out)["pages"]]
+    check("A42 a glossary as long as its page", len(whole[0]) == 1 and [row[0] for row in whole[0][0]] == ["Term", "Range", "Reading", "Recovery", "Result", "Sample", "Scale", "Series", "Signal", "Span", "Step", "Stock", "Trial", "Unit", "Value", "Weight", "Yield", "Zero"] and all(row[1] for row in whole[0][0]), whole[0])
+    groups = [[["Kind of work", "Group", "Factor"], *([t, g, f"{k}.{70 + i}"] for i, t in enumerate(names))] for k, (g, names) in enumerate((("A", ("Trade", "Ships", "Farms", "Roads")), ("B", ("Mines", "Mills", "Banks")), ("C", ("Towns", "Ports", "Woods", "Lakes"))))]
+    check("A42 three tables in the frame of a page", whole[1] == groups, whole[1])
+    check("A42 a box with heads of its own", whole[2] == [[["Place", "Votes", "Share"], ["Cast", "5,911", "22.01%"]], [["Name", "Votes", "Part"], ["For the tax", "2,686", "45.44%"], ["Against", "3,221", "54.49%"]]], whole[2])
+    check("A42 the same heads over two columns", whole[3] == [[["Name", "Place"], ["Ana North", "Vigo"], ["Ben South", "Gijon"]], [["Name", "Place"], ["Cy West", "Bilbao"], ["Di East", "Cadiz"]]], whole[3])
+    check("A42 lines of code", whole[4] == [] and whole[5] == [], whole[4:6])
+    check("A42 no figure without its label", len(whole[6]) == 1 and len({(row[1] or "").count("\n") - (row[2] or "").count("\n") for row in whole[6][0]}) == 1 and all(row[0] for row in whole[6][0]), whole[6])
+    check("A42 a stamp over the line of a form", len(whole[7]) == 1 and [[n for row in whole[7][0] for n in (row[c] or "").split()] for c in (0, -1)] == [[f"{n}." for n in range(12, 18)], [str(n) for n in range(12, 18)]], whole[7])
+    found("A43-bars", [["Value", "Cases", "Share"], ["LACK OF\nMONEY", "6", "60.0%"], ["LACK OF\nTIME FOR\nANY OF IT", "3", "30.0%"], ["NONE", "2", "20.0%"], ["BAD\nLUCK", "1", "10.0%"]], [["Value", "Cases", "Share"], ["TOO FAR\nFROM HOME", "4", "40.0%"], ["ILL", "4", "40.0%"], ["NO WISH\nTO GO", "2", "20.0%"]],
+          [[a, f"{3 * i + 1}%", b, f"{3 * i + 1}%"] for i, (a, b) in enumerate((("Alpha Land", "Quick Buyers"), ("New Homes", "Slow Readers"), ("Small Towns", "Late Callers"), ("Old Farms", "Early Birds"), ("High Streets", "Card Payers"), ("Low Moors", "Web Friends"), ("Far Coasts", "Cash Lovers"), ("Wide Plains", "Home Cooks")))])
+    found("A44-boxes", [["New awards", None, None], ["", "Number", "Value"], ["Big fund", "5,388", "1,030"], ["All towns", "7,930", "54"]], [["Grants at the end", None, None], ["", "Number", "Value"], ["Big fund", "8,410", "1,095"], ["All towns", "10,815", "3"]],
+          [["Costs", "Total", "Yearly"], ["Low", "0.2", "0.1"], ["High", "0.9", "0.3"]], [["Benefits", "Total", "Yearly"], ["Low", "1.2", "0.1"], ["High", "1.9", "0.3"]],
+          [["Taxes", "185", "194"], ["Rents", "33", "32"], ["Spent", "218", "226"], ["All in all of it", None, "226"]])
+    found("A45-spread", *[[["Item", "2023", "2024", "Change"], *([t, str(k + 7 * i), str(k + 9 * i), str(2 * i)] for i, t in enumerate(names))] for k, names in ((100, ("Wood", "Stone", "Glass", "Sand", "Clay", "Iron", "Wool", "Salt")), (500, ("Fees", "Fines", "Gifts", "Rents", "Loans", "Sales", "Tolls", "Dues")))])
+    framed = [[["On 31 March", "2023", "2024", "2025"], *([t, *(f"{k + 1},{100 + 37 * i + 11 * c}" for c in range(3))] for i, t in enumerate(names))] for k, names in enumerate((("Money", "Goods", "Land", "Roads", "Boats", "Debts"), ("Fees", "Rents", "Wages", "Repairs", "Lamps", "Taxes")))]
+    framed[1].append(["Money held at the end\nof the year, with all\nthat can be turned into\nmoney within a month", "3,100", "3,101", "3,102"])
+    # a list of contents in two columns is no table, and a list with dashes is none
+    found("A46-framed-page", *framed, [["", "Outturn", "Estimate", "Change"], ["Wear of the houses", "595", "605", "10"], ["Other things", "102", "79", "23"], ["Rise in what is owed to us", "451", "400", "51"], ["Rise in what we owe", "568", "500", "68"], ["rise in what we lent", "335", "433", "98"], ["In all", "2051", "2017", "34"]],
+          [["", "Staff", "Other", "Grants", "In all"], *([t, *(str(110 + 13 * i + 7 * c) for c in range(4))] for i, t in enumerate(("Central Department", "Supplies and stores", "Extra care housing", "Learning at home", "Mental health", "Roads", "The sum of them")))])
     # code in a frame, numbered titles, the boxes of a diagram, a grid of marks, the values over bars, prose and lists in frames, and a title that runs down beside lines
     found("A25-no-tables")
     found("A17-side-bar")
@@ -710,6 +767,29 @@ def engine_cases() -> None:
 
     text("E33-left-over", "kept\nnext", "kept\nnext", status=6, error="damaged_stream")
     text("E34-name-left", "kept\nnext", "kept\nnext", status=6, error="damaged_stream")
+    text("E53-map-by-code", "map by code")
+    text("E54-map-by-glyph", "map by glyph")
+    text("E55-character-names", "Rocket and Spacecraft")
+    text("E56-glyph-names", "Rocket and Spacecraft")
+    check("E57 a guess is not made", "ocket" not in run("E57-names-unproved", "text")[1], run("E57-names-unproved", "text"))
+    text("E59-names-repeat", "Rocket\u2019s")
+    text("E61-stray-brace", "kept\nread on\na } in it\nend", "kept", status=6, error="damaged_stream")
+    for name in ("E62-open-dictionary", "E63-open-array"):
+        code, out, err = run(name, "text")
+        check(f"{name} says that something is missing", code == 6 and "kept" in out and "damaged_stream" in err, (code, out, err))
+    text("E64-names-false", "Rocket and Spacecraft")
+    text("E65-names-few", "RSac")
+    text("E66-names-true", "Rocket and Spacecraft")
+    text("E67-symbol-signs", "\u2126\u00b5", "\uf057\uf06d")
+    text("E68-symbol-by-name-only", "\uf057\uf06d")
+    text("E69-other-signs", "\uf057\uf06d")
+    text("E60-glyph-codes", "Rocket and Spacecraft")
+    text("E58-font-outside", "Rocket and Spacecraft")
+    text("E70-order-windows", "\u201cRocket\u201d\u2014\u2019s\u2022 and Spacecraft")
+    text("E71-order-apple", "\u201cRocket\u201d\u2014\u2019s\u2022 and Spacecraft")
+    text("E72-order-latin", "Rock\u00e9t\u00e5\u00fb and Spacecraft")
+    text("E73-order-open", "Rocket(cid:182)s\u2022 and Spacecraft")
+    text("E74-order-none", "Rocket(cid:182)s(cid:135) and Spacecraft")
     text("E35-no-content", "", "")
     quiet("E35-no-content")
     text("E36-content-gone", "", "", status=6, error="damaged_stream")

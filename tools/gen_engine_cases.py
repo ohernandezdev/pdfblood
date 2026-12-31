@@ -45,6 +45,31 @@ def inline(entries: bytes, data: bytes) -> bytes:
     return b"q 100 0 0 10 72 640 cm BI %s ID " % entries + data + b"\nEI Q\n"
 
 
+def compact(names: dict[int, str]) -> bytes:
+    """A program in the compact format (CFF) of empty glyphs, which gives each code a glyph with the name of a character."""
+    def index(items: list[bytes]) -> bytes:
+        if not items:
+            return b"\0\0"
+        ends = [1]
+        for item in items:
+            ends.append(ends[-1] + len(item))
+        return struct.pack(">HB", len(items), 2) + b"".join(struct.pack(">H", e) for e in ends) + b"".join(items)
+
+    def number(n: int) -> bytes:
+        return b"\x1d" + struct.pack(">i", n)
+
+    # the standard strings begin with the characters of ASCII, in their order
+    charset = b"\0" + b"".join(struct.pack(">H", ord(c) - 31) for c in names.values())
+    encoding = struct.pack("BB", 0, len(names)) + bytes(names)
+    glyphs = index([b"\x0e"] * (len(names) + 1))
+    head = b"\1\0\4\2" + index([b"Own"])
+    top = len(index([bytes(4 * 5 + 5 + 4)]))
+    at = len(head) + top + 2 + 2
+    places = (at, at + len(charset), at + len(charset) + len(encoding), at + len(charset) + len(encoding) + len(glyphs))
+    entries = number(places[0]) + b"\x0f" + number(places[1]) + b"\x10" + number(places[2]) + b"\x11" + number(0) + number(places[3]) + b"\x12"
+    return head + index([entries]) + index([]) + index([]) + charset + encoding + glyphs
+
+
 def main() -> None:
     before, after = line(700, b"before"), line(600, b"after")
     # samples that look like the end of the image and the beginning of something else
@@ -264,6 +289,83 @@ def main() -> None:
         program = struct.pack(">IHHHH4sIII", 0x10000, 1, 16, 0, 0, b"cmap", 0, 28, len(cmap)) + cmap
         font = small[5].replace(b"/ToUnicode", b"/FontDescriptor 7 0 R /ToUnicode")
         write(name, line(700, b"ABBA"), small | {5: font, 7: b"<< /Type /FontDescriptor /FontName /Arial /Flags 32 /FontFile2 8 0 R >>", 8: stream(program, b"/Length1 %d" % len(program))})
+
+    # a stray brace before text that has the other one
+    write("E61-stray-brace", line(700, b"kept") + b"{" + line(680, b"read on") + line(660, b"a } in it") + line(640, b"end"))
+
+    write("E62-open-dictionary", line(700, b"kept") + b"/P <</MCID 1 BDC " + line(680, b"gone"))
+    write("E63-open-array", line(700, b"kept") + b"BT /F1 12 Tf 72 680 Td [(gone) TJ ET ")
+
+    # the codes of a composite font are not the numbers of its glyphs, and its map of characters goes by the codes; and one that a writer
+    # made by the numbers all the same
+    def composite(table: bytes) -> dict[int, bytes]:
+        own = b"begincmap /CMapName /Own def 1 begincodespacerange <20> <7a> endcodespacerange 1 begincidchar <20> 1 endcidchar 1 begincidrange <61> <7a> 40 endcidrange endcmap"
+        return {5: b"<< /Type /Font /Subtype /Type0 /BaseFont /Own /Encoding 6 0 R /DescendantFonts [7 0 R] /ToUnicode 8 0 R >>",
+                6: stream(own, b"/Type /CMap /CMapName /Own"), 8: stream(b"begincmap 1 begincodespacerange <20> <7a> endcodespacerange %s endcmap" % table),
+                7: b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Own /DW 500 /CIDSystemInfo << /Registry (Own) /Ordering (Own) /Supplement 0 >> >>"}
+    write("E53-map-by-code", line(700, b"map by code"), composite(b"1 beginbfchar <20> <0020> endbfchar 1 beginbfrange <61> <7a> <0061> endbfrange"))
+    write("E54-map-by-glyph", line(700, b"map by glyph"), composite(b"1 beginbfchar <01> <0020> endbfchar 1 beginbfrange <28> <41> <0061> endbfrange"))
+
+    # glyphs that are named by the numbers of their characters, or by their places in the usual order: the widths bear it out, or do not
+    helvetica = {" ": 278, "R": 722, "S": 667, "a": 556, "c": 500, "d": 556, "e": 556, "f": 278, "i": 222, "k": 500, "l": 222, "m": 833, "n": 556, "o": 556, "p": 556, "r": 333, "t": 278}
+    letters = "Rocket andSpilfmr"
+    def numbered(name: str, widths: dict[str, int]) -> dict[int, bytes]:
+        listed = " ".join(name % (ord(c) - (29 if name[1] == "g" else 0)) for c in letters)
+        return {5: b"<< /Type /Font /Subtype /Type1 /BaseFont /Own /FirstChar 1 /LastChar %d /Widths [%s] /Encoding << /Differences [1 %s] >> >>"
+                % (len(letters), " ".join(str(widths[c]) for c in letters).encode(), listed.encode())}
+    shown = line(700, b"".join(b"\\%03o" % (letters.index(c) + 1) for c in "Rocket and Spacecraft"))
+    write("E55-character-names", shown, numbered("/C%d", helvetica))
+    write("E56-glyph-names", shown, numbered("/g%d", helvetica))
+    write("E57-names-unproved", shown, numbered("/g%d", {c: 500 + 7 * (i * i % 11) for i, c in enumerate(letters)}))
+
+    # names that only repeat the code: what the encoding has there counts
+    spread = b" ".join(b"%d" % helvetica.get(chr(k), 222) for k in range(32, 127))
+    write("E59-names-repeat", line(700, b"Rocket's"), {5: b"<< /Type /Font /Subtype /Type1 /BaseFont /Own /FirstChar 32 /LastChar 126 /Widths [%s] /Encoding << /Differences [%s] >> >>"
+          % (spread, " ".join(f"{ord(c)} /a{ord(c)}" for c in "'" + letters).encode())})
+
+    # the numbers of glyphs as codes, and as names
+    write("E60-glyph-codes", line(700, b"".join(b"\\%03o" % (ord(c) - 29) for c in "Rocket and Spacecraft")),
+          {5: b"<< /Type /Font /Subtype /Type1 /BaseFont /Own /FirstChar 3 /LastChar 97 /Widths [%s] /Encoding << /Differences [%s] >> >>"
+           % (b" ".join(b"%d" % helvetica.get(chr(k), 0) for k in range(32, 127)), " ".join(f"{ord(c) - 29} /g{ord(c) - 29}" for c in letters).encode())})
+
+    # the program of a font names its glyphs, and the file gives no encoding: letters at their own codes with false names, true names
+    # for letters at other codes, and signs of formulas in place of letters
+    def own(names: dict[int, str], widths: dict[int, int]) -> dict[int, bytes]:
+        first, last = min(names), max(names)
+        return {5: b"<< /Type /Font /Subtype /Type1 /BaseFont /Own /FirstChar %d /LastChar %d /Widths [%s] /FontDescriptor 6 0 R >>"
+                % (first, last, b" ".join(b"%d" % widths.get(k, 0) for k in range(first, last + 1))),
+                6: b"<< /Type /FontDescriptor /FontName /Own /Flags 4 /FontFile3 7 0 R >>", 7: stream(compact(names), b"/Subtype /Type1C")}
+    plain = sorted(letters)
+    turned = {ord(c): plain[(i + 5) % len(plain)] for i, c in enumerate(plain)}
+    write("E64-names-false", line(700, b"Rocket and Spacecraft"), own(turned, {ord(c): helvetica[c] for c in plain}))
+    few = {ord(c): plain[(i + 5) % 6] for i, c in enumerate(plain[1:7])}
+    write("E65-names-few", line(700, b"".join(plain[1:7][i].encode() for i in (0, 1, 2, 3))), own(few, {k: helvetica[chr(k)] for k in few}))
+    moved = {33 + i: c for i, c in enumerate(plain)}
+    write("E66-names-true", line(700, b"".join(b"\\%03o" % (33 + plain.index(c)) for c in "Rocket and Spacecraft")), own(moved, {k: helvetica[c] for k, c in moved.items()}))
+
+    # signs of a Symbol font under private codes: true where they are as wide as in Symbol, and left alone where they are not
+    def signs(name: bytes, ohm: int, micro: int) -> dict[int, bytes]:
+        table = b"begincmap 1 begincodespacerange <0000> <ffff> endcodespacerange 2 beginbfchar <003a> <F057> <0050> <F06D> endbfchar endcmap"
+        return {5: b"<< /Type /Font /Subtype /Type0 /BaseFont /%s /Encoding /Identity-H /DescendantFonts [7 0 R] /ToUnicode 6 0 R >>" % name, 6: stream(table),
+                7: b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /%s /DW 1000 /W [58 [%d] 80 [%d]] /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>" % (name, ohm, micro)}
+    for name, font in (("E67-symbol-signs", signs(b"ABCDEF+SymbolMT", 768, 576)), ("E68-symbol-by-name-only", signs(b"MySymbols", 600, 600)), ("E69-other-signs", signs(b"Other", 768, 576))):
+        write(name, b"BT /F1 12 Tf 72 700 Td <003A0050> Tj ET", font)
+
+    # a font that is not in the file and does not say what its glyphs are, in the usual order by its widths
+    places = sorted((ord(c) - 29, w) for c, w in helvetica.items())
+    outside = {5: b"<< /Type /Font /Subtype /Type0 /BaseFont /Arial /Encoding /Identity-H /DescendantFonts [7 0 R] >>",
+               7: b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Arial /DW 1000 /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /W [%s] >>"
+               % b" ".join(b"%d [%d]" % place for place in places)}
+    write("E58-font-outside", b"BT /F1 12 Tf 72 700 Td <%s> Tj ET" % b"".join(b"%04X" % (ord(c) - 29) for c in "Rocket and Spacecraft"), outside)
+    # the same letters, and behind them quotes, dashes and accents in the three orders that fonts have; the widths tell which
+    behind = {"windows": {179: 333, 180: 333, 182: 222, 178: 1000, 135: 350}, "apple": {180: 333, 181: 333, 183: 222, 179: 1000, 135: 350}, "latin": {171: 556, 167: 556, 189: 556},
+              "open": {182: 222, 135: 350}, "none": {182: 610, 135: 700}}
+    shown = {"windows": (179, "Rocket", 180, 178, 182, "s", 135), "apple": (180, "Rocket", 181, 179, 183, "s", 135), "latin": ("Rock", 171, "t", 167, 189), "open": ("Rocket", 182, "s", 135), "none": ("Rocket", 182, "s", 135)}
+    for number, order in enumerate(behind, 70):
+        part = dict(outside)
+        part[7] = outside[7].replace(b"/W [", b"/W [" + b" ".join(b"%d [%d]" % item for item in behind[order].items()) + b" ")
+        codes = b"".join(b"%04X" % (x if isinstance(x, int) else ord(x) - 29) for one in shown[order] + (" and Spacecraft",) for x in ((one,) if isinstance(one, int) else one))
+        write(f"E{number}-order-{order}", b"BT /F1 12 Tf 72 700 Td <%s> Tj ET" % codes, part)
 
 
 if __name__ == "__main__":

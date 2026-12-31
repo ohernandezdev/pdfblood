@@ -563,6 +563,32 @@ priv fn UnicodeMap.set(mut m: UnicodeMap, code: u32, text: [u8]) {
     m.entries.push(UnicodeEntry { code, order: m.entries.len().to_u32(), at: at.to_u32(), len: n.to_u32() })
 }
 
+/// The same map by the numbers of the glyphs, where `codes` says which glyph each code stands for. None where it does so for
+/// less than half of the codes: then the writer went by glyphs already, against the rule (ISO 32000, 9.10.3).
+pub fn UnicodeMap.by_glyph(m: UnicodeMap, codes: CMap) -> Option<UnicodeMap> {
+    let out = UnicodeMap { room: m.room, odd: m.odd }
+    let found: u64 = 0
+    for e in m.entries {
+        let known = false
+        for n in 1u8..5 {
+            if n < 4 && (e.code >> (8 * n).to_u32()) != 0 {
+                continue
+            }
+            // glyph 0 stands for all that is missing
+            if codes.lookup(n, e.code) is .Some(glyph) && glyph != 0 {
+                out.set(glyph, m.pool.view_of()[e.at.to_u64()..e.at.to_u64() + e.len.to_u64()])
+                known = true
+            }
+        }
+        found += if known { 1 } else { 0 }
+    }
+    if found * 2 < m.entries.len() || found == 0 {
+        return .None
+    }
+    out.finish()
+    .Some(out)
+}
+
 /// UTF-16BE to UTF-8: surrogate pairs are joined; unpaired surrogates and an odd byte are dropped.
 pub fn utf16be_text(bytes: [u8], mut out: Vec<u8>) {
     let n = bytes.len() / 2

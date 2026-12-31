@@ -32,7 +32,7 @@ priv struct Tag {
     closed: bool = false
 }
 
-priv struct Parser {
+pub struct Parser {
     doc: Doc
     mode: Mode = Mode.Initial
     /// Where to go back to from Text and InTableText.
@@ -60,6 +60,12 @@ priv struct Parser {
     /// Whether the attributes of the tag in hand now belong to an element.
     used: bool = false
     line: u32 = 1
+    /// Where reading goes on, and up to where lines are counted.
+    at: u64 = 0
+    counted: u64 = 0
+    /// Reading stops behind the tag of a table row once there are so many nodes; 0 for never. `row` is then that row, still empty.
+    stop_at: u64 = 0
+    row: u32 = 0
     /// Text nodes that had to move to the end of the text, with the room they have there.
     moved: Map<u32, u32>
     stopped: bool = false
@@ -2362,11 +2368,13 @@ priv fn Parser.escapable_text(mut p: Parser, d: [u8], from: u64, to: u64, mut sp
     }
 }
 
+/// Reads on, to the end or to a row where `stop_at` holds.
 priv fn Parser.run(mut p: Parser, d: [u8]) {
-    let i: u64 = 0
+    let i = p.at
     let name: Vec<u8> = []
     // lines are counted up to `counted` only
-    let counted: u64 = 0
+    let counted = p.counted
+    p.row = 0
     while i < d.len() {
         if p.reading != .Markup {
             let tag = p.doc.atoms.name(p.raw_tag).to_vec()
@@ -2434,6 +2442,12 @@ priv fn Parser.run(mut p: Parser, d: [u8]) {
                         p.doc.text.truncate(text_before)
                         p.doc.attrs.truncate(attrs_before)
                     }
+                    if p.stop_at > 0 && t.name == TAG_TR && p.doc.nodes.len() >= p.stop_at && p.doc.nodes[p.doc.nodes.len() - 1].tag == TAG_TR {
+                        p.row = (p.doc.nodes.len() - 1).to_u32()
+                        p.at = after
+                        p.counted = counted
+                        return
+                    }
                 }
                 i = after
             } else {
@@ -2487,6 +2501,153 @@ pub fn parse_html_seeded(text: [u8], scripting: bool, seed: u64) -> Doc {
     p.finish()
     let Parser { doc, .. } = move p
     doc
+}
+
+/// Reads a long page piece by piece, for a table of thousands of rows that are not to be in memory together.
+pub struct RowReader {
+    parser: Parser
+}
+
+pub fn RowReader.new(text: [u8], seed: u64) -> RowReader {
+    RowReader { parser: Parser { doc: Doc { nodes: [Node { kind: .Document }], atoms: Atoms.seeded(seed) }, scripting: false, copies: SPARE_COPIES + text.len(), moved: Map.new() } }
+}
+
+/// Reads on until there are `most` nodes and a row begins: that row, which is still empty. 0 at the end of the page.
+pub fn RowReader.read(mut r: RowReader, text: [u8], most: u64) -> u32 {
+    r.parser.stop_at = most
+    r.parser.run(text)
+    if r.parser.row == 0 {
+        r.parser.finish()
+    }
+    r.parser.row
+}
+
+/// Whether nothing but the open elements before `from` waits for more: then what stands from there on can be taken away.
+pub fn RowReader.is_apart(r: RowReader, from: u32) -> bool {
+    for n in r.parser.active {
+        if n >= from {
+            return false
+        }
+    }
+    for n in r.parser.open {
+        if n >= from && n != r.parser.row {
+            return false
+        }
+    }
+    r.parser.templates.len() == 0 && r.parser.form < from
+}
+
+/// Takes away the rows from node `from` up to the row `to`, with all that is in them. Both are children of one body of a table, and all
+/// nodes in between are theirs. Later nodes get lower numbers.
+pub fn RowReader.drop_rows(mut r: RowReader, from: u32, to: u32) {
+    if to <= from {
+        return
+    }
+    r.parser.doc.drop_nodes(from, to)
+    let by = to - from
+    for i in 0..r.parser.open.len() {
+        if r.parser.open[i] >= to {
+            r.parser.open[i] -= by
+        }
+    }
+    r.parser.row = if r.parser.row >= to { r.parser.row - by } else { r.parser.row }
+    r.parser.moved = Map.new()
+}
+
+priv fn Doc.drop_nodes(mut d: Doc, from: u32, to: u32) {
+    let count = d.nodes.len()
+    let attrs_from = d.nodes[from.to_u64()].a
+    let attrs_to = d.nodes[to.to_u64()].a
+    let text_from = d.lowest_text(from.to_u64(), to.to_u64())
+    let text_to = d.lowest_text(to.to_u64(), count)
+    let by = to - from
+    let before = d.nodes[from.to_u64()].prev
+    let parent = d.nodes[from.to_u64()].parent
+    for i in to.to_u64()..count {
+        let n = d.nodes[i]
+        n.parent = if n.parent >= to { n.parent - by } else { n.parent }
+        n.first = if n.first >= to { n.first - by } else { n.first }
+        n.last = if n.last >= to { n.last - by } else { n.last }
+        n.next = if n.next >= to { n.next - by } else { n.next }
+        n.prev = if n.prev >= to { n.prev - by } else if n.prev >= from { before } else { n.prev }
+        if n.kind == .Element {
+            n.a -= attrs_to - attrs_from
+        } else {
+            n.a -= text_to - text_from
+        }
+        d.nodes[i - by.to_u64()] = n
+    }
+    d.nodes.truncate(count - by.to_u64())
+    let rest = d.attrs.len() - attrs_to.to_u64()
+    for i in 0..rest {
+        let a = d.attrs[attrs_to.to_u64() + i]
+        d.attrs[attrs_from.to_u64() + i] = Attr { from: a.from - (text_to - text_from), ..a }
+    }
+    d.attrs.truncate(attrs_from.to_u64() + rest)
+    let tail = d.text.slice(text_to.to_u64(), d.text.len())
+    d.text.truncate(text_from.to_u64())
+    d.text.push_bytes(tail)
+    if before != 0 {
+        d.nodes[before.to_u64()].next = from
+    } else {
+        d.nodes[parent.to_u64()].first = from
+    }
+    d.nodes[parent.to_u64()].last -= by
+}
+
+/// Whether all that the nodes before `from` say stands before what the later ones say. A text that grows once more goes to the end, behind rows that will be dropped.
+pub fn Doc.is_apart_from(d: Doc, from: u32) -> bool {
+    let attrs = d.nodes[from.to_u64()].a
+    let low = d.lowest_text(from.to_u64(), d.nodes.len())
+    for i in 0..from.to_u64() {
+        let n = d.nodes[i]
+        if n.kind != .Element {
+            if n.b > 0 && n.a + n.b > low {
+                return false
+            }
+            continue
+        }
+        if n.b > 0 && n.a + n.b > attrs {
+            return false
+        }
+        for k in n.a.to_u64()..(n.a + n.b).to_u64() {
+            if d.attrs[k].len > 0 && d.attrs[k].from + d.attrs[k].len > low {
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// Where the text of the nodes `from..to` begins, with that of their attributes.
+priv fn Doc.lowest_text(d: Doc, from: u64, to: u64) -> u32 {
+    let low = d.text.len().to_u32()
+    for i in from..to {
+        let n = d.nodes[i]
+        if n.kind != .Element {
+            low = std.num.min(low, n.a)
+        } else if n.b > 0 {
+            low = std.num.min(low, d.attrs[n.a.to_u64()].from)
+        }
+    }
+    low
+}
+
+/// The page as it is so far, without the row that has just begun.
+pub fn RowReader.so_far(r: RowReader) -> Doc {
+    let d = r.parser.doc.clone()
+    let row = r.parser.row
+    if row != 0 {
+        let n = d.nodes[row.to_u64()]
+        d.nodes[n.parent.to_u64()].last = n.prev
+        if n.prev != 0 {
+            d.nodes[n.prev.to_u64()].next = 0
+        } else {
+            d.nodes[n.parent.to_u64()].first = 0
+        }
+        d.nodes.truncate(row.to_u64())
+    }
+    d
 }
 
 /// Parses what stands inside an element, as `innerHTML` does; the nodes are the children of the first child of the document.

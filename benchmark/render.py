@@ -12,7 +12,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
 SPEED = json.loads((HERE / "results.json").read_text())
 QUALITY = json.loads((HERE / "quality.json").read_text())
-ENGINES = ["pdfblood", "PyMuPDF4LLM", "opendataloader", "pdfplumber", "PyMuPDF", "pdftotext", "MarkItDown"]
+ENGINES = ["pdfblood", "OCRia-nano", "Granite Docling", "PyMuPDF4LLM", "bloodparse", "opendataloader", "pdfplumber", "PyMuPDF", "pdftotext", "MarkItDown"]
 # the npm page of the package shows the README too, and there a picture needs its whole address
 PICTURES = "https://raw.githubusercontent.com/ohernandezdev/pdfblood/main/docs"
 TASKS = {"text": "Plain text", "tables": "Tables", "markdown": "Markdown with tables"}
@@ -33,6 +33,12 @@ def rows(task: str) -> list[dict]:
 
 def one(engine: str, task: str) -> dict:
     return next(r for r in SPEED["results"] if (r["engine"], r["task"]) == (engine, task))
+
+
+def days(results: list[dict]) -> str:
+    """The days on which these were measured."""
+    *first, last = sorted({r["date"] for r in results})
+    return f"{', '.join(first)} and {last}" if first else last
 
 
 def number(value: float) -> str:
@@ -86,7 +92,7 @@ def top() -> str:
     next_best = share(None if None in best else max(best), "%")
     took = "about half a second" if 0.45 <= ours["seconds"] <= 0.55 else seconds(ours["seconds"])
     return "\n".join([
-        f"- **Better.** Every table is exact on {share(tables['pdfblood'][0], '%')} of the business pages; the next tool measured gets {next_best}.",
+        f"- **Better.** Every table is exact on {share(tables['pdfblood'][0], '%')} of the business pages; the best other tool that we measured gets {next_best}.",
         f"- **Faster.** {ours['pages']} pages to Markdown in {took}, {times(fast['seconds'] / ours['seconds'])} as fast as the next one. Merges, splits and turns "
         f"pages {edit_lead()} as fast.",
         f"- **Lighter.** One binary of {number(program_size())} MB: no Python, no Java, no models. That Markdown takes {number(ours['peak_mb'])} MB of memory; "
@@ -194,13 +200,19 @@ def making_pictures() -> str:
 
 def making_html() -> str:
     m = QUALITY["making"]["html"]
-    rivals = " and ".join(f"{name} {version}" for name, version in m["versions"].items())
+    rivals = ", ".join(f"{name} {version}" for name, version in m["versions"].items())
+    # never in one table: the older documents are no longer unseen, and each set is hard in its own way
     return counted([QUALITY["making"]["shown"][3]], ["pdfblood", *m["versions"]]) + f"\n\nMeasured on {m['date']}, pdfblood at `{m['build']}`, against {rivals}."
+
+
+def making_html_older() -> str:
+    m = QUALITY["making"]["html"]
+    return counted([m["older"]], list(m["older"]["values"]))
 
 
 def making_source() -> str:
     m = QUALITY["making"]
-    return f"Measured on {m['date']}, pdfblood at `{m['build']}`, against {', '.join(f'{n} {v}' for n, v in m['versions'].items())}; pictures also against pdfimages (`-png`) and PyMuPDF."
+    return f"pdfblood measured on {m['date']} at `{m['build']}`, the others on {m['others_date']}, in versions that were still the newest then: {', '.join(f'{n} {v}' for n, v in m['versions'].items())}; pictures also against pdfimages (`-png`) and PyMuPDF."
 
 
 def speed(full: bool) -> str:
@@ -224,13 +236,13 @@ def conditions() -> str:
     m = SPEED["machine"]
     runs = {r["runs"] for r in SPEED["results"]}
     many = f"medians of {runs.pop()} runs" if len(runs) == 1 else f"medians of {min(runs)} to {max(runs)} runs"
-    return f"{SPEED['files']} public PDFs, {SPEED['pages']} pages, one process per file, {many}, {m['cpu']}, {' and '.join(sorted({r['date'] for r in SPEED['results']}))}, pdfblood at `{SPEED['commit']}`."
+    return f"{SPEED['files']} public PDFs, {SPEED['pages']} pages, one process per file, {many}, {m['cpu']}, {days(SPEED['results'])}, pdfblood at `{SPEED['commit']}`."
 
 
 def quality_source() -> str:
     versions = "; ".join(f"{name} {version}" for name, version in QUALITY["versions"].items())
     notes = " ".join(m["note"] for m in QUALITY["measures"] if m.get("note"))
-    return f"Measured on {QUALITY['date']}, default settings, against {versions}. The tables of pdfblood are those of `{QUALITY['build']}`; the whole pages and their headings were read on `{QUALITY['pages_build']}`, an earlier build of the same day. 0.2.0 reads the same, byte for byte. {notes}"
+    return f"pdfblood measured on {QUALITY['date']} at `{QUALITY['build']}`. The others, with default settings: {versions}. {notes}"
 
 
 def chart_words() -> str:
@@ -279,6 +291,7 @@ BLOCKS = {
     "making-forms": making_forms,
     "making-pictures": making_pictures,
     "making-html": making_html,
+    "making-html-older": making_html_older,
     "making-source": making_source,
     "edit": edit,
     "pictures": pictures,
@@ -298,7 +311,7 @@ def load() -> str:
     averages = [x for r in seen for x in r["load"]]
     older = sorted({f"{r['engine']} ({r['task']})" for r in SPEED["results"] if "others" not in r})
     rest = f" Those of {', '.join(older)} are from {min(r['date'] for r in SPEED['results'])}, from the same computer when it was idle." if older else ""
-    return (f"In the rounds of {max(r['date'] for r in seen)} other programs kept {number(threads[len(threads) // 2])} of the {SPEED['machine']['threads']} threads busy in the median and {number(threads[-1])} at most; "
+    return (f"In the rounds of {days(seen)} other programs kept {number(threads[len(threads) // 2])} of the {SPEED['machine']['threads']} threads busy in the median and {number(threads[-1])} at most; "
             f"the load of the system was {min(averages)} to {max(averages)}. {sum(r['repeated'] for r in seen)} rounds with more were repeated.{rest}")
 
 
@@ -309,7 +322,7 @@ def animation() -> str:
     return (
         "Red ink drips from the page in the pdfblood logo. A PDF invoice turns into Markdown with its table intact. "
         f"In the benchmark, pdfblood markdown reads {ours['pages']} pages in {seconds(ours['seconds'])}. "
-        "pdfblood from-html prints the same invoice from HTML in 8 ms, compared with 69 ms for Chromium. "
+        "pdfblood from-html prints the same invoice from HTML in 6 ms, compared with 68 ms for Chromium. "
         f"One {number(program_size())} MB program. No Python, no Java, no browser."
     )
 

@@ -4,6 +4,7 @@ and number is made up."""
 import collections
 import concurrent.futures
 import json
+import math
 import pathlib
 import re
 import subprocess
@@ -1002,6 +1003,12 @@ def documents() -> None:
         found = finds(path)
         check(name, brief(found), [ssn])
         check(f"boxes, {name}", [letters_in(path, f, "boxes").strip() for f in found["findings"]], ["219-09-9998"])
+    asked = (("SSN 219-09-9998", ssn), ("Call (217) 555-0134 now", "phone:(217) 555-0134"), ("Write to jane@example.org now", "email:jane@example.org"), ("born 03/14/1961 in Boston", "birth_date:03/14/1961"), ("Dear Marisol Vandermeer and others", "name:Marisol Vandermeer"), ("MRN 44172209 of today", "mrn:44172209"))
+    for angle in (20, 55, 67.5, 72.5, 80, 82.5, 87, 100, 125, 200, 260, 277.5, 300, 340):
+        cos, sin = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+        for room in (0, 2):
+            shown = b"".join(b"BT /F1 10 Tf %d Tc %.5f %.5f %.5f %.5f %.2f %.2f Tm (%s) Tj ET\n" % (room, cos, sin, -sin, cos, 306 - 120 * cos + 40 * (k - 2.5) * sin, 396 - 120 * sin - 40 * (k - 2.5) * cos, text.replace("(", "\\(").replace(")", "\\)").encode()) for k, (text, _) in enumerate(asked))
+            check(f"at {angle} degrees, {room} points between the letters", sorted(brief(finds(save("lean.pdf", pages(shown))))), sorted(value for _, value in asked))
     check("letters far apart", brief(finds(save("apart.pdf", pages(b"6 Tc " + lines((30, 700, "SSN: 219-09-9998"), (30, 680, "Patient Name: Jane Roe")))))), [ssn, "name:Jane Roe"])
     hidden = finds(save("cropped.pdf", pages(lines((30, 750, "SSN: 219-09-9998"), (30, 500, "What the page shows")), page=b"/CropBox [0 0 612 600]")))
     check("outside the page", [(f["value"], f.get("unseen")) for f in hidden["findings"]], [("219-09-9998", True)])

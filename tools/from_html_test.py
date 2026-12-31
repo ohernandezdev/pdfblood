@@ -18,6 +18,7 @@ import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import html_fuzz
+from cff2_font import font_of, operand, tables_of, with_cff2
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FAILED = []
@@ -34,19 +35,6 @@ def plain(pdf: bytes) -> list[bytes]:
         except zlib.error:
             out.append(data)
     return out
-
-
-def tables_of(font: bytes) -> dict:
-    tables = {font[12 + 16 * i:16 + 16 * i]: struct.unpack(">II", font[20 + 16 * i:28 + 16 * i]) for i in range(struct.unpack(">H", font[4:6])[0])}
-    return {name: font[at:at + size] for name, (at, size) in tables.items()}
-
-
-def font_of(tables: dict) -> bytes:
-    at, head, body = 12 + 16 * len(tables), b"", b""
-    for name, data in sorted(tables.items()):
-        head += name + struct.pack(">III", 0, at + len(body), len(data))
-        body += data + b"\0" * (-len(data) % 4)
-    return b"\0\1\0\0" + struct.pack(">HHHH", len(tables), 0, 0, 0) + head + body
 
 
 def glyph_in(cmap: bytes, char: str) -> int:
@@ -96,6 +84,19 @@ def joining(font: bytes, char: str, like: str, joins: bool) -> bytes:
         features = struct.pack(">H4sHHHH", 1, b"init", 8, 0, 1, 0)
         lookups = struct.pack(">HHHHHH", 1, 4, 1, 0, 1, 8) + struct.pack(">HHhHHH", 1, 6, 0, 1, 1, glyph)
         tables[b"GSUB"] = struct.pack(">HHHHH", 1, 0, 10, 10 + len(scripts), 10 + len(scripts) + len(features)) + scripts + features + lookups
+    return font_of(tables)
+
+
+def called(font: bytes, family: str, chars: str) -> bytes:
+    """The font under another name, in which each of `chars` is drawn as an e."""
+    tables = tables_of(font)
+    glyph = glyph_in(tables[b"cmap"], "e")
+    groups = b"".join(struct.pack(">III", ord(c), ord(c), glyph) for c in sorted(chars))
+    tables[b"cmap"] = struct.pack(">HHHHI", 0, 1, 3, 10, 12) + struct.pack(">HHIII", 12, 0, 16 + len(groups), 0, len(chars)) + groups
+    words = [family, "Regular", family, family.replace(" ", "")]
+    texts = [w.encode("utf-16-be") for w in words]
+    records = b"".join(struct.pack(">6H", 3, 1, 0x409, n, len(t), sum(map(len, texts[:i]))) for i, (n, t) in enumerate(zip((1, 2, 4, 6), texts)))
+    tables[b"name"] = struct.pack(">HHH", 0, 4, 6 + len(records)) + records + b"".join(texts)
     return font_of(tables)
 
 
@@ -183,6 +184,37 @@ def main() -> None:
         p.check("a font that cannot join them is passed over", len(wide["joined"]) == 2 and wide["apart,joined"] == wide["joined"])
         p = Page(binary, folder, f"<style>{both}p{{font:40px apart}}</style><p dir=rtl>{beh}{beh}", "letters that join, and no font for it", {"PDFBLOOD_FONTS": "/nonexistent"})
         p.check("they are written, and the message says so", p.status == 6 and p.text == beh * 2 and "joins the letters of the script Arab" in p.said)
+
+        (folder / "second").mkdir()
+        (folder / "second" / "second.ttf").write_bytes(with_cff2(plain_font))
+        kind = "@font-face{font-family:Second;src:url(second/second.ttf);font-weight:400 700}body{font-family:Second}"
+        for weight, wide in ((400, 300), (550, 400), (700, 500)):
+            p = Page(binary, folder, f"<style>{kind}</style><p style='font-weight:{weight}'>Weight", f"outlines of CFF2, weight {weight}")
+            box = b"".join(map(operand, (50, 0))) + b"\x15" + b"".join(map(operand, (wide, 0, 0, 500, -wide, 0))) + b"\x05\x0e"
+            p.check("the outlines are those of the weight", p.status == 0 and p.text == "Weight" and p.fonts == ["PdfbloodTest"] and len(p.font_files) == 1 and p.font_files[0].count(box) >= 6)
+        tables = tables_of(with_cff2(plain_font))
+        # the place of the list of parts, behind that of the glyphs in the top dictionary
+        tables[b"CFF2"] = tables[b"CFF2"][:12] + bytes(4) + tables[b"CFF2"][16:]
+        (folder / "partless.ttf").write_bytes(font_of(tables))
+        p = Page(binary, folder, "<style>@font-face{font-family:Partless;src:url(partless.ttf)}body{font-family:Partless}</style><p>Weight", "outlines of CFF2 without the list of parts")
+        p.check("the message says that the text is lost", p.status == 6 and "cannot be embedded" in p.said)
+        p = Page(binary, folder, "<style>body{font-family:PdfbloodTest}</style><p>Weight", "outlines of CFF2 in a font that is installed", {"PDFBLOOD_FONTS": str(folder / "second")})
+        p.check("the font has the text", p.status == 0 and p.text == "Weight" and p.fonts == ["PdfbloodTest"] and len(p.font_files) == 1)
+
+        # each of these has the ideograph; the one of the region of the text is taken
+        (folder / "asia").mkdir()
+        for file, family, chars in (("msyh", "Microsoft YaHei", "\u7528\u3002"), ("YuGothR", "Yu Gothic", "\u7528\u3002\u3042"), ("msjh", "Microsoft JhengHei", "\u7528\u3002"), ("malgun", "Malgun Gothic", "\u7528\u3002\uac00")):
+            (folder / "asia" / f"{file}.ttf").write_bytes(called(plain_font, family, chars))
+        for lang, text, font in ((" lang=ja", "\u7528\u3002", "YuGothic"), ("", "\u7528\u3042\u3002", "YuGothic"), (" lang=en", "\u7528\u3042\u3002", "YuGothic"), (" lang=zh-TW", "\u7528\u3002", "MicrosoftJhengHei"), (" lang=zh-Hant-HK", "\u7528\u3002", "MicrosoftJhengHei"),
+                                 (" lang=zh", "\u7528\u3002", "MicrosoftYaHei"), ("", "\u7528\u3002", "MicrosoftYaHei"), (" lang=ko", "\u7528\uac00\u3002", "MalgunGothic")):
+            p = Page(binary, folder, f"<p{lang}>{text}", f"ideographs{lang or ' and no language'}, {len(text)} signs", {"PDFBLOOD_FONTS": str(folder / "asia")})
+            p.check(f"all in {font}", p.status == 0 and p.fonts == [font])
+
+        (folder / "damaged.ttf").write_bytes(plain_font[:40] + bytes(400))
+        p = Page(binary, folder, "<style>@font-face{font-family:Damaged;src:url(damaged.ttf)}body{font-family:Damaged}</style><p>Weight", "a damaged font of the page, and plain text")
+        p.check("another font has the text, and that is said", p.status == 0 and p.text == "Weight" and "damaged.ttf" in p.said)
+        p = Page(binary, folder, "<style>@font-face{font-family:Damaged;src:url(damaged.ttf)}body{font-family:Damaged}</style><p>Weight &#x10fffd;", "a damaged font of the page, and a character that no font has")
+        p.check("both are said, and the character is lost", p.status == 6 and "damaged.ttf" in p.said and "no font has the character U+10FFFD" in p.said)
 
         # -apple-system is a font on macOS alone
         absent = "'No Such Font'" if sys.platform == "darwin" else "-apple-system,BlinkMacSystemFont"
@@ -319,8 +351,8 @@ def main() -> None:
         p.check("its corners are round", bool(re.search(rb" c\n[^f]*f", p.content)))
         p = Page(binary, folder, "<p>\ue123 \ue124 \U000f1234</p>", "characters of private use")
         p.check("they are told in one line, not drawn from another font", p.status == 6 and p.said.count("no font has") == 1)
-        p = Page(binary, folder, "<p>नमस्ते</p>", "a script that is not shaped")
-        p.check("it counts as lost", p.status == 6 and "Deva" in p.said)
+        p = Page(binary, folder, "<p>ភាសាខ្មែរ</p>", "a script that is not shaped")
+        p.check("it counts as lost", p.status == 6 and "Khmr" in p.said)
 
         p = Page(binary, folder, "<style>p{color:red}</style><p style='background:linear-gradient(red,blue),url(tile.png)'>x</p><p style='background:url(tile.png) no-repeat,url(none.png)'>y", "layers of a background in an attribute")
         p.check("both are painted, and the missing one told with its line", p.status == 6 and "none.png" in p.said and "(line 1)" in p.said and b"/Subtype/Image" in p.content + p.raw)

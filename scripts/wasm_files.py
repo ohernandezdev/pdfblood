@@ -11,9 +11,10 @@ import pathlib
 import re
 import sys
 
-EXPORTS = """open, read, merge, rotate, selectPages, split, extractImages, compress, encrypt, decrypt, readForm, fillForm, fromHtml, findProgram, setConcurrency,
-  PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError"""
-MODULES = ["messages.js", "scripts.js", "document.js", "edit.js", "wasm/run.js", "wasm/core.js"]
+EXPORTS = """open, read, merge, rotate, selectPages, split, extractImages, compress, encrypt, decrypt, pii, redact, readForm, fillForm, fromHtml, findProgram, setConcurrency,
+  PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError, NeedsReviewError"""
+MODULES = ["messages.js", "options.js", "scripts.js", "document.js", "edit.js", "wasm/run.js", "wasm/core.js"]
+HOST = ["env.pdfblood_host_given", "env.pdfblood_host_read", "env.pdfblood_host_size", "env.pdfblood_host_write"]
 # what scripts/wasm.sh asks the linker for
 STACK = 4 << 20
 # Workers have 128 MB for everything; elsewhere as much as the command takes on a small computer
@@ -46,7 +47,8 @@ def section(kind: int, body: bytes) -> bytes:
 
 
 def with_memory(module: bytes) -> tuple[bytes, int]:
-    """The module with `env.memory` as its only import instead of a memory of its own, without names; and how many pages it needs."""
+    """The module with `env.memory` handed in instead of a memory of its own, without names; and how many pages it needs. Beside it the module asks
+    for the four functions of `src/wasm_host.blood`, through which it reads and writes files."""
     parts, at = [], 8
     while at < len(module):
         kind = module[at]
@@ -54,8 +56,20 @@ def with_memory(module: bytes) -> tuple[bytes, int]:
         parts.append((kind, module[at:at + size]))
         at += size
     bodies = dict(parts)
-    if 2 in bodies and number(bodies[2], 0)[0]:
-        sys.exit("the module asks for something: it must need nothing")
+    wanted, begins = number(bodies[2], 0)
+    asked, at = [], begins
+    for _ in range(wanted):
+        names = []
+        for _ in range(2):
+            size, at = number(bodies[2], at)
+            names.append(bodies[2][at:at + size].decode())
+            at += size
+        if bodies[2][at] != 0:
+            sys.exit(f"{names} is no function")
+        _, at = number(bodies[2], at + 1)
+        asked.append(".".join(names))
+    if sorted(asked) != HOST:
+        sys.exit(f"the module asks for {sorted(asked)}: only {HOST} are there")
     count, at = number(bodies[5], 0)
     if count != 1 or bodies[5][at] != 0:
         sys.exit("one memory without a maximum was expected")
@@ -64,7 +78,7 @@ def with_memory(module: bytes) -> tuple[bytes, int]:
     if bodies[6][1:4] != b"\x7f\x01\x41" or number(bodies[6], 4)[0] != STACK:
         sys.exit(f"the module has no stack of {STACK} bytes at its beginning")
     # a maximum has to be there for one to be handed in; WebAssembly allows no more than this
-    memory = b"\x01" + b"\x03env" + b"\x06memory" + b"\x02\x01" + leb(pages) + leb(65536)
+    memory = leb(wanted + 1) + bodies[2][begins:] + b"\x03env" + b"\x06memory" + b"\x02\x01" + leb(pages) + leb(65536)
     # nothing calls the memory by its number but the exports, and the only one is still 0
     kept = [(kind, body) for kind, body in parts if kind not in (0, 2, 5)]
     first = [(1, bodies[1]), (2, memory)]

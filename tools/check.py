@@ -68,6 +68,7 @@ STEPS = [
     Step("runner", "tools/check_test.py", EVERY, 8, needs=""),
     Step("addresses", "tools/addresses.py", EVERY, 1, needs=""),
     Step("after", "scripts/after_release.py --check", EVERY, 1, needs=""),
+    Step("publish", "tools/publish_test.py", EVERY, 6, needs=""),
     Step("render", "benchmark/render.py --check", EVERY, 1, needs=""),
     # the compiler
     Step("build", "scripts/built.py pdfblood blood build -o pdfblood", CODE, 20, 5, 2.5, "", "blood"),
@@ -97,6 +98,7 @@ STEPS = [
     Step("archive", "tools/archive_test.py", "html edit", 6, 2),
     Step("tree", "tools/html_tree_test.py build/probes build/html-tree --show 3", "html", 2, 2, needs="probes"),
     Step("hfuzz", "tools/html_fuzz.py --cases 1500", "html", 10, 4, 1),
+    Step("rowsfuzz", "tools/html_rows_fuzz.py --cases 40", "html", 45, 2, 1),
     Step("short", "tools/html_short.py build/probes --cases 40000", "html", 10, 4, 1, "probes"),
     Step("made", "tools/html_made.py build/probes --cases 5000", "html", 8, 4, 1, "probes"),
     # what writes a file
@@ -163,11 +165,11 @@ SOURCES = [
     ("src/pii_trace.blood src/pii_many.blood", "pii"),
     ("src/redact_probe.blood", "redact"),
     # started by hand
-    ("src/pii_dump.blood src/layout_html_probe.blood src/type_probe.blood", CODE),
+    ("src/pii_dump.blood src/layout_html_probe.blood src/type_probe.blood src/string_order.blood", CODE),
     ("src/help_table.blood src/completions.blood", "cli"),
     ("pdfdata/src/licences.blood", "cli"),
     # reading any file uses these, whatever their names say
-    ("src/redact_proof.blood src/redact_map.blood src/redact_hidden.blood src/redact_picture.blood", "redact *"),
+    ("src/redact_proof.blood src/redact_map.blood src/redact_hidden.blood src/redact_picture.blood src/redact_cff.blood src/redact_grid.blood", "redact *"),
     ("src/images_space.blood", "images *"),
     ("src/lock_aes.blood src/anew_run.blood", "lock *"),
     ("src/content.blood src/layout.blood src/text.blood src/said.blood src/emphasis.blood", "reading *"),
@@ -191,6 +193,7 @@ SOURCES = [
     ("src/tag_*.blood", "tag"),
     ("src/css_*.blood src/html_*.blood src/layout_html*.blood src/paint_*.blood", "html tag"),
     ("pdfdata/src/html_*.blood", "html"),
+    ("src/type_cff.blood src/type_face.blood src/type_ligature.blood", "html *"),
     ("src/type_*.blood src/webp*.blood pdfdata/src/type_*.blood pdfdata/src/brotli.blood pdfdata/src/webp.blood", "html forms images redact edit pii"),
     ("src/markdown.blood src/read.blood src/blocks.blood", "reading pii redact forms lock html tag"),
     ("src/links.blood src/link_text.blood", "links reading html tag"),

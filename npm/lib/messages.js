@@ -22,8 +22,45 @@ class PartialError extends PdfbloodError {
   }
 }
 
+/** @param {number} n @param {string} one @param {string} many */
+const counted = (n, one, many) => `${n} ${n === 1 ? one : many}`
+
+/** `1`, `1 and 2`, `1, 2, 5 and 7 more`. @param {number[]} pages */
+function pagesIn (pages) {
+  const shown = pages.length > 9 ? [...pages.slice(0, 8), `${pages.length - 8} more`] : pages
+  return shown.length > 1 ? `${shown.slice(0, -1).join(', ')} and ${shown.at(-1)}` : `${shown[0]}`
+}
+
+class NeedsReviewError extends PdfbloodError {
+  /** `older`: a file is at the output that this call has not made. @param {any} result @param {boolean} [older] */
+  constructor (result, older = false) {
+    const left = result.look.filter((/** @type {any} */ one) => one.kind === 'error')
+    const places = left.reduce((/** @type {number} */ sum, /** @type {any} */ one) => sum + (one.count || one.boxes?.length || 1), 0)
+    const pages = /** @type {number[]} */ ([...new Set(left.map((/** @type {any} */ one) => one.page).filter((/** @type {any} */ page) => page !== null))].sort((a, b) => a - b))
+    const outside = left.some((/** @type {any} */ one) => one.page === null)
+    const where = pages.length === 0 ? '' : ` on page${pages.length === 1 ? '' : 's'} ${pagesIn(pages)}${outside ? ' and beside the pages' : ''}`
+    const reasons = [...new Set(left.map((/** @type {any} */ one) => one.text))].slice(0, 3).join('; ')
+    super(`${counted(places, 'place', 'places')}${where} may still have what was to go, so there is no new file. Look at them, and add what has to go to \`texts\`: ${reasons}. \`look\` of this error has the places.${
+      older ? ' The file that is at `output` is an older one, and not of this call.' : ''} A draft (\`draft\`, \`draftOutput\`) is only for a person who looks at it, and is not to be sent`, 'needs_review')
+    const { look, marks, notes, notFound } = result
+    // all of it, for of an error that is sent to another thread nothing else is kept
+    Object.defineProperty(this, 'cause', { value: { code: 'needs_review', look, marks, notes, notFound }, enumerable: false, configurable: true, writable: true })
+  }
+
+  get look () { return this.#told.look }
+  get marks () { return this.#told.marks }
+  get notes () { return this.#told.notes }
+  get notFound () { return this.#told.notFound }
+  /** @returns {any} */
+  get #told () { return this.cause }
+
+  toJSON () {
+    return { name: this.name, message: this.message, .../** @type {any} */ (this.cause) }
+  }
+}
+
 // on the prototype, as those of the language are: a name among the fields would be printed twice
-for (const [name, type] of Object.entries({ PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError })) {
+for (const [name, type] of Object.entries({ PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError, NeedsReviewError })) {
   Object.defineProperty(type.prototype, 'name', { value: name, configurable: true, writable: true })
 }
 
@@ -35,12 +72,19 @@ const ABOUT_PAGES = /^pages? [0-9][^:]*: /
 /** @typedef {{ kind: string, code: ErrorCode | null, text: string }} Said one line of the program */
 
 // options of the command, as they are called here; what stands in quotes comes from a file
-const OPTION = /"[^"]*"|(?<![^ (])--(crop|max-memory|max-bytes|find|pages|by|keep|drop|every|ranges|bookmarks|links|min-size|font|flatten|paper|margin|base|allow|force|for|max-size|decrypt|break-signatures)(?![\w-])/g
+const OPTION = /"[^"]*"|(?<![^ (])--(crop|max-memory|max-bytes|find|pages|by|keep|drop|every|ranges|bookmarks|links|min-size|font|flatten|paper|margin|base|allow|force|for|max-size|decrypt|break-signatures|profile|types|sure|everywhere|area|under-boxes|mark|keep-last|keep-places|dry-run|draft|strict|text-file|text|from|show)(?![\w-])/g
+// an area as the command takes it
+const PLACE = /(?<![^ ])--area (\d+):([\d.,-]+)/g
 /** Those that are switched on @type {Record<string, string>} */
-const SWITCHES = { force: 'overwrite: true', decrypt: 'decrypt: true', 'break-signatures': 'breakSignatures: true' }
+const SWITCHES = { draft: 'draftOutput', force: 'overwrite: true', strict: 'unexplained', 'text-file': 'texts', text: 'texts', from: 'finds', area: 'areas', decrypt: 'decrypt: true', 'break-signatures': 'breakSignatures: true' }
 
 /** @param {string} text */
-const inOurWords = (text) => text.replace('pdfblood form FILE lists them', 'readForm lists them').replace('--allow DIR lets', '`allow` lets')
+const inOurWords = (text) => text.replace('--draft and -o go to two places, and these are one', 'draftOutput and output are one place, and have to be two').replace('--text, --text-file', '--text-file').replace('pdfblood form FILE lists them', 'readForm lists them').replace('--allow DIR lets', '`allow` lets')
+  .replace('add it to the list', 'add it to the texts').replace('add what has to go to the list', 'add what has to go to the texts').replace('make it anew with pii --json', 'make it anew with `pii`')
+  .replace('pdfblood pii --sure low shows them, and redact --sure low removes', '`pii` with sure: \'low\' shows them, and `redact` with sure: \'low\' removes').replace('; --sure low ', '; sure: \'low\' ')
+  .replace('which --json lists', 'which `covers` lists').replace('look_few in --json says', '`lookFew` says').replace('pdfblood pii --strict says what, and with --json where', '`pii` with unexplained says what and where')
+  .replace('--area takes PAGE:X0,TOP,X1,BOTTOM in points from the upper left corner, such as 1:72,90,300,110', 'an area takes a page and a box, [x0, top, x1, bottom], in points from the upper left corner')
+  .replace(PLACE, 'page $1 at $2').replace(/(page \d+ at [\d.,-]+)(?= page \d+ at )/g, '$1,')
   .replace('opens without one. pdfblood encrypt gives it one', 'opens without one. `encrypt` gives it one').replace(OPTION, (all, name) => name === undefined ? all : SWITCHES[name] ?? camel(name))
 
 /** @param {string} name */
@@ -79,6 +123,8 @@ function errorOf (code, text, page = null) {
 /** One error for a run that gave nothing, with all its reasons, such as each value of a form that was not accepted.
  * @param {Said[]} said @param {number | null} status @param {string | null} signal */
 function errorOfAll (said, status, signal) {
+  // whatever it had said by then is not why; 128 and more is how the program tells that its second process was ended
+  if (signal || (status ?? 0) >= 128) return new PdfbloodError(`pdfblood was ended by ${signal ? `the signal ${signal}` : `signal ${(status ?? 0) - 128}`} before it was done`)
   const errors = said.filter((m) => m.kind === 'error')
   if (errors[0]) return errorOf(errors[0].code ?? 'internal_error', errors.map((m) => m.text).join('; '))
   return new PdfbloodError(`pdfblood ended with ${signal ? `signal ${signal}` : `status ${status}`} and did not say why`)
@@ -98,7 +144,15 @@ function jsonOf (text) {
 function camelled (value) {
   if (Array.isArray(value)) return value.map(camelled)
   if (value === null || typeof value !== 'object') return value
-  return Object.fromEntries(Object.entries(value).map(([name, one]) => [camel(name), camelled(one)]))
+  // the names in `types` are kinds of data, as they stand in `type` too
+  return Object.fromEntries(Object.entries(value).map(([name, one]) => [camel(name), name === 'types' ? one : camelled(one)]))
+}
+
+/** The other way round, for what the program gave and gets back. @param {any} value @returns {any} */
+function snaked (value) {
+  if (Array.isArray(value)) return value.map(snaked)
+  if (value === null || typeof value !== 'object') return value
+  return Object.fromEntries(Object.entries(value).map(([name, one]) => [name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`), name === 'types' ? one : snaked(one)]))
 }
 
 /** @param {string} text */
@@ -130,4 +184,17 @@ function viewOf (source) {
   return null
 }
 
-module.exports = { PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError, parse, isAboutPages, errorOf, errorOfAll, messagesOf, jsonOf, camelled, fromJson, sizeOf, viewOf }
+/** Bytes that the caller gives away: they are ours without a copy, and the memory of the caller is empty. Where only a part of a buffer is given,
+ * such as a small `Buffer` of Node.js, the rest is somebody else's, and it is a copy. @param {Uint8Array} view @returns {Uint8Array} */
+function takenOver (view) {
+  const { buffer } = view
+  if (!(buffer instanceof ArrayBuffer) || view.byteLength !== buffer.byteLength || /** @type {any} */ (buffer).resizable) return new Uint8Array(view)
+  try {
+    return new Uint8Array(structuredClone(buffer, { transfer: [buffer] }))
+  } catch {
+    // memory that cannot be given away, such as that of WebAssembly
+    return new Uint8Array(view)
+  }
+}
+
+module.exports = { takenOver, snaked, inOurWords, PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError, NeedsReviewError, parse, isAboutPages, errorOf, errorOfAll, messagesOf, jsonOf, camelled, fromJson, sizeOf, viewOf }

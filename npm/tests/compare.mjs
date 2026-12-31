@@ -1,9 +1,10 @@
 // Compares what the library gives with what the command prints and with what the Python package gives, on the PDFs of some folders.
 //
-//   PDFBLOOD_BINARY=./pdfblood node npm/tests/compare.mjs [--part 1/4] [--files 300] [--python PYTHON] [--types FOLDER] FOLDER...
+//   PDFBLOOD_BINARY=./pdfblood node npm/tests/compare.mjs [--part 1/4] [--files 300] [--python PYTHON] [--types FOLDER] [--wasm] [--only-personal] FOLDER...
 //
 // Of more than `--files` PDFs so many are taken, by the digest of their names. Everything that the library can give is asked for:
 // page by page and all at once, from a path and from bytes. The Python package is taken from python/, with the PYTHON named.
+// `--wasm` asks the module for WebAssembly for personal data and what is made without it, too; `--only-personal` leaves the rest out.
 // `--types` writes what came out into FOLDER as TypeScript, with its types; `tsc` then says whether the types are exact.
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
@@ -18,7 +19,7 @@ import * as pdfblood from '../lib/index.mjs'
 
 const { values: args, positionals: folders } = parseArgs({
   allowPositionals: true,
-  options: { part: { type: 'string', default: '1/1' }, files: { type: 'string', default: '1000000' }, python: { type: 'string' }, types: { type: 'string' } }
+  options: { part: { type: 'string', default: '1/1' }, files: { type: 'string', default: '1000000' }, python: { type: 'string' }, types: { type: 'string' }, wasm: { type: 'boolean' }, 'only-personal': { type: 'boolean' } }
 })
 const here = path.dirname(fileURLToPath(import.meta.url))
 const digest = (data) => typeof data === 'string' ? data : createHash('sha256').update(data).digest('hex')
@@ -59,7 +60,69 @@ async function get (call) {
 }
 
 const quiet = { onWarning () {} }
-const seen = { Info: [], Inspection: [], PageInspection: [], Form: [], ImageFile: [], ImageData: [], PartFile: [], PartData: [], Word: [], Char: [], Link: [], Links: [] }
+const seen = { Info: [], Inspection: [], PageInspection: [], Form: [], ImageFile: [], ImageData: [], PartFile: [], PartData: [], Word: [], Char: [], Link: [], Links: [], PersonalData: [], Redaction: [] }
+
+const inside = args.wasm ? await import('../wasm/node.mjs') : null
+
+/** What to look for in a file: one of its own words, always the same one, and one that no file has. */
+function wordsOf (file) {
+  const words = [...new Set(command('text', '--pages', '1', '--', file).out.toString().match(/\p{L}{5,}/gu) ?? [])].sort((a, b) => digest(Buffer.from(a)) < digest(Buffer.from(b)) ? -1 : 1)
+  return [...words.slice(0, 1), 'Nobody Atall']
+}
+
+/** Personal data, and files without it: what the library gives, and what the command prints. */
+async function personal (file) {
+  const texts = wordsOf(file)
+  const list = path.join(scratch, 'texts.txt')
+  fs.writeFileSync(list, texts.join('\n') + '\n')
+  const wrong = []
+  // The library says once what the command says again. The words are those of each language; the numbers and places in them are the same, and so is whether something is missing
+  const told = (messages) => messages.map((m) => `${m.partial} ${m.text.match(/\d+/g)}`).join('\n')
+  const lines = (errors) => [...new Set(errors.toString().split('\n').filter((line) => line.startsWith('pdfblood: ')))].map((line) => `${line.startsWith('pdfblood: error')} ${line.match(/\d+/g)}`).join('\n')
+  const search = [[{ sure: 'low', show: true }, ['--sure', 'low', '--show']], [{ texts, profile: 'hipaa' }, ['--text-file', list, '--no-heading', '--profile', 'hipaa']]]
+  const remove = [[{ texts, mark: 'label' }, ['--text-file', list, '--no-heading', '--mark', 'label']], [{ profile: 'all', sure: 'low' }, ['--profile', 'all', '--sure', 'low']]]
+  for (const [name, lib] of Object.entries({ library: pdfblood, module: inside })) {
+    if (lib === null) continue
+    const source = name === 'module' ? fs.readFileSync(file) : file
+    const run = async (call) => {
+      const messages = []
+      const value = await call({ onWarning: (m) => messages.push(m) }).catch((error) => { if (!(error instanceof lib.PdfbloodError)) throw error; return error })
+      return { value, messages }
+    }
+    const check = (what, { value, messages }, { status, stdout, stderr }, same) => {
+      const fine = status === 0 || status === 6
+      if (value instanceof lib.PdfbloodError) {
+        // The module has less memory and a smaller stack than the program
+        if (fine && !(name === 'module' && value.code === 'limit_exceeded')) wrong.push(`${name}: ${what}: ${value.message}`)
+        if (!fine && !stderr.toString().includes(`[${value.code}]`)) wrong.push(`${name}: ${what}: ${value.code}, and the command says ${stderr}`)
+      } else if (!fine || !same(value, stdout, status)) wrong.push(`${name}: ${what} differs from the command`)
+      else if (told(messages) !== lines(stderr)) wrong.push(`${name}: ${what} says something else: ${told(messages)}`)
+    }
+    for (const [options, words] of search) {
+      const want = spawnSync(pdfblood.findProgram(), ['pii', file, ...words, '--json'], { env, maxBuffer: 1 << 30 })
+      const got = await run((more) => lib.pii(source, { ...options, ...more }))
+      if (got.messages.some((m) => / --[a-z]/.test(m.text.replace(/"[^"]*"/g, '')))) wrong.push(`${name}: ${got.messages.map((m) => m.text)}`)
+      check(`pii ${words}`, got, want, (value, out) => {
+        seen.PersonalData.push(value)
+        const { input, ...printed } = JSON.parse(out)
+        assert.deepStrictEqual(snake(value), printed)
+        return true
+      })
+    }
+    for (const [options, words] of remove) {
+      const want = spawnSync(pdfblood.findProgram(), ['redact', file, ...words, '-o', '-'], { env, maxBuffer: 1 << 30 })
+      const got = await run((more) => lib.redact(source, { ...options, ...more, draft: true }))
+      if (got.messages.some((m) => / --[a-z]/.test(m.text.replace(/"[^"]*"/g, '')))) wrong.push(`${name}: ${got.messages.map((m) => m.text)}`)
+      check(`redact ${words}`, got, want, ({ data, draft, ...value }, out, status) => {
+        const { bytes, ...told } = value
+        seen.Redaction.push(told)
+        if (bytes !== out.length) return false
+        return value.needsReview === (status === 6) && (data === undefined) === value.needsReview && value.look.some((one) => one.kind === 'error') === value.needsReview && out.equals(data ?? draft)
+      })
+    }
+  }
+  return wrong
+}
 
 async function report (file) {
   const pdf = await get(() => pdfblood.open(file, quiet))
@@ -190,6 +253,14 @@ let bad = 0
 let opened = 0
 let pages = 0
 for (const file of files) {
+  if (args['only-personal']) {
+    const wrong = await personal(file)
+    if (wrong.length > 0) {
+      bad++
+      console.log(`${file}: ${wrong.slice(0, 5).join('; ')}`)
+    }
+    continue
+  }
   python?.stdin.write(JSON.stringify(file) + '\n')
   const got = await report(file)
   const want = printed(file)
@@ -202,6 +273,7 @@ for (const file of files) {
     if (want === null) wrong.push('the command does not open it')
     else wrong.push(...differences(got, want).map((name) => `${name} differs from the command`))
   }
+  wrong.push(...await personal(file))
   if (lines) {
     const other = JSON.parse((await lines.next()).value)
     other.messages?.sort((a, b) => a[2] < b[2] ? -1 : 1)
@@ -224,9 +296,10 @@ if (args.types !== undefined) {
     // each shape once: with thousands of equal ones the check takes minutes
     const shapes = new Map()
     const shape = (value) => Array.isArray(value) ? `[${[...new Set(value.map(shape))].sort()}]` : value !== null && typeof value === 'object' ? `{${Object.entries(value).map(([k, v]) => `${k}:${shape(v)}`)}}` : typeof value === 'string' && value.length < 20 && /^[a-z_0-9]+$/.test(value) ? value : value === null ? 'null' : typeof value
-    const cut = (value) => Array.isArray(value) ? [...new Map(value.map((v) => [shape(v), v])).values()].map(cut) : value !== null && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, ['box', 'dpi', 'areas'].includes(k) ? v : cut(v)])) : value
+    // text at places that are no numbers, which only broken files have, has boxes of nulls: the types do not trouble everybody with that
+    const cut = (value) => Array.isArray(value) && value.length === 4 && value.every((v) => v === null) ? [0, 0, 0, 0] : Array.isArray(value) && value.every((v) => typeof v === 'number') ? value : Array.isArray(value) ? [...new Map(value.map((v) => [shape(v), v])).values()].map(cut) : value !== null && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, ['box', 'dpi', 'areas'].includes(k) ? v : cut(v)])) : value
     for (const value of list) shapes.set(shape(value), cut(value))
-    return `export const all${name}: p.${name}[] = ${JSON.stringify([...shapes.values()], null, 1)}\n`
+    return `export const all${name}: ${name === 'Redaction' ? '(p.Redacted | p.RedactedDraft)' : `p.${name}`}[] = ${JSON.stringify([...shapes.values()], null, 1)}\n`
   })
   fs.writeFileSync(path.join(args.types, `part${part}.ts`), `import type * as p from ${module}\n${text.join('')}`)
 }

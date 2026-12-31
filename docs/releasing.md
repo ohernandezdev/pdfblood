@@ -89,6 +89,9 @@ It is also the second way, for when the workflow cannot be used: without `--trus
 | PyPI (not with `--trusted`) | four wheels, then the source package | the API token | `pip` gives the new version where its wheel is out, and the last one elsewhere |
 | Homebrew | the formula, as a commit in the tap | nothing | `brew` still gives the last version |
 
+Without a terminal it takes the version from standard input, and ends at once when none comes. It also ends at once, before it asks GitHub
+or anybody else for anything, when it gets an option that it does not know, `--version` and `--help` among them, or a folder without a release.
+
 Run it again after a stop: it compares what is out with the files of the release, sends what is missing, and asks for no token when
 nothing is. It never replaces anything, and it stops when somebody else's file is out under one of our names. A version that is out
 on npm or PyPI cannot be replaced or used again, only followed by another.

@@ -220,7 +220,7 @@ pub fn Layout.make(mut l: Layout, doc: Doc, styles: Styles, images: Images, node
     if item || kind != .Block || st.float != .None || size.room != 0 || st.display is .FlowRoot | .InlineBlock {
         flags = flags | LAY_ROOT
     }
-    if !(st.overflow_x is .Visible | .Clip) || !(st.overflow_y is .Visible | .Clip) {
+    if (!(st.overflow_x is .Visible | .Clip) || !(st.overflow_y is .Visible | .Clip)) && !gives_overflow_to_page(doc, styles, node) {
         flags = flags | LAY_ROOT
     }
     if st.position is .Absolute | .Fixed {
@@ -285,6 +285,16 @@ pub fn Layout.make(mut l: Layout, doc: Doc, styles: Styles, images: Images, node
     l.add(LayBox { kind, flags, node, style: styles.of_node[node.to_u64()], text: st.text, extra, holder: if flags & LAY_FIXED != 0 { 0 } else { around.holder } })
 }
 
+/// The overflow of `<body>` is that of the page, unless the root element has its own; for the box itself it counts as visible.
+priv fn gives_overflow_to_page(doc: Doc, styles: Styles, node: u32) -> bool {
+    let n = doc.nodes[node.to_u64()]
+    if n.tag != TAG_BODY || n.space != .Html || doc.nodes[n.parent.to_u64()].tag != TAG_HTML {
+        return false
+    }
+    let root = styles.of(n.parent)
+    root.overflow_x == .Visible && root.overflow_y == .Visible
+}
+
 priv fn is_first_legend(doc: Doc, node: u32) -> bool {
     if doc.nodes[doc.nodes[node.to_u64()].parent.to_u64()].tag != TAG_FIELDSET {
         return false
@@ -311,7 +321,7 @@ priv fn span_of(doc: Doc, node: u32, name: u32, most: i64) -> u32 {
 }
 
 /// 0 means to the end of the row group.
-priv fn rows_of(doc: Doc, node: u32) -> u32 {
+pub fn rows_of(doc: Doc, node: u32) -> u32 {
     let n = doc.number_attr(node, ATTR_ROWSPAN) ?? 1
     if n < 0 { 1 } else { std.num.min(n, 65534).to_u32() }
 }
@@ -319,8 +329,12 @@ priv fn rows_of(doc: Doc, node: u32) -> u32 {
 /// Makes the box of an element with all that is inside. `item` for a child of a flex container or a grid.
 pub fn Layout.make_whole(mut l: Layout, doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, mut notes: Notes, node: u32, around: Around, item: bool) -> u32 needs { std.sys.Fs } {
     let b = l.make(doc, styles, images, node, around, item)
-    l.know_face(styles, mut fonts, mut notes, l.boxes[b.to_u64()].text)
     let box = l.boxes[b.to_u64()]
+    // the font of the root element is mostly no other's, and to open it takes a tenth of the time of a letter
+    let root = box.kind == .Block && doc.nodes[node.to_u64()].tag == TAG_HTML && around.depth == 0 && box.extra == 0
+    if !root {
+        l.know_face(styles, mut fonts, mut notes, box.text)
+    }
     if box.flags & LAY_OUT != 0 && box.holder != 0 && box.holder & HOLDER_INLINE == 0 {
         l.boxes[box.holder.to_u64()].flags = l.boxes[box.holder.to_u64()].flags | LAY_HOLDS
     }
@@ -342,6 +356,9 @@ pub fn Layout.make_whole(mut l: Layout, doc: Doc, styles: Styles, images: Images
     l.clamps += clamps
     l.fill(doc, styles, images, mut fonts, mut notes, b, kids, inside)
     l.clamps -= clamps
+    if root && !l.only_blocks(styles, b) {
+        l.know_face(styles, mut fonts, mut notes, box.text)
+    }
     let n = doc.nodes[node.to_u64()]
     if n.tag is TAG_PROGRESS | TAG_METER && n.space == .Html {
         l.boxes[b.to_u64()].flags = l.boxes[b.to_u64()].flags | LAY_BAR
@@ -351,6 +368,24 @@ pub fn Layout.make_whole(mut l: Layout, doc: Doc, styles: Styles, images: Images
         l.join(b, l.add(LayBox { kind: .Block, flags: LAY_ROOT, text: box.text }))
     }
     b
+}
+
+/// Whether nothing asks for the size of a line of this box: no text, float, marker or column stands in it directly.
+priv fn Layout.only_blocks(l: Layout, styles: Styles, b: u32) -> bool {
+    let box = l.boxes[b.to_u64()]
+    let size = styles.box(l.style(styles, b))
+    if box.para != 0 || box.extra != 0 || size.columns > 0 || size.column_width > 0.0 {
+        return false
+    }
+    let c = box.first
+    while c != 0 {
+        let kid = l.boxes[c.to_u64()]
+        if kid.kind != .Block || kid.node == 0 || kid.flags & (LAY_FLOAT | LAY_OUT | LAY_INLINE) != 0 {
+            return false
+        }
+        c = kid.next
+    }
+    true
 }
 
 /// A box that no element makes, for some children of `parent`.

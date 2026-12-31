@@ -44,6 +44,8 @@ pub struct Plan {
     stats: Vec<std.sys.Stat>
     /// The one output; for a split, a place in the directory with the temporary name for each part.
     place: Destination
+    /// The other one, for a file that a person has to look at first. Only one of the two is ever written.
+    draft: Option<Destination> = .None
     /// The most memory that may be in use.
     room: u64
     /// For each input, the word of the command line that named it.
@@ -64,10 +66,21 @@ pub struct Plan {
     terminal: Vec<std.sync.Atomic<u64>> = []
     /// In the second process, the pipe to the first and what `left_alone` knows that by.
     first: Option<(i32, i32)> = Option.None
+    /// Whoever started this waits for what it says, as a library does: when nobody reads standard output any more, there is nobody who wants
+    /// the file either.
+    attended: bool = false
 }
 
-/// Notes how much has to come through standard input; false when nothing but a password does.
+/// Whether several things are to come through standard input, and nobody has said how long each is.
+pub fn Plan.is_mixed(p: Plan, due: Due) -> bool {
+    p.o.redact.query.piped > 1 && !(due is .Parts { .. })
+}
+
+/// Notes how much has to come through standard input; false when nothing but a password does, or not as many things as were announced.
 pub fn Plan.await_input(mut p: Plan, due: Due) -> bool {
+    if due is .Parts { sizes } {
+        return sizes.len() == p.o.redact.query.piped
+    }
     let found = false
     for i in 0..p.inputs.len() {
         if p.inputs[i].stdin {
@@ -166,12 +179,38 @@ priv fn prepare(move o: EditOptions, program: str, machine: u64, taken: Option<T
     }
     // a form that is only read has no output
     let place = if settled is .Some(d) { d.clone() } else if o.output.len() == 0 { Destination { target: o.output.clone(), temporary: o.output.clone(), replace: false, mode: 0, direct: true } } else if folder { split_place(o.output, o.command)? } else { find_destination(o.output, o.replace, stats)? }
+    let draft: Option<Destination> = .None
+    if o.redact.draft.len() > 0 {
+        if !o.redact.draft.is_dash() && !o.output.is_dash() && is_same_place(o.output, o.redact.draft) {
+            fail edit_error("--draft and -o go to two places, and these are one", o.command)
+        }
+        match (try find_destination(o.redact.draft, o.replace, stats)) {
+            .Ok(d) => {
+                let own = d
+                if !own.direct && !place.direct {
+                    // the first process knows it by this too, where it does not share the memory of the second
+                    own.temporary = beside(own.target, std.text.from_utf8_lossy(place.temporary.view_of()[beside(place.temporary, ".").len() - 1..]))
+                }
+                draft = .Some(own)
+            }
+            .Err(e) => fail PdfError.new(e.code, e.message.replace("-o takes", "--draft takes"))
+        }
+    }
     let room = ceiling(o.max_memory, machine, size)
     let terminal: Vec<std.sync.Atomic<u64>> = []
     for _ in 0u64..10 {
         terminal.push(std.sync.Atomic.new(0u64))
     }
-    Plan { terminal, o, program: program.clone(), inputs, pages, same, stats, place, room, origins, first }
+    Plan { terminal, o, program: program.clone(), inputs, pages, same, stats, place, draft, room, origins, first }
+}
+
+/// The places at which the one output can be.
+priv fn Plan.places(p: Plan) -> Vec<Destination> {
+    let all: Vec<Destination> = [p.place.clone()]
+    if p.draft is .Some(d) {
+        all.push(d.clone())
+    }
+    all
 }
 
 /// Whether a path is that of a directory, or can be none of a file.
@@ -232,20 +271,24 @@ pub fn Plan.hand_over(mut p: Plan, words: Vec<std.bytes.Bytes>) -> Option<u8> ne
             if ending is .Status { code } {
                 return .Some(code)
             }
-            p.place.sweep()
-            // It may have died between giving the file its name and saying so: then the file itself tells. One that may have taken the
-            // place of an older file stays
-            let there = heard.comes && heard.mark.same(file_mark(p.place.target))
-            if !heard.told && (heard.made == 1 || heard.made == 0 && there && !p.place.replace) {
-                take_back(p.place.target, p.place.temporary, heard.mark)
-                there = heard.mark.same(file_mark(p.place.target))
+            let there = false
+            for place in p.places() {
+                place.sweep()
+                // It may have died between giving the file its name and saying so: then the file itself tells. One that may have taken the
+                // place of an older file stays
+                let here = heard.comes && heard.mark.same(file_mark(place.target))
+                if !heard.told && (heard.made == 1 || heard.made == 0 && here && !place.replace) {
+                    take_back(place.target, place.temporary, heard.mark)
+                    here = heard.mark.same(file_mark(place.target))
+                }
+                there = there || here
             }
             // it may have died while it asked for a password
             if terminal is .Some(before) && terminal_mode() is .Some(now) && now != before {
                 set_terminal_mode(before)
             }
             if ending is .Unheard {
-                if !p.place.stdout {
+                if !(p.places().any { place => place.stdout }) {
                     return .Some(0)
                 }
                 stop(write_problem("the output", .BrokenPipe), "", p.program)
@@ -272,7 +315,7 @@ priv fn Plan.left_behind(p: Plan, heard: Heard, there: bool) -> str {
 }
 
 /// Begins a file, unless the program is about to end: what was begun then would stay.
-pub fn Plan.begin_file(p: Plan, place: Destination) -> OutputFile needs { std.sys.Fs } fails { PdfError } {
+pub fn Plan.begin_file(p: Plan, place: Destination) -> OutputFile needs { Processes, std.sys.Fs } fails { PdfError } {
     while !p.gate.compare_exchange(0, 1, .SeqCst, .SeqCst).1 {
         // the watch has closed the gate, and ends this process at once
         continue
@@ -295,7 +338,7 @@ pub fn Plan.commit_file(p: Plan, move file: OutputFile, mut w: PdfWriter, source
             // as in `begin_file`
             continue
         }
-        let one = std.bytes.eq(place.target.view_of(), p.place.target.view_of())
+        let one = p.places().any { own => std.bytes.eq(place.target.view_of(), own.target.view_of()) }
         if one {
             p.announce(FILE_COMES, 0, mark)
         }
@@ -379,9 +422,11 @@ priv fn Plan.stop_writing(p: Plan) needs { Processes, std.sys.Fs } {
         }
         continue(waited)
     }
-    p.place.sweep()
-    if p.gate.load(.SeqCst) == 2 && p.untold.load(.SeqCst) == 1 && !p.place.direct {
-        take_back(p.place.target, p.place.temporary, FileMark { number: p.made_number.load(.SeqCst), time: p.made_time.load(.SeqCst) })
+    for place in p.places() {
+        place.sweep()
+        if p.gate.load(.SeqCst) == 2 && p.untold.load(.SeqCst) == 1 && !place.direct {
+            take_back(place.target, place.temporary, FileMark { number: p.made_number.load(.SeqCst), time: p.made_time.load(.SeqCst) })
+        }
     }
 }
 
@@ -463,7 +508,7 @@ pub fn Plan.carry_out(p: Plan, password: Option<Vec<u8>>) -> u8 needs { std.sys.
     limit_addresses(room)
     let requests = if p.first is .Some(_) { heed_requests() } else { Option<std.sys.SignalWatcher>.None }
     // what is made goes to standard output, and not to a file that is wanted whoever listens
-    let speaks = p.place.stdout || p.o.output.len() == 0
+    let speaks = p.attended || p.place.stdout || p.o.output.len() == 0
     let done: std.sync.Channel<u64> = std.sync.Channel.new(0)
     let status: u8 = 0
     scope {
@@ -479,6 +524,7 @@ pub fn Plan.carry_out(p: Plan, password: Option<Vec<u8>>) -> u8 needs { std.sys.
                     leave(status)
                 }
                 if speaks && is_unheard() {
+                    p.stop_writing()
                     leave(if p.first is .None { 0 } else { UNHEARD })
                 }
                 if p.first is .Some(first) && left_alone(first.1) {

@@ -1,7 +1,7 @@
 // The command line: commands, options, page selections and `--set`.
 namespace pdfblood
 
-pub const VERSION: str = "0.6.2"
+pub const VERSION: str = "0.7.0"
 
 pub const COMMAND_TEXT: u8 = 0
 pub const COMMAND_WORDS: u8 = 1
@@ -167,6 +167,7 @@ pub const USAGE: str = """
       --types LIST           pii: only these kinds, such as ssn,phone,name {pii ,= KINDS}
       --text WORDS           pii: a name or other words to find too; --text-file FILE has one on each line {pii}
       {--text-file FILE      the names or other words to find, one on each line {pii}}
+      --no-heading           pii: the first line of --text-file is a text too, and no heading {pii}
       --sure LEVEL           pii: low, medium (default) or high {pii = low medium high}
       --strict               pii: all guesses and all that nothing explains {pii}
       --show                 pii: values as they are, not half hidden {pii}
@@ -638,6 +639,13 @@ pub fn parse_options(args: Vec<std.bytes.Bytes>) -> Options fails { PdfError } {
             o.pii.strict = true
             continue
         }
+        if arg == "--no-heading" {
+            if o.command != COMMAND_PII {
+                fail usage_error("--no-heading is for pii and redact")
+            }
+            o.pii.bare_list = true
+            continue
+        }
         // the options of `pii`, whose values no message repeats
         let taken = false
         for option in PII_OPTIONS {
@@ -841,7 +849,10 @@ pub fn parse_options(args: Vec<std.bytes.Bytes>) -> Options fails { PdfError } {
         fail usage_error("--show is for pii")
     }
     if o.command == COMMAND_PII && (layout || strategy.len() > 0 || o.crop is .Some(_) || o.look) {
-        fail usage_form("pii takes only --profile, --types, --text, --text-file, --sure, --strict, --show, --pages, --json and --jsonl", "pdfblood pii FILE")
+        fail usage_form("pii takes only --profile, --types, --text, --text-file, --sure, --strict, --no-heading, --show, --pages, --json and --jsonl", "pdfblood pii FILE")
+    }
+    if o.pii.bare_list && o.pii.text_file.len() == 0 {
+        fail usage_error("--no-heading goes with --text-file")
     }
     if (json && csv) || (jsonl && (json || csv)) {
         fail usage_error("choose one of --json, --jsonl and --csv")
@@ -892,8 +903,10 @@ pub fn parse_options(args: Vec<std.bytes.Bytes>) -> Options fails { PdfError } {
         }
     }
     if o.pii.text_file.is_dash() {
-        dashes += 1
+        // more than one thing can come from there when it is said how long each is; `main` sees to that
+        o.pii.piped = 1
     }
+    o.pii.piped += dashes
     if dashes > 1 {
         fail usage_error("standard input (-) can be named only once")
     }

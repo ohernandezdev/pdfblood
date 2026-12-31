@@ -2,6 +2,9 @@
 // Quillon`: first name and surname have to agree whole, and what stands between or behind them says whether it can be the same person.
 namespace pdfblood
 
+/// A number of so many figures without the zeros that the list has is no postal code, no page and no year of others.
+const SURE_WITHOUT_ZEROS: u64 = 7
+
 pub struct Person {
     /// The number of the given text that it is of.
     source: u32
@@ -35,6 +38,16 @@ pub struct Person {
     is_wordy: bool = false
     /// The first name is a word of the language and no first name that is known: `The Boots`.
     given_is_word: bool = false
+    /// A census has the first name, or the surname; and the list has a title before the name.
+    given_is_known: bool = false
+    last_is_known: bool = false
+    titled: bool = false
+    /// All words are ordinary ones and in no census; all begin with a capital in the list; and neither a census nor the language has them.
+    is_ordinary: bool = false
+    has_capitals: bool = false
+    /// It has a word of three letters or more between two others, or one such as `of` and `the`.
+    is_phrase: bool = false
+    is_unknown: bool = false
     /// The surname is one of the language, by the longer list.
     last_is_word: bool = false
     /// It was given in small letters.
@@ -47,6 +60,7 @@ pub struct Person {
     halves: Vec<Vec<u32>> = []
     /// Only some words of a line that can be a name: it is told and never taken.
     unsure: bool = false
+    lone: bool = false
 }
 
 /// Words with which forms ask for the parts of a name; one of the first ones has to be there.
@@ -241,7 +255,10 @@ pub fn Wanted.each_surname(w: Wanted, l: TextLetters, all: bool, each: (u64, u64
 pub fn Wanted.has_short(w: Wanted, page: PageContent, orders: PageOrders) -> bool {
     let any = false
     let l = TextLetters {}
-    for which in 0..std.num.min(orders.lists.len(), 3) {
+    for which in 0..std.num.min(orders.lists.len(), orders.flows) {
+        if orders.place_of(which) > 2 {
+            continue
+        }
         orders.letters_of(page, which, mut l)
         w.each_name(l) { kind, who, _from, _to => any = any || (kind == DOUBT_INITIAL || kind == NAME_WAITS) && !w.people[who].present }
         if any {
@@ -438,7 +455,7 @@ pub fn Wanted.near_taken(w: Wanted, page: PageContent, orders: PageOrders, gone:
         w.note_whole(l, orders.lists[which], mut whole)
     }
     for which in 1..orders.lists.len() {
-        if which > 2 && which < orders.flows && !orders.turned {
+        if orders.place_of(which) > 2 && which < orders.flows && !orders.turned {
             continue
         }
         orders.letters_of(page, which, mut l)
@@ -463,13 +480,13 @@ pub fn Wanted.near_taken(w: Wanted, page: PageContent, orders: PageOrders, gone:
 @inline(never)
 pub fn Wanted.doubts_on(w: Wanted, page: PageContent, orders: PageOrders) -> Vec<(u8, u32)> {
     let out: Vec<(u8, u32)> = []
-    if w.people.len() + w.dense_names.len() + w.dates.len() == 0 && !w.has_long_number() || page.chars.len() == 0 {
+    if w.people.len() + w.dense_names.len() + w.dates.len() + w.amounts.len() == 0 && !w.has_long_number() || page.chars.len() == 0 {
         return out
     }
     let l = TextLetters {}
     for which in 0..orders.lists.len() {
         // from the right, along slanted lines and without numbers nothing else stands together
-        if which < 3 || which >= orders.flows || orders.turned {
+        if orders.place_of(which) < 3 || which >= orders.flows || orders.turned {
             orders.letters_of(page, which, mut l)
             for d in w.doubts_in(l) {
                 if !(for o in out { if o.0 == d.0 && o.1 == d.1 { break true } } else { false }) {
@@ -484,7 +501,252 @@ pub fn Wanted.doubts_on(w: Wanted, page: PageContent, orders: PageOrders) -> Vec
 /// The same in one row of letters. Two words near each other are told only where nothing else was said of the name.
 @inline(never)
 pub fn Wanted.doubts_in(w: Wanted, l: TextLetters) -> Vec<(u8, u32)> {
+    let out: Vec<(u8, u32)> = []
+    for d in w.all_doubts_in(l) {
+        if w.uses_later {
+            out.push(d)
+        } else if w.told_kind(d) is .Some(kind) {
+            out.push((kind, d.1))
+        }
+    }
+    out
+}
+
+/// What is told of a doubt, now that the terms are known: of a term nothing that is about one word by itself, and then what else was seen of its words.
+pub fn Wanted.told_kind(w: Wanted, d: (u8, u32)) -> Option<u8> {
+    let term = w.terms.contains(d.1)
+    if d.0 != NAME_TAKEN && d.0 & BESIDE_OTHERS != 0 {
+        return if term { .Some(d.0 & ~BESIDE_OTHERS) } else { .None }
+    }
+    if term && (d.0 == NAME_TAKEN || is_of_one_word(d.0)) { .None } else { .Some(d.0) }
+}
+
+/// A doubt that is told only where those said before it are not.
+const BESIDE_OTHERS: u8 = 64
+
+priv fn is_of_one_word(kind: u8) -> bool {
+    kind == DOUBT_PART || kind == DOUBT_ALONE || kind == DOUBT_PIECE
+}
+
+/// Words before a whole name that say that it is somebody's, also in small letters; `D.ª` is read as `d`.
+const WORDS_BEFORE_NAMES: str = "don dona d senor senora senorita sr sra srta dr dra mr mrs ms miss mx prof herr herrn frau monsieur madame mme mlle signor signora senhor senhora dom pani pan"
+
+/// How a paper writes the words of the names that are looked for.
+pub struct WordUse {
+    /// For each word of a person, by its number in `name_words`: how often it stands in small letters, away from the other words of that person.
+    small: Map<u32, u32> = []
+    /// Words that stand within a sentence with a capital and between small words, as a name does; and those that have one anywhere else, where any word can: at
+    /// the head of a sentence, in a title or in a cell.
+    within: Map<u32, bool> = []
+    elsewhere: Map<u32, bool> = []
+    /// Of the latter those at the head of a sentence that goes on in small letters, before what somebody says, or before a number of a person.
+    heads: Map<u32, bool> = []
+    /// Texts that stand behind a title or a label, with the surname first, in parts or with an initial.
+    named: Map<u32, bool> = []
+    /// All words, and those with a capital.
+    words: u64 = 0
+    large: u64 = 0
+}
+
+/// The surnames of which a word is the plural.
+priv fn Wanted.of_family(w: Wanted, l: TextLetters, from: u64, to: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for less in 1u64..3 {
+        if to - from < less + 3 || l.codes[to - 1] != 's' || less == 2 && l.codes[to - 2] != 'e' {
+            continue
+        }
+        let letters: [u32] = l.codes.view_of()[from..to - less]
+        for one in w.name_words.lookup(letters_number(letters)) ?? [] {
+            let last: Vec<u32> = w.people[(one & 0xffffff).to_u64()].last.clone()
+            let same = last.len() == letters.len() && (for k in 0..last.len() {
+                if last[k] != letters[k] {
+                    break false
+                }
+            } else {
+                true
+            })
+            if same {
+                out.push(one)
+            }
+        }
+    }
+    out
+}
+
+/// Labels behind which a name stands by itself.
+const NAME_LABELS: str = "signed signature sign by name names tenant from to attn cc bcc sender recipient author owner contact fdo firmado firma nombre remitente destinatario unterschrift gezeichnet gez"
+
+/// Whether a word is set off as a name is: behind a label (`Signed: Sailors`), before a role in brackets (`Sailors (tenant)`), or against another in the head of a
+/// case (`SAILORS V. BOSTON`).
+priv fn TextLetters.is_set_off(l: TextLetters, i: u64, e: u64) -> bool {
+    let n = l.codes.len()
+    if i > 0 && l.codes[i - 1] != 0 && l.signs_at(i) & SIGN_COLON != 0 && l.signs_at(i) & (SIGN_PIECE | SIGN_COLUMN) == 0 {
+        let a = l.word_before(i)
+        if l.word_in(a, i, NAME_LABELS) || l.word_in(a, i, ROLE_WORDS) {
+            return true
+        }
+    }
+    if i > 0 && l.codes[i - 1] != 0 && l.signs_at(i) & (SIGN_COMMA | SIGN_COLON | SIGN_WIDE | SIGN_LINE) == 0 && l.word_in(l.word_before(i), i, "v vs versus") {
+        return true
+    }
+    if e >= n || l.codes[e] == 0 || l.signs_at(e) & (SIGN_COMMA | SIGN_COLON | SIGN_WIDE | SIGN_LINE) != 0 {
+        return false
+    }
+    let b = l.word_end(e)
+    l.signs_at(e) & SIGN_QUOTE != 0 && l.word_in(e, b, ROLE_WORDS) || l.word_in(e, b, "v vs versus")
+}
+
+/// Notes the words of a page.
+@inline(never)
+pub fn Wanted.note_use(w: Wanted, l: TextLetters, mut usage: WordUse) {
+    let n = l.codes.len()
+    let i: u64 = 0
+    // the persons of the word before, and whether it has a capital; its place
+    let before: Vec<u32> = []
+    let last: Option<u64> = .None
+    let parts = SIGN_COMMA | SIGN_STOP | SIGN_QUOTE | SIGN_COLON | SIGN_ELSE | SIGN_WIDE | SIGN_LINE | SIGN_PIECE | SIGN_COLUMN
+    while i < n {
+        if !l.begins_word(i) {
+            i += 1
+            continue
+        }
+        let e = l.word_end(i)
+        if e - i < 2 || is_figure(l.codes[i]) || l.codes[i] == 0 {
+            before = []
+            last = if l.codes[i] == 0 { .None } else { .Some(i) }
+            i = e
+            continue
+        }
+        let large = l.is_large_at(i)
+        usage.words += 1
+        usage.large += if large { 1 } else { 0 }
+        let own = w.name_words.lookup(letters_number(l.codes.view_of()[i..e])) ?? []
+        if large && last is .Some(at) && l.signs_at(i) & parts == 0 && (!l.is_large_at(at) || l.word_in(at, i, "the")) && !(e < n && l.signs_at(e) & parts == 0 && l.is_large_at(e)) {
+            // `we asked the Bakers` says that Baker is a name
+            for one in w.of_family(l, i, e) {
+                usage.within.insert(one, true)
+            }
+        }
+        if own.len() > 0 && !l.is_small_text(i) {
+            let next: Vec<u32> = if e < n { w.name_words.lookup(letters_number(l.codes.view_of()[e..l.word_end(e)])) ?? [] } else { [] }
+            // whether the words on both sides are of the same sentence, and what they begin with
+            let joined = last is .Some(_) && l.signs_at(i) & parts == 0
+            let goes_on = e < n && l.codes[e] != 0 && l.signs_at(e) & parts == 0
+            let large_before = if last is .Some(at) { joined && (l.is_large_at(at) || is_figure(l.codes[at])) } else { false }
+            let large_behind = goes_on && (l.is_large_at(e) || is_figure(l.codes[e]))
+            for one in own {
+                let beside = false
+                for other in before {
+                    beside = beside || other & 0xffffff == one & 0xffffff && other != one
+                }
+                for other in next {
+                    beside = beside || other & 0xffffff == one & 0xffffff && other != one
+                }
+                if beside {
+                    continue
+                }
+                if !large {
+                    usage.small.insert(one, (usage.small.lookup(one) ?? 0) + 1)
+                } else if joined && !large_before && !large_behind || l.is_set_off(i, e) {
+                    // `they saw Vexmoor`
+                    usage.within.insert(one, true)
+                } else {
+                    usage.elsewhere.insert(one, true)
+                    let speaks = e < n && l.codes[e] != 0 && l.signs_at(e) & (SIGN_COLON | SIGN_ELSE | SIGN_LINE | SIGN_WIDE) == SIGN_COLON && !l.is_label(i, e)
+                    if !large_before && (goes_on && (!large_behind || is_figure(l.codes[e]) && !l.is_label(i, e)) || speaks) {
+                        // `Sailors paid the rent`, `SAILORS: I agree`
+                        usage.heads.insert(one, true)
+                    }
+                }
+            }
+        }
+        before = own
+        last = .Some(i)
+        i = e
+    }
+    let named: Vec<u32> = []
+    w.each_name(l) { kind, who, from, to =>
+        if kind == NAME_TAKEN {
+            // one word by itself behind a label or a title, the surname first with a comma, an initial, or two cells are what only names have
+            let signs = l.word_end(from) >= to
+            let turned = w.people[who].first_end(l, from) is .None
+            for k in from + 1..to {
+                signs = signs || l.begins_word(k) && (turned && l.signs_at(k) & SIGN_COMMA != 0 || l.signs_at(k) & SIGN_STOP != 0 && k - l.word_before(k) == 1 || l.signs_at(k) & (SIGN_WIDE | SIGN_LINE) == SIGN_WIDE)
+            }
+            let a = if from > 0 { l.word_before(from) } else { from }
+            let label = from > 0 && l.signs_at(from) & SIGN_COLON != 0
+            if signs || label || a < from && l.codes[a] != 0 && l.word_in(a, from, WORDS_BEFORE_NAMES) && l.signs_at(from) & (SIGN_COMMA | SIGN_COLON | SIGN_ELSE) == 0 {
+                named.push(w.people[who].source)
+            }
+        }
+    }
+    for source in named {
+        usage.named.insert(source, true)
+    }
+}
+
+/// Which given texts are terms and no names. All of them are looked for as names are; only what is said of one of their words by itself is left out then, and
+/// never what is said of two of them near each other. The words of a term are
+/// ordinary ones of the language, or the paper has all of them in small letters too, away from each other, where it writes names with capitals. In doubt it is
+/// a name: by what the list says, by how the paper has it, and where one of its words stands with a capital as a name does.
+@inline(never)
+pub fn Wanted.find_terms(mut w: Wanted, usage: WordUse) {
+    // for each person how many of its words are used so, and how many it has
+    let good: Map<u32, u32> = []
+    let all: Map<u32, u32> = []
+    let alone: Map<u32, bool> = []
+    for (_key, list) in w.name_words.entries() {
+        for one in list {
+            let who = one & 0xffffff
+            let p = w.people[who.to_u64()]
+            let least: u32 = if p.last_is_known { 2 } else { 1 }
+            all.insert(who, (all.lookup(who) ?? 0) + 1)
+            if (usage.small.lookup(one) ?? 0) >= least {
+                good.insert(who, (good.lookup(who) ?? 0) + 1)
+            }
+            // one place is enough, however often it stands small: a letter about bakers can name a Baker once. In titles and in papers in capitals nobody can tell,
+            // unless the paper has the word in small letters too and no census has it
+            if usage.within.contains(one) || p.has_capitals && usage.heads.contains(one) || usage.elsewhere.contains(one) && (p.last_is_known || !usage.small.contains(one)) {
+                alone.insert(who, true)
+            }
+        }
+    }
+    // a list in which other lines are names
+    let list_of_names = for p in w.people {
+        if p.source.to_u64() < FOUND_BY_RULE && p.has_capitals && (p.titled || p.given_is_known && p.last_is_known || p.is_unknown) {
+            break true
+        }
+    } else {
+        false
+    }
+    let capitals = usage.large * 50 >= usage.words
+    let names: Map<u32, bool> = []
+    let terms: Vec<u32> = []
+    for who in 0..w.people.len() {
+        let p = w.people[who]
+        let n = all.lookup(who.to_u32()) ?? 0
+        let used = capitals && n >= 2 && (good.lookup(who.to_u32()) ?? 0) == n && !p.given_is_known
+        // `using the questions` and `popular exam boards` are phrases: whoever writes a name of three words in small letters has a letter or a name in the middle
+        let phrase = !p.has_capitals && p.is_phrase && !p.titled
+        let doubt = !phrase && (p.titled || usage.named.contains(p.source) || alone.contains(who.to_u32()) || p.has_capitals && list_of_names)
+        if (used || p.is_ordinary) && !doubt && p.source.to_u64() < FOUND_BY_RULE {
+            terms.push(p.source)
+        } else {
+            names.insert(p.source, true)
+        }
+    }
+    for source in terms {
+        // a line that is read in two ways is a term only in both
+        if !names.contains(source) {
+            w.terms.insert(source, true)
+        }
+    }
+}
+
+@inline(never)
+priv fn Wanted.all_doubts_in(w: Wanted, l: TextLetters) -> Vec<(u8, u32)> {
     let known: Map<u64, bool> = []
+    // the texts of which something is said, and whether it is more than one word by itself
     let said: Map<u32, bool> = []
     let out: Vec<(u8, u32)> = []
     w.each_name(l) { kind, who, _from, _to =>
@@ -493,32 +755,32 @@ pub fn Wanted.doubts_in(w: Wanted, l: TextLetters) -> Vec<(u8, u32)> {
             let key = source.to_u64() << 8 | kind.to_u64()
             if !known.contains(key) {
                 known.insert(key, true)
-                said.insert(source, true)
+                said.insert(source, !is_of_one_word(kind) || (said.lookup(source) ?? false))
                 out.push((kind, source))
             }
         }
     }
     w.each_ending(l) { who, _from, _to =>
         let source = w.people[who].source
-        if !said.contains(source) {
+        if !(said.lookup(source) ?? false) {
+            out.push((if said.contains(source) { DOUBT_ENDING | BESIDE_OTHERS } else { DOUBT_ENDING }, source))
             said.insert(source, true)
-            out.push((DOUBT_ENDING, source))
         }
     }
     w.each_stuck(l) { who =>
         let source = w.people[who].source
-        if !said.contains(source) {
+        if !(said.lookup(source) ?? false) {
+            out.push((if said.contains(source) { DOUBT_ENDING | BESIDE_OTHERS } else { DOUBT_ENDING }, source))
             said.insert(source, true)
-            out.push((DOUBT_ENDING, source))
         }
     }
     let pieces: Vec<u32> = []
     w.each_dense(l) { kind, source =>
         if kind == DOUBT_PIECE {
             pieces.push(source)
-        } else if !said.contains(source) {
+        } else if !(said.lookup(source) ?? false) {
+            out.push((if said.contains(source) { kind | BESIDE_OTHERS } else { kind }, source))
             said.insert(source, true)
-            out.push((kind, source))
         }
     }
     for source in pieces {
@@ -529,16 +791,16 @@ pub fn Wanted.doubts_in(w: Wanted, l: TextLetters) -> Vec<(u8, u32)> {
     }
     w.each_apart(l) { who =>
         let source = w.people[who].source
-        if !said.contains(source) {
+        if !(said.lookup(source) ?? false) {
+            out.push((if said.contains(source) { DOUBT_NEAR | BESIDE_OTHERS } else { DOUBT_NEAR }, source))
             said.insert(source, true)
-            out.push((DOUBT_NEAR, source))
         }
     }
     w.each_near(l) { who, _a, _b, _c =>
         let source = w.people[who].source
-        if !said.contains(source) {
+        if !(said.lookup(source) ?? false) {
+            out.push((if said.contains(source) { DOUBT_NEAR | BESIDE_OTHERS } else { DOUBT_NEAR }, source))
             said.insert(source, true)
-            out.push((DOUBT_NEAR, source))
         }
     }
     w.each_doubtful_day(l) { source =>
@@ -554,6 +816,19 @@ pub fn Wanted.doubts_in(w: Wanted, l: TextLetters) -> Vec<(u8, u32)> {
     w.each_date(l) { _from, _to, day, sure =>
         if !sure && !(for d in out { if d.0 == DOUBT_DATE && d.1 == day.source { break true } } else { false }) {
             out.push((DOUBT_DATE, day.source))
+        }
+    }
+    if l.cells.len() > 0 && w.dates.len() > 0 {
+        // a day whose pieces have a clip each, in another writing than the list has, reads like the ends of two cells
+        w.each_date(l.without_cells()) { _from, _to, day, _sure =>
+            if !(for d in out { if d.0 == DOUBT_DATE && d.1 == day.source { break true } } else { false }) {
+                out.push((DOUBT_DATE, day.source))
+            }
+        }
+    }
+    w.each_amount(l) { _from, _to, one, sure =>
+        if !sure && !(for d in out { if d.0 == DOUBT_AMOUNT && d.1 == one.source { break true } } else { false }) {
+            out.push((DOUBT_AMOUNT, one.source))
         }
     }
     out
@@ -585,6 +860,7 @@ pub fn Wanted.add_person(mut w: Wanted, one: ListedName, source: u32, text: u32,
         person.halves.push(folded_letters(std.bytes.of_str(word).view_of()))
     }
     person.unsure = one.unsure
+    person.lone = one.lone
     if one.halves.len() > 0 && !one.last.contains(" ") && !one.unsure {
         // `Anna Jones` of Anna Smith-Jones
         for f in [text, turned] {
@@ -662,6 +938,9 @@ pub fn Wanted.add_person(mut w: Wanted, one: ListedName, source: u32, text: u32,
     person.is_wordy = w.lexicon[0].is_word(word_hash(std.text.lower(one.given))) || w.lexicon[0].is_word(word_hash(std.text.lower(one.last)))
     person.last_is_word = is_word_of_ours(std.text.lower(one.last), w.lexicon[0])
     person.given_is_word = is_word_of_ours(std.text.lower(one.given), w.lexicon[0]) && !is_given(word_hash(std.text.lower(one.given)))
+    person.given_is_known = is_known_name(one.given, false)
+    person.last_is_known = is_known_name(one.last, true)
+    person.is_unknown = !person.given_is_known && !person.last_is_known && !is_word_of_ours(std.text.lower(one.given), w.lexicon[0]) && !is_word_of_ours(std.text.lower(one.last), w.lexicon[0])
     w.add_surnames(person, who)
     if w.labels.len() == 0 {
         for (list, kind) in [(OTHER_LABELS, 1u8), (PART_LABELS, 2u8), (FOREIGN_LABELS, 2u8)] {
@@ -817,7 +1096,24 @@ pub fn Wanted.add_listed(mut w: Wanted, l: ListedText, source: u64, word: str, k
         }
         out.push(text)
         out.push(turned)
+        let before = w.people.len()
         w.add_person(p, source.to_u32(), text.to_u32(), turned.to_u32(), l.reversed, forms)
+        if w.people.len() > before {
+            // `Vexmoor, Quillon` says that it is a name as much as a title does, and so does a second person or a heading
+            w.people[before].titled = l.trimmed || l.reversed || l.named
+            w.people[before].is_ordinary = w.is_ordinary(p)
+            if w.people[before].is_ordinary && !w.people[before].titled {
+                // `Natural Disaster Relief` is nobody else: what was given goes there too
+                w.common.insert(source.to_u32(), true)
+            }
+            let words: str = "${p.given} ${p.last}"
+            for m in p.middles {
+                words.push(" ")
+                words.push(m)
+            }
+            w.people[before].is_phrase = for m in words.split(" ") { if is_in_list(std.text.lower(m), NO_MIDDLE) { break true } } else { p.middles.len() > 0 && p.middles[0].char_count() > 2 }
+            w.people[before].has_capitals = !begins_small(std.bytes.of_str(p.given).view_of()) && !begins_small(std.bytes.of_str(p.last).view_of()) && !(for m in p.middles { if begins_small(std.bytes.of_str(m).view_of()) { break true } } else { false })
+        }
         for one in [text, turned] {
             if !w.places_of.contains(one.to_u32()) {
                 // it counts what is found within an address, which is not the name itself
@@ -831,8 +1127,61 @@ pub fn Wanted.add_listed(mut w: Wanted, l: ListedText, source: u64, word: str, k
         out.push(w.add_form(t, true, l.reversed, source, word, keep, mut others))
     }
     for t in l.numbers {
-        out.push(w.add_form(t, false, l.reversed, source, word, keep, mut added))
+        let known = w.texts.len()
+        let text = w.add_form(t, false, l.reversed, source, word, keep, mut added)
+        if text < known && w.texts[text].tight {
+            // another line has it with zeros in front, and this one as it is
+            w.texts[text].tight = false
+            w.texts[text].told = false
+            w.texts[text].behind = []
+            w.texts[text].anywhere = true
+        }
+        if text >= known && l.bases.contains(t.clone()) {
+            // `15123456789` of `+49 151 23456789` has no code of the USA before it
+            w.texts[text].code = 0
+            w.texts[text].loose_code = false
+        }
+        out.push(text)
     }
+    for t in l.ways {
+        let known = w.texts.len()
+        // `12 Quay St` stands in the bytes of `12 Quay Station` too, and says there that something was left
+        let open: Vec<str> = []
+        let text = if is_letter(t.byte(t.len() - 1)) { w.add_form(t, false, false, source, word, keep, mut open) } else { w.add_form(t, false, false, source, word, keep, mut added) }
+        if text >= known {
+            w.texts[text].closed = true
+            // only what the list writes itself goes with a figure that touches it
+            w.texts[text].is_number_of_letters = false
+            w.texts[text].labelled = figures_in(t) > 0 && !(for b in std.bytes.of_str(t) { if is_letter(b) || b >= 0x80 { break true } } else { false })
+        }
+        out.push(text)
+    }
+    for t in l.streets {
+        w.add_street(t, source)
+    }
+    for t in l.zeros {
+        let known = w.texts.len()
+        // `24-cv-1234` stands in the bytes of `24-cv-12340` too, and says there that something was left
+        let open: Vec<str> = []
+        let bare = figures_in(t) == t.len() && t.len() < SURE_WITHOUT_ZEROS && !t.starts_with("0")
+        let text = if figures_in(t) < t.len() || bare { w.add_form(t, false, false, source, word, keep, mut open) } else { w.add_form(t, false, false, source, word, keep, mut added) }
+        if text >= known {
+            w.texts[text].anywhere = false
+            w.texts[text].is_number_of_letters = false
+            w.texts[text].tight = figures_in(t) == t.len()
+        }
+        let labels: Vec<Vec<u32>> = []
+        for label in l.behind.lookup(t.clone()) ?? [] {
+            labels.push(folded_letters(std.bytes.of_str(label).view_of()))
+        }
+        if w.texts[text].tight && bare {
+            // it goes only behind a word that the list has before it, and is told everywhere else
+            w.texts[text].told = true
+            w.texts[text].behind.append_move(labels)
+        }
+        out.push(text)
+    }
+    w.add_amounts(l, source)
     for t in l.coded {
         let known = w.texts.len()
         let text = w.add_form(t.0, false, l.reversed, source, word, keep, mut added)
@@ -848,6 +1197,37 @@ pub fn Wanted.add_listed(mut w: Wanted, l: ListedText, source: u64, word: str, k
         }
     }
     out
+}
+
+/// Whether all words of a line are words of the language, and none is the first name or the surname of somebody in the lists of a census.
+@inline(never)
+priv fn Wanted.is_ordinary(w: Wanted, p: ListedName) -> bool {
+    if w.lexicon.len() == 0 {
+        return false
+    }
+    for part in [p.given.clone(), p.last.clone()] {
+        for word in part.split(" ") {
+            if word.len() > 0 && (!is_word_of_ours(std.text.lower(word), w.lexicon[0]) || is_known_name(word, false) || is_known_name(word, true)) {
+                return false
+            }
+        }
+    }
+    for m in p.middles {
+        if !is_word_of_ours(std.text.lower(m), w.lexicon[0]) {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether a census has a first name, or a surname, also without its accents: `Tomás`.
+priv fn is_known_name(word: str, last: bool) -> bool {
+    let small = std.text.lower(word)
+    let plain: str = ""
+    for c in folded_letters(std.bytes.of_str(word).view_of()) {
+        plain.push_char(std.text.Char.check(c) ?? ' ')
+    }
+    if last { is_surname(word_hash(small)) || is_surname(word_hash(plain)) } else { is_given(word_hash(small)) || is_given(word_hash(plain)) }
 }
 
 /// Adds one form of a name, or finds it among the texts.

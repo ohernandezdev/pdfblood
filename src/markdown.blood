@@ -181,10 +181,90 @@ priv fn cell_faces(found: Tables, index: u64) -> Vec<u8> {
     if any { whole } else { [] }
 }
 
-/// Columns that are empty in every row are left out.
+/// Whether a text is a figure without a word in Chinese characters, as the months have.
+priv fn is_bare_figure(t: [u8]) -> bool {
+    for i in 0..t.len() {
+        // U+3000 on, and the radicals from U+2F00, which some fonts name instead
+        if t[i] >= 0xe3 || t[i] == 0xe2 && i + 1 < t.len() && t[i + 1] >= 0xbc {
+            return false
+        }
+    }
+    is_value(t)
+}
+
+/// Whether a text is a question with its answer, `Will it be reviewed? It will be`: a line of a form, and no title. A question alone, or
+/// with a note in brackets, is the title of what was answered.
+priv fn answers_a_question(t: [u8]) -> bool {
+    for i in 0..t.len() {
+        if t[i] == '?' && i + 2 < t.len() && (t[i + 1] == ' ' || t[i + 1] == '\n') && t[i + 2] >= 'A' && t[i + 2] <= 'Z' {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether a text begins with a year of this century or the last, on its own.
+priv fn opens_with_year(t: [u8]) -> bool {
+    t.len() >= 4 && (t[0] == '1' && t[1] == '9' || t[0] == '2' && t[1] == '0') && is_digit(t[2]) && is_digit(t[3]) && (t.len() == 4 || !is_digit(t[4]) && t[4] != '.' && t[4] != ',')
+}
+
+/// The first row that is the title of the table: one text over all of its columns, three or more, with the names of the columns
+/// under it. The rows of a Markdown table are known by the names in the first.
+priv fn title_row(text: Vec<u8>, t: Table) -> Option<u64> {
+    if t.cols < 3 || t.rows < 3 || !t.cells[0].present || t.cells[0].len == 0 {
+        return .None
+    }
+    for c in 1..t.cols {
+        if t.cells[c].present {
+            return .None
+        }
+    }
+    // a figure alone is a cell that reaches over the others, but `2016` or `2024-25` says what the table is about
+    let title: [u8] = text.view_of()[t.cells[0].at..t.cells[0].at + t.cells[0].len]
+    if is_bare_figure(title) && !opens_with_year(title) || answers_a_question(title) {
+        return .None
+    }
+    // a row that begins with its number, `1` or `12.`, is one of the rows and no names
+    let head = t.cells[t.cols]
+    let counted = head.present && head.len > 0 && head.len <= 3 && is_digit(text[head.at])
+    for i in head.at..head.at + head.len {
+        counted = counted && (is_digit(text[i]) || i + 1 == head.at + head.len && text[i] == '.')
+    }
+    if counted {
+        return .None
+    }
+    let texts: u64 = 0
+    // figures under it are no names, but for years
+    let figures = false
+    for c in 0..t.cols {
+        let x = t.cells[t.cols + c]
+        texts += if x.present && x.len > 0 { 1u64 } else { 0u64 }
+        figures = figures || c > 0 && x.len > 0 && is_bare_figure(text.view_of()[x.at..x.at + x.len])
+    }
+    if texts >= 2 && (!figures || names_years(text, t, 1)) { .Some(0) } else { .None }
+}
+
+/// Columns that are empty in every row are left out, and a title over all of them stands above the table.
 priv fn write_table(d: PageDraft, found: Tables, index: u64, mut w: Writer) {
     w.separate(false)
     let rows = found.tables[index].rows
+    let first: u64 = 0
+    if title_row(found.text, found.tables[index]) is .Some(r) {
+        let cell = found.tables[index].cells[r * found.tables[index].cols]
+        let title: Vec<u8> = []
+        for i in cell.at..cell.at + cell.len {
+            title.push(if found.text[i] == '\n' { ' ' } else { found.text[i] })
+        }
+        let links: Vec<LinkSpan> = []
+        for s in found.links {
+            if s.at >= cell.at && s.at + s.len <= cell.at + cell.len {
+                links.push(LinkSpan { at: s.at - cell.at, len: s.len, link: s.link, face: s.face })
+            }
+        }
+        w.put(d, title.view_of(), 0, title.len(), links, 0)
+        w.separate(false)
+        first = r + 1
+    }
     let cols = found.tables[index].cols
     let used: Vec<u64> = []
     for c in 0..cols {
@@ -198,7 +278,7 @@ priv fn write_table(d: PageDraft, found: Tables, index: u64, mut w: Writer) {
     }
     let set = if w.stars && w.cells { cell_faces(found, index) } else { [] }
     let written: u64 = 0
-    for r in 0..rows {
+    for r in first..rows {
         let any = false
         for c in used {
             let cell = found.tables[index].cells[r * cols + c]
@@ -391,6 +471,20 @@ priv fn gridded_fonts(page: PageContent, words: WordList, mono: Vec<bool>) -> Ve
     out
 }
 
+/// Where the line that begins with the word `first` stands at its start, if all its words are drawn climbing or falling a little.
+/// Text that is turned by up to six degrees counts as text across the page.
+priv fn climbing_line(page: PageContent, words: WordList, first: u64) -> Option<f64> {
+    let i = first
+    while i < words.words.len() && words.words[i].line == words.words[first].line {
+        let w = words.words[i]
+        if w.direction != 0 || w.count == 0 || page.chars[words.members[w.first].to_u64()].turn == 0 {
+            return .None
+        }
+        i += 1
+    }
+    .Some(page.chars[words.members[words.words[first].first].to_u64()].base)
+}
+
 /// The words of the page as pieces, leaving out those inside the kept tables.
 priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, stars: bool, found: Tables, kept: Vec<u64>, missing: Vec<bool>, mut sheet: Sheet, mut turned: Vec<u8>, mut turned_links: Vec<LinkSpan>, mut turned_steps: Vec<WordStep>) {
     let bold_fonts = bold_faces(fonts)
@@ -419,6 +513,7 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, sta
     if words.members.len() < seen {
         // the words leave out what is drawn twice
         mark_doubles(page.chars.view_of(), page.text.view_of(), mut skip)
+        mark_copies(page.chars.view_of(), page.text.view_of(), mut skip)
     }
     let doubled: Map<u64, bool> = []
     for i in 0..skip.len() {
@@ -426,8 +521,13 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, sta
             doubled.insert(double_key(page.chars[i].x0, page.chars[i].top), true)
         }
     }
+    // where the line of a word begins, if it climbs or falls
+    let climb: Option<f64> = .None
     for number in 0..words.words.len() {
         let w = words.words[number]
+        if words.lined && (number == 0 || words.words[number - 1].line != w.line) {
+            climb = climbing_line(page, words, number)
+        }
         let cx = (w.x0 + w.x1) * 0.5
         let cy = (w.top + w.bottom) * 0.5
         let inside = !missing[number] && for k in kept {
@@ -538,11 +638,17 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, sta
             top = base - 0.78 * size
             bottom = base + 0.22 * size
         }
-        sheet.pieces.push(Fragment { x0: w.x0, x1: w.x1, top, bottom, size, bold: bold * 2 > w.count, mono: mono * 2 > w.count, gridded: mono * 2 > w.count && face < gridded.len() && gridded[face], italic: italic * 2 > w.count, tinted: tinted * 2 > w.count, note: note * 2 > w.count, face: if face < faces.len() { faces[face] } else { 0 }, at, len: sheet.text.len() - at, rtl })
+        if climb is .Some(level) && w.direction == 0 {
+            // its words are read as one row, though the last one stands higher than the first
+            top = level - 0.78 * size
+            bottom = level + 0.22 * size
+        }
+        sheet.pieces.push(Fragment { x0: w.x0, x1: w.x1, top, bottom, size, bold: bold * 2 > w.count, mono: mono * 2 > w.count, gridded: mono * 2 > w.count && face < gridded.len() && gridded[face], italic: italic * 2 > w.count, tinted: tinted * 2 > w.count, note: note * 2 > w.count, line: strung_line(words, w), face: if face < faces.len() { faces[face] } else { 0 }, at, len: sheet.text.len() - at, rtl })
     }
     // in the order it was drawn: a stamp across the page has a letter on each line
     aside.sort_by { a, b => order_of_values(words.members[words.words[a].first].to_f64(), words.members[words.words[b].first].to_f64()) }
     let last: Option<Char> = .None
+    let single = false
     for number in aside {
         let w = words.words[number]
         for m in w.first..w.first + w.count {
@@ -556,7 +662,9 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, sta
             let across = (c.x0 + c.x1 - p.x0 - p.x1) * 0.5
             let down = (c.top + c.bottom - p.top - p.bottom) * 0.5
             let reach = 1.2 * std.f64.max(c.bottom - c.top, c.x1 - c.x0)
-            if w.direction != 4 || across * across + down * down > reach * reach {
+            // set far apart, the letters of a word are words by themselves
+            let words_of_letters = w.count == 1 && single
+            if w.direction != 4 || !words_of_letters || across * across + down * down > reach * reach {
                 turned.push(' ')
             }
         }
@@ -564,6 +672,7 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, sta
         for i in w.at..w.at + w.len {
             turned.push(words.text[i])
         }
+        single = w.count == 1
         last = .Some(page.chars[words.members[w.first + w.count - 1].to_u64()])
     }
 }
@@ -744,8 +853,10 @@ priv fn is_numbered_list(found: Tables, k: u64) -> bool {
         }
         let mark = filled[0]
         let text: Vec<u8> = found.text.view_of()[mark.at..mark.at + mark.len].to_vec()
+        // any word
         text.push(' ')
         text.push('A')
+        text.push('n')
         if section_depth(text.view_of()) == 0 && !(list_marker(text.view_of()) is .Some(_)) {
             return false
         }
@@ -833,6 +944,18 @@ priv fn cuts_words(table: Table, words: WordList, cells: [u8]) -> bool {
     cut >= 3 && cut * 6 > all
 }
 
+/// Whether a word inside a box that is not slanted has a text in it.
+priv fn says_level(words: WordList, box: Box4, text: [u8]) -> bool {
+    for w in words.words {
+        let cx = (w.x0 + w.x1) * 0.5
+        let cy = (w.top + w.bottom) * 0.5
+        if w.direction != 4 && cx >= box.x0 && cx < box.x1 && cy >= box.y0 && cy < box.y1 && holds_bytes(words.text.view_of()[w.at..w.at + w.len], text) {
+            return true
+        }
+    }
+    false
+}
+
 /// Looks for the words inside table `k` in its cells and marks those that no cell holds, such as
 /// the ones beyond the last vertical rule: they are written as text. A table without a third of its
 /// words is not one to show.
@@ -905,6 +1028,15 @@ priv fn holds_words(found: Tables, k: u64, words: WordList, mut missing: Vec<boo
         if n > 0 {
             counts.insert(move word, n - 1)
             continue
+        }
+        // a stamp over the table can say what a cell says too: that is the word of the cell
+        if w.direction == 4 && w.count > 1 {
+            searched += words.text.len()
+            if searched >= 50_000_000 || says_level(words, box, word.view_of()) {
+                lost.push(i)
+                all -= said
+                continue
+            }
         }
         // a cell can join or split words in its own way
         searched += cells.len()

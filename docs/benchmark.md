@@ -7,24 +7,27 @@ Two tests: the quality of what is read, and speed, memory and size. The best of 
 The figures in brackets are 95 % intervals.
 
 <!-- numbers: quality-full -->
-| | pdfblood | PyMuPDF4LLM | opendataloader | pdfplumber |
-|---|---|---|---|---|
-| Tables, `tables` command: every table of the page exact (97 pages) | **58 %** (47–67) | – | – | 25 % (15–34) |
-| Tables, Markdown: every table of the page exact (97 pages) | **59 %** (49–68) | 41 % (31–52) | 37 % (27–49) | – |
-| Whole page usable as it is (80 pages) | **76 %** (66–85) | 65 % (54–75) | 59 % (48–68) | – |
-| Headings (F1) (80 pages) | 0.83 (0.73–0.91) | **0.92** (0.88–0.96) | – | – |
+| | pdfblood | OCRia-nano | Granite Docling | PyMuPDF4LLM | bloodparse | opendataloader | pdfplumber |
+|---|---|---|---|---|---|---|---|
+| Tables, `tables` command: every table of the page exact (97 pages) | **59 %** (48–68) | – | – | – | – | – | 25 % (15–34) |
+| Tables, Markdown: every table of the page exact (97 pages) | **61 %** (51–70) | 48 % (39–59) | 47 % (37–58) | 41 % (31–52) | 39 % (29–49) | 37 % (27–49) | – |
+| Whole page usable as it is (80 pages) | **78 %** (68–86) | – | – | 65 % (54–75) | – | 59 % (48–68) | – |
+| Headings (F1) (80 pages) | 0.84 (0.74–0.91) | 0.85 (0.79–0.91) | **0.94** (0.91–0.97) | 0.92 (0.88–0.96) | – | – | – |
 <!-- end -->
 
 <!-- numbers: quality-source -->
-Measured on 27 December 2026, default settings, against pdfplumber 0.11.11; opendataloader 2.7.0, local mode; PyMuPDF4LLM 2.3, default layout mode, OCR off. The tables of pdfblood are those of `355973c`; the whole pages and their headings were read on `f10ff1b`, an earlier build of the same day. 0.2.0 reads the same, byte for byte. On whole pages the difference to PyMuPDF4LLM may be chance; the one to opendataloader is not.
+pdfblood measured on 31 December 2026 at `0b6d3e7`. The others, with default settings: OCRia-nano 1.5, a model, on 29 December; Granite Docling V2 500M, a model, on 29 December; PyMuPDF4LLM 2.3, default layout mode, OCR off, on 27 December; bloodparse 0.2.0, OCR off, on 31 December; opendataloader 2.7.0, local mode, on 27 December; pdfplumber 0.11.11, on 27 December. On whole pages the difference to PyMuPDF4LLM may be chance; the one to opendataloader is not.
 <!-- end -->
 
 - **Tables**: 97 pages with tables from real business documents, one page per publisher, most of them in Spanish and
   English. A page counts when every table on it has the right rows, columns and text. Few of the pages are invoices.
 - **Whole pages and headings**: 80 random pages. The examiner judged them without seeing the names of the tools.
 - It is our own test. One AI examiner chose the reference answers and gave the verdicts. The pages are not published, so
-  these figures cannot be repeated from this repository. The table pages were scored again on the later build, where
-  Markdown went from 57 % to 59 %; nobody read the whole pages again.
+  these figures cannot be repeated from this repository. The table pages have been scored for most versions since 27 December; Markdown went from
+  57 % to 61 %. For 0.7.0 the ten whole pages whose text had changed were read again. The tables, and the edits, forms and pictures below, were run once more at `091f8e10`, with the same outcome.
+- The intervals of pdfblood and OCRia-nano overlap (51 to 70 % and 39 to 59 %): on 97 pages the difference between the two may be chance.
+- **Table by table** Granite Docling is ahead: F1 0.95, against 0.87 of pdfblood, 0.86 of OCRia-nano and 0.84 of PyMuPDF4LLM. Both it and OCRia-nano are models, which
+  read scans too. pdfblood reads no scans.
 
 pdfplumber has no Markdown output, so it is compared by its tables alone, with the `tables` command.
 
@@ -65,28 +68,36 @@ Pictures:
 HTML to PDF:
 
 <!-- numbers: making-html -->
+| | Of | pdfblood | blood-pdf | bloodpdf | WeasyPrint |
+|---|---|---|---|---|---|
+| New HTML documents that look as in Chromium | 20 | **19** | 14 | 10 | 4 |
+
+Measured on 31 December 2026, pdfblood at `0b6d3e7`, against blood-pdf 0.2.15, bloodpdf 1.7.0, WeasyPrint 70.0.
+<!-- end -->
+
+An older set, apart from it. It is no longer unseen: we have known its totals since 0.4.0, and faults of its kinds have been mended since. The first look, at `88a2cc7`, gave 36.
+
+<!-- numbers: making-html-older -->
 | | Of | pdfblood | blood-pdf | WeasyPrint |
 |---|---|---|---|---|
-| Pages of HTML printed without a visible difference from Chromium | 44 | **36** | 18 | 3 |
-
-Measured on 29 December 2026, pdfblood at `88a2cc7`, against blood-pdf 0.2.13 and WeasyPrint 70.0.
+| Older HTML documents that look as in Chromium | 44 | **39** | 18 | 3 |
 <!-- end -->
 
 Time and peak memory for one PDF, with a new process each time and its start included:
 
 | | pdfblood | Chromium | WeasyPrint |
 |---|---|---|---|
-| The invoice of the README, 1 page | **8 ms**, 8 MB | 69 ms, 244 MB | 280 ms, 58 MB |
-| Report with headings, tables and lists, 21 pages | **16 ms**, 13 MB | 137 ms, 286 MB | 713 ms, 81 MB |
-| Text, 200 pages | **59 ms**, 32 MB | 400 ms, 304 MB | 3.3 s, 124 MB |
-| Ledger of 9,000 rows, 265 pages | **118 ms**, 64 MB | 3.5 s, 1,875 MB | 18.2 s, 965 MB |
+| The invoice of the README, 1 page | **6 ms**, 11 MB | 68 ms, 251 MB | 280 ms, 58 MB |
+| Report with headings, tables and lists, 21 pages | **15 ms**, 16 MB | 139 ms, 294 MB | 713 ms, 81 MB |
+| Text, 200 pages | **57 ms**, 36 MB | 403 ms, 311 MB | 3.3 s, 124 MB |
+| Ledger of 9,000 rows, 265 pages | **168 ms**, 30 MB | 3.3 s, 1,986 MB | 18.2 s, 965 MB |
 
-Measured on 29 December 2026 with `benchmark/html.py` on an AMD Ryzen 7 9800X3D, pdfblood at `e750808`, the headless shell of Chromium 153.0.8010.12 and WeasyPrint
-70.0. Medians of 9 to 24 rounds, of the ledger 3 to 5 and of WeasyPrint's text 3. WeasyPrint takes another font there and makes 235 pages of the text. A browser or a Python program that is
+pdfblood at `091f8e10` and the headless shell of Chromium 153.0.8010.12 were measured on 31 December 2026 with `benchmark/html.py` on an AMD Ryzen 7 9800X3D, WeasyPrint 70.0 on 29 December on the same
+computer. Medians of 9 rounds, for WeasyPrint of 3 to 24. WeasyPrint takes another font there and makes 235 pages of the text. A browser or a Python program that is
 kept running does not start each time: [with an open browser](node.md) the difference is smaller.
 
 <!-- numbers: making-source -->
-Measured on 28 December 2026, pdfblood at `9c1d077`, against qpdf 12.4.4, pypdf 7.4.2, pdf-lib 1.17.1; pictures also against pdfimages (`-png`) and PyMuPDF.
+pdfblood measured on 31 December 2026 at `0b6d3e7`, the others on 28 December 2026, in versions that were still the newest then: qpdf 12.4.4, pypdf 7.4.2, pdf-lib 1.17.1; pictures also against pdfimages (`-png`) and PyMuPDF.
 <!-- end -->
 
 - **Edits**: 93 PDF files. An edit counts when `qpdf --check` accepts the new file and all of this is right: the pages, to the pixel, their
@@ -98,10 +109,11 @@ Measured on 28 December 2026, pdfblood at `9c1d077`, against qpdf 12.4.4, pypdf 
 - **Forms**: 48 public forms of 26 publishers, with 1,512 values. A form counts when each value is stored, shown in its box, and still
   there when the fields are made part of the page. pdfblood found all 2,803 fields of these forms, and refused wrong data by the name of the field
   in 101 of 101 trials.
-- **HTML to PDF**: 44 pages of HTML that nobody had tuned pdfblood for, each beside Chromium's own print. A difference is visible when the colour of a dot is not
+- **HTML to PDF**: 20 documents of common kinds, such as invoices, letters, reports with long tables, CVs, contracts, newsletters and slides, in ten languages. They were written for this test and frozen before any program ran.
+  Each stands beside Chromium's own print. A difference is visible when the colour of a dot is not
   found within 3 dots of its place on the other page, at 96 dots to the inch and after a slight blur, in both of two viewers; so a line, a box or a picture that is lost
-  or moved counts, and a hair's breadth does not. The first four pages, the middle one and the last are looked at. 42 of the 44 have as many pages as in Chromium. Three pages in old encodings
-  came out unreadable; that was mended after the measurement and is not counted in.
+  or moved counts, and a hair's breadth does not. The first four pages, the middle one and the last are looked at. All 20 have as many pages as in Chromium, and so have all 44 of the older set.
+  The new documents are easier than the older ones: every program does better on them.
 - **Pictures**: 55 ways to keep a picture in a PDF: depths, colours, masks and compressions. They were chosen to be hard, not drawn at
   random. On 32 real files the tools are level: pdfblood and `pdfimages` 32 of 32, pypdf 31 of 32, PyMuPDF 29 of 30.
 - It is our own test, and its files are not published. The set was kept apart from development. The first run gave 266 of 268
@@ -112,24 +124,24 @@ Measured on 28 December 2026, pdfblood at `9c1d077`, against qpdf 12.4.4, pypdf 
 <!-- numbers: speed-full -->
 | | | 364 pages | Peak memory | On disk | Pages per second | Version |
 |---|---|---|---|---|---|---|
-| Plain text | pdfblood | **0.23 s** | 22 MB | **11 MB** | 1590 | 0.5.1 |
+| Plain text | pdfblood | **0.25 s** | 23 MB | **12 MB** | 1480 | 0.7.0 |
 |  | PyMuPDF | 0.55 s | 64 MB | 263 MB | 661 | 2.3 |
 |  | pdftotext | 0.69 s | **22 MB** | part of Poppler | 529 | 26.01.0 |
 |  | pdfplumber | 13 s | 124 MB | 56 MB | 27 | 0.11.11 |
-| Tables | pdfblood | **0.29 s** | **22 MB** | **11 MB** | 1251 | 0.5.1 |
+| Tables | pdfblood | **0.31 s** | **24 MB** | **12 MB** | 1174 | 0.7.0 |
 |  | pdfplumber | 14 s | 140 MB | 56 MB | 27 | 0.11.11 |
-| Markdown with tables | pdfblood | **0.40 s** | **26 MB** | **11 MB** | 922 | 0.5.1 |
+| Markdown with tables | pdfblood | **0.43 s** | **26 MB** | **12 MB** | 852 | 0.7.0 |
 |  | opendataloader | 7.8 s | 715 MB | 25 MB and Java | 46 | 2.7.0 |
 |  | MarkItDown | 15 s | 189 MB | 198 MB | 25 | 0.1.10 |
 |  | PyMuPDF4LLM | 51 s | 431 MB | 257 MB | 7 | 2.3 |
 <!-- end -->
 
 <!-- numbers: load -->
-In the rounds of 2026-12-30 other programs kept 1.2 of the 16 threads busy in the median and 2.0 at most; the load of the system was 3.7 to 24.6. 55 rounds with more were repeated. Those of PyMuPDF4LLM (markdown), pdfplumber (tables), pdfplumber (text) are from 2026-12-27, from the same computer when it was idle.
+In the rounds of 2026-12-30 and 2026-12-31 other programs kept 1.2 of the 16 threads busy in the median and 1.9 at most; the load of the system was 3.2 to 24.6. 37 rounds with more were repeated. Those of PyMuPDF4LLM (markdown), pdfplumber (tables), pdfplumber (text) are from 2026-12-27, from the same computer when it was idle.
 <!-- end -->
 
 <!-- numbers: conditions -->
-17 public PDFs, 364 pages, one process per file, medians of 3 to 10 runs, AMD Ryzen 7 9800X3D 8-Core Processor, 2026-12-27 and 2026-12-30, pdfblood at `b243634`.
+17 public PDFs, 364 pages, one process per file, medians of 3 to 10 runs, AMD Ryzen 7 9800X3D 8-Core Processor, 2026-12-27, 2026-12-30 and 2026-12-31, pdfblood at `091f8e10`.
 <!-- end -->
 
 Editing and pictures, on the same files:
@@ -137,19 +149,19 @@ Editing and pictures, on the same files:
 <!-- numbers: written-full -->
 | | | Time | Peak memory | Files written | Size of them | Version |
 |---|---|---|---|---|---|---|
-| Merge into one | pdfblood | **54 ms** | **21 MB** | 1 | 15 MB | 0.5.1 |
+| Merge into one | pdfblood | **54 ms** | **21 MB** | 1 | 15 MB | 0.7.0 |
 |  | qpdf | 255 ms | 93 MB | 1 | 16 MB | 12.4.4 |
 |  | pdf-lib | 838 ms | 268 MB | 1 | 15 MB | 1.17.1 |
 |  | pypdf | 1.05 s | 136 MB | 1 | 16 MB | 7.4.2 |
-| Split into pages | pdfblood | **141 ms** | **21 MB** | 364 | 40 MB | 0.5.1 |
+| Split into pages | pdfblood | **137 ms** | **22 MB** | 364 | 40 MB | 0.7.0 |
 |  | qpdf | 334 ms | 32 MB | 364 | 43 MB | 12.4.4 |
 |  | pdf-lib | 1.39 s | 155 MB | 364 | 43 MB | 1.17.1 |
 |  | pypdf | 2.3 s | 57 MB | 364 | 48 MB | 7.4.2 |
-| Turn all pages | pdfblood | **75 ms** | **17 MB** | 17 | 15 MB | 0.5.1 |
+| Turn all pages | pdfblood | **74 ms** | **16 MB** | 17 | 15 MB | 0.7.0 |
 |  | qpdf | 324 ms | 27 MB | 17 | 16 MB | 12.4.4 |
 |  | pdf-lib | 1.02 s | 158 MB | 17 | 16 MB | 1.17.1 |
 |  | pypdf | 1.78 s | 71 MB | 17 | 18 MB | 7.4.2 |
-| Pictures | pdfblood | **480 ms** | 60 MB | 106 | 11 MB | 0.5.1 |
+| Pictures | pdfblood | **473 ms** | 60 MB | 106 | 11 MB | 0.7.0 |
 |  | PyMuPDF | 992 ms | 114 MB | 134 | 9.5 MB | 2.3 |
 |  | pdfimages | 3.1 s | **21 MB** | 579 | 7.8 MB | 26.01.0 |
 <!-- end -->
@@ -166,7 +178,7 @@ Editing and pictures, on the same files:
   `extract_image`. They do not write the same number of files. pdfblood writes each picture once, with its mask in it;
   PyMuPDF each object once, without its mask; pdfimages a picture again each time it is drawn, and masks by themselves.
 - **Memory**: the most that any of the files needed, all processes of the tool added up. pdfblood has two, and what both have loaded of the program itself, which they share, is counted in each.
-- **On disk**: the pdfblood binary, at the version of the row (0.6.2 has 11.4 MB); for the Python tools all that `pip install` brings, without Python itself. For
+- **On disk**: the pdfblood binary, at the version of the row (0.7.0 has 12.4 MB); for the Python tools all that `pip install` brings, without Python itself. For
   opendataloader Java comes on top.
 - **Settings**: defaults, one file at a time. OCR is off in PyMuPDF4LLM and picture output in opendataloader, which makes
   both faster. qpdf runs without options

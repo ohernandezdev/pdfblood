@@ -13,6 +13,8 @@ priv struct ByteSearch {
     /// by chance.
     units: Vec<u8> = []
     strong: Vec<bool> = []
+    /// It is written as a coordinate or a width is: a few figures with a point.
+    operand: Vec<bool> = []
     /// Whether its letters count up, such as 123456789. Shades of a picture and tables of a font do so too, and go on.
     counting: Vec<bool> = []
     /// By the first four bytes, mixed: which patterns begin so; and whether any does.
@@ -42,8 +44,24 @@ const UNIT_BYTE: u8 = 0
 const UNIT_WIDE: u8 = 1
 const UNIT_WIDE_BACK: u8 = 2
 const UNIT_HEX: u8 = 3
+const UNIT_HEX_WIDE: u8 = 5
+const UNIT_HEX_WIDE_BACK: u8 = 6
 /// Letters of a code, which can stand between others.
 const UNIT_WITHIN: u8 = 4
+
+/// Whether some bytes can be a number in the syntax of PDF, of so few figures that it can be any coordinate.
+priv fn is_operand(d: [u8]) -> bool {
+    let figures: u64 = 0
+    let points: u64 = 0
+    for b in d {
+        figures += if is_digit(b) { 1 } else { 0 }
+        points += if b == '.' { 1 } else { 0 }
+    }
+    figures > 0 && figures <= MOST_OPERAND && points <= 1 && figures + points == d.len()
+}
+
+/// A number of more figures than this stands nowhere by chance.
+const MOST_OPERAND: u64 = 7
 
 /// Adds bytes to look for; short ones would be found by chance.
 @inline(never)
@@ -68,29 +86,59 @@ priv fn ByteSearch.add(mut s: ByteSearch, bytes: [u8], unit: u8, strong: bool) {
     let list = s.starts.remove(key) ?? []
     list.push(s.patterns.len().to_u32())
     s.starts.insert(key, list)
+    s.operand.push(unit == UNIT_BYTE && is_operand(low.view_of()))
     s.patterns.push(low)
     s.units.push(unit)
     s.strong.push(strong)
     s.counting.push(counts_up(bytes, if unit == UNIT_WIDE { 1 } else { 0 }, if unit == UNIT_BYTE { 1 } else { 2 }) && (unit == UNIT_BYTE || unit == UNIT_WIDE || unit == UNIT_WIDE_BACK))
 }
 
-/// Whether the byte at `at`, in the way in which a pattern is written, is a letter: then the word goes on.
+/// How many bytes a letter takes in a way of writing.
+priv fn unit_width(unit: u8) -> u64 {
+    if unit == UNIT_BYTE { 1 } else if unit == UNIT_HEX_WIDE || unit == UNIT_HEX_WIDE_BACK { 4 } else { 2 }
+}
+
+/// Whether the letter that begins at `at`, in the way in which a pattern is written, is one of a word: then the word goes on.
 @inline(never)
 priv fn letter_at(d: [u8], at: i64, unit: u8) -> bool {
-    if at < 0 || at.to_u64() + 1 >= d.len() + (if unit == UNIT_BYTE { 1 } else { 0 }) {
+    if at < 0 || at.to_u64() + unit_width(unit) > d.len() {
         return false
     }
     let i = at.to_u64()
     if unit == UNIT_BYTE {
-        return is_letter(d[i])
+        return is_letter(d[i]) || is_accented_at(d, i)
     }
+    let v: u32 = 0
     if unit == UNIT_WIDE {
-        return d[i] == 0 && is_letter(d[i + 1])
+        v = d[i].to_u32() << 8 | d[i + 1].to_u32()
+    } else if unit == UNIT_WIDE_BACK {
+        v = d[i + 1].to_u32() << 8 | d[i].to_u32()
+    } else {
+        for k in 0..unit_width(unit) {
+            v = v << 4 | (hex_digit(d[i + k]) ?? return false).to_u32()
+        }
+        if unit == UNIT_HEX_WIDE_BACK {
+            v = (v & 0xff) << 8 | v >> 8
+        }
     }
-    if unit == UNIT_WIDE_BACK {
-        return d[i + 1] == 0 && is_letter(d[i])
+    v < 0x80 && is_letter(v.to_u8()) || v >= 0xe0 && v < 0x250 && v != 0xf7
+}
+
+/// The value of a digit in hexadecimal: the patterns are written in small letters, and files in either.
+priv fn hex_digit(b: u8) -> Option<u8> {
+    if is_digit(b) { .Some(b - '0') } else if small(b) >= 'a' && small(b) <= 'f' { .Some(small(b) - 'a' + 10) } else { .None }
+}
+
+/// Whether a small letter with an accent stands at a place, in one byte as Latin text has it or as one of the two bytes of UTF-8: `Vexmoorés` is a longer word.
+priv fn is_accented_at(d: [u8], i: u64) -> bool {
+    let c = d[i]
+    let behind = if i + 1 < d.len() { d[i + 1] } else { ' ' }
+    let before = if i > 0 { d[i - 1] } else { ' ' }
+    if c >= 0x80 && c < 0xc0 {
+        return before >= 0xc3 && before < 0xc6
     }
-    hex_number(d[i..i + 2]) is .Some(v) && is_letter(v.to_u8())
+    let goes_on = behind >= 0x80 && behind < 0xc0
+    if goes_on { c >= 0xc3 && c < 0xc6 } else { c >= 0xe0 && c < 0xfe && c != 0xf7 }
 }
 
 /// A figure or a point before or behind a number makes another number of it.
@@ -120,6 +168,17 @@ priv fn is_syntax(d: [u8], from: u64, len: u64) -> bool {
     is_listed(d[at..end], "endobj stream endstream trailer startxref")
 }
 
+/// Whether the figures at `from` are a number of the syntax: between blanks, brackets of a list or names, and in no string of their line. The strings are
+/// read one by one.
+priv fn is_bare_number(d: [u8], from: u64, len: u64) -> bool {
+    let to = from + len
+    let before = if from > 0 { d[from - 1] } else { ' ' }
+    let sign = before == '-' || before == '+'
+    let first = if sign && from > 1 { d[from - 2] } else { before }
+    let behind = if to < d.len() { d[to] } else { ' ' }
+    (is_space(first) || first == '[' || first == '{' || first == ')' || first == '>') && (is_space(behind) || behind == ']' || behind == '}' || behind == '/' || behind == '(' || behind == '<' || is_letter(behind))
+}
+
 /// `syntax` says that names and words of PDF stand in the data, `drawn` that it is content whose letters are read with the pages,
 /// `raw` that it is no text: what stands beside the letters is no part of their word then.
 @inline(never)
@@ -147,14 +206,14 @@ priv fn ByteSearch.finds(s: ByteSearch, d: [u8], syntax: bool, drawn: bool, raw:
             } else {
                 true
             }
-            if !same || drawn && !s.strong[index.to_u64()] {
+            if !same || drawn && !s.strong[index.to_u64()] || syntax && s.operand[index.to_u64()] && is_bare_number(d, from, p.len()) {
                 continue
             }
             let unit = s.units[index.to_u64()]
             if unit == UNIT_WITHIN {
                 return true
             }
-            let step: i64 = if unit == UNIT_BYTE { 1 } else { 2 }
+            let step = unit_width(unit).to_i64()
             if s.counting[index.to_u64()] && goes_on_counting(d, from, p.len(), step.to_u64(), if unit == UNIT_WIDE { 1 } else { 0 }) {
                 continue
             }
@@ -240,7 +299,7 @@ priv fn ByteSearch.add_text(mut s: ByteSearch, text: str) {
             digits.push(set.byte((b >> 4).to_u64()))
             digits.push(set.byte((b & 15).to_u64()))
         }
-        s.add(digits.view_of(), if form.1 == UNIT_BYTE { UNIT_HEX } else { UNIT_BYTE }, true)
+        s.add(digits.view_of(), if form.1 == UNIT_BYTE { UNIT_HEX } else if form.1 == UNIT_WIDE { UNIT_HEX_WIDE } else { UNIT_HEX_WIDE_BACK }, true)
     }
     let coded = text.replace(" ", "%20")
     s.add(std.bytes.of_str(coded).view_of(), UNIT_BYTE, strong)
@@ -309,6 +368,14 @@ pub struct ProofResult {
     in_names: u64 = 0
     /// Drawings that have both words of a name in different lines or cells.
     drawn: u64 = 0
+    /// Where these stand, for whoever wants them as data: the page from 1, the text, and the box.
+    alone_at: Vec<(u64, u32, Box4)> = []
+    halves_at: Vec<(u64, u32, Box4)> = []
+    /// The page, how many stand on it, and the boxes of the first of them.
+    words_at: Vec<(u64, u64, Vec<Box4>)> = []
+    inside_at: Vec<(u64, u64)> = []
+    /// Which words of the lines of the list these are.
+    spots: LineSpots = LineSpots {}
     /// Objects that nothing leads to.
     loose: Vec<u32> = []
 }
@@ -324,11 +391,15 @@ pub struct ProofTexts {
     whole: Wanted
     words: Wanted = Wanted {}
     net: ListNet = ListNet {}
+    /// The lines of the list, to say which words of them still stand somewhere.
+    given: GivenLines = GivenLines {}
     spelled: Wanted = Wanted {}
     bytes: ByteSearch = ByteSearch {}
     /// The same without those that count up, such as 123456789: the tables of a font are full of them.
     uncounted: ByteSearch = ByteSearch {}
     numbers: Vec<NumberGroups> = []
+    /// Which of them end with a value or are it as a whole.
+    by_value: Map<u64, Vec<u32>> = []
     /// By the last eleven bits of a number, whether it can be one of those.
     likely: Vec<bool> = []
     vocabulary: Vocabulary
@@ -341,6 +412,7 @@ pub struct ProofTexts {
 /// Makes ready what the proof looks for. `texts` are those that were removed as they were written.
 pub fn proof_texts(move whole: Wanted, texts: Vec<str>) -> ProofTexts {
     let p = ProofTexts { whole: move whole, vocabulary: Vocabulary.new() }
+    p.whole.proves = true
     p.likely = Vec.filled(2048, false)
     p.pairs = Vec.filled(65_536, false)
     let begun: Map<u64, bool> = []
@@ -434,7 +506,8 @@ priv fn ProofTexts.add_number(mut p: ProofTexts, text: str) {
             open = false
         }
     }
-    if whole < 1_000_000 {
+    if whole < 1_000_000 || whole % 100_000 == 0 {
+        // `10,000,000` is a limit that programs write
         return
     }
     if groups.len() < 2 || groups.len() == 2 && count < 10 || count < 8 {
@@ -443,6 +516,16 @@ priv fn ProofTexts.add_number(mut p: ProofTexts, text: str) {
         p.likely[groups[groups.len() - 1] & 2047] = true
     }
     p.likely[whole & 2047] = true
+    let at = p.numbers.len().to_u32()
+    let ends: Vec<u64> = [whole]
+    if groups.len() > 0 {
+        ends.push(groups[groups.len() - 1])
+    }
+    for v in ends {
+        let list = p.by_value.remove(v) ?? []
+        list.push(at)
+        p.by_value.insert(v, list)
+    }
     p.numbers.push(NumberGroups { whole, groups })
 }
 
@@ -518,7 +601,9 @@ priv fn SyntaxReader.number(mut s: SyntaxReader, t: ProofTexts, v: u64) {
     if !t.likely[v & 2047] {
         return
     }
-    for n in t.numbers {
+    let .Some(list) = t.by_value.get_view(v) else { return }
+    for at in list {
+        let n = t.numbers[at.to_u64()]
         let k = n.groups.len()
         if n.whole == v || k > 0 && k <= std.num.min(s.count, 8) && n.groups[k - 1] == v && (for i in 0..k {
             if s.recent[(s.count - k + i) & 7] != n.groups[i] {
@@ -734,6 +819,66 @@ priv fn ProofTexts.read_runs(t: ProofTexts, d: [u8]) -> bool {
     false
 }
 
+/// Whether the strings and names in the readable parts of some data say something that was removed, put together as a line of a page has them.
+@inline(never)
+priv fn ProofTexts.read_strings(t: ProofTexts, d: [u8]) -> bool {
+    let shown: Vec<u8> = []
+    let at: u64 = 0
+    while at < d.len() {
+        let end = at
+        while end < d.len() && (d[end] >= 32 && d[end] < 127 || is_space(d[end]) && d[end] != 0) {
+            end += 1
+        }
+        if end - at >= LEAST_RUN {
+            strings_of(d[at..end], mut shown)
+        }
+        at = end + 1
+    }
+    shown.len() > 0 && (t.bytes.finds(shown.view_of(), false, true, false) || t.whole.is_in(shown.view_of()) || t.whole.is_in(turned_bytes(shown.view_of()).view_of()))
+}
+
+/// Adds the strings and names of some text in the syntax of PDF. Strings of one list belong together, but for a gap as wide as a blank.
+@inline(never)
+priv fn strings_of(d: [u8], mut out: Vec<u8>) {
+    let i: u64 = 0
+    let list = false
+    let any = false
+    while i < d.len() {
+        let c = d[i]
+        if c == '(' || c == '<' && at(d, i + 1) != '<' {
+            if !list {
+                out.push(' ')
+            }
+            i = std.num.max(if c == '(' { read_literal(d, i + 1, StringRules { keep_escaped: true, normalise_eol: false }, mut out).end } else { read_hex(d, i + 1, true, mut out).end }, i + 1)
+            any = true
+        } else if c == '[' || c == ']' {
+            list = c == '['
+            if list {
+                out.push(' ')
+            }
+            i += 1
+        } else if list && c == '-' {
+            let v: u64 = 0
+            i += 1
+            while i < d.len() && is_digit(d[i]) {
+                v = std.num.min(v, 1_000_000) * 10 + (d[i] - '0').to_u64()
+                i += 1
+            }
+            if v > 180 {
+                out.push(' ')
+            }
+        } else if c == '/' {
+            out.push(' ')
+            i = std.num.max(read_name(d, i + 1, mut out), i + 1)
+        } else {
+            i += 1
+        }
+    }
+    if any {
+        out.push('\n')
+    }
+}
+
 @inline
 priv fn is_run_letter(d: [u8], i: u64, step: u64) -> bool {
     d[i] >= 32 && d[i] < 127 && (step == 1 || i + 1 < d.len() && d[i + 1] == 0)
@@ -827,6 +972,57 @@ priv fn ProofTexts.note_names(t: ProofTexts, d: [u8], mut named: Map<u64, bool>)
     }
 }
 
+/// So many places are given with their boxes; the count says how many there are.
+const MOST_LOOKED: u64 = 2_000
+
+priv fn box_of_letters(page: PageContent, letters: Vec<u32>) -> Box4 {
+    let out: Option<Box4> = .None
+    for i in letters {
+        if i.to_u64() < page.chars.len() {
+            let one = letter_box(page.chars[i.to_u64()])
+            out = .Some(if out is .Some(b) { union_of(b, one) } else { one })
+        }
+    }
+    out ?? Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+}
+
+/// Notes which words of the list are meant by what is told of a page.
+@inline(never)
+priv fn ProofResult.note_page_spots(mut out: ProofResult, texts: ProofTexts, page: PageContent, orders: PageOrders, number: u64, doubted: Vec<(u8, u32)>, stood: u64, neared: u64, inside: bool) {
+    let l = TextLetters {}
+    orders.letters_of(page, 0, mut l)
+    for d in doubted {
+        out.spots.note(texts.given, texts.whole, d.1.to_u64(), d.0, LineSpot { why: d.0, line: 0, from: 0, to: 0, page: number }, l)
+    }
+    for k in stood..out.net.still.len() {
+        out.spots.note_line(texts.given, out.net.still[k].0.to_u64(), [], SPOT_STILL, LineSpot { why: SPOT_STILL, line: 0, from: 0, to: 0, page: number }, l)
+    }
+    for k in neared..out.net.near.len() {
+        out.spots.note_line(texts.given, out.net.near[k].0.to_u64(), [], SPOT_NET, LineSpot { why: SPOT_NET, line: 0, from: 0, to: 0, page: number }, l)
+    }
+    if inside {
+        let longer: Vec<u64> = []
+        texts.whole.each_place(l, true) { _from, _to, which =>
+            let t = texts.whole.texts[which]
+            if t.letters.len() >= 3 {
+                longer.push(if t.form_of > 0 { t.form_of - 1 } else { which })
+            }
+        }
+        let keys: Vec<u64> = []
+        texts.words.each_place(l, true) { _from, _to, which =>
+            if texts.words.texts[which].letters.len() >= 4 {
+                keys.push(letters_number(texts.words.texts[which].letters.view_of()))
+            }
+        }
+        for source in longer {
+            out.spots.note(texts.given, texts.whole, source, SPOT_LONGER, LineSpot { why: SPOT_LONGER, line: 0, from: 0, to: 0, page: number }, l)
+        }
+        for key in keys {
+            out.spots.note_word(texts.given, key, LineSpot { why: SPOT_LONGER, line: 0, from: 0, to: 0, page: number })
+        }
+    }
+}
+
 /// Searches a finished file; its bytes come back in `data`. `bare` are boxes in which nothing may stand, `marked` those of marks.
 pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageArea>, marked: Vec<PageArea>, covered: bool) -> ProofResult fails { PdfError } {
     let out = ProofResult {}
@@ -852,6 +1048,8 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
     let parts = if texts.whole.parts.len() > 0 { texts.whole.parts[0].clone() } else { texts.whole.half_index() }
     let last_halves = HalvesBefore {}
     let breaks = TextBreaks {}
+    // the forms that some page draws, by the place of their data
+    let drawn: Map<u64, bool> = []
     // the content that is read with its page, by object
     let read_there: Map<u32, bool> = []
     for i in 0..tree.pages.len() {
@@ -896,7 +1094,22 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
         }
         let halves = texts.whole.halves_of(parts, page, lines, [], marks)
         let near: Map<u64, bool> = []
-        last_halves.next_page(i, move halves) { first, _second, page, _sure => near.insert((i - page) << 32 | first.owners[0].to_u64(), true) }
+        let halves_here: Vec<(u32, Box4)> = []
+        last_halves.next_page(i, move halves) { first, second, on, _sure =>
+            let key = (i - on) << 32 | first.owners[0].to_u64()
+            if !near.contains(key) && halves_here.len() < MOST_LOOKED {
+                if on == i {
+                    halves_here.push((first.text, box_of_letters(page, first.owners)))
+                }
+                halves_here.push((first.text, box_of_letters(page, second.owners)))
+            }
+            near.insert(key, true)
+        }
+        for one in halves_here {
+            out.halves_at.push((i + 1, one.0, one.1))
+            let t = texts.whole.texts[one.0.to_u64()]
+            out.spots.note(texts.given, texts.whole, if t.form_of > 0 { t.form_of - 1 } else { one.0.to_u64() }, SPOT_HALVES, LineSpot { why: SPOT_HALVES, line: 0, from: 0, to: 0, page: i + 1 }, TextLetters {})
+        }
         for one in breaks.next_page(texts.whole, page, i, orders.texts, ends, marks) {
             if !(for d in out.doubts { if d.0 == DOUBT_HALVES && d.1 == one.source && d.2 == i + 1 { break true } } else { false }) {
                 out.doubts.push((DOUBT_HALVES, one.source, i + 1))
@@ -970,11 +1183,17 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
         let inside = texts.whole.inside_on_page(page, orders, 3) + texts.words.inside_on_page(page, orders, 4)
         if inside > 0 {
             out.inside += inside
+            out.inside_at.push((i + 1, inside))
             out.inside_on.push(i + 1)
         }
+        let (stood, neared) = (out.net.still.len(), out.net.near.len())
         texts.net.look(page, orders, i, mut out.net)
-        for d in texts.whole.doubts_on(page, orders) {
+        let doubted = texts.whole.doubts_on(page, orders)
+        for d in doubted {
             out.doubts.push((d.0, d.1, i + 1))
+        }
+        if doubted.len() > 0 || inside > 0 || out.net.still.len() > stood || out.net.near.len() > neared {
+            out.note_page_spots(texts, page, orders, i + 1, doubted, stood, neared, inside > 0)
         }
         if texts.spelled.texts.len() > 0 {
             let before: u32 = 0
@@ -988,6 +1207,10 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
                 out.spelled_on.push(i + 1)
             }
         }
+        out.outside.add_spoken(texts.whole, page, orders, tree.pages[i], texts.given, mut out.spots)
+        for at in page.forms_drawn {
+            drawn.insert(at, true)
+        }
         // surnames by themselves, each place once, whatever the order in which it was read
         let lone: Map<u32, bool> = []
         let places = texts.whole.alone_on(page, orders, mut lone)
@@ -995,24 +1218,43 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
             out.alone += places.len()
             out.alone_on.push(i + 1)
             let known: Map<u32, bool> = []
+            let letters = TextLetters {}
+            orders.letters_of(page, 0, mut letters)
             for one in places {
+                if out.alone_at.len() < MOST_LOOKED {
+                    out.alone_at.push((i + 1, one.1, box_of_letters(page, one.2)))
+                }
                 if !known.contains(one.1) {
                     known.insert(one.1, true)
                     out.doubts.push((DOUBT_ALONE, one.1, i + 1))
+                    out.spots.note(texts.given, texts.whole, one.1.to_u64(), DOUBT_ALONE, LineSpot { why: DOUBT_ALONE, line: 0, from: 0, to: 0, page: i + 1 }, letters)
                 }
             }
         }
         if texts.words.texts.len() > 0 {
             let before: u32 = 0
             let any = false
+            let so_far = out.words
+            let keys: Map<u64, bool> = []
+            let boxes: Vec<Box4> = []
             let found = texts.words.on_page(page, orders)
             for k in 0..found.len() {
                 // what was told as a surname is no word once more
                 let v = if lone.contains(k.to_u32()) { 0 } else { found[k] }
                 if v != 0 && v != before {
                     out.words += 1
-                    out.words_found.insert(letters_number(texts.words.texts[v.to_u64() - 1].letters.view_of()), true)
+                    let key = letters_number(texts.words.texts[v.to_u64() - 1].letters.view_of())
+                    out.words_found.insert(key, true)
+                    if !keys.contains(key) {
+                        keys.insert(key, true)
+                        out.spots.note_word(texts.given, key, LineSpot { why: SPOT_WORDS, line: 0, from: 0, to: 0, page: i + 1 })
+                    }
                     any = true
+                    if boxes.len() < 200 {
+                        boxes.push(letter_box(page.chars[k]))
+                    }
+                } else if v != 0 && boxes.len() > 0 && boxes.len() < 200 && !is_blank(char_text(page, k)) {
+                    boxes[boxes.len() - 1] = union_of(boxes[boxes.len() - 1], letter_box(page.chars[k]))
                 }
                 before = v
             }
@@ -1029,18 +1271,22 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
             }
             out.words += more
             if any || more > 0 {
+                out.words_at.push((i + 1, out.words - so_far, boxes))
                 out.words_on.push(i + 1)
             }
         }
     }
     let all = true
-    for j in joined_texts(mut doc, tree, mut all) {
+    let joined = joined_texts(mut doc, tree, mut all)
+    for j in joined {
         if j.says(texts.whole) {
             out.found.push(if j.kind == JOINED_LABEL { "the label of a page" } else if j.kind == JOINED_FIELD { "the full name of a field" } else if j.kind == JOINED_CHOICE { "a choice of a field" } else { "a note" })
             break
         }
     }
-    out.outside = outside_rest(mut doc, tree, texts.whole, texts.words, mut all)
+    let on_pages = std.mem.replace(mut out.outside, OutsideRest {})
+    out.outside = outside_rest(mut doc, tree, texts.whole, texts.words, joined, texts.given, mut out.spots, mut all)
+    out.outside.add_unseen(on_pages.doubts, on_pages.lone.map { d => d.1 })
     if !all {
         fail not_searched()
     }
@@ -1088,6 +1334,24 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
                 out.found.push(what)
             }
             out.drawn += if apart { 1 } else { 0 }
+            if !drawn.contains(place.start) && (doc.objs.is_name(doc.get(h, "Subtype"), "Form") || doc.objs.lookup(h, "PatternType") != 0) && std.bytes.find(bytes.view_of(), 0, bytes.len(), b"BT") < bytes.len() {
+                // nobody sees it on a page, so what was held back there is told by itself
+                let own = doc.objs.lookup(h, "Resources")
+                if own == 0 && tree.pages.len() > 0 {
+                    own = tree.pages[0].resources
+                }
+                let s = read_scene(mut doc, mut store, h, own, Matrix.identity(), page_geometry(Box4 { x0: 0.0, y0: 0.0, x1: 1000.0, y1: 1000.0 }, 0, doc.rules))
+                let orders = page_orders(s.page, line_runs(s.page.chars.view_of()))
+                let lone: Map<u32, bool> = []
+                let alone = texts.whole.alone_on(s.page, orders, mut lone)
+                let doubted = texts.whole.doubts_on(s.page, orders)
+                out.outside.add_unseen(doubted.map { d => d.1 }, alone.map { a => a.1 })
+                if doubted.len() + alone.len() > 0 {
+                    let l = TextLetters {}
+                    orders.letters_of(s.page, 0, mut l)
+                    out.spots.note_unseen(texts.given, texts.whole, doubted, alone.map { a => a.1 }, l)
+                }
+            }
         }
         doc.let_go(mark, scanned)
     }
@@ -1215,16 +1479,21 @@ priv fn without_shown(d: [u8]) -> Vec<u8> {
 /// Searches one stream: what in it says something that was removed.
 @inline(never)
 priv fn ProofTexts.reads_stream(t: ProofTexts, mut doc: Document, mut store: FontStore, h: u32, d: [u8], read_there: bool, mut apart: bool) -> Option<str> {
-    // the strings of a page can have any bytes in them
-    if !read_there && !is_written(d) {
+    // the strings of a page can have any bytes in them. The samples of a picture are never read as the syntax of PDF from end to end: one whose upper edge has the
+    // shade of a letter begins like text, takes seconds so, and says words by chance. But strings that somebody put there are looked at
+    let picture = doc.objs.is_name(doc.get(h, "Subtype"), "Image")
+    if !read_there && (picture || !is_written(d)) {
         let font = is_font_data(d)
-        return if (if font { t.uncounted.finds(d, false, false, true) } else { t.bytes.finds(d, false, false, true) }) || !font && t.read_runs(d) || font && t.uncounted.patterns.len() > 0 && t.read_runs(d) { .Some("a stream of the file") } else { .None }
+        return if (if font { t.uncounted.finds(d, false, false, true) } else { t.bytes.finds(d, false, false, true) }) || !font && t.read_runs(d) || font && t.uncounted.patterns.len() > 0 && t.read_runs(d) || picture && is_written(d) && t.read_strings(d) { .Some("a stream of the file") } else { .None }
     }
     let said = t.read_syntax(d, !read_there)
     if said.len() > 0 {
         return .Some(said)
     }
-    if t.bytes.finds(d, true, true, false) && (!read_there || t.bytes.finds(without_shown(d).view_of(), true, true, false)) {
+    // in text that is not in the syntax of PDF a number is one that somebody wrote
+    let type = doc.get(h, "Type")
+    let plain = doc.objs.is_name(type, "Metadata") || doc.objs.is_name(type, "EmbeddedFile") || doc.objs.is_name(doc.get(h, "Subtype"), "XML")
+    if t.bytes.finds(d, !plain, true, false) && (!read_there || t.bytes.finds(without_shown(d).view_of(), true, true, false)) {
         return .Some("a stream of the file")
     }
     // content that brings its own fonts is read by itself, wherever it is used

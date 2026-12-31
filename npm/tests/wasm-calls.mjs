@@ -28,10 +28,31 @@ function nested (times) {
   return kinds.flatMap((a) => kinds.map((b) => (a + b).repeat(times) + 'x'))
 }
 
+/** The pages that a warning names, and the warning without them and without how many there are. @param {string} text */
+function named (text) {
+  const [, list, rest] = /^pages? ([0-9][0-9, -]*): (.*)$/s.exec(text) ?? []
+  if (list === undefined) return null
+  const pages = new Set(list.split(',').flatMap((part) => {
+    const [from, to = from] = part.split('-').map(Number)
+    return Array.from({ length: to - from + 1 }, (_, i) => from + i)
+  }))
+  return { pages, rest: rest.replace(/[0-9]+/g, 'N').replace(/\bwere\b/g, 'was').replace(/s\b/g, '') }
+}
+
+/** Warnings without those that another one says for the same pages and more. When pages are read one after another, a program reads on ahead, and
+ * how far it comes before it has to give way depends on what else the computer does: once it says "pages 39-40" and once "page 40". What is said of
+ * all pages at the end holds both. @param {any[][]} said [name, partial, code, text] */
+export function settled (said) {
+  const all = said.map((one) => ({ one, of: named(one[3]) }))
+  return all.filter(({ one, of }, i) => of === null || !all.some((other, j) => i !== j && other.of !== null && other.of.rest === of.rest && one.slice(0, 3).every((x, k) => x === other.one[k]) &&
+    [...of.pages].every((page) => other.of.pages.has(page)) && (other.of.pages.size > of.pages.size || j < i))).map(({ one }) => one)
+}
+
 /** Every call gets the library, the files by name, and a list for the warnings. */
 export const CALLS = {
-  async reading (lib, files, said) {
+  async reading (lib, files, told) {
     const out = {}
+    const said = []
     for (const [name, data] of Object.entries(files).filter(([name]) => name.endsWith('.pdf'))) {
       const options = { onWarning: (m) => { said.push([name, m.partial, m.code, m.text]) } }
       try {
@@ -46,6 +67,7 @@ export const CALLS = {
         out[name] = [error.name, error.code, error.message]
       }
     }
+    told.push(...settled(said))
     return out
   },
   async settings (lib, files) {
@@ -74,6 +96,22 @@ export const CALLS = {
       for (const more of [{}, { for: 'archive' }, { for: 'screen' }, { dryRun: true }, { maxSize: 2000 }]) {
         out.push([name, await lib.compress(data, { ...more, ...options }).catch((error) => [error.name, error.code, error.message])])
       }
+    }
+    return out
+  },
+  async personal (lib, files, said) {
+    const options = { onWarning: (m) => { said.push([m.partial, m.code, m.text]) } }
+    const out = []
+    for (const [name, data] of Object.entries(files).filter(([name]) => name.endsWith('.pdf'))) {
+      const calls = [() => lib.pii(data, { sure: 'low', show: true, ...options }), () => lib.pii(data, { texts: ['Cable', 'Ann Members'], unexplained: true, ...options }), () => lib.redact(data, { texts: ['Cable', 'Ann Members'], mark: 'label', draft: true, ...options }),
+        () => lib.redact(data, { profile: 'all', sure: 'low', underBoxes: true, draft: true, ...options }), () => lib.redact(data, { areas: [{ page: 1, box: [0, 0, 300, 200] }], dryRun: true, ...options })]
+      for (const call of calls) out.push([name, await call().catch((error) => [error.name, error.code, error.message])])
+    }
+    const a = files['A3-invoice.pdf']
+    const finds = await lib.pii(a, { texts: ['Cable'], ...options })
+    out.push(await lib.redact(a, { finds, draft: true, ...options }), await lib.redact(files['locked.pdf'], { password: 'pass€', texts: ['Cable'], ...options }).catch((error) => [error.name, error.code, error.message]))
+    for (const wrong of [{}, { texts: [] }, { texts: ['Cable', ''] }, { texts: 'Cable' }, { texts: ['x\ud800'] }, { types: ['nope'] }, { texts: ['Cable'], keepLast: 9 }, { areas: [{ page: 1, box: [1] }] }, { texts: ['Ann Members'], strict: true }, { texts: ['Ann Members'] }, { text: ['Cable'] }, { texts: ['Cable'], under_boxes: true }, { texts: ['Cable'], everywhere: 'no' }]) {
+      out.push(await lib.redact(files['A8-two-pages.pdf'] ?? a, wrong).then(() => 'no error', (error) => [error.name, error.code, error.message, error.look, error.marks, error.notFound, 'draft' in error, 'data' in error]))
     }
     return out
   },
@@ -157,6 +195,17 @@ export async function faults (lib, files) {
       if (await got !== 'closed') problems.push(`${what} after ${way}: ${await got}`)
     }
   }
+  // a text that is to go is in no error, and the file is not in what comes back for a person to look at
+  for (const options of [{ texts: ['Zyxw Vutsr', 5] }, { texts: ['Zyxw Vutsr'], keepLast: 9 }, { texts: ['Zyxw Vutsr'], maxMemory: '1M' }, { texts: ['Zyxw Vutsr'], signal: AbortSignal.abort(new Error('enough')) }]) {
+    const e = await lib.redact(a, options).then(() => null, (e) => e)
+    if (e === null || /Zyxw|Vutsr/.test(`${e.message} ${e.stack} ${JSON.stringify(e)}`)) problems.push(`a text in an error: ${e?.message}`)
+  }
+  // memory that is given away is not copied, and nobody else has it afterwards
+  const given = new Uint8Array(files['long.pdf']).buffer
+  const taken = await lib.open(given, { transfer: true })
+  if (given.byteLength !== 0) problems.push('`transfer` leaves the memory where it was')
+  if (!(await taken.page(2).extractText()).includes('BBB')) problems.push('a file that was given away is not read')
+  await taken.close()
   // memory that the caller uses again
   const pool = new Uint8Array(files['long.pdf'])
   const opening = lib.open(pool)
@@ -188,6 +237,15 @@ export async function faults (lib, files) {
       for (let i = 0; i < 100000; i++) await lib.rotate(files['long.pdf'], 90, { signal })
     })().then(() => null, (e) => e)
     if (late?.name !== 'TimeoutError') problems.push(`a time limit between two calls: ${late}`)
+    // also between calls that are asked for at once
+    const signal = AbortSignal.timeout(200)
+    let longest = 0
+    let last = performance.now()
+    const ticks = setInterval(() => { longest = Math.max(longest, performance.now() - last); last = performance.now() }, 5)
+    const once = await Promise.allSettled(Array.from({ length: 400 }, () => lib.redact(files['long.pdf'], { texts: ['Nobody Atall'], signal, onWarning () {} })))
+    clearInterval(ticks)
+    if (!once.some((one) => one.reason?.name === 'TimeoutError')) problems.push(`a time limit for calls at once: ${once.filter((one) => one.status === 'fulfilled').length} of ${once.length} came to their end`)
+    if (longest > 1000) problems.push(`nobody else had a turn for ${longest} ms`)
     // and within one file: its pages are read some at a time
     const pages = await (async () => {
       const pdf = await lib.open(files['long.pdf'], { signal: AbortSignal.timeout(300) })

@@ -124,28 +124,139 @@ priv struct LineEdges {
     /// Where a text ends and the next one of its line begins that was placed by itself, or further away than a blank is wide,
     /// with no blank between them, and the line; in the order of the lines.
     joints: Vec<(f64, f64, u32)> = []
+    /// The numbers of starts, ends and middles in the order of their places: a page can have a hundred thousand of them, and what stands at one
+    /// place is asked for each part of a line.
+    by_start: Vec<u32> = []
+    by_end: Vec<u32> = []
+    by_middle: Vec<u32> = []
+    /// Those of the starts by direction, line and place.
+    by_line: Vec<u32> = []
+    /// For each direction the least start and the greatest end, with the line of it, and those of the other lines.
+    least: Vec<(f64, u32, f64)> = []
+    most: Vec<(f64, u32, f64)> = []
+    /// How many texts begin where each of the first ones does.
+    alike: Vec<u64> = []
+}
+
+const FAR_OFF: f64 = 1000000000.0
+/// So many starts are asked for the margin at which most lines begin.
+const MARGIN_STARTS: u64 = 400
+
+/// Puts all of them in order.
+@inline(never)
+priv fn LineEdges.sort(mut e: LineEdges) {
+    let n = e.starts.len()
+    e.by_start = sorted_order(n, { a, b => e.starts[a].0 > e.starts[b].0 }).map { i => i.to_u32() }
+    e.by_end = sorted_order(n, { a, b => e.ends[a].0 > e.ends[b].0 }).map { i => i.to_u32() }
+    e.by_middle = sorted_order(n, { a, b => e.middles[a].0 > e.middles[b].0 }).map { i => i.to_u32() }
+    e.by_line = sorted_order(n, { a, b =>
+        let (p, q) = (e.starts[a], e.starts[b])
+        if p.3 != q.3 { p.3 > q.3 } else if p.2 != q.2 { p.2 > q.2 } else { p.0 > q.0 }
+    }).map { i => i.to_u32() }
+    e.least = Vec.filled(8, (FAR_OFF, 0xffffffffu32, FAR_OFF))
+    e.most = Vec.filled(8, (0.0 - FAR_OFF, 0xffffffffu32, 0.0 - FAR_OFF))
+    for i in 0..n {
+        let (a, b) = (e.starts[i], e.ends[i])
+        let low = e.least[a.3.to_u64()]
+        if a.0 < low.0 {
+            low = (a.0, a.2, if a.2 == low.1 { low.2 } else { low.0 })
+        } else if a.2 != low.1 {
+            low.2 = std.f64.min(low.2, a.0)
+        }
+        e.least[a.3.to_u64()] = low
+        let high = e.most[b.3.to_u64()]
+        if b.0 > high.0 {
+            high = (b.0, b.2, if b.2 == high.1 { high.2 } else { high.0 })
+        } else if b.2 != high.1 {
+            high.2 = std.f64.max(high.2, b.0)
+        }
+        e.most[b.3.to_u64()] = high
+    }
+    let alike: Vec<u64> = []
+    for i in 0..std.num.min(n, MARGIN_STARTS) {
+        let count: u64 = 0
+        let own = e.starts[i]
+        each_at(e.starts, e.by_start, own.0, SAME_EDGE) { k => count += if e.starts[k].3 == own.3 { 1 } else { 0 } }
+        alike.push(count)
+    }
+    e.alike = alike
+}
+
+/// The least start of the lines of a direction but one.
+priv fn LineEdges.least_start(e: LineEdges, direction: u8, line: u32) -> f64 {
+    let low = e.least[direction.to_u64()]
+    if low.1 == line { low.2 } else { low.0 }
+}
+
+/// The greatest end of the lines of a direction but one.
+priv fn LineEdges.most_end(e: LineEdges, direction: u8, line: u32) -> f64 {
+    let high = e.most[direction.to_u64()]
+    if high.1 == line { high.2 } else { high.0 }
+}
+
+/// Where in an order the places from `low` on begin.
+priv fn first_from(list: Vec<(f64, f64, u32, u8)>, order: Vec<u32>, low: f64) -> u64 {
+    let a: u64 = 0
+    let b = order.len()
+    while a < b {
+        let m = (a + b) / 2
+        if list[order[m].to_u64()].0 < low {
+            a = m + 1
+        } else {
+            b = m
+        }
+    }
+    a
+}
+
+/// Calls `each` with the number of everything that stands nearer than `far` to a place.
+priv fn each_at(list: Vec<(f64, f64, u32, u8)>, order: Vec<u32>, at: f64, far: f64, each: (u64) -> ()) {
+    let k = first_from(list, order, at - far - 0.001)
+    while k < order.len() {
+        let i = order[k].to_u64()
+        if list[i].0 > at + far + 0.001 {
+            break
+        }
+        if std.f64.abs(list[i].0 - at) < far {
+            each(i)
+        }
+        k += 1
+    }
+}
+
+/// How many stand there.
+priv fn count_at(list: Vec<(f64, f64, u32, u8)>, order: Vec<u32>, at: f64) -> u64 {
+    first_from(list, order, at + SAME_EDGE) - first_from(list, order, at - SAME_EDGE)
 }
 
 /// Whether the two lines above, the two below, or the one above and the one below have a joint at the same place.
 @inline(never)
 priv fn is_line_joint(e: LineEdges, end: f64, at: f64, line: u32) -> bool {
     let near = [false, false, false, false, false]
-    let low: u64 = 0
-    let high = e.joints.len()
-    while low < high {
-        let m = (low + high) / 2
-        if e.joints[m].2 + 2 < line {
-            low = m + 1
-        } else {
-            high = m
+    for d in 0u32..5 {
+        if line + d < 2 {
+            continue
         }
-    }
-    while low < e.joints.len() && e.joints[low].2 <= line + 2 {
-        let j = e.joints[low]
-        if std.f64.abs(j.0 - end) < SAME_EDGE && std.f64.abs(j.1 - at) < SAME_EDGE {
-            near[(j.2 + 2 - line).to_u64()] = true
+        let own = line + d - 2
+        let low: u64 = 0
+        let high = e.joints.len()
+        while low < high {
+            let m = (low + high) / 2
+            let j = e.joints[m]
+            if j.2 < own || j.2 == own && j.1 < at - SAME_EDGE - 0.001 {
+                low = m + 1
+            } else {
+                high = m
+            }
         }
-        low += 1
+        while low < e.joints.len() && e.joints[low].2 == own && e.joints[low].1 < at + SAME_EDGE {
+            let j = e.joints[low]
+            if std.f64.abs(j.0 - end) < SAME_EDGE && std.f64.abs(j.1 - at) < SAME_EDGE {
+                near[d.to_u64()] = true
+                break
+            }
+            low += 1
+        }
     }
     near[1] && (near[0] || near[3]) || near[3] && near[4]
 }
@@ -192,7 +303,7 @@ priv fn LineEdges.has_thing(e: LineEdges, a: Char, b: Char) -> bool {
 
 /// Whether a rule stands between two characters of a line, as those between the cells of a table do.
 @inline(never)
-priv fn is_ruled(e: LineEdges, a: Char, b: Char) -> bool {
+priv fn is_ruled(e: LineEdges, a: Char, b: Char, mut work: CoverWork) -> bool {
     let upright = b.direction == 0 || b.direction == 2
     let list = if upright { e.down.view_of() } else { e.across.view_of() }
     if list.len() == 0 {
@@ -218,7 +329,7 @@ priv fn is_ruled(e: LineEdges, a: Char, b: Char) -> bool {
             high = m
         }
     }
-    while low < list.len() && list[low].0 <= to {
+    while low < list.len() && list[low].0 <= to && work.take(1) {
         if list[low].1 <= mid && list[low].2 >= mid {
             return true
         }
@@ -257,10 +368,12 @@ priv fn LineEdges.find_joints(mut e: LineEdges, page: PageContent, trace: Vec<Tr
             open = true
         }
     }
+    let list = std.mem.take(mut e.joints)
+    e.joints = sorted_order(list.len(), { a, b => if list[a].2 != list[b].2 { list[a].2 > list[b].2 } else { list[a].1 > list[b].1 } }).map { i => list[i] }
 }
 
 @inline(never)
-priv fn edges_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, gone: Vec<u32>) -> LineEdges {
+priv fn edges_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, gone: Vec<u32>, mut work: CoverWork) -> LineEdges {
     let e = LineEdges {}
     let drawn = Edges {}
     drawn_edges(page, Rules.better(), EDGES_RULES, mut drawn)
@@ -286,7 +399,7 @@ priv fn edges_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, gone: Ve
                 continue
             }
             let at: f64 = if last { 0.0 } else { origin_of(page.chars[i], trace[i]) }
-            if open && (last || !blank && is_line_joint(e, end, at, r.line) || is_ruled(e, page.chars[before], page.chars[i]) || at - end - extra > WIDE_GAP * em_of(page.chars[i]) || !blank && at - end > PLACED_GAP * em_of(page.chars[i]) && !is_one_text(trace, before, i)) {
+            if open && (last || !blank && is_line_joint(e, end, at, r.line) || is_ruled(e, page.chars[before], page.chars[i], mut work) || at - end - extra > WIDE_GAP * em_of(page.chars[i]) || !blank && at - end > PLACED_GAP * em_of(page.chars[i]) && !is_one_text(trace, before, i)) {
                 e.starts.push((start, r.base, r.line, r.direction))
                 e.apart.push(apart)
                 e.held.push(held)
@@ -308,7 +421,11 @@ priv fn edges_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, gone: Ve
             blank = false
             extra = 0.0
         }
+        if work.cut {
+            break
+        }
     }
+    e.sort()
     e
 }
 
@@ -319,14 +436,17 @@ priv fn is_one_text(trace: Vec<Trace>, a: u64, b: u64) -> bool {
 
 /// The nearest line that has an edge at this place, if any does. Those from which nothing goes come before the others.
 @inline(never)
-priv fn edge_at(list: Vec<(f64, f64, u32, u8)>, held: Vec<bool>, at: f64, r: LineRun) -> Option<f64> {
+priv fn edge_at(list: Vec<(f64, f64, u32, u8)>, order: Vec<u32>, held: Vec<bool>, at: f64, r: LineRun) -> Option<f64> {
     let best: Option<f64> = .None
     let nearest = 1000000000.0f64
-    for i in 0..list.len() {
+    let which = list.len()
+    each_at(list, order, at, SAME_EDGE) { i =>
         let e = list[i]
         let far = std.f64.abs(e.1 - r.base) + if held[i] { 100000.0 } else { 0.0 }
-        if e.3 == r.direction && e.2 != r.line && std.f64.abs(e.0 - at) < SAME_EDGE && far < nearest {
+        // of two that are as near the first one
+        if e.3 == r.direction && e.2 != r.line && (far < nearest || far == nearest && i < which) {
             nearest = far
+            which = i
             best = .Some(e.0)
         }
     }
@@ -408,22 +528,17 @@ priv fn setting_of(e: LineEdges, start: f64, end: f64, page_middle: f64, r: Line
     let finish: u64 = 0
     // to stand in the middle of the page says more than one line does
     let centred: u64 = if std.f64.abs(middle - page_middle) < 1.0 { 2 } else { 0 }
-    for i in 0..e.starts.len() {
-        if e.starts[i].3 != r.direction || e.starts[i].2 == r.line {
-            continue
-        }
-        let first = std.f64.abs(e.starts[i].0 - start) < SAME_EDGE
-        let last = std.f64.abs(e.ends[i].0 - end) < SAME_EDGE
-        if first && last {
-            alike = true
-        } else if first {
-            begin += 1
-        } else if last {
-            finish += 1
-        } else if std.f64.abs(e.middles[i].0 - middle) < SAME_EDGE {
-            centred += 1
+    each_at(e.starts, e.by_start, start, SAME_EDGE) { i =>
+        if e.starts[i].3 == r.direction && e.starts[i].2 != r.line {
+            if std.f64.abs(e.ends[i].0 - end) < SAME_EDGE {
+                alike = true
+            } else {
+                begin += 1
+            }
         }
     }
+    each_at(e.ends, e.by_end, end, SAME_EDGE) { i => finish += if e.starts[i].3 == r.direction && e.starts[i].2 != r.line && std.f64.abs(e.starts[i].0 - start) >= SAME_EDGE { 1 } else { 0 } }
+    each_at(e.middles, e.by_middle, middle, SAME_EDGE) { i => centred += if e.starts[i].3 == r.direction && e.starts[i].2 != r.line && std.f64.abs(e.starts[i].0 - start) >= SAME_EDGE && std.f64.abs(e.ends[i].0 - end) >= SAME_EDGE { 1 } else { 0 } }
     if begin + finish + centred == 0 {
         return if alike { 1 } else { 0 }
     }
@@ -440,25 +555,25 @@ priv fn setting_of(e: LineEdges, start: f64, end: f64, page_middle: f64, r: Line
 priv fn between_edges(e: LineEdges, middle: f64, r: LineRun) -> Option<f64> {
     let most: u64 = 0
     let margin = 0.0
-    for i in 0..std.num.min(e.starts.len(), 400) {
-        if e.starts[i].3 != r.direction || e.starts[i].2 == r.line {
-            continue
-        }
-        let n: u64 = 0
-        for s in e.starts {
-            n += if s.3 == r.direction && std.f64.abs(s.0 - e.starts[i].0) < SAME_EDGE { 1 } else { 0 }
-        }
-        if n > most {
-            most = n
+    for i in 0..e.alike.len() {
+        if e.starts[i].3 == r.direction && e.starts[i].2 != r.line && e.alike[i] > most {
+            most = e.alike[i]
             margin = e.starts[i].0
         }
     }
     let best: Option<f64> = .None
+    if most == 0 {
+        return best
+    }
     let nearest = SAME_EDGE
-    for one in e.ends {
+    let which = e.ends.len()
+    each_at(e.ends, e.by_end, 2.0 * middle - margin, 2.0 * SAME_EDGE + 0.001) { i =>
+        let one = e.ends[i]
         let m = (margin + one.0) * 0.5
-        if most > 0 && one.3 == r.direction && one.2 != r.line && std.f64.abs(m - middle) < nearest {
-            nearest = std.f64.abs(m - middle)
+        let far = std.f64.abs(m - middle)
+        if one.3 == r.direction && one.2 != r.line && (far < nearest || far == nearest && i < which) && far < SAME_EDGE {
+            nearest = far
+            which = i
             best = .Some(m)
         }
     }
@@ -468,7 +583,7 @@ priv fn between_edges(e: LineEdges, middle: f64, r: LineRun) -> Option<f64> {
 /// Gives texts that are drawn over each other runs of their own, as that of a cell which is too long and goes on under the
 /// next one: letter by letter they would be one line that nobody wrote.
 @inline(never)
-priv fn with_apart(page: PageContent, trace: Vec<Trace>, move lines: LineRuns, gone: Vec<u32>) -> LineRuns {
+priv fn with_apart(page: PageContent, trace: Vec<Trace>, move lines: LineRuns, gone: Vec<u32>, mut work: CoverWork) -> LineRuns {
     let out = LineRuns {}
     for r in lines.runs {
         let from = r.from.to_u64()
@@ -510,11 +625,11 @@ priv fn with_apart(page: PageContent, trace: Vec<Trace>, move lines: LineRuns, g
                 ends.push(t.3)
             } else {
                 let size = em_of(page.chars[t.0])
-                while layer < ends.len() && ends[layer] > t.2 + 0.5 * size {
+                while layer < ends.len() && ends[layer] > t.2 + 0.5 * size && work.take(1) {
                     layer += 1
                 }
                 // short ones are accents and raised figures; a text drawn once more goes with the first
-                if t.1 < 3 || layer == ends.len() && is_shadow(page, lines, from, to, trace, t.0) {
+                if t.1 < 3 || layer == ends.len() && is_shadow(page, lines, from, to, trace, t.0, mut work) {
                     layer = 0
                 }
                 if layer == ends.len() {
@@ -532,7 +647,8 @@ priv fn with_apart(page: PageContent, trace: Vec<Trace>, move lines: LineRuns, g
                 one.start = 1000000000.0
                 one.end = -1000000000.0
             }
-            for k in from..to {
+            // each layer goes over the whole run
+            for k in from..(if work.take(to - from) { to } else { from }) {
                 if ends.len() <= 1 || layers[of[k - from]] == layer {
                     out.members.push(lines.members[k])
                     if ends.len() > 1 {
@@ -553,9 +669,12 @@ priv fn with_apart(page: PageContent, trace: Vec<Trace>, move lines: LineRuns, g
 
 /// Whether the first letter of a text lies over the same one of another text of its run.
 @inline(never)
-priv fn is_shadow(page: PageContent, lines: LineRuns, from: u64, to: u64, trace: Vec<Trace>, i: u64) -> bool {
+priv fn is_shadow(page: PageContent, lines: LineRuns, from: u64, to: u64, trace: Vec<Trace>, i: u64, mut work: CoverWork) -> bool {
     for k in from..to {
         let j = lines.members[k].to_u64()
+        if !work.take(3) {
+            return false
+        }
         if j != i && !is_one_text(trace, i, j) && is_drawn_again(page, j, i) {
             return true
         }
@@ -588,6 +707,10 @@ priv fn is_one_stretch(page: PageContent, lines: LineRuns, from: u64, to: u64) -
             gaps += 1
             least = std.f64.min(least, (a - end) / size)
             most = std.f64.max(most, (a - end) / size)
+            if most - least >= WORD_TOUCH {
+                // whatever follows, they are not alike
+                return false
+            }
             short = std.f64.min(short, (a - word) / size)
             long = std.f64.max(long, (a - word) / size)
             word = a
@@ -602,16 +725,20 @@ priv fn is_one_stretch(page: PageContent, lines: LineRuns, from: u64, to: u64) -
 
 /// The same lines with those in one run that are stretched so far that their gaps look like those of columns.
 @inline(never)
-priv fn with_stretched(page: PageContent, move lines: LineRuns) -> LineRuns {
+priv fn with_stretched(page: PageContent, move lines: LineRuns, mut work: CoverWork) -> LineRuns {
     let runs: Vec<LineRun> = []
     let at: u64 = 0
+    // where the runs end that stand behind each other in one line
+    let next: u64 = 0
     while at < lines.runs.len() {
         let r = lines.runs[at]
-        let next = at + 1
+        if next <= at {
+            next = at + 1
+        }
         while next < lines.runs.len() && lines.runs[next].line == r.line && lines.runs[next].direction == r.direction && lines.runs[next].from == lines.runs[next - 1].to && lines.runs[next].start >= lines.runs[next - 1].end {
             next += 1
         }
-        if next > at + 1 && is_one_stretch(page, lines, r.from.to_u64(), lines.runs[next - 1].to.to_u64()) {
+        if next > at + 1 && work.take(5 * (lines.runs[next - 1].to - r.from).to_u64()) && is_one_stretch(page, lines, r.from.to_u64(), lines.runs[next - 1].to.to_u64()) {
             for k in at + 1..next {
                 r.to = lines.runs[k].to
                 r.end = std.f64.max(r.end, lines.runs[k].end)
@@ -665,7 +792,7 @@ priv fn are_clipped_apart(page: PageContent, a: u64, b: u64) -> bool {
 
 /// Where the cells of a run begin, as places in the lines: what stands behind a gap that parts columns.
 @inline(never)
-priv fn cells_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, r: LineRun, e: LineEdges, gone: Vec<u32>) -> Vec<u64> {
+priv fn cells_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, r: LineRun, e: LineEdges, gone: Vec<u32>, mut work: CoverWork) -> Vec<u64> {
     let out: Vec<u64> = [r.from.to_u64()]
     // the gaps between words, in sizes, what stands behind each, whether it was placed by itself, and whether no blank stands there
     let gaps: Vec<(f64, u64, bool, bool)> = []
@@ -695,7 +822,7 @@ priv fn cells_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, r: LineR
             gap += USUAL_BLANK - std.f64.max(wide / std.f64.max(em_of(c), 0.1), USUAL_BLANK)
         }
         let placed = !blank && begun && !is_one_text(trace, before, i)
-        if begun && is_ruled(e, page.chars[before], c) && !(gone[before] != 0 && frame_between(page, lines, r, gone, before, c)) && !(gone[i] != 0 && frame_before(page, lines, r, gone, i, page.chars[before])) {
+        if begun && is_ruled(e, page.chars[before], c, mut work) && (gone[before] == 0 && gone[i] == 0 || work.take(8 * (r.to - r.from).to_u64() + 8 * page.shapes.len())) && !(gone[before] != 0 && frame_between(page, lines, r, gone, before, c)) && !(gone[i] != 0 && frame_before(page, lines, r, gone, i, page.chars[before])) {
             ruled.push(k)
         } else if begun && gap > LETTER_GAP && are_clipped_apart(page, before, i) {
             // the cells of Word and Excel have a clip each: what moved out of its own would not be seen
@@ -716,6 +843,14 @@ priv fn cells_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, r: LineR
         return out
     }
     out.append_copy(ruled)
+    // the gaps that count, the narrowest first
+    let sizes: Vec<f64> = []
+    for one in gaps {
+        if one.0 > LETTER_GAP {
+            sizes.push(one.0)
+        }
+    }
+    let sorted: Vec<f64> = sorted_order(sizes.len(), { a, b => sizes[a] > sizes[b] }).map { i => sizes[i] }
     for n in 0..gaps.len() {
         let g = gaps[n]
         let i = lines.members[g.1].to_u64()
@@ -729,14 +864,13 @@ priv fn cells_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, r: LineR
             continue
         }
         // the usual gap of the line is that in the middle of the others
-        let less: Vec<f64> = []
-        for one in gaps {
-            if one.1 != g.1 && one.0 > LETTER_GAP {
-                less.push(one.0)
-            }
+        let usual = if sorted.len() < 2 {
+            USUAL_BLANK
+        } else {
+            let k = (sorted.len() - 2) / 2
+            // this one is none of the others
+            std.f64.min(if sorted[k] < g.0 { sorted[k] } else { sorted[k + 1] }, 1.0)
         }
-        let order = sorted_order(less.len()) { a, b => less[a] > less[b] }
-        let usual = if less.len() == 0 { USUAL_BLANK } else { std.f64.min(less[order[(less.len() - 1) / 2]], 1.0) }
         let next = if n + 1 < gaps.len() { gaps[n + 1].1 } else { r.to.to_u64() }
         for m in n + 1..gaps.len() {
             if gaps[m].0 > WIDE_GAP {
@@ -761,25 +895,98 @@ priv fn cells_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, r: LineR
 /// share no edge with what is below them.
 @inline(never)
 priv fn is_between_columns(e: LineEdges, from: f64, to: f64, r: LineRun) -> bool {
-    let known: Vec<u32> = []
-    for i in 0..e.starts.len() {
-        let s = e.starts[i]
-        if s.3 != r.direction || s.2 == r.line || known.contains(s.2) || std.f64.abs(s.1 - r.base) >= 12.0 * r.size || e.ends[i].0 >= to {
-            continue
-        }
-        // the next part of that line
-        let next = 1000000000.0f64
-        for k in 0..e.starts.len() {
-            if e.starts[k].2 == s.2 && e.starts[k].3 == s.3 && e.starts[k].0 > s.0 {
-                next = std.f64.min(next, e.starts[k].0)
-            }
-        }
-        let end = e.ends[i].0
-        if next < 1000000000.0 && next - end > WIDE_GAP * r.size && std.f64.min(next, to) - std.f64.max(end, from) > LETTER_GAP * r.size {
-            known.push(s.2)
+    let known: u64 = 0
+    let n = e.by_line.len()
+    // where the parts of this line begin in the order of the lines
+    let low: u64 = 0
+    let high = n
+    while low < high {
+        let m = (low + high) / 2
+        let s = e.starts[e.by_line[m].to_u64()]
+        if s.3 < r.direction || s.3 == r.direction && s.2 < r.line {
+            low = m + 1
+        } else {
+            high = m
         }
     }
-    known.len() >= 2
+    for down in [true, false] {
+        let at = low
+        loop {
+            // the next line, and its parts from `a` to `b`
+            if down && at >= n || !down && at == 0 {
+                break
+            }
+            let one = e.starts[e.by_line[if down { at } else { at - 1 }].to_u64()]
+            if one.3 != r.direction || std.f64.abs(one.1 - r.base) >= 13.0 * r.size {
+                break
+            }
+            let a = e.first_of_line(one.3, one.2)
+            let b = e.first_of_line(one.3, one.2 + 1)
+            at = if down { b } else { a }
+            if one.2 == r.line {
+                continue
+            }
+            // the last part that begins before the gap ends, and those before it as long as the next one begins in it
+            let k = a
+            let end = b
+            while k < end {
+                let m = (k + end) / 2
+                if e.starts[e.by_line[m].to_u64()].0 < to {
+                    k = m + 1
+                } else {
+                    end = m
+                }
+            }
+            while k > a {
+                k -= 1
+                let i = e.by_line[k].to_u64()
+                let s = e.starts[i]
+                // what begins at the same place is no next part
+                let j = k + 1
+                while j < b && e.starts[e.by_line[j].to_u64()].0 <= s.0 {
+                    j += 1
+                }
+                if j == b {
+                    continue
+                }
+                let next = e.starts[e.by_line[j].to_u64()].0
+                if next <= from {
+                    break
+                }
+                let last = e.ends[i].0
+                if last < to && std.f64.abs(s.1 - r.base) < 12.0 * r.size && next - last > WIDE_GAP * r.size && std.f64.min(next, to) - std.f64.max(last, from) > LETTER_GAP * r.size {
+                    known += 1
+                    break
+                }
+            }
+            if known >= 2 {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Where the parts of a line begin in the order of the lines.
+priv fn LineEdges.first_of_line(e: LineEdges, direction: u8, line: u32) -> u64 {
+    let low: u64 = 0
+    let high = e.by_line.len()
+    while low < high {
+        let m = (low + high) / 2
+        let s = e.starts[e.by_line[m].to_u64()]
+        if s.3 < direction || s.3 == direction && s.2 < line {
+            low = m + 1
+        } else {
+            high = m
+        }
+    }
+    low
+}
+
+/// How much a part of another line near this one counts: a cell of a table twice.
+priv fn LineEdges.shares(e: LineEdges, i: u64, r: LineRun) -> u64 {
+    let s = e.starts[i]
+    if s.3 != r.direction || s.2 == r.line || std.f64.abs(s.1 - r.base) >= 12.0 * r.size { 0 } else if e.apart[i] { 2 } else { 1 }
 }
 
 /// Whether the end or the middle of a part of a line is that of two others near it.
@@ -795,12 +1002,8 @@ priv fn is_shared(page: PageContent, trace: Vec<Trace>, lines: LineRuns, e: Line
         }
     }
     let n: u64 = 0
-    for i in 0..e.starts.len() {
-        let s = e.starts[i]
-        if s.3 == r.direction && s.2 != r.line && std.f64.abs(s.1 - r.base) < 12.0 * r.size && (std.f64.abs(e.ends[i].0 - end) < SAME_EDGE || std.f64.abs(e.middles[i].0 - (start + end) * 0.5) < SAME_EDGE) {
-            n += if e.apart[i] { 2 } else { 1 }
-        }
-    }
+    each_at(e.ends, e.by_end, end, SAME_EDGE) { i => n += e.shares(i, r) }
+    each_at(e.middles, e.by_middle, (start + end) * 0.5, SAME_EDGE) { i => n += if std.f64.abs(e.ends[i].0 - end) < SAME_EDGE { 0 } else { e.shares(i, r) } }
     n >= 2
 }
 
@@ -818,19 +1021,11 @@ priv fn is_anchored(page: PageContent, trace: Vec<Trace>, lines: LineRuns, e: Li
         }
     }
     let n: u64 = 0
-    let left = r.start
-    let most = -1000000000.0f64
-    for i in 0..e.starts.len() {
-        let s = e.starts[i]
-        if s.3 != r.direction || s.2 == r.line {
-            continue
-        }
-        left = std.f64.min(left, s.0)
-        most = std.f64.max(most, e.ends[i].0)
-        if std.f64.abs(s.1 - r.base) < 12.0 * r.size && (std.f64.abs(s.0 - start) < SAME_EDGE || std.f64.abs(e.ends[i].0 - end) < SAME_EDGE || std.f64.abs(e.middles[i].0 - (start + end) * 0.5) < SAME_EDGE) {
-            n += if e.apart[i] { 2 } else { 1 }
-        }
-    }
+    let left = std.f64.min(r.start, e.least_start(r.direction, r.line))
+    let most = e.most_end(r.direction, r.line)
+    each_at(e.starts, e.by_start, start, SAME_EDGE) { i => n += e.shares(i, r) }
+    each_at(e.ends, e.by_end, end, SAME_EDGE) { i => n += if std.f64.abs(e.starts[i].0 - start) < SAME_EDGE { 0 } else { e.shares(i, r) } }
+    each_at(e.middles, e.by_middle, (start + end) * 0.5, SAME_EDGE) { i => n += if std.f64.abs(e.starts[i].0 - start) < SAME_EDGE || std.f64.abs(e.ends[i].0 - end) < SAME_EDGE { 0 } else { e.shares(i, r) } }
     n >= 2 || r.direction == 0 && (std.f64.abs(page.geometry.width - end - left) < 2.0 || end > most - SAME_EDGE && most > left + 20.0 * r.size)
 }
 
@@ -901,7 +1096,7 @@ priv fn frame_before(page: PageContent, lines: LineRuns, r: LineRun, gone: Vec<u
 
 /// Dots, strokes and the like that lead from a text that goes to something else, or from something else to it.
 @inline(never)
-priv fn leaders_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, gone: Vec<u32>) -> Map<u32, bool> {
+priv fn leaders_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, gone: Vec<u32>, mut work: CoverWork) -> Map<u32, bool> {
     let out: Map<u32, bool> = []
     let members: [u32] = lines.members.view_of()
     let from: u64 = 0
@@ -938,7 +1133,7 @@ priv fn leaders_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, gone: 
             let own = page.chars[members[from].to_u64()]
             let far = false
             let k = a
-            while n >= 5 && k > 0 && !far {
+            while n >= 5 && k > 0 && !far && work.take(5) {
                 k -= 1
                 let c = page.chars[members[k].to_u64()]
                 if c.direction != own.direction || std.f64.abs(line_place(c).2 - line_place(own).2) > 0.5 * em_of(own) {
@@ -969,23 +1164,27 @@ const LOOSE_GAP: f64 = 5.0
 @inline(never)
 priv fn with_joined(page: PageContent, trace: Vec<Trace>, move lines: LineRuns, e: LineEdges, gone: Vec<u32>, mut measured: bool) -> LineRuns {
     let runs: Vec<LineRun> = []
+    // whether something goes from the last of them
+    let hit = false
     for r in lines.runs {
+        let own = false
+        for k in r.from.to_u64()..r.to.to_u64() {
+            own = own || gone[lines.members[k].to_u64()] != 0
+        }
         let n = runs.len()
         if n > 0 && runs[n - 1].line == r.line && runs[n - 1].direction == r.direction && runs[n - 1].to == r.from && r.start >= runs[n - 1].end {
-            let hit = false
-            for k in runs[n - 1].from.to_u64()..runs[n - 1].to.to_u64() {
-                hit = hit || gone[lines.members[k].to_u64()] != 0
-            }
             if hit && !is_anchored(page, trace, lines, e, r.from.to_u64(), r.to.to_u64(), r) {
                 if r.start - runs[n - 1].end <= LOOSE_GAP * r.size {
                     runs[n - 1].to = r.to
                     runs[n - 1].end = r.end
                     runs[n - 1].size = std.f64.max(runs[n - 1].size, r.size)
+                    hit = hit || own
                     continue
                 }
                 measured = true
             }
         }
+        hit = own
         runs.push(r)
     }
     lines.runs = runs
@@ -1064,11 +1263,9 @@ priv fn ScenePlan.loosen(mut plan: ScenePlan, page: PageContent, trace: Vec<Trac
 /// With `clear` only the latter count.
 priv fn is_column(e: LineEdges, at: f64, r: LineRun, clear: bool) -> bool {
     let n: u64 = 0
-    for i in 0..e.starts.len() {
-        let s = e.starts[i]
-        if s.3 == r.direction && s.2 != r.line && std.f64.abs(s.0 - at) < SAME_EDGE && std.f64.abs(s.1 - r.base) < 12.0 * r.size {
-            n += if e.apart[i] { 2 } else if clear { 0 } else { 1 }
-        }
+    each_at(e.starts, e.by_start, at, SAME_EDGE) { i =>
+        let own = e.shares(i, r)
+        n += if clear && own < 2 { 0 } else { own }
     }
     n >= 2
 }
@@ -1095,7 +1292,7 @@ pub const LABEL_SIZE: f64 = 0.75
 /// What to do with a scene, from what goes: `gone` has for each character the text it belongs to, from 1, or 0; `labels`
 /// what their marks say, empty for a black one.
 @inline(never)
-pub fn make_plan(page: PageContent, trace: Vec<Trace>, gone: Vec<u32>, labels: Vec<str>, areas: Vec<Box4>, look: MarkStyle) -> ScenePlan {
+pub fn make_plan(page: PageContent, trace: Vec<Trace>, gone: Vec<u32>, labels: Vec<str>, areas: Vec<Box4>, look: MarkStyle, mut work: CoverWork) -> ScenePlan {
     let plan = ScenePlan { areas: areas.clone() }
     let n = page.chars.len()
     let any = false
@@ -1135,12 +1332,15 @@ pub fn make_plan(page: PageContent, trace: Vec<Trace>, gone: Vec<u32>, labels: V
     let cut_stays: Vec<u32> = []
     let slanted: Vec<u32> = []
     let covers: Vec<bool> = Vec.with_capacity(n)
+    let _ = work.take(n * page.images.len())
     for i in 0..n {
-        covers.push(is_covered(page, i))
+        covers.push(if work.cut { false } else { is_covered(page, i) })
     }
     let under = covers.clone()
+    let after: Map<u64, u32> = []
+    let plain = plain_covers(page, mut after)
     for i in 0..n {
-        under[i] = covers[i] || gone[i] != 0 && is_under_drawing(page, i)
+        under[i] = covers[i] || gone[i] != 0 && is_under_drawing(page, plain, after, i, mut work)
         // a blank or a narrow letter goes with those beside it
         under[i] = under[i] || i > 0 && under[i - 1] && gone[i] != 0 && gone[i] == gone[i - 1]
     }
@@ -1148,7 +1348,7 @@ pub fn make_plan(page: PageContent, trace: Vec<Trace>, gone: Vec<u32>, labels: V
         let i = n - 1 - k
         under[i] = under[i] || under[i + 1] && gone[i] != 0 && gone[i] == gone[i + 1]
     }
-    let drawn = stands_on_drawing(page, gone, under)
+    let drawn = stands_on_drawing(page, gone, under, mut work)
     if drawn {
         covers = under
     }
@@ -1177,11 +1377,11 @@ pub fn make_plan(page: PageContent, trace: Vec<Trace>, gone: Vec<u32>, labels: V
     plan.drawn = drawn
     plan.stay(page, stays, gone, labels, look)
     plan.drawn = false
-    plan.set_lines(page, trace, seen, gone, labels, look)
-    plan.set_lines(page, trace, hidden, gone, labels, look)
-    plan.set_slanted(page, trace, slanted, gone, labels, look)
+    plan.set_lines(page, trace, seen, gone, labels, look, mut work)
+    plan.set_lines(page, trace, hidden, gone, labels, look, mut work)
+    plan.set_slanted(page, trace, slanted, gone, labels, look, mut work)
     let before = plan.marks.len()
-    plan.set_lines(page, trace, cut, gone, labels, look)
+    plan.set_lines(page, trace, cut, gone, labels, look, mut work)
     plan.stay(page, cut_stays, gone, labels, look)
     for k in before..plan.marks.len() {
         plan.marks[k].cut = true
@@ -1200,7 +1400,7 @@ priv fn is_slanted(c: Char, t: Trace) -> bool {
 
 /// Sets slanted lines anew: the page is turned so that they lie level, and what comes of it is turned back.
 @inline(never)
-priv fn ScenePlan.set_slanted(mut plan: ScenePlan, page: PageContent, trace: Vec<Trace>, list: Vec<u32>, gone: Vec<u32>, labels: Vec<str>, look: MarkStyle) {
+priv fn ScenePlan.set_slanted(mut plan: ScenePlan, page: PageContent, trace: Vec<Trace>, list: Vec<u32>, gone: Vec<u32>, labels: Vec<str>, look: MarkStyle, mut work: CoverWork) {
     let g = page.geometry
     let up = g.height + g.y_shift
     let done: Vec<bool> = Vec.filled(list.len(), false)
@@ -1216,7 +1416,8 @@ priv fn ScenePlan.set_slanted(mut plan: ScenePlan, page: PageContent, trace: Vec
         let own: Vec<u32> = []
         let lost: Vec<u32> = []
         let any = false
-        for k in from..list.len() {
+        // each angle goes over all that is left
+        for k in from..(if work.take(list.len() - from) { list.len() } else { from }) {
             let i = list[k].to_u64()
             let t = trace[i]
             if done[k] || std.f64.abs(t.turn - turn) > 0.002 {
@@ -1253,7 +1454,7 @@ priv fn ScenePlan.set_slanted(mut plan: ScenePlan, page: PageContent, trace: Vec
         for k in 0..own.len() {
             all.push(k.to_u32())
         }
-        part.set_lines(level, moved, all, lost, labels, look)
+        part.set_lines(level, moved, all, lost, labels, look, mut work)
         for k in 0..own.len() {
             let i = own[k].to_u64()
             plan.deeds[i] = if lost[k] != 0 { DEED_DROP } else { part.deeds[k] }
@@ -1301,7 +1502,7 @@ const RAISED_BY: f64 = 0.6
 /// The same lines with raised and lowered letters in the runs that they belong to: they stand further from the base than
 /// what counts as one line for reading, but where they stand says where the letters before them ended.
 @inline(never)
-priv fn with_raised(page: PageContent, move lines: LineRuns) -> LineRuns {
+priv fn with_raised(page: PageContent, move lines: LineRuns, mut work: CoverWork) -> LineRuns {
     let n = lines.runs.len()
     // for each run the one it goes with
     let host: Vec<u64> = []
@@ -1325,7 +1526,7 @@ priv fn with_raised(page: PageContent, move lines: LineRuns) -> LineRuns {
                 if h.direction != s.direction || off > 200.0 {
                     break
                 }
-                if h.line != s.line && s.size <= RAISED_SIZE * h.size && off <= RAISED_BY * h.size && off < nearest && s.end >= h.start - 0.5 * h.size && s.start <= h.end + 0.5 * h.size && stands_free(page, lines, s, h) {
+                if h.line != s.line && s.size <= RAISED_SIZE * h.size && off <= RAISED_BY * h.size && off < nearest && s.end >= h.start - 0.5 * h.size && s.start <= h.end + 0.5 * h.size && stands_free(page, lines, s, h, mut work) {
                     nearest = off
                     host[i] = j
                     any = true
@@ -1405,9 +1606,9 @@ priv fn LineRuns.end_run(mut l: LineRuns, page: PageContent, mut part: Vec<u32>)
 
 /// Whether hardly any of a run lies over letters of another: limits over a sum and labels over a value do.
 @inline(never)
-priv fn stands_free(page: PageContent, lines: LineRuns, s: LineRun, h: LineRun) -> bool {
+priv fn stands_free(page: PageContent, lines: LineRuns, s: LineRun, h: LineRun, mut work: CoverWork) -> bool {
     let over = 0.0
-    for k in h.from.to_u64()..h.to.to_u64() {
+    for k in h.from.to_u64()..(if work.take(3 * (h.to - h.from).to_u64()) { h.to.to_u64() } else { h.from.to_u64() }) {
         let c = page.chars[lines.members[k].to_u64()]
         if is_blank(char_text(page, lines.members[k].to_u64())) {
             continue
@@ -1418,12 +1619,48 @@ priv fn stands_free(page: PageContent, lines: LineRuns, s: LineRun, h: LineRun) 
     over <= 0.25 * (s.end - s.start)
 }
 
+/// For each run whether it is the first of its line, and where the next one of it begins.
+@inline(never)
+priv fn LineRuns.next_starts(lines: LineRuns, page: PageContent, trace: Vec<Trace>) -> Vec<(bool, f64)> {
+    let n = lines.runs.len()
+    let out: Vec<(bool, f64)> = Vec.filled(n, (true, FAR_OFF))
+    let order = sorted_order(n) { a, b =>
+        let (p, q) = (lines.runs[a], lines.runs[b])
+        if p.direction != q.direction { p.direction > q.direction } else if p.line != q.line { p.line > q.line } else { p.start > q.start }
+    }
+    // from the last one back: `next` is the least place of those that begin behind the one at hand, `same` that of those that begin where it does
+    let next = FAR_OFF
+    let same = FAR_OFF
+    for m in 0..n {
+        let k = n - 1 - m
+        let r = lines.runs[order[k]]
+        if k + 1 < n {
+            let q = lines.runs[order[k + 1]]
+            if q.line != r.line || q.direction != r.direction {
+                next = FAR_OFF
+                same = FAR_OFF
+            } else if q.start > r.start {
+                next = std.f64.min(next, same)
+                same = FAR_OFF
+            }
+        }
+        out[order[k]].1 = next
+        let i = lines.members[r.from.to_u64()].to_u64()
+        same = std.f64.min(same, origin_of(page.chars[i], trace[i]))
+    }
+    for k in 1..n {
+        let (p, r) = (lines.runs[order[k - 1]], lines.runs[order[k]])
+        out[order[k]].0 = p.line != r.line || p.direction != r.direction || p.start == r.start && out[order[k - 1]].0
+    }
+    out
+}
+
 /// Sets the lines anew in which something goes, among the characters of `list`.
 @inline(never)
-priv fn ScenePlan.set_lines(mut plan: ScenePlan, page: PageContent, trace: Vec<Trace>, list: Vec<u32>, gone: Vec<u32>, labels: Vec<str>, look: MarkStyle) {
-    let lines = with_stretched(page, with_apart(page, trace, with_raised(page, line_runs_of(page.chars.view_of(), list)), gone))
+priv fn ScenePlan.set_lines(mut plan: ScenePlan, page: PageContent, trace: Vec<Trace>, list: Vec<u32>, gone: Vec<u32>, labels: Vec<str>, look: MarkStyle, mut work: CoverWork) {
+    let lines = with_stretched(page, with_apart(page, trace, with_raised(page, line_runs_of(page.chars.view_of(), list), mut work), gone, mut work), mut work)
     // dots that lead from a text to what stands at the edge begin where it ends: they go with it
-    let leading = leaders_of(page, trace, lines, gone)
+    let leading = leaders_of(page, trace, lines, gone, mut work)
     if leading.len() > 0 {
         let rest: Vec<u32> = []
         for i in list {
@@ -1433,13 +1670,15 @@ priv fn ScenePlan.set_lines(mut plan: ScenePlan, page: PageContent, trace: Vec<T
                 rest.push(i)
             }
         }
-        lines = with_stretched(page, with_apart(page, trace, with_raised(page, line_runs_of(page.chars.view_of(), rest)), gone))
+        lines = with_stretched(page, with_apart(page, trace, with_raised(page, line_runs_of(page.chars.view_of(), rest), mut work), gone, mut work), mut work)
     }
-    let edges = edges_of(page, trace, lines, gone)
+    let edges = edges_of(page, trace, lines, gone, mut work)
     edges.note_things(page)
     lines = with_joined(page, trace, lines, edges, gone, mut plan.measured)
     plan.loosen(page, trace, lines, gone)
-    for r in lines.runs {
+    let next_in_line = lines.next_starts(page, trace)
+    for at in 0..lines.runs.len() {
+        let r = lines.runs[at]
         let from = r.from.to_u64()
         let to = r.to.to_u64()
         let hit = for k in from..to {
@@ -1452,27 +1691,17 @@ priv fn ScenePlan.set_lines(mut plan: ScenePlan, page: PageContent, trace: Vec<T
         if !hit {
             continue
         }
-        // what has something before it in its line begins at a stop, and stays there
-        let leads = for q in lines.runs {
-            if q.line == r.line && q.direction == r.direction && q.start < r.start {
-                break false
-            }
-        } else {
-            true
+        if work.cut {
+            // nobody gets this page
+            return
         }
-        // the next run of the line, or the edge of the page
-        let limit = 1000000000.0f64
-        for q in lines.runs {
-            if q.line == r.line && q.direction == r.direction && q.start > r.start {
-                let i = lines.members[q.from.to_u64()].to_u64()
-                limit = std.f64.min(limit, origin_of(page.chars[i], trace[i]))
-            }
-        }
+        // what has something before it in its line begins at a stop, and stays there; and the next run of the line, or the edge of the page
+        let (leads, limit) = next_in_line[at]
         if r.direction == 0 {
             limit = std.f64.min(limit, page.geometry.width - 9.0)
         }
         // each cell by itself: what stands in the others stays where it is
-        let cells = cells_of(page, trace, lines, r, edges, gone)
+        let cells = cells_of(page, trace, lines, r, edges, gone, mut work)
         for n in 0..cells.len() {
             let last = n + 1 == cells.len()
             let end = if last { to } else { cells[n + 1] }
@@ -1490,7 +1719,7 @@ priv fn ScenePlan.set_lines(mut plan: ScenePlan, page: PageContent, trace: Vec<T
             plan.measured = plan.measured || next < 1000000.0 && tells_by_column(page, trace, lines.members.view_of()[cells[n]..end], gone, edges, r, next)
             plan.running = plan.running || cells.len() == 1 && is_running(edges, r)
             plan.measured = plan.measured || tells_below(page, trace, lines.members.view_of()[cells[n]..end], gone, edges, r)
-            plan.set_anew(page, trace, lines.members.view_of()[cells[n]..end], gone, labels, edges, r, leads && n == 0, floor, next, look)
+            plan.set_anew(page, trace, lines.members.view_of()[cells[n]..end], gone, labels, edges, r, leads && n == 0, floor, next, look, mut work)
             if plan.measured {
                 if box_that_tells(page, lines.members.view_of()[cells[n]..end], gone) is .Some(b) {
                     plan.measured_at.push(b)
@@ -1554,18 +1783,20 @@ priv fn tells_by_column(page: PageContent, trace: Vec<Trace>, list: [u32], gone:
     // others of the same column, all of them shorter, and one more line in which the next column begins there
     let others = false
     let column = false
-    for k in 0..e.starts.len() {
+    let longer = false
+    each_at(e.starts, e.by_start, next, SAME_EDGE) { k => column = column || e.starts[k].3 == r.direction && e.starts[k].2 != r.line && std.f64.abs(e.starts[k].1 - r.base) <= 40.0 * r.size }
+    if !column {
+        return false
+    }
+    each_at(e.starts, e.by_start, from, SAME_EDGE) { k =>
         let s = e.starts[k]
-        if s.3 != r.direction || s.2 == r.line || std.f64.abs(s.1 - r.base) > 40.0 * r.size {
-            continue
-        }
-        column = column || std.f64.abs(s.0 - next) < SAME_EDGE
-        if std.f64.abs(s.0 - from) < SAME_EDGE && e.ends[k].0 < next {
-            if e.ends[k].0 >= end - 0.5 {
-                return false
-            }
+        if s.3 == r.direction && s.2 != r.line && std.f64.abs(s.1 - r.base) <= 40.0 * r.size && e.ends[k].0 < next {
+            longer = longer || e.ends[k].0 >= end - 0.5
             others = true
         }
+    }
+    if longer {
+        return false
     }
     others && column
 }
@@ -1579,15 +1810,14 @@ priv fn is_running(e: LineEdges, r: LineRun) -> bool {
     }
     let below = false
     let most = r.end
-    for i in 0..e.starts.len() {
+    // the first line of a paragraph can begin further in
+    each_at(e.starts, e.by_start, r.start, 4.0 * r.size) { i =>
         let s = e.starts[i]
         let far = s.1 - r.base
-        // the first line of a paragraph can begin further in
-        if s.3 != r.direction || s.2 == r.line || std.f64.abs(far) > 12.0 * r.size || std.f64.abs(s.0 - r.start) > 4.0 * r.size {
-            continue
+        if s.3 == r.direction && s.2 != r.line && std.f64.abs(far) <= 12.0 * r.size {
+            below = below || far > 0.5 * r.size && far < 2.5 * r.size
+            most = std.f64.max(most, e.ends[i].0)
         }
-        below = below || far > 0.5 * r.size && far < 2.5 * r.size
-        most = std.f64.max(most, e.ends[i].0)
     }
     below && r.end > most - 8.0 * r.size
 }
@@ -1603,8 +1833,9 @@ priv fn tells_below(page: PageContent, trace: Vec<Trace>, list: [u32], gone: Vec
         let end = origin_of(page.chars[i], trace[i]) + advance_of(page.chars[i], trace[i])
         let near = false
         let n: u64 = 0
-        for s in e.starts {
-            if s.3 == r.direction && s.2 != r.line && std.f64.abs(s.0 - end) < SAME_EDGE {
+        each_at(e.starts, e.by_start, end, SAME_EDGE) { m =>
+            let s = e.starts[m]
+            if s.3 == r.direction && s.2 != r.line {
                 n += 1
                 near = near || std.f64.abs(s.1 - r.base) < 4.0 * r.size
             }
@@ -1686,9 +1917,27 @@ priv fn ScenePlan.stay(mut plan: ScenePlan, page: PageContent, list: Vec<u32>, g
     }
 }
 
+/// What setting a part of a line takes, in steps: it is compared with the shapes, rules and clips of the page, and each shape beside it with all others and
+/// with the letters.
+@inline(never)
+priv fn LineEdges.cost_of_part(e: LineEdges, page: PageContent, old: Box4, gone: Vec<Box4>, letters: u64, start: f64, end: f64, size: f64) -> u64 {
+    // shapes beside it, and those that stand around something in it
+    let near: u64 = 0
+    let around: u64 = 0
+    let (from, to) = (old.x0 - 2.0 * size, old.x1 + 2.0 * size)
+    for s in page.shapes {
+        if s.bottom > old.y0 - 2.0 * size && s.top < old.y1 + 2.0 * size && (s.x0 > from && s.x0 < to || s.x1 > from && s.x1 < to) {
+            near += 1
+            around += if is_around(old, gone, Box4 { x0: s.x0, y0: s.top, x1: s.x1, y1: s.bottom }) { 10 * page.count_middles(s.top, s.bottom) + page.images.len() } else { 0 }
+        }
+    }
+    let same = count_at(e.starts, e.by_start, start) + count_at(e.ends, e.by_end, end) + count_at(e.middles, e.by_middle, (start + end) * 0.5)
+    100 + letters * (20 + e.things.len()) + 8 * same + 8 * page.shapes.len() + e.down.len() + 4 * page.images.len() + 20 * page.clip_paths.len() + near * (200 + letters) + around
+}
+
 /// Sets a part of a line anew. `limit` is where the next thing in the line begins.
 @inline(never)
-priv fn ScenePlan.set_anew(mut plan: ScenePlan, page: PageContent, trace: Vec<Trace>, list: [u32], gone: Vec<u32>, labels: Vec<str>, edges: LineEdges, r: LineRun, opens: bool, floor: f64, limit: f64, look: MarkStyle) {
+priv fn ScenePlan.set_anew(mut plan: ScenePlan, page: PageContent, trace: Vec<Trace>, list: [u32], gone: Vec<u32>, labels: Vec<str>, edges: LineEdges, r: LineRun, opens: bool, floor: f64, limit: f64, look: MarkStyle, mut work: CoverWork) {
     let a: u64 = 0
     let b = list.len()
     // blanks at the ends have no part in it
@@ -1726,6 +1975,23 @@ priv fn ScenePlan.set_anew(mut plan: ScenePlan, page: PageContent, trace: Vec<Tr
     for k in a..b {
         size = std.f64.max(size, em_of(page.chars[list[k].to_u64()]))
     }
+    let all: Option<Box4> = .None
+    let lost: Vec<Box4> = []
+    for k in a..b {
+        let c = page.chars[list[k].to_u64()]
+        let box = Box4 { x0: c.x0, y0: c.top, x1: c.x1, y1: c.bottom }
+        all = .Some(if all is .Some(o) { union_of(o, box) } else { box })
+        if gone[list[k].to_u64()] != 0 {
+            if lost.len() > 0 && k > a && gone[list[k - 1].to_u64()] != 0 {
+                lost[lost.len() - 1] = union_of(lost[lost.len() - 1], box)
+            } else {
+                lost.push(box)
+            }
+        }
+    }
+    if all is .Some(o) && !work.take(edges.cost_of_part(page, o, lost, (b - a) * MARK_WIDTHS.len(), old_start, old_end, size)) {
+        return
+    }
     let places: Vec<f64> = Vec.filled(b, 0.0f64)
     // marks, as ranges, with the character they begin at and their word
     let marks: Vec<(f64, f64, u64)> = []
@@ -1740,21 +2006,18 @@ priv fn ScenePlan.set_anew(mut plan: ScenePlan, page: PageContent, trace: Vec<Tr
     let setting = setting_of(edges, old_start, old_end, if opens { page_middle } else { -1000000000.0 }, r)
     if !opens && setting != 1 {
         // a cell whose column is set to the right or in the middle
-        if edge_at(edges.ends, edges.held, old_end, r) is .Some(e) {
+        if edge_at(edges.ends, edges.by_end, edges.held, old_end, r) is .Some(e) {
             held = LINE_END
             hold = e
-        } else if edge_at(edges.middles, edges.held, (old_start + old_end) * 0.5, r) is .Some(m) {
+        } else if edge_at(edges.middles, edges.by_middle, edges.held, (old_start + old_end) * 0.5, r) is .Some(m) {
             held = LINE_MIDDLE
             hold = m
         } else if in_box is .Some(h) {
             held = h.0
             hold = h.1
-        } else if r.direction == 0 && !plan.slanted && gone[first] != 0 && edge_at(edges.starts, edges.held, old_start, r) is .None {
+        } else if r.direction == 0 && !plan.slanted && gone[first] != 0 && edge_at(edges.starts, edges.by_start, edges.held, old_start, r) is .None {
             // nothing says that it begins there: at the right margin it ends
-            let margin = 1000000000.0f64
-            for one in edges.starts {
-                margin = if one.3 == r.direction { std.f64.min(margin, one.0) } else { margin }
-            }
+            let margin = edges.least[r.direction.to_u64()].0
             if std.f64.abs(g.width - old_end - margin - 2.0 * g.x_shift) < 1.0 {
                 held = LINE_END
                 hold = old_end
@@ -1765,7 +2028,7 @@ priv fn ScenePlan.set_anew(mut plan: ScenePlan, page: PageContent, trace: Vec<Tr
     }
     if opens && setting != 1 {
         let middle = (old_start + old_end) * 0.5
-        if setting == 2 && edge_at(edges.ends, edges.held, old_end, r) is .Some(e) {
+        if setting == 2 && edge_at(edges.ends, edges.by_end, edges.held, old_end, r) is .Some(e) {
             held = LINE_END
             hold = e
         } else if in_box is .Some(h) {
@@ -1776,10 +2039,10 @@ priv fn ScenePlan.set_anew(mut plan: ScenePlan, page: PageContent, trace: Vec<Tr
             hold = page_middle
             // it can also begin at a margin, and be as long as this by chance
             plan.measured = plan.measured || is_margin(old_start)
-        } else if edge_at(edges.middles, edges.held, middle, r) is .Some(m) {
+        } else if edge_at(edges.middles, edges.by_middle, edges.held, middle, r) is .Some(m) {
             held = LINE_MIDDLE
             hold = m
-        } else if edge_at(edges.ends, edges.held, old_end, r) is .Some(e) {
+        } else if edge_at(edges.ends, edges.by_end, edges.held, old_end, r) is .Some(e) {
             held = LINE_END
             hold = e
         } else if between_edges(edges, middle, r) is .Some(m) {
@@ -1806,11 +2069,8 @@ priv fn ScenePlan.set_anew(mut plan: ScenePlan, page: PageContent, trace: Vec<Tr
     if opens && !plan.slanted && setting != 1 && in_box is .None {
         // one that begins where the text of the page does can end or have its middle somewhere by chance, and one that does not can begin at what
         // looks like a margin: then that says how long it was
-        let first_start = old_start
-        for one in edges.starts {
-            first_start = if one.3 == r.direction { std.f64.min(first_start, one.0) } else { first_start }
-        }
-        plan.measured = plan.measured || (old_start - first_start < SAME_EDGE) != (held == LINE_START) && (held != LINE_START || edge_at(edges.starts, edges.held, old_start, r) is .None)
+        let first_start = std.f64.min(old_start, edges.least[r.direction.to_u64()].0)
+        plan.measured = plan.measured || (old_start - first_start < SAME_EDGE) != (held == LINE_START) && (held != LINE_START || edge_at(edges.starts, edges.by_start, edges.held, old_start, r) is .None)
     }
     // how wide the marks can be: that goes by what holds the line, not by where the text began
     let length = 0.0
@@ -1999,13 +2259,9 @@ priv fn tells_by_thing(page: PageContent, b: LineBand, e: LineEdges, r: LineRun,
                     continue
                 }
             }
-            let shared = for i in 0..e.starts.len() {
-                if e.starts[i].3 == r.direction && e.starts[i].2 != r.line && (std.f64.abs(e.starts[i].0 + shift - x) < 0.6 || std.f64.abs(e.ends[i].0 + shift - x) < 0.6) {
-                    break true
-                }
-            } else {
-                false
-            }
+            let shared = false
+            each_at(e.starts, e.by_start, x - shift, 0.6) { i => shared = shared || e.starts[i].3 == r.direction && e.starts[i].2 != r.line }
+            each_at(e.ends, e.by_end, x - shift, 0.6) { i => shared = shared || e.starts[i].3 == r.direction && e.starts[i].2 != r.line }
             if !shared {
                 return true
             }
@@ -2041,16 +2297,22 @@ priv fn lay_line(page: PageContent, trace: Vec<Trace>, list: [u32], a: u64, b: u
     } else {
         false
     }
-    let word_gap = if has_blanks { LETTER_GAP_WITH_BLANKS } else { LETTER_GAP }
     // by how much all letters stand closer than their widths, in sizes: that is done to make a line fit
     let common = 1000000000.0f64
+    // pairs of letters without a blank between them, and those of them that stand as far apart as words
+    let pairs: u64 = 0
+    let parted: u64 = 0
     for k in a + 1..b {
         let i = list[k].to_u64()
         let p = list[k - 1].to_u64()
         if gone[i] == 0 && gone[p] == 0 && !is_blank(char_text(page, i)) && !is_blank(char_text(page, p)) {
             common = std.f64.min(common, (origin_of(page.chars[p], trace[p]) + advance_of(page.chars[p], trace[p]) - origin_of(page.chars[i], trace[i])) / em_of(page.chars[i]))
+            pairs += 1
+            parted += if origin_of(page.chars[i], trace[i]) - origin_of(page.chars[p], trace[p]) - advance_of(page.chars[p], trace[p]) > LETTER_GAP * em_of(page.chars[i]) { 1 } else { 0 }
         }
     }
+    // some words of a line can have their blank by placing alone; where many letters stand so, the line is spaced
+    let word_gap = if has_blanks && 8 * parted > pairs { LETTER_GAP_WITH_BLANKS } else { LETTER_GAP }
     common = if common > 1.0 { 0.0 } else { std.f64.max(common, 0.0) }
     for k in a..b {
         let i = list[k].to_u64()

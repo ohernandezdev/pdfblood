@@ -5,6 +5,7 @@ import io
 import json
 import os
 import pathlib
+import pickle
 import random
 import re
 import shutil
@@ -416,6 +417,322 @@ class Test(unittest.TestCase):
         for text in seen:
             self.assertNotIn("geheim", text)
 
+    def test_personal_data_is_that_of_the_command(self) -> None:
+        names = self.folder / "names.txt"
+        names.write_text("Cable\nAnn\n")
+        found = 0
+
+        def command(*arguments: object) -> bytes:
+            return subprocess.run([pdfblood.find_program(), *map(str, arguments)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
+
+        warnings.simplefilter("ignore")
+        for name in ("A26-accounts.pdf", "A3-invoice.pdf", "A1-statement.pdf", "A8-two-pages.pdf"):
+            file = case(name)
+            data = pathlib.Path(file).read_bytes()
+            searches = [
+                ({}, []), ({"profile": "court", "sure": "low"}, ["--profile", "court", "--sure", "low"]), ({"texts": ["Cable", "Ann"], "unexplained": True}, ["--text-file", names, "--strict"]),
+                ({"types": ["name", "date"], "show": True, "pages": 1}, ["--types", "name,date", "--show", "--pages", "1"]),
+            ]  # fmt: skip
+            for options, arguments in searches:
+                want = json.loads(command("pii", file, *arguments, "--json"))
+                want.pop("input", None)
+                for source in (file, data, io.BytesIO(data)):
+                    got = pdfblood.pii(source, **options)
+                    got.pop("input", None)  # type: ignore[typeddict-item]
+                    self.assertEqual(got, want)
+                    found += len(got["findings"])
+            removals = [
+                ({"texts": ["Cable", "Ann"]}, ["--text-file", names]), ({"profile": "all", "sure": "low", "mark": "label"}, ["--profile", "all", "--sure", "low", "--mark", "label"]),
+                ({"areas": [(1, (0, 0, 200, 200))], "under_boxes": True, "mark": "GONE"}, ["--area", "1:0,0,200,200", "--under-boxes", "--mark", "GONE"]),
+            ]  # fmt: skip
+            for options, arguments in removals:
+                whole = command("redact", file, *arguments, "-o", "-")
+                self.assertGreater(len(whole), 500)
+                for source in (file, data, io.BytesIO(data)):
+                    new = pdfblood.redact(source, draft=True, **options)
+                    self.assertEqual(new["draft"] if new["needs_review"] else new["data"], whole)
+        self.assertGreater(found, 5)
+
+    def test_redact(self) -> None:
+        file, out = case("A3-invoice.pdf"), self.folder / "out.pdf"
+
+        def text(source: object) -> str:
+            with pdfblood.open(source) as pdf:  # type: ignore[arg-type]
+                return "".join(page.extract_text() for page in pdf.pages)
+
+        self.assertIn("Cable", text(file))
+        done = pdfblood.redact(file, out, texts=["Cable"])
+        self.assertEqual((done["output"], done["needs_review"], done["marks"], done["look"]), (out, False, 1, []))
+        self.assertNotIn("data", done)
+        self.assertNotIn("Cable", text(out))
+        with self.assertRaises(pdfblood.OutputExistsError):
+            pdfblood.redact(file, out, texts=["Cable"])
+        self.assertEqual(pdfblood.redact(file, out, texts=iter(["Cable"]), overwrite=True)["output"], out)
+        out.unlink()
+        accounts = case("A26-accounts.pdf")
+        finds = pdfblood.pii(accounts, sure="low")
+        self.assertTrue(finds["findings"])
+        self.assertGreater(pdfblood.redact(accounts, finds=finds)["marks"], 0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            self.assertEqual(pdfblood.redact(accounts, finds={**finds, "findings": []}, areas=[(1, (0, 0, 9, 9))], dry_run=True)["marks"], 1)
+        # a filter that leaves nothing is no order to give the paper back as it is
+        with self.assertRaisesRegex(pdfblood.UsageError, "finds has no findings"):
+            pdfblood.redact(accounts, finds={**finds, "findings": []})
+        with self.assertRaisesRegex(pdfblood.UsageError, "of another file; make it anew with `pii`"):
+            pdfblood.redact(file, finds=finds)
+        with self.assertWarnsRegex(pdfblood.PdfbloodWarning, "number 2 in the order given"):
+            pdfblood.redact(file, texts=["Cable", "Nobody\nAtall", "Cable"])
+        # a list in a file can begin with a heading, and one of Python never does
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            for word, count in (("Item", 2), ("Name", 1), ("Last name, First name", 1)):
+                self.assertEqual(pdfblood.pii(file, texts=[word, "Cable"]).get("not_found", []), [] if count == 2 else [1])
+                self.assertEqual(pdfblood.redact(file, texts=[word, "Cable"], dry_run=True)["marks"], count)
+        locked = pdfblood.encrypt(file, password=SECRET)
+        for call in (pdfblood.redact, pdfblood.pii):
+            with self.assertRaises(pdfblood.PasswordError):
+                call(locked, texts=["Cable"])  # type: ignore[operator]
+            for texts in ("Cable", b"Cable", [5], [None], {"patient": "Cable"}):
+                with self.assertRaises(TypeError):
+                    call(file, texts=texts)  # type: ignore[operator]
+        with self.assertWarnsRegex(pdfblood.PdfbloodWarning, "the output is not"):
+            opened = pdfblood.redact(locked, texts=["Cable"], password=SECRET)["data"]
+        self.assertNotIn("Cable", text(opened))
+        wrong = [
+            {}, {"texts": []}, {"texts": ["Cable", " "]}, {"texts": ["x\ud800"]}, {"types": ["nope"]}, {"profile": "nope"}, {"texts": ["Cable"], "keep_last": 9},
+            {"areas": [(1, (1, 2))]}, {"areas": [(9, (1, 2, 3, 4))]}, {"texts": ["Cable"], "dry_run": True, "output": out},
+        ]  # fmt: skip
+        for options in wrong:
+            with self.assertRaises(pdfblood.UsageError, msg=str(options)):
+                pdfblood.redact(file, **options)  # type: ignore[call-overload]
+        with self.assertRaises(TypeError):
+            pdfblood.redact(file, finds={"findings": [object()]})
+        self.assertFalse(out.exists())
+
+    def test_a_file_that_a_person_has_to_look_at_first_is_no_result(self) -> None:
+        file, out, drafts = case("A8-two-pages.pdf"), self.folder / "new.pdf", self.folder / "drafts"
+        texts = ["Ann Members"]
+        drafts.mkdir()
+
+        def fails(*words: str, source: object = file, **options: object) -> None:
+            with warnings.catch_warnings(record=True) as told:
+                warnings.simplefilter("always")
+                with self.assertRaises(pdfblood.NeedsReviewError) as caught:
+                    pdfblood.redact(source, texts=texts, **options)  # type: ignore[call-overload]
+            # the exception says it all
+            self.assertEqual(told, [])
+            error = caught.exception
+            self.assertIsInstance(error, pdfblood.PdfbloodError)
+            self.assertEqual(error.code, "needs_review")
+            self.assertRegex(str(error), "^[1-9][0-9]* places? on pages 1 and 2 ")
+            for word in ("draft", "no new file", *words):
+                self.assertIn(word, str(error))
+            # names of files can be names of people
+            self.assertNotIn(".pdf", str(error))
+            self.assertIn("alone", [one["why"] for one in error.look])
+            self.assertEqual((error.marks, error.not_found), (0, [1]))
+            self.assertTrue(error.notes)
+            # whole for another process, and with nothing of the paper
+            again = pickle.loads(pickle.dumps(error))
+            self.assertEqual((type(again), str(again), again.code, again.look, again.marks, again.notes, again.not_found), (type(error), str(error), error.code, error.look, 0, error.notes, [1]))
+            said = traceback.TracebackException.from_exception(error, capture_locals=True)
+            inside = [frame for frame in said.stack if os.path.dirname(frame.filename).endswith("pdfblood")]
+            for text in [str(said), repr(vars(error))] + [repr(frame.locals) for frame in inside]:
+                self.assertNotRegex(text, r"%PDF|Members|Ann\b")
+
+        data = pathlib.Path(file).read_bytes()
+        for source in (file, data):
+            fails(source=source)
+        fails("add what has to go", "not to be sent", output=out)
+        self.assertEqual([one.name for one in self.folder.rglob("*.pdf")], ["ten.pdf"])
+        # an older file is the caller's, and stays
+        out.write_bytes(b"older")
+        fails("is an older one", output=out, overwrite=True)
+        self.assertEqual(out.read_bytes(), b"older")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with self.assertRaises(pdfblood.NeedsReviewError):
+                pdfblood.redact(file, out, texts=texts, overwrite=True)
+
+        # who asks for a draft gets one, under a name of its own
+        warnings.simplefilter("ignore")
+        want = subprocess.run([pdfblood.find_program(), "redact", file, "--text", texts[0], "-o", "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
+        for number, to in enumerate((None, out)):
+            got = pdfblood.redact(file, to, texts=texts, draft=True, overwrite=to is not None)
+            self.assertEqual((got["needs_review"], got["draft"], got["bytes"]), (True, want, len(want)))  # type: ignore[typeddict-item]
+            self.assertFalse({"data", "output", "draft_output"} & set(got))
+            aside = drafts / f"{number}.pdf"
+            put = pdfblood.redact(file, to, texts=texts, draft_output=aside, overwrite=to is not None)
+            self.assertEqual((put["needs_review"], put["draft_output"], aside.read_bytes()), (True, aside, want))  # type: ignore[typeddict-item]
+            self.assertFalse({"data", "output", "draft"} & set(put))
+            with self.assertRaises(pdfblood.OutputExistsError):
+                pdfblood.redact(file, texts=texts, draft_output=aside)
+            # one that comes to nothing after all leaves none
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                with self.assertRaises(pdfblood.PartialWarning):
+                    pdfblood.redact(file, texts=texts, draft_output=drafts / "gone.pdf")
+                with self.assertRaises(pdfblood.PartialWarning):
+                    pdfblood.redact(file, texts=texts, draft=True)
+            self.assertFalse((drafts / "gone.pdf").exists())
+        self.assertEqual(out.read_bytes(), b"older")
+        # a file with nothing to look at goes to where it was to go, whatever was said of drafts
+        invoice = case("A3-invoice.pdf")
+        for more in ({"draft": True}, {"draft_output": drafts / "none.pdf"}):
+            done = pdfblood.redact(invoice, out, texts=["Cable"], overwrite=True, **more)  # type: ignore[call-overload]
+            self.assertEqual((done["needs_review"], done["output"], "draft" in done or "draft_output" in done), (False, out, False))
+            self.assertEqual(pdfblood.redact(invoice, texts=["Cable"], **more)["data"], out.read_bytes())  # type: ignore[call-overload]
+        self.assertFalse((drafts / "none.pdf").exists())
+        # drafts have a place of their own
+        out.unlink()
+        copy = self.folder / "paper.pdf"
+        copy.write_bytes(data)
+        same = [out, f"{self.folder}{os.sep}.{os.sep}new.pdf", drafts / ".." / "new.pdf", copy]
+        if os.name != "nt":
+            (self.folder / "link").symlink_to(self.folder)
+            (self.folder / "other.pdf").symlink_to(copy)
+            same += [self.folder / "link" / "new.pdf", self.folder / "other.pdf"]
+        for place in same:
+            with self.assertRaises(pdfblood.UsageError, msg=str(place)) as refused:
+                pdfblood.redact(copy, out, texts=texts, draft_output=place, overwrite=True)
+            self.assertNotRegex(str(refused.exception), "--draft|-o ")
+        self.assertEqual((out.exists(), copy.read_bytes()), (False, data))
+        for wrong in ({"draft": True, "draft_output": "x.pdf"}, {"dry_run": True, "draft": True}, {"dry_run": True, "draft_output": "x.pdf"}):
+            with self.assertRaises(pdfblood.UsageError):
+                pdfblood.redact(file, texts=texts, **wrong)  # type: ignore[call-overload]
+        # the reason that counts is the one for which there is no file
+        with self.assertRaises(pdfblood.PdfbloodError) as caught:
+            pdfblood.redact(file, texts=texts, draft_output=self.folder / "no" / "folder.pdf")
+        self.assertNotEqual(caught.exception.code, "unsupported_feature")
+        self.assertNotIn("surname", str(caught.exception))
+        for wrong in ("1M", "x"):
+            for call in (pdfblood.redact, pdfblood.pii):
+                with self.assertRaises(pdfblood.UsageError):
+                    call(file, texts=texts, max_memory=wrong)  # type: ignore[operator]
+        dry = pdfblood.redact(file, texts=texts, dry_run=True, max_memory="512M")
+        # whether something is left is known only of a finished file
+        self.assertTrue(dry["look"])
+        self.assertFalse({"needs_review", "data", "draft", "bytes"} & set(dry))
+
+    @unittest.skipIf(os.name == "nt", "it is a script for a shell")
+    def test_a_program_that_was_ended_says_so(self) -> None:
+        old = os.environ.get("PDFBLOOD_BINARY")
+        self.addCleanup(lambda: os.environ.pop("PDFBLOOD_BINARY") if old is None else os.environ.__setitem__("PDFBLOOD_BINARY", old))
+        for end in ("kill -KILL $$", "exit 137"):
+            program = self.folder / "ended"
+            program.write_text(f"#!/bin/sh\ncat > /dev/null\necho 'pdfblood: error[unsupported_feature]: the surname of a name still stands alone' >&2\n{end}\n")
+            program.chmod(0o755)
+            os.environ["PDFBLOOD_BINARY"] = str(program)
+            for call in (lambda: pdfblood.redact(many_pages(1), texts=["x"]), lambda: pdfblood.pii(many_pages(1)), lambda: pdfblood.rotate(many_pages(1), 90)):
+                with self.assertRaisesRegex(pdfblood.PdfbloodError, "ended by signal 9") as caught:
+                    call()
+                self.assertEqual((caught.exception.code, "surname" in str(caught.exception)), ("internal_error", False))
+
+    def test_texts_that_are_found_nowhere_are_told_for_each_call(self) -> None:
+        file = case("A3-invoice.pdf")
+        with warnings.catch_warnings(record=True) as told:
+            # as Python begins: once for each line of code
+            warnings.simplefilter("default")
+            for _ in range(3):
+                got = pdfblood.redact(file, texts=["Cable", "Nobody Atall", "Cable", "Noone Atall"])
+                self.assertEqual((got["not_found"], got["needs_review"]), ([2, 4], False))
+        self.assertEqual(len([one for one in told if "found nowhere" in str(one.message)]), 3)
+        self.assertEqual({one.filename for one in told}, {__file__})
+        self.assertEqual(pdfblood.redact(file, texts=["Cable"])["not_found"], [])
+
+    def test_values_of_the_wrong_kind(self) -> None:
+        file = case("A3-invoice.pdf")
+        for name in ("unexplained", "everywhere", "under_boxes", "keep_places", "dry_run", "draft", "overwrite"):
+            for value in ("no", 1, None):
+                with self.assertRaisesRegex(TypeError, f"{name} is True or False"):
+                    pdfblood.redact(file, texts=["Cable"], **{name: value})  # type: ignore[call-overload]
+        with self.assertRaisesRegex(TypeError, "show is True or False"):
+            pdfblood.pii(file, show="no")  # type: ignore[arg-type]
+        for name in ("type", "find", "area", "underBoxes", "strict"):
+            for call in (pdfblood.redact, pdfblood.pii):
+                with self.assertRaisesRegex(TypeError, name):
+                    call(file, texts=["Cable"], **{name: 1})  # type: ignore[operator]
+
+    def test_which_word_it_is_as_a_place_in_the_text_that_was_given(self) -> None:
+        file = case("A8-two-pages.pdf")
+        warnings.simplefilter("ignore")
+        # blanks at the beginning, letters beyond the first 65,536, and the end of a line
+        for before in ("", "  ", "\t\u00a0", "\n", "\ufeff", " \ufeff ", "\x1c", "\U0001f511 ", " \U0001f511\U00020000 "):
+            texts = ["Nobody Atall", before + "Ann Members "]
+            words = [word for one in pdfblood.redact(file, texts=texts, draft=True)["look"] for word in one.get("words", []) if word["text"] == 2]
+            self.assertTrue(words)
+            for word in words:
+                self.assertIn(texts[word["text"] - 1][word["from"] : word["to"]], ("Ann", "Members", "Ann Members"))
+
+    @unittest.skipIf(os.name == "nt", "it is a script for a shell")
+    def test_the_status_is_the_judge_of_a_review(self) -> None:
+        # programs that end with 6 and explain it badly or not at all
+        warning = '{"why":"width","kind":"warning","code":null,"page":1,"in":"page","text":"w"}'
+        old = os.environ.get("PDFBLOOD_BINARY")
+        self.addCleanup(lambda: os.environ.pop("PDFBLOOD_BINARY") if old is None else os.environ.__setitem__("PDFBLOOD_BINARY", old))
+        warnings.simplefilter("ignore")
+        cases = [
+            ("[]", "", 6, True, ["other"]), ("[]", "error[unsupported_feature]: another language", 6, True, ["other"]),
+            (f"[{warning}]", "warning: w", 6, True, ["width", "other"]), (f"[{warning}]", "warning: w", 0, False, ["width"]),
+        ]  # fmt: skip
+        for number, (look, said, status, review, whys) in enumerate(cases):
+            program = self.folder / f"says{number}"
+            report = '{"bytes":13,"pages":1,"marks":1,"marked_pages":[],"types":{},"covers":[],"notes":["n"],"look":%s}' % look
+            program.write_text("#!/bin/sh\ncat > /dev/null\nprintf '%s' '%PDF-made up.'\n" + (f"echo 'pdfblood: {said}' >&2\n" if said else "") + f"echo '{report}' >&2\nexit {status}\n")
+            program.chmod(0o755)
+            os.environ["PDFBLOOD_BINARY"] = str(program)
+            got = pdfblood.redact(many_pages(1), texts=["x"], draft=True)
+            self.assertEqual((got["needs_review"], "draft" in got, "data" in got), (review, review, not review))
+            self.assertEqual([one["why"] for one in got["look"]], whys)
+            self.assertTrue(all(one["text"] for one in got["look"]))
+            if review:
+                with self.assertRaises(pdfblood.NeedsReviewError):
+                    pdfblood.redact(many_pages(1), texts=["x"])
+
+    def test_a_text_to_remove_is_seen_by_nobody(self) -> None:
+        file = case("A3-invoice.pdf")
+        texts = ["Cable", "Zyxw Vutsr"]
+        seen: "list[str]" = []
+        real = subprocess.Popen.__init__
+
+        def begin(process, arguments, **options):  # type: ignore[no-untyped-def]
+            seen.append(repr((arguments, options)))
+            real(process, arguments, **options)
+            if sys.platform == "linux":
+                for name in ("cmdline", "environ"):
+                    seen.append(pathlib.Path(f"/proc/{process.pid}/{name}").read_bytes().decode("latin-1"))
+
+        subprocess.Popen.__init__ = begin  # type: ignore[method-assign]
+        self.addCleanup(setattr, subprocess.Popen, "__init__", real)
+        with warnings.catch_warnings(record=True) as notes:
+            warnings.simplefilter("always")
+            for source in (file, pathlib.Path(file).read_bytes()):
+                seen.append(repr(pdfblood.redact(source, texts=texts)))
+                seen.append(repr(pdfblood.pii(source, texts=texts)))
+        self.assertTrue(notes)
+        seen += [str(n.message) for n in notes]
+        warnings.simplefilter("error")
+        calls = [
+            lambda: pdfblood.redact(file, texts=[*texts, " "]), lambda: pdfblood.redact(file, texts=[*texts, 5]), lambda: pdfblood.redact(file, texts="Zyxw"), lambda: pdfblood.redact(file, texts=["Zyxw\ud800"]),
+            lambda: pdfblood.redact(file, texts=texts, keep_last=9), lambda: pdfblood.redact(file, self.folder / "no" / "folder.pdf", texts=texts), lambda: pdfblood.redact(file, self.folder, texts=texts),
+            lambda: pdfblood.redact(file, texts=texts), lambda: pdfblood.pii(file, texts=texts), lambda: pdfblood.redact(b"no PDF", texts=texts), lambda: pdfblood.pii("none.pdf", texts=texts),
+            lambda: pdfblood.redact(file, texts=["Last name, First name", *texts]), lambda: pdfblood.pii(file, texts=[*texts, 5]), lambda: pdfblood.redact(file, finds={"findings": ["Zyxw", object()]}),
+        ]  # fmt: skip
+        for call in calls:
+            try:
+                call()
+            except (pdfblood.PdfbloodError, pdfblood.PdfbloodWarning, OSError, TypeError) as error:
+                said = traceback.TracebackException.from_exception(error, capture_locals=True)
+                inside = [frame for frame in said.stack if os.path.dirname(frame.filename).endswith("pdfblood")]
+                seen += [str(said), repr(error)] + [repr(frame.locals) for frame in inside]
+                self.assertTrue(inside)
+            else:
+                self.fail("no exception")
+        self.assertGreater(len(seen), 40)
+        for text in seen:
+            self.assertNotRegex(text, "Zyxw|Vutsr")
+
     def test_a_call_that_fails_leaves_no_new_file(self) -> None:
         two, out = case("A8-two-pages.pdf"), self.folder / "out.pdf"
         with warnings.catch_warnings():
@@ -427,6 +744,7 @@ class Test(unittest.TestCase):
                 lambda: pdfblood.decrypt(locked, out, password=SECRET, overwrite=True),
                 lambda: pdfblood.encrypt(two, out, password="1234", overwrite=True),
                 lambda: pdfblood.compress(locked, out, password=SECRET, overwrite=True),
+                lambda: pdfblood.redact(two, texts=["Ann Members"], draft_output=out, overwrite=True),
             ):
                 if there:
                     out.write_bytes(b"what was there")
@@ -478,6 +796,7 @@ class Test(unittest.TestCase):
             lambda out, over: pdfblood.encrypt(self.ten, out, password=SECRET, overwrite=over),
             lambda out, over: pdfblood.decrypt(file, out, password=SECRET, overwrite=over),
             lambda out, over: pdfblood.compress(locked, out, password=SECRET, decrypt=True, overwrite=over)["output"],
+            lambda out, over: pdfblood.redact(source, out, areas=[(1, (0, 0, 9, 9))], overwrite=over)["output"],
         ]
         # how long a call takes here and now, so that about half of them are over before
         took = []
@@ -489,14 +808,14 @@ class Test(unittest.TestCase):
         usual = sorted(took)[len(took) // 2]
         done = stopped = 0
         chance = random.Random(1)
-        for n in range(240):
+        for n in range(300):
             out = self.folder / f"out{n}.pdf"
-            if n // 4 % 2:
+            if n // 5 % 2:
                 out.write_bytes(b"old")
             finished = False
             try:
                 signal.setitimer(signal.ITIMER_REAL, 0.001 + 2 * usual * chance.random())
-                calls[n % 4](out, bool(n // 4 % 2))
+                calls[n % 5](out, bool(n // 5 % 2))
                 finished = True
                 signal.setitimer(signal.ITIMER_REAL, 0)
             except (Enough, RuntimeError) as e:
@@ -508,7 +827,7 @@ class Test(unittest.TestCase):
             if finished:
                 done += 1
                 self.assertEqual(out.read_bytes()[:5], b"%PDF-")
-            elif n // 4 % 2:
+            elif n // 5 % 2:
                 self.assertIn(out.read_bytes()[:5], (b"old", b"%PDF-"), n)
             else:
                 self.assertFalse(out.exists(), n)
@@ -530,14 +849,14 @@ class Test(unittest.TestCase):
             "call, output = sys.argv[1:]\n"
             "pdf = open('large.pdf', 'rb').read()\n"
             "print('go', flush=True)\n"
-            "{'rotate': lambda: pdfblood.rotate(pdf, 90, output, overwrite=True), 'encrypt': lambda: pdfblood.encrypt(pdf, output, password='geheim', overwrite=True), 'compress': lambda: pdfblood.compress(pdf, output, overwrite=True)}[call]()\n"
+            "{'rotate': lambda: pdfblood.rotate(pdf, 90, output, overwrite=True), 'encrypt': lambda: pdfblood.encrypt(pdf, output, password='geheim', overwrite=True), 'compress': lambda: pdfblood.compress(pdf, output, overwrite=True), 'redact': lambda: pdfblood.redact(pdf, output, texts=['Nobody Atall'], overwrite=True)}[call]()\n"
         )
         env = {**os.environ, "PYTHONPATH": os.pathsep.join(os.path.abspath(p) for p in sys.path if p), "PDFBLOOD_BINARY": os.path.abspath(pdfblood.find_program())}
         outputs = []
         for n in range(24):
             out = self.folder / f"sent{n}.pdf"
             out.write_bytes(b"old")
-            with subprocess.Popen([sys.executable, str(script), ("rotate", "encrypt", "compress")[n % 3], str(out)], cwd=self.folder, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as sender:
+            with subprocess.Popen([sys.executable, str(script), ("rotate", "encrypt", "compress", "redact")[n // 2 % 4], str(out)], cwd=self.folder, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as sender:
                 assert sender.stdout is not None
                 sender.stdout.readline()
                 time.sleep(n * 7 % 24 / 24 * 0.03)
@@ -556,6 +875,40 @@ class Test(unittest.TestCase):
             with pdfblood.open(out, password="geheim") as pdf:
                 self.assertEqual(len(pdf.pages), pages)
         self.assertGreater(ended, 5)
+
+    def test_a_program_does_not_outlive_who_has_started_it(self) -> None:
+        (self.folder / "long.pdf").write_bytes(many_pages(20000))
+        script = self.folder / "ends.py"
+        script.write_text(
+            "import subprocess, sys, warnings, pdfblood\n"
+            "warnings.simplefilter('ignore')\n"
+            "call, output = sys.argv[1:]\n"
+            "real = subprocess.Popen.__init__\n"
+            "def begin(*arguments, **options):\n"
+            "    real(*arguments, **options)\n"
+            "    print('started', flush=True)\n"
+            "subprocess.Popen.__init__ = begin\n"
+            "{'redact': lambda: pdfblood.redact('long.pdf', output, texts=['Nobody Atall']), 'compress': lambda: pdfblood.compress('long.pdf', output, for_='archive')}[call]()\n"
+        )
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join(os.path.abspath(p) for p in sys.path if p), "PDFBLOOD_BINARY": os.path.abspath(pdfblood.find_program())}
+        early = 0
+        for call in ("redact", "compress"):
+            begun = time.monotonic()
+            subprocess.run([sys.executable, str(script), call, f"{call}.pdf"], cwd=self.folder, env=env, stdout=subprocess.DEVNULL, check=True)
+            usual = time.monotonic() - begun
+            self.assertTrue((self.folder / f"{call}.pdf").exists())
+            out = self.folder / f"{call}-ended.pdf"
+            with subprocess.Popen([sys.executable, str(script), call, out.name], cwd=self.folder, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as caller:
+                assert caller.stdout is not None
+                caller.stdout.readline()
+                time.sleep(0.02)
+                done = out.exists()
+                caller.kill()
+            early += not done
+            time.sleep(3 * usual + 0.5)
+            self.assertTrue(done or not out.exists(), f"{call} wrote its file for nobody")
+        self.assertGreater(early, 0)
+        self.assertEqual([name for name in os.listdir(self.folder) if name.startswith(".")], [])
 
     @unittest.skipIf(os.name == "nt", "it is a script for a shell")
     def test_a_program_of_another_version(self) -> None:

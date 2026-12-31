@@ -12,6 +12,9 @@ pub struct Guard {
     gate: std.sync.Atomic<u8> = std.sync.Atomic.new(0u8)
     /// In the second process, the pipe to the first and what `left_alone` knows that by.
     first: Option<(i32, i32)> = Option.None
+    /// Whoever started this waits for what it says, as a library does: when nobody reads standard output any more, there is nobody who wants
+    /// the file either.
+    attended: bool = false
 }
 
 /// The last resort against work without an end. The largest documents we know take a few seconds, the worst hostile pages half a
@@ -76,7 +79,7 @@ pub fn Guard.hand_over(mut g: Guard, words: Vec<std.bytes.Bytes>, input: Input) 
 }
 
 /// Begins the file, unless the program is about to end: what was begun then would stay.
-pub fn Guard.begin_file(g: Guard) -> OutputFile needs { std.sys.Fs } fails { PdfError } {
+pub fn Guard.begin_file(g: Guard) -> OutputFile needs { Processes, std.sys.Fs } fails { PdfError } {
     while !g.gate.compare_exchange(0, 1, .SeqCst, .SeqCst).1 {
         // the watch has closed the gate, and ends this process at once
         continue
@@ -110,7 +113,8 @@ pub fn Guard.watch(g: Guard, done: std.sync.Channel<u64>) needs { std.sys.Fs, st
             g.stop_writing()
             leave(status)
         }
-        if g.place.stdout && is_unheard() {
+        if (g.attended || g.place.stdout) && is_unheard() {
+            g.stop_writing()
             leave(if g.first is .None { 0 } else { UNHEARD })
         }
         if g.first is .Some(first) && left_alone(first.1) {

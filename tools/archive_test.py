@@ -288,6 +288,14 @@ def main() -> None:
         claims.append(("3b", folder / "kept.pdf"))
         run("attachments", out, "-o", folder / "bill")
         check("the XML comes out as it went in", (folder / "bill" / "factur-x.xml").read_bytes() == INVOICE.encode())
+        # a table so long that from-html would lay it out piece by piece, with the sums at its end
+        # one of them has the number 1416, which is not the total
+        rows = "".join(f"<tr><td>Teil {n} aus dem Lager, wie besprochen<td>Stück<td>{n}" for n in range(9000))
+        for name, last, same in (("a long invoice", SHEET, True), ("a long invoice with another total", SHEET.replace("1.416,00", "1.461,00"), False)):
+            code, seen, said = bill(INVOICE, last.replace("<tr><td>Netto", rows + "<tr><td>Netto"))
+            run("attachments", out, "-o", folder / "long")
+            check(name, code == (0 if same else 6) and (seen["differs"] == []) == same and (folder / "long" / "factur-x.xml").read_bytes() == INVOICE.encode(), (code, seen.get("differs"), said[-300:]))
+            (folder / "long" / "factur-x.xml").unlink()
         ends = INVOICE.replace("\n", "\r\n")
         code, _, said = bill(ends)
         run("attachments", out, "-o", folder / "ends")

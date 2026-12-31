@@ -1,0 +1,317 @@
+// What is behind the cells of a table whose borders do not collapse. The background of a row, a group of rows, a column or a group of
+// columns shows behind the cells that begin there and not between them, in the shape of each cell; pictures and gradients are
+// placed by the box of the row or column all the same (CSS Tables 3, section 6.1).
+namespace pdfblood.html
+
+/// The pages of the box of a row or column: the first one, where the box begins on each, on the strip, with how much of it was before,
+/// and how high all pieces are together. Without `tops` it is on one page, or has no pictures that ask for this.
+priv struct Breaks {
+    first: u64 = 0
+    tops: Vec<(f64, f64)> = []
+    whole: f64 = 0.0
+}
+
+/// One background on its way to the pages.
+priv struct Behind {
+    /// Of the row or column, and its box.
+    style: u32
+    node: u32
+    area: Area
+    /// Cells without room between them are painted as one, so that no seam shows: those of the row so far, and the rows above.
+    line: Area = Area {}
+    block: Area = Area {}
+    at: Where
+}
+
+/// Whether two places are the same, but for what rounding does.
+@inline
+priv fn is_near(a: f64, b: f64) -> bool {
+    std.f64.abs(a - b) <= CLOSE
+}
+
+priv fn has_ground(s: Styles, st: Style) -> bool {
+    let g = s.ground(st)
+    !s.text(st).hidden && (g.color & 0xff != 0 || g.layer_count > 0)
+}
+
+/// Whether the backgrounds in the table around the box `b`, a row, a group or a column, stand behind each cell by itself.
+pub fn Layout.is_behind(l: Layout, b: u32) -> bool {
+    let up = l.boxes[b.to_u64()].parent
+    while up != 0 && l.boxes[up.to_u64()].kind is .Group | .ColumnGroup {
+        up = l.boxes[up.to_u64()].parent
+    }
+    let table = l.boxes[up.to_u64()]
+    table.kind == .Table && table.extra != 0 && !l.tables[table.extra.to_u64()].collapsed
+}
+
+priv fn Layout.breaks_of(mut l: Layout, mut p: PagePainter, s: Styles, at: Where, area: Area) -> Breaks {
+    let b = Breaks {}
+    let end = area.y + area.h
+    let page = l.page_from(mut p, s, at, area.y, end)
+    let o = l.origin(mut p, s, page)
+    if p.page >= 0 || end <= o.end + CLOSE {
+        return b
+    }
+    b.first = page
+    loop {
+        o = l.origin(mut p, s, page)
+        let from = if page == b.first { area.y } else { o.top + at.cut.top }
+        b.tops.push((from, b.whole))
+        b.whole += std.f64.max(std.f64.min(end, o.end - if end > o.end + CLOSE { at.cut.bottom } else { 0.0 }) - from, 0.0)
+        if end <= o.end + CLOSE || p.full || l.is_last_page(page) {
+            break
+        }
+        page += 1
+        let _ = l.sheet_at(s, o.end)
+    }
+    b
+}
+
+/// The cell with the fragment `f`, which lies at `area`.
+priv fn Layout.put_behind(mut l: Layout, mut p: PagePainter, s: Styles, breaks: Breaks, mut b: Behind, f: Frag, area: Area) {
+    let box = l.boxes[f.of.to_u64()]
+    if area.w <= 0.0 || area.h <= 0.0 || s.texts[box.text.to_u64()].hidden {
+        return
+    }
+    let edge = s.edge(s.list[box.style.to_u64()])
+    for r in edge.radius_x {
+        if (s.resolve(r, area.w.to_f32()) ?? 0.0) > 0.0 {
+            l.end_row(mut p, s, breaks, mut b)
+            l.put_ground(mut p, s, breaks, b, area, box.style, (if f.flags & FRAG_OPEN_TOP != 0 { SIDE_TOP } else { 0 }) | if f.flags & FRAG_OPEN_BOTTOM != 0 { SIDE_BOTTOM } else { 0 })
+            return
+        }
+    }
+    let line = b.line
+    if line.w > 0.0 && is_near(line.y, area.y) && is_near(line.h, area.h) && (is_near(line.x + line.w, area.x) || is_near(area.x + area.w, line.x)) {
+        b.line.x = std.f64.min(line.x, area.x)
+        b.line.w = line.w + area.w
+        return
+    }
+    l.end_row(mut p, s, breaks, mut b)
+    b.line = area
+}
+
+/// What is there of a row goes to the rows above it, if it goes on from them.
+priv fn Layout.end_row(mut l: Layout, mut p: PagePainter, s: Styles, breaks: Breaks, mut b: Behind) {
+    let line = b.line
+    if line.w <= 0.0 {
+        return
+    }
+    b.line = Area {}
+    if b.block.w > 0.0 && is_near(b.block.x, line.x) && is_near(b.block.w, line.w) && is_near(b.block.y + b.block.h, line.y) {
+        b.block.h = line.y + line.h - b.block.y
+        return
+    }
+    l.end_behind(mut p, s, breaks, mut b)
+    b.block = line
+}
+
+priv fn Layout.end_behind(mut l: Layout, mut p: PagePainter, s: Styles, breaks: Breaks, mut b: Behind) {
+    l.end_row(mut p, s, breaks, mut b)
+    let block = b.block
+    if block.w > 0.0 {
+        b.block = Area {}
+        l.put_ground(mut p, s, breaks, b, block, 0, 0)
+    }
+}
+
+/// Paints the background inside `area`, with the corners of the style `cell`, in one piece for each page.
+priv fn Layout.put_ground(mut l: Layout, mut p: PagePainter, s: Styles, breaks: Breaks, b: Behind, area: Area, cell: u32, open: u8) {
+    let at = b.at
+    let end = area.y + area.h
+    let first = l.page_from(mut p, s, at, area.y, end)
+    let page = first
+    loop {
+        let o = l.origin(mut p, s, page)
+        let base = if p.page >= 0 { 0.0 } else { o.top }
+        let more = p.page < 0 && end > o.end + CLOSE
+        let from = if page == first { area.y } else { o.top + at.cut.top }
+        let h = std.f64.max((if more { o.end - at.cut.bottom } else { end }) - from, 0.0)
+        if h > 0.0 || page == first {
+            let cut = if s.edge(s.list[cell.to_u64()]).cloned { open } else { open | (if page > first { SIDE_TOP } else { 0 }) | if more { SIDE_BOTTOM } else { 0 } }
+            let own = whole_rect(b.area.x + o.x, b.area.y - base + o.y, b.area.w, b.area.h)
+            if breaks.tops.len() > 0 {
+                // a cell may reach further down than its row
+                let i = if page > breaks.first { page - breaks.first } else { 0 }
+                let (top, before) = if i < breaks.tops.len() { breaks.tops[i] } else { (o.top + at.cut.top, breaks.whole) }
+                own.y = (std.f64.round(top - base + o.y) - before).to_f32()
+                own.h = breaks.whole.to_f32()
+            }
+            p.put(page, at.wrap, Item.Ground { rect: whole_rect(area.x + o.x, from - base + o.y, area.w, h), of: own, style: b.style, node: b.node, cell, open: cut })
+        }
+        if !more || p.full || l.is_last_page(page) {
+            break
+        }
+        page += 1
+        let _ = l.sheet_at(s, o.end)
+    }
+}
+
+/// The background of a row or a group of rows. False when it is painted as any other box.
+pub fn Layout.put_row_ground(mut l: Layout, mut p: PagePainter, s: Styles, frag: Frag, at: Where, area: Area) -> bool {
+    let box = l.boxes[frag.of.to_u64()]
+    let st = s.list[box.style.to_u64()]
+    if !l.is_behind(frag.of) || s.shows_in_letters(box.style) {
+        return false
+    }
+    let ground = s.ground(st)
+    let all = SIDE_TOP | SIDE_RIGHT | SIDE_BOTTOM | SIDE_LEFT
+    if ground.shadow_count > 0 || s.edge(st).outline_width > 0.0 {
+        l.put_box(mut p, s, at, area, box.style, box.node, all | SIDE_AROUND)
+    }
+    if has_ground(s, st) {
+        let breaks = if ground.layer_count > 0 { l.breaks_of(mut p, s, at, area) } else { Breaks {} }
+        let b = Behind { style: box.style, node: box.node, area, at }
+        if box.kind == .Row {
+            l.put_row(mut p, s, breaks, mut b, frag, at.x, at.y)
+        } else {
+            for k in frag.first.to_u64()..(frag.first + frag.count).to_u64() {
+                let row = l.kids[k]
+                l.put_row(mut p, s, breaks, mut b, l.frags[row.frag.to_u64()], at.x + row.x.to_f64(), at.y + row.y)
+            }
+        }
+        l.end_behind(mut p, s, breaks, mut b)
+    }
+    if ground.shadow_count > 0 {
+        l.put_box(mut p, s, at, area, box.style, box.node, all | SIDE_OVER)
+    }
+    true
+}
+
+priv fn Layout.put_row(mut l: Layout, mut p: PagePainter, s: Styles, breaks: Breaks, mut b: Behind, row: Frag, x: f64, y: f64) {
+    if row.kind != .Box || l.boxes[row.of.to_u64()].kind != .Row {
+        return
+    }
+    for k in row.first.to_u64()..(row.first + row.count).to_u64() {
+        let kid = l.kids[k]
+        let f = l.frags[kid.frag.to_u64()]
+        if f.kind == .Box && l.boxes[f.of.to_u64()].kind == .Cell {
+            l.put_behind(mut p, s, breaks, mut b, f, Area { x: x + kid.x.to_f64(), y: y + kid.y, w: f.w.to_f64(), h: f.h })
+        }
+    }
+    l.end_row(mut p, s, breaks, mut b)
+}
+
+/// The backgrounds of the columns of the table `frag`, whose corner is at `at`: first those of groups, then those of single ones.
+pub fn Layout.put_column_grounds(mut l: Layout, mut p: PagePainter, s: Styles, frag: Frag, at: Where) {
+    let known = l.boxes[frag.of.to_u64()].extra
+    if known == 0 || l.tables[known.to_u64()].collapsed {
+        return
+    }
+    let plan = l.tables[known.to_u64()]
+    let base = plan.column_from.to_u64()
+    let columns = (plan.column_to - plan.column_from).to_u64()
+    let some = false
+    for c in 0..columns {
+        some = some || has_ground(s, l.style(s, l.columns[base + c].box)) || has_ground(s, l.style(s, l.columns[base + c].group))
+    }
+    if !some {
+        return
+    }
+    // from the first row to the last
+    let y0 = 1.0e30
+    let y1 = -1.0e30
+    for k in frag.first.to_u64()..(frag.first + frag.count).to_u64() {
+        let kid = l.kids[k]
+        let g = l.frags[kid.frag.to_u64()]
+        if g.kind is .Box | .Again && l.boxes[g.of.to_u64()].kind == .Group {
+            y0 = std.f64.min(y0, at.y + kid.y)
+            y1 = std.f64.max(y1, at.y + kid.y + g.h)
+        }
+    }
+    let widths: Vec<f64> = []
+    let frame = l.frame(s, frag.of, UNSET)
+    l.column_widths(s, frag.of, frag.w.to_f64() - frame.across(), mut widths)
+    let rtl = s.texts[l.boxes[frag.of.to_u64()].text.to_u64()].rtl
+    let lefts: Vec<f64> = []
+    let x = at.x + if rtl { frag.w.to_f64() - frame.border.right - frame.padding.right - plan.gap_x } else { frame.left() + plan.gap_x }
+    for w in widths {
+        lefts.push(if rtl { x - w } else { x })
+        x += if rtl { 0.0 - w - plan.gap_x } else { w + plan.gap_x }
+    }
+    let breaks = l.breaks_of(mut p, s, at, Area { x: 0.0, y: y0, w: 0.0, h: std.f64.max(y1 - y0, 0.0) })
+    for single in [false, true] {
+        let grounds: Vec<Behind> = []
+        // which of them each column has, counted from 1
+        let of: Vec<u32> = []
+        for c in 0..columns {
+            let plan_of = l.columns[base + c]
+            let box = if single { plan_of.box } else { plan_of.group }
+            if box == 0 || !has_ground(s, l.style(s, box)) {
+                of.push(0)
+                continue
+            }
+            if c > 0 && of[c - 1] != 0 && box == if single { l.columns[base + c - 1].box } else { l.columns[base + c - 1].group } {
+                of.push(of[c - 1])
+                continue
+            }
+            let last = c
+            while last + 1 < columns && box == if single { l.columns[base + last + 1].box } else { l.columns[base + last + 1].group } {
+                last += 1
+            }
+            let left = std.f64.min(lefts[c], lefts[last])
+            let right = std.f64.max(lefts[c] + widths[c], lefts[last] + widths[last])
+            grounds.push(Behind { style: l.boxes[box.to_u64()].style, node: l.boxes[box.to_u64()].node, area: Area { x: left, y: y0, w: right - left, h: std.f64.max(y1 - y0, 0.0) }, at })
+            of.push(grounds.len().to_u32())
+        }
+        if grounds.len() > 0 {
+            l.put_cells(mut p, s, breaks, frag, at, plan, of, mut grounds)
+        }
+    }
+}
+
+/// Every cell of a table, before the background `of` the column where it begins.
+priv fn Layout.put_cells(mut l: Layout, mut p: PagePainter, s: Styles, breaks: Breaks, frag: Frag, at: Where, plan: TablePlan, of: Vec<u32>, mut grounds: Vec<Behind>) {
+    let next = plan.row_from.to_u64()
+    // those that the row has: there may be far more columns than cells
+    let had: Vec<u64> = []
+    for k in frag.first.to_u64()..(frag.first + frag.count).to_u64() {
+        let kid = l.kids[k]
+        let g = l.frags[kid.frag.to_u64()]
+        let again = g.kind == .Again
+        if !(g.kind is .Box | .Again) || l.boxes[g.of.to_u64()].kind != .Group {
+            continue
+        }
+        let from = if again { l.frags[g.a.to_u64()] } else { g }
+        let r = if !again { next } else if g.of == plan.head { plan.row_from.to_u64() } else { (plan.row_to - plan.foot_rows).to_u64() }
+        for j in from.first.to_u64()..(from.first + from.count).to_u64() {
+            let q = l.kids[j]
+            let row = l.frags[q.frag.to_u64()]
+            // a piece of a table does not begin with the first row
+            while r < plan.row_to.to_u64() && l.rows[r].box != row.of {
+                r += 1
+            }
+            if r >= plan.row_to.to_u64() {
+                break
+            }
+            let i = l.rows[r].cell_from.to_u64()
+            for m in row.first.to_u64()..(row.first + row.count).to_u64() {
+                let c = l.kids[m]
+                let f = l.frags[c.frag.to_u64()]
+                while i < l.rows[r].cell_to.to_u64() && l.cells[i].box != f.of {
+                    i += 1
+                }
+                if i >= l.rows[r].cell_to.to_u64() {
+                    break
+                }
+                let n = of[l.cells[i].column.to_u64()].to_u64()
+                if f.kind == .Box && n > 0 {
+                    had.push(n - 1)
+                    l.put_behind(mut p, s, breaks, mut grounds[n - 1], f, Area { x: at.x + kid.x.to_f64() + q.x.to_f64() + c.x.to_f64(), y: at.y + kid.y + q.y + c.y, w: f.w.to_f64(), h: f.h })
+                }
+                i += 1
+            }
+            for n in had {
+                l.end_row(mut p, s, breaks, mut grounds[n])
+            }
+            had.clear()
+            r += 1
+        }
+        if !again {
+            next = r
+        }
+    }
+    for n in 0..grounds.len() {
+        l.end_behind(mut p, s, breaks, mut grounds[n])
+    }
+}

@@ -117,8 +117,8 @@ pub fn Painter.box(mut p: Painter, styles: Styles, images: Images, loader: Loade
     let outer = corners(styles, rect, edge, open)
     let widths = widths_of(edge, open)
     let k = ground.shadow_count.to_u64()
-    let held = k > 0 && p.hold_in_area(rect)
-    while k > 0 {
+    let held = k > 0 && open & SIDE_OVER == 0 && p.hold_in_area(rect)
+    while k > 0 && open & SIDE_OVER == 0 {
         k -= 1
         let shadow = styles.shadows[ground.shadows.to_u64() + k]
         if !shadow.inset {
@@ -133,7 +133,8 @@ pub fn Painter.box(mut p: Painter, styles: Styles, images: Images, loader: Loade
     for i in 0u64..4 {
         padding[i] = widths[i] + (styles.resolve(sizes[i], rect.w) ?? 0.0)
     }
-    if ground.color & 255 != 0 {
+    let bare = open & (SIDE_AROUND | SIDE_OVER) != 0
+    if ground.color & 255 != 0 && !bare {
         for way in letters.ways(ground.color_clip == .Text) {
             p.begin_way(letters, way)
             p.fill_color(ground.color)
@@ -143,7 +144,7 @@ pub fn Painter.box(mut p: Painter, styles: Styles, images: Images, loader: Loade
         }
     }
     // the first layer lies on top
-    k = ground.layer_count.to_u64()
+    k = if bare { 0 } else { ground.layer_count.to_u64() }
     while k > 0 {
         k -= 1
         let layer = styles.layers[ground.layers.to_u64() + k]
@@ -165,7 +166,7 @@ pub fn Painter.box(mut p: Painter, styles: Styles, images: Images, loader: Loade
             p.end_way(way)
         }
     }
-    k = ground.shadow_count.to_u64()
+    k = if open & SIDE_AROUND != 0 { 0 } else { ground.shadow_count.to_u64() }
     while k > 0 {
         k -= 1
         let shadow = styles.shadows[ground.shadows.to_u64() + k]
@@ -174,7 +175,7 @@ pub fn Painter.box(mut p: Painter, styles: Styles, images: Images, loader: Loade
         }
     }
     p.borders(outer, widths, edge)
-    if edge.outline_width > 0.0 && edge.outline_style != .None && edge.outline_style != .Hidden {
+    if edge.outline_width > 0.0 && edge.outline_style != .None && edge.outline_style != .Hidden && open & SIDE_OVER == 0 {
         let far = 0.0 - edge.outline_offset - edge.outline_width
         let around = outer.inside([far, far, far, far])
         let line = EdgeStyle {
@@ -186,6 +187,26 @@ pub fn Painter.box(mut p: Painter, styles: Styles, images: Images, loader: Loade
         p.borders(around, line.width, line)
         if held {
             p.ink.restore()
+        }
+    }
+}
+
+/// The background of `style` behind a cell of a table: `Item.Ground`.
+pub fn Painter.behind(mut p: Painter, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, rect: Rect, of: Rect, style: u32, cell: u32, open: u8, mut notes: Notes) needs { std.sys.Fs } {
+    let ground = styles.ground(styles.list[style.to_u64()])
+    let shape = corners(styles, rect, styles.edge(styles.list[cell.to_u64()]), open)
+    if ground.color & 255 != 0 {
+        p.fill_color(ground.color)
+        p.ink.rounded(shape)
+        p.ink.word("f")
+    }
+    // the first layer lies on top
+    let k = ground.layer_count.to_u64()
+    while k > 0 {
+        k -= 1
+        let layer = styles.layers[ground.layers.to_u64() + k]
+        if layer.kind != .None {
+            p.ground_layer(styles, images, loader, mut fonts, layer, shape, of, rect, mut notes)
         }
     }
 }

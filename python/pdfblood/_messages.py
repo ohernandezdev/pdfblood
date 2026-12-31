@@ -6,13 +6,13 @@ import json
 import re
 import sys
 import warnings
-from typing import Any, List, NamedTuple, Optional, Type, Union
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Type, Union
 
 
 class PdfbloodError(Exception):
     """A file or a page that cannot be read.
 
-    `code` is the program's name for the reason: `invalid_pdf`, `limit_exceeded`, `unsupported_feature`, `damaged_stream`,
+    `code` is the program's name for the reason: `invalid_pdf`, `limit_exceeded`, `unsupported_feature`, `damaged_stream`, `damaged_file`,
     `io_error`, `encrypted`, `usage`, `bad_page_range`, `bad_crop`, `bad_value`, `output_exists`, or `internal_error` for a fault
     of pdfblood itself.
     `page` is the number of the page, or None when it is about the whole file.
@@ -38,6 +38,42 @@ class UsageError(PdfbloodError, ValueError):
 
 class OutputExistsError(PdfbloodError, FileExistsError):
     """There is a file already where the output is to go; `overwrite=True` replaces it."""
+
+
+class NeedsReviewError(PdfbloodError):
+    """`redact` has made no file, since something may be left in it and a person has to look first. `code` is `needs_review`.
+
+    `look` says at what, on which page and where; `marks`, `notes` and `not_found` are those of the result that there is not. Nothing of the paper is
+    in it. `draft=True` or `draft_output` give the file to whoever looks."""
+
+    def __init__(self, message: str, look: Sequence[Any] = (), marks: int = 0, notes: Sequence[str] = (), not_found: Sequence[int] = ()) -> None:
+        super().__init__(message, "needs_review")
+        self.look = list(look)
+        self.marks = marks
+        self.notes = list(notes)
+        self.not_found = list(not_found)
+
+    def __reduce__(self) -> Any:
+        return type(self), (self.message, self.look, self.marks, self.notes, self.not_found)
+
+
+def needs_review(result: Mapping[str, Any], older: bool) -> NeedsReviewError:
+    """The exception for a result in which something may be left. `older`: a file is at the output that this call has not made."""
+    left = [one for one in result["look"] if one["kind"] == "error"]
+    places = sum(one.get("count") or len(one.get("boxes", ())) or 1 for one in left)
+    pages = sorted({one["page"] for one in left if one["page"] is not None})
+    shown = [str(page) for page in pages[:9]] if len(pages) < 10 else [*map(str, pages[:8]), f"{len(pages) - 8} more"]
+    where = ""
+    if shown:
+        where = f" on page{'' if len(pages) == 1 else 's'} " + (", ".join(shown[:-1]) + " and " + shown[-1] if len(shown) > 1 else shown[0])
+        where += " and beside the pages" if any(one["page"] is None for one in left) else ""
+    there = " The file that is at the output is an older one, and not of this call." if older else ""
+    reasons = "; ".join(list(dict.fromkeys(one["text"] for one in left))[:3])
+    return NeedsReviewError(
+        f"{places} place{'' if places == 1 else 's'}{where} may still have what was to go, so there is no new file. Look at them, and add what has to go to `texts`: "
+        f"{reasons}. `look` of this exception has the places.{there} A draft (`draft`, `draft_output`) is only for a person who looks at it, and is not to be sent",
+        result["look"], result["marks"], result["notes"], result["not_found"],
+    )  # fmt: skip
 
 
 class PdfbloodWarning(UserWarning):
@@ -78,7 +114,35 @@ OUR_WORDS = {
     "--for takes": "for_ takes",
     "--max-size takes": "max_size takes",
     "--allow takes none, all, or": "allow takes none, all, or",
+    "--text, --text-file": "--text",
+    "--area takes PAGE:X0,TOP,X1,BOTTOM in points from the upper left corner, such as 1:72,90,300,110": "an area takes a page and a box, (x0, top, x1, bottom), in points from the upper left corner",
+    "--draft and -o go to two places, and these are one": "draft_output and the output are one place, and have to be two",
+    "--draft takes": "draft_output takes",
+    "--max-memory": "max_memory",
+    "which --json lists": "which `covers` lists",
+    "look_few in --json says": "`look_few` says",
+    "pdfblood pii --strict says what, and with --json where": "`pii` with unexplained says what and where",
+    "add it to the list": "add it to the texts",
+    "add what has to go to the list": "add what has to go to the texts",
+    "make it anew with pii --json": "make it anew with `pii`",
+    "; --sure low shows": '; sure="low" shows',
+    "; --sure low does": '; sure="low" does',
+    "pdfblood pii --sure low shows them, and redact --sure low removes them": '`pii` with sure="low" shows them, and `redact` with sure="low" removes them',
 }
+
+
+def in_our_words(text: str) -> str:
+    for words, better in OUR_WORDS.items():
+        text = text.replace(words, better)
+    text = SEVERAL.sub(r"\1,", PLACE.sub(r"page \1 at \2", text))
+    return OPTION.sub(lambda found: NAMES.get(found[1], found[1].replace("-", "_")) if found[1] else found[0], text)
+
+
+# options of the command that have one name in here; what stands in quotes comes from a file
+OPTION = re.compile(r'"[^"]*"|(?<![^ (])--(text-file|text|area|from|strict|profile|types|sure|everywhere|under-boxes|mark|keep-last|keep-places)(?![\w-])')
+NAMES = {"text-file": "texts", "text": "texts", "area": "areas", "from": "finds", "strict": "unexplained"}
+PLACE = re.compile(r"(?<![^ ])--area (\d+):([\d.,-]+)")
+SEVERAL = re.compile(r"(page \d+ at [\d.,-]+)(?= page \d+ at )")
 
 
 def parse(errors: bytes, status: int, lost: str = "error") -> List[Message]:
@@ -88,10 +152,7 @@ def parse(errors: bytes, status: int, lost: str = "error") -> List[Message]:
     for line in errors.decode("utf-8", "replace").split("\n"):
         match = LINE.fullmatch(line.rstrip("\r"))
         if match:
-            text = match[3]
-            for words, better in OUR_WORDS.items():
-                text = text.replace(words, better)
-            found.append(Message(match[1], match[2] or "", text))
+            found.append(Message(match[1], match[2] or "", in_our_words(match[3])))
     if status == 6 and not any(m.kind in ("error", lost) for m in found):
         found.append(Message("error", "", "something is missing, and pdfblood did not say what"))
     return found
@@ -123,18 +184,27 @@ def error_of(code: str, text: str, page: Optional[int] = None) -> PdfbloodError:
 
 def error_of_all(messages: List[Message], status: int) -> PdfbloodError:
     """One exception for a run that gave nothing, with all its reasons, such as each value of a form that was not accepted."""
+    if status < 0 or status >= 128:
+        # whatever it had said by then is not why; 128 and more is how the program tells that its second process was ended
+        return PdfbloodError(f"pdfblood was ended by signal {-status if status < 0 else status - 128} before it was done")
     errors = [m for m in messages if m.kind == "error"]
     if not errors:
         return PdfbloodError(f"pdfblood ended with status {status} and did not say why")
     return error_of(errors[0].code, "; ".join(m.text for m in errors))
 
 
-def warn(message: Message) -> None:
-    """A Python warning that names the line of the caller, not one of this package."""
+def warn(message: Message, each_time: bool = False) -> None:
+    """A Python warning that names the line of the caller, not one of this package. Python shows a warning once for each line of code; with `each_time`
+    it is shown for each call, as for many papers in a loop."""
     level = 1
     frame = sys._getframe()
     inside = __name__.rpartition(".")[0]
     while frame.f_back is not None and frame.f_globals.get("__name__", "").rpartition(".")[0] == inside:
         frame = frame.f_back
         level += 1
-    warnings.warn(message.text, PartialWarning if message.kind == "error" else PdfbloodWarning, stacklevel=level)
+    kind = PartialWarning if message.kind == "error" else PdfbloodWarning
+    if each_time:
+        seen: Dict[Any, Any] = {}
+        warnings.warn_explicit(message.text, kind, frame.f_code.co_filename, frame.f_lineno, frame.f_globals.get("__name__", "__main__"), seen)
+    else:
+        warnings.warn(message.text, kind, stacklevel=level)

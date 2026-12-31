@@ -94,10 +94,10 @@ pdfblood inspect  FILE... [--pages SPEC] [--json|--jsonl] [--look]
 pdfblood info     FILE... [--jsonl]
 pdfblood images   FILE... -o DIR [--pages SPEC] [--min-size N|WxH] [--force] [--json|--jsonl]
 pdfblood attachments FILE... [-o DIR] [--force] [--json]
-pdfblood pii      FILE... [--profile hipaa|court|all] [--types LIST] [--text WORDS]... [--text-file FILE] [--sure LEVEL] [--strict] [--show] [--pages SPEC] [--json|--jsonl]
+pdfblood pii      FILE... [--profile hipaa|court|all] [--types LIST] [--text WORDS]... [--text-file FILE] [--no-heading] [--sure LEVEL] [--strict] [--show] [--pages SPEC] [--json|--jsonl]
 pdfblood form     FILE [--json]
 pdfblood form     FILE [--set NAME=VALUE]... [--fill DATA.json] [--font FILE.ttf] [--flatten] -o OUT [--force] [--json]
-pdfblood redact   FILE [--text WORDS]... [--text-file FILE] [--profile hipaa|court|all] [--types LIST] [--sure LEVEL] [--strict] [--from FINDS.json] [--area PAGE:BOX]... [--mark black|label|WORD] [--keep-last N] [--keep-places] -o OUT|--dry-run [--force] [--json]
+pdfblood redact   FILE [--text WORDS]... [--text-file FILE] [--no-heading] [--profile hipaa|court|all] [--types LIST] [--sure LEVEL] [--strict] [--from FINDS.json] [--area PAGE:BOX]... [--mark black|label|WORD] [--keep-last N] [--keep-places] -o OUT|--dry-run [--draft FILE] [--force] [--json]
 pdfblood merge    FILE [--pages SPEC] FILE [--pages SPEC]... -o OUT [--force] [--json]
 pdfblood split    FILE -o DIR [--every N|--ranges SPEC|--bookmarks] [--pages SPEC] [--force] [--json]
 pdfblood rotate   FILE --by 90|180|270 [--pages SPEC] -o OUT [--force] [--json]
@@ -117,7 +117,8 @@ pdfblood --licenses | --version | --help
   to directories are not followed (which is said).
 - **A pipe ends in the same way when all of a file was sent and when its sender was ended in the middle.** pdfblood cannot tell the two apart by itself: it takes the part for a damaged file, and with `--force` what
   it makes of it takes the place of an older file. Who sends a file can say what is to come, before the command: `pdfblood --stdin-bytes 10394130 rotate - --by 90 -o out.pdf` takes exactly so many bytes (lines with
-  [passwords](#encrypt-decrypt) before them do not count). When the length is not known beforehand, `--stdin-end WORD` waits for a word behind the file, which is not part of it. Choose one that no PDF holds, and not `%%EOF`:
+  [passwords](#encrypt-decrypt) before them do not count). Several things can come one behind the other, each with its length: first the list of `--text-file -`, then that of `--from -`, then the PDF, as in
+  `cat names.txt chart.pdf | pdfblood --stdin-bytes 412,88213 redact - --text-file - -o clean.pdf`. If less or more comes than they say together, nothing is written. When the length is not known beforehand, `--stdin-end WORD` waits for a word behind the file, which is not part of it. Choose one that no PDF holds, and not `%%EOF`:
   `(curl -f https://example.com/a.pdf && echo all-of-it) | pdfblood --stdin-end all-of-it rotate - --by 90 -o out.pdf`. If less or more comes, or no such word, the status is 3 and nothing is written.
   The libraries for [Node.js](node.md) and [Python](python.md) always say the length. A version of pdfblood that does not know these options refuses the command.
 - In output and messages, control characters and bytes that are not UTF-8 in a file name are written `\xHH`, and a
@@ -129,6 +130,8 @@ pdfblood --licenses | --version | --help
   `--max-memory` that leaves some 50 MB below it. More in [robustness.md](robustness.md).
 - `SPEC` is `1,3-5,8-`; `z` or `end` is the last page. `BOX` is `x0,top,x1,bottom` in output coordinates.
 - `--set` takes pdfplumber's setting names (`x_tolerance`, `snap_tolerance`, `vertical_strategy`, `text_layout`, ...).
+- With `PDFBLOOD_ATTENDED=1` in the environment pdfblood ends as soon as nobody reads its standard output any more, also when it writes to a file, and takes away what is not complete. A program that starts it and
+  waits for it sets this, as the libraries do; without it a file is made whoever listens.
 - A password is read from the environment variable `PDFBLOOD_PASSWORD`. `compress`, `encrypt`, `decrypt` and `tag` also take
   `--password-file`, or ask for it on a terminal. No command takes one as an argument, which other programs can see.
 
@@ -241,9 +244,12 @@ where pdfplumber differs from what a reader of the page would expect. `--compat 
 | `annotations` | text that filled form fields, notes, stamps and signatures show is read in its place, once (see below) |
 | `scan-trailer`, `offset-recovery`, `stream-length`, `untyped-page` | damaged files: the newest revision wins, wrong offsets and lengths are recovered, untyped pages are kept, and a page listed twice is read twice |
 | `capitals` | where the encoding of a font names a capital and its character map the small letter, as in text that was typed small and set in capitals, the capital counts: it is what the page shows. Only where all other letters of the font fit its encoding, and not in fonts whose glyphs are chosen by code (symbolic ones, Type 3, TrueType programs without a table by Unicode) |
+| `map-by-code` | the character map of a composite font goes by the codes in the text, as ISO 32000 says, and not by the numbers of the glyphs; where it plainly was written by the latter, it is read so |
+| `font-program` | where the file does not say which characters a font has: the codes of its own program count, and names or numbers of glyphs in a known order, but only when the widths of ten letters and more bear it out. What nobody can tell stays `(cid:N)` |
 | `cmap-resync` | a byte that breaks a multibyte code starts the next one instead of being dropped with it |
 | `one-byte-maps` | character maps that write one byte for a character, or the ends of a range in different lengths, are read |
 | `inline-images` | an image inside the content ends where its size or its filter says, so what follows is not lost |
+| `braces` | a stray `{` in the content of a page is skipped by itself, and reported; pdfplumber leaves out all up to the next `}` |
 | `broken-flate` | of a page whose compressed content breaks off, the part before the break is read; it is still reported |
 | `state-font` | a font set through a graphics state (`gs`) counts |
 | `layers` | what is on a layer that is switched off when the file is opened is left out, and standard error says how much |
@@ -329,6 +335,8 @@ send, each with a `box` (as `--crop` takes it) and a `reason`:
 - `picture_text`: with `--look`, rows of writing in a picture that the text does not have.
 
 `text_layer` is `usable` or `poor` when a scan carries hidden text, else `null`; `large_images` lists the large pictures.
+`images` counts the pictures that the page shows by themselves. `images_not_counted` has those that a pattern paints, and those on layers that are off:
+nobody looked at them for `kind` and `needs_ocr`.
 
 Without `--look` no picture is decoded: charts, screenshots and captions in smaller colour pictures go unnoticed. `--look`
 decodes them (JPEG, JPEG 2000, JBIG2, fax and plain samples), finds rows of letters in any script and drops those the
@@ -359,6 +367,9 @@ weight, colour, capitals and section numbers over the whole document, of which u
 reads the same alone and with the others. Footnotes go to the end of the page, a paragraph goes on across columns, and text
 in a typewriter face that is not prose is a code block. Right-to-left scripts, vertical writing and pages printed sideways
 are read as written. Running headers and footers are kept, at the start and the end of the page.
+
+A title that stands over all columns of a table is written above it, so that the first row names the columns; `tables` keeps it as a row. It stays in the table where the row under it holds figures other than years or begins with its number, and where it is itself a figure and no year, or a question with its answer.
+Where figures come right under it, it stays the first row.
 
 No word of the page is left out, except text that nobody can see, a word drawn again as its own shadow, text outside the crop box, which is said on standard error, and the dots that lead across a table.
 
@@ -712,7 +723,7 @@ What stays: numbers of fewer than five figures, codes of fewer than five letters
   birth dates, of which the year stays; names of minors, of which the initials stay; and the lines at the foot of passports, which hold a birth date. The exemptions of 5.2(b) and what a court orders are not known to the program.
 - `all`: all types, and nothing stays.
 
-**`--json`** gives one object, `{"profile", "sha256", "values", "findings", "unread", "look", "look_few", "columns", "less_sure"}`, with `--strict` also `kept`, and with given texts, where there are such, `not_found` (their numbers), `further` (`text` and `page` of each name that has a further first name which was not given) and `doubts` (`text`, `page` and `kind`: `middle`, `initial`, `surname`, `near`, `ending`, `title`, `halves`, `alone`, `part` or `second`, as [redact](#redact) explains them); with several files one line for each, with `file`.
+**`--json`** gives one object, `{"profile", "sha256", "values", "findings", "unread", "look", "look_few", "columns", "less_sure"}`, with `--strict` also `kept`, and with given texts, where there are such, `not_found` (their numbers), `not_found_names` (of lines with several names those that are nowhere, though others are there: `text` and `name`), `further` (`text` and `page` of each name that has a further first name which was not given) and `doubts` (`text`, `page` and `kind`: `middle`, `initial`, `surname`, `near`, `ending`, `title`, `halves`, `alone`, `part`, `second` or `date`, as [redact](#redact) explains them); with several files one line for each, with `file`.
 `sha256` is that of the file. Where more than one thing is wrong, `errors` has all of them and `error` the first. With `--jsonl` the record of no page has `sha256`, `profile`, `less_sure` and `errors`.
 No limit ends the search in silence: where a page has more than 400,000 letters or 500 pieces in a row, or a file more than 400,000 names or values, one sentence says so with the page, and the status is 6, in `pii` and in `redact`. A table of five thousand patients on one page is far below that.
 In a file of 20 pages and more without a sure number of a person, a page is searched for guesses only when it is about persons by itself; a note says so, and `--sure low` and `--strict` search all.
@@ -796,7 +807,7 @@ dates that no rule knows stay, or went as guesses, and those with a scan or a pi
 
 - For papers that leave the house use a list of what has to go, or `--strict`, and look at the result. In our test with 40 made-up papers in English, 2,634 values, `--profile hipaa` left 13.6 of 100 values in the file:
   6.5 in papers with headings and sentences, 22.4 in papers full of codes. `--profile hipaa --strict` left 0.49 of 100, about 1 in 200, and 87 % of the harmless words stood.
-- Status 0: nothing of the list was found in the new file. Status 6: a file was written, and a person has to look; the message says at what, and on which page. When a file is refused, nothing is written.
+- Status 0: nothing of the list was found in the new file. Status 6: a file was written, and a person has to look; the message says at what, and on which page. What can be somebody of the list in a text that no page shows, such as the replacement text for some letters, a mask, a pattern or a hidden note, is told with the status 6 as well; print such a paper to a new PDF, and redact that one. When a file is refused, nothing is written.
 - `pii` and `redact` name pages for a person to look at. In that test they were 27 of the 39 on which something had been missed: a page that is not named can still hold something.
 - What stays: words in pictures and in scans without recognised text, and letters drawn as shapes. Recognise the text first, or take the place out with `--area`.
 - What stays: first names alone, nicknames and slips of the pen. Single words of a removed name that still stand are counted in a warning; a surname alone ends with status 6.
@@ -805,7 +816,7 @@ dates that no rule knows stay, or went as guesses, and those with a scan or a pi
 - The rest of a line closes up behind the mark, so that the gap does not tell how long the text was. `--keep-places` moves nothing, and the mark then shows the width.
 - The information about the document and the tags for accessibility are always left out.
 
-Known faults of 0.6.2: status 6 comes often, also for lists of ordinary terms, whose words are read as
+Known faults of 0.7.0: status 6 comes often, also for lists of ordinary terms, whose words are read as
 names, and a short number can lead to a refusal when the file has the same figures as a measure. In some files a blank between two words of a line that was set anew is lost to the eye. On a slanted line that is drawn letter by letter and without blanks,
 a name can stay with status 0: at about 6 to 28 degrees all of it, and the message then says that it was found nowhere in the file; on a steeper line its first letters, and nothing is said.
 
@@ -821,6 +832,7 @@ pdfblood redact chart.pdf --from finds.json -o clean.pdf
 | | |
 |---|---|
 | `--text-file FILE` | texts to remove, one on each line, in UTF-8 or UTF-16. Lists with the surname first are understood, see below |
+| `--no-heading` | the first two lines of that file are texts as all others are. Without it a line such as `Name` or `Last Name, First Name` is taken for the heading, is not looked for, and a warning says so |
 | `--text WORDS` | one text; can be given again. It stays in the history of the shell and other users of the computer can see it while the command runs: a file or `-` does neither |
 | `--profile NAME`, `--types LIST`, `--sure LEVEL` | personal data as [pii](#pii) finds it, from `medium` on, with `hipaa` also [guesses](#guesses) on pages about people; what is less sure is counted and stays. For papers of the United States in English; [other pages](#beyond) end with status 6 |
 | `--strict` | all guesses and what [nothing explains](#strict), the same list as `pii --strict` |
@@ -831,7 +843,30 @@ pdfblood redact chart.pdf --from finds.json -o clean.pdf
 | `--mark black`, `label` or a word | black (default), the kind such as `[SSN]`, or your word in all of them |
 | `--keep-last N` | 1 to 4 figures or letters at the end of each text stay |
 | `--keep-places` | nothing else on the page moves; see below |
+| `--draft FILE` | where the new file goes when a person has to look at it first, with the status 6. Then nothing is made at `-o`, and an older file there stays. `-` is standard output, with the report of `--json` on standard error. Another place than `-o` and the source; `--force` holds for both. In `--json`, `output` is then this file, beside `"draft":true` |
 | `--dry-run` | says what would go, and writes nothing |
+
+<a id="writings"></a>**What is found in which writing.** Whatever is told ends with the status 6, and the message names the page and the line of the list.
+
+| a line of the list | goes | stays and is told | stays without a word |
+|---|---|---|---|
+| `Jane Roe` | `JANE ROE`, `Roe, Jane`, `Jane A. Roe`, `Jane Roe's` | `J. Roe`, `Ms. Roe`, `Roe`, `the Roes` | `Ann Roe`, `Monroe`, `Jane` |
+| `Jane Ann Roe` | `Jane Roe`, `Jane A. Roe` | `Jane B. Roe`, `Roe, J.` | `Monroe` |
+| `Anna Smith-Jones` | `Anna Smith`, `Smith Jones, Anna` | `Ms. Smith`, `Anna Smith-Brown` | `Anna` |
+| `03/14/1961` | `3/14/61`, `14.03.1961`, `1961-03-14`, `March 14, 1961`, `03141961-001` | `19610314`, `503.14.1961` | `03/15/1961`, `March 1961` |
+| `03/04/1961` | `3/4/61` | `March 4, 1961`, `04/03/1961` | `03/05/1961` |
+| `(910) 555-0134` | `910.555.0134`, `9105550134`, `+1 910 555 0134`, `1910-555-0134` | `5910 555 0134` | `555-0134` |
+| `+44 20 7946 0018` | `020 7946 0018`, `(020) 7946 0018`, `0044 20 7946 0018` | `5207 946 0018` | `7946 0018` |
+| `219-09-9999` | `219 09 9999`, `219099999` | `5219 09 9999` | `219-09-9998`, `9999` |
+| `044172209` | `44172209`, `4417 2209`, `0044172209` | `94417 2209` | `44172208` |
+| `1,250.00` | `$1,250`, `1250.00`, `1.250,00` | `1,250`, `1250`, `1.250` | `1,250.50`, `11,250.00` |
+| `Case No. 24-cv-01234` | `24-cv-01234`, `2024-cv-1234`, `1:24-cv-01234` | | `24-cr-01234`, `24-cv-012345` |
+| `MRN 44-17-22` | `441722`, `44 17 22` | `9441 722` | `$441,722` |
+| `12 Quay Street, Apt. 4` | `12 Quay St., Apartment 4` | `12 Quay Street` | `14 Harbor Street` |
+| `jane@example.org` | `jane(at)example.org`, `jane [at] example [dot] org` | | `jane.roe@example.org`, `example.org` |
+| `Disaster Relief` | `disaster relief` | `Disaster and Relief` | `relief` |
+
+With `J. Roe` or `Ms. Roe` it matters whether the paper has the whole name too: then they go. Everything about names is [further below](#names), and the rest here.
 
 **What counts as the same text.** Case, accents, blanks and signs do not matter: `123-45-6789` also is `123 45 6789`, and `José Núñez` is `JOSE NUNEZ`. A text is found over the end of a line, a column or
 a page, also with footnotes, heads and feet, a figure, a table, a note in a box or an empty page between its halves, and a name also with an initial or one or two middle names there, over fields and notes, letter by letter, on slanted lines, and hidden under other things. A name is found with the surname first too (`Roe, Jane`), and with more or fewer middle names than were given, see below. Words count only
@@ -839,18 +874,22 @@ whole: `Roe` does not touch `Monroe`, nor `the Roes`; such longer words are coun
 Letters that look like others, such as a Cyrillic `а`, count as those, and ideographs in their old, new and simplified forms are one (`高橋` and `髙橋`). In addresses of mail and pages, in names of files and in the lines for machines of a passport (`P<USAROE<<JANE<ANN`) a name is found as `jroe`, `jane.a.roe`, `Roe_J` and `janeroe` too. What only a reader puts together counts as well: the full name of a form field (`Jane.Roe`), the label of a page from its prefix and number, a choice with what is shown for it. What marks in the file say of the letters (`ActualText`, also in pieces) is read as well as the letters. A number of six figures or more that is no amount goes also from inside a longer one. **A surname or a first name alone is not found by `--text`**: `Roe said` needs
 `Roe` as a text of its own. A surname that still stands alone, also as `the Roes`, `ROE:` or `THE ROES`, is told with the pages and the status 6. It goes behind a title (`Dear Ms. Roe`) when the paper has the whole name as well. That is so for surnames that are words too, such as Price or Miller, at the head of a sentence as well. Four kinds of things are taken for something else, and only a warning with the number of the line tells of them, with the status 0: a surname beside another word with a capital that is no word of the language, and so can only be the first name of somebody else, as in `Ann Roe` or `we met Brisa Roe`, but not in `In June Roe paid` or `Will Roe pay?`, and at the head of a sentence, a line or a cell, where every word has a capital, only when a list of first names has it; one with another initial, as in `they met B. Roe`, but not where the letter can be the number of a paragraph, at the beginning of a line, or is the `V.` of `LEE V. ROE`; one that is also a word and is written small (`the miller`); the label of a figure, an amount or a date (`Price: 12.50`); and what is counted (`Page 3`). Behind a title, a greeting or a word for who somebody is (`Mr.`, `Dear`, `patient`, `witness`, `inquilina`) it is a name all the same, also in small letters, and so it is before a number of six figures or more, a Social Security number, a telephone or the day of a birth (`Miller 3/14/61`), in a row of cells (`Miller | 44`), and in capitals before what somebody says (`MILLER: I agree`). A name with a hyphen is read as it is and also with a blank there: with `Anna Smith-Jones` on the list `Anna Smith` goes, and `Ms. Smith` and `Ms. Jones` are told. A half that another word is joined to is somebody else's and never goes: `Anna Smith-Brown` and `Smith Brown, Anna` stay and are told. Other single words of a removed text are told in a warning, with the pages, or with the bookmarks, notes and fields, and with the numbers of the lines that have them.
 
-An amount or an address of the list goes with the same figures and words, whatever signs and blanks stand between them, and in no other writing: with `1,250.00` goes `1250.00`, but not `1,250`; with `12 Quay Street` not `12 Quay St.` Some of these are told in a warning and others not at all, so list each way in which the file writes it. For days and telephones see below.
+**Letters drawn more than once.** Programs draw a halo, a shadow or a bold face with copies of each letter, of each word or of the whole line, up to nearly a letter away. They are read once, on level and slanted lines and along curves, and with a letter that goes all its copies go. Figures that are double, such as `11223344`, are no copies. Two copies far to the left and to the right of an empty middle, in a word beside others without a halo, can be read as double letters.
+
+**Other writings.** Signs and blanks between figures and words make no difference, and some lines are found in other writings as well. A line that is an amount goes by its value: with `1,250.00` go `$1,250`, `USD 1,250`, `1250 €`, `1.250,00` and `1 250,00`, with or without cents that are `00`; `1,250` without a currency goes where it stands by itself, in a cell, on a line or between signs (`total: 1,250, paid`), and beside another word (`1,250 people`, `Page 1,250`) it stays and is told with the status 6; `1250` by itself, which can be a year or a house, and `1.250`, which can be one and a quarter, stay and are told with the status 6, and a number under 100 without cents or currency, such as `50` for `$50.00`, stays without a word. In an address, a line with a number and a word for a street, the usual short words count as the whole ones, both ways: `12 Quay Street, Apt. 4` finds `12 Quay St., Apartment 4`, and so for `Ave.`, `Rd.`, `Blvd.`, `Dr.`, `Ln.`, `Ste.`, `N.`, `Str.`, `C/`, `Avda.` and `P.O. Box`. A number of six figures or more behind a label (`MRN 44-17-22`) is looked for by itself, but never as an amount (`$441,722`), and so is one with letters behind a word for a case, a file, a claim, a policy, an account or an invoice in English or Spanish (`Case No. 24-cv-01234`, `Póliza n.º VX-0044172`), one of five or more with and without zeros in front, and the number of a case with both forms of the year (`24-cv-01234`, `2024-cv-1234`). Without its zeros a number of five or six figures can be a postal code or a page of others: `44172` goes for `Policy VX 0044172` only behind one of these words, as in `VX 44172`; elsewhere, and everywhere for `0044172`, which has none, it stays and is told with the status 6. A telephone with an extension or a word behind it (`+1 (910) 555-0134 ext 12`, `910-555-0134 (home)`) is looked for by itself too, and the extension goes with it. A mail address is found with `(at)` and `[dot]`, and a link with and without `https://` and `www.` Everything else needs a line of its own: an amount beside other words on its line, amounts in words or in thousands (`$1.25 million`), an address without its number or town, `First Street` for `1st Street`, a shortened number such as `ending in 4417`, a name in another alphabet or spelling (`Mohammed`, `Muhammad`), and a short name (`Bob` for `Robert`). Initials with points and a word beside a number are a name (`S.P.K. Stone 441`), but not with an abbreviation or a word that counts something: `P.O. Box 4417`, `U.S. Route 12` and `C. Item 441` take nothing from others, and what can be both, such as `C. Page 4` and `S. Prado 441`, is told. For days and telephones see below.
 Signs around a text go with it when they belong to nothing else: the brackets of `(555) 010-0199`, a `#` before a number.
 
-**Days and telephones.** A line that is a date, or has one beside a name or behind a label such as `DOB`, finds that day in all writings: `03/14/1961`, `3/14/61`, `14.03.1961`, `1961-03-14`, `March 14, 1961`, `14 de marzo de 1961`, `the 14th day of March, 1961`, with the names of the months in English and Spanish. Where the day and the month can be exchanged, as in `03/04/1961`, only the same order of the numbers goes, and `March 4, 1961` and `04/03/1961` stay and are told with the status 6; so are eight figures without a sign, `19610314`. The other way round, `March 4, 1961` finds every writing with a name of the month and `1961-03-04`, and tells `03/04/1961`. Told and not taken are also figures with two for the year behind a word that is none for a date (`Section 14.3.61`, `P/N 03-14-61`), and with two figures for the year in the list a day that has four in the paper, as `3/14/61` and `March 14, 1961`, unless its page calls it a birth; and the other way round `3/14/26` for `03/14/1926`, which can be of this century. What stands in the paper just as the list writes it goes whatever stands beside it, as in `07/20/2016-07/21/2016` or `Room 12 March 14, 1961`, and also with letters joined to it; a figure joined to it can make another day of it, `1/02/1961` in `11/02/1961`, which stays; the figures of a day in the order of the list with one sign between them or none go also where they are a part of a longer number, `03141961-001` or `19610314-1234`, and with a figure joined to them they stay and are told with the status 6; should a text of the list ever still stand so in the new file, that is told with its page and the status 6. A day is read whole: the year of the day before belongs to that day, `15-16 June 2020` loses its second day when that is on the list and is told for its first one, and the numbers of sections (`§ 4-15-10`, `4-15-13. Repealed.`) and a row of months (`Sep 20 Oct 20`) are told and stay. A telephone goes with and without `+1` or `+34`, and without any other code that the list has behind a `+`, but a `1` that can be of something else, as in `Room 1  (555) 010-0142`, stays; a list with telephones in one piece, `15550100142`, `05551234567` or `75551234567`, finds them without the first figure too. No figure of another number or another line is cut, but what stands as the list writes it goes also where a figure touches it, as in a record without blanks, `219-09-999903/14/1961`, and that figure stays. A long number that is written in another way than in the list and has a figure joined to it, `5219 09 9999`, stays and is told with the status 6; so is what stays of a telephone whose last nine figures are those of a line of the list. The end of a telephone alone, `555-0134` for `415-555-0134`, stays, and a warning tells of it.
+**Terms.** Every line of a list is looked for as a name, in all its forms. A line can be a term all the same, such as `Disaster Relief`; then nothing is said of one of its words by itself. That both of its words stand near each other is always told. It counts as a term when its words are ordinary words of English and in no census, or when the paper, which writes names with capitals, has all of them in small letters too. In doubt it is a name: under a heading for names, beside a second person or lines that are names, with a title or a comma, where the paper has it behind a title or a label, in cells or with an initial. It is one also where one of its words stands a single time with a capital between small words, as in `the bank wrote to Baker` or `we asked the Bakers`, or is set off as a name is (`Signed: Sailors`, `Sailors (tenant)`, `SAILORS V. BOSTON`), or has a capital anywhere and a census has it as a surname or the paper never has it in small letters.
 
-**Lists of names.** Lists come from other programs, and papers write names in their own ways. Of `ROE, JANE M`, `Roe<tab>Jane<tab>M`, `"Roe, Jane M." <jane@example.org>`, `Dr. Jane M. Roe, MD`, `Jane "Jay" Roe`, `Name: Jane Roe` or `Jane Roe (DOB 03/14/1961)` the program
+**Days and telephones.** A line that is a date, or has one beside a name or behind a label such as `DOB`, finds that day in all writings: `03/14/1961`, `3/14/61`, `14.03.1961`, `1961-03-14`, `March 14, 1961`, `14 de marzo de 1961`, `the 14th day of March, 1961`, with the names of the months in English and Spanish. Where the day and the month can be exchanged, as in `03/04/1961`, only the same order of the numbers goes, and `March 4, 1961` and `04/03/1961` stay and are told with the status 6; so are eight figures without a sign, `19610314`. The other way round, `March 4, 1961` finds every writing with a name of the month and `1961-03-04`, and tells `03/04/1961`. Told and not taken are also figures with two for the year behind a word that is none for a date (`Section 14.3.61`, `P/N 03-14-61`), and with two figures for the year in the list a day that has four in the paper, as `3/14/61` and `March 14, 1961`, unless its page calls it a birth; and the other way round `3/14/26` for `03/14/1926`, which can be of this century. What stands in the paper just as the list writes it goes whatever stands beside it, as in `07/20/2016-07/21/2016` or `Room 12 March 14, 1961`, and also with letters joined to it; a figure joined to it can make another day of it, `1/02/1961` in `11/02/1961`, which stays; the figures of a day in the order of the list with one sign between them or none go also where they are a part of a longer number, `03141961-001` or `19610314-1234`, and with a figure joined to them they stay and are told with the status 6; should a text of the list ever still stand so in the new file, that is told with its page and the status 6. A day is read whole: the year of the day before belongs to that day, `15-16 June 2020` loses its second day when that is on the list and is told for its first one, and the numbers of sections (`§ 4-15-10`, `4-15-13. Repealed.`) and a row of months (`Sep 20 Oct 20`) are told and stay. A telephone goes with the code of its country, with the figure that is dialled at home (`020`, `8 912`) and with neither, whichever of these the list has, for the codes of some ninety countries and for any other that the list has behind a `+` and a sign. A list with telephones in one piece is read so as well: `919820012345` is `098200 12345`. Whose country a number without a code is of nobody knows, so `8912 345-67-89` is told and not taken when the list has `9123456789`. A code counts only where it is a word of its own: the `1` of `Room 1  (555) 010-0142` or `45.01` stays. No figure of another number or another line is cut, but what stands as the list writes it goes also where a figure touches it, as in a record without blanks, `219-09-999903/14/1961`, and that figure stays. A long number that is written in another way than in the list and has a figure joined to it, `5219 09 9999`, stays and is told with the status 6; so is what stays of a telephone whose last nine figures are those of a line of the list. The end of a telephone alone, `555-0134` for `415-555-0134`, stays, and a warning tells of it.
+
+<a id="names"></a>**Lists of names.** Lists come from other programs, and papers write names in their own ways. Of `ROE, JANE M`, `Roe<tab>Jane<tab>M`, `"Roe, Jane M." <jane@example.org>`, `Dr. Jane M. Roe, MD`, `Jane "Jay" Roe`, `Name: Jane Roe` or `Jane Roe (DOB 03/14/1961)` the program
 takes the first name, the surname and the middle names, and looks for them in every order. Columns can be parted by commas, semicolons, tabs, pipes or blanks, and a first line such as `Last Name, First Name, MI` says what they hold. Titles, degrees, endings such as `Jr.`, counters and what somebody is (`- plaintiff`) are left off, two people on a
-line are two, and a number of six figures or more beside a name, or an address, is looked for by itself. Notes say how many lines were read so, and which have other parts that were not looked for alone. When less than half of a list is found, that is said.
+line are two, also with a comma alone between them where everybody knows both first names and neither surname is a first name too (`Karen Roe, Mary Doe`, but not `Prado Ruiz, Ana María`; `Karen Roe, Mary Lee` is told with the status 6; where nobody knows the first names, the surnames alone are told), and a number of six figures or more beside a name, or an address, is looked for by itself. Notes say how many lines were read so, and which have other parts that were not looked for alone. When less than half of a list is found, that is said.
 
 A line can also be pasted as it stands somewhere: `Jane Roe 219-09-9999`, `44172209 JANE ROE`, `Row 12 Jane Roe`, `To: Jane Roe <jane@example.org>`, `Jane Roe, CEO`, `Estate of Jane Roe`, a row of HTML. Whatever signs it has, two to four words in it that read as a name are looked for as one, and so is every number of six figures or more, day, telephone and mail address beside them; the line as a whole is looked for too, and a note says which lines were read so. A small number beside a name, such as an age or a room, is not looked for by itself. An address, a firm and words of the language are never read as a name in this way. What is not certain is told with the status 6 and stays: the second person in `Jane Roe, wife of Otto Lee`, or a name whose words are all words of the language. 
 
-**Headings, and a net under the list.** A first line such as `Name`, `Last, First` or `| Name | MRN |` says what the columns hold, and a message says how the list was read (`name, number`). A line that does not fit its heading, or has a comma in a column of names, is read as if there were none too, and what both readings find is looked for. However a line was read, its words are looked for once more in the finished file: when nothing of it was found, and two of its words still stand near each other in one line, or its number does, that is told with the line and the pages, and the status is 6. One word alone is not enough, nor are words that all belong to the language. When most lines under a heading were found nowhere though their words stand in the file, it is said that the list may have been read wrongly.
+**Headings, and a net under the list.** A first line such as `Name`, `Last, First` or `| Name | MRN |` says what the columns hold, and a message says how the list was read (`name, number`). A line that does not fit its heading, or has a comma in a column of names, is read as if there were none too, and what both readings find is looked for. However a line was read, its words are looked for once more in the finished file: when two of its words still stand near each other in one line, or its number of six figures or more does, that is told with the line and the pages, and the status is 6. One word alone is not enough, nor are words that all belong to the language. An address of mail is one text for it: only all of it in a row counts, and not its words in `www.example.org`. When most lines under a heading were found nowhere though their words stand in the file, it is said that the list may have been read wrongly.
 
 | the list has | the paper has | |
 |---|---|---|
@@ -934,11 +973,12 @@ So a warning that a width stands in the file can be trusted, and that there is n
 - Text drawn as shapes, without letters, is not known as text. A page on which most letters are drawn so is named, and when something was looked for the status is 6. `--area` removes it. When a text that nobody sees stands over the shapes, as programs put it there, the shapes go with it.
 - Halves of a word that stand near each other in no order in which a page goes on are told, with the status 6, and stay. So is a name whose first half ends a text and whose second half begins one, up to two pages further, with other running text between them, and a word or a number that is parted by the end of a page and goes on up to four pages further, behind a form, a turned table or figures. Whole words of a name that stand further apart than three words are told as single words, but for those behind the labels of one form.
 - Two words of a name in different cells or lines of a drawing are told, with the status 6: the page says that they are no name, and the drawing by itself does not.
+- Setting lines anew has a limit of work for each page, far above what real papers take: a list of some hundred pages with a frame around each cell uses a hundredth of it. A page made of tens of thousands of names that stand close to each other or to drawings can reach it: then nothing is written, with `limit_exceeded` and the status 4. `--keep-places` moves nothing and needs little of that work.
 - A page with thousands of things that lie over each other is looked at up to a limit. With `--under-boxes` such a file is refused; without it a warning says that not everything was looked at.
 - Small pictures that are written into the content of a page, and not beside it, keep what a frame cuts off from them. Under an area, a removed text or, with `--under-boxes`, a cover they lose their pixels like others.
 - A font can draw other letters than all of its tables say, as some protections against copying do. No table of the file shows that, so such a text is not found.
 - When a program writes two cells of a table as one string without a blank, as LaTeX does where they touch, the name in it is a part of a longer word: that is said, and `--everywhere` takes it.
-- A piece of a text that a narrow cell, a column of a report, stars or dots cut off goes when it has six letters or figures or more and is not a part of one word alone, such as `536-22-81**`. Less than that is told, and stays.
+- A piece of a text that a narrow cell, a column of a report, stars or dots cut off goes when it has six letters or figures or more and is not a part of one word alone, such as `536-22-81**`. Less than that is told, and stays. A whole number of others can begin like a longer one of the list, as `63481` for `6348123`: it goes only where a clip, the next cell or stars cut it off, where the rest stands below it, or where its groups say that it goes on, and is told with the status 6 elsewhere. The same holds for the number of an account that ends within a group: it goes with eight figures of it, and is told with less. A word counts as cut where a clip ends or the next cell lies over it; before a gap and at the end of a line it is cut when it is no name and no word by itself. So `Ana Martín` stays with `Ana Martínez` on the list: within a sentence without a word, and with the status 6 at the end of a line and where the next column begins behind it, however close and with whatever sign; `Martínez, Ana` before `Martínez, Anabel` likewise. A name that is in no list of names is told within a sentence too, as it can be somebody else or a rest. An address of mail that ends behind its `@` before the whole of it is there is told or goes.
 - `Mueller` is not `Müller`, but for the lines of a passport (`MUELLER<<JOHANN`), and a letter O is no zero. Where such a spelling stands, that is told.
 - In Chinese, Japanese and Korean a name of one or two signs also goes from inside a longer one. How often that was is said.
 - Texts are not looked for in codes that a person has to undo: letters put in the place of others, base 64 beyond the usual, `&nbsp;` or `\u0041` printed on the page.
@@ -961,7 +1001,52 @@ So a warning that a width stands in the file can be trusted, and that there is n
 - Read the errors and warnings, which stand first, and then look at each page.
 
 **Exit status**: 0 when the file was written; 6 when it was written but something has to be looked at: letters that cannot be told, content that could not be read, a page that is only a picture, somebody who may be the person of a list, two halves of a word near each other, and with `--under-boxes` letters that are hidden in part or stand white on the paper; 4 when it was not written. A search that reaches a limit, of work, memory, depth or number, is never taken for a whole one: then nothing is written, or the status is 6. Standard error and `notes` in `--json` say why, errors before warnings and warnings before notes. A file is refused with the kind of text that still stands and its place, never with the text. `--json` gives
-`output`, `bytes`, `pages`, `marks`, `marked_pages`, `types` (how many finds of each kind), `covers` (with `colour`: `ground` for letters in the colour of what lies under them, `paper` for those on the bare paper) and `notes`. Neither has a value in it.
+`output`, `bytes`, `pages`, `marks`, `marked_pages`, `types` (how many finds of each kind), `covers` (with `colour`: `ground` for letters in the colour of what lies under them, `paper` for those on the bare paper), `notes` and `look`. None has a value in it. When the PDF goes to standard output, `--json` gives this as one line on standard error.
+
+**What to look at, as data.** `look` in `--json` has an entry for each page, or part of the file, that an error or a warning names, errors first. Every error and every warning on standard error has at least one, so with the status 6 it is never empty:
+
+```json
+{"why":"alone","kind":"error","code":"unsupported_feature","page":3,"in":"page","texts":[2],"words":[{"text":2,"from":5,"to":8}],"boxes":[[72,81.2,101.5,92.3]],"count":1,"text":"the surname of a name to remove still stands alone in 1 place, on page 3: ..."}
+{"why":"alone","kind":"error","code":"unsupported_feature","page":null,"in":"bookmark","texts":[2],"words":[{"text":2,"from":5,"to":8}],"places":[4],"count":1,"text":"the surname of a name to remove still stands alone in 1 place, in bookmarks: ..."}
+```
+
+`kind` is `error` or `warning`, and `code` that of the error, null for a warning. `page` counts from 1 and is null outside the pages; `in` says where it is: `page`, `bookmark`, `note`, `field`, `other` (titles, attachments, metadata, labels of pages, and what no page shows: the text that is said for some letters, a mask, a pattern, a hidden note) or `file` for the whole of it. `texts` are the numbers of the lines in the order given, never the texts themselves. `boxes` are x0, top, x1, bottom in points, where the places are known, 200 at most, and `count` says how many places there are. Beside the pages there is an entry for each line of the list and each kind of place, and `count` is that of its places there. `words` says which words of the line still stand there, as characters of the line without the blanks at its ends: `from` is counted from 0, and `to` is the first one behind the word, so that no text of the file comes back; of a day or a number in another writing it is the one that the line has. `places` are the numbers of the bookmarks, the notes or the fields, from 1: bookmarks from the top down with those below each, notes over all pages without the boxes of fields, and fields in the order of `pdfblood form`. In Python a word is `line.strip()[from:to]`; JavaScript needs `[...line.trim()].slice(from, to)`. In the results of the libraries both count in the text as it was given: `text.slice(from, to)`. `names` stands beside the number of a line with several names, such as `Jane Roe; Ann Vexmoor`, when only some of them are meant: 2 is the second. A key that is not known is left out. `text` is the sentence, which is the same for all the pages it names. `why` is one of these:
+
+| `why` | What a person has to look at |
+|---|---|
+| `alone` | the surname of a name stands by itself |
+| `middle`, `initial`, `surname`, `near`, `ending`, `title`, `halves`, `part`, `second` | a name can be somebody of the list: another middle name, initials, another surname, both words near each other, an ending, a title, two halves, a part of a name, a second surname |
+| `date` | a date can be a day of the list or another one, or figures can be something else |
+| `still` | a text of the list still stands on the page |
+| `cut_name` | a shorter name stands at the end of a line or before a gap, with which one of the list begins |
+| `net` | two words of a line of the list, or its number, still stand near each other |
+| `columns` | most lines under a heading were found nowhere though their words stand in the file |
+| `guessed` | words beside a small number were read as a name and went |
+| `line` | words of a line of the list that says more than a name can be one |
+| `amount` | a number can be an amount of the list without its cents, or with a point that can part decimals |
+| `form` | the same outside the pages |
+| `further` | a name has a further first name that was not given |
+| `spelling` | a name stands in another spelling |
+| `words`, `longer_words` | a single word of a removed text; a longer word that holds one |
+| `names_of_parts`, `drawing` | a name in the names of two parts of the file, or in two cells of a drawing |
+| `missing`, `few_found` | a line of the list, or one name of a line with several, was found nowhere; less than half of the list was found |
+| `heading`, `other_parts` | a line was taken for the heading of the list; a line has more than a name, and its other parts were not looked for |
+| `beyond_rules` | a page that the rules for personal data do not reach, as one in another language |
+| `no_finds`, `finds`, `search` | no personal data was found; the list of finds names nothing, is not complete, or is of an unknown file; the search for personal data came to a limit |
+| `no_letter`, `no_cover` | a place of the finds has no letter; `--under-boxes` found nothing |
+| `file`, `unlocked` | the file is damaged, or was encrypted; the new one has no password |
+| `file_name` | the name of the new file says what was removed |
+| `other` | what has no word of its own yet: the sentence says it |
+| `cut`, `cut_amount` | a removed text stands cut off, or an amount or a number can go on |
+| `letters_unknown`, `signs_unknown` | letters or signs of which the file does not say what they are |
+| `unread`, `limit` | content that could not be read; a search that reached its limit |
+| `picture`, `picture_kept`, `picture_unseen` | a page that is only a picture; a picture that stayed whole; pictures from which hidden parts could not be taken |
+| `shapes`, `thin_text` | letters drawn as shapes; text too thin to be read |
+| `covered`, `covered_picture`, `partly_hidden`, `mixture` | text or pictures under something opaque, text hidden in part, or through a mask |
+| `ground_colour`, `paper_colour`, `pattern` | text in the colour of its ground or of the paper, or painted with a pattern |
+| `proposed` | redactions that were proposed and not carried out |
+| `addresses` | a text was found in addresses or links |
+| `width`, `repeated`, `same_page` | the width of a mark can tell the text; a place that is drawn again elsewhere; a page that is the same as one with an area |
 
 **How it was tested.** In 2,056 redacted files nothing of what was removed could be read again, with nine readers (pdfblood, MuPDF, pypdf, pdfminer, pdfplumber, PDFium, Poppler, Ghostscript, and all objects, names and streams
 unpacked with qpdf's library): 1,500 made documents from three programs with 55,446 invented values, and 556 runs over public test files, many of them odd or damaged, from which words and numbers were removed at random.
@@ -1200,7 +1285,7 @@ pdfblood tag report.pdf -o tagged.pdf --answers open.json
 - Arabic, Hebrew and Persian are not ready. A file that is written from right to left by a twentieth or more is refused: with the letters in their order Edge reads Arabic right and Acrobat parts its words, with them as they were drawn it is
   the other way round, and nobody has listened to Hebrew. Where there is less of it, that is told.
 
-The module for browsers and Workers does not have it, and says so. The libraries for Python and Node.js have no function for it yet; the program that they bring along knows the command.
+The libraries for Python and Node.js have no function for it yet; the program and the module that they bring along know the command.
 
 Puts a structure into a PDF that has none, for screen readers and other programs: headings with their levels, paragraphs, lists, tables with their head cells, links,
 figures, fields of forms, and the order in which all of it is read. The numbers of the pages, lines and grounds are marked as decoration, and a running head from the second time on. It finds
@@ -1349,8 +1434,12 @@ transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
 - `hyphens: auto` is the same as `manual`: a word is cut only at a soft hyphen. An `@import` counts only before all other rules, as in browsers.
 - `<progress>` and `<meter>` are drawn as bars, with `accent-color`, `appearance: none` and the `::-webkit-` names of their parts.
 - Fields and buttons of forms are printed with what stands in them, as browsers show them; they cannot be filled in in the PDF. Dates in fields are printed as the page writes them.
+- A table of thousands of rows is laid out and written some hundred rows at a time, so a list of 100,000 rows takes about as much memory as one of 10,000: some 40 MB. The widths of the
+  columns still go by all of its rows. This needs one body (`<tbody>`) with most of the page in it. A page is laid out as a whole, with the same result and more memory, when it is tagged, or has links to places in itself,
+  counters, container queries, selectors such as `:has()` that look further, a style sheet behind the table, or a table that is not the same all the way down.
 - `subgrid` in both directions, one inside the other, with gaps and names of its own. The names of areas of the grid around are not known in it.
 - Container queries: `@container` with the width, the height and the shape of a box with `container-type`, with names, and `cqw`, `cqh` and the like. Conditions on a style (`style(...)`) hold nowhere, which is said.
+- `-webkit-text-stroke` draws a line along the edges of letters, and with clear letters the line alone; they stay text.
 - `background-clip: text` shows a background in the letters alone, with `color: transparent` or `-webkit-text-fill-color: transparent`; the words can be found and copied like any others.
 - `-webkit-line-clamp` ends a text after some lines with an ellipsis, in the form that browsers know: `display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden`.
 - Not supported: scripts, frames, filters, `background-blend-mode`, pictures as borders. The readings of
@@ -1366,15 +1455,22 @@ the same on every computer.
 Installed fonts are those of all users and those that you installed for yourself.
 
 - Ligatures, kerning, marks and text to the left work as in browsers for Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic, Chinese,
-  Japanese, Korean and a few more scripts. Thai and Lao break only at spaces. Text in another script, such as Devanagari or
-  Khmer, is set with its letters perhaps in the wrong places; a warning says so, and the exit status is then 6.
+  Japanese, Korean, the scripts of India (Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada, Malayalam) and a few more.
+  The scripts of India are compared with what HarfBuzz makes of real text, and nobody who reads them has looked at the pages yet: if you do,
+  [tell us what is wrong, or that it is right](https://github.com/ohernandezdev/pdfblood/issues/new?template=letters.yml).
+  Thai and Lao break only at spaces. Text in another script, such as Khmer or Burmese, is set with its letters perhaps in the wrong places; a
+  warning says so, and the exit status is then 6.
 - Arabic letters need a font that joins them the OpenType way. One that has only the tables of Apple, such as Geeza Pro of macOS, is passed
   over for the next font that can; where there is none, the letters stand alone and a message says so.
+  The same goes for the scripts of India. Of a font that has both kinds of tables we take those of OpenType, where Chrome takes those of Apple: its
+  letters can then have other forms.
 - Lines end where Chromium ends them. Chinese, Japanese and Korean text is justified between its signs, and full-width punctuation side by side is
   drawn together. `hyphens: auto` adds no hyphens; soft hyphens work.
+- Ideographs that the fonts of the page lack are in a font for the region of the text, by its `lang`: Japan, Korea, Taiwan and Hong Kong, or mainland China.
+  Without `lang`, kana or hangul in the same paragraph tell it. Give Japanese and traditional Chinese a `lang`, for the same sign looks different there.
 - A character that no font has is said and shown as an empty box; the exit status is then 6.
 - Underlines leave out the places where letters reach through them.
-- Not supported: emoji drawn with gradients (COLR version 1), CFF2 outlines, `text-decoration-skip-ink`.
+- Not supported: emoji drawn with gradients (COLR version 1), `text-decoration-skip-ink`.
 
 **Pictures.** PNG and JPEG go into the PDF without loss; SVG stays drawing and text, with the PNG, JPEG, GIF, WebP and SVG pictures inside it. Of a moving GIF or WebP the first frame is shown. A lossy WebP becomes larger in the PDF, which has no packing like it; a JPEG does not. A picture in SVG has to hold what it shows, in
 `data:` addresses, as in browsers. A damaged file is said, and what can be read of it is shown. Not
@@ -1421,6 +1517,8 @@ Two things are looked at, and what is found is a warning each, before all others
 
 - **The page and the XML.** The number, the date, the totals with and without tax, the tax, what is to be paid, the rates and the currency of the XML have to stand on the page, in any of the usual ways to write them
   (`1.234,50 €`, `EUR 1,234.50`, `5. März 2026`). `the page and the invoice do not agree: the total with tax is 529.87 in the XML, and does not stand on the page`. A date with day and month exchanged is told.
+  Where the page writes one of these amounts with its cents, a whole number counts as another only with the currency beside it or a dash for the cents (`1.416 €`, `1.416,-`): the 1416 of a line
+  number is no total. On a page that writes none of them with cents any whole number counts, and one that means something else can hide a wrong amount.
   Two things may be right, so they are notes and leave the status at 0: a date that can be read both ways, and an XML that says that nothing is left to pay when the page shows no `0.00`: such an invoice may be paid already, or the XML is wrong. When the page names an account, the IBAN of the XML has to be on it. Words in pictures and drawings are not read. A value that stands on the page by chance, in another place, counts as found.
 - **The XML and its profile.** What the profile asks for and the XML lacks, sums that do not add up, and tax numbers that a kind of tax asks for: some 90 of the rules that EN 16931, Factur-X and XRechnung publish, each with its name, such as `BR-CO-10`, and the line in the XML.
   **This is no full check.** The order of the elements, the lists of codes, the sums of the profile EXTENDED and further rules are not looked at, so pdfblood never calls an invoice valid; it says how many rules it looked at. A validator of the network or the office that takes the invoice has the last word.
