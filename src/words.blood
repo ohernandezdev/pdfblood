@@ -159,12 +159,12 @@ priv fn is_invisible(t: [u8]) -> bool {
     (t[0] == 0xe2 && ((t[1] == 0x80 && t[2] == 0x8b) || (t[1] == 0x81 && t[2] == 0xa0))) || (t[0] == 0xef && t[1] == 0xbb && t[2] == 0xbf)
 }
 
-priv fn text_hash(t: [u8], font: u32) -> u64 {
+priv fn text_hash(t: [u8]) -> u64 {
     let h: u64 = 1469598103934665603
     for b in t {
         h = (h ^ b.to_u64()).wrapping_mul(1099511628211)
     }
-    (h ^ font.to_u64()).wrapping_mul(1099511628211)
+    h
 }
 
 /// The 4 pt cell a coordinate falls in; anything absurd shares one.
@@ -218,7 +218,8 @@ priv fn mark_doubles(chars: [Char], pool: [u8], mut skip: Vec<bool>) {
         // a letter once more stands within a point along its line and across it; far out on the page these places are rounded
         let away = 3.0 + 0.000001 * std.f64.max(std.f64.abs(c.x0), std.f64.abs(c.top))
         let t = text_of(pool, c)
-        let hash = if t.len() == 1 { (t[0].to_u64() | (c.font.to_u64() << 8)).wrapping_mul(1099511628211) } else { text_hash(t, c.font) }
+        // not by the font either: which of the letters in a slot are looked at must not hang on the pages read before
+        let hash = if t.len() == 1 { (t[0].to_u64() + 1).wrapping_mul(1099511628211) } else { text_hash(t) }
         let across0 = cell(c.x0 - 1.0)
         let across1 = cell(c.x0 + 1.0)
         let down0 = cell(c.top - 1.0)
@@ -424,7 +425,8 @@ priv fn row_of(y: f64, share: f64) -> i64 {
 /// which only costs a look.
 @inline
 priv fn field_at(row: i64, column: i64, key: u64, count: u64) -> u64 {
-    ((row * 31 + column) & 0xffff_ffff).to_u64().wrapping_add((key ^ key >> 32).wrapping_mul(0x9e3779b1)) & (count - 1)
+    // not by the font: its number is its place among those met so far, and only so many of a field are looked at
+    ((row * 31 + column) & 0xffff_ffff).to_u64().wrapping_add((key & 0xffff_ffff).wrapping_mul(0x9e3779b1)) & (count - 1)
 }
 
 /// How often the letters from `i` on are each drawn in a row, and how many letters that goes on for: `(3, 6)` where each of six is

@@ -8,6 +8,7 @@ import json
 import math
 import os
 import pathlib
+import random
 import re
 import shutil
 import struct
@@ -750,6 +751,38 @@ def capitals() -> None:
                     check(f"capitals, {size} bytes, {command} of {len(files)} with {jobs} jobs", got == alone, (got[0], got[1][:200], got[2]))
 
 
+def crowded() -> None:
+    """A page so crowded that not all strings near one are looked at reads the same with any number of threads, alone or with the others, and each time. Its
+    fonts are met in another order then."""
+    faces = (b"Helvetica", b"Times-Roman", b"Courier", b"Helvetica-Bold", b"Times-Bold", b"Times-Italic")
+    resources = b"/Resources << /Font << %s >> >>" % b" ".join(b"/F%d %d 0 R" % (i, 3 + i) for i in range(len(faces)))
+
+    def page(r: random.Random) -> bytes:
+        fonts, out = r.sample(range(len(faces)), 4), []
+        for _ in range(4000):
+            word, x, y = bytes(r.choice(b"345 7") for _ in range(r.randrange(1, 9))), r.uniform(0, 60), r.uniform(0, 60)
+            out.append(b"/F%d 9 Tf 1 0 0 1 %.2f %.2f Tm (%s) Tj " % (r.choice(fonts), x, y, word))
+            # and some of them again, a little beside
+            while r.random() < 0.3:
+                out.append(b"1 0 0 1 %.2f %.2f Tm (%s) Tj " % (x + r.uniform(-0.3, 0.3), y + r.uniform(-0.3, 0.3), word))
+        return stream(zlib.compress(b"BT " + b"".join(out) + b"ET"), b"/Filter /FlateDecode ")
+
+    r, n = random.Random(4), 9
+    objects = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Count %d /MediaBox [0 0 200 200] /Kids [%s] >>" % (n, b" ".join(b"%d 0 R" % (3 + len(faces) + 2 * i) for i in range(n)))]
+    objects += [b"<< /Type /Font /Subtype /Type1 /BaseFont /%s >>" % f for f in faces]
+    for i in range(n):
+        objects += [b"<< /Type /Page /Parent 2 0 R /Contents %d 0 R %s >>" % (len(objects) + 2, resources), page(r)]
+    path = write("crowded.pdf", pdf(objects))
+    for command in ("text", "markdown"):
+        alone = run(command, "--jobs", "1", path)
+        check(f"crowded pages: {command}", alone[0] == 0 and len(alone[1]) > 100_000, (alone[0], len(alone[1]), alone[2]))
+        for jobs in ("1", "2", "3", "2", "3"):
+            check(f"crowded pages: {command} with {jobs} jobs", run(command, "--jobs", jobs, path) == alone)
+    whole = [json.loads(line)["result"] for line in run("text", "--jsonl", "--jobs", "1", path)[1].splitlines()]
+    for i in range(n):
+        check(f"crowded pages: page {i + 1} alone", json.loads(run("text", "--jsonl", "--pages", str(i + 1), path)[1])["result"] == whole[i])
+
+
 def far_index() -> None:
     """Bytes before the header are told whether the file is read alone or beside others, though its cross-reference stream is larger than a share of the memory."""
     objects = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>", b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>", text_page(b"words"), b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
@@ -1377,5 +1410,5 @@ def ceiling_on_one() -> None:
 if __name__ == "__main__":
     # the longest first
     groups = (abandoned, halves, faults, ceiling, ceiling_on_one, blame, chart, repeated, commands, usage, damage, several, directories,
-              drawn_again, halo, not_twice, double_letters, ligatures, pictures_left_out, named_pipes, several_threads, read_once, shuffled, capitals, far_index, drawn_cells, leaders, bullets, slanted, bent, stamped)
+              drawn_again, halo, not_twice, double_letters, ligatures, pictures_left_out, named_pipes, several_threads, read_once, shuffled, crowded, capitals, far_index, drawn_cells, leaders, bullets, slanted, bent, stamped)
     sys.exit(main("cli_test", "cli tests", [g.__name__ for g in groups]))
