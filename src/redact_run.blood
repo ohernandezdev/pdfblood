@@ -1444,6 +1444,62 @@ priv fn RedactOutcome.tell_unsure(mut r: RedactOutcome, m: Redactor) {
     }
 }
 
+/// Says of which fields an area or a box took all, or a part, and which keep something that nobody sees on the page.
+@inline(never)
+priv fn RedactOutcome.tell_fields(mut r: RedactOutcome, m: Redactor) {
+    let n = m.emptied.len()
+    if n > 0 {
+        r.tell_count("warning", "", n, "field was", "fields were", " emptied, with value, default, lines and drawing and at every place of the file, as a box took a part: ${areas_text(m.emptied)}")
+        r.look_areas("field_emptied", m.emptied)
+    }
+    if m.emptied_part.len() > 0 {
+        r.tell_count("warning", "", m.emptied_part.len(), "field of several lines keeps", "fields of several lines keep", " only what is still seen of it, by whole words: ${areas_text(m.emptied_part)}")
+        r.look_areas("field_part", m.emptied_part)
+    }
+    if m.grazed.len() > 0 {
+        r.tell_count("error", code_name(.UnsupportedFeature), m.grazed.len(), "field has", "fields have", " an area on the frame that takes no letter, and more in it than is seen on the page: ${areas_text(m.grazed)}; an area over a letter of it empties it")
+        r.look_areas("field_grazed", m.grazed)
+    }
+    if m.beyond.len() > 0 {
+        r.tell_count("warning", "", m.beyond.len(), "field has", "fields have", " letters beyond the edge, which nobody sees and everybody can copy: ${areas_text(m.beyond)}")
+        r.look_areas("field_beyond", m.beyond)
+    }
+}
+
+/// `page 1 at 60,218,264,242, page 2 at ...`; the first of many.
+@inline(never)
+priv fn areas_text(list: Vec<PageArea>) -> str {
+    let out: str = ""
+    for i in 0..std.num.min(list.len(), 8) {
+        let b = list[i].box
+        if i > 0 {
+            out.push(", ")
+        }
+        out.push("page ${list[i].page + 1} at ${std.f64.round(b.x0).to_i64()},${std.f64.round(b.y0).to_i64()},${std.f64.round(b.x1).to_i64()},${std.f64.round(b.y1).to_i64()}")
+    }
+    if list.len() > 8 {
+        out.push(" and ${list.len() - 8} more, which --json lists")
+    }
+    out
+}
+
+/// The same for places on pages.
+priv fn RedactOutcome.look_areas(mut r: RedactOutcome, why: str, list: Vec<PageArea>) {
+    let pages: Vec<u64> = []
+    for a in list {
+        note_page(mut pages, a.page)
+    }
+    for page in pages {
+        let boxes: Vec<Box4> = []
+        for a in list {
+            if a.page + 1 == page {
+                boxes.push(a.box)
+            }
+        }
+        r.look_at(why, page, "page", [], boxes, boxes.len())
+    }
+}
+
 /// Says what lies under something opaque, or what went from there, and where: whoever drew it over a name believes that it is gone.
 @inline(never)
 priv fn RedactOutcome.tell_covers(mut r: RedactOutcome, m: Redactor, taken: bool) {
@@ -1696,6 +1752,7 @@ priv fn RedactOutcome.tell_redaction(mut r: RedactOutcome, m: Redactor, proof: P
         r.look_at("unread", 0, "file", [], [], m.unread)
     }
     r.tell_covers(m, what.under_boxes)
+    r.tell_fields(m)
     let asked = numbers.len() > 0 || what.personal || !what.from.is_empty()
     if m.bare_on.len() > 0 && asked {
         r.tell("error", "unsupported_feature", "${bare_words(m.bare_on)}, and names and numbers in it stay: have the text recognised first, or take them out with --area")

@@ -669,10 +669,8 @@ priv fn Redactor.look(mut r: Redactor, mut doc: Document, mut store: FontStore, 
     }
     for i in 0..s.page.chars.len() {
         r.shows_text = r.shows_text || !is_blank(char_text(s.page, i))
-        if r.touched && !(i < s.plan.deeds.len() && s.plan.deeds[i] == DEED_DROP) {
-            r.rest.push(std.text.from_utf8_lossy(char_text(s.page, i)))
-        }
     }
+    r.unseen += letters_unseen(s.page, shown_box(g, rect))
     let data = content_of(mut doc, object, mut s.page)
     let inner = matrix.then(ctm)
     let pen = write_visit(mut r, mut doc, mut store, mut s, 0, data.view_of(), inner, false, NewNames {})
@@ -787,6 +785,223 @@ priv fn field_value(mut doc: Document, field: u32) -> str {
     if doc.objs.kind(h) == .Stream { written_value(mut doc, h) } else { "" }
 }
 
+/// What an area, or a box that somebody drew over it, does to a field.
+priv struct FieldTouch {
+    /// One touches it; and one takes a letter that is seen there, or lies over a menu: then all of it goes.
+    near: bool = false
+    takes: bool = false
+    /// It has something that nobody sees.
+    keeps: bool = false
+    /// Of a field of several lines: which letters of its drawing go, and what stays of its value.
+    dropped: Vec<bool> = []
+    rest: str = ""
+}
+
+const FIELD_OF_LINES: i64 = 4096
+
+/// The field that a widget shows: itself, or the first one above it that has a name.
+@inline(never)
+priv fn field_node(mut doc: Document, h: u32) -> u32 {
+    let at = h
+    for _ in 0..MAX_FIELD_DEPTH {
+        let dict = doc.resolve(at)
+        let up = doc.objs.lookup(dict, "Parent")
+        if doc.objs.lookup(dict, "T") != 0 || up == 0 || doc.leads_nowhere(up) {
+            break
+        }
+        at = up
+    }
+    let node = doc.objs.node(at)
+    if node.kind == .Ref { node.a } else { 0 }
+}
+
+/// Whether the middle of a character lies in a box and in the boxes of its clips.
+priv fn is_seen_in(page: PageContent, i: u64, box: Box4) -> bool {
+    let c = page.chars[i]
+    let (x, y) = ((c.x0 + c.x1) * 0.5, (c.top + c.bottom) * 0.5)
+    if x < box.x0 || x > box.x1 || y < box.y0 || y > box.y1 {
+        return false
+    }
+    let clip: u64 = if i < page.char_clips.len() { page.char_clips[i].to_u64() } else { 0 }
+    for _ in 0..12 {
+        if clip == 0 || clip >= page.clip_paths.len() {
+            break
+        }
+        if box_of_path(page.clip_paths[clip].outline) is .Some(b) && (x < b.x0 || x > b.x1 || y < b.y0 || y > b.y1) {
+            return false
+        }
+        clip = std.num.min(page.clip_paths[clip].parent.to_u64(), clip - 1)
+    }
+    true
+}
+
+/// How many letters and signs of the drawing of a field lie beyond its edge or outside of its clips.
+priv fn letters_unseen(page: PageContent, box: Box4) -> u64 {
+    let n: u64 = 0
+    for i in 0..page.chars.len() {
+        n += if is_blank(char_text(page, i)) || is_seen_in(page, i, box) { 0 } else { 1 }
+    }
+    n
+}
+
+/// What the areas of a page and the boxes that were drawn over a field do to it.
+@inline(never)
+priv fn Redactor.touch_of(mut r: Redactor, mut doc: Document, mut store: FontStore, h: u32, note: u32, rect: Box4, info: PageRef, index: u64, what: Removal, menu: bool) -> FieldTouch {
+    let out = FieldTouch {}
+    let g = page_geometry(info.media, info.rotate, doc.rules)
+    let box = shown_box(g, rect)
+    let boxes: Vec<Box4> = []
+    for a in what.areas {
+        if a.page == index && overlaps(a.box, box) {
+            boxes.push(a.box)
+        }
+    }
+    let before = r.before.letters
+    for c in what.covers {
+        if c.page == index && c.exact.len() == 0 && (c.after > before || c.fields && c.after >= before) && overlaps(c.around, box) {
+            boxes.append_copy(c.boxes)
+        }
+    }
+    let alike = for c in what.covers { if c.page == index && c.exact.len() > 0 && c.after > before { break true } } else { false }
+    if boxes.len() == 0 && !alike {
+        return out
+    }
+    out.near = boxes.len() > 0
+    let normal = doc.get(doc.get(note, "AP"), "N")
+    let value = field_value(mut doc, note)
+    if menu && out.near || out.near && doc.objs.kind(normal) != .Stream {
+        // the lines of a menu are not seen, and without a drawing nobody knows what a program shows
+        out.takes = true
+        return out
+    }
+    if doc.objs.kind(normal) != .Stream {
+        return out
+    }
+    let own = doc.get(normal, "Matrix")
+    let sides = doc.get(normal, "BBox")
+    let ctm = (fitted(rectangle(mut doc, sides) ?? Box4 { x0: 0.0, y0: 0.0, x1: rect.x1 - rect.x0, y1: rect.y1 - rect.y0 }, doc.matrix(own) ?? Matrix.identity(), rect) ?? Matrix.identity()).then(g.matrix)
+    let shared = doc.get(doc.get(doc.catalog(), "AcroForm"), "DR")
+    let page = read_scene(mut doc, mut store, normal, if doc.objs.dict_len(shared) > 0 { shared } else { info.resources }, ctm, g).page
+    let n = page.chars.len()
+    let drop: Vec<bool> = Vec.filled(n, false)
+    let letters: u64 = 0
+    let shown: str = ""
+    let sure = true
+    for i in 0..n {
+        let text = char_text(page, i)
+        if is_blank(text) {
+            continue
+        }
+        letters += 1
+        sure = sure && text.len() > 0 && !same_bytes(text, "\u{fffd}") && !is_turned(page, page.chars[i])
+        shown.push(std.text.from_utf8_lossy(text))
+        let seen = is_seen_in(page, i, box)
+        out.keeps = out.keeps || !seen
+        let c = page.chars[i]
+        let taken = false
+        for a in boxes {
+            let (x, y) = ((c.x0 + c.x1) * 0.5, (c.top + c.bottom) * 0.5)
+            let w = std.f64.min(c.x1, a.x1) - std.f64.max(c.x0, a.x0)
+            let high = std.f64.min(c.bottom, a.y1) - std.f64.max(c.top, a.y0)
+            taken = taken || x >= a.x0 && x <= a.x1 && y >= a.y0 && y <= a.y1 || w > 0.0 && high > 0.0 && w * high > 0.1 * (c.x1 - c.x0) * (c.bottom - c.top)
+        }
+        for c in what.covers {
+            // letters that look like the ground on which they stand
+            for k in c.exact {
+                taken = taken || c.page == index && k.to_u64() == before.to_u64() + i
+            }
+        }
+        drop[i] = taken || !seen
+        out.takes = out.takes || taken && seen
+    }
+    if letters == 0 && out.near && value.trim().len() > 0 {
+        // a value that its drawing does not show
+        out.takes = true
+    }
+    let plain = without_any_blank(value)
+    out.keeps = out.keeps || plain.len() > shown.len()
+    let kids = doc.get(doc.resolve(doc.objs.lookup(doc.resolve(h), "Parent")), "Kids")
+    if !out.takes || (doc.objs.number(inherited_entry(mut doc, note, "Ff")) ?? 0.0).to_i64() & FIELD_OF_LINES == 0 || doc.objs.array_len(kids) > 1 {
+        return out
+    }
+    // of several lines that stays which is still seen, by whole words, where value and drawing say the same letter by letter
+    for s in what.spots {
+        sure = sure && !(s.page == index && overlaps(s.box, box))
+    }
+    if !sure || plain != shown {
+        return out
+    }
+    let i: u64 = 0
+    let left = false
+    while i < n {
+        let to = i + 1
+        let goes = drop[i]
+        while to < n && !is_blank(char_text(page, i)) && are_in_a_word(page, to - 1, to) {
+            goes = goes || drop[to]
+            to += 1
+        }
+        for k in i..to {
+            drop[k] = goes
+            left = left || !goes && !is_blank(char_text(page, k))
+        }
+        i = to
+    }
+    if !left {
+        return out
+    }
+    // the same signs of the value
+    let at: u64 = 0
+    let blank = true
+    for c in value.chars() {
+        let one: str = ""
+        one.push_char(c)
+        if one.trim().len() == 0 {
+            if one == "\n" || one == "\r" || !blank {
+                out.rest.push(one)
+            }
+            blank = true
+            continue
+        }
+        while at < n && is_blank(char_text(page, at)) {
+            at += 1
+        }
+        if at >= n || !same_bytes(char_text(page, at), one) {
+            // a letter of the drawing that stands for two of the value
+            out.rest = ""
+            return out
+        }
+        if !drop[at] {
+            out.rest.push(one)
+            blank = false
+        }
+        at += 1
+    }
+    out.takes = false
+    out.dropped = drop
+    out
+}
+
+/// Whether a character goes on the word of the one before it.
+priv fn are_in_a_word(page: PageContent, i: u64, k: u64) -> bool {
+    if is_blank(char_text(page, i)) || is_blank(char_text(page, k)) {
+        return false
+    }
+    let (c, d) = (page.chars[i], page.chars[k])
+    gap_along(c, d) is .Some(gap) && gap < 0.17 * em_of(c) && gap > -1.0 * em_of(c)
+}
+
+priv fn without_any_blank(text: str) -> str {
+    let out: str = ""
+    for c in text.chars() {
+        let one: str = ""
+        one.push_char(c)
+        if one.trim().len() > 0 {
+            out.push(one)
+        }
+    }
+    out
+}
+
 /// A field that a page shows, with what stands above it.
 priv fn Redactor.field(mut r: Redactor, mut doc: Document, mut store: FontStore, h: u32, note: u32, rect: Box4, info: PageRef, index: u64, what: Removal, s: Scene, page: u32, mut form: FormUse, mut count: u64) -> u32 {
     let num = doc.objs.node(h).a
@@ -795,9 +1010,24 @@ priv fn Redactor.field(mut r: Redactor, mut doc: Document, mut store: FontStore,
     }
     let number = if num != 0 { r.field_number(num, mut form) } else { r.w.reserve() }
     let button = doc.objs.is_name(inherited_entry(mut doc, note, "FT"), "Btn")
-    // a field is written once, for all the pages that show it: an area on any of them counts
-    if r.dry && num != 0 && (for a in what.areas { if a.page == index && overlaps(a.box, shown_box(s.page.geometry, rect)) { break true } } else { false }) {
+    let box = shown_box(s.page.geometry, rect)
+    let here = for a in what.areas {
+        if a.page == index && overlaps(a.box, box) {
+            break true
+        }
+    } else {
+        false
+    }
+    let kind = doc.objs.bytes(inherited_entry(mut doc, note, "FT")).to_vec()
+    let menu = same_bytes(kind, "Ch")
+    // a field is written once, for all the pages that show it, and it is one wherever it stands: what an area takes of it goes everywhere
+    let root = field_node(mut doc, h)
+    let touch = if button || same_bytes(kind, "Sig") { FieldTouch {} } else { r.touch_of(mut doc, mut store, h, note, rect, info, index, what, menu) }
+    if r.dry && num != 0 && (button && here || touch.takes) {
         r.covered_fields.insert(num, true)
+        if !button && root != 0 {
+            r.covered_fields.insert(root, true)
+        }
         if form.written.contains(num) {
             let holder = value_holder(mut doc, h)
             let list = r.lost.remove(holder) ?? []
@@ -811,31 +1041,17 @@ priv fn Redactor.field(mut r: Redactor, mut doc: Document, mut store: FontStore,
         return number
     }
     let hits: u64 = 0
-    let before = r.before.letters
-    let here = for a in what.areas {
-        if a.page == index && overlaps(a.box, shown_box(s.page.geometry, rect)) {
-            break true
-        }
-    } else {
-        false
-    }
-    let elsewhere = !r.dry && !here && num != 0 && r.covered_fields.contains(num)
-    let box = shown_box(s.page.geometry, rect)
+    let whole = !button && (touch.takes || !r.dry && (num != 0 && r.covered_fields.contains(num) || root != 0 && r.covered_fields.contains(root)))
+    let elsewhere = whole || !r.dry && !here && num != 0 && button && r.covered_fields.contains(num)
     let own = Removal {}
     if elsewhere {
         // all of it, as the area lies on another page, which can be cropped or turned
-        own.areas.push(PageArea { page: index, box: grown_box(box, 1.0) })
+        own.areas.push(PageArea { page: index, box: grown_box(box, if whole { 1000000.0 } else { 1.0 }) })
     }
-    r.touched = !button && (here || (for c in what.covers {
-        if c.page == index && (c.after > before || c.fields && c.after >= before) && overlaps(c.around, box) {
-            break true
-        }
-    } else {
-        false
-    }))
-    r.rest = ""
+    r.unseen = 0
+    r.dropped = if whole { [] } else { touch.dropped.clone() }
     let looks = r.looks(mut doc, mut store, note, rect, info, index, if elsewhere { own } else { what }, mut hits)
-    let touched = std.mem.replace(mut r.touched, false)
+    r.dropped = []
     // a caption is not drawn by the file but by the program that shows it
     let captioned = button && (here || elsewhere) && !r.shows_text
     if button {
@@ -854,20 +1070,33 @@ priv fn Redactor.field(mut r: Redactor, mut doc: Document, mut store: FontStore,
             looks = without_state(looks)
         }
     } else {
-        r.note_unseen(box, index, if elsewhere { own } else { what })
-        let hidden = hides_letters_of(what.covers, index, before, r.before.letters) || is_under_cover(what.covers, index, before, box)
-        let under = is_field_under_cover(what.covers, index, before, box)
-        if hidden || under && !r.shows_text {
+        if whole {
+            looks.clear()
+            r.pieces.clear()
             r.pieces.push(TextPiece { text: "", label: "" })
+        } else if touch.dropped.len() > 0 {
+            r.pieces.clear()
+            r.pieces.push(TextPiece { text: "", label: touch.rest.clone() })
+        } else if !touch.near {
+            r.note_unseen(box, index, what)
         }
-        if (here || elsewhere || hidden || under) && !doc.objs.is_name(inherited_entry(mut doc, note, "FT"), "Sig") {
+        if whole || touch.dropped.len() > 0 {
             r.cover_entries(mut doc, h)
+        }
+        if r.dry && num != 0 && (whole || touch.dropped.len() > 0 || touch.near && touch.keeps || r.unseen > 0) {
+            let place = PageArea { page: index, box }
+            if whole {
+                r.emptied.push(place)
+            } else if touch.dropped.len() > 0 {
+                r.emptied_part.push(place)
+            } else if touch.near && touch.keeps {
+                r.grazed.push(place)
+            } else {
+                r.beyond.push(place)
+            }
         }
     }
     let pieces = std.mem.take(mut r.pieces)
-    if touched {
-        r.leave_what_is_seen(field_value(mut doc, note), mut pieces)
-    }
     let holder = value_holder(mut doc, h)
     if pieces.len() > 0 && (r.dry || holder == 0) {
         let list = r.lost.remove(holder) ?? []
@@ -945,32 +1174,6 @@ priv fn Redactor.cover_entries(mut r: Redactor, mut doc: Document, h: u32) {
             return
         }
     }
-}
-
-/// Of a value of which a part lies under an area only that stays which the drawing still shows: a program can show a value in part, or in another writing.
-@inline(never)
-priv fn Redactor.leave_what_is_seen(mut r: Redactor, value: str, mut pieces: Vec<TextPiece>) {
-    let before = r.left.texts
-    let left = folded_letters(std.bytes.of_str(r.without_pieces(value, pieces, true)).view_of())
-    r.left.texts = before
-    let seen = folded_letters(std.bytes.of_str(r.rest).view_of())
-    let n = left.len()
-    if n == 0 {
-        return
-    }
-    for i in 0..(if seen.len() < n { 0 } else { seen.len() - n + 1 }) {
-        if seen[i] == left[0] && (for k in 1..n {
-            if seen[i + k] != left[k] {
-                break false
-            }
-        } else {
-            true
-        }) {
-            return
-        }
-    }
-    pieces.clear()
-    pieces.push(TextPiece { text: "", label: r.rest.trim().clone() })
 }
 
 /// The number of a field in the new file.

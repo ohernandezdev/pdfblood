@@ -2531,7 +2531,7 @@ def test_places_to_look_at():
     # every reason of the program is one that the reference names
     root = pathlib.Path(ROOT)
     code = (root / "src/redact_run.blood").read_text()
-    ways = {"other"} | set(re.findall(r'look_(?:at|on|beside|boxes|covers)\("(\w+)"', code)) | set(re.findall(r'"(\w+)"', re.search(r"DOUBT_NAMES[^\n]*", (root / "src/pii_listed.blood").read_text())[0]))
+    ways = {"other"} | set(re.findall(r'look_(?:at|on|beside|boxes|covers|areas)\("(\w+)"', code)) | set(re.findall(r'"(\w+)"', re.search(r"DOUBT_NAMES[^\n]*", (root / "src/pii_listed.blood").read_text())[0]))
     text = (root / "docs/reference.md").read_text()
     table = text[text.index("| `why` | What a person"):].split("\n\n")[0]
     named = {w for row in table.splitlines()[2:] for w in re.findall(r"`(\w+)`", row.split("|")[1])}
@@ -3210,7 +3210,7 @@ def test_cut_cells():
 
 
 def test_box_over_a_part_of_a_field():
-    """What the edge of a field cuts off goes with what a box over the field takes, and of its value only that stays which is still seen."""
+    """A box that takes a letter of a field takes all that the field says, wherever it is shown; of one with several lines the words that are still seen stay."""
     long = "The key is with the neighbour, Perla Kwelmora"
 
     def field(value, look, high=24, kind="/FT/Tx/T(t)", box=False, note=False):
@@ -3236,7 +3236,7 @@ def test_box_over_a_part_of_a_field():
             check(f"a box over a field, {name}, {how}: nothing stays", not any(w in data for w in (b"Kwel", b"mora", b"key", b"1961", b"March", b"more")), data[-1500:])
         for how, area in (("left", f"1:59,{top - 1},100,{low + 1}"), ("right", f"1:100,{top - 1},241,{low + 1}")):
             data = kept(f"a box over a field, {name}, {how}", "--area", area)
-            check(f"a box over a field, {name}, {how}: only what is seen stays", not any(w in data for w in (b"Kwel", b"mora", b"more")), data[-1500:])
+            check(f"a box over a field, {name}, {how}: nothing stays", not any(w in data for w in (b"Kwel", b"mora", b"key", b"1961", b"March", b"more")), data[-1500:])
         field(value, look, high, box="59 599 241 625")
         data = kept(f"a square over a field, {name}", "--under-boxes")
         check(f"a square over a field, {name}: nothing stays", not any(w in data for w in (b"Kwel", b"mora", b"key", b"1961", b"March", b"more")), data[-1500:])
@@ -3244,7 +3244,53 @@ def test_box_over_a_part_of_a_field():
     top, low = field("Perla Kwelmora", ["Perla Kwelmora"])
     for how, area in (("below it", f"1:60,{low + 5},240,{low + 30}"), ("over its empty end", f"1:200,{top},240,{low}")):
         data = kept(f"a box beside a value, {how}", "--area", area)
+        check(f"a box beside a value, {how}: nothing is told of fields", b"field" not in run("redact", "part.pdf", "--area", area, "-o", "part.out.pdf", "--force").stderr)
         check(f"a box beside a value, {how}: it stays", b"(Perla Kwelmora)" in data, data[-1500:])
+    # a box on the frame that takes no letter is told where the field has more than is seen, and without any box that is a warning
+    top, low = field(long, [long])
+    data = kept("a box that grazes a field", "--area", f"1:55,{low - 2},240,{low + 12}", status=6)
+    check("a box that grazes a field: it stays whole", long.encode() in data, data[-1500:])
+
+    def whys(*args):
+        r = run("redact", "part.pdf", *args, "-o", "part.out.pdf", "--force", "--json")
+        return {(e["why"], e["kind"], e["page"], tuple(round(v) for v in e["boxes"][0])) for e in json.loads(r.stdout)["look"] if e["why"].startswith("field")}
+    place = (60, top, 240, low)
+    check("fields in the outcome: grazed", whys("--area", f"1:55,{low - 2},240,{low + 12}") == {("field_grazed", "error", 1, place)}, whys("--area", f"1:55,{low - 2},240,{low + 12}"))
+    check("fields in the outcome: beyond the edge", whys("--text", "tenant") == {("field_beyond", "warning", 1, place)}, whys("--text", "tenant"))
+    check("fields in the outcome: emptied", whys("--area", f"1:60,{top},100,{low}") == {("field_emptied", "warning", 1, place)}, whys("--area", f"1:60,{top},100,{low}"))
+    # several lines: what is seen outside the box stays, by whole words, the same in value and drawing
+    lines = ["The first line.", "Perla Kwelmora has it.", "The stairs are clean."]
+    several = "/FT/Tx/T(t)/Ff 4096/DV(Perla Kwelmora)"
+    text = "\\n".join(lines)
+    row = 792 - 675 + 17 + 14
+
+    def value(data):
+        return " ".join(re.findall(rb"/V ?\(((?:[^()\\]|\\.)*)\)", data)[0].decode("latin1").replace("\\n", " ").replace("\\r", " ").split())
+    for how, area, left in (("a line", f"1:58,{row - 9},242,{row + 3}", "The first line. The stairs are clean."), ("a part of a word", f"1:58,{row - 9},66,{row + 3}", "The first line. Kwelmora has it. The stairs are clean."), ("all of it", "1:58,110,242,200", "")):
+        field(text, lines, 75, several)
+        data = kept(f"a box over several lines, {how}", "--area", area)
+        drawn = " ".join(run("text", "part.out.pdf").stdout.decode().replace("Name of the tenant:", "").split())
+        got = value(data) if b"/V" in data else ""
+        check(f"a box over several lines, {how}: value and drawing say the same", got == left == drawn, (got, drawn))
+        check(f"a box over several lines, {how}: the default goes", b"/DV" not in data, data[-800:])
+    for how, other in (("another text", ["The first line.", "Perla Kwelmora had it.", "The stairs are clean."]), ("the lines in another order", [lines[1], lines[0], lines[2]]), ("a part of it", lines[:2])):
+        field(text, other, 75, several)
+        data = kept(f"a box over several lines, the drawing says {how}", "--area", f"1:58,{row - 9},242,{row + 3}")
+        check(f"a box over several lines, the drawing says {how}: all goes", not any(w in data for w in (b"Kwelmora", b"stairs", b"first")), data[-800:])
+    # a field with several lines of which the last are below its edge
+    field(text + "\\nand a word of Zorina", lines + ["and a word of Zorina"], 45, several)
+    data = kept("several lines, one below the edge", "--area", f"1:58,{792 - 645 + 17 - 9},242,{792 - 645 + 17 + 3}")
+    check("several lines, one below the edge: it goes", b"Zorina" not in data and b"first" not in data and b"stairs" in data, data[-800:])
+    # one field at two places: an area over one takes both drawings
+    m = page_doc("BT /H 11 Tf 60 740 Td (Name) Tj ET", more="/Annots[{a}{b}]", catalog="/AcroForm<</Fields[{f}]/DA(/H 12 Tf 0 g)/DR<</Font<</H {helv}>>>>>>")
+    m.add("f", "<</FT/Tx/T(t)/V(Perla Kwelmora)/DA(/H 12 Tf 0 g)/Kids[{a}{b}]>>")
+    for k, y in (("a", 600), ("b", 400)):
+        m.add(k, f"<</Type/Annot/Subtype/Widget/Parent {{f}}/F 4/Rect[60 {y} 240 {y + 24}]/AP<</N {{look}}>>>>")
+    m.add("look", "<</Type/XObject/Subtype/Form/BBox[0 0 180 24]/Resources<</Font<</H {helv}>>>>>>", b"BT /H 12 Tf 2 7 Td (Perla Kwelmora) Tj ET")
+    m.write("part.pdf")
+    for area in ("1:60,168,90,192", "1:60,368,90,392"):
+        data = kept(f"a field at two places, {area}", "--area", area)
+        check(f"a field at two places, {area}: both drawings go", b"Kwelmora" not in data and b"Perla" not in data, data[-800:])
     # the same for a note whose words stand on the page
     for value, look in ((long, [long]), (long, ["The key is with"])):
         top, low = field(value, look, note=True)
