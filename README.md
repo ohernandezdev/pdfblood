@@ -97,8 +97,14 @@ Notice Date,Effective,Received,Company,City,No. Of,Layoff/Closure
 $ pdfblood read warn-report.pdf --find 'Motorola|NetApp'
 <!-- warn-report.pdf, 16 pages -->
 <!-- page 3, lines with matches -->
+<!-- this table seems to go on from page 1; its first row there: -->
+| Notice Date | Effective | Received | Company | City | No. Of | Layoff/Closure |
+| --- | --- | --- | --- | --- | --- | --- |
 | 08/13/2015 | 10/23/2015 | 08/13/2015 | Motorola Mobility LLC | Sunnyvale | 213 | Layoff Permanent |
 <!-- page 14, lines with matches -->
+<!-- this table seems to go on from page 1; its first row there: -->
+| Notice Date | Effective | Received | Company | City | No. Of | Layoff/Closure |
+| --- | --- | --- | --- | --- | --- | --- |
 | 03/01/2016 | 04/30/2016 | 03/03/2016 | NetApp, Inc. | Sunnyvale | 376 | Layoff Permanent |
 
 <!-- next: pdfblood read warn-report.pdf --pages 3,14 -->

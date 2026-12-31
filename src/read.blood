@@ -11,6 +11,9 @@ namespace pdfblood
 /// tokens. The limit counts bytes because tokens follow them more closely than characters in scripts
 /// other than Latin.
 pub const DEFAULT_READ_BYTES: u64 = 25000
+/// Claude Code takes any status but 0 for a failure, and then keeps the first and the last 5,000 characters of what a command
+/// printed, standard error counted in: more than that would lose its middle just where something is missing already.
+const FAILED_READ_BYTES: u64 = 10000
 /// Room for the notes and some text.
 pub const LEAST_READ_BYTES: u64 = 1000
 /// What is held in memory when no limit is asked for; the rest gets a command, as with a limit.
@@ -26,6 +29,8 @@ const MAX_OUTLINE_ENTRIES: u64 = 50000
 const PAGE_LIST_BYTES: u64 = 200
 /// A match is shown with this much of its line on each side.
 const AROUND_MATCH: u64 = 120
+/// The head of a table over its rows with matches is cut here.
+const TABLE_HEAD_BYTES: u64 = 600
 /// Words compared one by one when no phrase is found: enough for a sentence, and it bounds the work.
 const MAX_SEARCH_WORDS: u64 = 20
 
@@ -57,6 +62,23 @@ priv struct ReadPage {
     notes: Vec<PageNote> = []
     problem: Option<PdfError> = Option.None
     changes: Changes = Changes {}
+}
+
+/// The first row of a table with the line under it, and the page where it stands.
+priv struct TableHead {
+    page: u64
+    row: Vec<u8>
+}
+
+/// How far back the first page of a table is looked for.
+const MOST_PAGES_BACK: u64 = 200
+
+/// What a search has learned about tables over several pages.
+priv struct Trail {
+    /// By page: 0 not asked yet, 1 its first table goes on from the last one of several on the page before, 2 from the only one
+    /// there, 3 it does not go on.
+    seen: Vec<u8>
+    heads: Vec<TableHead> = []
 }
 
 /// The run so far: what holds for the whole file.
@@ -741,6 +763,196 @@ priv fn push_match(mut out: Vec<u8>, page: u64, line: [u8], first: u64, end: u64
     to
 }
 
+/// The end of the line that starts at `from`, before its line break.
+priv fn row_end(text: [u8], from: u64) -> u64 {
+    let end = from
+    while end < text.len() && text[end] != '\n' {
+        end += 1
+    }
+    end
+}
+
+/// The tables in the Markdown of a page: where each starts and where its second line ends. Only a table has a line
+/// that starts with `|`: in text the sign is written `\|`.
+priv fn table_heads(text: [u8]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let inside = false
+    let i: u64 = 0
+    while i < text.len() {
+        let end = row_end(text, i)
+        let row = text[i] == '|'
+        if row && !inside && end < text.len() {
+            out.push((i, row_end(text, end + 1)))
+        }
+        inside = row
+        i = end + 1
+    }
+    out
+}
+
+/// Appends the head of a table, so that a row under it says what its cells are.
+priv fn push_head(mut out: Vec<u8>, head: [u8], from: Option<u64>) {
+    if from is .Some(page) {
+        push_text(mut out, note("this table seems to go on from page $page; its first row there:"))
+    }
+    let first = row_end(head, 0)
+    if first <= TABLE_HEAD_BYTES {
+        push_all(mut out, head)
+        out.push('\n')
+    } else {
+        push_all(mut out, head[0..whole_before(head, TABLE_HEAD_BYTES)])
+        push_text(mut out, "…\n")
+    }
+}
+
+/// The head over the first match in a table: that of the page, or of the page where the table began.
+priv fn push_head_of(mut out: Vec<u8>, page: u64, text: [u8], head: (u64, u64), began: Option<TableHead>) {
+    if out.len() == 0 {
+        push_text(mut out, note("page $page, lines with matches"))
+    } else {
+        out.push('\n')
+    }
+    if began is .Some(b) {
+        push_head(mut out, b.row.view_of(), .Some(b.page))
+    } else {
+        push_head(mut out, text[head.0..head.1], .None)
+    }
+}
+
+/// Whether the first table of a page has one of the words that are looked for.
+priv fn Search.in_first_table(s: Search, page: ReadPage) -> bool {
+    let text: [u8] = page.words()
+    let heads = table_heads(text)
+    if heads.len() == 0 {
+        return false
+    }
+    let end = heads[0].1
+    while end + 1 < text.len() && text[end + 1] == '|' {
+        end = row_end(text, end + 1)
+    }
+    let folded = fold(text[heads[0].0..end])
+    for phrase in s.phrases {
+        if place_of(folded.text.view_of(), phrase.view_of(), 0) is .Some(_) {
+            return true
+        }
+    }
+    for word in s.words {
+        if place_of(folded.text.view_of(), word.view_of(), 0) is .Some(_) {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether there are figures in a text, a year alone not counted: `2025` stands over a column as often as in it.
+priv fn has_figures(text: [u8]) -> bool {
+    let i: u64 = 0
+    while i < text.len() {
+        if !is_digit(text[i]) {
+            i += 1
+            continue
+        }
+        let from = i
+        while i < text.len() && is_digit(text[i]) {
+            i += 1
+        }
+        let year = i - from == 4 && ((text[from] == '1' && text[from + 1] == '9') || (text[from] == '2' && text[from + 1] == '0'))
+        if !year {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether the first row of a page's first table is one of figures, and so no head of its own.
+priv fn starts_with_figures(found: Tables) -> bool {
+    if found.tables.len() == 0 {
+        return false
+    }
+    let t: view Table = found.tables[0]
+    for c in 0..std.num.min(t.cols, t.cells.len()) {
+        let cell = t.cells[c]
+        let text: [u8] = found.text.view_of()
+        if cell.present && has_figures(text[cell.at..cell.at + cell.len]) {
+            return true
+        }
+    }
+    false
+}
+
+/// The cells of a table row in Markdown: how many, a sign written `\|` not counted.
+priv fn row_cells(row: [u8]) -> u64 {
+    let n: u64 = 0
+    for i in 0..row.len() {
+        if row[i] == '|' && (i == 0 || row[i - 1] != '\\') {
+            n += 1
+        }
+    }
+    n
+}
+
+/// The tables of a page as `tables` finds them, and the page.
+priv fn tables_of(mut doc: Document, mut store: FontStore, tree: PageTree, number: u64, o: Options) -> (PageContent, Tables) {
+    let page = read_page(mut doc, mut store, tree.pages[number - 1])
+    weigh_page(mut doc, mut page)
+    let found = Tables {}
+    if page.failed is .None {
+        let outcome = try find_tables(page, .None, o.tables, page.geometry.box, o.rules)
+        if outcome is .Ok(tables) {
+            found = tables.clone()
+        }
+    }
+    (move page, move found)
+}
+
+/// The head of the first table of a page when that table began on an earlier one. That the columns lie in the same places
+/// is not enough here, as a wrong head is worse than none: each page has to start with a row of figures, and the head
+/// has none. Those pages are read again, once for
+/// the whole search: few pages have a match in such a table.
+priv fn head_before(mut doc: Document, mut store: FontStore, tree: PageTree, mut places: Places, number: u64, profile: Profile, o: Options, mut trail: Trail) -> Option<TableHead> {
+    let at = number
+    let steps: u64 = 0
+    while at > 1 {
+        if trail.seen[at] == 0 {
+            let here = tables_of(mut doc, mut store, tree, at, o)
+            let before = tables_of(mut doc, mut store, tree, at - 1, o)
+            let goes_on = tail_table(before.0, before.1, at - 1) is .Some(t) && starts_with_figures(here.1) && continues_table(here.0, here.1, t, at)
+            // a page with another table under the first one ends the way back: the later one is what goes on
+            trail.seen[at] = if !goes_on { 3 } else if before.1.tables.len() == 1 { 2 } else { 1 }
+        }
+        let kind = trail.seen[at]
+        if kind == 3 {
+            break
+        }
+        at -= 1
+        steps += 1
+        if kind == 1 {
+            break
+        }
+        if steps == MOST_PAGES_BACK {
+            return .None
+        }
+    }
+    if at == number {
+        return .None
+    }
+    for h in trail.heads {
+        if h.page == at {
+            return .Some(h.clone())
+        }
+    }
+    let first = read_one(mut doc, mut store, tree, mut places, at - 1, profile, o, false)
+    let text: [u8] = first.words()
+    let heads = table_heads(text)
+    if heads.len() == 0 {
+        return .None
+    }
+    let last = heads[heads.len() - 1]
+    let head = TableHead { page: at, row: text[last.0..last.1].to_vec() }
+    trail.heads.push(head.clone())
+    .Some(head)
+}
+
 /// Looks for the phrases in what was left out of a page.
 priv fn Search.left_out(mut s: Search, page: ReadPage, number: u64) {
     if page.left_out.len() == 0 {
@@ -761,10 +973,15 @@ priv fn Search.left_out(mut s: Search, page: ReadPage, number: u64) {
     }
 }
 
-/// Looks for the matches in one page.
-priv fn Search.page(mut s: Search, page: ReadPage, number: u64) {
+/// Looks for the matches in one page. `began` is the head of its first table when that one goes on from an earlier page.
+priv fn Search.page(mut s: Search, page: ReadPage, number: u64, began: Option<TableHead>) {
     s.left_out(page, number)
     let text: [u8] = page.words()
+    let heads = table_heads(text)
+    let table: u64 = 0
+    // the tables whose heads stand over their matches already, by number from 1
+    let exact_head: u64 = 0
+    let loose_head: u64 = 0
     let exact = PageMatches { page: number, count: 0, lines: [] }
     let loose = PageMatches { page: number, count: 0, lines: [] }
     let here: Vec<bool> = Vec.filled(s.phrases.len(), false)
@@ -775,6 +992,12 @@ priv fn Search.page(mut s: Search, page: ReadPage, number: u64) {
             end += 1
         }
         let line = text[i..end]
+        while table < heads.len() && heads[table].0 <= i {
+            table += 1
+        }
+        let row = table > 0 && i < end && text[i] == '|'
+        // the first row is no head when the table began on another page
+        let headed = row && (heads[table - 1].0 < i || (table == 1 && began is .Some(_)))
         i = end + 1
         let folded = fold(line)
         let at: u64 = 0
@@ -802,6 +1025,10 @@ priv fn Search.page(mut s: Search, page: ReadPage, number: u64) {
             }
             known = true
             let .Some(found) = first else { break }
+            if headed && exact_head != table {
+                push_head_of(mut exact.lines, number, text, heads[table - 1], if table == 1 { began } else { .None })
+                exact_head = table
+            }
             let shown = push_match(mut exact.lines, number, line, folded.from[found.0].to_u64(), folded.from[found.1].to_u64())
             exact.count += 1
             // other matches in what is shown for this one are not repeated
@@ -831,6 +1058,11 @@ priv fn Search.page(mut s: Search, page: ReadPage, number: u64) {
             s.most = count
             s.loose = Matches {}
             loose = PageMatches { page: number, count: 0, lines: [] }
+            loose_head = 0
+        }
+        if headed && loose_head != table {
+            push_head_of(mut loose.lines, number, text, heads[table - 1], if table == 1 { began } else { .None })
+            loose_head = table
         }
         // words far apart in a long paragraph: its first part is shown
         let last = std.num.min(to, from + 3 * AROUND_MATCH)
@@ -841,7 +1073,16 @@ priv fn Search.page(mut s: Search, page: ReadPage, number: u64) {
         return
     }
     let whole = PageBlock { page: number, text: [] }
-    push_page(mut whole.text, number, page)
+    if began is .Some(head) {
+        push_text(mut whole.text, page_mark(number, page))
+        whole.text.push('\n')
+        push_head(mut whole.text, head.row.view_of(), .Some(head.page))
+        whole.text.push('\n')
+        push_all(mut whole.text, page.text.view_of())
+        whole.text.push('\n')
+    } else {
+        push_page(mut whole.text, number, page)
+    }
     if exact.count > 0 {
         let score: u64 = 0
         for n in 0..here.len() {
@@ -947,7 +1188,7 @@ priv fn step_after(e: PdfError, input: Input, program: str, count: u64) -> Step 
         // what cmd, PowerShell and the bash of Git all have
         match e.code {
             .IoError => return Step.Try { command: "dir ${in_quotes(folder_of(raw) ?? ".")}" }
-            .Encrypted => return Step.Try { command: "set the environment variable PDFBLOOD_PASSWORD to the password, then run $program read $file" }
+            .Encrypted => return Step.Try { command: "$program read $file --password-file password.txt" }
             .BadPageRange | .LimitExceeded => ()
             // PowerShell takes `[a]` for a pattern
             _ => return Step.Try { command: "dir ${in_quotes(if file.contains("[") { folder_of(raw) ?? "." } else { file })}" }
@@ -955,7 +1196,7 @@ priv fn step_after(e: PdfError, input: Input, program: str, count: u64) -> Step 
     }
     match e.code {
         .IoError => Step.Try { command: "ls -la ${folder_of(raw) ?? "."}" }
-        .Encrypted => Step.Try { command: "PDFBLOOD_PASSWORD='the password' $program read $file" }
+        .Encrypted => Step.Try { command: "$program read $file --password-file password.txt" }
         .BadPageRange => Step.Next { args: "read $file --pages 1-$count" }
         .LimitExceeded => Step.Try { command: "qpdf $file --pages . 1-100 -- part.pdf" }
         _ => Step.Try { command: "file $file" }
@@ -1032,6 +1273,7 @@ pub fn run_read(input: Input, o: Options, password: Option<Vec<u8>>, program: st
     profile.drafts = []
     let searching = o.find.len() > 0
     let search = Search.new(o.find, limit)
+    let trail = Trail { seen: if searching { Vec.filled(count + 1, 0u8) } else { [] } }
     let whole_file = o.pages.len() == 0
     let blocks: Vec<PageBlock> = []
     let entries: Vec<OutlineEntry> = []
@@ -1064,7 +1306,20 @@ pub fn run_read(input: Input, o: Options, password: Option<Vec<u8>>, program: st
             said.add(number, PageNote.error(e))
         }
         if searching {
-            search.page(page, number)
+            let began: Option<TableHead> = .None
+            if search.in_first_table(page) {
+                began = head_before(mut doc, mut store, tree, mut places, number, profile, o, mut trail)
+                let text: [u8] = page.words()
+                let own = table_heads(text)[0]
+                if began is .Some(b) {
+                    let row: [u8] = b.row.view_of()
+                    let head = row[0..row_end(row, 0)]
+                    if has_figures(head) || row_cells(head) != row_cells(text[own.0..row_end(text, own.0)]) {
+                        began = .None
+                    }
+                }
+            }
+            search.page(page, number, began)
             continue
         }
         if whole_file && entries.len() < MAX_OUTLINE_ENTRIES {
@@ -1100,17 +1355,26 @@ pub fn run_read(input: Input, o: Options, password: Option<Vec<u8>>, program: st
         error_line(mut chunk.err, job, e)
         r.notes.push(e.message.clone())
     }
-    let out: Vec<u8> = []
-    if searching {
-        r.found(o.find, search, mut out)
-    } else {
-        r.assemble(blocks, entries, complete, mut out)
-    }
-    chunk.out.push_bytes(out.view_of())
     if r.broken.len() > 0 {
         let step: Step = if r.render_hint(r.broken[0]) is .Some(command) { Step.Try { command } } else if input.stdin { Step.Try { command: "pdftoppm -r 150 -png FILE page" } } else { Step.Unsafe }
         chunk.err.push_str(step_line(step, program))
     }
+    let out: Vec<u8> = []
+    loop {
+        out.clear()
+        if searching {
+            r.found(o.find, search, mut out)
+        } else {
+            r.assemble(blocks, entries, complete, mut out)
+        }
+        // a line that says how the command ended comes with it
+        let beside = chunk.err.len() + 100
+        if status == 0 || o.limit_given || r.limit < limit || out.len() + beside <= FAILED_READ_BYTES {
+            break
+        }
+        r.limit = std.num.max(FAILED_READ_BYTES - std.num.min(beside, FAILED_READ_BYTES), 2 * LEAST_READ_BYTES)
+    }
+    chunk.out.push_bytes(out.view_of())
     state = write_chunk(chunk)
     status
 }

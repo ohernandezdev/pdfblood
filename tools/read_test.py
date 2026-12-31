@@ -101,6 +101,23 @@ def main() -> None:
     check("find offers the pages", "alpha37 line 29" in follow(next_commands(out)[0])[1], out)
     out = run("read", long, "--find", "line 4 of|alpha37 line 3 ", "--pages", "20-40")[1]
     check("the best page whole, lines of the others", marks(out) == ["37"] and "page 36, lines" in out and "page 37, lines" not in out, out)
+    rows = "".join(f"<tr><td>{n:03}</td><td>2025-03-{n % 28 + 1:02}</td><td>2025-04-{n % 28 + 1:02}</td><td>{'Kiln' if n in (4, 99) else 'Tile'} {n}</td></tr>" for n in range(130))
+    page = "<title>t</title><style>@page { size: A5 } td, th { border: 1px solid; padding: 2px } thead { display: %s }</style>%s<table><thead><tr><th>No.</th><th>Sent</th><th>Due</th><th>What</th></tr></thead>%s</table>"
+    head = "| No. | Sent | Due | What |\n| --- | --- | --- | --- |\n"
+    for name, group, above in (("once", "table-row-group", ""), ("again", "table-header-group", ""), ("titled", "table-row-group", "<h2>The first list</h2><p>Some words.</p>")):
+        made = WORK / f"read-rows-{name}.pdf"
+        code, out, err = run("from-html", write("read-rows.html", (page % (group, above, rows)).encode()), "-o", str(made), "--force")
+        check(f"rows over pages, head {name}", code == 0, err)
+        out = run("read", str(made), "--find", "tile 9|kiln", "--max-bytes", "3000")[1]
+        check(f"the head stands over a match, {name}", re.search(re.escape(head) + r"\| 004 \|", out), out)
+        began = "<!-- this table seems to go on from page 1; its first row there: -->\n" if name != "again" else ""
+        check(f"and over one on a later page, {name}", (began + head) in out[out.index("| 004 |"):] and re.search(re.escape(began + head) + r"(\| 09\d .*\n)*\| 099 .*Kiln 99", out), out)
+        check(f"and once for a table on a page, {name}", out.count(head) == len(re.findall(r"^<!-- page \d+, lines", out, re.M)), out)
+    apart = WORK / "read-apart.pdf"
+    two_tables = "".join(f"<table style='break-after: page; width: 100%'><tr><th>{a}<th>{b}<th>2025<tr><td>{c}<td>Kiln<td>7.10<tr><td>{c}<td>Tile<td>8.20</table>" for a, b, c in (("Code", "Name", "A1"), ("Place", "Thing", "B2")))
+    run("from-html", write("read-apart.html", f"<title>t</title><style>td, th {{ border: 1px solid }}</style>{two_tables}".encode()), "-o", str(apart), "--force")
+    out = run("read", str(apart), "--find", "kiln")[1]
+    check("a table with a head of its own goes on from nowhere", "seems to go on" not in out and "| Place | Thing | 2025 |" in out, out)
     code, out, _ = run("read", long, "--find", "filler")
     check("find nothing", code == 0 and "no match" in out, out)
     code, out, _ = run("read", long, "--find", "line", "--max-bytes", "2000")
@@ -178,7 +195,7 @@ def main() -> None:
     failures = [
         (3, ["read", str(WORK / "missing.pdf")], "dir " if WINDOWS else "ls "),
         (4, ["read", junk], "dir " if WINDOWS else "file "),
-        (5, ["read", secret], "PDFBLOOD_PASSWORD" if WINDOWS else "PDFBLOOD_PASSWORD="),
+        (5, ["read", secret], "--password-file password.txt"),
         (2, ["read", two, "--pages", "9"], "--pages 1-2"),
         (2, ["read", two, "--pages", "x"], "--pages"),
         (2, ["read", str(WORK)], "pdfblood inspect "),
@@ -227,6 +244,21 @@ def main() -> None:
     code, out, err = run("read", bad)
     check("damaged page", code == 6 and "fine" in out and re.search(r"^<!-- page 2: .*could not be read", out, re.M) and re.search("^try: ", err, re.M) and "<!--" not in err, (code, out, err))
     check("damaged page when searching", run("read", bad, "--find", "zzz")[0] == 6, "find")
+    # an agent may keep 10,000 characters of a command that ends with another status than 0, and cut out the middle
+    hurt = write("read-hurt.pdf", document([tall(b"Hurt %d" % i, 34) for i in range(1, 60)]) + b"\n999 0 obj\n<< /A (cut")
+    code, out, err = run("read", hurt)
+    check("a long damaged file stays under what is kept", code == 6 and 5000 < len(out) and len(out) + len(err) < 10_000 and "<!-- page 1 -->" in out, (code, len(out), err))
+    seen, turns = [int(n) for n in re.findall(r"^<!-- page (\d+) -->", out, re.M)], 0
+    while next_commands(out) and turns < 60:
+        code, out, err = follow(next_commands(out)[-1])
+        check("and so does what follows", code == 6 and len(out) + len(err) < 10_000, (code, len(out), err))
+        seen += [int(n) for n in re.findall(r"^<!-- page (\d+) -->", out, re.M)]
+        turns += 1
+    check("and nothing is lost on the way", seen == list(range(1, 60)), seen)
+    code, out, err = run("read", hurt, "--max-bytes", "25000")
+    check("a limit that was asked for holds", code == 6 and len(out) > 15_000, (code, len(out)))
+    code, out, err = run("read", hurt, "--find", "line")
+    check("a search in it stays under it too", code == 6 and len(out) + len(err) < 10_000 and "not shown" in out, (code, len(out), err))
 
     data = pathlib.Path(long).read_bytes()
     p = subprocess.run([BIN, "read", "-"], input=data, capture_output=True, timeout=30)

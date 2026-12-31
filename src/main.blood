@@ -96,6 +96,14 @@ priv fn only_once(program: str) -> u8 needs { std.sys.Stdio } {
 /// does, so the pool for them is made in here and the caller hands in what has none.
 priv fn run_command(args: Vec<std.bytes.Bytes>, words: Vec<std.bytes.Bytes>, due: Due, taken: Option<Taken>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Signals, std.sys.Tty, std.sys.Random, std.sys.Clock, std.tasks.Tasks, Processes } {
     let first = std.text.from_utf8_lossy(args[0].view_of())
+    if first == "help" && args.len() == 2 {
+        // `pdfblood help read`
+        let words_after: Vec<std.bytes.Bytes> = [args[1].clone(), std.bytes.Bytes.from_vec(b"--help".to_vec())]
+        let known = std.text.from_utf8_lossy(args[1].view_of())
+        if is_html_command(known) || edit_command(known) is .Some(_) || command_of(known) is .Some(_) {
+            return run_command(words_after, words, due, taken)
+        }
+    }
     if first == "--help" || first == "-h" || first == "help" {
         return print_line(printed_help(USAGE))
     }
@@ -114,7 +122,7 @@ priv fn run_command(args: Vec<std.bytes.Bytes>, words: Vec<std.bytes.Bytes>, due
             }
         }
     }
-    let own_help: Option<str> = if is_html_command(first) { .Some(HTML_HELP) } else if edit_command(first) is .Some(command) { .Some(edit_help(command)) } else { .None }
+    let own_help: Option<str> = if is_html_command(first) { .Some(HTML_HELP) } else if edit_command(first) is .Some(command) { .Some(edit_help(command)) } else if command_of(first) is .Some(_) { .Some(reading_help(first)) } else { .None }
     if args.len() > 1 && same_bytes(args[1].view_of(), "-h") && own_help is .Some(text) {
         return print_line(printed_help(text))
     }
@@ -205,7 +213,19 @@ priv fn run_command(args: Vec<std.bytes.Bytes>, words: Vec<std.bytes.Bytes>, due
             return exit_status(e.code)
         }
     }
-    let password = given_password()
+    let password: Option<Vec<u8>> = .None
+    if o.password_file.len() > 0 {
+        match (try password_in(o.password_file, EDIT_DECRYPT)) {
+            .Ok(word) => password = .Some(move word)
+            .Err(e) => {
+                e.step = .Some(Step.Try { command: "pdfblood $first FILE --password-file password.txt" })
+                say_failure(e, program)
+                return exit_status(e.code)
+            }
+        }
+    } else {
+        password = given_password()
+    }
     let inputs = if taken is .Some(t) { t.inputs.clone() } else { gather_inputs(o.files, o.recursive) }
     if o.pii.piped > 1 && !(due is .Parts { .. }) {
         return only_once(program)

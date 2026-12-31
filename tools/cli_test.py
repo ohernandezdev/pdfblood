@@ -748,6 +748,11 @@ def commands() -> None:
     grid = write("grid.pdf", document([GRID]))
     code, out, _ = run("tables", grid, "--json")
     check("tables json", json.loads(out)["pages"][0]["tables"] == [[['a, "b"', "c"], ["d", ""]]], out)
+    split = write("split.html", b"<title>t</title><table border=1><tr><th>a<th>b<tr><td>Oak<td>1,234.50<tr><td>Elm<td>7.10</table>")
+    run("from-html", split, "-o", str(WORK / "split.pdf"), "--force")
+    code, out, err = run("tables", str(WORK / "split.pdf"), "--csv")
+    check("a figure with a comma is told of", code == 0 and '"1,234.50"' in out and "note: page 1: figures with a comma" in err and "CSV reader" in err, (out, err))
+    check("and not without --csv", "comma" not in run("tables", str(WORK / "split.pdf"))[2] + run("tables", str(WORK / "split.pdf"), "--json")[2])
     code, out, _ = run("tables", grid, "--csv")
     check("tables csv", (code, out) == (0, '"a, ""b""",c\nd,\n'), out)
     # a row is a line, though a cell has several
@@ -797,6 +802,21 @@ def usage() -> None:
     for args in (["frobnicate", two], ["text"], ["text", two, "--nope"], ["text", two, "--csv"], ["tables", two, "--strategy", "magic"], ["inspect", two, "--crop", "0,0,1,1"], ["text", two, "--look"], ["text", two, "--compat", "nothing"], ["text", two, "--jobs", "0"]):
         code, out, err = run(*args)
         check(f"usage {args[0]} {args[2:]}", code == 2 and out == "" and "error[usage]" in err, (code, err))
+    # what people and agents type when they guess
+    for args, step in ((["search", "x", two], "pdfblood read FILE --find 'WORDS'"), (["extract", two], "pdfblood read FILE"), (["Extract_Text", two], "pdfblood read FILE"), (["fields", two], "pdfblood form FILE"),
+                       (["combine", two, two], "pdfblood merge A.pdf B.pdf -o out.pdf"), (["convert", "a.html"], "pdfblood from-html page.html -o out.pdf"), (["render", two], "pdftoppm -r 150 -png -f 1 -l 1 FILE page"),
+                       (["maerge", two], "pdfblood merge --help"), (["read", two, "--page", "2"], "pdfblood read FILE --pages 1-3"), (["text", two, "--page=2"], "pdfblood text FILE --pages 1-3"),
+                       (["read", two, "--search=x"], "pdfblood read FILE --find 'WORDS'"), (["tables", two, "--format", "csv"], "pdfblood tables --csv FILE"), (["read", two, "--max-byte", "3000"], "pdfblood read FILE --max-bytes N")):
+        code, out, err = run(*args)
+        check(f"a guess is answered: {args[0]} {args[2:]}", code == 2 and out == "" and err.splitlines()[-1] == f"try: {step}", err)
+    code, out, err = run("text", two, "-o", "x.txt")
+    check("text has no -o", code == 2 and "standard output" in err and "&" not in err and err.splitlines()[-1].startswith("try: pdfblood text "), err)
+    general = run("--help")[1]
+    for command in ("read", "text", "words", "tables", "chars", "markdown", "links", "inspect", "info", "images", "attachments", "pii"):
+        code, out, err = run(command, "--help")
+        check(f"{command} has a help of its own", code == 0 and err == "" and out.startswith(f"usage: pdfblood {command} ") and len(out) < len(general) / 2 and "{" not in out and "--password-file" in out, out)
+        check(f"the same with help {command}", run("help", command)[1] == out)
+    check("the help of a command has its options only", "--csv" in run("tables", "--help")[1] and "--csv" not in run("text", "--help")[1] and "--find" in run("read", "--help")[1] and "--jobs" not in run("read", "--help")[1])
     code, _, err = run("text", two, "--pages", "9")
     check("page out of range", code == 2 and "error[bad_page_range]" in err, (code, err))
     code, _, err = run("text", str(WORK / "missing.pdf"))
@@ -848,6 +868,17 @@ def damage() -> None:
     secret = write("password.pdf", locked_document(b"open sesame"))
     code, out, err = run("text", secret)
     check("password needed", code == 5 and out == "" and "PDFBLOOD_PASSWORD" in err, (code, out, err))
+    word = write("word.txt", b"open sesame\nand more\n")
+    for command in ("text", "read", "words", "markdown", "tables", "links", "inspect", "info", "pii"):
+        first, second = run(command, secret, "--password-file", word), run(command, secret, password="open sesame")
+        check(f"{command} takes a password from a file", first == second and first[0] == 0, (first, second))
+    check("and written with =", run("text", secret, f"--password-file={word}")[0] == 0)
+    code, out, err = run("text", secret, "--password-file", write("wrong.txt", b"open barley\n"))
+    check("a wrong one from a file", code == 5 and out == "" and "does not open the document" in err and "barley" not in err, (code, out, err))
+    code, out, err = run("text", secret, "--password-file", str(WORK / "nowhere.txt"))
+    check("a file for it that is not there", code == 3 and out == "" and "nowhere.txt" in err, (code, out, err))
+    check("no password from standard input for a command that reads", run("text", secret, "--password-file", "-")[0] == 2)
+    check("nor from the command line, and it is not repeated", (told := run("text", secret, "--password=sesame"))[0] == 2 and "sesame" not in told[2] and "--password-file" in told[2], told)
     code, out, err = run("text", secret, password="wrong")
     check("wrong password", code == 5 and "does not open" in err, (code, out, err))
     check("right password", run("text", secret, password="open sesame") == (0, "opened\n", ""), run("text", secret, password="open sesame"))

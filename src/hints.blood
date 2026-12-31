@@ -1,0 +1,146 @@
+// What people and coding agents type when they guess, answered with the command that does it. An unknown word costs one more
+// exchange; the whole help costs a reader some 1,800 tokens.
+namespace pdfblood
+
+/// Words that are no command here, and what does the work. Longer forms come first where one holds another.
+const GUESSES: [(str, str); 21] = [
+    ("search find grep query lookup", "pdfblood read FILE --find 'WORDS'"),
+    ("extract extract-text get-text to-text totext pdftotext cat show open view print dump get summary summarize content contents parse", "pdfblood read FILE"),
+    ("to-markdown tomarkdown md to-md", "pdfblood markdown FILE"),
+    ("table extract-tables get-tables csv to-csv tocsv", "pdfblood tables --csv FILE"),
+    ("outline toc bookmarks headings", "pdfblood read FILE"),
+    ("meta metadata count pagecount page-count num-pages pdfinfo stat stats", "pdfblood info FILE"),
+    ("json to-json", "pdfblood markdown --json FILE"),
+    ("image picture pictures photos extract-images get-images pdfimages", "pdfblood images FILE -o DIR"),
+    ("urls uris hyperlinks annotations", "pdfblood links FILE"),
+    ("fields forms list-fields form-fields get-fields", "pdfblood form FILE"),
+    ("fill fill-form form-fill set-fields flatten", "pdfblood form FILE --set 'NAME=VALUE' -o out.pdf"),
+    ("combine join concat concatenate append cat-pages unite pdfunite", "pdfblood merge A.pdf B.pdf -o out.pdf"),
+    ("burst separate divide pdfseparate", "pdfblood split FILE -o DIR"),
+    ("extract-pages select select-pages reorder rearrange keep page range subset", "pdfblood pages FILE --keep 3,1-2 -o out.pdf"),
+    ("delete delete-pages remove remove-pages drop", "pdfblood pages FILE --drop 2 -o out.pdf"),
+    ("turn rotate-pages", "pdfblood rotate FILE --by 90 --pages 2 -o out.pdf"),
+    ("html html2pdf html-to-pdf fromhtml from_html to-pdf topdf create make generate new convert", "pdfblood from-html page.html -o out.pdf"),
+    ("shrink optimize optimise reduce smaller resize", "pdfblood compress FILE -o out.pdf"),
+    ("lock protect password set-password", "pdfblood encrypt FILE -o out.pdf --password-file password.txt"),
+    ("unlock unprotect remove-password", "pdfblood decrypt FILE -o out.pdf --password-file password.txt"),
+    ("anonymize anonymise censor blackout mask remove-text", "pdfblood redact FILE --text-file names.txt -o out.pdf"),
+]
+
+/// Things that pdfblood does not do, and what does.
+const NOT_HERE: str = " render draw screenshot rasterize rasterise to-image to-images to-png topng png pdftoppm ocr recognize recognise "
+
+priv fn among(list: str, word: str) -> bool {
+    list.split(" ").contains(word)
+}
+
+/// The step for a word that is no command, if it can be told what was meant.
+pub fn guessed_command(name: str) -> Option<Step> {
+    let word = std.text.lower(name).replace("_", "-")
+    if among(NOT_HERE, word) {
+        return .Some(Step.Try { command: "pdftoppm -r 150 -png -f 1 -l 1 FILE page" })
+    }
+    for g in GUESSES {
+        if among(g.0, word) || among(g.0, name) {
+            return .Some(Step.Try { command: g.1.clone() })
+        }
+    }
+    // a slip of the finger
+    if word.len() >= 4 && word.len() <= 20 {
+        for c in help_table() {
+            if c.name != NO_COMMAND && letters_apart(word, c.name) <= 1 + word.len() / 7 {
+                return .Some(Step.Try { command: "pdfblood ${c.name} --help" })
+            }
+        }
+    }
+    .None
+}
+
+/// Whether pdfblood does not draw pages nor recognise letters, which is what the word asks for.
+pub fn is_not_here(name: str) -> bool {
+    among(NOT_HERE, std.text.lower(name).replace("_", "-"))
+}
+
+/// What a command that reads calls an option that somebody named in another way.
+pub fn guessed_option(command: str, arg: str) -> Option<str> {
+    let equal = arg.find("=") ?? arg.len()
+    let word = arg[..equal].clone()
+    let form: str = if among("--page -p --page-range --range --pages-range -pages -f -l --first --last", word) {
+        "$command FILE --pages 1-3"
+    } else if among("--search --grep --query --filter --match --pattern --keyword --keywords --words -q -s -e", word) {
+        "read FILE --find 'WORDS'"
+    } else if among("--markdown --md", word) {
+        "markdown FILE"
+    } else if among("--tables --table", word) {
+        "tables --csv FILE"
+    } else if among("--password --pass --pw -P -upw --user-password", word) {
+        "$command FILE --password-file password.txt"
+    } else if among("--limit --max-chars --max-tokens --max-length --max", word) {
+        "read FILE --max-bytes 10000"
+    } else if among("--format --output-format -t --type --to", word) {
+        if command == "tables" { "tables --csv FILE" } else { "$command --json FILE" }
+    } else if among("--file --input -i --in", word) {
+        "$command FILE"
+    } else if among("-r --recurse", word) {
+        "$command --recursive DIR"
+    } else {
+        ""
+    }
+    if form.len() > 0 {
+        return .Some("pdfblood $form")
+    }
+    if word.len() >= 5 {
+        for c in help_table() {
+            if c.name == command {
+                for o in c.options {
+                    for n in o.names {
+                        if letters_apart(word, n) <= 2 {
+                            return .Some("pdfblood $command FILE $n${if o.value.len() > 0 { " ${o.value}" } else { "" }}")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// The help of one command that reads: its rows of the general help and no others.
+pub fn reading_help(command: str) -> str {
+    let out: str = ""
+    let about: str = ""
+    let in_commands = false
+    let in_options = false
+    let taken = false
+    let rows: str = ""
+    for line in USAGE.split("\n") {
+        if line.len() == 0 {
+            in_commands = false
+            in_options = false
+            taken = false
+        } else if line == "commands:" {
+            in_commands = true
+        } else if line.ends_with("options:") {
+            in_options = true
+        } else if in_commands && line.trim().starts_with("$command ") {
+            about = line.trim()[command.len()..].trim().clone()
+        } else if in_options {
+            if line.starts_with("   ") {
+                // a row goes on
+                if taken {
+                    rows.push("$line\n")
+                }
+            } else if option_row(line) is .Some(row) {
+                taken = !line.trim().starts_with("{") && row.whose != NO_COMMAND && is_for(row, command)
+                if taken {
+                    rows.push("$line\n")
+                }
+            }
+        }
+    }
+    let files: str = if command == "read" { "FILE" } else { "FILE..." }
+    out.push("usage: pdfblood $command $files [OPTIONS]\n\n$about\n\n")
+    out.push(rows)
+    out.push("\nFILE is a PDF${if command == "read" { "" } else { ", a directory of PDFs," }} or - for standard input. pdfblood --help has the other commands.\n")
+    printed_help(out)
+}
