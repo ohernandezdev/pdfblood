@@ -595,7 +595,7 @@ def found_table_cases() -> None:
     found("A45-spread", *[[["Item", "2023", "2024", "Change"], *([t, str(k + 7 * i), str(k + 9 * i), str(2 * i)] for i, t in enumerate(names))] for k, names in ((100, ("Wood", "Stone", "Glass", "Sand", "Clay", "Iron", "Wool", "Salt")), (500, ("Fees", "Fines", "Gifts", "Rents", "Loans", "Sales", "Tolls", "Dues")))])
     framed = [[["On 31 March", "2023", "2024", "2025"], *([t, *(f"{k + 1},{100 + 37 * i + 11 * c}" for c in range(3))] for i, t in enumerate(names))] for k, names in enumerate((("Money", "Goods", "Land", "Roads", "Boats", "Debts"), ("Fees", "Rents", "Wages", "Repairs", "Lamps", "Taxes")))]
     framed[1].append(["Money held at the end\nof the year, with all\nthat can be turned into\nmoney within a month", "3,100", "3,101", "3,102"])
-    # a list of contents in two columns is no table
+    # a list of contents in two columns is no table, and a list with dashes is none
     found("A46-framed-page", *framed, [["", "Outturn", "Estimate", "Change"], ["Wear of the houses", "595", "605", "10"], ["Other things", "102", "79", "23"], ["Rise in what is owed to us", "451", "400", "51"], ["Rise in what we owe", "568", "500", "68"], ["rise in what we lent", "335", "433", "98"], ["In all", "2051", "2017", "34"]],
           [["", "Staff", "Other", "Grants", "In all"], *([t, *(str(110 + 13 * i + 7 * c) for c in range(4))] for i, t in enumerate(("Central Department", "Supplies and stores", "Extra care housing", "Learning at home", "Mental health", "Roads", "The sum of them")))])
     # code in a frame, numbered titles, the boxes of a diagram, a grid of marks, the values over bars, prose and lists in frames, and a title that runs down beside lines
