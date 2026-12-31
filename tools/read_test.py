@@ -222,7 +222,7 @@ def main() -> None:
     out = run("read", scan, "--find", "rent")[1]
     check("no match names the pages that nobody read", "no match on the pages that can be read. pages 2-3 may have the words" in out, out)
     check("a search without such pages is as before", "no match; try other words" in run("read", two, "--find", "zzz")[1], run("read", two, "--find", "zzz"))
-    said = "a picture with no text or a few words over it: what it shows is not in the output"
+    said = "a picture with no text or a few words over it: what else it shows may be missing from the output"
     blank = write("read-blank.pdf", document([stream(b"")]))
     for command in (["text"], ["words"], ["markdown"], ["tables"], ["tables", "--csv"], ["text", "--json"], ["markdown", "--json"], ["words", "--jsonl"], ["text", "--layout"]):
         code, out, err = run(*command, scan)
@@ -233,7 +233,7 @@ def main() -> None:
     stamped = write("read-stamped.pdf", pdf([
         b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 400] >>",
         b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /I 5 0 R >> /Font << /F1 6 0 R >> >> >>",
-        stream(b"q 600 0 0 340 0 60 cm /I Do Q BT /F1 9 Tf 20 20 Td (Scanned with a telephone, page 7) Tj ET"), image, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]))
+        stream(b"q 600 0 0 340 0 60 cm /I Do Q BT /F1 9 Tf 20 20 Td (Downloaded from the archive of the harbour by a reader on 12 May 2025 at 10:41, for use in this house and in no other place, page 7) Tj ET"), image, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]))
     for command in ("text", "words", "markdown", "tables"):
         code, out, err = run(command, stamped)
         check(f"{command} names a scan with a stamp", code == 0 and err == f"pdfblood: note: page 1: {said}, look at the page itself\n", err)
