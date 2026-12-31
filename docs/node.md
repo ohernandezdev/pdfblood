@@ -82,7 +82,7 @@ All functions below take `password`, `signal`, `maxMemory`, `strict` and `onWarn
   until the call is over.
 - A path is read again when more is asked for. When there is another file by then, that is an error with the code `io_error`, and never a mixture of both.
 - A named pipe or a device is read once, up to `maxMemory` and at most 1 GB. A pipe waits until somebody writes, so give a path from a stranger a `signal`.
-- A long file, from 8 pages on, is read by up to 3 threads when its text or Markdown is asked for and it is given as a path: that is two to three times as fast and takes about half as much memory again.
+- A long file, from 8 pages on, is read by up to 3 threads when its text or Markdown is asked for and it is given as a path: that is two to three times as fast and takes up to 1.6 times the memory.
   `jobs: 1` keeps it to one thread. A file given as bytes, and a named pipe, are always read by one.
 
 ## Pages
