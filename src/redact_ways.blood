@@ -243,7 +243,7 @@ priv fn is_joined_to_letters(line: str, at: u64) -> bool {
     while from > 0 && (is_letter(line.byte(from - 1)) || line.byte(from - 1) >= 0x80) {
         from -= 1
     }
-    from < e && !is_in_list(std.text.lower(line[from..e]), NUMBER_LABELS) && !is_in_list(std.text.lower(line[from..e]), "mrn ssn dni nif nie nhc acct tel phone fax mobile cell sip")
+    from < e && !is_in_list(std.text.lower(line[from..e]), NUMBER_LABELS) && !is_in_list(std.text.lower(line[from..e]), SHORT_LABELS)
 }
 
 /// `44-17-22` for `MRN 44-17-22`.
@@ -252,6 +252,8 @@ priv fn number_behind_label(line: str) -> Vec<str> {
     let label = for b in std.bytes.of_str(line[..at]) { if is_letter(b) || b >= 0x80 { break true } } else { false }
     if label && figures_in(line[at..]) >= 6 && dates_of_line(line, true).len() == 0 { [line[at..].trim().clone()] } else { [] }
 }
+
+const SHORT_LABELS: str = "mrn ssn dni nif nie nhc acct tel phone fax mobile cell sip"
 
 /// Words before the number of a case, a file, a claim, a policy, an account or an invoice, in English and Spanish.
 const NUMBER_LABELS: str = "case cases docket file claim policy account acct invoice inv matter cause index ref reference record order permit loan member customer client patient chart caso causa expediente exp expte autos procedimiento siniestro reclamación reclamacion póliza poliza cuenta cta factura fact referencia registro historia pedido préstamo prestamo cliente paciente no nr num núm number número numero n nº id"
@@ -281,6 +283,61 @@ pub fn without_label(line: str) -> str {
     // the figures alone are read by `number_behind_label`
     let letters = for b in std.bytes.of_str(rest) { if is_letter(b) { break true } } else { false }
     if labels == 0 || !letters || rest.contains(" ") || rest.contains(",") || figures_in(rest) < 5 || rest.len() > 30 { "" } else { rest }
+}
+
+/// The words that a line has right before a number, as `Policy VX` in `Karen Vexmoor, Policy VX 0044172`, without those of a name and without `No.` where
+/// another word says more. Without its zeros such a number is `44172`, which is the postal code of others too.
+@inline(never)
+pub fn labels_before(line: str, figures: str, people: Vec<ListedName>) -> Vec<str> {
+    let parts = line.split(figures)
+    if parts.len() < 2 {
+        return []
+    }
+    let at = parts[0].len()
+    while at > 0 && line.byte(at - 1) == '0' {
+        at -= 1
+    }
+    let from = at
+    while from > 0 && line.byte(from - 1) != ',' && line.byte(from - 1) != ';' && line.byte(from - 1) != 9 {
+        from -= 1
+    }
+    let out: Vec<str> = []
+    let plain: Vec<str> = []
+    let words = words_without_signs(line[from..at])
+    for k in 0..words.len() {
+        let given = words[words.len() - 1 - k].clone()
+        let word: str = std.text.lower(given)
+        // `Karen Vexmoor, VX 0044172` can be read as somebody called VX
+        let label = is_in_list(word, NUMBER_LABELS) || is_in_list(word, SHORT_LABELS) || given.len() < 4 && is_capitals(given)
+        if figures_in(word) > 0 || !label && is_word_of_people(word, people) {
+            break
+        }
+        if is_in_list(word, COUNTING_WORDS) {
+            plain.push(word)
+        } else {
+            out.push(word)
+        }
+    }
+    if out.len() > 0 { out } else { plain }
+}
+
+/// Words that say only that a number comes.
+pub const COUNTING_WORDS: str = "no nr num núm number número numero n nº id"
+
+priv fn is_word_of_people(word: str, people: Vec<ListedName>) -> bool {
+    for p in people {
+        for name in [p.given.clone(), p.last.clone()] {
+            if words_without_signs(std.text.lower(name)).contains(word.clone()) {
+                return true
+            }
+        }
+        for name in p.middles {
+            if words_without_signs(std.text.lower(name)).contains(word.clone()) {
+                return true
+            }
+        }
+    }
+    false
 }
 
 /// The same number with and without zeros in front, and that of a case with both forms of the year. None of these is looked for within longer numbers.

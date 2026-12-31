@@ -3799,6 +3799,117 @@ def test_said():
     check("said: pii reads it", any(f["type"] == "ssn" and f["value"] == "512-44-7781" for f in finds), finds)
 
 
+def letters_along(text, place, copies=((0, 0),), size=10):
+    """Text drawn letter by letter without its blanks, each letter once for each of `copies`; `place` gives the point and the angle for a way along the line."""
+    out, way = [], 0
+    for c in text:
+        w = {"(": 0.333, ")": 0.333, "$": 0.556, "+": 0.584, "/": 0.278, ":": 0.278}[c] * size if c in "()$+/:" else helvetica(c, size)
+        x, y, a = place(way + w / 2)
+        x, y = x - w / 2 * math.cos(a), y - w / 2 * math.sin(a)
+        if c != " ":
+            shown = c.replace("(", "\\(").replace(")", "\\)")
+            out += [f"BT /H {size} Tf {math.cos(a):.5f} {math.sin(a):.5f} {-math.sin(a):.5f} {math.cos(a):.5f} {x + dx:.3f} {y + dy:.3f} Tm ({shown}) Tj ET" for dx, dy in copies]
+        way += w
+    return "\n".join(out) + "\n"
+
+
+def on_line(degrees, x=200, y=400):
+    a = math.radians(degrees)
+    return lambda way: (x + way * math.cos(a), y + way * math.sin(a), a)
+
+
+def on_circle(radius):
+    return lambda way: (306 - radius * math.cos(way / radius), 400 + radius * math.sin(way / radius), math.pi / 2 - way / radius)
+
+
+def letters_left(name):
+    pages = json.loads(run("chars", "--json", name).stdout)["pages"]
+    return "".join(sorted(c["text"] for p in pages for c in p["chars"] if c["text"].strip()))
+
+
+COPIES = {"halo": ((-0.6, 0), (0.6, 0), (0, -0.6), (0, 0.6), (0, 0)), "wide halo": ((-3, 0), (3, 0), (0, -3), (0, 3), (0, 0)), "halo without a middle": ((0.6, 0), (-0.6, 0)), "shadow": ((0, 0), (0.8, -0.8)),
+          "wide shadow": ((2, -2), (0, 0)), "same spot": ((0, 0), (0, 0)), "three times": ((0, 0), (0.3, 0), (0.6, 0))}
+
+
+def test_letters_drawn_again():
+    """`JJaannee`: each letter with its copies, for a halo, a shadow or a bold face. With a letter all of its copies go, and true double letters and figures stay."""
+    before, behind = "Room 11 of 100: Anna saw ", ", 1122 more"
+    for what, copies in COPIES.items():
+        for angle in (0, 20, 45, 90, -30):
+            for given, shown in (("Quillon Vexmoor", "Quillon Vexmoor"), ("219-09-9999", "219-09-9999"), ("03/14/1961", "March 14, 1961"), ("910-799-1411", "(910) 799-1411")):
+                page_doc(letters_along(before + shown + behind, on_line(angle), copies)).write("again.pdf")
+                redact(f"drawn again: {what}, {angle} degrees, {shown}", "again.pdf", "again.out.pdf", "--text", given)
+                left = letters_left("again.out.pdf")
+                check(f"drawn again: {what}, {angle} degrees, {shown}: letters", left == "".join(sorted((before + behind).replace(" ", "") * len(copies))), left)
+    for what in ("halo", "shadow", "same spot"):
+        page_doc(letters_along("Sent to Quillon Vexmoor and paid", on_circle(150), COPIES[what])).write("again.pdf")
+        redact(f"drawn again: {what}, on a circle", "again.pdf", "again.out.pdf", "--text", "Quillon Vexmoor")
+        left = letters_left("again.out.pdf")
+        check(f"drawn again: {what}, on a circle: letters", left == "".join(sorted("Senttoandpaid" * len(COPIES[what]))), left)
+    # only one word of it, or a whole string over the letters
+    for angle in (0, 30):
+        line = on_line(angle)
+        for word in ("Quillon ", "Vexmoor"):
+            first = letters_along("Quillon ", line, COPIES["shadow"] if word == "Quillon " else ((0, 0),))
+            page_doc(first + letters_along("Vexmoor", lambda way: line(way + helvetica("Quillon ", 10)), COPIES["shadow"] if word == "Vexmoor" else ((0, 0),))).write("again.pdf")
+            redact(f"drawn again: {word}, {angle} degrees", "again.pdf", "again.out.pdf", "--text", "Quillon Vexmoor")
+            check(f"drawn again: {word}, {angle} degrees: letters", letters_left("again.out.pdf") == "", letters_left("again.out.pdf"))
+    page_doc(letters_along("Quillon Vexmoor", on_line(0), COPIES["halo"]) + "BT /H 10 Tf 200 400 Td (Quillon Vexmoor) Tj ET").write("again.pdf")
+    redact("drawn again: a string over it", "again.pdf", "again.out.pdf", "--text", "Quillon Vexmoor")
+    check("drawn again: a string over it: letters", letters_left("again.out.pdf") == "", letters_left("again.out.pdf"))
+    # `pii` finds and `redact --from` takes the same
+    page_doc(letters_along("Dear Quillon Vexmoor here", on_line(20), COPIES["halo"])).write("one.pdf")
+    both_ways("drawn again: by a list", ["Quillon Vexmoor"], gone=("Quillon", "QQ"))
+    check("drawn again: by finds", letters_left("one.from.pdf") == "".join(sorted("Dearhere" * 5)), letters_left("one.from.pdf"))
+    # figures that are two each are no copies
+    for angle in (0, 5, 20, 45, 90):
+        for text in ("Nr 11223344 there", "Nr 11 22 33 44 there"):
+            page_doc(letters_along(text, on_line(angle))).write("again.pdf")
+            redact(f"drawn again: {text}, {angle} degrees", "again.pdf", "again.out.pdf", "--text", "1234")
+            check(f"drawn again: {text}, {angle} degrees: letters", letters_left("again.out.pdf") == "".join(sorted(text.replace(" ", ""))), letters_left("again.out.pdf"))
+
+
+def test_along_a_curve():
+    """Other writings of a line, letter by letter on circles and slanted lines: letters that stand level among turned ones belong to the same word."""
+    for kind, place in (("circle of 60", on_circle(60)), ("circle of 200", on_circle(200)), ("circle of 500", on_circle(500)), ("20 degrees", on_line(20)), ("90 degrees", on_line(90))):
+        for given, shown in (("12 Quay Street", "12 Quay St"), ("44172209", "44172209"), ("0044172", "44172"), ("1,250.00", "$1,250.00"), ("03/14/1961", "March 14, 1961"), ("910-799-1411", "+1 910 799 1411")):
+            page_doc(letters_along(f"Sent to {shown} and paid", place)).write("curve.pdf")
+            redact(f"along a {kind}: {shown}", "curve.pdf", "curve.out.pdf", "--text", given)
+            check(f"along a {kind}: {shown}: letters", letters_left("curve.out.pdf") == "".join(sorted("Senttoandpaid")), letters_left("curve.out.pdf"))
+
+
+def test_climbing_a_little():
+    """A line that leans by some degrees, word by word or letter by letter: the name is whole there, and nothing says that a longer one was."""
+    for tenths in range(40, 60, 2):
+        a = math.radians(tenths / 10)
+        for text in ("Dear Quillon Vexmoor and others", "Dear Jane Roe and others"):
+            for part in ("words", "letters"):
+                out, way = [], 0
+                for piece in (text.split(" ") if part == "words" else text):
+                    if piece != " ":
+                        out.append(f"BT /H 11 Tf {math.cos(a):.5f} {math.sin(a):.5f} {-math.sin(a):.5f} {math.cos(a):.5f} {100 + way * math.cos(a):.3f} {300 + way * math.sin(a):.3f} Tm ({piece}) Tj ET")
+                    way += helvetica(piece + (" " if part == "words" else ""), 11)
+                page_doc("\n".join(out)).write("climb.pdf")
+                name = text[5:-11]
+                redact(f"climbing by {tenths / 10} degrees, {part}, {name}", "climb.pdf", "climb.out.pdf", "--text", name)
+                check(f"climbing by {tenths / 10} degrees, {part}, {name}: letters", letters_left("climb.out.pdf") == "".join(sorted("Dearandothers")), letters_left("climb.out.pdf"))
+
+
+def test_zeros_behind_a_label():
+    """`44172` for `VX 0044172` is the postal code of others too: without its zeros a number with a label goes only behind that."""
+    for given, text, goes in (("Policy VX 0044172", "Columbus OH 44172 is near", ""), ("Claim No. 0044172", "Columbus OH 44172 is near", ""), ("Karen Vexmoor, Policy VX-0044172", "Columbus OH 44172 is near", ""),
+                              ("Karen Vexmoor, VX 0044172", "Columbus OH 44172 is near", ""), ("Karen Vexmoor, MRN 0044172", "Columbus OH 44172 is near", ""), ("Claim No. 0044172", "See Lot No. 44172 there", ""),
+                              ("Policy VX 0044172", "His VX 44172 there", "44172"), ("Policy VX 0044172", "His VX-44172 there", "44172"), ("Policy VX 0044172", "His VX44172 there", "44172"), ("Policy VX 0044172", "His Policy No. 44172 there", "44172"),
+                              ("Policy VX 0044172", "Only 0044172 there", "0044172"), ("Karen Vexmoor, MRN 0044172", "See MRN 44172 there", "44172"), ("0044172", "Columbus OH 44172 is near", "44172"),
+                              ("Karen Vexmoor, 0044172", "Columbus OH 44172 is near", "44172"), ("Policy VX 0044172\n0044172", "Columbus OH 44172 is near", "44172"), ("Policy VX 0044172\nClaim 0044172", "See Claim 44172 there", "44172")):
+        paper([(72, 700, 11, text)])
+        (WORK / "one.txt").write_text(given + "\n")
+        redact(f"zeros behind a label: {given!r}, {text}", "one.pdf", "one.out.pdf", "--text-file", "one.txt")
+        left = run("text", "one.out.pdf").stdout.decode()
+        plain = lambda s: "".join(c for c in s if c.isalnum())
+        check(f"zeros behind a label: {given!r}, {text}: text", plain(left) == plain(text.replace(goes, "") if goes else text), left)
+
+
 def test_lying():
     """A font that says other letters than it shows: the name is found by what its letters look like."""
     rest = "".join(f"BT /H 12 Tf 72 {680 - i * 12} Td (This is a line of the rest of the letter) Tj ET\n" for i in range(40))

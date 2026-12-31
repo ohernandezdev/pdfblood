@@ -253,8 +253,9 @@ const LOOKED_STRINGS: u64 = 400
 /// `11..250`. A copy is a whole string: it has the same letters in the same font, all shifted alike, by up to half a size, and ends
 /// where the other ends. Two figures or points alike prove nothing: in `11` and `...` they stand as close.
 pub fn mark_copies(chars: [Char], pool: [u8], mut skip: Vec<bool>) {
+    let pairs: Vec<(u32, u32)> = []
     if !mark_each(chars, pool, mut skip) {
-        mark_strings(chars, pool, mut skip)
+        mark_strings(chars, pool, mut skip, mut pairs)
         return
     }
     // a halo goes around each letter, and the whole string is drawn over it once more: of what is left the strings are looked at
@@ -267,7 +268,7 @@ pub fn mark_copies(chars: [Char], pool: [u8], mut skip: Vec<bool>) {
         }
     }
     let part: Vec<bool> = Vec.filled(few.len(), false)
-    mark_strings(few.view_of(), pool, mut part)
+    mark_strings(few.view_of(), pool, mut part, mut pairs)
     for k in 0..part.len() {
         if part[k] {
             skip[left[k].to_u64()] = true
@@ -299,8 +300,8 @@ priv fn mark_each(chars: [Char], pool: [u8], mut skip: Vec<bool>) -> bool {
     any
 }
 
-/// Marks the strings that repeat another one.
-priv fn mark_strings(chars: [Char], pool: [u8], mut skip: Vec<bool>) {
+/// Marks the strings that repeat another one. `pairs` gets each of their letters behind the same one of the other.
+pub fn mark_strings(chars: [Char], pool: [u8], mut skip: Vec<bool>, mut pairs: Vec<(u32, u32)>) {
     // where strings and words begin: a copy can be of a whole line, or word by word; by the height at which they stand, the newest
     // first, with the one before it in the same row. 0 ends a row
     let starts: Vec<(u32, u32, f64, f64)> = [(0, 0, 0.0, 0.0)]
@@ -346,6 +347,9 @@ priv fn mark_strings(chars: [Char], pool: [u8], mut skip: Vec<bool>) {
             let longer = first + length == j && next < n && drawn_on(chars[next - 1], chars[next]) && !is_blank(text_of(pool, chars[next])) && !is_blank(text_of(pool, chars[next - 1])) && std.f64.abs(chars[next].x0 - chars[next - 1].x1) < 0.1 * chars[j].size
             for m in (if longer { j - length } else { j })..(if longer { j } else { next }) {
                 skip[m] = true
+            }
+            for m in 0..length {
+                pairs.push(((first + m).to_u32(), (j + m).to_u32()))
             }
             copied = true
             j = next
@@ -930,13 +934,14 @@ priv fn find_curves(chars: [Char], skip: Vec<bool>) -> Vec<(u64, u64)> {
     out
 }
 
-/// The room between two slanted letters along their line or curve, in sizes; `.None` where the second does not go on with the first.
+/// The room between two letters along their line or curve, in sizes, where at least one of them is slanted: along a curve one can stand level.
+/// `.None` where the second does not go on with the first.
 @inline(never)
 pub fn slanted_gap(a: Char, b: Char) -> Option<f64> {
-    if a.direction != 4 || b.direction != 4 || a.tall == 0 || b.tall == 0 {
+    if a.direction != 4 && b.direction != 4 || a.direction == 4 && a.tall == 0 || b.direction == 4 && b.tall == 0 {
         return .None
     }
-    if !is_like_turned(a.turn, b.turn) {
+    if a.direction != b.direction || !is_like_turned(a.turn, b.turn) {
         // along a curve
         let (p, q) = (lone_letter(a) ?? return .None, lone_letter(b) ?? return .None)
         return if step_on_curve(p, q) is .Some(step) { .Some(step.0 / std.f64.max(q.3, 0.1)) } else { .None }
