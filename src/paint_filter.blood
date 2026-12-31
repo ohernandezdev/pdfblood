@@ -1,0 +1,477 @@
+// `filter`: other colours, less opacity, and shadows that follow what is painted.
+//
+// Colours are changed where they are written, so text stays text and lines stay lines. A picture keeps its data and gets a colour space
+// with a function that does the same. A shadow is its colour, painted through what throws it.
+namespace pdfblood.html
+
+/// One function of `filter`, applied in order.
+@derive(Copy)
+pub enum Filter {
+    /// Red, green and blue from 0 to 1, each a sum of the three and a fourth number, and kept between 0 and 1.
+    Tone { m: [f32; 12] }
+    Fade { by: f32 }
+    Shadow { x: f32, y: f32, blur: f32, color: u32 }
+}
+
+const MOST_FILTERS: u64 = 32
+
+/// Reads a list of functions into `styles.filters`: how many there are. An error of the outer kind is a wrong value, and one of the inner kind something we cannot paint.
+pub fn read_filters(css: Css, mut r: Span, z: Sizing, mut styles: Styles) -> Option<Option<u32>> {
+    let from = styles.filters.len()
+    if read_word_if(css, mut r, W_NONE) {
+        return .Some(.Some(0))
+    }
+    let known = true
+    while r.from < r.to {
+        let t = css.token(r.from)
+        if t.kind == .Url || t.kind == .Function && t.word == W_URL {
+            // a filter of an SVG
+            r.from = css.solid(css.skip(r.from, r.to), r.to)
+            known = false
+            continue
+        }
+        if t.kind != .Function || styles.filters.len() - from >= MOST_FILTERS {
+            return .None
+        }
+        let name = css.name(t)
+        let inside = read_inside(css, mut r)
+        if same_letters(name, "drop-shadow") {
+            styles.filters.push(read_drop_shadow(css, mut inside, z)?)
+        } else if same_letters(name, "blur") {
+            let by = if inside.from < inside.to { read_length(css, mut inside, z, false)? } else { 0.0 }
+            if by < 0.0 {
+                return .None
+            }
+            known = known && by == 0.0
+        } else if same_letters(name, "hue-rotate") {
+            let turn = if inside.from < inside.to { read_angle(css, mut inside, z)? } else { 0.0 }
+            styles.filters.push(Filter.Tone { m: turned_hue(turn) })
+        } else {
+            let v: f32 = 1.0
+            if inside.from < inside.to {
+                let a = read_amount(css, mut inside, z)?
+                v = if a.kind == .Number { a.px } else if a.percent && a.steps.len() == 0 && a.px == 0.0 { a.part } else { return .None }
+            }
+            if v < 0.0 {
+                return .None
+            }
+            let some = std.f32.min(v, 1.0)
+            if same_letters(name, "opacity") {
+                styles.filters.push(Filter.Fade { by: some })
+            } else {
+                styles.filters.push(Filter.Tone { m: if same_letters(name, "grayscale") {
+                    saturated(1.0 - some, true)
+                } else if same_letters(name, "saturate") {
+                    saturated(v, false)
+                } else if same_letters(name, "sepia") {
+                    sepia(1.0 - some)
+                } else if same_letters(name, "brightness") {
+                    each(v, 0.0)
+                } else if same_letters(name, "contrast") {
+                    each(v, 0.5 - 0.5 * v)
+                } else if same_letters(name, "invert") {
+                    each(1.0 - 2.0 * some, some)
+                } else {
+                    return .None
+                } })
+            }
+        }
+        if inside.from < inside.to {
+            return .None
+        }
+    }
+    let count = styles.filters.len() - from
+    if known { if count > 0 { .Some(.Some(count.to_u32())) } else { .Some(.Some(0)) } } else { .Some(.None) }
+}
+
+/// A colour before or behind two or three lengths.
+priv fn read_drop_shadow(css: Css, mut r: Span, z: Sizing) -> Option<Filter> {
+    let color: Option<u32> = .None
+    if !starts_length(css, r) {
+        color = .Some(read_color(css, mut r, z)?)
+    }
+    let x = read_length(css, mut r, z, false)?
+    let y = read_length(css, mut r, z, false)?
+    let blur: f32 = 0.0
+    if r.from < r.to && starts_length(css, r) {
+        blur = read_length(css, mut r, z, false)?
+    }
+    if r.from < r.to && color.is_none() {
+        color = .Some(read_color(css, mut r, z)?)
+    }
+    if blur < 0.0 { .None } else { .Some(Filter.Shadow { x, y, blur, color: color ?? z.color }) }
+}
+
+priv fn starts_length(css: Css, r: Span) -> bool {
+    let t = css.token(r.from)
+    t.kind is .Number | .Dimension || t.kind == .Function && t.word is W_CALC | W_MIN | W_MAX | W_CLAMP
+}
+
+/// The same for the three channels.
+priv fn each(by: f32, more: f32) -> [f32; 12] {
+    [by, 0.0, 0.0, more, 0.0, by, 0.0, more, 0.0, 0.0, by, more]
+}
+
+/// The numbers of the Filter Effects standard, which writes those of a grey out to one place more.
+priv fn saturated(s: f32, gray: bool) -> [f32; 12] {
+    let r: f32 = if gray { 0.2126 } else { 0.213 }
+    let g: f32 = if gray { 0.7152 } else { 0.715 }
+    let b: f32 = if gray { 0.0722 } else { 0.072 }
+    [r + (1.0 - r) * s, g - g * s, b - b * s, 0.0, r - r * s, g + (1.0 - g) * s, b - b * s, 0.0, r - r * s, g - g * s, b + (1.0 - b) * s, 0.0]
+}
+
+priv fn sepia(s: f32) -> [f32; 12] {
+    [0.393 + 0.607 * s, 0.769 - 0.769 * s, 0.189 - 0.189 * s, 0.0, 0.349 - 0.349 * s, 0.686 + 0.314 * s, 0.168 - 0.168 * s, 0.0, 0.272 - 0.272 * s, 0.534 - 0.534 * s, 0.131 + 0.869 * s, 0.0]
+}
+
+priv fn turned_hue(degrees: f32) -> [f32; 12] {
+    let c = std.f32.cos(degrees * 0.017453292)
+    let s = std.f32.sin(degrees * 0.017453292)
+    [0.213 + c * 0.787 - s * 0.213, 0.715 - c * 0.715 - s * 0.715, 0.072 - c * 0.072 + s * 0.928, 0.0,
+        0.213 - c * 0.213 + s * 0.143, 0.715 + c * 0.285 + s * 0.140, 0.072 - c * 0.072 - s * 0.283, 0.0,
+        0.213 - c * 0.213 - s * 0.787, 0.715 - c * 0.715 + s * 0.715, 0.072 + c * 0.928 + s * 0.072, 0.0]
+}
+
+/// A colour after some changes.
+pub fn tone_color(tones: [[f32; 12]], color: u32) -> u32 {
+    if tones.len() == 0 {
+        return color
+    }
+    let c: [f32; 3] = [(color >> 24).to_f32() / 255.0, ((color >> 16) & 255).to_f32() / 255.0, ((color >> 8) & 255).to_f32() / 255.0]
+    for m in tones {
+        let out: [f32; 3] = [0.0, 0.0, 0.0]
+        for i in 0u64..3 {
+            out[i] = std.f32.clamp(m[4 * i] * c[0] + m[4 * i + 1] * c[1] + m[4 * i + 2] * c[2] + m[4 * i + 3], 0.0, 1.0)
+        }
+        c = out
+    }
+    pack_color(c[0].to_f64(), c[1].to_f64(), c[2].to_f64(), 1.0) & 0xffffff00 | color & 255
+}
+
+/// A shadow that waits for what throws it to be painted.
+@derive(Copy)
+pub struct Thrown {
+    x: f32
+    y: f32
+    blur: f32
+    color: u32
+}
+
+/// Takes the filters of a layer into the painter: what they make of its opacity, and its shadows, the first one first.
+pub fn Painter.begin_filters(mut p: Painter, styles: Styles, g: GroundStyle, mut shadows: Vec<Thrown>) -> f32 {
+    let own: Vec<[f32; 12]> = []
+    let fade: f32 = 1.0
+    let all = styles.filters.view_of()[g.filters.to_u64()..(g.filters + g.filter_count).to_u64()]
+    for i in 0..all.len() {
+        match all[i] {
+            .Tone { m } => {
+                own.push(m)
+                // the shadows so far change as well
+                for k in 0..shadows.len() {
+                    shadows[k].color = tone_color([m], shadows[k].color)
+                }
+            }
+            .Fade { by } => fade *= by
+            .Shadow { x, y, blur, color } => shadows.push(Thrown { x, y, blur, color })
+        }
+    }
+    // what is around comes afterwards
+    for m in p.tones {
+        own.push(m)
+    }
+    p.tones = own
+    fade
+}
+
+/// Where the ink of the layer that item `at` begins is, or a little more. None when that is not known: something in it is turned, say.
+pub fn Painter.reach_of(p: Painter, styles: Styles, pages: Pages, at: u64) -> Option<Rect> {
+    let x0: f32 = 1.0e9
+    let y0: f32 = 1.0e9
+    let x1: f32 = -1.0e9
+    let y1: f32 = -1.0e9
+    let depth: u64 = 0
+    for k in at + 1..std.num.min(p.items_end, at + 1 + MOST_LOOKED_AT) {
+        let (r, by) = match pages.items[k] {
+            .End => {
+                if depth == 0 {
+                    return if x1 > x0 && y1 > y0 { .Some(Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }) } else { .Some(Rect {}) }
+                }
+                depth -= 1
+                continue
+            }
+            .Clip { .. } => {
+                depth += 1
+                continue
+            }
+            .Layer { style, .. } => {
+                let g = styles.ground(styles.list[style.to_u64()])
+                if g.transform_count > 0 || g.filter_count > 0 {
+                    return .None
+                }
+                depth += 1
+                continue
+            }
+            .Scale { .. } => return .None
+            .Link { .. } => continue
+            .Box { rect, style, .. } => (rect, around_box(styles, styles.list[style.to_u64()]))
+            .Ground { rect, .. } => (rect, 0.0f32)
+            .Image { rect, .. } => (rect, 0.0f32)
+            .Bullet { rect, .. } => (rect, 0.0f32)
+            .Svg { rect, node } => {
+                let st = styles.of(node)
+                if st.overflow_x == .Visible || st.overflow_y == .Visible {
+                    return .None
+                }
+                (rect, 0.0f32)
+            }
+            // a wavy line is wider than it says
+            .Line { x0: a, y0: b, x1: c, y1: d, width, .. } => (Rect { x: std.f32.min(a, c), y: std.f32.min(b, d), w: std.f32.abs(c - a), h: std.f32.abs(d - b) }, 4.0 * width)
+            .Text { x, y, run, from, to, .. } => {
+                let of = pages.runs[run.to_u64()]
+                let w: f32 = 0.0
+                for i in from.to_u64()..to.to_u64() {
+                    w += std.f32.abs(pages.glyphs[i].advance)
+                }
+                let t = styles.texts[of.text.to_u64()]
+                let far = t.stroke
+                for i in t.shadows.to_u64()..(t.shadows + t.shadow_count).to_u64() {
+                    far = std.f32.max(far, far_of(styles.shadows[i]))
+                }
+                // room for signs above and below, and for letters that lean out
+                (Rect { x, y: y - 1.5 * of.size, w, h: 2.0 * of.size }, of.size + far)
+            }
+        }
+        x0 = std.f32.min(x0, r.x - by)
+        y0 = std.f32.min(y0, r.y - by)
+        x1 = std.f32.max(x1, r.x + r.w + by)
+        y1 = std.f32.max(y1, r.y + r.h + by)
+    }
+    .None
+}
+
+/// Layers may stand one inside the other hundreds deep.
+const MOST_LOOKED_AT: u64 = 20_000
+
+priv fn far_of(s: Shadow) -> f32 {
+    std.f32.max(std.f32.abs(s.x), std.f32.abs(s.y)) + std.f32.max(s.spread, 0.0) + 1.5 * s.blur
+}
+
+/// How far outside of a box its shadows and its outline are.
+priv fn around_box(styles: Styles, st: Style) -> f32 {
+    let e = styles.edge(st)
+    let g = styles.ground(st)
+    let far: f32 = if e.outline_width > 0.0 { std.f32.max(e.outline_width + e.outline_offset, 0.0) } else { 0.0 }
+    for i in g.shadows.to_u64()..(g.shadows + g.shadow_count).to_u64() {
+        far = std.f32.max(far, far_of(styles.shadows[i]))
+    }
+    far
+}
+
+/// Paints the shadows of the group `form`, which itself goes on top of them. All of it is inside `reach`.
+pub fn Painter.throw_shadows(mut p: Painter, form: u32, shadows: Vec<Thrown>, opacity: f32, reach: Rect, mut notes: Notes) {
+    if shadows.len() == 0 || reach.w <= 0.0 {
+        return
+    }
+    // a viewer paints what is inside once more for each copy, and that has shadows of its own perhaps
+    let each = p.burden + 1.0
+    let near = grown(reach, 1.0)
+    let outer = std.mem.replace(mut p.ink, Ink {})
+    p.ink.name(.Object, form)
+    p.ink.word("Do")
+    let content = std.mem.take(mut p.ink.out)
+    let state = p.soft_mask_in(content, false, true, near)
+    p.ink = outer
+    let k = shadows.len()
+    while k > 0 {
+        k -= 1
+        let s = shadows[k]
+        let alpha = ((s.color & 255).to_f32() * std.f32.clamp(opacity, 0.0, 1.0) + 0.5).to_u32()
+        if alpha > 0 {
+            let soft = s.blur >= 0.25
+            let copies = if soft { copies_for(s.blur, alpha.to_f32() / 255.0) } else { 1 }
+            if each * copies.to_f32() > MOST_BURDEN {
+                p.say_lost(mut notes, "shadows inside of shadows inside of shadows are left out: a viewer would need too long for them")
+                continue
+            }
+            p.burden += each * copies.to_f32()
+            let through = if soft { p.blurred_mask(state, s.blur, copies, near) } else { state }
+            p.ink.save()
+            p.move_by(s.x, s.y)
+            p.ink.name(.State, through)
+            p.ink.word("gs")
+            p.fill_color((s.color & 0xffffff00) | std.num.min(alpha, 255))
+            p.ink.rectangle(if soft { grown(near, FARTHEST_COPY * s.blur) } else { near })
+            p.ink.word("f")
+            p.ink.restore()
+        }
+    }
+}
+
+/// Larger than any page.
+pub const ALL_OVER: Rect = Rect { x: -20000.0, y: -20000.0, w: 40000.0, h: 40000.0 }
+
+priv fn grown(r: Rect, by: f32) -> Rect {
+    let x0 = std.f32.max(r.x - by, ALL_OVER.x)
+    let y0 = std.f32.max(r.y - by, ALL_OVER.y)
+    Rect { x: x0, y: y0, w: std.f32.min(r.x + r.w + by, ALL_OVER.x + ALL_OVER.w) - x0, h: std.f32.min(r.y + r.h + by, ALL_OVER.y + ALL_OVER.h) - y0 }
+}
+
+pub fn put_area(mut out: Vec<u8>, r: Rect) {
+    pdfblood.put(mut out, "/BBox[")
+    for v in [r.x, r.y, r.x + r.w, r.y + r.h] {
+        put_short(mut out, v.to_f64(), 2)
+    }
+    pdfblood.put(mut out, "]")
+}
+
+/// Copies are laid out as the seeds of a sunflower, each turned by this angle against the one before: no two edges fall on one line, so no step shows.
+const SEED_TURN: f32 = 2.3999632
+const LEAST_COPIES: u64 = 24
+const MOST_COPIES: u64 = 96
+/// No copy is moved further than this, in standard deviations.
+const FARTHEST_COPY: f32 = 3.3
+
+/// So many times what throws a shadow may be painted for it, with all that is painted again inside of it. One soft shadow in another is well below.
+const MOST_BURDEN: f32 = 6000.0
+
+/// How many copies a soft shadow needs, a wide and dark one more than a faint one: more than there are shades, or places for them, help nobody.
+priv fn copies_for(sigma: f32, alpha: f32) -> u64 {
+    std.num.min(std.num.max(std.f32.min(8.0 * std.f32.min(sigma, 100.0), 255.0 * alpha).to_u64(), LEAST_COPIES), MOST_COPIES)
+}
+
+/// A mask that is the mean of copies of the mask `state`, moved a little each, as densely as a bell curve has it. The length in `drop-shadow` is the
+/// standard deviation.
+priv fn Painter.blurred_mask(mut p: Painter, state: u32, sigma: f32, count: u64, near: Rect) -> u32 {
+    let outer = std.mem.replace(mut p.ink, Ink {})
+    let all = grown(near, FARTHEST_COPY * sigma)
+    // white where something is, and black elsewhere, also when it has been moved
+    let wide = grown(all, FARTHEST_COPY * sigma)
+    p.ink.color(BLACK, "g", "rg")
+    p.ink.rectangle(wide)
+    p.ink.word("f")
+    p.ink.name(.State, state)
+    p.ink.word("gs")
+    p.ink.color(0xffff_ffff, "g", "rg")
+    p.ink.rectangle(near)
+    p.ink.word("f")
+    let content = std.mem.take(mut p.ink.out)
+    let one = p.form_in(content, true, wide)
+    p.ink = Ink {}
+    for i in 0..count {
+        let far = sigma * std.f32.sqrt(-2.0 * std.f32.ln(1.0 - (i.to_f32() + 0.5) / count.to_f32()))
+        let turn = i.to_f32() * SEED_TURN
+        p.ink.save()
+        // each covers a share of the ones before, so that in the end all count the same
+        p.alpha(1.0 / (i + 1).to_f32(), 1.0)
+        p.move_by(far * std.f32.cos(turn), far * std.f32.sin(turn))
+        p.ink.name(.Object, one)
+        p.ink.word("Do")
+        p.ink.restore()
+    }
+    let copies = std.mem.take(mut p.ink.out)
+    let mask = p.soft_mask_in(copies, true, false, all)
+    p.ink = outer
+    mask
+}
+
+priv fn Painter.move_by(mut p: Painter, x: f32, y: f32) {
+    p.ink.transform(pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: x.to_f64(), f: y.to_f64() })
+}
+
+/// The stops of a gradient under the filters in force. Where these cut colours off on the way there are more of them.
+pub fn Painter.toned_stops(p: Painter, stops: Vec<ColorStop>) -> Vec<ColorStop> {
+    if p.tones.len() == 0 {
+        return stops.clone()
+    }
+    let out: Vec<ColorStop> = []
+    for i in 0..stops.len() {
+        if i > 0 && stops[i].at - stops[i - 1].at >= 0.0001 {
+            p.split_toned(stops[i - 1], stops[i], 0, mut out)
+        }
+        out.push(ColorStop { at: stops[i].at, color: tone_color(p.tones.view_of(), stops[i].color) })
+    }
+    out
+}
+
+priv fn Painter.split_toned(p: Painter, a: ColorStop, b: ColorStop, depth: u64, mut out: Vec<ColorStop>) {
+    let t = p.tones.view_of()
+    let middle = ColorStop { at: (a.at + b.at) / 2.0, color: mixed(a.color, b.color, 0.5) }
+    let c = tone_color(t, middle.color)
+    if depth >= 6 || depth >= 2 && are_close(c, mixed(tone_color(t, a.color), tone_color(t, b.color), 0.5)) {
+        return
+    }
+    p.split_toned(a, middle, depth + 1, mut out)
+    out.push(ColorStop { at: middle.at, color: c })
+    p.split_toned(middle, b, depth + 1, mut out)
+}
+
+/// A number for the filters in force, 0 for none: what is written once and used again looks another way under others.
+pub fn Painter.tone_key(p: Painter) -> u64 {
+    let key: u64 = 0
+    for m in p.tones {
+        for v in m {
+            key = std.hash.mix64(key ^ v.to_bits().to_u64() ^ 0x9e37_79b9)
+        }
+    }
+    key
+}
+
+/// The colour space of a picture, `/DeviceRGB` or `/DeviceGray`, under the filters in force. Others stay as they are.
+pub fn Painter.toned_space(mut p: Painter, space: str) -> str {
+    let gray = space == "/DeviceGray"
+    if p.tones.len() == 0 || !gray && space != "/DeviceRGB" {
+        return space.clone()
+    }
+    let key = std.hash.mix64(p.tone_key() ^ if gray { 5 } else { 6 })
+    let num = p.shared.get(key) ?? 0
+    if num == 0 {
+        // a function for the calculator of PDF: the three stay below while the new three are made
+        let code: Vec<u8> = std.bytes.of_str(if gray { "{dup dup " } else { "{" }).view_of().to_vec()
+        for m in p.tones {
+            for i in 0u64..3 {
+                // red, green and blue lie this deep
+                let deep = i + 2
+                pdfblood.put(mut code, "$deep index")
+                put_short(mut code, m[4 * i].to_f64(), 6)
+                pdfblood.put(mut code, " mul $deep index")
+                put_short(mut code, m[4 * i + 1].to_f64(), 6)
+                pdfblood.put(mut code, " mul add ${deep - 1} index")
+                put_short(mut code, m[4 * i + 2].to_f64(), 6)
+                pdfblood.put(mut code, " mul add")
+                put_short(mut code, m[4 * i + 3].to_f64(), 6)
+                pdfblood.put(mut code, " add dup 0 lt{pop 0}if dup 1 gt{pop 1}if ")
+            }
+            pdfblood.put(mut code, "6 3 roll pop pop pop ")
+        }
+        pdfblood.put(mut code, "}")
+        let function = p.w.reserve()
+        let entries = std.bytes.of_str(if gray { "/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1]" } else { "/FunctionType 4/Domain[0 1 0 1 0 1]/Range[0 1 0 1 0 1]" })
+        p.w.add_stream(function, entries.view_of(), code.view_of())
+        num = p.w.reserve()
+        // names that no printer has an ink for, so that the function counts
+        let names = if gray { "/filtered.k" } else { "/filtered.r/filtered.g/filtered.b" }
+        let body = std.bytes.of_str("[/DeviceN[$names]/DeviceRGB $function 0 R")
+        if p.archive.is_on() {
+            // a file for archives says for every name how it looks alone
+            pdfblood.put(mut body, "<</Colorants<<")
+            let inks: [str; 3] = if gray { ["k", "", ""] } else { ["r", "g", "b"] }
+            let full: [str; 3] = if gray { ["1 1 1", "", ""] } else { ["1 0 0", "0 1 0", "0 0 1"] }
+            for i in 0u64..if gray { 1 } else { 3 } {
+                pdfblood.put(mut body, "/filtered.${inks[i]}[/Separation/filtered.${inks[i]}/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[${full[i]}]/N 1>>]")
+            }
+            pdfblood.put(mut body, ">>>>")
+        }
+        pdfblood.put(mut body, "]")
+        p.w.add(num, body)
+        p.shared.insert(key, num)
+    }
+    " $num 0 R"
+}
+
+test "filters" {
+    assert tone_color([saturated(0.0, true)], 0xff00_0080) == 0x3636_3680
+    assert tone_color([each(-1.0, 1.0)], 0x0000_00ff) == 0xffff_ffff
+    assert tone_color([each(0.5, 0.0), each(-1.0, 1.0)], 0xffff_ffff) == 0x8080_80ff
+    assert tone_color([turned_hue(0.0)], 0x1234_56ff) == 0x1234_56ff
+    assert tone_color([sepia(0.0)], 0xffff_ffff) == 0xffff_efff
+}

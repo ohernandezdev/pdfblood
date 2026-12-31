@@ -68,8 +68,9 @@ pub fn Painter.picture(mut p: Painter, images: Images, loader: Loader, mut fonts
     }
     let num: u32 = 0
     let known = false
+    let own = i ^ p.tone_key()
     for k in p.pictures {
-        if k.key == i {
+        if k.key == own {
             num = k.num
             known = true
         }
@@ -92,11 +93,14 @@ pub fn Painter.picture(mut p: Painter, images: Images, loader: Loader, mut fonts
             }
         } else if images.kinds[i] == .Jpeg {
             num = p.add_jpeg(d)
+            if p.tones.len() > 0 && jpeg_head(d) is .Some(h) && h.parts == 4 {
+                p.say(mut notes, "a picture in the colours of print (CMYK) stays as it is under a `filter`")
+            }
         }
         if num == 0 {
             notes.add(.Lost, "the picture ${loader.name(images.resources[i])} is damaged", "", 0)
         }
-        p.pictures.push(Pictured { key: i, num })
+        p.pictures.push(Pictured { key: own, num })
     }
     if num != 0 {
         p.alpha(1.0, 1.0)
@@ -107,7 +111,7 @@ pub fn Painter.picture(mut p: Painter, images: Images, loader: Loader, mut fonts
 /// A picture in SVG, as a form that is written once for each size.
 priv fn Painter.drawing(mut p: Painter, images: Images, loader: Loader, mut fonts: Fonts, image: u32, r: Rect, mut notes: Notes) needs { std.sys.Fs } {
     // apart from the numbers of the other pictures, which are small
-    let key = std.hash.mix64((image.to_u64() << 32) ^ std.hash.mix64((r.w.to_bits().to_u64() << 32) | r.h.to_bits().to_u64())) | (3u64 << 62)
+    let key = std.hash.mix64((image.to_u64() << 32) ^ std.hash.mix64((r.w.to_bits().to_u64() << 32) | r.h.to_bits().to_u64()) ^ p.tone_key()) | (3u64 << 62)
     let num: u32 = 0
     for k in p.pictures {
         if k.key == key {
@@ -194,7 +198,7 @@ pub fn Painter.add_jpeg(mut p: Painter, d: [u8]) -> u32 {
     if h.parts == 4 && p.archive.is_on() {
         return p.add_inks(d, h.adobe)
     }
-    let space = if h.parts == 1 { "/DeviceGray" } else if h.parts == 3 { "/DeviceRGB" } else { "/DeviceCMYK" }
+    let space = p.toned_space(if h.parts == 1 { "/DeviceGray" } else if h.parts == 3 { "/DeviceRGB" } else { "/DeviceCMYK" })
     let entries: Vec<u8> = []
     pdfblood.put(mut entries, "/Type/XObject/Subtype/Image/Width ${h.width}/Height ${h.height}/ColorSpace$space/BitsPerComponent 8/Filter/DCTDecode")
     if h.parts == 4 && h.adobe {
@@ -224,8 +228,9 @@ priv fn Painter.add_inks(mut p: Painter, d: [u8], turned: bool) -> u32 {
             colors.push(v)
         }
     }
+    let space = p.toned_space("/DeviceRGB")
     let num = p.w.reserve()
-    p.add_samples(num, std.bytes.of_str("/Type/XObject/Subtype/Image/Width ${s.width}/Height ${s.height}/ColorSpace/DeviceRGB/BitsPerComponent 8"), colors, 3 * s.width, 3)
+    p.add_samples(num, std.bytes.of_str("/Type/XObject/Subtype/Image/Width ${s.width}/Height ${s.height}/ColorSpace$space/BitsPerComponent 8"), colors, 3 * s.width, 3)
     num
 }
 
@@ -236,7 +241,7 @@ pub fn Painter.add_gif(mut p: Painter, d: [u8]) -> u32 {
     p.partial_png = f.partial
     let size = "/Type/XObject/Subtype/Image/Width ${h.width}/Height ${h.height}/BitsPerComponent 8"
     let entries: Vec<u8> = []
-    pdfblood.put(mut entries, "$size/ColorSpace[/Indexed/DeviceRGB ${f.palette.len() / 3 - 1}")
+    pdfblood.put(mut entries, "$size/ColorSpace[/Indexed${p.toned_space("/DeviceRGB")} ${f.palette.len() / 3 - 1}")
     pdfblood.put_string(mut entries, f.palette.view_of())
     pdfblood.put(mut entries, "]")
     if f.alpha.len() > 0 {
@@ -256,7 +261,7 @@ pub fn Painter.add_webp(mut p: Painter, d: [u8]) -> u32 {
     let .Some(f) = pdfblood.webp.read(d, h) else { return 0 }
     p.partial_png = f.partial
     let size = "/Type/XObject/Subtype/Image/Width ${f.width}/Height ${f.height}/BitsPerComponent 8"
-    let entries = std.bytes.of_str("$size/ColorSpace/DeviceRGB")
+    let entries = std.bytes.of_str("$size/ColorSpace${p.toned_space("/DeviceRGB")}")
     if f.alpha.len() > 0 {
         let mask = p.w.reserve()
         p.add_samples(mask, std.bytes.of_str("$size/ColorSpace/DeviceGray"), f.alpha, f.width.to_u64(), 1)
@@ -323,7 +328,7 @@ pub fn Painter.add_png(mut p: Painter, d: [u8]) -> u32 {
     pdfblood.put(mut entries, "/Type/XObject/Subtype/Image/Width ${h.width}/Height ${h.height}")
     let clear = h.color >= 4 || parts.clear.len() > 0
     if whole && !clear && !h.interlaced {
-        put_png_space(mut entries, h, parts.palette)
+        p.put_png_space(mut entries, h, parts.palette)
         pdfblood.put(mut entries, "/BitsPerComponent ${h.bits}/Filter/FlateDecode/DecodeParms<</Predictor 15/Colors $channels/BitsPerComponent ${h.bits}/Columns ${h.width}>>")
         let num = p.w.reserve()
         p.w.add_encoded(num, entries, parts.data)
@@ -335,7 +340,7 @@ pub fn Painter.add_png(mut p: Painter, d: [u8]) -> u32 {
     }
     let samples = if h.interlaced { unlace(raw, h, channels) } else { unfilter(raw, row, h.height.to_u64(), std.num.max(1, channels * h.bits.to_u64() / 8)) }
     if !clear {
-        put_png_space(mut entries, h, parts.palette)
+        p.put_png_space(mut entries, h, parts.palette)
         pdfblood.put(mut entries, "/BitsPerComponent ${h.bits}")
         let num = p.w.reserve()
         p.w.add_stream(num, entries, samples)
@@ -346,7 +351,7 @@ pub fn Painter.add_png(mut p: Painter, d: [u8]) -> u32 {
         if parts.clear.len() < 2 * channels {
             return 0
         }
-        put_png_space(mut entries, h, [])
+        p.put_png_space(mut entries, h, [])
         pdfblood.put(mut entries, "/BitsPerComponent ${h.bits}/Mask[")
         for c in 0..channels {
             let v = pdfblood.fonts.u16_at(parts.clear, 2 * c) & ((1u32 << h.bits) - 1)
@@ -370,7 +375,7 @@ pub fn Painter.add_png(mut p: Painter, d: [u8]) -> u32 {
                 alpha.push(if index.to_u64() < parts.clear.len() { parts.clear[index.to_u64()] } else { 255 })
             }
         }
-        put_png_space(mut entries, h, parts.palette)
+        p.put_png_space(mut entries, h, parts.palette)
         pdfblood.put(mut entries, "/BitsPerComponent ${h.bits}")
         colors = samples
     } else {
@@ -383,7 +388,7 @@ pub fn Painter.add_png(mut p: Painter, d: [u8]) -> u32 {
             }
             alpha.push(samples[i * size + (channels - 1) * step])
         }
-        pdfblood.put(mut entries, if channels == 4 { "/ColorSpace/DeviceRGB/BitsPerComponent 8" } else { "/ColorSpace/DeviceGray/BitsPerComponent 8" })
+        pdfblood.put(mut entries, "/ColorSpace${p.toned_space(if channels == 4 { "/DeviceRGB" } else { "/DeviceGray" })}/BitsPerComponent 8")
     }
     let seen = for a in alpha {
         if a != 255 {
@@ -424,14 +429,14 @@ pub fn Painter.add_samples(mut p: Painter, num: u32, entries: Vec<u8>, samples: 
     p.w.add_encoded(num, all, packed)
 }
 
-priv fn put_png_space(mut out: Vec<u8>, h: PngHead, palette: Vec<u8>) {
+priv fn Painter.put_png_space(mut p: Painter, mut out: Vec<u8>, h: PngHead, palette: Vec<u8>) {
     if h.color == 3 {
         let n = std.num.min(palette.len() / 3, 256)
-        pdfblood.put(mut out, "/ColorSpace[/Indexed/DeviceRGB ${n - 1}")
+        pdfblood.put(mut out, "/ColorSpace[/Indexed${p.toned_space("/DeviceRGB")} ${n - 1}")
         pdfblood.put_string(mut out, palette.view_of()[0..3 * n])
         pdfblood.put(mut out, "]")
     } else {
-        pdfblood.put(mut out, if h.color == 0 || h.color == 4 { "/ColorSpace/DeviceGray" } else { "/ColorSpace/DeviceRGB" })
+        pdfblood.put(mut out, "/ColorSpace${p.toned_space(if h.color == 0 || h.color == 4 { "/DeviceGray" } else { "/DeviceRGB" })}")
     }
 }
 

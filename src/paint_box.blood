@@ -694,7 +694,8 @@ priv const MOST_BLUR: f32 = 160.0
 priv const MOST_BLUR_BARE: f32 = 800.0
 
 /// Paints a shape with blurred edges, as a small picture of its opacity. `hollow` paints everything but the shape.
-pub fn Painter.blurred(mut p: Painter, shape: Rounded, blur: f32, color: u32, hollow: bool) {
+pub fn Painter.blurred(mut p: Painter, shape: Rounded, blur: f32, given: u32, hollow: bool) {
+    let color = tone_color(p.tones.view_of(), given)
     let sigma = blur / 2.0
     let reach = 1.5 * blur
     let r = Rect { x: shape.rect.x - reach, y: shape.rect.y - reach, w: shape.rect.w + 2.0 * reach, h: shape.rect.h + 2.0 * reach }
@@ -1236,8 +1237,14 @@ pub fn Painter.gradient(mut p: Painter, shape: GradientShape, given: Vec<ColorSt
 
 /// A graphics state that lets through as much as `content` is bright, or with `alpha` as much as it covers. The content names what `p.ink` has named.
 pub fn Painter.soft_mask(mut p: Painter, content: Vec<u8>, gray: bool, alpha: bool) -> u32 {
+    p.soft_mask_in(content, gray, alpha, ALL_OVER)
+}
+
+pub fn Painter.soft_mask_in(mut p: Painter, content: Vec<u8>, gray: bool, alpha: bool, area: Rect) -> u32 {
     let entries: Vec<u8> = []
-    pdfblood.put(mut entries, "/Type/XObject/Subtype/Form/BBox[-20000 -20000 20000 20000]/Group<</S/Transparency/CS/${if gray { "DeviceGray" } else { "DeviceRGB" }}>>/Resources")
+    pdfblood.put(mut entries, "/Type/XObject/Subtype/Form")
+    put_area(mut entries, area)
+    pdfblood.put(mut entries, "/Group<</S/Transparency/CS/${if gray { "DeviceGray" } else { "DeviceRGB" }}>>/Resources")
     p.ink.resources(mut entries)
     p.measure(content)
     let form = p.w.reserve()
@@ -1302,7 +1309,7 @@ pub fn Painter.shading(mut p: Painter, shape: GradientShape, stops: Vec<ColorSto
         }
     }
     pdfblood.put(mut body, if alpha { "]/ColorSpace/DeviceGray/Extend[true true]/Function" } else { "]/ColorSpace/DeviceRGB/Extend[true true]/Function" })
-    put_function(mut body, stops, alpha)
+    put_function(mut body, p.toned_stops(stops), alpha)
     pdfblood.put(mut body, ">>")
     let num = p.w.reserve()
     p.w.add(num, body)
@@ -1628,7 +1635,7 @@ pub fn Painter.conic(mut p: Painter, styles: Styles, layer: GroundLayer, r: Rect
         return
     }
     let far = r.w + r.h + std.f32.abs(cx - r.x) + std.f32.abs(cy - r.y)
-    let key = std.hash.mix64(layer.angle.to_bits().to_u64() | (if layer.repeating { 1u64 << 32 } else { 1u64 << 33 }))
+    let key = std.hash.mix64(layer.angle.to_bits().to_u64() | (if layer.repeating { 1u64 << 32 } else { 1u64 << 33 }) ^ p.tone_key())
     for s in stops {
         key = std.hash.mix64(key ^ (s.at.to_bits().to_u64() << 32 | s.color.to_u64()))
     }
