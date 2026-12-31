@@ -456,6 +456,96 @@ def ligatures() -> None:
             check(f"a ligature by its drawing: {name}, {cut} bytes", code == 0 and out == words.replace("\x01", want if want and cut > 1500 else "(cid:192)") + "\n", (code, out, err))
 
 
+def scan(name: str, texts: list[bytes], size: int, *, length: str = "said", data: bytes = b"\x81", names: bytes = b"/Subtype /Image /Width 8 /Height 8", trailer: bytes = b"", damage: bool = False) -> str:
+    """A page with a picture of `size` bytes for each text. The insides of the pictures are not written, so the disk has only the rest."""
+    path, n = WORK / name, len(texts)
+    offsets: list[int] = []
+    with open(path, "wb") as f:
+
+        def add(body: bytes) -> None:
+            offsets.append(f.tell())
+            f.write(b"%d 0 obj\n%s\nendobj\n" % (len(offsets), body))
+
+        f.write(b"%PDF-1.7\n")
+        add(b"<< /Type /Catalog /Pages 2 0 R >>")
+        add(b"<< /Type /Pages /Kids [%s] /Count %d /MediaBox [0 0 200 200] >>" % (b" ".join(b"%d 0 R" % (4 + 4 * i) for i in range(n)), n))
+        add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        for i, text in enumerate(texts):
+            add(b"<< /Type /Page /Parent 2 0 R /Contents %d 0 R /Resources << /Font << /F1 3 0 R >> /XObject << /P %d 0 R >> >> >>" % (5 + 4 * i, 6 + 4 * i))
+            add(text)
+            offsets.append(f.tell())
+            said = {"said": b"%d" % size, "elsewhere": b"%d 0 R" % (7 + 4 * i), "short": b"%d" % (size // 2), "long": b"%d" % (size + 5000)}[length]
+            f.write(b"%d 0 obj\n<< /Type /XObject %s /Length %s >>\nstream\n" % (6 + 4 * i, names, said))
+            start = f.tell()
+            f.write(data)
+            f.seek(start + size - 1)
+            f.write(b"\x82\nendstream\nendobj\n")
+            add(b"%d" % size)
+        start = 0 if damage else f.tell()
+        f.write(b"xref\n0 %d\n0000000000 65535 f \n" % (len(offsets) + 1) + b"".join(b"%010d 00000 n \n" % o for o in offsets))
+        f.write(b"trailer\n<< /Size %d /Root 1 0 R %s>>\nstartxref\n%d\n%%%%EOF\n" % (len(offsets) + 1, trailer, start))
+    return str(path)
+
+
+def pictures_left_out() -> None:
+    """A large file is read without the insides of its pictures, and nobody can tell but by the memory."""
+    texts = [stream(b"BT /F1 10 Tf 20 100 Td (page %d) Tj ET /P Do" % i) for i in range(1, 4)]
+    commands = (("text",), ("markdown",), ("words",), ("chars", "--json"), ("tables", "--csv"), ("info",), ("links", "--json"), ("inspect", "--json"), ("inspect", "--look"), ("text", "--jsonl"))
+    large = 2_000_000
+    inside = b"\x81 endstream\nendobj\n5 0 obj\n<< /Length 44 >>\nstream\nBT /F1 10 Tf 20 100 Td (not this one) Tj ET\nendstream\nendobj\n"
+    ways: list[tuple[str, dict]] = [("said", {}), ("elsewhere", {"length": "elsewhere"}), ("short", {"length": "short"}), ("long", {"length": "long"}), ("damaged", {"damage": True}), ("inside", {"data": inside}),
+                                    ("inside, elsewhere", {"data": inside, "length": "elsewhere"}), ("filter", {"names": b"/Subtype/Image/Width 8/Height 8/Filter[/ASCII85Decode/DCTDecode]"})]
+    for name, how in ways:
+        path = scan("pictures.pdf", texts, large, **how)
+        # standard input is always read whole
+        for command in commands:
+            alone = run(*command, path)
+            with open(path, "rb") as f:
+                p = subprocess.run([BIN, *command, "-"], stdin=f, capture_output=True, timeout=30)
+            shown = alone[1].replace("pictures.pdf", "standard input"), alone[2].replace("pictures.pdf", "standard input")
+            piped = p.stdout.decode().replace("\r\n", "\n"), p.stderr.decode().replace("\r\n", "\n")
+            if command[0] != "inspect" and command != ("text", "--jsonl"):
+                check(f"pictures left out, {name}: {' '.join(command)}", (alone[0], *shown) == (p.returncode, *piped), (alone, p))
+            else:
+                check(f"pictures left out, {name}: {' '.join(command)}", alone[0] == p.returncode and len(alone[1]) > 20, (alone, p))
+        check(f"the text beside pictures, {name}", run("text", path)[1].split() == "page 1 page 2 page 3".split(), run("text", path))
+
+    # what a picture is by its names, and yet has the text of a page
+    wide = b"BT /F1 10 Tf 20 100 Td (%s) Tj ET" % b" ".join(b"word%d" % i for i in range(9000))
+    paged = [stream(wide), stream(wide), stream(wide.replace(b"word", b"last"), b"/Kind /Image ")]
+    path = scan("paged.pdf", paged, large)
+    whole = run("text", path, "--json")
+    pages = [p["text"].split() for p in json.loads(whole[1])["pages"]]
+    check("text in what is left out", whole[0] == 0 and [len(p) for p in pages] == [9000] * 3 and pages[2][-1] == "last8999", (whole[0], [p[-1:] for p in pages], whole[2]))
+    several = [run("text", "--jsonl", "--jobs", jobs, path, path, path) for jobs in ("1", "4")]
+    check("text in what is left out, some files at once", several[0] == several[1] and len(several[0][1].splitlines()) == 9, [(r[0], len(r[1]), r[2]) for r in several])
+
+    if not WINDOWS:
+        # there the memory is counted that is asked for, not what is in use
+        path = scan("album.pdf", texts, 150_000_000)
+        for command in (("text",), ("markdown",), ("text", "--jobs", "4", str(WORK / "pictures.pdf"))):
+            code, out, err = run(*command, path, "--max-memory", "64M")
+            check(f"memory without the pictures: {command[0]}", (code, err) == (0, "") and "page 3" in out, (code, out, err))
+        os.remove(path)
+
+        # the first pages wait for somebody who reads them; meanwhile the file is another one, and the last page needs what was left out
+        env = {k: v for k, v in os.environ.items() if k != "PDFBLOOD_PASSWORD"}
+        for form in ("--json", "--jsonl"):
+            for name, change in (("longer", lambda f: f.write(b"%")), ("cut", lambda f: f.truncate(3_000_000)), ("empty", lambda f: f.truncate(0)), ("the same", lambda f: None)):
+                path = scan("paged.pdf", [stream(wide.replace(b"word", b"w%d" % i)) for i in range(12)] + paged[2:], 400_000)
+                p = subprocess.Popen([BIN, "text", form, "--jobs", "1", path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, bufsize=0)
+                begun = p.stdout.read(1000)
+                time.sleep(0.3)
+                with open(path, "ab") as f:
+                    change(f)
+                out, err = p.communicate(timeout=30)
+                records = json.loads(begun + out)["pages"] if form == "--json" else [json.loads(line) for line in (begun + out).splitlines()]
+                if name == "the same":
+                    check("a file that stays", p.returncode == 0 and len(records) == 13 and err == b"", (p.returncode, len(records), err))
+                else:
+                    check(f"a file that changes: {name}", p.returncode == 3 and err.count(b"error[io_error]") == 1 and b"the file changed while it was read" in err and len(records) == (12 if form == "--json" else 13), (p.returncode, len(records), err))
+
+
 def leaders() -> None:
     """A row of dots in another slant does not change where the words before it end."""
     for dots in (5, 20, 48, 90):
@@ -1097,5 +1187,5 @@ def ceiling_on_one() -> None:
 if __name__ == "__main__":
     # the longest first
     groups = (abandoned, halves, faults, ceiling, ceiling_on_one, blame, chart, repeated, commands, usage, damage, several, directories,
-              drawn_again, halo, not_twice, double_letters, ligatures, leaders, bullets, slanted, bent, stamped)
+              drawn_again, halo, not_twice, double_letters, ligatures, pictures_left_out, leaders, bullets, slanted, bent, stamped)
     sys.exit(main("cli_test", "cli tests", [g.__name__ for g in groups]))
