@@ -19,6 +19,9 @@ import sys
 import time
 import zlib
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from cff2_font import with_cff2
+
 TAGS = """html head body div p span a b i u em strong font table tr td th tbody thead tfoot caption col colgroup ul ol li dl dt dd h1 h2 h3 h6 pre
 code br hr img svg g path rect circle text tspan use defs linearGradient stop clipPath mask pattern marker symbol foreignObject title desc math mi
 select option optgroup input button textarea form fieldset legend details summary template script style noscript iframe object ruby rt rp
@@ -52,7 +55,7 @@ SELECTORS = """* div p .a .b #a td tr:nth-child(2n+1) :not(p) :is(a,b,.a) p>span
 :has(:nth-child(2)) body:has(:first-child.a)_em :has(~_:last-child) *:has(>_:nth-last-child(2_of_:not(.b))) *_+_*::before :empty_+_* li:has(+_li:last-of-type)::marker
 *::before *::after li::before p::first-letter""".split()
 WORDS = ["text ", "a", "\u05d0\u05d1 ", "\u0645\u0631 ", "\u4e2d\u6587", "\U0001f600", "e\u0301", "\u00ad", "\u200b", "\u202e", " ", "\n", "&amp;", "&#0;",
-         "&#x10FFFF;", "&nope", "\0", "Wort " * 30, "x" * 300, "\t", "\u2028", "12.50 "]
+         "&#x10FFFF;", "&nope", "\u0915\u094d\u0937\u093f ", "\u0930\u094d", "\u09cb", "\u0d4e\u200d", "\u0c30\u0c4d\u0c15\u0c48", "\0", "Wort " * 30, "x" * 300, "\t", "\u2028", "12.50 "]
 
 
 def value(r):
@@ -98,6 +101,7 @@ def files():
     """Pictures and fonts of the tests, to be broken and put into pages."""
     root = pathlib.Path(__file__).resolve().parent.parent
     out = {"font": [p.read_bytes() for p in sorted((root / "tests" / "fonts").glob("*.ttf"))]}
+    out["font"].append(with_cff2((root / "tests" / "fonts" / "axis.ttf").read_bytes()))
     grey = b"".join(b"\0" + bytes((x * 16 + y) % 256 for x in range(16)) for y in range(16))
 
     def chunk(kind, data):

@@ -13,8 +13,15 @@ pub fn OpenFont.fetch(mut f: OpenFont, glyphs: [u32]) needs { std.sys.Fs } {
     if t.len > 0 {
         // the parts between the outlines are small: dictionaries, subroutines, and the list of where each glyph is
         f.need(t.at, PIECE_OF_CFF)
-        for _ in 0..3 {
+        for _ in 0..5 {
             if Cff.read(f.data, t) is .Some(c) {
+                if c.varies {
+                    // each of these is known only when the one before is read
+                    f.need(c.glyphs_at, 5)
+                    f.need(c.parts_at, PIECE_OF_CFF)
+                    f.need(c.store, PIECE_OF_CFF)
+                    f.need(c.select, 6 * f.layout.face.glyphs.to_u64() + 11)
+                }
                 f.need(c.glyphs.offsets, c.glyphs.data + 1 - c.glyphs.offsets)
                 f.need(c.subrs.offsets, c.subrs.end - c.subrs.offsets)
                 f.need(c.select, 3 * f.layout.face.glyphs.to_u64() + 5)
@@ -380,7 +387,8 @@ pub fn OpenFont.embed(mut f: OpenFont, glyphs: [u32], name: str) -> Embedded nee
     f.fetch(glyphs)
     if f.layout.face.cff.len > 0 {
         if Cff.read(f.data, f.layout.face.cff) is .Some(c) {
-            if c.subset(f.data, glyphs, name) is .Some(file) {
+            c.go_to(f.data, f.layout.place)
+            if c.subset(f.data, glyphs, name, { g => f.layout.advance(f.data, g) }) is .Some(file) {
                 return Embedded.Compact { file }
             }
         }

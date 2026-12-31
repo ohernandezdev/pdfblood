@@ -108,7 +108,7 @@ pub fn open_file(path: str, index: u32) -> Option<OpenFont> needs { std.sys.Fs }
         let row = start + 12 + 16 * i
         let name = u32_at(f.data, row)
         // outlines, and pictures of glyphs, wait until a glyph is used
-        if name == 0x676c7966 || name == 0x43464620 || name == 0x43424454 || name == 0x73626978 || name == 0x53564720 || name == 0x67766172 {
+        if name == 0x676c7966 || name == 0x43464620 || name == 0x43464632 || name == 0x43424454 || name == 0x73626978 || name == 0x53564720 || name == 0x67766172 {
             continue
         }
         f.need(u32_at(f.data, row + 8).to_u64(), u32_at(f.data, row + 12).to_u64())
@@ -271,8 +271,29 @@ pub fn stand_ins(name: str, mut out: Vec<str>) {
     }
 }
 
+/// Where a text of East Asia is from: ideographs look different there, and one font for them and for the letters between them looks best.
+pub const REGION_ANY: u32 = 0
+pub const REGION_JAPAN: u32 = 1
+pub const REGION_TAIWAN: u32 = 2
+pub const REGION_KOREA: u32 = 3
+
+priv fn is_ideographic(script: u8) -> bool {
+    script == pdfdata.SCRIPT_HANI || script == pdfdata.SCRIPT_BOPO
+}
+
 /// Families that have the letters of a script, best first.
-priv fn script_families(script: u8, emoji: bool) -> str {
+priv fn script_families(script: u8, emoji: bool, place: u32) -> str {
+    if !emoji && place != REGION_ANY && is_ideographic(script) {
+        // the first has the forms of all regions
+        let own = if place == REGION_JAPAN {
+            "notosansjp,yugothic,meiryo,hiraginosans,hiraginokakugothicpron,ipagothic,ipapgothic,msgothic"
+        } else if place == REGION_TAIWAN {
+            "notosanscjktc,notosanstc,microsoftjhenghei,pingfangtc,pmingliu"
+        } else {
+            "notosanscjkkr,notosanskr,malgungothic,applesdgothicneo,nanumgothic"
+        }
+        return "notosanscjkjp,$own,${script_families(script, false, REGION_ANY)}"
+    }
     if emoji {
         "notocoloremoji,applecoloremoji,segoeuiemoji,twemojimozilla,notoemoji,segoeuisymbol,symbola"
     } else if script == pdfdata.SCRIPT_ARAB {
@@ -293,6 +314,24 @@ priv fn script_families(script: u8, emoji: bool) -> str {
         "notosansarmenian,dejavusans,segoeui,freeserif"
     } else if script == pdfdata.SCRIPT_GEOR {
         "notosansgeorgian,dejavusans,segoeui,freeserif"
+    } else if script == pdfdata.SCRIPT_DEVA {
+        "notosansdevanagari,nirmalaui,kohinoordevanagari,mangal,lohitdevanagari,freesans"
+    } else if script == pdfdata.SCRIPT_BENG {
+        "notosansbengali,nirmalaui,kohinoorbangla,vrinda,lohitbengali,freesans"
+    } else if script == pdfdata.SCRIPT_GURU {
+        "notosansgurmukhi,nirmalaui,gurmukhimn,raavi,lohitgurmukhi,freesans"
+    } else if script == pdfdata.SCRIPT_GUJR {
+        "notosansgujarati,nirmalaui,kohinoorgujarati,shruti,lohitgujarati,freesans"
+    } else if script == pdfdata.SCRIPT_ORYA {
+        "notosansoriya,nirmalaui,kalinga,lohitodia,freesans"
+    } else if script == pdfdata.SCRIPT_TAML {
+        "notosanstamil,nirmalaui,tamilsangammn,latha,lohittamil,freesans"
+    } else if script == pdfdata.SCRIPT_TELU {
+        "notosanstelugu,nirmalaui,kohinoortelugu,gautami,lohittelugu"
+    } else if script == pdfdata.SCRIPT_KNDA {
+        "notosanskannada,nirmalaui,tunga,lohitkannada,freesans"
+    } else if script == pdfdata.SCRIPT_MLYM {
+        "notosansmalayalam,nirmalaui,malayalamsangammn,kartika,lohitmalayalam,freesans"
     } else {
         "dejavusans,notosans,liberationsans,arial,segoeui,notosanssymbols2,notosanssymbols,segoeuisymbol,notosansmath,cambriamath,applesymbols,freesans,freeserif,arialunicodems"
     }
@@ -366,6 +405,8 @@ pub struct FontSet {
     places: Vec<(u32, Vec<f32>, u32)> = []
     /// Characters that the fonts of a style do not have: character, place of the choice, and the font found for it.
     found: Map<u64, FontUse>
+    /// The region of the text for which fonts are asked now.
+    place: u32 = REGION_ANY
     /// Scripts and the font that served one of their characters last, by the place of the choice.
     recent: Vec<(u32, FontUse)> = []
     /// Characters that no font has.
@@ -647,16 +688,30 @@ pub fn FontSet.glyph(s: FontSet, font: u32, char: u32) -> u32 {
     f.layout.face.glyph(f.data, char)
 }
 
-/// Whether a font has a character and, where the letters of its script join, the forms for that. Some fonts of macOS have only tables of
-/// Apple for them, which we do not read: unjoined letters are wrong to a reader, so another font is better.
+/// Whether a font has a character and, where the letters of its script join or make syllables, the forms for that. Some fonts of macOS have only tables of
+/// Apple for them, which we do not read, and some of other systems have the letters alone: unjoined they are wrong to a reader, so another font is better.
 priv fn FontSet.can_set(s: FontSet, font: u32, char: u32, script: u8) -> bool {
     if s.glyph(font, char) == 0 {
         return false
     }
-    if manner_of(script) != .Arabic || pdfblood.char_info(char).script != script {
+    let manner = manner_of(script)
+    if manner == .Indic && (char == 0x964 || char == 0x965) {
+        // the full stop, which these scripts share, looks and stands right only beside the letters it was drawn for: the font has to have the letter ka
+        return s.glyph(font, if script == pdfdata.SCRIPT_DEVA { 0x915 } else { 0x995 + 0x80 * (script - pdfdata.SCRIPT_BENG).to_u32() }) != 0
+    }
+    if !(manner is .Arabic | .Indic) || pdfblood.char_info(char).script != script {
         return true
     }
     let f = s.open[font.to_u64()]
+    if manner == .Indic {
+        // half forms, forms below and behind a letter, and signs that change beside one: Tamil has only the last kinds
+        for feature in ["half", "blwf", "pstf", "akhn", "pres", "abvs", "blws", "psts"] {
+            if f.layout.has_feature(f.data, script, tag(feature)) {
+                return true
+            }
+        }
+        return false
+    }
     // init, medi, fina
     f.layout.has_feature(f.data, script, 0x696e6974) || f.layout.has_feature(f.data, script, 0x6d656469) || f.layout.has_feature(f.data, script, 0x66696e61)
 }
@@ -681,7 +736,8 @@ pub fn FontSet.font_for(mut s: FontSet, choice: u32, char: u32, script: u8, emoj
     }
     // signs that all scripts share can have a font for each of them; choices are far fewer than would reach the script
     let around = if script > 2 && pdfblood.char_info(char).script <= 2 { script.to_u64() << 53 } else { 0 }
-    let key = around | (char.to_u64() << 32) | (choice.to_u64() << 1) | if emoji { 1 } else { 0 }
+    let place = if is_ideographic(script) { s.place } else { REGION_ANY }
+    let key = around | (place.to_u64() << 61) | (char.to_u64() << 32) | (choice.to_u64() << 1) | if emoji { 1 } else { 0 }
     if s.found.lookup(key) is .Some(use) {
         return use
     }
@@ -693,7 +749,8 @@ pub fn FontSet.font_for(mut s: FontSet, choice: u32, char: u32, script: u8, emoj
 priv fn FontSet.search(mut s: FontSet, c: u64, char: u32, script: u8, emoji: bool) -> FontUse needs { std.sys.Fs } {
     let wish = s.choices[c].wish
     // the font that had the last one often has this one too, and a word looks better in one font
-    let group = (c.to_u32() << 9) | (if emoji { 256u32 } else { 0 }) | script.to_u32()
+    let place = if is_ideographic(script) { s.place } else { REGION_ANY }
+    let group = (place << 30) | (c.to_u32() << 9) | (if emoji { 256u32 } else { 0 }) | script.to_u32()
     for (g, use) in s.recent {
         if g == group && s.can_set(use.font, char, script) {
             return use
@@ -707,7 +764,7 @@ priv fn FontSet.search(mut s: FontSet, c: u64, char: u32, script: u8, emoji: boo
         }
     }
     let one: Vec<str> = []
-    let names = script_families(script, emoji).split(",")
+    let names = script_families(script, emoji, place).split(",")
     while true {
         for n in names {
             one.clear()

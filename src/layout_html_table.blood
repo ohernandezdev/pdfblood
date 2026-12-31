@@ -68,6 +68,13 @@ pub fn Layout.plan_of(mut l: Layout, s: Styles, b: u32) -> u64 {
         plan.foot_rows = l.rows.len().to_u32() - before
     }
     plan.row_to = l.rows.len().to_u32()
+    if l.given_rows.node != 0 && l.given_rows.known && l.given_rows.node == l.boxes[b.to_u64()].node {
+        // rows that are not here may have more cells
+        while l.columns.len() < plan.column_from.to_u64() + l.given_rows.columns.len() {
+            l.columns.push(ColumnPlan {})
+            l.columns_short = true
+        }
+    }
     if l.columns.len().to_u32() == plan.column_from {
         // no cell anywhere: no gaps either
         plan.gap_y = 0.0
@@ -295,6 +302,11 @@ pub fn Layout.collapse(mut l: Layout, s: Styles, b: u32, made: TablePlan) -> Tab
             }
         }
     }
+    if l.given_rows.node != 0 && l.given_rows.node == l.boxes[b.to_u64()].node && plan.foot_rows > 0 {
+        for c in 0..std.num.min(columns, l.given_rows.over_foot.len()) {
+            l.lines_across[l.over_foot(plan) + c] = l.given_rows.over_foot[c]
+        }
+    }
     let table = Sides {}
     for r in 0..rows {
         table.left = std.f64.max(table.left, l.half_down(down + r * (columns + 1)))
@@ -453,43 +465,40 @@ pub fn Layout.measure_columns(mut l: Layout, s: Styles, b: u32) {
         }
     }
     // cells of one column, then wider ones, narrow before wide
-    let wide: Vec<(u32, u32)> = []
-    for r in plan.row_from.to_u64()..plan.row_to.to_u64() {
+    let wide: Vec<WideCell> = []
+    let given = l.given_rows.node != 0 && l.given_rows.known && l.given_rows.node == l.boxes[b.to_u64()].node
+    if given {
+        // the rows of a long table are not all here: what all of them ask for was read before
+        for i in 0..std.num.min(count, l.given_rows.columns.len()) {
+            l.columns[base + i] = joined_columns(l.columns[base + i], l.given_rows.columns[i])
+        }
+        wide = l.given_rows.wide.clone()
+    }
+    for r in plan.row_from.to_u64()..if given { plan.row_from } else { plan.row_to }.to_u64() {
         let row = l.rows[r]
         for i in row.cell_from.to_u64()..row.cell_to.to_u64() {
             let cell = l.cells[i]
             if cell.columns > 1 {
-                wide.push((cell.columns, i.to_u32()))
+                wide.push(WideCell { columns: cell.columns, column: cell.column, widths: l.cell_widths(s, cell.box) })
                 continue
             }
             let w = l.cell_widths(s, cell.box)
             let at = base + cell.column.to_u64()
-            let c = l.columns[at]
-            c.least = std.f64.max(c.least, w.least)
-            if w.firm == c.firm {
-                c.most = std.f64.max(c.most, w.most)
-            } else if w.firm {
-                c.most = w.most
-                c.firm = true
-            }
-            if is_set(w.part) {
-                c.part = std.f64.max(c.part, w.part)
-            }
-            l.columns[at] = c
+            l.columns[at] = joined_columns(l.columns[at], ColumnPlan { least: w.least, most: w.most, part: w.part, firm: w.firm })
         }
     }
     for i in base..base + count {
         l.columns[i].most = std.f64.max(l.columns[i].most, l.columns[i].least)
     }
-    wide.sort_by { a, z => a.0.cmp(z.0) }
+    wide.sort_by { a, z => a.columns.cmp(z.columns) }
     let parts: Vec<f64> = []
     let span: Vec<ColumnPlan> = []
-    for (columns, i) in wide {
-        let cell = l.cells[i.to_u64()]
-        let from = base + cell.column.to_u64()
+    for x in wide {
+        let columns = x.columns
+        let from = base + x.column.to_u64()
         let to = from + columns.to_u64()
         let gaps = plan.gap_x * (columns - 1).to_f64()
-        let w = l.cell_widths(s, cell.box)
+        let w = x.widths
         if is_set(w.part) {
             // what the cell asks for beyond the percentages that its columns have
             let has = 0.0
@@ -513,8 +522,7 @@ pub fn Layout.measure_columns(mut l: Layout, s: Styles, b: u32) {
         }
         span.clear()
         for k in from..to {
-            // a percentage has no meaning inside the cell
-            span.push(ColumnPlan { part: UNSET, ..l.columns[k] })
+            span.push(l.columns[k])
         }
         share_width(span, w.least - gaps, mut parts)
         for k in from..to {
@@ -568,6 +576,30 @@ pub fn Layout.measure_columns(mut l: Layout, s: Styles, b: u32) {
         c = l.boxes[c.to_u64()].next
     }
     l.tables[n].captions = captions
+}
+
+/// A column with what another cell of it asks for.
+pub fn joined_columns(c: ColumnPlan, w: ColumnPlan) -> ColumnPlan {
+    let out = c
+    out.least = std.f64.max(c.least, w.least)
+    if w.firm == c.firm {
+        out.most = std.f64.max(c.most, w.most)
+    } else if w.firm {
+        out.most = w.most
+        out.firm = true
+    }
+    if is_set(w.part) {
+        out.part = std.f64.max(c.part, w.part)
+    }
+    out
+}
+
+/// A cell over several columns.
+@derive(Copy)
+pub struct WideCell {
+    columns: u32
+    column: u32
+    widths: CellWidths
 }
 
 @derive(Copy)
@@ -1413,6 +1445,9 @@ pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widt
         r += 1
     }
     l.stack.truncate(mark)
+    if l.given_rows.node != 0 && l.given_rows.node == l.boxes[b.to_u64()].node && ask.paged {
+        l.note_rows(plan, ask.y, tops, bottoms, made)
+    }
     l.put_columns(s, plan, widths, lefts, top + plan.gap_y, y - plan.gap_y - top - plan.gap_y)
     // the groups, with their rows
     let from: u64 = 0
@@ -1505,6 +1540,9 @@ pub fn Layout.put_again(mut l: Layout, s: Styles, f: u32, x: f64, gap: f64, edge
 
 /// What the break between two rows must be.
 pub fn Layout.row_break(l: Layout, s: Styles, a: RowPlan, b: RowPlan) -> Break {
+    if l.given_rows.node != 0 && l.given_rows.breaks.contains(l.boxes[b.box.to_u64()].node) {
+        return .Page
+    }
     let sa = l.style(s, a.box)
     let sb = l.style(s, b.box)
     // breaks asked for at the edge of a cell are those of its row

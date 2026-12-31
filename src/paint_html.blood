@@ -30,6 +30,8 @@ pub struct Painter {
     blends: Vec<(u8, u32)> = []
     blending: bool = false
     pictures: Vec<Pictured> = []
+    /// How many bytes the contents of the pages have so far.
+    contents: u64 = 0
     /// The page inside its margins, in the space of `area_matrix`.
     area: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     area_matrix: pdfblood.Matrix = pdfblood.Matrix.identity()
@@ -49,6 +51,9 @@ pub struct Painter {
     pen_moved: bool = false
     upright: bool = false
     slanted: bool = false
+    /// Of the text that is being painted: the width of a line along the edges of its letters, and its colour.
+    letter_line: f32 = 0.0
+    letter_line_color: u32 = 0
     /// Text is written for readers and not seen, for it was painted as shapes.
     ghostly: bool = false
     /// Items with clear letters through which a background showed.
@@ -134,31 +139,12 @@ pub fn paint_with(doc: Doc, styles: Styles, images: Images, loader: Loader, mut 
         numbers.push(p.w.reserve())
     }
     let body: Vec<u8> = []
-    let level = p.w.options.level
-    let contents: u64 = 0
     for i in 0..pages.pages.len() {
         let page = pages.pages[i]
-        // pages of one document are about equally long
-        p.ink = Ink { out: Vec.with_capacity(p.ink.out.len()) }
-        p.page_matrix = pdfblood.Matrix { a: POINTS, b: 0.0, c: 0.0, d: 0.0 - POINTS, e: 0.0, f: page.height.to_f64() * POINTS }
-        p.ink.transform(p.page_matrix)
-        p.area = page.area
-        p.area_matrix = p.page_matrix
-        p.whole = pdfblood.Matrix.identity()
-        p.mark_id = 0
-        p.mark_key = i.to_u32()
         p.sheet = i + 1
         let links: Vec<u8> = []
-        let layers: Vec<LayerKept> = []
-        p.items_end = page.to.to_u64()
-        for k in page.from.to_u64()..page.to.to_u64() {
-            p.item(doc, styles, images, loader, mut fonts, pages, k, numbers, mut links, mut layers, mut notes)
-        }
-        while layers.len() > 0 {
-            p.end_layer(mut layers)
-        }
-        p.end_mark()
-        p.end_text()
+        p.mark_key = i.to_u32()
+        p.paint_page(doc, styles, images, loader, mut fonts, pages, i, numbers, mut links, mut notes)
         match move std.mem.replace(mut running, .None) {
             .Some(r) => {
                 r.lay(i + 1, page.width, page.height, mut fonts, mut notes)
@@ -167,36 +153,9 @@ pub fn paint_with(doc: Doc, styles: Styles, images: Images, loader: Loader, mut 
             }
             .None => {}
         }
-        let content = p.w.reserve()
-        contents += p.ink.out.len()
-        if contents > MOST_PACKED_WELL {
-            p.w.options.level = std.num.min(level, LONG_LEVEL)
-        }
-        p.measure(p.ink.out)
-        p.w.add_stream(content, [], p.ink.out.view_of())
-        p.w.options.level = level
+        let content = p.write_content()
         body.clear()
-        pdfblood.put(mut body, "<</Type/Page/Parent")
-        pdfblood.put_ref(mut body, tree)
-        pdfblood.put(mut body, "/MediaBox[0 0")
-        put_short(mut body, page.width.to_f64() * POINTS, 2)
-        put_short(mut body, page.height.to_f64() * POINTS, 2)
-        pdfblood.put(mut body, "]/Resources")
-        p.ink.resources(mut body)
-        pdfblood.put(mut body, "/Contents")
-        pdfblood.put_ref(mut body, content)
-        if p.blending {
-            pdfblood.put(mut body, "/Group<</S/Transparency/CS/DeviceRGB/I true>>")
-        }
-        if links.len() > 0 {
-            pdfblood.put(mut body, "/Annots[")
-            body.push_bytes(links.view_of())
-            pdfblood.put(mut body, "]")
-            if tagged {
-                // the keyboard goes from link to link as they are read
-                pdfblood.put(mut body, "/Tabs/S")
-            }
-        }
+        p.put_page(mut body, tree, page.width, page.height, [content], links, tagged)
         if p.mark_id > 0 {
             pdfblood.put(mut body, "/StructParents $i")
         }
@@ -205,19 +164,110 @@ pub fn paint_with(doc: Doc, styles: Styles, images: Images, loader: Loader, mut 
         after_page(mut p.w)
     }
     p.write_fonts(mut fonts, mut notes)
-    body.clear()
+    p.write_tree(tree, numbers)
+    let entries: Vec<OutlineEntry> = []
+    p.note_bookmarks(doc, styles, pages, numbers, mut entries)
+    let outline = p.write_outline(entries)
+    let structure = if tagged { write_tags(mut p.w, pages.tags, numbers, p.pieces, mut notes) } else { 0 }
+    let metadata = if pages.tags.accessible || info.archive.is_on() || info.invoice is .Some(_) { write_about(mut p.w, info, pages.tags.accessible) } else { 0 }
+    write_end(move p, tree, outline, structure, metadata, info, mut lacks)
+}
+
+/// Paints the items of page `i` of `pages` into a stream that begins with them.
+pub fn Painter.paint_page(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, pages: Pages, i: u64, numbers: Vec<u32>, mut links: Vec<u8>, mut notes: Notes) needs { std.sys.Fs } {
+    let page = pages.pages[i]
+    // pages of one document are about equally long
+    p.ink = Ink { out: Vec.with_capacity(p.ink.out.len()) }
+    p.begin_page(page.height)
+    p.area = page.area
+    p.paint_items(doc, styles, images, loader, mut fonts, pages, page.from, page.to, numbers, mut links, mut notes)
+}
+
+/// Paints some of the items of a page.
+pub fn Painter.paint_items(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, pages: Pages, from: u32, to: u32, numbers: Vec<u32>, mut links: Vec<u8>, mut notes: Notes) needs { std.sys.Fs } {
+    p.mark_id = 0
+    let layers: Vec<LayerKept> = []
+    p.items_end = to.to_u64()
+    for k in from.to_u64()..to.to_u64() {
+        p.item(doc, styles, images, loader, mut fonts, pages, k, numbers, mut links, mut layers, mut notes)
+    }
+    while layers.len() > 0 {
+        p.end_layer(mut layers)
+    }
+    p.end_mark()
+    p.end_text()
+}
+
+/// Turns the pixels of a page of this height into its points.
+pub fn Painter.begin_page(mut p: Painter, height: f32) {
+    p.page_matrix = pdfblood.Matrix { a: POINTS, b: 0.0, c: 0.0, d: 0.0 - POINTS, e: 0.0, f: height.to_f64() * POINTS }
+    p.ink.transform(p.page_matrix)
+    p.area_matrix = p.page_matrix
+    p.whole = pdfblood.Matrix.identity()
+}
+
+/// Writes what was painted for a page, and returns the number of the stream.
+pub fn Painter.write_content(mut p: Painter) -> u32 {
+    let content = p.w.reserve()
+    let level = p.w.options.level
+    p.contents += p.ink.out.len()
+    if p.contents > MOST_PACKED_WELL {
+        p.w.options.level = std.num.min(level, LONG_LEVEL)
+    }
+    p.measure(p.ink.out)
+    p.w.add_stream(content, [], p.ink.out.view_of())
+    p.w.options.level = level
+    content
+}
+
+/// The dictionary of a page but for its end; its resources are those that `p.ink` has named.
+pub fn Painter.put_page(p: Painter, mut body: Vec<u8>, tree: u32, width: f32, height: f32, contents: [u32], links: Vec<u8>, tagged: bool) {
+    pdfblood.put(mut body, "<</Type/Page/Parent")
+    pdfblood.put_ref(mut body, tree)
+    pdfblood.put(mut body, "/MediaBox[0 0")
+    put_short(mut body, width.to_f64() * POINTS, 2)
+    put_short(mut body, height.to_f64() * POINTS, 2)
+    pdfblood.put(mut body, "]/Resources")
+    p.ink.resources(mut body)
+    pdfblood.put(mut body, "/Contents")
+    if contents.len() > 1 {
+        pdfblood.put(mut body, "[")
+    }
+    for n in contents {
+        pdfblood.put_ref(mut body, n)
+    }
+    if contents.len() > 1 {
+        pdfblood.put(mut body, "]")
+    }
+    if p.blending {
+        pdfblood.put(mut body, "/Group<</S/Transparency/CS/DeviceRGB/I true>>")
+    }
+    if links.len() > 0 {
+        pdfblood.put(mut body, "/Annots[")
+        body.push_bytes(links.view_of())
+        pdfblood.put(mut body, "]")
+        if tagged {
+            // the keyboard goes from link to link as they are read
+            pdfblood.put(mut body, "/Tabs/S")
+        }
+    }
+}
+
+pub fn Painter.write_tree(mut p: Painter, tree: u32, numbers: Vec<u32>) {
+    let body: Vec<u8> = []
     pdfblood.put(mut body, "<</Type/Pages/Count ${numbers.len()}/Kids[")
     for n in numbers {
         pdfblood.put_ref(mut body, n)
     }
     pdfblood.put(mut body, "]>>")
     p.w.add(tree, body)
-    let outline = p.write_outline(doc, styles, pages, numbers)
-    let structure = if tagged { write_tags(mut p.w, pages.tags, numbers, p.pieces, mut notes) } else { 0 }
-    let metadata = if pages.tags.accessible || info.archive.is_on() || info.invoice is .Some(_) { write_about(mut p.w, info, pages.tags.accessible) } else { 0 }
+}
+
+/// The catalog and what the document says about itself: the numbers of both, with the writer.
+pub fn write_end(move p: Painter, tree: u32, outline: u32, structure: u32, metadata: u32, info: DocInfo, mut lacks: Notes) -> (pdfblood.PdfWriter, u32, u32) {
+    let body: Vec<u8> = []
     let intent = if info.archive.is_on() { write_intent(mut p.w) } else { 0 }
     let catalog = p.w.reserve()
-    body.clear()
     pdfblood.put(mut body, "<</Type/Catalog/Pages")
     pdfblood.put_ref(mut body, tree)
     if outline != 0 {
@@ -838,16 +888,18 @@ priv struct Bookmark {
     first: u32
     last: u32
     count: u32
-    spot: u32
 }
 
-/// Bookmarks from the headings. Returns the number of the outline, 0 when there are no headings.
-pub fn Painter.write_outline(mut p: Painter, doc: Doc, styles: Styles, pages: Pages, numbers: Vec<u32>) -> u32 {
-    // entry 0 is the outline itself
-    let marks: Vec<Bookmark> = [Bookmark { num: 0, level: 0, parent: 0, prev: 0, next: 0, first: 0, last: 0, count: 0, spot: 0 }]
-    let titles: Vec<str> = [""]
-    let open: Vec<u32> = [0]
-    // in the order of the document; that of painting is another when something floats or has a place of its own
+/// A heading that becomes a bookmark: its place as the PDF has it.
+pub struct OutlineEntry {
+    level: u8
+    title: str
+    place: Vec<u8>
+}
+
+/// Notes the headings of the pages that have a number, in the order of the document; that of painting is another when something floats or
+/// has a place of its own.
+pub fn Painter.note_bookmarks(p: Painter, doc: Doc, styles: Styles, pages: Pages, numbers: Vec<u32>, mut entries: Vec<OutlineEntry>) {
     let order: Vec<u64> = []
     for i in 0..pages.spots.len() {
         order.push(i)
@@ -855,24 +907,35 @@ pub fn Painter.write_outline(mut p: Painter, doc: Doc, styles: Styles, pages: Pa
     order.sort_by { a, b => if pages.spots[a].node < pages.spots[b].node { std.Ordering.Less } else if pages.spots[a].node > pages.spots[b].node { std.Ordering.Greater } else { std.Ordering.Equal } }
     for i in order {
         let s = pages.spots[i]
-        if s.level == 0 || s.page.to_u64() >= numbers.len() {
+        if s.level == 0 || s.page.to_u64() >= numbers.len() || numbers[s.page.to_u64()] == 0 {
             continue
         }
         let title = words_of(doc, styles, pages.seen, s.node, false)
         if title.len() == 0 {
             continue
         }
+        let place: Vec<u8> = []
+        put_place(mut place, pages, numbers, s)
+        entries.push(OutlineEntry { level: s.level, title: if p.archive.is_on() { shortened(title) } else { title }, place })
+    }
+}
+
+/// Bookmarks from the headings. Returns the number of the outline, 0 when there are none.
+pub fn Painter.write_outline(mut p: Painter, entries: Vec<OutlineEntry>) -> u32 {
+    // entry 0 is the outline itself
+    let marks: Vec<Bookmark> = [Bookmark { num: 0, level: 0, parent: 0, prev: 0, next: 0, first: 0, last: 0, count: 0 }]
+    let open: Vec<u32> = [0]
+    for e in entries {
         if marks.len() == 1 {
             marks[0].num = p.w.reserve()
         }
-        while open.len() > 1 && marks[open[open.len() - 1].to_u64()].level >= s.level {
+        while open.len() > 1 && marks[open[open.len() - 1].to_u64()].level >= e.level {
             open.truncate(open.len() - 1)
         }
         let parent = open[open.len() - 1]
         let own = marks.len().to_u32()
         let prev = marks[parent.to_u64()].last
-        marks.push(Bookmark { num: p.w.reserve(), level: s.level, parent, prev, next: 0, first: 0, last: 0, count: 0, spot: i.to_u32() })
-        titles.push(if p.archive.is_on() { shortened(title) } else { title })
+        marks.push(Bookmark { num: p.w.reserve(), level: e.level, parent, prev, next: 0, first: 0, last: 0, count: 0 })
         if prev != 0 {
             marks[prev.to_u64()].next = own
         } else {
@@ -893,7 +956,7 @@ pub fn Painter.write_outline(mut p: Painter, doc: Doc, styles: Styles, pages: Pa
         body.clear()
         pdfblood.put(mut body, if i == 0 { "<</Type/Outlines" } else { "<</Title" })
         if i > 0 {
-            pdfblood.put_text(mut body, titles[i])
+            pdfblood.put_text(mut body, entries[i - 1].title)
             pdfblood.put(mut body, "/Parent")
             pdfblood.put_ref(mut body, marks[m.parent.to_u64()].num)
             if m.prev != 0 {
@@ -905,7 +968,7 @@ pub fn Painter.write_outline(mut p: Painter, doc: Doc, styles: Styles, pages: Pa
                 pdfblood.put_ref(mut body, marks[m.next.to_u64()].num)
             }
             pdfblood.put(mut body, "/Dest")
-            put_place(mut body, pages, numbers, pages.spots[m.spot.to_u64()])
+            body.push_bytes(entries[i - 1].place.view_of())
         }
         if m.first != 0 {
             pdfblood.put(mut body, "/First")

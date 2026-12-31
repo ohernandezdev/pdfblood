@@ -1242,8 +1242,12 @@ transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
 - `hyphens: auto` is the same as `manual`: a word is cut only at a soft hyphen. An `@import` counts only before all other rules, as in browsers.
 - `<progress>` and `<meter>` are drawn as bars, with `accent-color`, `appearance: none` and the `::-webkit-` names of their parts.
 - Fields and buttons of forms are printed with what stands in them, as browsers show them; they cannot be filled in in the PDF. Dates in fields are printed as the page writes them.
+- A table of thousands of rows is laid out and written some hundred rows at a time, so a list of 100,000 rows takes about as much memory as one of 10,000: some 40 MB. The widths of the
+  columns still go by all of its rows. This needs one body (`<tbody>`) with most of the page in it. A page is laid out as a whole, with the same result and more memory, when it is tagged, or has links to places in itself,
+  counters, container queries, selectors such as `:has()` that look further, a style sheet behind the table, or a table that is not the same all the way down.
 - `subgrid` in both directions, one inside the other, with gaps and names of its own. The names of areas of the grid around are not known in it.
 - Container queries: `@container` with the width, the height and the shape of a box with `container-type`, with names, and `cqw`, `cqh` and the like. Conditions on a style (`style(...)`) hold nowhere, which is said.
+- `-webkit-text-stroke` draws a line along the edges of letters, and with clear letters the line alone; they stay text.
 - `background-clip: text` shows a background in the letters alone, with `color: transparent` or `-webkit-text-fill-color: transparent`; the words can be found and copied like any others.
 - `-webkit-line-clamp` ends a text after some lines with an ellipsis, in the form that browsers know: `display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden`.
 - Not supported: scripts, frames, filters, `background-blend-mode`, pictures as borders. The readings of
@@ -1259,15 +1263,22 @@ the same on every computer.
 Installed fonts are those of all users and those that you installed for yourself.
 
 - Ligatures, kerning, marks and text to the left work as in browsers for Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic, Chinese,
-  Japanese, Korean and a few more scripts. Thai and Lao break only at spaces. Text in another script, such as Devanagari or
-  Khmer, is set with its letters perhaps in the wrong places; a warning says so, and the exit status is then 6.
+  Japanese, Korean, the scripts of India (Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada, Malayalam) and a few more.
+  The scripts of India are compared with what HarfBuzz makes of real text, and nobody who reads them has looked at the pages yet: if you do,
+  [tell us what is wrong, or that it is right](https://github.com/ohernandezdev/pdfblood/issues/new?template=letters.yml).
+  Thai and Lao break only at spaces. Text in another script, such as Khmer or Burmese, is set with its letters perhaps in the wrong places; a
+  warning says so, and the exit status is then 6.
 - Arabic letters need a font that joins them the OpenType way. One that has only the tables of Apple, such as Geeza Pro of macOS, is passed
   over for the next font that can; where there is none, the letters stand alone and a message says so.
+  The same goes for the scripts of India. Of a font that has both kinds of tables we take those of OpenType, where Chrome takes those of Apple: its
+  letters can then have other forms.
 - Lines end where Chromium ends them. Chinese, Japanese and Korean text is justified between its signs, and full-width punctuation side by side is
   drawn together. `hyphens: auto` adds no hyphens; soft hyphens work.
+- Ideographs that the fonts of the page lack are in a font for the region of the text, by its `lang`: Japan, Korea, Taiwan and Hong Kong, or mainland China.
+  Without `lang`, kana or hangul in the same paragraph tell it. Give Japanese and traditional Chinese a `lang`, for the same sign looks different there.
 - A character that no font has is said and shown as an empty box; the exit status is then 6.
 - Underlines leave out the places where letters reach through them.
-- Not supported: emoji drawn with gradients (COLR version 1), CFF2 outlines, `text-decoration-skip-ink`.
+- Not supported: emoji drawn with gradients (COLR version 1), `text-decoration-skip-ink`.
 
 **Pictures.** PNG and JPEG go into the PDF without loss; SVG stays drawing and text, with the PNG, JPEG, GIF, WebP and SVG pictures inside it. Of a moving GIF or WebP the first frame is shown. A lossy WebP becomes larger in the PDF, which has no packing like it; a JPEG does not. A picture in SVG has to hold what it shows, in
 `data:` addresses, as in browsers. A damaged file is said, and what can be read of it is shown. Not

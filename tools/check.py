@@ -98,6 +98,7 @@ STEPS = [
     Step("archive", "tools/archive_test.py", "html edit", 6, 2),
     Step("tree", "tools/html_tree_test.py build/probes build/html-tree --show 3", "html", 2, 2, needs="probes"),
     Step("hfuzz", "tools/html_fuzz.py --cases 1500", "html", 10, 4, 1),
+    Step("rowsfuzz", "tools/html_rows_fuzz.py --cases 40", "html", 45, 2, 1),
     Step("short", "tools/html_short.py build/probes --cases 40000", "html", 10, 4, 1, "probes"),
     Step("made", "tools/html_made.py build/probes --cases 5000", "html", 8, 4, 1, "probes"),
     # what writes a file
