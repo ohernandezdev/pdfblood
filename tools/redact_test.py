@@ -4000,6 +4000,40 @@ def test_initials_beside_a_short_number():
         check(f"initials: {line}: no name", "grace period" in run("text", "one.out.pdf").stdout.decode())
 
 
+def test_initials_that_are_nobody():
+    """`P.O. Box 4417` on a list is no person called P. O. Box: the same words with another number are of somebody else and stay."""
+    others = ("P.O. Box", "PO Box", "P. O. Box", "U.S. Route", "U.S. Highway", "R.R. Box", "R.R.", "R.D. Box", "U.S. Bank", "U.S. Code", "U.S. Army", "U.S. Navy", "U.S. Hwy", "U.S. Census", "U.S. Treasury", "U.S. Patent",
+              "U.K. Branch", "U.K. Office", "U.N. Resolution", "E.U. Regulation", "E.U. Directive", "N. Main", "S. Main", "W. Park", "E. Market", "N. Center", "A. Room", "B. Room", "C. Item", "C. Mayor", "C. Real",
+              "E. Coli", "H. Pylori", "D. Floor", "A. Table", "B. Lot", "C. Block", "A. Unit", "B. Section", "A. Question", "C. Answer", "B. Step", "A. Total", "C. Page", "A. Form", "B. Chapter", "N. Lake", "S. River",
+              "W. Broadway", "E. Front", "A. Class", "B. Grade", "C. Level", "A. Group", "B. Team", "V. Volume", "S. Series", "Apdo.", "Apdo. Correos", "Aptdo. Postal", "C. Postal", "A. Correos", "N. Registro", "P. Obra",
+              "S. Social", "C. Calle", "U.S. Dollar", "U.S. Open", "G.I. Bill", "I.Q. Test", "A.B. Test", "X. Ray", "T. Shirt", "D.C. Circuit", "L.A. County", "N.Y. State", "B.C. Ferry", "J.D. Program", "I.D. Card",
+              "V.A. File", "N.W. Highway", "E. Building", "S.S. Number", "C.P. Madrid")
+    doc = lambda label, other: paper([(72, 700, 11, f"Send it to {label} {other}, Boston")])
+    for label in others:
+        for own, other in ((4417, 12), (441, 14417), (44172209, 66), (7, 4418)):
+            doc(label, other)
+            (WORK / "one.txt").write_text(f"{label} {own}\n")
+            r = run("redact", "one.pdf", "--text-file", "one.txt", "-o", "one.out.pdf", "--force")
+            left = " ".join(run("text", "one.out.pdf").stdout.decode().split())
+            check(f"nobody: {label} {own} and {other}", r.returncode in (0, 6) and left == f"Send it to {label} {other}, Boston", (r.returncode, left))
+    for line in ("P.O. Box 4417", "P.O. Box 4417, Boston, MA 02139", "Karen Vexmoor, P.O. Box 4417, Boston", "U.S. Route 12", "I.D. Card 4417"):
+        words = re.search(r"[A-Z]\.[A-Z]\. \w+", line)[0]
+        doc(words, 88)
+        # with a town behind it the line can be more, and that is told
+        both_ways(f"nobody: {line}", [line], (), (f"{words} 88",), 6 if "Boston" in line else 0)
+    # and what is a name stays one: with the surname first too
+    for line in ("Stone S.P.K. A-441", "Stone S.P.K. 441", "Harbor S.P.K. 441", "Vexmoor S.P. B-7"):
+        surname, initials = line.split()[:2]
+        paper([(72, 700, 11, f"Signed by {initials} {surname} in Boston.")])
+        both_ways(f"surname first: {line}", [line], (surname,), ("Signed by",))
+        paper([(72, 700, 11, f"Dear Mr. {surname}, hello")])
+        both_ways(f"surname first: {line}, alone", [line], (), (surname,), 6)
+    # the number with letters behind a label, as the list has it
+    for line, shown in (("Ticket VX-0044172", "VX-0044172"), ("Policy VX-0044172", "VX-0044172"), ("Karen Vexmoor, Policy VX-0044172", "VX-0044172"), ("Karen Vexmoor, Policy VX-0044172", "0044172"), ("Ticket VX-0044172", "0044172")):
+        paper([(72, 700, 11, f"see {shown} there")])
+        both_ways(f"behind a label: {line}, {shown}", [line], ("0044172",), ("see", "there"))
+
+
 def test_dense_pages():
     """A small file can hold thousands of names that stand beside, over or under each other and what is drawn: what that takes grows hardly faster than the
     page, or ends with a reason. Counted in the time of the processor; the first of these took nine seconds, with the third power of the letters."""

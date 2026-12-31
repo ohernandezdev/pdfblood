@@ -11,6 +11,12 @@ const RUN_TAILS: str = "no nr nº num number id ref mrn ssn dob dod dni nif nie 
 const RUN_STREETS: str = "street st avenue ave road rd boulevard blvd drive dr lane ln court ct place pl square sq highway hwy parkway pkwy way circle cir terrace ter trail trl suite ste apartment apt floor building bldg calle avenida avda plaza paseo carretera camino straße strasse str allee platz weg rue via viale box"
 /// Words of firms and offices.
 const RUN_FIRMS: str = "inc llc llp lp ltd limited plc corp corporation company co gmbh ag kg mbh sa sl slu srl sarl bv nv pty bank hospital clinic university college school institute department dept agency association foundation group insurance court church church's county city state office services center centre studio hotel airlines partners holdings trust fund committee council ministry museum society club systems solutions technologies industries pharmacy laboratories labs press project program programme version windows schedule form section chapter article exhibit appendix table figure part volume model series type policy holder claim invoice contract license licence permit number medicare medicaid checking savings credit debit visa mastercard paypal toyota honda nissan hyundai volkswagen microsoft google amazon verizon comcast fargo aetna cigna humana numero número cuenta poliza póliza expediente factura referencia seguro banco clinica clínica colegio universidad ayuntamiento juzgado sociedad fundacion fundación nummer telefon konto rechnung vertrag krankenkasse sparkasse gesellschaft verein schule krankenhaus universität numéro compte facture dossier banque assurance mairie société école hôpital"
+/// Letters with points that are no initials of a person.
+const RUN_ABBREVIATIONS: str = "po rr rd us usa uk un eu ue eeuu onu dc gi iq id va nw ne sw se nhs ss dni cp irs bc"
+/// Words before a number that counts something, a box, a road, a room or a paper: with an initial before them they are no name.
+const RUN_COUNTED: str = "box route rt rte highway hwy road room rm item branch code bank army navy force marine census treasury patent dollar open test bill circuit county state resolution directive regulation ferry program main center centre floor table lot block unit section question answer step total form chapter class grade level group team volume vol series exhibit part article figure fig number no account type zone gate pier dock platform track seat row shelf bin tier phase stage building bldg suite apt station card file folder record copy list sheet map plan phone extension ext line key code pin desk counter window door wing area sector region ward district precinct school grade year week day hour office agency department dept coli pylori aureus shirt broadway mayor real calle avenida plaza apartado apdo aptdo correos postal registro obra social sala puerta piso planta portal bloque lote parcela partida artículo articulo capítulo capitulo sección seccion página pagina tabla figura caja casilla ruta carretera autovía autovia km banco ejército ejercito sucursal código codigo oficina local nave polígono poligono finca expediente anexo número numero grupo clase nivel tomo folio"
+/// Words that are surnames, and as often places or parts of something: such a name is told.
+const RUN_PLACES: str = "park market lake river front ray page ward post field house hall gates banks mill bridge harbour port marsh woods meadow garden gardens square campo prado fuente torre puente"
 const RUN_STATES: str = "al ak az ar ca co ct de fl ga hi id il in ia ks ky la me md ma mi mn ms mo mt ne nv nh nj nm ny nc nd oh ok or pa ri sc sd tn tx ut vt va wa wv wi wy dc"
 const RUN_MONTHS: str = "january february march april may june july august september october november december jan feb mar apr jun jul aug sep sept oct nov dec monday tuesday wednesday thursday friday saturday sunday enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre"
 const RUN_TOWNS: str = "new los las san santa saint st fort north south east west mount el la port palm long salt great little"
@@ -124,7 +130,7 @@ priv fn parted_line(given: str, mut mails: Vec<str>) -> str {
             continue
         } else if v < 32 || v == 0x7f {
             true
-        } else if v == '-' && is_figure(after) && ends_short_code(all, i) {
+        } else if v == '-' && is_figure(after) && ends_short_code(all, i) && !(for k in i + 1..i + 7 { if k >= n || !is_figure(all[k]) { break false } } else { true }) {
             // `A-441`
             false
         } else if v == '-' || v == '/' || v == ',' || v == ':' {
@@ -378,10 +384,33 @@ priv fn WordRun.kind(r: WordRun, lexicon: PiiLexicon) -> u8 {
     // `S P Stone 441` as well, and `S Stone 441`, but not `A Price 12`
     let known = initials > 1 || initials == 1 && first_word(words[0]) != "A" && is_surname(word_hash(std.text.lower(plain_word(words[n - 1]))))
     if (words[0].char_count() == 2 && words[0].ends_with(".") || known) && plain_word(words[n - 1]).char_count() > 1 && !(for w in words.view_of()[..n - 1] { if plain_word(w).char_count() > 1 && !is_in_list(w, PARTICLES) { break true } } else { false }) {
-        // `S. P. Stone 441`: an initial with a point and a word are a name, whatever stands beside it, but for `12 S. Street`
+        // `S. P. Stone 441`: an initial with a point and a word that is a surname, or none of the language, are a name, whatever stands beside it
         let end = std.text.lower(plain_word(words[n - 1]))
-        let other = is_in_list(end, RUN_STREETS) || is_in_list(end, RUN_FIRMS) || is_in_list(end, RUN_MONTHS)
-        return if !other || is_surname(word_hash(end)) && !(is_in_list(end, RUN_STREETS) && r.before > 0) { RUN_NAME } else { RUN_MAYBE }
+        let letters: str = ""
+        for w in words.view_of()[..n - 1] {
+            letters.push(std.text.lower(plain_word(w)))
+        }
+        let abbreviated = is_in_list(letters, RUN_ABBREVIATIONS)
+        let known = is_surname(word_hash(end))
+        let much = r.before + r.behind >= 6
+        // `P.O. Box 12`, `C. Item 441`, `N. Park 12`: nobody
+        if abbreviated && is_in_list(end, RUN_CITIES) || is_in_list(end, RUN_COUNTED) && (abbreviated || !much || !known) || is_in_list(end, RUN_PLACES) && is_in_list(letters, "n s e w o") && !much {
+            return RUN_NONE
+        }
+        if much && (abbreviated || letters.char_count() == 1) && (is_in_list(end, RUN_COUNTED) || is_in_list(end, RUN_PLACES)) {
+            // `D. Main 69686130`
+            return RUN_MAYBE
+        }
+        // `U.S. Army 441` goes by the rules for other words
+        if (!abbreviated || known) && !much {
+            let street = is_in_list(end, RUN_STREETS)
+            if !known && (is_in_list(end, RUN_FIRMS) || lexicon.has(T_NO_NAME, word_hash(end))) {
+                // `I.D. Card 4417`
+                return RUN_NONE
+            }
+            let sure = if known { !abbreviated && !(street && r.before > 0) && !is_in_list(end, RUN_PLACES) } else { !street && !is_in_list(end, RUN_MONTHS) && (letters.char_count() > 1 || !is_word_of_ours(end, lexicon)) }
+            return if sure { RUN_NAME } else { RUN_MAYBE }
+        }
     }
     let long: u64 = 0
     let ordinary: u64 = 0
@@ -415,7 +444,7 @@ priv fn WordRun.kind(r: WordRun, lexicon: PiiLexicon) -> u8 {
     }
     // `12 Quay Street`, `Quay Street 12`, `Quay Street`
     let house = r.before > 0 && r.before <= 5 || r.behind > 0 && r.behind <= 4
-    if is_in_list(last, RUN_STREETS) && (house || !given) || is_in_list(first, "calle avenida avda plaza paseo carretera camino rue via viale c po p.o") || last.ends_with("straße") || last.ends_with("strasse") {
+    if is_in_list(last, RUN_STREETS) && (house || !given) || is_in_list(first, "calle avenida avda plaza paseo carretera camino rue via viale c po p.o apdo aptdo apartado") || last.ends_with("straße") || last.ends_with("strasse") {
         return RUN_NONE
     }
     if ordinary == long && !given {
@@ -530,6 +559,10 @@ pub fn ListedText.read_runs(mut l: ListedText, line: str, turned: bool, mut lexi
         }
         if r.words.len() == 2 && plain_word(r.words[1]).char_count() == 1 && plain_word(r.words[0]).char_count() > 2 && r.before + r.behind >= 6 {
             // `Vexmoor Q 44172209`
+            r.words = [r.words[1].clone(), r.words[0].clone()]
+        }
+        if r.words.len() == 2 && with_single_initials([r.words[1].clone(), r.words[0].clone()]).len() > 2 {
+            // `Roe J.R.R. A-441`
             r.words = [r.words[1].clone(), r.words[0].clone()]
         }
         r.words = with_single_initials(r.words)
