@@ -1,6 +1,6 @@
-// Reading a large file for editing without holding its pictures. Most of a scan is images that are compressed already and are
-// copied as they are. Their data is left out when the file is read and goes from the one file to the other later, so the
-// memory in use does not grow with them.
+// Reading a large file without holding its pictures. Most of a scan is images: for a new file they are copied as they are, and for
+// the text nobody asks for them. Their data is left out when the file is read, so the memory in use does not grow with them; what is
+// written goes from the one file to the other later.
 //
 // What is left out reads as zeros. Whatever would need it after all (`Document.gap_hits`) has the file read again whole.
 namespace pdfblood
@@ -9,13 +9,34 @@ namespace pdfblood
 const LEAST_SPARSE: u64 = 4_194_304
 /// What is read first behind an image: the next one is often close.
 const FIRST_STEP: u64 = 8192
-/// How much is read at a time at most, and how much data of an image has to be there to leave it out.
-const READ_STEP: u64 = 262_144
-const LEAST_GAP: u64 = 524_288
-/// This much of the data is read at either end, for whoever looks at how it begins and ends.
-const GAP_EDGE: u64 = 4096
+/// How much is read at a time at most.
+const READ_STEP: u64 = 65_536
+/// The end of a file is always read: the way to its objects begins there.
+const LAST_BYTES: u64 = 16_384
 /// The dictionary of an image is looked for in so many bytes before its data.
 const MOST_IMAGE_DICT: u64 = 2048
+/// After so many images whose data does not end where they say, no more is left out: each of them costs a look.
+const MOST_WRONG: u64 = 1000
+
+/// Which images are left out.
+pub struct SparseWay {
+    /// How much data an image has at least.
+    least: u64
+    /// This much of the data is read at either end, for whoever looks at how it begins and ends.
+    edge: u64
+    /// Whatever way it is stored, and also when its length stands in another object.
+    any: bool
+}
+
+/// For what is written anew: every image that was left out is fetched by itself.
+pub fn SparseWay.to_copy() -> SparseWay {
+    SparseWay { least: 524_288, edge: 4096, any: false }
+}
+
+/// For what is only read.
+pub fn SparseWay.to_read() -> SparseWay {
+    SparseWay { least: 16_384, edge: 128, any: true }
+}
 
 /// A file whose bytes were not all read, to get them from later.
 pub struct FarFile {
@@ -23,17 +44,37 @@ pub struct FarFile {
     stat: std.sys.Stat
 }
 
+/// Whether the file is still the one that was read first.
+pub fn FarFile.is_same(f: FarFile) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.stat_follow_os(reachable(f.path))) is .Ok(s) && same_file(s, f.stat)
+}
+
+pub fn file_changed() -> PdfError {
+    PdfError.new(.IoError, "the file changed while it was read")
+}
+
+/// Whether two answers are about the same file with the same content.
+pub fn same_file(a: std.sys.Stat, b: std.sys.Stat) -> bool {
+    a.inode == b.inode && a.dev == b.dev && a.len == b.len && a.modified == b.modified
+}
+
 /// What reading a file sparsely gave. `far` is none when all of it is there.
 pub struct SparseBytes {
     data: Vec<u8>
-    /// Where bytes are missing: start and length.
+    /// Where bytes are missing: start and length, in order.
     gaps: Vec<(u64, u64)>
     far: Option<FarFile>
+    /// It was written to or cut while it was read, so what is here belongs to no version of it.
+    changed: bool = false
 }
 
 /// Reads a regular file without the insides of its large images. None when it is small or anything is unusual about it.
-pub fn read_sparsely(path: std.path.OsPath) -> Option<SparseBytes> needs { std.sys.Fs } {
-    let opened = try std.sys.Fs.open_os(reachable(path), .Read)
+pub fn read_sparsely(input: Input, way: SparseWay) -> Option<SparseBytes> needs { std.sys.Fs } {
+    if input.stdin || input.problem.len() > 0 {
+        return .None
+    }
+    // a listed name may have become a pipe since: opening it must not wait for a writer
+    let opened = try std.sys.Fs.open_os(reachable(input.path), if input.listed { std.sys.OpenHow.ReadNonBlock } else { std.sys.OpenHow.Read })
     match move opened {
         .Ok(fd) => {
             let found = try std.sys.Fs.stat_fd(fd)
@@ -42,9 +83,11 @@ pub fn read_sparsely(path: std.path.OsPath) -> Option<SparseBytes> needs { std.s
                 // fresh pages of zeros take no memory until something is written into them
                 let data: Vec<u8> = Vec.filled(s.len, 0u8)
                 let gaps: Vec<(u64, u64)> = []
-                if (try fill_sparsely(fd, mut data, mut gaps)) is .Ok(true) {
-                    let far: Option<FarFile> = if gaps.len() > 0 { .Some(FarFile { path: path.clone(), stat: s }) } else { .None }
-                    out = .Some(SparseBytes { data, gaps, far })
+                if (try fill_sparsely(fd, way, mut data, mut gaps)) is .Ok(whole) {
+                    let after = try std.sys.Fs.stat_fd(fd)
+                    let changed = !whole || !(after is .Ok(t) && same_file(s, t))
+                    let far: Option<FarFile> = if gaps.len() > 0 { .Some(FarFile { path: input.path.clone(), stat: s }) } else { .None }
+                    out = .Some(SparseBytes { data, gaps, far, changed })
                 }
             }
             let closed = try std.sys.Fs.close(move fd)
@@ -55,10 +98,12 @@ pub fn read_sparsely(path: std.path.OsPath) -> Option<SparseBytes> needs { std.s
 }
 
 /// Reads into `data`, which has the size of the file; false when the file ends early.
-priv fn fill_sparsely(fd: std.os.Fd, mut data: Vec<u8>, mut gaps: Vec<(u64, u64)>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn fill_sparsely(fd: std.os.Fd, way: SparseWay, mut data: Vec<u8>, mut gaps: Vec<(u64, u64)>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let size = data.len()
     let part = std.bytes.Bytes.with_capacity(READ_STEP)
+    let ends = EndSearch {}
     let step = FIRST_STEP
+    let wrong: u64 = 0
     let at: u64 = 0
     while at < size {
         part.clear()
@@ -66,31 +111,98 @@ priv fn fill_sparsely(fd: std.os.Fd, mut data: Vec<u8>, mut gaps: Vec<(u64, u64)
         if n == 0 {
             return false
         }
-        data.copy_from_slice(at, part.view_of(), 0, n)
         let end = at + n
-        step = std.num.min(2 * step, READ_STEP)
-        // an image that begins here and reaches beyond what is read
-        let from = if at > 6 { at - 6 } else { 0 }
-        loop (i: u64 = from) {
-            let word = std.bytes.find(data.view_of(), i, end, b"stream")
-            if word >= end {
+        // a word may go on in what is read next, which then begins with it
+        let next = if end < size && n > 8 { end - 8 } else { end }
+        // up to here it is in `data`
+        let done = at
+        loop (i: u64 = at) {
+            let word = at + std.bytes.find(part.view_of(), i - at, n, b"stream")
+            if word >= next {
                 break
             }
-            if image_data(data.view_of(), word, end) is .Some(found) {
-                let stop = found.0 + found.1
-                if stop > end + LEAST_GAP && stop <= size && ends_there(fd, stop)? {
-                    let next = stop - GAP_EDGE
-                    gaps.push((end, next - end))
-                    end = next
-                    step = FIRST_STEP
-                    break
+            // the dictionary is looked for in `data`
+            let known = std.num.min(word + 8, end)
+            if known > done {
+                data.copy_from_slice(done, part.view_of(), done - at, known - done)
+                done = known
+            }
+            let stop: Option<u64> = .None
+            let start = data_start(data.view_of(), word)
+            if wrong < MOST_WRONG {
+                if image_length(data.view_of(), word, way) is .Some(length) {
+                    if length is .Some(len) {
+                        if len >= way.least && len <= size - start {
+                            if ends_there(fd, start + len)? {
+                                stop = .Some(start + len)
+                            } else {
+                                wrong += 1
+                            }
+                        }
+                    } else {
+                        stop = ends.next(fd, start, size)?
+                    }
+                }
+            }
+            if stop is .Some(last) && last >= start + way.least && last - way.edge + LAST_BYTES <= size {
+                let first = std.num.max(std.num.min(start + way.edge, end), done)
+                let resume = last - way.edge
+                if resume > first {
+                    data.copy_from_slice(done, part.view_of(), done - at, first - done)
+                    gaps.push((first, resume - first))
+                    done = resume
+                    if resume >= next {
+                        break
+                    }
+                    continue(resume)
                 }
             }
             continue(word + 6)
         }
-        at = end
+        if done >= next {
+            // an image reaches as far as this or beyond
+            step = if done > next { FIRST_STEP } else { std.num.min(2 * step, READ_STEP) }
+            at = done
+        } else {
+            data.copy_from_slice(done, part.view_of(), done - at, end - done)
+            step = std.num.min(2 * step, READ_STEP)
+            at = next
+        }
     }
     true
+}
+
+/// The search for where the data of images ends that do not say it themselves. No part of the file is searched twice.
+priv struct EndSearch {
+    /// The first `endstream` from `from` on is at `found`.
+    from: u64 = 0
+    found: u64 = 0
+    part: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+/// Where the first `endstream` at or behind `start` is.
+priv fn EndSearch.next(mut e: EndSearch, fd: std.os.Fd, start: u64, size: u64) -> Option<u64> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if start < e.from || start > e.found {
+        e.from = start
+        e.found = size
+        let at = start
+        let step = FIRST_STEP
+        while at < size {
+            e.part.clear()
+            let n = std.sys.Fs.read_at(fd, at, std.num.min(step, size - at), mut e.part)?
+            let i = std.bytes.find(e.part.view_of(), 0, n, b"endstream")
+            if i < n {
+                e.found = at + i
+                break
+            }
+            if n <= 9 {
+                break
+            }
+            at += n - 8
+            step = std.num.min(2 * step, READ_STEP)
+        }
+    }
+    if e.found < size { .Some(e.found) } else { .None }
 }
 
 /// Whether `endstream` stands at `at` in the file.
@@ -104,8 +216,38 @@ priv fn has_word(d: [u8], word: [u8]) -> bool {
     std.bytes.find(d, 0, d.len(), word) < d.len()
 }
 
-/// Start and length of the data behind the word `stream` at `word`, when it is that of an image that is copied as it is.
-priv fn image_data(d: [u8], word: u64, end: u64) -> Option<(u64, u64)> {
+/// Whether a dictionary has the name `Image`, not only one that begins like it.
+priv fn names_image(d: [u8]) -> bool {
+    loop (i: u64 = 0) {
+        let at = std.bytes.find(d, i, d.len(), b"/Image")
+        if at >= d.len() {
+            break false
+        }
+        if at + 6 == d.len() || is_space(d[at + 6]) || is_delimiter(d[at + 6]) {
+            break true
+        }
+        continue(at + 6)
+    }
+}
+
+/// Where the data begins behind the word `stream` at `word`.
+priv fn data_start(d: [u8], word: u64) -> u64 {
+    let start = word + 6
+    if start < d.len() && d[start] == 13 {
+        start += 1
+    }
+    if start < d.len() && d[start] == 10 {
+        start += 1
+    }
+    start
+}
+
+/// The length of the data behind the word `stream` at `word`, when it is that of an image that may be left out: none inside when its
+/// dictionary does not say it.
+priv fn image_length(d: [u8], word: u64, way: SparseWay) -> Option<Option<u64>> {
+    if word >= 3 && same_bytes(d[word - 3..word], "end") {
+        return .None
+    }
     let first = if word > MOST_IMAGE_DICT { word - MOST_IMAGE_DICT } else { 0 }
     let dict: [u8] = d[first..word]
     // back to where the object begins
@@ -117,28 +259,25 @@ priv fn image_data(d: [u8], word: u64, end: u64) -> Option<(u64, u64)> {
         continue(found + 4, found + 4)
     }
     let dict: [u8] = dict[begin..]
-    if !has_word(dict, b"/Image") || !(has_word(dict, b"DCTDecode") || has_word(dict, b"JPXDecode") || has_word(dict, b"FlateDecode") || has_word(dict, b"CCITTFaxDecode") || has_word(dict, b"JBIG2Decode")) {
+    if !names_image(dict) {
         return .None
     }
-    if has_word(dict, b"ASCII") || has_word(dict, b"LZW") || has_word(dict, b"RunLength") || has_word(dict, b"Crypt") {
-        return .None
+    if !way.any {
+        if !(has_word(dict, b"DCTDecode") || has_word(dict, b"JPXDecode") || has_word(dict, b"FlateDecode") || has_word(dict, b"CCITTFaxDecode") || has_word(dict, b"JBIG2Decode")) {
+            return .None
+        }
+        if has_word(dict, b"ASCII") || has_word(dict, b"LZW") || has_word(dict, b"RunLength") || has_word(dict, b"Crypt") {
+            return .None
+        }
     }
     let at = std.bytes.find(dict, 0, dict.len(), b"/Length ")
-    if at >= dict.len() {
-        return .None
+    if at < dict.len() {
+        let length = read_number(dict, at + 8)
+        let after = skip_space(dict, length.end)
+        // a reference to the length, `12 0 R`, is not followed here
+        if length.ok && !length.real && length.int > 0 && !(after < dict.len() && is_digit(dict[after])) {
+            return .Some(.Some(length.int.to_u64()))
+        }
     }
-    let length = read_number(dict, at + 8)
-    let after = skip_space(dict, length.end)
-    // a reference to the length, `12 0 R`, is not followed here
-    if !length.ok || length.real || length.int <= 0 || (after < dict.len() && is_digit(dict[after])) {
-        return .None
-    }
-    let start = word + 6
-    if start < end && d[start] == 13 {
-        start += 1
-    }
-    if start < end && d[start] == 10 {
-        start += 1
-    }
-    .Some((start, length.int.to_u64()))
+    if way.any { .Some(.None) } else { .None }
 }
