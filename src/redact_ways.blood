@@ -3,12 +3,9 @@
 namespace pdfblood
 
 /// Words of addresses, and how they are written short; the first of each is the whole one.
-const ADDRESS_WORDS: [str; 22] = ["street st str straße strasse", "avenue ave av", "road rd", "boulevard blvd", "drive dr", "lane ln", "court ct", "place pl", "square sq", "highway hwy", "parkway pkwy", "suite ste", "apartment apt", "building bldg", "north n", "south s", "east e", "west w", "calle c cl", "avenida avda av", "plaza pza plza", "carretera ctra"]
+const ADDRESS_WORDS: [str; 21] = ["street st str straße strasse", "avenue ave av avenida avda", "road rd", "boulevard blvd", "drive dr", "lane ln", "court ct", "place pl", "square sq", "highway hwy", "parkway pkwy", "suite ste", "apartment apt", "building bldg", "north n", "south s", "east e", "west w", "calle c cl", "plaza pza plza", "carretera ctra"]
 /// Those of them that say that a line is an address, when a number stands in it.
 const STREET_NAMES_SHORT: str = "street st str straße strasse avenue ave av road rd boulevard blvd drive dr lane ln court ct place pl square sq highway hwy parkway pkwy calle c cl avenida avda plaza pza plza carretera ctra"
-/// So many ways are made of one line at most.
-const MOST_WAYS: u64 = 48
-
 /// The words of a line in small letters, without the signs between them; figures and letters are apart only where a sign is.
 priv fn words_without_signs(line: str) -> Vec<str> {
     let out: Vec<str> = []
@@ -34,29 +31,11 @@ pub fn other_ways(line: str, is_name: bool) -> Vec<str> {
     if words.len() == 0 || line.len() > 300 {
         return out
     }
-    out.append_move(address_ways(words))
     let own = without_label(line)
     if own.len() > 0 {
         out.push(own)
     }
     if is_name {
-        // an address in the cells behind the name, by its street alone and with what follows
-        let from: u64 = 0
-        for k in 0..line.len() {
-            let b = line.byte(k)
-            if b == ',' || b == ';' || b == '|' || b == 9 {
-                from = k + 1
-            } else if from > 0 && k == from + (if from < line.len() && line.byte(from) == ' ' { 1 } else { 0 }) && is_digit(b) {
-                let end = k
-                while end < line.len() && !(line.byte(end) == ',' || line.byte(end) == ';' || line.byte(end) == '|' || line.byte(end) == 9) {
-                    end += 1
-                }
-                out.append_move(address_ways(words_without_signs(line[k..end])))
-                if end < line.len() {
-                    out.append_move(address_ways(words_without_signs(line[k..])))
-                }
-            }
-        }
         return out
     }
     out.append_move(number_behind_label(line))
@@ -64,61 +43,179 @@ pub fn other_ways(line: str, is_name: bool) -> Vec<str> {
     out
 }
 
-/// `12 Harbor St.` for `12 Harbor Street`, both ways, and `Vexmühlstr. 12`; none for a line that is no address.
-priv fn address_ways(words: Vec<str>) -> Vec<str> {
+/// Whether some words are an address: a number and a word for a street, or a post office box.
+priv fn is_address_line(words: Vec<str>) -> bool {
     let small: Vec<str> = words.map { w => std.text.lower(w) }
     let figures = for w in small { if figures_in(w) > 0 { break true } } else { false }
-    let post = small.len() >= 2 && figures && (small[0] == "pob" || small[0] == "po" && small[1] == "box" || small.len() >= 3 && small[0] == "p" && small[1] == "o" && small[2] == "box" || small[0] == "apartado")
-    if post && small[0] != "apartado" {
-        let from: u64 = if small[0] == "pob" { 1 } else if small[0] == "po" { 2 } else { 3 }
-        let rest: str = ""
-        for k in from..words.len() {
-            rest.push(" ")
-            rest.push(words[k])
+    if small.len() < 2 || small.len() > 14 || !figures {
+        return false
+    }
+    if small[0] == "pob" || small[0] == "po" && small[1] == "box" || small.len() >= 3 && small[0] == "p" && small[1] == "o" && small[2] == "box" {
+        return true
+    }
+    for j in 0..small.len() {
+        let w = small[j]
+        if is_in_list(w, STREET_NAMES_SHORT) && (j > 0 || w.len() > 3 || w == "c") || w.ends_with("straße") || w.ends_with("strasse") || w.len() > 5 && w.ends_with("str") {
+            break true
         }
-        return ["PO Box$rest", "POB$rest", "Post Office Box$rest"]
+    } else {
+        false
     }
-    let street = for j in 0..small.len() { let w = small[j]; if is_in_list(w, STREET_NAMES_SHORT) && (j > 0 || w.len() > 3 || w == "c") || w.ends_with("straße") || w.ends_with("strasse") || w.len() > 5 && w.ends_with("str") { break true } } else { false }
-    if !figures || !street || words.len() > 14 || words.len() < 2 {
-        return []
+}
+
+/// An address of the list: its words, those that are written short as their whole ones.
+pub struct ListedStreet {
+    words: Vec<u64>
+    text: u32
+}
+
+/// A word of a page or a line as addresses are compared: its number, and where it stands.
+priv struct StreetWord {
+    key: u64
+    from: u64
+    to: u64
+}
+
+/// For each word of `ADDRESS_WORDS` the number of the first of them.
+pub fn street_words() -> Map<u64, u64> {
+    let out: Map<u64, u64> = []
+    for list in ADDRESS_WORDS {
+        let whole: Option<u64> = .None
+        for w in list.split(" ") {
+            let key = letters_number(folded_letters(std.bytes.of_str(w).view_of()).view_of())
+            whole = .Some(whole ?? key)
+            out.insert(key, whole ?? key)
+        }
     }
-    let ways: Vec<str> = [""]
-    for k in 0..words.len() {
-        let one: Vec<str> = [words[k].clone()]
-        // `12 St. Peter Street`
-        let saint = small[k] == "st" && (for w in small.view_of()[k + 1..] { if is_in_list(w, STREET_NAMES_SHORT) { break true } } else { false })
-        for list in ADDRESS_WORDS {
-            if saint {
-                break
-            }
-            // `C` and `N` are words of an address only where they can be one: `c` is a street at the beginning, and a letter behind the number that of a door
-            if is_in_list(small[k], list) && (k > 0 || small[k].len() > 3 || small[k] == "c") && (small[k].len() > 1 || k == 0 || k + 1 < words.len() && figures_in(small[k - 1]) > 0) {
-                for other in list.split(" ") {
-                    if other != small[k] && !one.contains(other.clone()) {
-                        one.push(other.clone())
-                    }
+    out
+}
+
+const STREET_ENDINGS: [str; 2] = ["strasse", "str"]
+/// `PO Box`, `P.O. Box`, `POB` and `Post Office Box`.
+const POST_BOX: u64 = 0x504f424f58
+
+/// Whether the word so many before the last one is this.
+priv fn TextLetters.is_word_back(l: TextLetters, words: Vec<StreetWord>, back: u64, word: str) -> bool {
+    words.len() > back && l.word_in(words[words.len() - 1 - back].from, words[words.len() - 1 - back].to, word)
+}
+
+/// The words of some letters as addresses are compared.
+@inline(never)
+priv fn TextLetters.as_streets(l: TextLetters, known: Map<u64, u64>) -> Vec<StreetWord> {
+    let out: Vec<StreetWord> = []
+    let i: u64 = 0
+    while i < l.codes.len() {
+        let e = l.whole_end(i)
+        let letters: [u32] = l.codes.view_of()[i..e]
+        let key = letters_number(letters)
+        let same = known.lookup(key) ?? key
+        if same == key && e - i > 5 {
+            // `Vexmühlstr.` and `Vexmühlstraße`
+            for end in STREET_ENDINGS {
+                let n = end.len()
+                if e - i > n + 1 && (for k in 0..n { if letters[letters.len() - n + k] != end.byte(k).to_u32() { break false } } else { true }) {
+                    same = letters_number(letters[..letters.len() - n]) ^ POST_BOX
+                    break
                 }
-                break
             }
         }
-        for (long, short) in [("straße", "str"), ("strasse", "str"), ("str", "strasse")] {
-            if small[k].len() > long.len() + 1 && small[k].ends_with(long) {
-                one.push("${small[k][..small[k].len() - long.len()]}$short")
-                break
+        out.push(StreetWord { key: same, from: i, to: e })
+        let n = out.len()
+        let long: u64 = if l.is_word_back(out, 0, "pob") { 1 } else if !l.is_word_back(out, 0, "box") { 0 } else if l.is_word_back(out, 1, "po") { 2 } else if l.is_word_back(out, 1, "o") && l.is_word_back(out, 2, "p") || l.is_word_back(out, 1, "office") && l.is_word_back(out, 2, "post") { 3 } else { 0 }
+        if long > 0 {
+            let from = out[n - long].from
+            out.truncate(n - long)
+            out.push(StreetWord { key: POST_BOX, from, to: e })
+        }
+        i = e
+    }
+    out
+}
+
+priv fn street_pair(a: u64, b: u64) -> u64 {
+    a.wrapping_mul(0x9e3779b97f4a7c15) ^ b
+}
+
+/// Adds an address that counts for a text.
+pub fn Wanted.add_street(mut w: Wanted, address: str, text: u64) {
+    if w.street_keys.len() == 0 {
+        w.street_keys = street_words()
+    }
+    let l = TextLetters {}
+    l.add(std.bytes.of_str(address).view_of(), 0)
+    let words: Vec<u64> = l.as_streets(w.street_keys).map { s => s.key }
+    if words.len() < 2 {
+        return
+    }
+    let pair = street_pair(words[0], words[1])
+    let list = w.street_starts.remove(pair) ?? []
+    list.push(w.streets.len().to_u32())
+    w.street_starts.insert(pair, list)
+    w.streets.push(ListedStreet { words, text: text.to_u32() })
+}
+
+/// Calls `each` with every address of the list that stands in some letters, whichever of its words are written short: from, to, and which text.
+@inline(never)
+pub fn Wanted.each_street(w: Wanted, l: TextLetters, each: (u64, u64, u64) -> ()) {
+    if w.streets.len() == 0 || l.raw {
+        return
+    }
+    let words = l.as_streets(w.street_keys)
+    for k in 1..words.len() {
+        let .Some(list) = w.street_starts.get_view(street_pair(words[k - 1].key, words[k].key)) else { continue }
+        let first = k - 1
+        for at in list {
+            let one = w.streets[at.to_u64()]
+            let n = one.words.len()
+            if first + n > words.len() {
+                continue
+            }
+            let (from, to) = (words[first].from, words[first + n - 1].to)
+            let same = for j in 0..n {
+                if words[first + j].key != one.words[j] || j > 0 && l.signs_at(words[first + j].from) & (SIGN_PIECE | SIGN_COLUMN) != 0 {
+                    break false
+                }
+            } else {
+                !l.is_joined_at(from) && !l.is_joined_at(to)
+            }
+            if same {
+                each(from, to, one.text.to_u64())
             }
         }
-        let next: Vec<str> = []
-        for w in ways {
-            for o in one {
-                if next.len() < MOST_WAYS {
-                    next.push("$w $o")
+    }
+}
+
+/// The addresses in a line of the list: the line itself, and of a line with a name those in the cells behind it, by the street alone and with what follows.
+@inline(never)
+pub fn streets_of_line(line: str, is_name: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    if line.len() > 300 {
+        return out
+    }
+    if is_address_line(words_without_signs(line)) {
+        out.push(line.clone())
+    }
+    if !is_name {
+        return out
+    }
+    let from: u64 = 0
+    for k in 0..line.len() {
+        let b = line.byte(k)
+        if b == ',' || b == ';' || b == '|' || b == 9 {
+            from = k + 1
+        } else if from > 0 && k == from + (if from < line.len() && line.byte(from) == ' ' { 1 } else { 0 }) && is_digit(b) {
+            let end = k
+            while end < line.len() && !(line.byte(end) == ',' || line.byte(end) == ';' || line.byte(end) == '|' || line.byte(end) == 9) {
+                end += 1
+            }
+            for one in [line[k..end].clone(), line[k..].clone()] {
+                if is_address_line(words_without_signs(one)) && !out.contains(one.clone()) {
+                    out.push(one.clone())
                 }
             }
         }
-        ways = next
     }
-    // the first is the line itself
-    ways.view_of()[1..].to_vec()
+    out
 }
 
 /// Where the figures of a line begin that has nothing but them and their signs, or words and then those; none for another line.
@@ -133,7 +230,20 @@ priv fn figures_begin(line: str) -> Option<u64> {
             return .None
         }
     }
-    if at < line.len() { .Some(at) } else { .None }
+    if at < line.len() && !is_joined_to_letters(line, at) { .Some(at) } else { .None }
+}
+
+/// Whether the figures at `at` go on a word that is no label: `VX-0044172` is a number with letters, and `MRN-0044172` one behind its label.
+priv fn is_joined_to_letters(line: str, at: u64) -> bool {
+    let e = at
+    while e > 0 && (line.byte(e - 1) == '-' || line.byte(e - 1) == '/' || line.byte(e - 1) == '_') {
+        e -= 1
+    }
+    let from = e
+    while from > 0 && (is_letter(line.byte(from - 1)) || line.byte(from - 1) >= 0x80) {
+        from -= 1
+    }
+    from < e && !is_in_list(std.text.lower(line[from..e]), NUMBER_LABELS) && !is_in_list(std.text.lower(line[from..e]), "mrn ssn dni nif nie nhc acct tel phone fax mobile cell sip")
 }
 
 /// `44-17-22` for `MRN 44-17-22`.

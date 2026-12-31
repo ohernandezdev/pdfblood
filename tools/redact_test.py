@@ -9,16 +9,18 @@ the repository after building ./pdfblood; words choose groups, such as `twins pl
 import base64
 import json
 import pathlib
+import os
 import random
 import re
 import struct
+import subprocess
 import sys
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from groups import main  # noqa: E402
 from pdf_reader import Pdf, Ref  # noqa: E402
-from processes import ROOT, MADE, ran, spent  # noqa: E402
+from processes import BIN, ROOT, MADE, ran, spent  # noqa: E402
 
 WORK = MADE / "redact"
 failures = []
@@ -2352,6 +2354,12 @@ def test_everyday_figures():
         redact(f"everyday figures: {given}, {goes}", "one.pdf", "one.out.pdf", "--text", given)
         left = " ".join(run("text", "one.out.pdf").stdout.decode().split())
         check(f"everyday figures: {given}, {goes}, text", f"says {goes} there" not in left and f"says {stays} here" in left, left)
+    # a number with letters keeps them
+    for given, goes, stays in (("VX-0044172", "VX-0044172", "44172"), ("AB-0441722", "AB 0441722", "44172"), ("MRN-441722", "441722", "441723")):
+        paper([(72, 700, 11, f"It says {goes} there"), (72, 660, 11, f"It says {stays} here")])
+        redact(f"everyday figures: letters of {given}", "one.pdf", "one.out.pdf", "--text", given)
+        left = " ".join(run("text", "one.out.pdf").stdout.decode().split())
+        check(f"everyday figures: letters of {given}, text", left == f"It says there It says {stays} here", left)
     paper([(72, 700, 11, "What we do here is known at www.we.do too")])
     both_ways("everyday figures: a short link", ["www.we.do"], ("www",), ("What we do here",))
 
@@ -2371,6 +2379,16 @@ def test_known_until_now():
         for line, status in (("Seen by D. R. Harbor there", 0), ("Seen by Mr. Harbor there", 6)):
             paper([(72, 700, 11, line)])
             both_ways(f"known until now: {given}, {line}", [given], ("Harbor",) if not status else (), ("Seen by", "there"), status)
+    # a line with a number beside a name finds all that the name alone finds
+    for given in ("D. R. Harbor", "Di van Harbor", "Q. R. Vexmoor", "Jos\u00e9 de la Cruz M"):
+        first, last = given.split()[0], " ".join(w for w in given.split()[1:] if len(w.strip(".")) > 1)
+        lines = [f"{first} {last}", f"{last}, {first}", f"{last.upper()}, {first.upper()}", given]
+        paper([(72, 700 - 20 * k, 11, f"Seen by {t} there") for k, t in enumerate(lines)])
+        for form in ("{n}", "{n} 69686130", "69686130 {n}", "{n}, 69686130", "{n}\t69686130", "{n}   69686130", "{n} - 69686130", "{n} 03/14/1961", "{n}, DOB 03/14/1961", "{n} (910) 555-0134"):
+            (WORK / "one.txt").write_text(form.format(n=given) + "\n")
+            r = redact(f"known until now: {form.format(n=given)!r}", "one.pdf", "one.out.pdf", "--text-file", "one.txt")
+            left = run("text", "one.out.pdf").stdout.decode()
+            check(f"known until now: {form.format(n=given)!r}, text", last.split()[-1].lower() not in left.lower(), (left, r.stderr[-300:]))
     pieces = [("Seen on ", 72), ("1", 116.03), ("4.05.1985", 122.15), (" at the desk", 171.08)]
     page_doc("".join(f"q {x} 672 {helvetica(t, 11):.3f} 14 re W* n BT /H 11 Tf {x} 676 Td ({t}) Tj ET Q " for t, x in pieces)).write("one.pdf")
     redact("known until now: a clip for each piece", "one.pdf", "one.out.pdf", "--text", "1985-05-14", status=6)
@@ -2714,6 +2732,36 @@ def test_long_lists():
     r = redact("long lists", "long.pdf", "long.out.pdf", "--text-file", "long.txt")
     took = spent() - began
     check("long lists", took < 20 and "Vexmoor" not in run("text", "long.out.pdf").stdout.decode(), (took, r.stderr[:300]))
+
+
+def test_long_lists_of_all_kinds():
+    """Ten thousand lines take seconds and well under 2 GB: no line is a text for each way to write it. Of names with an address behind them, the longest, half as many."""
+    word = lambda i, k=3: "".join("bdfgklmnprstvz"[(i // 7 ** j * (j + 3) + j) % 14] + "aeiou"[(i // 5 ** j + j) % 5] for j in range(k)).capitalize()  # noqa: E731
+    kinds = {
+        "addresses": (lambda i: f"{5000 + i} North {word(i)} Street, Suite {i % 900 + 100}, Boston, MA 02139", "5777 N. {} St., Ste. 877, Boston, MA 02139"),
+        "names with an address": (lambda i: f"{word(i)} {word(i * 13 + 5)}, {100 + i} {word(i * 3)} Avenue, Apt. {i % 90}", None),
+        "cases": (lambda i: f"Case No. 24-cv-{10000 + i:05}", "2024-cv-10777"), "numbers": (lambda i: f"{44170000 + i}", "4417 0777"), "mails": (lambda i: f"{word(i)}.{word(i * 7)}@example.org".lower(), None), "telephones": (lambda i: f"+44 20 {7000 + i // 10000} {i:04}", "020 7000 0777")}
+    for kind, (line, shown) in kinds.items():
+        lines = [line(i) for i in range(5_000 if kind == "names with an address" else 10_000)]
+        text = shown.format(word(777)) if shown else lines[777]
+        (WORK / "many.txt").write_text("\n".join(lines) + "\n")
+        page_doc(lines_of([(72, 700, f"Seen: {text} here"), (72, 660, "Nothing else is on this page.")])).write("many.pdf")
+        began = spent()
+        with subprocess.Popen([*map(str, (BIN, "redact", "many.pdf", "--text-file", "many.txt", "-o", "many.out.pdf", "--force"))], cwd=WORK, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as p:
+            said = p.stderr.read()
+            if hasattr(os, "wait4"):
+                _, status, used = os.wait4(p.pid, 0)
+                p.returncode = os.waitstatus_to_exitcode(status)
+                most = used.ru_maxrss / (1 << 20 if sys.platform == "darwin" else 1 << 10)
+            else:
+                p.wait()
+                most = 0
+        took = spent() - began
+        check(f"long lists: {kind}", p.returncode in (0, 6) and took < 30 and most < 1500, (p.returncode, took, most, said[-300:]))
+        check(f"long lists: {kind}, text", text not in run("text", "many.out.pdf").stdout.decode(), text)
+    (WORK / "one.txt").write_text("Jane Roe\n\n--\n44172209\n")
+    r = run("redact", "many.pdf", "--text-file", "one.txt", "-o", "many.out.pdf", "--force")
+    check("a line without letters is named", r.returncode == 2 and b"number 2 in the order given" in r.stderr, r)
 
 
 def test_rows_of_names():

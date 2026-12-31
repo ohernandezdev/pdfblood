@@ -28,6 +28,8 @@ pub struct ListedText {
     zeros: Vec<str> = []
     /// Other writings of it, such as `12 Quay St` for `12 Quay Street`.
     ways: Vec<str> = []
+    /// Its addresses, each to be found with its words written short or whole.
+    streets: Vec<str> = []
     /// Telephones with the code of a country that the list does not write, and how many figures that has.
     coded: Vec<(str, u64)> = []
     /// Those of the numbers that are telephones without the code that the line has: what they begin with is none.
@@ -481,6 +483,16 @@ pub fn names_in_words(given: Vec<str>, turned: bool, mut out: ListedText) {
         // `VEXMOOR QUILLON A`
         list.push((some_words(words, 0, n - 2), some_words(words, n - 2, n)))
         out.reversed = true
+        // but `José de la Cruz M` has the first name first
+        let k: u64 = 1
+        while k + 2 < n && !is_in_list(words[k], PARTICLES) {
+            k += 1
+        }
+        if k + 2 < n && !is_in_list(words[0], PARTICLES) {
+            let first = some_words(words, 0, k)
+            first.push(words[n - 1].clone())
+            list.push((some_words(words, k, n - 1), first))
+        }
     } else if is_in_list(words[0], PARTICLES) && !((is_known_first(words[0]) || is_in_list(words[0], "al")) && plain_word(words[1]).char_count() == 1) {
         // `de la Cruz Ana`, but `Al B Vexmoor`
         let k: u64 = 0
@@ -807,7 +819,14 @@ priv fn read_piece(given: str, listed: bool, turned: bool, mut out: ListedText) 
         }
     }
     if names.len() == 1 {
+        let before = out.people.len()
         names_in_words(names[0], turned, mut out)
+        let words = names[0].clone()
+        if out.people.len() == before && line.trim() != one_name(words) && words.len() > 2 && is_in_list(words[0], RUN_BOTH) && is_in_list(words[1], PARTICLES) {
+            // `Di van Roe, 44172209`: nobody can say what of it is the surname, so it is looked for as the paper would write it, both ways
+            out.numbers.push(one_name(words))
+            out.numbers.push("${one_name(words.view_of()[1..].to_vec())}, ${words[0]}")
+        }
     } else if names.len() > 1 {
         out.reversed = true
         let first = names[1].clone()
@@ -1213,11 +1232,13 @@ priv fn ListedText.add_ways(mut l: ListedText, line: str, written: str) {
     }
     if l.amount is .None {
         l.ways.append_move(other_ways(written, l.people.len() > 0))
+        l.streets.append_move(streets_of_line(written, l.people.len() > 0))
     }
     let given: Vec<str> = [line.clone()]
     for t in l.numbers {
         given.push(t.clone())
         l.ways.append_move(other_ways(t, false))
+        l.streets.append_move(streets_of_line(t, false))
     }
     for t in given {
         let other = other_telephone(t)
@@ -1247,6 +1268,9 @@ priv fn ListedText.take_in(mut l: ListedText, other: ListedText) {
     }
     for t in other.ways {
         l.ways.push(t.clone())
+    }
+    for t in other.streets {
+        l.streets.push(t.clone())
     }
     l.amount = other.amount
     if other.people.len() > 0 {
@@ -1340,6 +1364,7 @@ priv fn read_line(text: str, listed: bool, turned: bool, first_first: bool, past
             other.add_unhyphened(0)
             other.dates = dates_of_line(text, true)
             other.ways.append_move(other_ways(written, true))
+            other.streets.append_move(streets_of_line(written, true))
             return other
         }
     }
