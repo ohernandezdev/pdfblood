@@ -18,8 +18,10 @@
 #define LARGEST ((size_t)1 << LARGEST_SHIFT)
 /* 8 up to 128 bytes, and four for each doubling after that. */
 #define CLASSES (8 + 4 * (LARGEST_SHIFT - 7))
-/* What a thread keeps at most. Less makes it slower (2 MB by a tenth), more takes memory for little. */
-#define MOST ((size_t)4 << 20)
+/* What a thread keeps at most. Less makes it slower (2 MB by a tenth, and with 4 MB a long document from HTML gave back and asked for
+ * most of its memory again on each page), more takes memory for little. The number is fixed on purpose: what a thread has in use cannot
+ * be counted here, for blocks leave it by the hands of other threads and by realloc, and a limit that went by such a count had no end. */
+#define MOST ((size_t)8 << 20)
 /* After so many bytes that were freed a thread gives back the blocks that it has not needed since the last time: a page is made of
  * some hundred kilobytes, and what only one of them asked for would stay else, in every thread. */
 #define ROUND ((size_t)4 << 20)
