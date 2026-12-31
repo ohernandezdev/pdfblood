@@ -461,6 +461,13 @@ def main() -> None:
             check(f"filters in PDF/A-{kind}", pdf.count(b"/DeviceN[") == 4 == pdf.count(b"/Colorants<<") and b"/SMask" in pdf, (done.returncode, done.stderr, pdf.count(b"/DeviceN[")))
             claims.append((kind, folder / f"filters-{kind}.pdf"))
 
+        # a shadow is no content, soft or hard, of a box or of letters, in one thing or in another one
+        for name, body in (("card", "<div style='background:#fff;filter:drop-shadow(0 2px 3px #000)'><p>card</p></div>"), ("letters", "<p style='filter:drop-shadow(1px 1px red) drop-shadow(0 0 4px #000)'>words <b style='filter:drop-shadow(0 0 2px red)'>more</b>"),
+                           ("faded", "<div style='opacity:.5;filter:drop-shadow(1px 1px 2px red)'><p>half</div>"), ("inline", "<p>a <a href='https://e.org/' style='filter:invert(1)'>link</a>")):
+            done = run("from-html", "-", "-o", folder / f"shadow-{name}.pdf", "--pdf-ua", data=page("<h1>1</h1>" + body))
+            check(f"PDF/UA with filters: {name}", done.returncode == 0, done.stderr)
+            claims.append(("ua1", folder / f"shadow-{name}.pdf"))
+
         if a.verapdf:
             for kind in sorted({k for k, _ in claims}):
                 files = [str(f) for k, f in claims if k == kind]

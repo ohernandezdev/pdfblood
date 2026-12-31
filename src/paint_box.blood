@@ -806,9 +806,12 @@ pub struct ColorStop {
 
 /// The stops of a layer with their places: percentages of `length`, missing ones spread evenly, and none before the one ahead of it
 /// (CSS Images 3, section 3.4.3).
-pub fn resolved_stops(styles: Styles, first: u32, count: u32, length: f32) -> Vec<ColorStop> {
+pub fn resolved_stops(styles: Styles, layer: GroundLayer, length: f32) -> Vec<ColorStop> {
+    let first = layer.stops
+    let count = layer.stop_count
     let out: Vec<ColorStop> = []
     let known: Vec<bool> = []
+    let some = false
     let hints: Vec<bool> = []
     let most: f32 = 0.0
     let unit = if length > 0.0 { length } else { 1.0 }
@@ -832,6 +835,7 @@ pub fn resolved_stops(styles: Styles, first: u32, count: u32, length: f32) -> Ve
         out.push(ColorStop { at, color: s.color })
         known.push(set)
         hints.push(s.hint)
+        some = some || s.missing
     }
     let i: u64 = 0
     while i < out.len() {
@@ -850,6 +854,9 @@ pub fn resolved_stops(styles: Styles, first: u32, count: u32, length: f32) -> Ve
         }
         i = j
     }
+    if some {
+        out = with_opacities(styles, first, out, mut hints)
+    }
     // a hint is where the two colours around it are even: written out as a few stops along its curve
     let done: Vec<ColorStop> = []
     for k in 0..out.len() {
@@ -865,12 +872,59 @@ pub fn resolved_stops(styles: Styles, first: u32, count: u32, length: f32) -> Ve
             continue
         }
         let power = std.f32.ln(0.5) / std.f32.ln(h)
-        for n in 1u64..8 {
-            let t = n.to_f32() / 8.0
-            done.push(ColorStop { at: a.at + t * (b.at - a.at), color: mixed(a.color, b.color, std.f32.pow(t, power)) })
+        // seven of them on the longer side, where the colours change more, and two on the other one
+        for n in 0u64..9 {
+            let t = if h > 0.5 { if n < 7 { h * (7 + n).to_f32() / 13.0 } else { h + (1.0 - h) * (n - 6).to_f32() / 3.0 } } else { if n < 2 { h * (n + 1).to_f32() / 3.0 } else { h + (1.0 - h) * (n - 2).to_f32() / 13.0 } }
+            done.push(ColorStop { at: a.at + t * (b.at - a.at), color: blend(layer, a.color, b.color, std.f32.pow(t, power)) })
         }
     }
     spelled_out(done)
+}
+
+/// Stops without an opacity get that of their neighbour: of each one, when these differ, so that such a stop becomes two.
+priv fn with_opacities(styles: Styles, first: u32, stops: Vec<ColorStop>, mut hints: Vec<bool>) -> Vec<ColorStop> {
+    let out: Vec<ColorStop> = []
+    let marks: Vec<bool> = []
+    let last: Option<u32> = .None
+    for i in 0..stops.len() {
+        let s = styles.stops[first.to_u64() + i]
+        if !s.missing {
+            if !s.hint {
+                last = .Some(s.color & 255)
+            }
+            out.push(stops[i])
+            marks.push(hints[i])
+            continue
+        }
+        let next: Option<u32> = .None
+        for k in i + 1..stops.len() {
+            let t = styles.stops[first.to_u64() + k]
+            if !t.missing && !t.hint {
+                next = .Some(t.color & 255)
+                break
+            }
+        }
+        let plain = s.color & 0xffffff00
+        // none anywhere: nothing is seen
+        let before = last ?? next ?? 0
+        let after = next ?? last ?? 0
+        out.push(ColorStop { color: plain | before, ..stops[i] })
+        marks.push(false)
+        if after != before {
+            out.push(ColorStop { color: plain | after, ..stops[i] })
+            marks.push(false)
+        }
+    }
+    hints = marks
+    out
+}
+
+/// The colour at the part `t` between two stops of a gradient, in the space that it names.
+priv fn blend(layer: GroundLayer, a: u32, b: u32, t: f32) -> u32 {
+    if layer.space == .Srgb {
+        return mixed(a, b, t)
+    }
+    between(tint_of(a).in_space(layer.space), tint_of(b).in_space(layer.space), t.to_f64(), layer.way).packed()
 }
 
 /// A PDF changes colour and opacity apart. Where both change the colour goes a curved way, as the clearer end counts less: there are stops in between, as many as
@@ -1578,7 +1632,7 @@ pub fn Painter.linear(mut p: Painter, styles: Styles, layer: GroundLayer, r: Rec
     let cx = r.x + r.w / 2.0
     let cy = r.y + r.h / 2.0
     let shape = GradientShape.Linear { x0: cx - dx * length / 2.0, y0: cy - dy * length / 2.0, x1: cx + dx * length / 2.0, y1: cy + dy * length / 2.0 }
-    p.gradient(shape, resolved_stops(styles, layer.stops, layer.stop_count, length), pdfblood.Matrix.identity(), if layer.repeating { 1 } else { 0 }, (0.0, 1.0), 1.0)
+    p.gradient(shape, resolved_stops(styles, layer, length), pdfblood.Matrix.identity(), if layer.repeating { 1 } else { 0 }, (0.0, 1.0), 1.0)
 }
 
 pub fn Painter.radial(mut p: Painter, styles: Styles, layer: GroundLayer, r: Rect) {
@@ -1622,7 +1676,7 @@ pub fn Painter.radial(mut p: Painter, styles: Styles, layer: GroundLayer, r: Rec
     ry = std.f32.max(ry, 0.001)
     let m = pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: (ry / rx).to_f64(), e: (r.x + cx).to_f64(), f: (r.y + cy).to_f64() }
     let reach = std.f32.sqrt(far_x * far_x + far_y * rx / ry * (far_y * rx / ry)) / rx
-    p.gradient(GradientShape.Radial { fx: 0.0, fy: 0.0, fr: 0.0, cx: 0.0, cy: 0.0, r: rx }, resolved_stops(styles, layer.stops, layer.stop_count, rx), m, if layer.repeating { 1 } else { 0 }, (0.0, reach), 1.0)
+    p.gradient(GradientShape.Radial { fx: 0.0, fy: 0.0, fr: 0.0, cx: 0.0, cy: 0.0, r: rx }, resolved_stops(styles, layer, rx), m, if layer.repeating { 1 } else { 0 }, (0.0, reach), 1.0)
 }
 
 /// A gradient around a point, which PDF does not have: narrow wedges, each of one colour, which no eye tells from a smooth change.
@@ -1630,7 +1684,7 @@ pub fn Painter.radial(mut p: Painter, styles: Styles, layer: GroundLayer, r: Rec
 pub fn Painter.conic(mut p: Painter, styles: Styles, layer: GroundLayer, r: Rect) {
     let cx = r.x + (styles.resolve(layer.center_x, r.w) ?? r.w / 2.0)
     let cy = r.y + (styles.resolve(layer.center_y, r.h) ?? r.h / 2.0)
-    let stops = resolved_stops(styles, layer.stops, layer.stop_count, 1.0)
+    let stops = resolved_stops(styles, layer, 1.0)
     if stops.len() == 0 {
         return
     }
@@ -1643,7 +1697,31 @@ pub fn Painter.conic(mut p: Painter, styles: Styles, layer: GroundLayer, r: Rect
     if form == 0 {
         let outer = std.mem.replace(mut p.ink, Ink {})
         p.ink.out.push_str(FRESH)
-        p.wedges(stops, layer.angle, layer.repeating)
+        let clear = for s in stops {
+            if s.color & 255 != 255 {
+                break true
+            }
+        } else {
+            false
+        }
+        if clear {
+            // The opacity stands in a mask of its own, so that wedges may lie over the edge of the next one: else a line of what is below shows between any two.
+            let front = std.mem.replace(mut p.ink, Ink {})
+            p.wedges(stops, layer.angle, layer.repeating, 1)
+            let content = std.mem.take(mut p.ink.out)
+            let mask = p.soft_mask(content, true, false)
+            p.ink = Ink {}
+            // the colours are one thing, that no place goes through the mask twice
+            p.wedges(stops, layer.angle, layer.repeating, 2)
+            let colors = p.form(std.mem.take(mut p.ink.out), true)
+            p.ink = front
+            p.ink.name(.State, mask)
+            p.ink.word("gs")
+            p.ink.name(.Object, colors)
+            p.ink.word("Do")
+        } else {
+            p.wedges(stops, layer.angle, layer.repeating, 0)
+        }
         let entries: Vec<u8> = []
         pdfblood.put(mut entries, "/Type/XObject/Subtype/Form/BBox[-1000 -1000 1000 1000]/Resources")
         p.ink.resources(mut entries)
@@ -1660,24 +1738,29 @@ pub fn Painter.conic(mut p: Painter, styles: Styles, layer: GroundLayer, r: Rect
     p.ink.restore()
 }
 
-/// The wedges of a gradient around the origin, a thousand long.
-priv fn Painter.wedges(mut p: Painter, stops: Vec<ColorStop>, angle: f32, repeating: bool) {
+/// The wedges of a gradient around the origin, a thousand long. `part` 1 is their opacity as a grey, and 2 their colour without it.
+priv fn Painter.wedges(mut p: Painter, stops: Vec<ColorStop>, angle: f32, repeating: bool, part: u8) {
     let low = stops[0].at
     let span = stops[stops.len() - 1].at - low
     let steps: u64 = 360
     let i: u64 = 0
     while i < steps {
-        let color = conic_color(stops, (i.to_f32() + 0.5) / steps.to_f32(), low, span, repeating)
+        let color = wedge_color(part, stops, (i.to_f32() + 0.5) / steps.to_f32(), low, span, repeating)
         let j = i + 1
         // wedges of the same colour are one
-        while j < steps && conic_color(stops, (j.to_f32() + 0.5) / steps.to_f32(), low, span, repeating) == color {
+        while j < steps && wedge_color(part, stops, (j.to_f32() + 0.5) / steps.to_f32(), low, span, repeating) == color {
             j += 1
         }
         if color & 255 != 0 {
             let a = (angle + i.to_f32()) * 3.1415927 / 180.0
             // a little over the next one, so that no line shows between them
             let b = (angle + j.to_f32() + if j < steps && color & 255 == 255 { 1.5 } else { 0.0 }) * 3.1415927 / 180.0
-            p.fill_color(color)
+            if part == 1 {
+                // no filter changes how clear it is
+                p.ink.color(color, "g", "rg")
+            } else {
+                p.fill_color(color)
+            }
             p.ink.move_to(0.0, 0.0)
             p.ink.line_to(1000.0 * std.f32.sin(a), 0.0 - 1000.0 * std.f32.cos(a))
             // corners an eighth of a turn apart at most, so that the box lies inside them
@@ -1690,6 +1773,12 @@ priv fn Painter.wedges(mut p: Painter, stops: Vec<ColorStop>, angle: f32, repeat
         }
         i = j
     }
+}
+
+priv fn wedge_color(part: u8, stops: Vec<ColorStop>, turn: f32, low: f32, span: f32, repeating: bool) -> u32 {
+    let c = conic_color(stops, turn, low, span, repeating)
+    let a = c & 255
+    if part == 0 { c } else if part == 1 { (a << 24) | (a << 16) | (a << 8) | 255 } else { c | 255 }
 }
 
 priv fn conic_color(stops: Vec<ColorStop>, turn: f32, low: f32, span: f32, repeating: bool) -> u32 {

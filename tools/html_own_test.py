@@ -728,6 +728,14 @@ def main():
             r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=("<!DOCTYPE html><meta charset=utf-8>" + boxes % (rules, plain)).encode())
             told.append((r.returncode, sorted(r.stderr.splitlines())))
         check("containers: characters that no font has", told[0][0] == 6 and len(told[0][1]) == 2 and told[0] == told[1] == told[2], told)
+        def streams(data):
+            # short ones are not packed
+            for part in re.findall(rb"stream\r?\n(.*?)endstream", data, re.S):
+                try:
+                    yield zlib.decompressobj().decompress(part)
+                except zlib.error:
+                    yield part
+
         # filters change the colours that are written; text and pictures stay what they are
         def filtered(style, body, *extra):
             r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", *extra, data=f"<!DOCTYPE html><html lang=en><meta charset=utf-8><title>T</title><div style='{style}'>{body}</div>".encode())
@@ -738,22 +746,56 @@ def main():
         check("filter: a colour", r.returncode == 0 and not r.stderr and re.search(rb"\.212 g\b", content) and b" rg" not in content, (r.returncode, r.stderr, content[-300:]))
         r, data, content = filtered("filter:grayscale(1)", "<p style='color:#f00;filter:invert(1)'>word")
         check("filter: one in the other", re.search(rb"\.78[89] g\b", content), content[-300:])
-        r, data, content = filtered("color:#f00;filter:drop-shadow(2px 2px 3px rgb(0 0 0/.5)) drop-shadow(1px 1px #00f)", "<p>shadowed")
-        found = run(args.binary, "text", folder / "o.pdf").stdout
-        check("filter: a shadow is no second text", r.returncode == 0 and not r.stderr and b"/SMask" in content and found.count(b"shadowed") == 1, (r.returncode, r.stderr, found))
+        # a shadow holds no text that any reader finds: shapes of the letters, or a picture of the box
+        for name, style, body in (
+            ("letters", "color:#f00;filter:drop-shadow(2px 2px 3px rgb(0 0 0/.5)) drop-shadow(1px 1px #00f)", "<p>shadowed"), ("a card", "background:#fff;padding:9px;filter:drop-shadow(0 2px 3px #0008)", "<p>shadowed"),
+            ("a card with a tail", "background:#fff;padding:9px;filter:drop-shadow(0 2px 3px #0008)", "<i style='position:absolute;margin:-20px'>x</i><p>shadowed"), ("a drawing", "filter:drop-shadow(0 2px 3px #0008)", "<svg width=90 height=20><text y=15>shadowed</text></svg>"),
+            ("something faded", "opacity:.5;filter:drop-shadow(0 2px 3px #0008)", "<p>shadowed"), ("one in the other", "filter:drop-shadow(0 2px 3px #0008)", "<p style='filter:drop-shadow(1px 1px red)'>shadowed"),
+        ):
+            r, data, content = filtered(style, body)
+            shown = sum(bool(re.search(rb"[)\]>] ?T[jJ]", part)) for part in streams(data))
+            found = [run(args.binary, "text", folder / "o.pdf").stdout.count(b"shadowed")]
+            if shutil.which("pdftotext"):
+                found.append(subprocess.run(["pdftotext", folder / "o.pdf", "-"], capture_output=True).stdout.count(b"shadowed"))
+            check(f"filter: the words of {name} are there once", r.returncode == 0 and not r.stderr and shown == 1 and set(found) == {1}, (r.returncode, r.stderr, shown, found))
+        # what is kept for the next time it is painted knows the filter: signs that a font has as pictures, and drawings
+        logo = "data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%229%22 height=%229%22%3E%3Cpath fill=%22red%22 d=%22M0 0h9v9z%22/%3E%3C/svg%3E"
+        for order in (("grayscale(1)", "none"), ("none", "grayscale(1)")):
+            r, data, content = filtered("", "".join(f"<p style='filter:{f}'>\U0001f389<img src='{logo}'></p>" for f in order))
+            signs = len(re.findall(rb"/Subtype/Image[^>]*/ColorSpace *(?:\d+ 0 R|\[ */Indexed *\d+ 0 R)", data)), len(re.findall(rb"/Subtype/Image[^>]*/ColorSpace *(?:/DeviceRGB|\[ */Indexed */DeviceRGB)", data))
+            check(f"filter: {order[0]} and then {order[1]}", b"1 0 0 rg" in content and re.search(rb"\.21[23] g\b", content) and signs in ((1, 1), (0, 0)), (signs, r.stderr))
+        # filters work one after the other, and the whole is faded and blended as one
+        def rows(style):
+            r, data, content = filtered("width:40px;height:30px;background:#f00;" + style, "")
+            return r, data, content
+        for name, style, want in (("one", "filter:drop-shadow(9px 0 #00f)", 1), ("three, each from the ones before", "filter:drop-shadow(9px 0 #00f) drop-shadow(0 9px #0f0) drop-shadow(9px 9px #ff0)", 7)):
+            r, data, content = rows(style)
+            check(f"filter: shadows: {name}", len(re.findall(rb"40 30 re\n?f?", content)) >= want + 1 and not r.stderr, (len(re.findall(rb"40 30 re", content)), r.stderr))
+        for name, style, forms in (("faded", "opacity:.5;filter:drop-shadow(9px 0 #00f)", 2), ("faded by the last filter", "filter:drop-shadow(9px 0 #00f) opacity(.5)", 2), ("faded by the first", "filter:opacity(.5) drop-shadow(9px 0 #00f)", 1), ("blended", "mix-blend-mode:multiply;filter:drop-shadow(9px 0 #00f)", 2)):
+            r, data, content = rows(style)
+            check(f"filter: a shadow and what throws it, {name}", content.count(b"/Subtype/Form") == forms and not r.stderr, (content.count(b"/Subtype/Form"), r.stderr))
+        r, data, content = filtered("", "<p>before <b style='filter:invert(1);color:#fff'>inline</b> <a style='filter:grayscale(1);color:#f00'>link</a> after")
+        check("filter: inline elements", content.count(b"/Subtype/Form") == 2 and b"1 0 0 rg" not in content and re.search(rb"\.21[23] g\b", content) and not r.stderr, r.stderr)
         for value, said in (("blur(2px)", 1), ("url(#a)", 1), ("blur(0)", 0), ("none", 0), ("grayscale(-1)", 1), ("drop-shadow(1px)", 1), ("opacity(50%) sepia()", 0)):
             r, data, content = filtered(f"filter:{value}", "<p>x")
             check(f"filter: {value}", r.returncode == 0 and r.stderr.count(b"'filter' is not supported") == said, r.stderr)
-        # its masks are as large as what throws it, and not as a page: a page with thirty of them took seconds to show
-        r, data, content = filtered("width:80px;height:30px;background:#06c;filter:drop-shadow(0 2px 3px #0008)", "")
-        boxes = [[float(v) for v in b.split()] for b in re.findall(rb"/BBox\[([-\d. ]+)\]/Group", content)]
-        check("filter: the masks of a shadow are small", len(boxes) == 4 and sum(b[2] - b[0] < 140 and b[3] - b[1] < 90 for b in boxes) == 3, boxes)
+        # viewers paint every copy: a box is one picture, a drawing asks for as few as the eye needs, in masks as large as itself, and a page has a bound
+        r, data, content = filtered("", "<div style='width:80px;height:30px;background:#06c;border-radius:4px;filter:drop-shadow(0 2px 3px #0008)'>card</div>" * 88)
+        check("filter: the shadow of a box is a picture", r.returncode == 0 and not r.stderr and b"/SMask<<" not in content and 2 <= data.count(b"/Subtype/Image") <= 12, (r.stderr, data.count(b"/Subtype/Image")))
+        r, data, content = filtered("width:80px;filter:drop-shadow(0 2px 3px #000)", "logo")
+        boxes = [[float(v) for v in b.split()] for b in re.findall(rb"/BBox\[([-\d. ]+)\]", content)]
+        most = max(part.count(b" Do\n") for part in streams(data))
+        check("filter: the masks of a shadow are small and few", 2 <= sum(b[2] - b[0] < 200 and b[3] - b[1] < 140 for b in boxes) and 16 <= most <= 48, (most, boxes))
+        r, data, content = filtered("filter:drop-shadow(0 0 20px #000)", "<p>much text of a page. " * 400)
+        check("filter: a page of text in a shadow", r.returncode == 0 and not r.stderr and max(part.count(b" Do\n") for part in streams(data)) <= 48, r.stderr)
+        r, data, content = filtered("", "<div style='position:absolute;inset:0;filter:drop-shadow(0 0 9px red)'>x<p style='margin-top:900px'>y</div>" * 60)
+        check("filter: too many large shadows are told", r.returncode == 6 and b"soft shadows" in r.stderr, (r.returncode, r.stderr))
         r, data, content = filtered("width:80px;filter:drop-shadow(0 2px 3px #0008)", "<p style='rotate:9deg'>turned")
         check("filter: a shadow of something turned", r.returncode == 0 and not r.stderr and b"/SMask" in content, r.stderr)
         r, data, content = filtered("filter:drop-shadow(0 1px 2px #0003) sepia(1)", "<h1>Head</h1><p>text <b style='filter:invert(1)'>bold</b>", "--pdf-ua")
         check("filter: in a tagged file", r.returncode == 0, r.stderr)
         # a shadow in a shadow in a shadow: every one is painted many times for the one around it, so the work has a bound, which is told
-        for depth, said in ((2, False), (6, True), (400, True)):
+        for depth, said in ((2, False), (400, True)):
             r, data, content = filtered("", "<div style='filter:drop-shadow(0 1px 3px #000)'>" * depth + "deep")
             check(f"filter: {depth} shadows, one in the other", r.returncode == (6 if said else 0) and (b"shadows" in r.stderr) == said and len(data) < 3_000_000, (r.returncode, r.stderr, len(data)))
         # two colours that let different amounts through: the clearer one counts less in the middle; the numbers are those that Chromium prints

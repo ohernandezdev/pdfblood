@@ -99,11 +99,13 @@ priv fn side_word(word: u32) -> Option<(i8, bool)> {
 
 /// Reads `in oklab` and the like, if it is there: whether it is. None for a space that is not known. On paper browsers mix the colours in sRGB all
 /// the same, whatever space is named and however the colours are written.
-priv fn read_space(css: Css, mut r: Span) -> Option<bool> {
+priv fn read_space(css: Css, mut r: Span, mut layer: GroundLayer) -> Option<bool> {
     if r.from >= r.to || css.token(r.from).kind != .Ident || css.token(r.from).word != W_IN {
         return .Some(false)
     }
-    let _ = read_way(css, mut r)?
+    let (space, way) = read_way(css, mut r)?
+    layer.space = space
+    layer.way = way
     .Some(true)
 }
 
@@ -115,12 +117,14 @@ priv fn read_gradient(css: Css, mut r: Span, z: Sizing, mut layer: GroundLayer, 
     let g = read_inside(css, mut r)
     layer.angle = 180.0
     layer.corner = false
+    layer.space = .Srgb
+    layer.way = .Shorter
     layer.repeating = t.word == W_REPEATING_LINEAR_GRADIENT || t.word == W_REPEATING_RADIAL_GRADIENT || t.word == W_REPEATING_CONIC_GRADIENT
     match t.word {
         W_LINEAR_GRADIENT | W_REPEATING_LINEAR_GRADIENT | W_WEBKIT_LINEAR_GRADIENT => {
             layer.kind = .Linear
             let old = t.word == W_WEBKIT_LINEAR_GRADIENT
-            let given = read_space(css, mut g)?
+            let given = read_space(css, mut g, mut layer)?
             let first = css.token(g.from)
             if first.kind == .Dimension || first.kind == .Function && first.word == W_CALC || first.kind == .Number && first.num == 0.0 {
                 let a = read_angle(css, mut g, z)?
@@ -157,7 +161,7 @@ priv fn read_gradient(css: Css, mut r: Span, z: Sizing, mut layer: GroundLayer, 
                     layer.y_side = y
                 }
             }
-            given = read_space(css, mut g)? || given
+            given = read_space(css, mut g, mut layer)? || given
             if given && !read_sign(css, mut g, ',') {
                 return .None
             }
@@ -169,7 +173,7 @@ priv fn read_gradient(css: Css, mut r: Span, z: Sizing, mut layer: GroundLayer, 
             let middle = Size { kind: .Fixed, px: 0.0, part: 0.5 }
             layer.center_x = middle
             layer.center_y = middle
-            let given = read_space(css, mut g)?
+            let given = read_space(css, mut g, mut layer)?
             let shaped = false
             while g.from < g.to {
                 let word = css.token(g.from)
@@ -211,7 +215,7 @@ priv fn read_gradient(css: Css, mut r: Span, z: Sizing, mut layer: GroundLayer, 
                 layer.center_y = p.1
                 given = true
             }
-            given = read_space(css, mut g)? || given
+            given = read_space(css, mut g, mut layer)? || given
             if given && !read_sign(css, mut g, ',') {
                 return .None
             }
@@ -222,7 +226,7 @@ priv fn read_gradient(css: Css, mut r: Span, z: Sizing, mut layer: GroundLayer, 
             let middle = Size { kind: .Fixed, px: 0.0, part: 0.5 }
             layer.center_x = middle
             layer.center_y = middle
-            let given = read_space(css, mut g)?
+            let given = read_space(css, mut g, mut layer)?
             if read_word_if(css, mut g, W_FROM) {
                 layer.angle = read_angle(css, mut g, z)?
                 given = true
@@ -233,7 +237,7 @@ priv fn read_gradient(css: Css, mut r: Span, z: Sizing, mut layer: GroundLayer, 
                 layer.center_y = p.1
                 given = true
             }
-            given = read_space(css, mut g)? || given
+            given = read_space(css, mut g, mut layer)? || given
             if given && !read_sign(css, mut g, ',') {
                 return .None
             }
@@ -243,21 +247,22 @@ priv fn read_gradient(css: Css, mut r: Span, z: Sizing, mut layer: GroundLayer, 
     }
     let conic = layer.kind == .Conic
     let from = styles.stops.len().to_u32()
+    let missing = false
     while true {
         if is_amount(css.token(g.from)) && g.from < g.to {
             // the middle of the change
             let at = read_stop_place(css, mut g, z, conic, mut styles)?
             styles.stops.push(GradientStop { color: 0, at, hint: true })
         } else {
-            let color = read_color(css, mut g, z)?
+            let color = read_stop_color(css, mut g, z, mut missing)?
             let places: u64 = 0
             while places < 2 && g.from < g.to && css.token(g.from).kind != .Comma {
                 let at = read_stop_place(css, mut g, z, conic, mut styles)?
-                styles.stops.push(GradientStop { color, at })
+                styles.stops.push(GradientStop { color, at, missing })
                 places += 1
             }
             if places == 0 {
-                styles.stops.push(GradientStop { color, at: AUTO })
+                styles.stops.push(GradientStop { color, at: AUTO, missing })
             }
         }
         if !read_sign(css, mut g, ',') {

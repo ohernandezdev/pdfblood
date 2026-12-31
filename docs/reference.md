@@ -1341,7 +1341,8 @@ transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
 - `-webkit-line-clamp` ends a text after some lines with an ellipsis, in the form that browsers know: `display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden`.
 - Colours in every form of CSS Color 4 and 5: `oklch()`, `lab()`, `color(display-p3 ...)` and the other spaces, colours made from another one (`rgb(from var(--brand) r g b / 50%)`), `color-mix()` in all spaces and ways round
   the hues, `contrast-color()`. They end up in sRGB; what it cannot show is cut off, channel by channel, as browsers do on such a screen. A gradient that names a space (`in oklab`)
-  is mixed in sRGB all the same, as browsers do on paper.
+  is mixed in sRGB all the same, as browsers do on paper; only a hint for the middle (`red, 30%, blue`) is worked out in that space.
+  The functions `round()`, `mod()`, `rem()`, `abs()`, `sign()`, `pow()`, `sqrt()`, `hypot()`, `exp()`, `log()` and those of angles count in lengths as well.
 - `filter` with `grayscale()`, `sepia()`, `saturate()`, `hue-rotate()`, `invert()`, `brightness()`, `contrast()`, `opacity()` and `drop-shadow()`. Text under it stays text, and pictures keep their data. `blur()` and filters of an SVG
   (`url(#...)`) are not drawn: such a value counts for nothing, which is said. Pictures in CMYK keep their colours, which is said as well.
 - Not supported: scripts, frames, `backdrop-filter`, `background-blend-mode`, pictures as borders. The readings of

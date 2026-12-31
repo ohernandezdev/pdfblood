@@ -259,7 +259,7 @@ pub fn Tint.in_space(t: Tint, space: ColorSpace) -> Tint {
 
 pub fn Tint.packed(t: Tint) -> u32 {
     let c = t.srgb()
-    pack_color(c[0], c[1], c[2], t.alpha)
+    pack_color(c[0], c[1], c[2], if std.f64.is_nan(t.alpha) { 0.0 } else { t.alpha })
 }
 
 pub fn tint_of(color: u32) -> Tint {
@@ -275,6 +275,13 @@ pub fn between(one: Tint, other: Tint, t: f64, way: HueWay) -> Tint {
         .Lch | .Oklch => 2
         _ => 3
     }
+    // an opacity that is `none` is that of the other one as well
+    if std.f64.is_nan(a.alpha) {
+        a.alpha = b.alpha
+    }
+    if std.f64.is_nan(b.alpha) {
+        b.alpha = a.alpha
+    }
     let alpha = a.alpha * (1.0 - t) + b.alpha * t
     let v: [f64; 3] = [0.0, 0.0, 0.0]
     for i in 0u64..3 {
@@ -282,6 +289,8 @@ pub fn between(one: Tint, other: Tint, t: f64, way: HueWay) -> Tint {
         let x = if std.f64.is_nan(a.v[i]) { b.v[i] } else { a.v[i] }
         let y = if std.f64.is_nan(b.v[i]) { x } else { b.v[i] }
         if i == hue {
+            x = std.f64.rem_euclid(x, 360.0)
+            y = std.f64.rem_euclid(y, 360.0)
             let d = y - x
             match way {
                 .Shorter => y += if d > 180.0 { -360.0 } else if d < -180.0 { 360.0 } else { 0.0 }
@@ -340,7 +349,8 @@ priv fn read_coordinate(css: Css, mut r: Span, z: Sizing, whole: f64) -> Option<
     let a = read_amount(css, mut r, z)?
     // the hue is an angle
     if a.kind == .Number || a.kind == .Angle && whole == 0.0 {
-        return .Some(a.px.to_f64())
+        // there is no angle without an end
+        return .Some(if whole == 0.0 && std.f32.abs(a.px) >= MOST_LENGTH { 0.0 } else { a.px.to_f64() })
     }
     if whole != 0.0 && a.percent && a.steps.len() == 0 && a.px == 0.0 { .Some(a.part.to_f64() * whole) } else { .None }
 }
@@ -375,7 +385,7 @@ priv fn read_shade(css: Css, mut r: Span, z: Sizing, space: ColorSpace, wholes: 
             return .None
         }
         if read_word_if(css, mut r, W_NONE) {
-            alpha = 0.0
+            alpha = std.f64.NAN
         } else {
             alpha = read_share(css, mut r, z)?.to_f64()
         }
@@ -452,6 +462,17 @@ pub fn read_color(css: Css, mut r: Span, z: Sizing) -> Option<u32> {
     .Some(read_tint(css, mut r, z, 0)?.packed())
 }
 
+/// The colour of a stop of a gradient. One without an opacity (`none`) has `missing` set: it takes that of the stops beside it.
+pub fn read_stop_color(css: Css, mut r: Span, z: Sizing, mut missing: bool) -> Option<u32> {
+    missing = false
+    if css.token(r.from).kind != .Function {
+        return read_color(css, mut r, z)
+    }
+    let t = read_tint(css, mut r, z, 0)?
+    missing = std.f64.is_nan(t.alpha)
+    .Some(if missing { Tint { alpha: 1.0, ..t }.packed() } else { t.packed() })
+}
+
 priv fn read_tint(css: Css, mut r: Span, sizes: Sizing, depth: u64) -> Option<Tint> {
     let t = css.token(r.from)
     if r.from >= r.to || depth > 8 {
@@ -509,7 +530,7 @@ priv fn read_tint(css: Css, mut r: Span, sizes: Sizing, depth: u64) -> Option<Ti
             if !read_sign(css, mut inside, '/') {
                 return .None
             }
-            c.alpha = if read_word_if(css, mut inside, W_NONE) { 0.0 } else { read_share(css, mut inside, z)?.to_f64() }
+            c.alpha = if read_word_if(css, mut inside, W_NONE) { std.f64.NAN } else { read_share(css, mut inside, z)?.to_f64() }
         }
         return if inside.from < inside.to { .None } else { .Some(c) }
     }
@@ -561,8 +582,18 @@ priv fn share(v: f64) -> f64 {
 
 /// How much of a colour goes into a mixture: from 0 to 100 %, and nothing else.
 priv fn read_mix_part(css: Css, mut r: Span, z: Sizing) -> Option<f64> {
+    if css.token(r.from).kind == .Function {
+        // what is worked out is kept between 0 and all
+        let a = read_amount(css, mut r, z)?
+        return if a.percent && a.px == 0.0 { .Some(std.f64.clamp(a.part.to_f64(), 0.0, 1.0)) } else { .None }
+    }
     let v = css.token(r.from).num
     if v < 0.0 || v > 100.0 { .None } else { .Some(read_share(css, mut r, z)?.to_f64()) }
+}
+
+priv fn is_mix_part(css: Css, r: Span) -> bool {
+    let t = css.token(r.from)
+    r.from < r.to && (t.kind == .Percent || t.kind == .Function && t.word is W_CALC | W_MIN | W_MAX | W_CLAMP)
 }
 
 /// `color-mix(in SPACE, COLOR PART, COLOR PART)`.
@@ -575,11 +606,11 @@ priv fn read_mix(css: Css, mut r: Span, z: Sizing, depth: u64) -> Option<Tint> {
         if (named || i > 0) && !read_sign(css, mut r, ',') {
             return .None
         }
-        if css.token(r.from).kind == .Percent {
+        if is_mix_part(css, r) {
             parts[i] = read_mix_part(css, mut r, z)?
         }
         colors.push(read_tint(css, mut r, z, depth)?)
-        if css.token(r.from).kind == .Percent && r.from < r.to {
+        if is_mix_part(css, r) {
             parts[i] = read_mix_part(css, mut r, z)?
         }
     }

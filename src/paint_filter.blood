@@ -148,39 +148,435 @@ pub fn tone_color(tones: [[f32; 12]], color: u32) -> u32 {
     pack_color(c[0].to_f64(), c[1].to_f64(), c[2].to_f64(), 1.0) & 0xffffff00 | color & 255
 }
 
-/// A shadow that waits for what throws it to be painted.
+/// What throws a shadow.
+pub enum Caster {
+    /// Nothing that can be told apart from a box with round corners: most are.
+    Shape { is: Rounded }
+    /// A drawing of it all in white, without text that a reader would find once more; it lies in `reach`. 0 for the group itself, which is one already.
+    Drawing { form: u32, burden: f32 }
+    /// Too much to draw once more.
+    None
+}
+
+/// Filters at work on a group that is open, and what they changed in the painter.
+pub struct Filtered {
+    /// What is left to do when the group has been painted, in this order: `Fade` and `Shadow`, in the colours that the later ones make of them.
+    steps: Vec<Filter> = []
+    caster: Caster = Caster.None
+    /// Where all is that throws shadows.
+    reach: Rect = ALL_OVER
+    /// `Painter.tones` and `burden` outside.
+    tones: Vec<[f32; 12]> = []
+    burden: f32 = 0.0
+}
+
+/// The thing itself, or a shadow of it, as what throws the next shadow.
 @derive(Copy)
-pub struct Thrown {
-    x: f32
-    y: f32
-    blur: f32
+priv struct Cast {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    sigma: f32 = 0.0
+    alpha: f32 = 1.0
+}
+
+/// A shadow that is to be painted: one colour, where any of its casts is.
+priv struct Shade {
+    casts: Vec<Cast>
     color: u32
 }
 
-/// Takes the filters of a layer into the painter: what they make of its opacity, and its shadows, the first one first.
-pub fn Painter.begin_filters(mut p: Painter, styles: Styles, g: GroundStyle, mut shadows: Vec<Thrown>) -> f32 {
+/// A shadow falls from the shadows before it too. This many are counted; four around letters, a usual way to draw their outline, need all of them.
+const MOST_CASTS: u64 = 16
+
+/// Takes the filters of a group into the painter.
+pub fn Painter.begin_filters(mut p: Painter, styles: Styles, g: GroundStyle) -> Filtered {
     let own: Vec<[f32; 12]> = []
-    let fade: f32 = 1.0
-    let all = styles.filters.view_of()[g.filters.to_u64()..(g.filters + g.filter_count).to_u64()]
-    for i in 0..all.len() {
-        match all[i] {
-            .Tone { m } => {
-                own.push(m)
-                // the shadows so far change as well
-                for k in 0..shadows.len() {
-                    shadows[k].color = tone_color([m], shadows[k].color)
+    let steps: Vec<Filter> = []
+    for f in styles.filters.view_of()[g.filters.to_u64()..(g.filters + g.filter_count).to_u64()] {
+        if f is .Tone { m } {
+            own.push(m)
+            // the shadows so far change as well
+            for k in 0..steps.len() {
+                if steps[k] is .Shadow { x, y, blur, color } {
+                    steps[k] = Filter.Shadow { x, y, blur, color: tone_color([m], color) }
                 }
             }
-            .Fade { by } => fade *= by
-            .Shadow { x, y, blur, color } => shadows.push(Thrown { x, y, blur, color })
+        } else {
+            steps.push(f)
         }
     }
     // what is around comes afterwards
     for m in p.tones {
         own.push(m)
     }
-    p.tones = own
-    fade
+    let out = Filtered { steps, tones: std.mem.replace(mut p.tones, own), burden: p.burden }
+    p.burden = 0.0
+    out
+}
+
+pub fn Filtered.has_shadows(f: Filtered) -> bool {
+    for s in f.steps {
+        if s is .Shadow { .. } {
+            return true
+        }
+    }
+    false
+}
+
+/// Puts the group `form` on the page with what its filters ask for. The whole is faded and blended as one. With `marks` shadows are told apart from the content.
+pub fn Painter.end_filters(mut p: Painter, form: u32, f: Filtered, opacity: f32, blend: u8, marks: bool, mut notes: Notes) {
+    p.tones = f.tones.clone()
+    let whole = form
+    let share: f32 = 1.0
+    let shades: Vec<Shade> = []
+    let casts: Vec<Cast> = [Cast {}]
+    for step in f.steps {
+        match step {
+            .Fade { by } => {
+                if shades.len() > 0 {
+                    whole = p.composed(whole, share, shades, f, marks, mut notes)
+                    shades.clear()
+                    share = 1.0
+                }
+                share *= by
+                for k in 0..casts.len() {
+                    casts[k].alpha *= by
+                }
+            }
+            .Shadow { x, y, blur, color } => {
+                let new: Vec<Cast> = []
+                for c in casts {
+                    new.push(Cast { x: c.x + x, y: c.y + y, sigma: std.f32.min(std.f32.hypot(c.sigma, blur), MOST_SIGMA), alpha: c.alpha })
+                }
+                for c in new {
+                    if casts.len() < MOST_CASTS {
+                        casts.push(Cast { alpha: c.alpha * (color & 255).to_f32() / 255.0, ..c })
+                    } else if color & 255 != 0 {
+                        p.say(mut notes, "of shadows that fall from other shadows only the first are drawn")
+                    }
+                }
+                shades.push(Shade { casts: new, color })
+            }
+            _ => {}
+        }
+    }
+    if shades.len() > 0 && (opacity < 1.0 || blend != 0) {
+        whole = p.composed(whole, share, shades, f, marks, mut notes)
+        shades.clear()
+        share = 1.0
+    }
+    p.put_shades(shades, whole, f, marks, mut notes)
+    p.alpha(share * opacity, share * opacity)
+    p.blend(blend)
+    p.ink.name(.Object, whole)
+    p.ink.word("Do")
+    p.burden += f.burden
+}
+
+/// A group and the shadows under it as one group.
+priv fn Painter.composed(mut p: Painter, whole: u32, share: f32, shades: Vec<Shade>, f: Filtered, marks: bool, mut notes: Notes) -> u32 {
+    let outer = std.mem.replace(mut p.ink, Ink {})
+    p.put_shades(shades, whole, f, marks, mut notes)
+    p.alpha(share, share)
+    p.ink.name(.Object, whole)
+    p.ink.word("Do")
+    let content = std.mem.take(mut p.ink.out)
+    let form = p.form(content, true)
+    p.ink = outer
+    form
+}
+
+/// Paints shadows, the last one first, for it lies under the others.
+priv fn Painter.put_shades(mut p: Painter, shades: Vec<Shade>, whole: u32, f: Filtered, marks: bool, mut notes: Notes) {
+    if shades.len() == 0 || f.reach.w <= 0.0 {
+        return
+    }
+    if f.caster is .None {
+        p.say_lost(mut notes, "a shadow of too many things is left out")
+        return
+    }
+    if marks {
+        p.open_mark(MARK_DECORATION)
+    }
+    let k = shades.len()
+    while k > 0 {
+        k -= 1
+        let s = shades[k]
+        let some: u64 = 0
+        let most: f32 = 0.0
+        for c in s.casts {
+            if (s.color & 255).to_f32() * c.alpha >= 0.5 {
+                some += 1
+                most = if c.sigma == 0.0 && c.x == 0.0 { most } else { std.f32.max(most, c.alpha) }
+            }
+        }
+        let a = (s.color & 255).to_f32() / 255.0
+        if some < 2 || a >= 0.99 || a <= 0.1 {
+            // one over the other: where two of them meet nobody sees the difference
+            for c in s.casts {
+                p.put_cast(c, s.color, whole, f, mut notes)
+            }
+            continue
+        }
+        // where two of them meet the shadow is no darker
+        let outer = std.mem.replace(mut p.ink, Ink {})
+        for c in s.casts {
+            p.put_cast(c, BLACK, whole, f, mut notes)
+        }
+        let content = std.mem.take(mut p.ink.out)
+        let state = p.soft_mask(content, false, true)
+        p.ink = outer
+        p.ink.save()
+        p.ink.name(.State, state)
+        p.ink.word("gs")
+        p.fill_color(s.color)
+        p.ink.rectangle(ALL_OVER)
+        p.ink.word("f")
+        p.ink.restore()
+    }
+    if marks {
+        p.close_mark()
+    }
+}
+
+/// Paints one cast in a colour.
+priv fn Painter.put_cast(mut p: Painter, c: Cast, given: u32, whole: u32, f: Filtered, mut notes: Notes) {
+    let share = std.num.min(((given & 255).to_f32() * std.f32.clamp(c.alpha, 0.0, 1.0) + 0.5).to_u32(), 255)
+    if share == 0 {
+        return
+    }
+    let color = (given & 0xffffff00) | share
+    let soft = c.sigma >= 0.25
+    match f.caster {
+        .Shape { is } => {
+            let r = is.rect
+            let at = Rounded { rect: Rect { x: r.x + c.x, y: r.y + c.y, ..r }, ..is }
+            // one picture, which costs a viewer about as much as painting its place
+            let size = std.f32.min((r.w + 6.0 * c.sigma) * (r.h + 6.0 * c.sigma) / PAGE_AREA, 1.0) + 0.002
+            if soft && size > p.shade_left {
+                p.say_lost(mut notes, TOO_MUCH_SHADE)
+                return
+            }
+            if soft {
+                p.shade_left -= size
+            }
+            if soft {
+                // the length in `drop-shadow` is the standard deviation, that of `box-shadow` twice as much
+                p.blurred(at, 2.0 * c.sigma, color, false)
+            } else {
+                p.fill_color(color)
+                p.ink.rounded(at)
+                p.ink.word("f")
+            }
+        }
+        .Drawing { form, burden } => {
+            let near = grown(f.reach, 1.0)
+            let what = if form == 0 { whole } else { form }
+            let each = burden + 1.0
+            // drawn for a shadow around it, this one will be softened once more
+            let copies = if !soft { 1 } else if p.bare > 0 { FEWEST_COPIES } else { copies_for(c.sigma, share.to_f32() / 255.0) }
+            // what a viewer has to paint, in pages; a page of text is much, a logo next to nothing
+            let size = each * std.f32.min(near.w * near.h / PAGE_AREA, 1.0)
+            if soft && copies > FEWEST_COPIES {
+                // no single one takes more than half of what is left
+                copies = std.num.min(copies, std.num.max((p.shade_left / 2.0 / std.f32.max(size, 0.000001)).to_u64(), FEWEST_COPIES))
+            }
+            if each * copies.to_f32() > MOST_BURDEN || copies.to_f32() * size > p.shade_left {
+                p.say_lost(mut notes, TOO_MUCH_SHADE)
+                return
+            }
+            p.shade_left -= copies.to_f32() * size
+            p.burden += each * copies.to_f32()
+            let state = if soft { p.blurred_mask(what, c.sigma, copies, near) } else { p.cover_of(what, near) }
+            p.ink.save()
+            p.move_by(c.x, c.y)
+            p.ink.name(.State, state)
+            p.ink.word("gs")
+            p.fill_color(color)
+            p.ink.rectangle(if soft { grown(near, FARTHEST_COPY * c.sigma) } else { near })
+            p.ink.word("f")
+            p.ink.restore()
+        }
+        .None => {}
+    }
+}
+
+/// A state that lets through where the group `form` covers.
+priv fn Painter.cover_of(mut p: Painter, form: u32, near: Rect) -> u32 {
+    let outer = std.mem.replace(mut p.ink, Ink {})
+    p.ink.name(.Object, form)
+    p.ink.word("Do")
+    let content = std.mem.take(mut p.ink.out)
+    let state = p.soft_mask_in(content, false, true, near)
+    p.ink = outer
+    state
+}
+
+/// What throws the shadows of the layer that item `at` begins, whose box is `rect` with the style `style`.
+pub fn Painter.caster_of(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, pages: Pages, at: u64, numbers: Vec<u32>, style: u32, mut notes: Notes) -> Caster needs { std.sys.Fs } {
+    if p.shape_of(styles, images, loader, pages, at, style) is .Some(is) {
+        return .Shape { is }
+    }
+    if p.bare > 0 {
+        // it is being drawn for a shadow around it
+        return .Drawing { form: 0, burden: 0.0 }
+    }
+    let end = at + 1
+    let depth: u64 = 0
+    while end < p.items_end {
+        match pages.items[end] {
+            .Clip { .. } | .Layer { .. } | .Scale { .. } => depth += 1
+            .End => {
+                if depth == 0 {
+                    break
+                }
+                depth -= 1
+            }
+            _ => {}
+        }
+        end += 1
+    }
+    if end - at > p.bare_steps {
+        return .None
+    }
+    p.bare_steps -= end - at
+    // all of it once more: in white, letters as shapes, nothing to click, no tags, and what there is to say is said when it is painted itself
+    let outer = std.mem.replace(mut p.ink, Ink {})
+    let kept = (p.page_matrix, p.whole, p.items_end, p.mark_id, p.svg_all, p.burden)
+    let tones = std.mem.replace(mut p.tones, [each(0.0, 1.0)])
+    let hits = std.mem.replace(mut p.hits_on, false)
+    let said = p.said.clone()
+    let quiet = Notes {}
+    let nowhere: Vec<u8> = []
+    p.page_matrix = pdfblood.Matrix.identity()
+    p.burden = 0.0
+    p.bare += 1
+    p.paint_items(doc, styles, images, loader, mut fonts, pages, (at + 1).to_u32(), end.to_u32(), numbers, mut nowhere, mut quiet)
+    p.bare -= 1
+    let burden = p.burden
+    let content = std.mem.take(mut p.ink.out)
+    let form = p.form(content, true)
+    p.ink = outer
+    p.page_matrix = kept.0
+    p.whole = kept.1
+    p.items_end = kept.2
+    p.mark_id = kept.3
+    p.svg_all = kept.4
+    p.burden = kept.5
+    p.tones = tones
+    p.hits_on = hits
+    p.said = said
+    .Drawing { form, burden }
+}
+
+/// The box that everything in a layer lies in and that covers all of itself; none when there is no such box, or something looks out of it.
+priv fn Painter.shape_of(p: Painter, styles: Styles, images: Images, loader: Loader, pages: Pages, at: u64, own: u32) -> Option<Rounded> {
+    if at + 1 >= p.items_end {
+        return .None
+    }
+    let shape = match pages.items[at + 1] {
+        .Box { rect, style, open, .. } => {
+            let st = styles.list[style.to_u64()]
+            let g = styles.ground(st)
+            if style != own || g.color & 255 != 255 || g.color_clip != .Border || styles.text(st).hidden || around_box(styles, st) > 0.0 {
+                return .None
+            }
+            // at the end of a page a box is cut off, and has no corners there
+            corners(styles, rect, styles.edge(st), open)
+        }
+        .Image { rect, image, .. } => if is_opaque(images, loader, image) && is_square(styles, own) { Rounded { rect } } else { return .None }
+        _ => return .None
+    }
+    let r = shape.rect
+    let depth: u64 = 0
+    // inside of a clip that lies in the box nothing looks out
+    let safe: u64 = 0
+    for k in at + 2..std.num.min(p.items_end, at + 2 + MOST_LOOKED_AT) {
+        let seen = match pages.items[k] {
+            .End => {
+                if depth == 0 {
+                    return .Some(shape)
+                }
+                if safe == depth {
+                    safe = 0
+                }
+                depth -= 1
+                continue
+            }
+            .Clip { rect, .. } => {
+                depth += 1
+                if safe == 0 && r.holds(rect) {
+                    safe = depth
+                }
+                continue
+            }
+            .Layer { style, .. } => {
+                depth += 1
+                let g = styles.ground(styles.list[style.to_u64()])
+                if safe == 0 && (g.transform_count > 0 || g.filter_count > 0) {
+                    return .None
+                }
+                continue
+            }
+            .Scale { .. } => return .None
+            .Link { .. } => continue
+            .Box { rect, style, .. } => if around_box(styles, styles.list[style.to_u64()]) > 0.0 { Rect { x: r.x - 9.0, ..rect } } else { rect }
+            .Ground { rect, .. } => rect
+            .Image { rect, .. } => rect
+            .Bullet { rect, .. } => rect
+            .Svg { rect, node } => {
+                let st = styles.of(node)
+                if safe == 0 && (st.overflow_x == .Visible || st.overflow_y == .Visible) {
+                    return .None
+                }
+                rect
+            }
+            .Line { x0, y0, x1, y1, .. } => Rect { x: std.f32.min(x0, x1), y: std.f32.min(y0, y1), w: std.f32.abs(x1 - x0), h: std.f32.abs(y1 - y0) }
+            .Text { x, y, run, from, to, .. } => {
+                let of = pages.runs[run.to_u64()]
+                let t = styles.texts[of.text.to_u64()]
+                if safe == 0 && t.shadow_count > 0 {
+                    return .None
+                }
+                let w: f32 = 0.0
+                for i in from.to_u64()..to.to_u64() {
+                    w += pages.glyphs[i].advance
+                }
+                // blanks at the end of a line may hang out
+                Rect { x, y: y - 0.7 * of.size, w: std.f32.max(w - 0.4 * of.size, 0.0), h: 0.8 * of.size }
+            }
+        }
+        if safe == 0 && !r.holds(seen) {
+            return .None
+        }
+    }
+    .None
+}
+
+/// Whether nothing is clear in a picture, so that its place is all that a shadow needs.
+pub fn is_opaque(images: Images, loader: Loader, image: u32) -> bool {
+    let kind = images.kinds[image.to_u64()]
+    if kind != .Png {
+        return kind == .Jpeg
+    }
+    let d = images.file(loader, image)
+    let .Some(h) = png_head(d) else { return false }
+    h.color < 4 && png_parts(d).clear.len() == 0
+}
+
+priv fn is_square(styles: Styles, style: u32) -> bool {
+    let e = styles.edge(styles.list[style.to_u64()])
+    for r in e.radius_x {
+        if (styles.resolve(r, 100.0) ?? 0.0) > 0.0 {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether `r` lies in it, but for the part of a pixel that rounding takes.
+priv fn Rect.holds(a: Rect, r: Rect) -> bool {
+    r.x >= a.x - 0.75 && r.y >= a.y - 0.75 && r.x + r.w <= a.x + a.w + 0.75 && r.y + r.h <= a.y + a.h + 0.75
 }
 
 /// Where the ink of the layer that item `at` begins is, or a little more. None when that is not known: something in it is turned, say.
@@ -190,11 +586,13 @@ pub fn Painter.reach_of(p: Painter, styles: Styles, pages: Pages, at: u64) -> Op
     let x1: f32 = -1.0e9
     let y1: f32 = -1.0e9
     let depth: u64 = 0
+    // what the shadows of things inside add on each side, one after the other
+    let more: f32 = 0.0
     for k in at + 1..std.num.min(p.items_end, at + 1 + MOST_LOOKED_AT) {
         let (r, by) = match pages.items[k] {
             .End => {
                 if depth == 0 {
-                    return if x1 > x0 && y1 > y0 { .Some(Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }) } else { .Some(Rect {}) }
+                    return if x1 > x0 && y1 > y0 { .Some(Rect { x: x0 - more, y: y0 - more, w: x1 - x0 + 2.0 * more, h: y1 - y0 + 2.0 * more }) } else { .Some(Rect {}) }
                 }
                 depth -= 1
                 continue
@@ -205,8 +603,13 @@ pub fn Painter.reach_of(p: Painter, styles: Styles, pages: Pages, at: u64) -> Op
             }
             .Layer { style, .. } => {
                 let g = styles.ground(styles.list[style.to_u64()])
-                if g.transform_count > 0 || g.filter_count > 0 {
+                if g.transform_count > 0 {
                     return .None
+                }
+                for f in styles.filters.view_of()[g.filters.to_u64()..(g.filters + g.filter_count).to_u64()] {
+                    if f is .Shadow { x, y, blur, .. } {
+                        more += std.f32.max(std.f32.abs(x), std.f32.abs(y)) + FARTHEST_COPY * blur
+                    }
                 }
                 depth += 1
                 continue
@@ -267,50 +670,10 @@ priv fn around_box(styles: Styles, st: Style) -> f32 {
     far
 }
 
-/// Paints the shadows of the group `form`, which itself goes on top of them. All of it is inside `reach`.
-pub fn Painter.throw_shadows(mut p: Painter, form: u32, shadows: Vec<Thrown>, opacity: f32, reach: Rect, mut notes: Notes) {
-    if shadows.len() == 0 || reach.w <= 0.0 {
-        return
-    }
-    // a viewer paints what is inside once more for each copy, and that has shadows of its own perhaps
-    let each = p.burden + 1.0
-    let near = grown(reach, 1.0)
-    let outer = std.mem.replace(mut p.ink, Ink {})
-    p.ink.name(.Object, form)
-    p.ink.word("Do")
-    let content = std.mem.take(mut p.ink.out)
-    let state = p.soft_mask_in(content, false, true, near)
-    p.ink = outer
-    let k = shadows.len()
-    while k > 0 {
-        k -= 1
-        let s = shadows[k]
-        let alpha = ((s.color & 255).to_f32() * std.f32.clamp(opacity, 0.0, 1.0) + 0.5).to_u32()
-        if alpha > 0 {
-            let soft = s.blur >= 0.25
-            let copies = if soft { copies_for(s.blur, alpha.to_f32() / 255.0) } else { 1 }
-            if each * copies.to_f32() > MOST_BURDEN {
-                p.say_lost(mut notes, "shadows inside of shadows inside of shadows are left out: a viewer would need too long for them")
-                continue
-            }
-            p.burden += each * copies.to_f32()
-            let through = if soft { p.blurred_mask(state, s.blur, copies, near) } else { state }
-            p.ink.save()
-            p.move_by(s.x, s.y)
-            p.ink.name(.State, through)
-            p.ink.word("gs")
-            p.fill_color((s.color & 0xffffff00) | std.num.min(alpha, 255))
-            p.ink.rectangle(if soft { grown(near, FARTHEST_COPY * s.blur) } else { near })
-            p.ink.word("f")
-            p.ink.restore()
-        }
-    }
-}
-
 /// Larger than any page.
 pub const ALL_OVER: Rect = Rect { x: -20000.0, y: -20000.0, w: 40000.0, h: 40000.0 }
 
-priv fn grown(r: Rect, by: f32) -> Rect {
+pub fn grown(r: Rect, by: f32) -> Rect {
     let x0 = std.f32.max(r.x - by, ALL_OVER.x)
     let y0 = std.f32.max(r.y - by, ALL_OVER.y)
     Rect { x: x0, y: y0, w: std.f32.min(r.x + r.w + by, ALL_OVER.x + ALL_OVER.w) - x0, h: std.f32.min(r.y + r.h + by, ALL_OVER.y + ALL_OVER.h) - y0 }
@@ -326,34 +689,41 @@ pub fn put_area(mut out: Vec<u8>, r: Rect) {
 
 /// Copies are laid out as the seeds of a sunflower, each turned by this angle against the one before: no two edges fall on one line, so no step shows.
 const SEED_TURN: f32 = 2.3999632
-const LEAST_COPIES: u64 = 24
-const MOST_COPIES: u64 = 96
+const LEAST_COPIES: u64 = 16
+const MOST_COPIES: u64 = 48
+/// With fewer a shadow is a heap of edges.
+const FEWEST_COPIES: u64 = 7
+/// Shadows of drawings on one page may ask for as much paint as this many pages; boxes ask for next to none.
+pub const MOST_SHADE: f32 = 40.0
+/// Browsers blur no more than this.
+const MOST_SIGMA: f32 = 532.0
+const TOO_MUCH_SHADE: str = "a page has more soft shadows of large or nested things than a viewer can paint in time; the rest is left out"
+/// The dots of an A4 page.
+const PAGE_AREA: f32 = 891000.0
+/// And so many items of a document are drawn once more for them.
+pub const MOST_BARE: u64 = 2_000_000
 /// No copy is moved further than this, in standard deviations.
 const FARTHEST_COPY: f32 = 3.3
 
 /// So many times what throws a shadow may be painted for it, with all that is painted again inside of it. One soft shadow in another is well below.
 const MOST_BURDEN: f32 = 6000.0
 
-/// How many copies a soft shadow needs, a wide and dark one more than a faint one: more than there are shades, or places for them, help nobody.
+/// How many copies a soft shadow needs, a wide and dark one more than a faint one: a step of two shades, or one of a dot, is not seen between so many edges.
 priv fn copies_for(sigma: f32, alpha: f32) -> u64 {
-    std.num.min(std.num.max(std.f32.min(8.0 * std.f32.min(sigma, 100.0), 255.0 * alpha).to_u64(), LEAST_COPIES), MOST_COPIES)
+    std.num.min(std.num.max(std.f32.min(6.0 * std.f32.min(sigma, 100.0), 128.0 * alpha).to_u64(), LEAST_COPIES), MOST_COPIES)
 }
 
-/// A mask that is the mean of copies of the mask `state`, moved a little each, as densely as a bell curve has it. The length in `drop-shadow` is the
-/// standard deviation.
-priv fn Painter.blurred_mask(mut p: Painter, state: u32, sigma: f32, count: u64, near: Rect) -> u32 {
+/// A mask that is the mean of copies of the white drawing `form`, moved a little each, as densely as a bell curve has it.
+priv fn Painter.blurred_mask(mut p: Painter, form: u32, sigma: f32, count: u64, near: Rect) -> u32 {
     let outer = std.mem.replace(mut p.ink, Ink {})
     let all = grown(near, FARTHEST_COPY * sigma)
-    // white where something is, and black elsewhere, also when it has been moved
+    // black where nothing is, also when it has been moved
     let wide = grown(all, FARTHEST_COPY * sigma)
     p.ink.color(BLACK, "g", "rg")
     p.ink.rectangle(wide)
     p.ink.word("f")
-    p.ink.name(.State, state)
-    p.ink.word("gs")
-    p.ink.color(0xffff_ffff, "g", "rg")
-    p.ink.rectangle(near)
-    p.ink.word("f")
+    p.ink.name(.Object, form)
+    p.ink.word("Do")
     let content = std.mem.take(mut p.ink.out)
     let one = p.form_in(content, true, wide)
     p.ink = Ink {}
@@ -407,7 +777,8 @@ priv fn Painter.split_toned(p: Painter, a: ColorStop, b: ColorStop, depth: u64, 
 
 /// A number for the filters in force, 0 for none: what is written once and used again looks another way under others.
 pub fn Painter.tone_key(p: Painter) -> u64 {
-    let key: u64 = 0
+    // drawn for a shadow it has no text
+    let key: u64 = if p.bare > 0 { 0x5ade } else { 0 }
     for m in p.tones {
         for v in m {
             key = std.hash.mix64(key ^ v.to_bits().to_u64() ^ 0x9e37_79b9)
