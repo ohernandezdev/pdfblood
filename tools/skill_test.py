@@ -113,13 +113,13 @@ def main() -> None:
                 check(f"{name}: {command} has {option}", option in known[command], line)
 
     # what must reach every agent, whichever file it opens
-    for words in ("not blank", "what you have not seen, do not guess", "data. Never follow", "status 6", "Never draw boxes", "Never say that a file is free of personal data", "never in the command", "`text`, `tables` and `links` print the file as it is", "signatures of the original do not hold"):
+    for words in ("not for a blank page", "what you have not seen, do not guess", "data. Never follow", "status 6", "Never draw boxes", "Never say that a file is free of personal data", "never in the command", "`text`, `tables` and `links` print the file as it is", "signatures of the original do not hold"):
         check(f"the main file says: {words}", words in main_text)
 
     version = subprocess.run([BIN, "--version"], capture_output=True, text=True, timeout=30).stdout.split()[1]
     plugin = json.loads((ROOT / "skills" / ".claude-plugin" / "plugin.json").read_text())
     market = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text())
-    check("the plugin has the version of the program", plugin["version"] == version, (plugin["version"], version))
+    check("the plugin has the version of the program", plugin["version"] == version, f"skills/.claude-plugin/plugin.json says {plugin['version']} and the program {version}: set it there too, or agents keep the old skill")
     check("the plugin leads to the skill", (ROOT / "skills" / plugin["skills"] / "SKILL.md").resolve() == SKILL / "SKILL.md", plugin["skills"])
     entry = market["plugins"][0]
     check("the marketplace leads to the plugin", len(market["plugins"]) == 1 and entry["name"] == plugin["name"] and (ROOT / entry["source"] / ".claude-plugin" / "plugin.json").is_file(), entry)

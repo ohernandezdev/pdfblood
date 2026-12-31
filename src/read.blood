@@ -114,6 +114,8 @@ priv struct ReadRun {
     count: u64 = 0
     ocr: Vec<u64> = []
     broken: Vec<u64> = []
+    /// How many pages have pictures, or fonts without letters, and no text at all.
+    blind: u64 = 0
     /// Pages of nothing but pictures that were not looked into.
     pictures: Vec<u64> = []
     limit: u64
@@ -250,7 +252,9 @@ priv fn read_one(mut doc: Document, mut store: FontStore, tree: PageTree, mut pl
 priv fn page_mark(number: u64, page: ReadPage) -> str {
     let mark: str = "page $number"
     if page.needs_ocr {
-        mark.push(": needs OCR, look at the page itself")
+        // where the text would stand: who has only this must not take the page for a blank one, nor fill it in
+        let what: str = if page.text.len() == 0 { "NOTHING OF THIS PAGE HAS BEEN READ" } else { "part of this page has not been read" }
+        mark.push(": $what: it needs OCR, look at the page itself before you say what it holds")
     }
     if page.problem is .Some(e) {
         mark.push(if page.needs_ocr { "; " } else { ": " })
@@ -870,7 +874,7 @@ priv fn push_short(mut out: Vec<u8>, line: [u8], most: u64) {
 }
 
 /// The lines right above a table: its title, or the unit of its amounts.
-priv fn push_above(mut out: Vec<u8>, text: [u8], from: u64) {
+priv fn push_above(mut out: Vec<u8>, text: [u8], from: u64, after: u64) {
     let lines: Vec<(u64, u64)> = []
     let end = from
     while end > 0 && lines.len() < LINES_OVER_TABLE {
@@ -881,7 +885,8 @@ priv fn push_above(mut out: Vec<u8>, text: [u8], from: u64) {
             start -= 1
         }
         if last > start {
-            if text[start] == '|' {
+            // `after` is where the last line ends that is printed already
+            if text[start] == '|' || start < after {
                 break
             }
             lines.push((start, last))
@@ -906,9 +911,9 @@ priv fn push_rows(mut out: Vec<u8>, text: [u8], from: u64, end: u64) {
 }
 
 /// What a row in a table needs over it to be understood: the lines above the table and its head. Where the head is not sure
-/// that is said, and for a table that began on an earlier page both beginnings are shown. `row` is where the row starts that
-/// follows: it can be one of these itself, and is not printed twice.
-priv fn push_top(mut into: PageMatches, text: [u8], top: TableTop, row: u64, began: Option<TableHead>) {
+/// that is said, and for a table that began on an earlier page both beginnings are shown. Returns where on the page
+/// the rows end that are printed: a match in one of them is not printed again.
+priv fn push_top(mut into: PageMatches, text: [u8], top: TableTop, after: u64, began: Option<TableHead>) -> u64 {
     let page = into.page
     let out: Vec<u8> = []
     std.mem.swap(mut out, mut into.lines)
@@ -927,16 +932,18 @@ priv fn push_top(mut into: PageMatches, text: [u8], top: TableTop, row: u64, beg
             into.begun_end = out.len()
         }
         push_text(mut out, note("and on this page with:"))
-        push_rows(mut out, text, top.from, std.num.min(row, row_end(text, top.from)))
+        let first = row_end(text, top.from)
+        push_rows(mut out, text, top.from, first)
         std.mem.swap(mut out, mut into.lines)
-        return
+        return first
     }
-    push_above(mut out, text, top.from)
+    push_above(mut out, text, top.from, after)
     if top.sort != TOP_HEAD {
         push_text(mut out, note("the first row of this table on this page:"))
     }
-    push_rows(mut out, text, top.from, std.num.min(row, top.end))
+    push_rows(mut out, text, top.from, top.end)
     std.mem.swap(mut out, mut into.lines)
+    top.end
 }
 
 /// Whether the first table of a page has one of the words that are looked for.
@@ -1108,7 +1115,7 @@ priv fn head_before(mut doc: Document, mut store: FontStore, tree: PageTree, mut
     if heads.len() > 0 && whole {
         let last = heads[heads.len() - 1]
         if last.sort != TOP_DATA {
-            push_above(mut head.row, text, last.from)
+            push_above(mut head.row, text, last.from, 0)
             push_rows(mut head.row, text, last.from, last.end)
             head.columns = last.columns
         }
@@ -1146,6 +1153,9 @@ priv fn Search.page(mut s: Search, page: ReadPage, number: u64, began: Option<Ta
     // the tables whose heads stand over their matches already, by number from 1
     let exact_head: u64 = 0
     let loose_head: u64 = 0
+    // where the text ends that is printed already
+    let exact_end: u64 = 0
+    let loose_end: u64 = 0
     // whether there is a match outside of tables, or in a first row
     let exact_outside = false
     let loose_outside = false
@@ -1163,9 +1173,9 @@ priv fn Search.page(mut s: Search, page: ReadPage, number: u64, began: Option<Ta
             table += 1
         }
         let row = table > 0 && i < end && text[i] == '|'
-        // the first row of a table needs nothing over it, unless the table began on another page
-        let at_row = i
-        let headed = row && (i > heads[table - 1].from || (table == 1 && began is .Some(_)))
+        let start = i
+        // the first row of a table says little without the rows under it, unless the table began on another page
+        let inside = row && (i > heads[table - 1].from || (table == 1 && began is .Some(_)))
         i = end + 1
         let folded = fold(line)
         let at: u64 = 0
@@ -1193,12 +1203,17 @@ priv fn Search.page(mut s: Search, page: ReadPage, number: u64, began: Option<Ta
             }
             known = true
             let .Some(found) = first else { break }
-            exact_outside = exact_outside || !headed
-            if headed && exact_head != table {
-                push_top(mut exact, text, heads[table - 1], at_row, if table == 1 { began } else { .None })
+            exact_outside = exact_outside || !inside
+            if row && exact_head != table {
+                exact_end = push_top(mut exact, text, heads[table - 1], exact_end, if table == 1 { began } else { .None })
                 exact_head = table
             }
-            let shown = push_match(mut exact.lines, number, line, folded.from[found.0].to_u64(), folded.from[found.1].to_u64())
+            let shown = line.len()
+            // a long row is cut in the head, and may have lost the match
+            if start >= exact_end || line.len() > TABLE_HEAD_BYTES {
+                shown = push_match(mut exact.lines, number, line, folded.from[found.0].to_u64(), folded.from[found.1].to_u64())
+                exact_end = std.num.max(exact_end, end)
+            }
             exact.count += 1
             // other matches in what is shown for this one are not repeated
             at = found.1
@@ -1228,16 +1243,20 @@ priv fn Search.page(mut s: Search, page: ReadPage, number: u64, began: Option<Ta
             s.loose = Matches {}
             loose = PageMatches { page: number, count: 0, lines: [] }
             loose_head = 0
+            loose_end = 0
             loose_outside = false
         }
-        loose_outside = loose_outside || !headed
-        if headed && loose_head != table {
-            push_top(mut loose, text, heads[table - 1], at_row, if table == 1 { began } else { .None })
+        loose_outside = loose_outside || !inside
+        if row && loose_head != table {
+            loose_end = push_top(mut loose, text, heads[table - 1], loose_end, if table == 1 { began } else { .None })
             loose_head = table
         }
         // words far apart in a long paragraph: its first part is shown
         let last = std.num.min(to, from + 3 * AROUND_MATCH)
-        let _ = push_match(mut loose.lines, number, line, folded.from[from].to_u64(), folded.from[last].to_u64())
+        if start >= loose_end || line.len() > TABLE_HEAD_BYTES {
+            let _ = push_match(mut loose.lines, number, line, folded.from[from].to_u64(), folded.from[last].to_u64())
+            loose_end = std.num.max(loose_end, end)
+        }
         loose.count += 1
     }
     if exact.count == 0 && loose.count == 0 {
@@ -1269,6 +1288,18 @@ priv fn Search.page(mut s: Search, page: ReadPage, number: u64, began: Option<Ta
     }
 }
 
+/// The pages of which some text is only in pictures, or may be.
+priv fn unread_pages(r: ReadRun) -> Vec<u64> {
+    let out = r.ocr.clone()
+    for p in r.pictures {
+        if !out.contains(p) {
+            out.push(p)
+        }
+    }
+    out.sort()
+    out
+}
+
 /// The answer to `--find`: the lines with matches, and the best pages whole if they are short.
 priv fn ReadRun.found(r: ReadRun, find: str, s: Search, mut out: Vec<u8>) {
     push_text(mut out, r.header(true))
@@ -1280,7 +1311,14 @@ priv fn ReadRun.found(r: ReadRun, find: str, s: Search, mut out: Vec<u8>) {
     let exact = s.exact.pages.len() > 0
     let m: view Matches = if exact { s.exact } else { s.loose }
     if m.pages.len() == 0 {
-        push_text(mut out, note("no match; try other words"))
+        let unread = unread_pages(r)
+        if unread.len() == 0 {
+            push_text(mut out, note("no match; try other words"))
+        } else if r.blind >= r.pages.len() {
+            push_text(mut out, note("NOTHING HAS BEEN SEARCHED: no page here has text that can be read. Whether the words are there is not known"))
+        } else {
+            push_text(mut out, note("no match on the pages that can be read. ${page_words(unread.view_of())} may have the words: look there before you say that they are not in the file"))
+        }
         return
     }
     if !exact {
@@ -1484,6 +1522,9 @@ pub fn run_read(input: Input, o: Options, password: Option<Vec<u8>>, program: st
         }
         if page.needs_ocr {
             r.ocr.push(number)
+        }
+        if (page.needs_ocr || page.pictures) && page.text.len() == 0 {
+            r.blind += 1
         }
         if page.problem is .Some(e) {
             status = 6

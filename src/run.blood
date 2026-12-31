@@ -406,6 +406,20 @@ pub fn page_notes(page: PageContent) -> Vec<PageNote> {
     out
 }
 
+/// Whether a page has pictures and no text: `inspect` calls it a scan. Without a word its output would look like that of a blank page.
+priv fn is_unread_picture(page: PageContent) -> bool {
+    if page.failed is .Some(_) || page.images.len() == 0 || has_text(page) {
+        return false
+    }
+    let cells: Vec<bool> = Vec.filled(4096, false)
+    image_coverage(page.images, page.geometry.box, mut cells) >= LISTED_SHARE
+}
+
+priv fn unread_note() -> PageNote {
+    let text: str = "a picture without text: nothing of it is in the output, look at the page itself"
+    PageNote { kind: "note", one: text.clone(), many: text }
+}
+
 /// What one page gives: its content in the chosen format and its error.
 priv struct PageOutput {
     content: std.bytes.Bytes
@@ -429,10 +443,17 @@ priv fn page_output(mut doc: Document, mut store: FontStore, tree: PageTree, mut
             for note in change_notes(changes) {
                 said.add(number, note)
             }
+            // nothing but the quotes of an empty text: read once more to tell a picture from a blank page
+            if content.len() <= 2 && is_unread_picture(read_page(mut doc, mut store, info)) {
+                said.add(number, unread_note())
+            }
             return PageOutput { content, has_content: true, error: .None, continues: .None }
         }
     }
     let page = read_page(mut doc, mut store, info)
+    if (o.command == COMMAND_TEXT || o.command == COMMAND_WORDS || o.command == COMMAND_TABLES || o.command == COMMAND_MARKDOWN) && is_unread_picture(page) {
+        said.add(number, unread_note())
+    }
     if (o.command == COMMAND_TEXT || o.command == COMMAND_TABLES || o.command == COMMAND_MARKDOWN) && (o.rules.has(RULE_COLUMNS) || o.rules.has(RULE_AUTO)) {
         weigh_page(mut doc, mut page)
     }

@@ -155,6 +155,13 @@ def main() -> None:
     out = made("cash", "<p>Balance in millions<table><tr><th>Item<th>2025<th>2024<tr><td>Cash<td>-<td>-<tr><td>Debt<td>1,200<td>900</table>", "Cash")
     check("a row without amounts right under the head has it too", re.search(r"Balance in millions\n\n\| Item .*\n\| --- .*\n\| Cash \|", out) and out.count("| Cash") == 1, out)
     over = "<table style='break-after: page; table-layout: fixed'><tr><th>Name<th>In<th>Out<tr><td>Oak<td>500<td>700<tr><td>Ash<td>600<td>800</table><table style='table-layout: fixed'><tr><td>Fir<td>300<td>400<tr><td>Pine<td>510<td>610<tr><td>Yew<td>511<td>611</table>"
+    three = "<h3>Units sold</h3><table><tr><th>Name<th>2025<th>2024<tr><td>Region<td>net sales<td>gross<tr><td><td>audited<td>draft<tr><td>North<td>10<td>12<tr><td>South<td>30<td>20</table>"
+    for find in ("net sales|South", "Name|South", "draft|South", "South", "Units|South"):
+        out = made("three", three + "<p>x" * 1200, find)
+        check(f"a head of three rows is whole and once: {find}", [out.count(w) for w in ("| Name |", "net sales", "audited", "| South |", "Units sold")] == [1] * 5 and ("North" in out) == (find in ("Name|South", "Units|South")), out)
+    made("bare", "<table>" + "".join(f"<tr><td>Row{n}x<td>{n + 1},100<td>{600 + n}" for n in range(30)) + "</table>", "Row0x")
+    out = run("read", str(WORK / "bare.pdf"), "--find", "Row0x|Row2x", "--max-bytes", "1000")[1]
+    check("a first row of data that matches is there once", out.count("| Row0x") == 1 and out.count("| Row2x") == 1 and "Row1x" not in out, out)
     out = made("over", over, "Fir")
     check("the first row of a page on which a table goes on has the head of that", re.search(r"page 1, where it begins with: -->\n\| Name .*\n\| --- .*\n<!-- and on this page with: -->\n\| Fir \| 300 \| 400 \|\n", out) and out.count("| Fir") == 1, out)
     out = made("over", over, "Fir|Yew")
@@ -200,10 +207,31 @@ def main() -> None:
         b"<< /Type /Page /Parent 2 0 R /Contents 7 0 R /Resources << /XObject << /I 10 0 R >> >> >>", pattern]))
     code, out, _ = run("read", scan)
     check("scan named first", code == 0 and "page 2 needs OCR" in "\n".join(out.splitlines()[:3]), out)
-    check("scan named in place", re.search(r"^<!-- page 2: needs OCR", out, re.M), out)
+    check("scan named in place", re.search(r"^<!-- page 2: NOTHING OF THIS PAGE HAS BEEN READ: it needs OCR, look at the page itself", out, re.M), out)
     check("readable page not named", "<!-- page 1 -->" in out, out)
     check("picture without writing not named", "<!-- page 3 -->" in out, out)
     check("find names pages not searched", re.search(r"pages? 2\b.* needs? OCR", run("read", scan, "--find", "words")[1].replace("2-3", "2 to 3")), out)
+
+    only = write("read-only-scan.pdf", pdf([
+        b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R 3 0 R] /Count 2 /MediaBox [0 0 600 400] >>",
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /I 5 0 R >> >> >>", stream(b"600 0 0 400 0 0 cm /I Do"), image]))
+    out = run("read", only)[1]
+    check("a page of which nothing was read says so where its text would stand", len(re.findall(r"^<!-- page [12]: NOTHING OF THIS PAGE HAS BEEN READ", out, re.M)) == 2, out)
+    out = run("read", only, "--find", "rent")[1]
+    check("a search in pictures alone is none", "NOTHING HAS BEEN SEARCHED" in out and "no match" not in out, out)
+    out = run("read", scan, "--find", "rent")[1]
+    check("no match names the pages that nobody read", "no match on the pages that can be read. pages 2-3 may have the words" in out, out)
+    check("a search without such pages is as before", "no match; try other words" in run("read", two, "--find", "zzz")[1], run("read", two, "--find", "zzz"))
+    said = "a picture without text: nothing of it is in the output"
+    blank = write("read-blank.pdf", document([stream(b"")]))
+    for command in (["text"], ["words"], ["markdown"], ["tables"], ["tables", "--csv"], ["text", "--json"], ["markdown", "--json"], ["words", "--jsonl"], ["text", "--layout"]):
+        code, out, err = run(*command, scan)
+        check(f"{command} names pages that are pictures", code == 0 and err == f"pdfblood: note: pages 2-3: {said}, look at the page itself\n" and said not in out, err)
+        code, out, err = run(*command, only, blank, two)
+        check(f"{command} has one line for a file", code == 0 and err.count(said) == 1 and "read-only-scan.pdf: pages 1-2: " in err, err)
+        check(f"{command} says nothing of a blank page", run(*command, blank)[2] == "", run(*command, blank))
+    for command in ("info", "inspect", "links", "chars"):
+        check(f"{command} is as before", said not in run(command, scan)[2], run(command, scan))
 
     # what a filled form shows is read, and what was laid out for a field without an appearance is said
     code, out, err = run("read", str(ROOT / "tests" / "cases" / "N1-filled-form.pdf"))

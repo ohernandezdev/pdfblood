@@ -166,7 +166,8 @@ given, the closest lines are shown and said to be that. A row of a table comes w
 over the table, which can hold its unit, and the rows of its head. A first row with amounts or dates like the row under it, and that of a table of words, is said to be the first row and no more.
 When the table seems to have begun on an earlier page, that is said, and its beginning there is shown. Matches in text that cannot be seen on the page are counted, not shown.
 
-Pages that need OCR are named in the first lines and where they stand. The pictures of the pages that are printed are
+Pages that need OCR are named in the first lines and where they stand; a page of which nothing was read says so where its text would be. When `--find` has no match, it
+says which pages nobody has searched. The pictures of the pages that are printed are
 looked into, as with `inspect --look`; pages of a long file that are not printed, and all of them with `--find`, are judged
 as by `inspect` alone. Those of them that hold pictures and no text are named too, whatever the pictures look like.
 
@@ -197,6 +198,9 @@ That covers a page using anything that cannot be read (a font or a part of it, a
 file ends in or whose checksum does not match, objects, character maps or content that no PDF writer would write that way,
 fewer pages than the file says it has, and a file cut in the middle of an object or an update. A change that leaves the
 file well formed, such as a letter lost inside a string, cannot be told from the original.
+
+`text`, `words`, `markdown` and `tables` say on standard error which pages are pictures without text (`note: pages 1-2: a picture without text: nothing of it is in the output`), in one line for each file,
+and leave the status at 0: without it such a page would look like a blank one, of which nothing is said. `inspect` tells more about these pages.
 
 What is odd but complete is not reported as damage: an annotation that the file names and does not have, padding between
 the parts of a page, or a character map with wrong counts whose characters are all there. Zeros in a string and operands to
