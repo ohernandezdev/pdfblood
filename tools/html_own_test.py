@@ -807,6 +807,14 @@ def main():
             data += b"".join(unpacked(data))
             text = run(args.binary, "text", folder / "o.pdf").stdout
             check(f"outlined letters: {style}", r.returncode == 0 and not r.stderr and (mode in data if mode else b" Tr" not in data) and text.count(b"Outline") == 1, (r.returncode, r.stderr, text))
+        # the line over the first row of a page is on that page, and not at the end of the one before as well
+        ruled = "<style>@page{size:400px;margin:20px}body{margin:0;font:12px sans-serif}table{border-collapse:collapse}td{height:%spx;padding:0 5px;border:%dpx solid}</style><table>" + "<tr><td>r<td>x" * 50 + "</table>"
+        for height, width in ((18, 1), (17.5, 1), (18, 2)):
+            run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=("<!DOCTYPE html>" + ruled % (height, width)).encode())
+            contents = [part for part in unpacked((folder / "o.pdf").read_bytes()) if b" cm" in part[:40]]
+            lines = [sorted({float(y) for y, w, h in re.findall(rb"^[\d.]+ ([\d.]+) ([\d.]+) ([\d.]+) re$", part, re.M) if float(h) == width < float(w)}) for part in contents]
+            counts = [part.count(b"x") for part in run(args.binary, "text", folder / "o.pdf").stdout.split(b"\f")]
+            check(f"lines of rows of {height}px at the end of a page", len(lines) == 3 and all(len(ys) == n + 1 for ys, n in zip(lines, counts)) and all(ys[0] <= 20 for ys in lines), (counts, [(len(ys), ys[:1], ys[-2:]) for ys in lines]))
         # tables as mails have them; the places are those of Chromium
         table = "<style>@page{size:1600px 400px;margin:0}body{margin:0}td{padding:0}table{border-spacing:0}i{display:block;height:5px}</style><table width=%s>%s</table>"
         wide = "<i style='width:%dpx'></i>"
