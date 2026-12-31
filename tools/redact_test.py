@@ -3268,6 +3268,51 @@ def test_menus_under_a_box():
     check("menu under a box: told", b"lies over fields" in r.stderr and len(left()) == 3, r.stderr[-300:])
 
 
+def test_registers():
+    """A register of many people over pages, some of them to go: nobody else goes, and what stands beside the places that were emptied is not read as somebody of the list."""
+    def register(kind, pages, name="reg.pdf"):
+        m = Maker()
+        m.add("root", "<</Type/Catalog/Pages {tree}>>")
+        m.add("tree", f"<</Type/Pages/Count {len(pages)}/Kids[{''.join(f'{{p{k}}}' for k in range(len(pages)))}]>>")
+        m.add("helv", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>")
+        for k, names in enumerate(pages):
+            ops = []
+            for i, n in enumerate(names):
+                y, number = 750 - 13 * i, 10000019 + 7919 * (100 * k + i)
+                cells = [(30, n), (160, str(number)), (230, "12 Quay Street"), (330, "active")] if kind == "cells" else [(30, f"{n}   {number}   12 Quay Street   active" if kind == "lines" else n)]
+                ops += [f"BT /H 9 Tf {x} {y} Td ({t}) Tj ET" for x, t in cells]
+            m.add(f"p{k}", f"<</Type/Page/Parent {{tree}}/MediaBox[0 0 612 792]/Contents {{c{k}}}/Resources<</Font<</H {{helv}}>>>>>>")
+            m.add(f"c{k}", "<<>>", "\n".join(ops).encode())
+        m.write(name)
+
+    def words(name="reg.out.pdf"):
+        return " ".join(run("text", name).stdout.decode().split())
+    others = ["Grace Morifield", "Siobhan Wanenvik", "Peter Lumumere", "Yusra Yoremere"]
+    # the last row of a page and the first of the next are two people, whether a row between them goes or not
+    for kind in ("cells", "lines", "names"):
+        for last, first in (("Karen Quinilgate", "Ana Selenfield"), ("Karen Quinilgate", "Selenfield, Ana"), ("Karen Ann", "Marie Selenfield")):
+            for between in ([], ["Yusra Rasimere"]):
+                register(kind, [others + [last], between + [first] + others])
+                r = run("redact", "reg.pdf", "-o", "reg.out.pdf", "--force", "--text", "Karen Selenfield", "--text", "Yusra Rasimere")
+                left = words()
+                check(f"register, {kind}: {last} / {', '.join(between + [first])}", r.returncode in (0, 6) and last in left and first in left and "Rasimere" not in left, (r.returncode, left[:300], r.stderr[-300:]))
+        register(kind, [others + ["Karen"], ["Selenfield"] + others])
+        r = run("redact", "reg.pdf", "-o", "reg.out.pdf", "--force", "--text", "Karen Selenfield")
+        check(f"register, {kind}: a name in two halves over the end of a page", r.returncode == 6 or r.returncode == 0 and "Selenfield" not in words(), r.stderr[-300:])
+    # the rests of the lines that lost their names begin at one place: that is no column, and Mary Quinurkin is nobody of the list
+    gone = ["Mary Torison", "Karen Braoson", "Bjarte Polaton", "Peter Rasarner", "Ngozi Zamodorf"]
+    for kind in ("cells", "lines"):
+        for shift in range(6):
+            rows = []
+            for k, n in enumerate(gone):
+                rows += [n[:len(n) - shift % 3] + "nton"[:shift % 3], others[k % 4], "Mary Quinurkin", "Bjarte Ularlow", "Ngozi Zamiton"]
+            register(kind, [rows])
+            listed = [n[:len(n) - shift % 3] + "nton"[:shift % 3] for n in gone] + ["Mary Quinonkin", "Bjarte Ulendorf", "Ngozi Zamildorf"]
+            r = run("redact", "reg.pdf", "-o", "reg.out.pdf", "--force", *[x for n in listed for x in ("--text", n)])
+            left = words()
+            check(f"register, {kind}: names that begin alike, {shift}", r.returncode in (0, 6) and all(left.count(n) == 5 for n in ("Mary Quinurkin", "Bjarte Ularlow", "Ngozi Zamiton")) and not any(n in left for n in listed), (r.returncode, r.stderr[-300:]))
+
+
 def test_cut_before_the_next_column():
     """A report cuts its texts at the width of a column itself, without a clip: what is left of an entry goes, or is told with its page, however close the next column begins."""
     def row(cut, gap, behind="male"):
