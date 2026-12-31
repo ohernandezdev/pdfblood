@@ -185,7 +185,7 @@ SOURCES = [
     ("src/archive.blood src/attachments.blood src/invoice*.blood src/xml.blood", "html edit"),
     ("src/tag_*.blood src/css_*.blood src/html_*.blood src/layout_html*.blood src/paint_*.blood", "html"),
     ("pdfdata/src/html_*.blood", "html"),
-    ("src/type_cff.blood", "html *"),
+    ("src/type_cff.blood src/type_face.blood src/type_ligature.blood", "html *"),
     ("src/type_*.blood src/webp*.blood pdfdata/src/type_*.blood pdfdata/src/brotli.blood pdfdata/src/webp.blood", "html forms images redact edit pii"),
     ("src/markdown.blood src/read.blood src/blocks.blood", "reading pii redact forms lock html"),
     ("src/links.blood src/link_text.blood", "links reading html"),

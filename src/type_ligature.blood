@@ -1,0 +1,124 @@
+// Which ligature a glyph is, told by its drawing. Fonts in a PDF often do not say which characters their glyphs stand for, and `fi`
+// and `fl` are as wide as each other; but where the font draws them of parts, the `i` with its dot is the one that it has by itself.
+namespace pdfblood.fonts
+
+/// The box around one line of an outline.
+@derive(Copy)
+priv struct Bounds {
+    x0: i32 = 0
+    y0: i32 = 0
+    x1: i32 = 0
+    y1: i32 = 0
+}
+
+/// Letters and their ligatures have few lines and points; what has more is something else.
+const MOST_LINES: u64 = 4
+const MOST_POINTS: u64 = 1000
+
+/// The boxes around the lines of a simple glyph; none for one that is blank, made of other glyphs, damaged, or has many.
+priv fn Face.line_boxes(f: Face, d: [u8], glyph: u32) -> Vec<Bounds> {
+    let out: Vec<Bounds> = []
+    let o = f.outline(d, glyph)
+    let lines = i16_at(d, o.at)
+    if o.len < 12 || lines < 1 || lines > MOST_LINES.to_i32() {
+        return out
+    }
+    let n = lines.to_u64()
+    let end = o.at + o.len
+    let points = u16_at(d, o.at + 10 + 2 * (n - 1)).to_u64() + 1
+    let at = o.at + 12 + 2 * n + u16_at(d, o.at + 10 + 2 * n).to_u64()
+    if points > MOST_POINTS || at >= end {
+        return out
+    }
+    let flags: Vec<u32> = []
+    while flags.len() < points && at < end {
+        let flag = u8_at(d, at)
+        at += 1
+        let times: u32 = 1
+        if flag & 8 != 0 {
+            times += u8_at(d, at)
+            at += 1
+        }
+        for _ in 0..times {
+            flags.push(flag)
+        }
+    }
+    let places: [Vec<i32>; 2] = [[], []]
+    for axis in 0u64..2 {
+        // whether a step has one byte, and whether that is positive, or else whether there is no step
+        let (short, same): (u32, u32) = if axis == 0 { (2, 16) } else { (4, 32) }
+        let v: i32 = 0
+        for k in 0..std.num.min(points, flags.len()) {
+            let flag = flags[k]
+            if flag & short != 0 {
+                let step = u8_at(d, at).to_i32()
+                v += if flag & same != 0 { step } else { 0 - step }
+                at += 1
+            } else if flag & same == 0 {
+                v += i16_at(d, at)
+                at += 2
+            }
+            places[axis].push(v)
+        }
+    }
+    if at > end || flags.len() < points {
+        return out
+    }
+    let from: u64 = 0
+    for line in 0..n {
+        let to = u16_at(d, o.at + 10 + 2 * line).to_u64() + 1
+        if to <= from || to > points {
+            out.clear()
+            return out
+        }
+        let b = Bounds { x0: places[0][from], y0: places[1][from], x1: places[0][from], y1: places[1][from] }
+        for k in from..to {
+            let (x, y) = (places[0][k], places[1][k])
+            b = Bounds { x0: std.num.min(b.x0, x), y0: std.num.min(b.y0, y), x1: std.num.max(b.x1, x), y1: std.num.max(b.y1, y) }
+        }
+        out.push(b)
+        from = to
+    }
+    out
+}
+
+@inline
+priv fn alike(off: i32, a: i32, b: i32) -> bool {
+    a - b <= off && b - a <= off
+}
+
+/// Whether a glyph is drawn as an `f` and behind it, line by line, another letter of the same font: `letter` stands for `i`, which has two
+/// lines, or `l`, which has one.
+pub fn Face.is_f_with(f: Face, d: [u8], glyph: u32, f_glyph: u32, letter: u32, lines: u64) -> bool {
+    let (whole, stem, other) = (f.line_boxes(d, glyph), f.line_boxes(d, f_glyph), f.line_boxes(d, letter))
+    if other.len() != lines || whole.len() != lines + 1 || stem.len() != 1 {
+        return false
+    }
+    let off = (f.units / 32).to_i32()
+    // the line that is the `f`; the others have to be those of the letter, all moved alike
+    for k in 0..whole.len() {
+        let first = whole[k]
+        if !alike(off, first.y0, stem[0].y0) || !alike(off, first.y1, stem[0].y1) {
+            continue
+        }
+        let moved: Option<i32> = .None
+        let used: u64 = 1 << k
+        let found: u64 = 0
+        for part in other {
+            for m in 0..whole.len() {
+                let b = whole[m]
+                let way = b.x0 - part.x0
+                if used >> m & 1 == 0 && alike(off, b.y0, part.y0) && alike(off, b.y1, part.y1) && alike(off, b.x1 - b.x0, part.x1 - part.x0) && alike(off, way, moved ?? way) && b.x0 > first.x0 {
+                    used |= 1 << m
+                    moved = .Some(way)
+                    found += 1
+                    break
+                }
+            }
+        }
+        if found == lines {
+            return true
+        }
+    }
+    false
+}

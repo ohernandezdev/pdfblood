@@ -1344,6 +1344,7 @@ priv fn Font.load_composite(mut f: Font, mut doc: Document, dict: u32, descendan
             f.cid_text = CID_TRUETYPE
             if f.glyphs.len() == 0 && doc.rules.has(RULE_CID_FALLBACK) && f.has_usual_order() {
                 f.usual_order()
+                f.read_ligatures(data.view_of())
             }
         } else if doc.rules.has(RULE_FONT_PROGRAM) && f.has_usual_order() {
             // the viewer has a font of that name
@@ -1592,6 +1593,28 @@ priv fn Font.usual_order(mut f: Font) {
     let fits_windows = !windows.crooked && !windows.strange && windows.accents + windows.signs > 1
     if fits_apple != fits_windows && (other.crooked || other.strange || other.accents + other.signs == 0) {
         f.read_places(if fits_apple { ORDER_APPLE } else { ORDER_WINDOWS }, NO_BREAK_PLACE, all)
+    }
+}
+
+/// Reads `fi` and `fl` where the widths left them open: the one place is `fi` in Apple's order and `fl` in that of Windows, but the font
+/// that is in the file shows which it is.
+priv fn Font.read_ligatures(mut f: Font, program: [u8]) {
+    let face: Option<pdfblood.fonts.Face> = .None
+    for glyph in 191u32..194 {
+        if f.own_width(glyph) is .None || f.glyphs.len() > 0 && f.glyphs[f.glyphs.len() - 1].glyph >= glyph {
+            continue
+        }
+        if face is .None {
+            face = pdfblood.fonts.Face.read_tables(program, 0)
+        }
+        let .Some(open) = face else { return }
+        // the places of f, i and l
+        let (f_glyph, i_glyph, l_glyph) = (102 - 32 + FIRST_USUAL, 105 - 32 + FIRST_USUAL, 108 - 32 + FIRST_USUAL)
+        if open.is_f_with(program, glyph, f_glyph, i_glyph, 2) {
+            f.glyphs.push(GlyphChar { glyph, char: 0xfb01 })
+        } else if open.is_f_with(program, glyph, f_glyph, l_glyph, 1) {
+            f.glyphs.push(GlyphChar { glyph, char: 0xfb02 })
+        }
     }
 }
 

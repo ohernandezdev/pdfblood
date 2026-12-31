@@ -9,6 +9,7 @@ import os
 import pathlib
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -400,6 +401,58 @@ def double_letters() -> None:
     for sort in sorts:
         code, out, err = run("text", write("double.pdf", draw(*sort)))
         check(f"double letters {sort}", code == 0 and collections.Counter("".join(out.split())) == want + collections.Counter("Mall" if sort[-1] else ""), (code, out, err))
+
+
+def ligatures() -> None:
+    """A font that does not say what its glyphs are, with `fi` or `fl` at place 192: its drawing tells which, or it stays a code."""
+    f, i, l = (0, 0, 250, 720), ((60, 0, 160, 520), (60, 600, 160, 720)), ((60, 0, 160, 720),)
+    moved = lambda boxes: tuple((a + 270, b, c + 270, d) for a, b, c, d in boxes)
+    wide = {" ": 278, "a": 556, "b": 556, "c": 500, "e": 556, "f": 278, "i": 222, "l": 222, "m": 833, "n": 556, "o": 556, "r": 333, "s": 500, "t": 278, "u": 556, "w": 722}
+
+    def glyph(boxes):
+        if not boxes:
+            return b""
+        out = struct.pack(">hhhhh", len(boxes), min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
+        out += b"".join(struct.pack(">H", 4 * k + 3) for k in range(len(boxes))) + b"\0\0" + b"\1" * (4 * len(boxes))
+        points = [p for a, b, c, d in boxes for p in ((a, b), (a, d), (c, d), (c, b))]
+        for axis in (0, 1):
+            last = 0
+            for p in points:
+                out += struct.pack(">h", p[axis] - last)
+                last = p[axis]
+        return out + b"\0" * (-len(out) % 4)
+
+    def font(at_192):
+        drawn = {73: (f,), 76: i, 79: l, 192: at_192}
+        glyf, loca = b"", b""
+        for g in range(200):
+            loca += struct.pack(">I", len(glyf))
+            glyf += glyph(drawn.get(g, ()))
+        loca += struct.pack(">I", len(glyf))
+        tables = {b"glyf": glyf, b"head": struct.pack(">IIIIHH16xhhhhHHhhh", 0x10000, 0, 0, 0x5F0F3CF5, 0, 1000, 0, 0, 1000, 1000, 0, 8, 2, 1, 0), b"hhea": struct.pack(">Ihhh24xH", 0x10000, 800, -200, 0, 1), b"hmtx": struct.pack(">Hh", 500, 0) + b"\0" * 398, b"loca": loca, b"maxp": struct.pack(">IH26x", 0x10000, 200)}
+        at, rows, data = 12 + 16 * len(tables), b"", b""
+        for name, table in sorted(tables.items()):
+            rows += struct.pack(">4sIII", name, 0, at + len(data), len(table))
+            data += table + b"\0" * (-len(table) % 4)
+        return struct.pack(">IHHHH", 0x10000, len(tables), 64, 2, 32) + rows + data
+
+    words = "\x01ow some more \x01 cent now a rule \x01 to us"
+    places = [192 if c == "\x01" else ord(c) - 29 for c in words]
+    widths = b" ".join(b"%d [%d]" % (ord(c) - 29, w) for c, w in wide.items()) + b" 192 [500]"
+    for name, drawing, want in (
+        ("fi", (f, *moved(i)), "fi"), ("fl", (f, *moved(l)), "fl"), ("in another order", (moved(i)[1], moved(i)[0], f), "fi"),
+        ("one line", ((0, 0, 430, 720),), None), ("i before f", (*i, moved((f,))[0]), None), ("two bars without a dot", (f, *moved(l), *moved(l)), None),
+        ("a dot elsewhere", (f, moved(i)[0], (330, 400, 430, 520)), None), ("blank", (), None),
+    ):
+        program = font(drawing)
+        for cut in (len(program), 1500) if name == "fi" else (len(program),):
+            page = stream(b"BT /F1 10 Tf 20 100 Td <%s> Tj ET" % "".join(f"{p:04x}" for p in places).encode())
+            objects = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 200] >>", b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>", page,
+                       b"<< /Type /Font /Subtype /Type0 /BaseFont /Some /Encoding /Identity-H /DescendantFonts [6 0 R] >>",
+                       b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Some /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /CIDToGIDMap /Identity /FontDescriptor 7 0 R /W [%s] >>" % widths,
+                       b"<< /Type /FontDescriptor /FontName /Some /Flags 32 /FontBBox [0 -200 1000 800] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 8 0 R >>", stream(program[:cut])]
+            code, out, err = run("text", write("ligature.pdf", pdf(objects)))
+            check(f"a ligature by its drawing: {name}, {cut} bytes", code == 0 and out == words.replace("\x01", want if want and cut > 1500 else "(cid:192)") + "\n", (code, out, err))
 
 
 def leaders() -> None:
@@ -978,5 +1031,5 @@ def ceiling_on_one() -> None:
 if __name__ == "__main__":
     # the longest first
     groups = (abandoned, halves, faults, ceiling, ceiling_on_one, blame, chart, repeated, commands, usage, damage, several, directories,
-              drawn_again, halo, not_twice, double_letters, leaders, bullets, slanted, bent, stamped)
+              drawn_again, halo, not_twice, double_letters, ligatures, leaders, bullets, slanted, bent, stamped)
     sys.exit(main("cli_test", "cli tests", [g.__name__ for g in groups]))
