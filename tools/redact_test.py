@@ -13,13 +13,12 @@ import random
 import re
 import struct
 import sys
-import time
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from groups import main  # noqa: E402
 from pdf_reader import Pdf, Ref  # noqa: E402
-from processes import MADE, ran  # noqa: E402
+from processes import MADE, ran, spent  # noqa: E402
 
 WORK = MADE / "redact"
 failures = []
@@ -1572,7 +1571,8 @@ def test_days_in_all_writings():
         (WORK / "one.txt").write_text(given + "\n")
         (WORK / "one.json").write_bytes(run("pii", "one.pdf", "--text-file", "one.txt", "--types", "iban", "--json").stdout)
         for way in ("--text-file", "one.txt"), ("--from", "one.json"):
-            redact(f"days: {given}", "one.pdf", "one.out.pdf", *way)
+            # a find says `3/14/1961`, and `13/14/1961` has that with a figure before it
+            redact(f"days: {given}", "one.pdf", "one.out.pdf", *way, status=6 if way[0] == "--from" else 0)
             left = run("text", "one.out.pdf").stdout.decode()
             stay = [t for t in ways if re.search(rf"has {re.escape(t)} here", left)]
             # what the list or a find writes just so goes wherever it stands
@@ -1847,6 +1847,87 @@ def test_pieces_under_clips():
             check(f"pieces under clips: {'|'.join(parts)}, text", left == "We go on here", left)
 
 
+def test_no_figure_is_cut():
+    """What is taken begins and ends where a figure does: the last `1` of a price before a telephone is no code of a country, and neither is a `1` that stands loose."""
+    at = lambda t, x, y=700: f"BT /H 11 Tf {x:g} {y:g} Td ({t}) Tj ET "
+    plain = lambda t: t.replace("(", "\\(").replace(")", "\\)")
+    us, es, uk = "(910) 799-1411", "612 34 56 78", "+44 20 7946 0018"
+    for given, before, number in ((us, "Paid 4,501", us), (us, "(910) 285-5711", us), (us, "Room 1", us), (us, "at 201", "910-799-1411"), (us, "Paid 4,501.", "910.799.1411"), (us, "(1)", us), (us, "1", us), (us, "1 -", us), (es, "Paid 40,034", es), (es, "Nr 5734", es), ("+34 " + es, "Nr 5734", es), (uk, "Nr 5744", "20 7946 0018"), ("+1 " + us, "Room 1", us)):
+        for gap in (3, 6, 20, 60):
+            page_doc(at(plain(before), 72) + at(plain(number), 72 + 0.333 * 11 * len(re.findall("[()]", before)) + helvetica(re.sub("[()]", "", before), 11) + gap)).write("one.pdf")
+            redact(f"no figure is cut: {given}, {before}, {gap}", "one.pdf", "one.out.pdf", "--text", given)
+            left = " ".join(run("text", "one.out.pdf").stdout.decode().split())
+            check(f"no figure is cut: {given}, {before}, {gap}, text", left == before, left)
+        for sign in ("  ", "; ", "/"):
+            paper([(72, 700, 11, before + sign + number)])
+            both_ways(f"no figure is cut: {given}, {before}{sign}", [given], (number[-4:],), (before,))
+    for given, line in ((us, "Call +1 (910) 799-1411 now"), (us, "Call 1-910-799-1411 now"), (us, "Call 1.910.799.1411 now"), (us, "Tel 1 (910) 799-1411 now"), (us, "Call 001 910 799 1411 now"), (us, "Call 19107991411 now"), (es, "Llame +34 612 34 56 78 now"), (es, "Llame 0034 612 34 56 78 now"), (es, "Llame 34-612-34-56-78 now"), (uk, "Call 0044 20 7946 0018 now")):
+        paper([(72, 700, 11, line)])
+        redact(f"the code of a country: {line}", "one.pdf", "one.out.pdf", "--text", given)
+        left = run("text", "one.out.pdf").stdout.decode()
+        check(f"the code of a country: {line}, text", not re.search(r"\d", left) and "now" in left, left)
+    # two cells that have the figures of an amount together
+    page_doc(at("Over 200,000 +", 72) + "".join(at(t, 200 + 40 * k) for k, t in enumerate("0007"))).write("one.pdf")
+    redact("no figure is cut: two cells", "one.pdf", "one.out.pdf", "--text", "2,000,000")
+    # another number that has the figures of the list within it, in groups
+    for given, line in ((us, "Paid 910 799 14115 now"), ("219-09-9999", "Nr 5219 09 9999 there"), ("219-09-9999", "Nr 219 09 99995 there"), ("44172209", "Nr 994417 2209 there"), ("555-010-0142", "Nr 7555 010 0142 there")):
+        paper([(72, 700, 11, line)])
+        both_ways(f"no figure is cut: {line}", [given], (), (line,), 6)
+    # the writing of the list goes whatever figure touches it, and that stays
+    for given in ("219-09-9999", "4111-1111-1111-1111", "2019-004417", "44172209", "910-799-1411", "ES91 2100 0418 4502 0005 1332", "43768122-F"):
+        for before, after in (("", "5"), ("", "03/15/1961 Boston"), ("5", "")):
+            paper([(72, 700, 11, f"And {before}{given}{after} there")])
+            both_ways(f"a figure touches it: {before}, {given}, {after}", [given], (given,), (f"And {before}{after} there" if before or after else "And there",))
+    for given, first, number in (("910-799-1411", "$7", "910.799.1411"), ("4111111111111111", "at 201", "4111 1111 1111 1111"), ("43768122-F", "Nr 5734", "43768122F"), ("00351 912 345 678", "at 201", "00351912345678"), ("+351912345678", "No. 12", "351912345678")):
+        page_doc(at(first, 72) + at(number, 72 + helvetica(first.replace("$", "0"), 11))).write("one.pdf")
+        redact(f"a string touches it: {given}, {first}", "one.pdf", "one.out.pdf", "--text", given)
+        left = " ".join(run("text", "one.out.pdf").stdout.decode().split())
+        check(f"a string touches it: {given}, {first}, text", left == first, left)
+    # a day is another one with a figure more
+    for given, line, status in (("1/02/1961", "On 11/02/1961 there", 0), ("03/04/19", "On 03/04/1961 there", 0), ("3/14/1961", "On 031419611 there", 6)):
+        paper([(72, 700, 11, line)])
+        both_ways(f"a figure touches a day: {line}", [given], (), (line,), status)
+    for given, line, left in (("03/04/61", "On 03/04/61B7 there", "On B7 there"), ("03/14/1961", "On 219-09-999903/14/1961 there", "On 219-09-9999 there")):
+        paper([(72, 700, 11, line)])
+        both_ways(f"a figure touches a day: {line}", [given], (), (left,))
+    # numbers that are made of a day, and a day with another sign beside a figure
+    for given, line, left in (("03/14/1961", "Nr 03141961-001 there", "Nr -001 there"), ("03/14/1961", "Nr 03141961/2 there", "Nr /2 there"), ("03/14/1961", "Nr KV03141961-2 there", "Nr KV -2 there"), ("03/14/1961", "Nr 03141961.5 there", "Nr .5 there"), ("03/14/1961", "Nr 12-03141961 there", "Nr 12- there"), ("1961-03-14", "Nr 19610314-1234 there", "Nr -1234 there"), ("14/03/61", "Nr 140361-1234 there", "Nr -1234 there"), ("3/14/1961", "Nr 03141961-001 there", "-001 there"), ("03/14/1961", "Nr 001-03-14-1961 there", "Nr 001- there")):
+        paper([(72, 700, 11, line)])
+        redact(f"a number of a day: {given}, {line}", "one.pdf", "one.out.pdf", "--text", given)
+        text = " ".join(run("text", "one.out.pdf").stdout.decode().split())
+        check(f"a number of a day: {given}, {line}, text", left.replace(" ", "") in text.replace(" ", "") and "1961" not in text and "0361" not in text, text)
+    page_doc(at("44172", 72) + at("14.05.1985", 72 + helvetica("44172", 11))).write("one.pdf")
+    redact("a day beside a figure, two strings", "one.pdf", "one.out.pdf", "--text", "14/05/1985")
+    check("a day beside a figure, two strings, text", run("text", "one.out.pdf").stdout.decode().strip() == "44172", run("text", "one.out.pdf").stdout)
+    for given, line in (("14/05/1985", "Nr 4417214.05.1985 there"), ("14/03/61", "Nr 14036112345 there"), ("03/14/1961", "Nr 2016-03-14-1961 there"), ("07/20/2016", "Nr 2016-07-20-2016 there")):
+        paper([(72, 700, 11, line)])
+        r = run("redact", "one.pdf", "-o", "one.out.pdf", "--force", "--text", given)
+        text = run("text", "one.out.pdf").stdout.decode().strip()
+        check(f"a day in doubt: {given}, {line}, told or gone", r.returncode == (6 if text == line else 0), (r.returncode, text, r.stderr))
+    # what the search holds back and the content still says is told and never refused
+    for given, line in (("1,250.00", "Nr 125000A there"),):
+        paper([(72, 700, 11, line)])
+        redact(f"held back, not refused: {line}", "one.pdf", "one.out.pdf", "--text", given, status=6)
+        check(f"held back, not refused: {line}, text", run("text", "one.out.pdf").stdout.decode().strip() == line, run("text", "one.out.pdf").stdout)
+    # telephones as other programs write them, in one piece
+    for given, line, left in (("19107991411", "Call (910) 799-1411 now", "Call  now"), ("09876543210", "Call (+91) 98765 43210 now", ""), ("+74951234567", "Call 495 123 45 67 now", ""), ("9107991411", "Call 1910-799-1411 now", ""), ("05321234567", "Call 90 532 123 4567 now", "")):
+        paper([(72, 700, 11, line)])
+        both_ways(f"in one piece: {given}, {line}", [given], (re.sub(r"\D", "", given)[-4:],), ("now",))
+    # a code that the list writes is one only where it is a word of its own
+    for given in ("1-910-555-0134", "1 (910) 555-0134", "+1 910 555 0134", "001 910 555 0134"):
+        for before in ("Paid 45.01", "Paid 45.001", "Nr 45-1", "x1", "A-1", "0.1"):
+            for gap in (" ", "  ", ") Tj 40 0 Td ("):
+                page_doc(f"BT /H 11 Tf 72 700 Td ({before}{gap}\\(910\\) 555-0134) Tj ET").write("one.pdf")
+                redact(f"a word of its own: {given}, {before}", "one.pdf", "one.out.pdf", "--text", given)
+                left = run("text", "one.out.pdf").stdout.decode().strip()
+                check(f"a word of its own: {given}, {before}, text", left == before, left)
+    # the figures of the line above are of somebody else, and what stays of a telephone behind another code is told
+    paper([(72, 714, 11, "Room 1"), (72, 700, 11, us)])
+    both_ways("the line above", ["19107991411"], ("1411",), ("Room 1",))
+    paper([(72, 700, 11, "Call 8912 345-67-89 now")])
+    both_ways("another head of a telephone", ["9123456789"], (), ("8912 345-67-89",), 6)
+
+
 def test_cut_by_a_string():
     """The end of a string is no end of a cell: a word that goes on in the next string is another one."""
     cell = lambda t: t.replace("(", "\\(").replace(")", "\\)")
@@ -2014,9 +2095,9 @@ def test_limits():
         for k in range(many):
             m.add(f"f{k}", f"<</FT/Tx/T(a{k})/DA(/A{k} 1 Tf)>>")
         m.write("limit.pdf")
-        began = time.monotonic()
+        began = spent()
         redact("limits: names of fonts", "limit.pdf", "limit.out.pdf", "--text", "Jane Roe")
-        return time.monotonic() - began
+        return spent() - began
     # by their square a fourth of them would take a sixteenth of the time; a busy computer makes a run slow, so the least of three counts then
     took = fonts(20_000)
     if took >= 5:
@@ -2254,9 +2335,9 @@ def test_long_lists():
     names = "\n".join(f"{chr(65 + i % 26)}{chr(97 + i // 26 % 26)}{chr(97 + i // 676 % 26)}moor, {chr(65 + i * 7 % 26)}{chr(97 + i // 5 % 26)}llon {chr(65 + i % 23)}" for i in range(9_990))
     (WORK / "long.txt").write_text(names + "\nVexmoor, Quillon A\n")
     page_doc(lines_of([(72, 700, "Seen today: Quillon Vexmoor, with Brisa Talmoor.")])).write("long.pdf")
-    began = time.monotonic()
+    began = spent()
     r = redact("long lists", "long.pdf", "long.out.pdf", "--text-file", "long.txt")
-    took = time.monotonic() - began
+    took = spent() - began
     check("long lists", took < 20 and "Vexmoor" not in run("text", "long.out.pdf").stdout.decode(), (took, r.stderr[:300]))
 
 
