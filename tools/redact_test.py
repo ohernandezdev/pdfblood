@@ -4021,6 +4021,19 @@ def test_initials_that_are_nobody():
         doc(words, 88)
         # with a town behind it the line can be more, and that is told
         both_ways(f"nobody: {line}", [line], (), (f"{words} 88",), 6 if "Boston" in line else 0)
+    # a surname that is a word for a place or a part of something as well can be somebody: told
+    for line in ("S. Prado 441", "S. Prado 45", "E. Torre 441", "N. Campo 441", "S. Fuente 441", "J. Ward 441", "D.C. Ward 441", "K.P. Atlanta 441", "D.C. Ward 44172209", "S.E. Day 44172209", "D. Ward 44172209"):
+        name = line.rsplit(" ", 1)[0]
+        paper([(72, 700, 11, f"Signed by {name} in Boston.")])
+        both_ways(f"perhaps somebody: {line}", [line], (), (name,), 6)
+    # two initials and a surname are somebody, whatever the word can count, and so is a name with a long number
+    for line in ("K.P. Ward 441", "J.R.R. Ward 441", "S.P. Ferry 441", "K.P. Day 45", "K.P. Main 441", "K.P. Ward 44172209"):
+        name = line.rsplit(" ", 1)[0]
+        surname = name.split()[1]
+        paper([(72, 700, 11, f"Signed by {name} in Boston.")])
+        both_ways(f"somebody: {line}", [line], (surname,), ("Signed by",))
+        paper([(72, 700, 11, f"Dear Mr. {surname}, hello")])
+        both_ways(f"somebody: {line}, alone", [line], (), (surname,), 6)
     # and what is a name stays one: with the surname first too
     for line in ("Stone S.P.K. A-441", "Stone S.P.K. 441", "Harbor S.P.K. 441", "Vexmoor S.P. B-7"):
         surname, initials = line.split()[:2]

@@ -11,8 +11,9 @@ const RUN_TAILS: str = "no nr nº num number id ref mrn ssn dob dod dni nif nie 
 const RUN_STREETS: str = "street st avenue ave road rd boulevard blvd drive dr lane ln court ct place pl square sq highway hwy parkway pkwy way circle cir terrace ter trail trl suite ste apartment apt floor building bldg calle avenida avda plaza paseo carretera camino straße strasse str allee platz weg rue via viale box"
 /// Words of firms and offices.
 const RUN_FIRMS: str = "inc llc llp lp ltd limited plc corp corporation company co gmbh ag kg mbh sa sl slu srl sarl bv nv pty bank hospital clinic university college school institute department dept agency association foundation group insurance court church church's county city state office services center centre studio hotel airlines partners holdings trust fund committee council ministry museum society club systems solutions technologies industries pharmacy laboratories labs press project program programme version windows schedule form section chapter article exhibit appendix table figure part volume model series type policy holder claim invoice contract license licence permit number medicare medicaid checking savings credit debit visa mastercard paypal toyota honda nissan hyundai volkswagen microsoft google amazon verizon comcast fargo aetna cigna humana numero número cuenta poliza póliza expediente factura referencia seguro banco clinica clínica colegio universidad ayuntamiento juzgado sociedad fundacion fundación nummer telefon konto rechnung vertrag krankenkasse sparkasse gesellschaft verein schule krankenhaus universität numéro compte facture dossier banque assurance mairie société école hôpital"
-/// Letters with points that are no initials of a person.
-const RUN_ABBREVIATIONS: str = "po rr rd us usa uk un eu ue eeuu onu dc gi iq id va nw ne sw se nhs ss dni cp irs bc"
+/// Letters with points that are no initials of a person, and those that are both.
+const RUN_ABBREVIATIONS: str = "po rr rd us usa uk un eu ue eeuu onu id va nhs dni cp irs"
+const RUN_PERHAPS_INITIALS: str = "dc gi iq nw ne sw se ss bc la ny"
 /// Words before a number that counts something, a box, a road, a room or a paper: with an initial before them they are no name.
 const RUN_COUNTED: str = "box route rt rte highway hwy road room rm item branch code bank army navy force marine census treasury patent dollar open test bill circuit county state resolution directive regulation ferry program main center centre floor table lot block unit section question answer step total form chapter class grade level group team volume vol series exhibit part article figure fig number no account type zone gate pier dock platform track seat row shelf bin tier phase stage building bldg suite apt station card file folder record copy list sheet map plan phone extension ext line key code pin desk counter window door wing area sector region ward district precinct school grade year week day hour office agency department dept coli pylori aureus shirt broadway mayor real calle avenida plaza apartado apdo aptdo correos postal registro obra social sala puerta piso planta portal bloque lote parcela partida artículo articulo capítulo capitulo sección seccion página pagina tabla figura caja casilla ruta carretera autovía autovia km banco ejército ejercito sucursal código codigo oficina local nave polígono poligono finca expediente anexo número numero grupo clase nivel tomo folio"
 /// Words that are surnames, and as often places or parts of something: such a name is told.
@@ -390,26 +391,42 @@ priv fn WordRun.kind(r: WordRun, lexicon: PiiLexicon) -> u8 {
         for w in words.view_of()[..n - 1] {
             letters.push(std.text.lower(plain_word(w)))
         }
-        let abbreviated = is_in_list(letters, RUN_ABBREVIATIONS)
+        let firm = is_in_list(letters, RUN_ABBREVIATIONS)
         let known = is_surname(word_hash(end))
         let much = r.before + r.behind >= 6
-        // `P.O. Box 12`, `C. Item 441`, `N. Park 12`: nobody
-        if abbreviated && is_in_list(end, RUN_CITIES) || is_in_list(end, RUN_COUNTED) && (abbreviated || !much || !known) || is_in_list(end, RUN_PLACES) && is_in_list(letters, "n s e w o") && !much {
+        let counted = is_in_list(end, RUN_COUNTED)
+        let city = is_in_list(end, RUN_CITIES)
+        // `P.O. Box 12`, `C.P. Madrid 28001`, `I.D. Card 4417`, and `N.W. Highway 44172209`: nobody
+        if firm && (counted || city) || much && counted && !known {
             return RUN_NONE
         }
-        if much && (abbreviated || letters.char_count() == 1) && (is_in_list(end, RUN_COUNTED) || is_in_list(end, RUN_PLACES)) {
-            // `D. Main 69686130`
+        if much && (counted || is_in_list(end, RUN_PLACES)) && (letters.char_count() == 1 || is_in_list(letters, RUN_PERHAPS_INITIALS)) {
+            // `D. Main 69686130`, `S.E. Day 44172209`
             return RUN_MAYBE
         }
-        // `U.S. Army 441` goes by the rules for other words
-        if (!abbreviated || known) && !much {
+        // with a long number it goes by the rules below
+        if !much && (!firm || known) {
             let street = is_in_list(end, RUN_STREETS)
+            let form = is_in_list(end, RUN_FIRMS) || is_in_list(end, RUN_MONTHS) || lexicon.has(T_NO_NAME, word_hash(end))
+            if letters.char_count() > 1 {
+                // `D.C. Circuit 441`, `K.P. Ward 441`, `J.R.R. Harbor 441`
+                let other = is_in_list(letters, RUN_PERHAPS_INITIALS) && (counted || city)
+                if other && !known {
+                    return RUN_NONE
+                }
+                return if firm || other || street && (r.before > 0 || !known) || !known && (counted || city || form) { RUN_MAYBE } else { RUN_NAME }
+            }
+            if counted {
+                // `N. Main 12` and `C. Item 441`, but `J. Ward 441` can be somebody
+                return if known && !is_in_list(letters, "n s e w o a b c") { RUN_MAYBE } else { RUN_NONE }
+            }
+            if is_in_list(end, RUN_PLACES) {
+                return RUN_MAYBE
+            }
             if !known && (is_in_list(end, RUN_FIRMS) || lexicon.has(T_NO_NAME, word_hash(end))) {
-                // `I.D. Card 4417`
                 return RUN_NONE
             }
-            let sure = if known { !abbreviated && !(street && r.before > 0) && !is_in_list(end, RUN_PLACES) } else { !street && !is_in_list(end, RUN_MONTHS) && (letters.char_count() > 1 || !is_word_of_ours(end, lexicon)) }
-            return if sure { RUN_NAME } else { RUN_MAYBE }
+            return if known && !(street && r.before > 0) || !known && !street && !form && !is_word_of_ours(end, lexicon) { RUN_NAME } else { RUN_MAYBE }
         }
     }
     let long: u64 = 0
