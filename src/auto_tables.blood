@@ -4741,6 +4741,69 @@ priv fn names_follow(area: Region, m: Member) -> bool {
     false
 }
 
+/// Moves the left side of an open grid to where the labels begin when its rules begin only further right, across them: three texts
+/// or more that start outside and end inside, by more than their height on both sides, which a letter that sticks out does not. They are
+/// labels if half of the lines with figures have a text that begins there beside them, at most a line higher or lower; the titles
+/// over tables and charts name no line. Figures outside show that the rules stand under some of the columns only.
+priv fn begin_at_labels(area: Region, prose: Vec<bool>, mut members: Vec<Member>) {
+    let box = box_of(members.view_of())
+    let left = box.x0
+    let crossed: u64 = 0
+    for i in 0..area.segs.len() {
+        let s = area.segs[i]
+        let y = (s.top + s.bottom) * 0.5
+        let height = s.bottom - s.top
+        if y < box.y0 || y >= box.y1 || s.value || prose[i] || s.x0 > box.x0 - height || s.x1 < box.x0 + height {
+            continue
+        }
+        crossed += 1
+        left = std.f64.min(left, s.x0)
+    }
+    if crossed < 3 {
+        return
+    }
+    let labels: Vec<Seg> = []
+    let outside: u64 = 0
+    for s in area.segs {
+        if s.value && s.x1 < box.x0 && s.x0 >= left && s.top >= box.y0 && s.bottom <= box.y1 {
+            outside += 1
+        }
+        if !s.value && s.x0 < box.x0 - 1.0 && s.x0 < left + 3.0 * (s.bottom - s.top) && s.x0 >= left && s.bottom > box.y0 && s.top < box.y1 {
+            labels.push(s)
+        }
+    }
+    let figures: u64 = 0
+    let named: u64 = 0
+    // the labels run down the page as the lines do
+    let next: u64 = 0
+    for l in area.lines {
+        let figure: Option<Seg> = .None
+        for k in l.0..l.1 {
+            let s = area.segs[k]
+            let y = (s.top + s.bottom) * 0.5
+            if s.value && y >= box.y0 && y < box.y1 && s.x0 >= box.x0 && s.x1 <= box.x1 {
+                figure = .Some(s)
+                break
+            }
+        }
+        let .Some(f) = figure else { continue }
+        figures += 1
+        let height = f.bottom - f.top
+        while next < labels.len() && labels[next].top < f.top - height {
+            next += 1
+        }
+        named += if next < labels.len() && labels[next].top <= f.top + height { 1u64 } else { 0u64 }
+    }
+    if named * 2 < figures || outside * 4 > figures {
+        return
+    }
+    for i in 0..members.len() {
+        if members[i].x0 < box.x0 + 1.0 {
+            members[i].x0 = left - 0.5
+        }
+    }
+}
+
 /// Cuts the first cell from side to side where a coloured bar behind its first lines ends: headings with no rule under them.
 priv fn cut_at_shading(page: PageContent, area: Region, mut members: Vec<Member>) {
     if members.len() < 3 {
@@ -7901,6 +7964,9 @@ priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, edg
         let looks = no_looks()
         fill_corners(whole, edges.vertical, mut trimmed)
         let open = is_open_grid(trimmed.view_of())
+        if open {
+            begin_at_labels(whole, prose, mut trimmed)
+        }
         let chars_of: Vec<(u32, u32)> = []
         let made = refine(ink, none, edges.vertical, edges.horizontal, trimmed.view_of(), open, mut looks, mut chars_of)
         let box = box_of(made.view_of())

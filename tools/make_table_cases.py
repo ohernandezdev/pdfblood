@@ -1085,7 +1085,18 @@ def framed_page() -> None:
         for i, (t, n) in enumerate(lines):
             contents.text(x, 700 - 16 * i, t)
             contents.right(x + 200, 700 - 16 * i, str(n))
-    write("A46-framed-page", p, hung, contents)
+    # rules that begin only right of where the labels do
+    late = Page()
+    for y in (700, 660, 560, 530):
+        late.rule(130, y, 540, y)
+    for c, t in enumerate(("Staff", "Other", "Grants", "In all")):
+        late.right(300 + 78 * c, 668, t)
+    for i, t in enumerate(("Central Department", "Supplies and stores", "Extra care housing", "Learning at home", "Mental health", "Roads", "The sum of them")):
+        y = 645 - 14 * i if i < 6 else 542
+        late.text(72, y, t)
+        for c in range(4):
+            late.right(300 + 78 * c, y, str(110 + 13 * i + 7 * c))
+    write("A46-framed-page", p, hung, contents, late)
 
 
 for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills, bare, notes, words, drawn, parts_in_grid, halves, skewed, half_drawn, flat, spaced, passages, signs, titled, whole, bars, boxes, spread, framed_page):
