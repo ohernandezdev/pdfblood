@@ -576,8 +576,11 @@ priv fn grown(name: str) -> Setback {
 pub fn Plan.work(p: Plan, o: EditOptions, password: Option<Vec<u8>>, program: str) -> u8 needs { Processes, std.sys.Fs, std.sys.Stdio } {
     // files that are read by scanning, whatever their cross-reference data says
     let how: Vec<u8> = Vec.filled(p.inputs.len(), 0u8)
-    // standard input can be read only once: its bytes are here whenever no open document has them
-    let piped: Option<Vec<u8>> = .None
+    // standard input and other pipes can be read only once: their bytes are here whenever no open document has them
+    let piped: Vec<Option<Vec<u8>>> = []
+    for _ in p.inputs {
+        piped.push(.None)
+    }
     loop (round: u64 = 0) {
         let r = Outcome { out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new(), warned: Vec.filled(p.inputs.len(), false) }
         let done = try p.attempt(o, password, how, mut piped, mut r)
@@ -608,14 +611,14 @@ pub fn Plan.seed(p: Plan) -> u64 {
     std.hash.xxh64(p.place.temporary.view_of(), 0)
 }
 
-priv fn Plan.open(p: Plan, i: u64, password: Option<Vec<u8>>, how: Vec<u8>, mut piped: Option<Vec<u8>>, mut r: Outcome) -> Source needs { std.sys.Fs, std.sys.Stdio } fails { Setback } {
+priv fn Plan.open(p: Plan, i: u64, password: Option<Vec<u8>>, how: Vec<u8>, mut piped: Vec<Option<Vec<u8>>>, mut r: Outcome) -> Source needs { std.sys.Fs, std.sys.Stdio } fails { Setback } {
     let input = p.inputs[i]
     let named = p.inputs.len() > 1
     let sparse: Option<SparseBytes> = if how[i] != 0 { .None } else { read_sparsely(input, SparseWay.to_copy()) }
     let bytes = match move sparse {
         .Some(b) => if b.changed { fail setback(input.name, file_changed()) } else { b }
         .None => {
-            let held: Option<Vec<u8>> = if input.stdin { std.mem.replace(mut piped, .None) } else { .None }
+            let held = std.mem.replace(mut piped[i], .None)
             let data = match move held {
                 .Some(bytes) => bytes
                 .None => {
@@ -635,7 +638,7 @@ priv fn Plan.open(p: Plan, i: u64, password: Option<Vec<u8>>, how: Vec<u8>, mut 
         .Ok(source) => {
             let s = source
             if s.wants() is .Some(way) {
-                s.give_back(input, mut piped)
+                s.give_back(input, mut piped[i])
                 fail Setback.Again { input: i, way }
             }
             let job = Job { name: input.name.clone(), named, first: true }
@@ -662,9 +665,9 @@ priv fn Plan.open(p: Plan, i: u64, password: Option<Vec<u8>>, how: Vec<u8>, mut 
     }
 }
 
-/// Keeps the bytes of standard input for another round. To be called when the document is done with.
-pub fn Source.give_back(mut s: Source, input: Input, mut piped: Option<Vec<u8>>) {
-    if input.stdin {
+/// Keeps the bytes of what can be read only once for another round. To be called when the document is done with.
+pub fn Source.give_back(mut s: Source, input: Input, mut piped: Option<Vec<u8>>) needs { std.sys.Fs } {
+    if comes_once(input) {
         piped = .Some(std.mem.replace(mut s.doc.data, []))
     }
 }
@@ -717,7 +720,7 @@ priv fn rounds(picks: Vec<Pick>, first: u64) -> Vec<(Vec<Pick>, Vec<u64>)> {
     out
 }
 
-priv fn Plan.attempt(p: Plan, o: EditOptions, password: Option<Vec<u8>>, how: Vec<u8>, mut piped: Option<Vec<u8>>, mut r: Outcome) needs { Processes, std.sys.Fs, std.sys.Stdio } fails { Setback } {
+priv fn Plan.attempt(p: Plan, o: EditOptions, password: Option<Vec<u8>>, how: Vec<u8>, mut piped: Vec<Option<Vec<u8>>>, mut r: Outcome) needs { Processes, std.sys.Fs, std.sys.Stdio } fails { Setback } {
     if o.command == EDIT_SPLIT {
         p.split(o, password, how, mut piped, mut r)?
         return
@@ -752,7 +755,7 @@ priv fn Plan.attempt(p: Plan, o: EditOptions, password: Option<Vec<u8>>, how: Ve
 }
 
 /// Puts the pages of all inputs together.
-priv fn Plan.assemble(p: Plan, o: EditOptions, password: Option<Vec<u8>>, how: Vec<u8>, mut piped: Option<Vec<u8>>, mut r: Outcome, mut a: Assembly, mut file: OutputFile) needs { std.sys.Fs, std.sys.Stdio } fails { Setback } {
+priv fn Plan.assemble(p: Plan, o: EditOptions, password: Option<Vec<u8>>, how: Vec<u8>, mut piped: Vec<Option<Vec<u8>>>, mut r: Outcome, mut a: Assembly, mut file: OutputFile) needs { std.sys.Fs, std.sys.Stdio } fails { Setback } {
     // documents that come again stay open
     let open: Vec<Option<Source>> = []
     // which of the inputs is the last that is this file
@@ -786,7 +789,7 @@ priv fn Plan.assemble(p: Plan, o: EditOptions, password: Option<Vec<u8>>, how: V
         place += list.len()
         let wanted = s.wants()
         // a later file can ask for another round as well
-        s.give_back(p.inputs[i], mut piped)
+        s.give_back(p.inputs[i], mut piped[i])
         if wanted is .Some(way) {
             fail Setback.Again { input: slot, way }
         }
@@ -950,7 +953,7 @@ priv struct SplitPart {
     title: Option<str>
 }
 
-priv fn Plan.split(p: Plan, o: EditOptions, password: Option<Vec<u8>>, how: Vec<u8>, mut piped: Option<Vec<u8>>, mut r: Outcome) needs { Processes, std.sys.Fs, std.sys.Stdio } fails { Setback } {
+priv fn Plan.split(p: Plan, o: EditOptions, password: Option<Vec<u8>>, how: Vec<u8>, mut piped: Vec<Option<Vec<u8>>>, mut r: Outcome) needs { Processes, std.sys.Fs, std.sys.Stdio } fails { Setback } {
     let s = p.open(0, password, how, mut piped, mut r)?
     let listed = try s.parts(o, p.inputs[0])
     let parts: Vec<SplitPart> = []
@@ -994,7 +997,7 @@ priv fn Plan.split(p: Plan, o: EditOptions, password: Option<Vec<u8>>, how: Vec<
                 }
                 if s.wants() is .Some(way) {
                     file.abandon()
-                    s.give_back(p.inputs[0], mut piped)
+                    s.give_back(p.inputs[0], mut piped[0])
                     // with --force the next round replaces them; what stood there before is gone already
                     for k in 0..(if o.replace { 0 } else { i }) {
                         if (try std.sys.Fs.remove_os(reachable(places[k].target))) is .Err(_) {

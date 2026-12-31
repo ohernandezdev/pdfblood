@@ -583,13 +583,20 @@ priv fn Plan.open_anew(p: Plan, o: EditOptions, input: Input, how: u8, mut secre
             .Some(b) => if b.changed { fail file_changed() } else { b }
             .None => SparseBytes { data: read_once(mut piped, input)?, gaps: [], far: .None }
         }
+        // it may have to be opened again, with another password
+        if !input.stdin && comes_once(input) && std.bytes.find(bytes.data.view_of(), 0, bytes.data.len(), b"/Encrypt") < bytes.data.len() {
+            piped = .Some(bytes.data.clone())
+        }
         // that of `encrypt` is for the new file
         let password: Option<Vec<u8>> = if o.command == EDIT_ENCRYPT { .None } else { secrets.main.clone() }
         let opened = try open_source(move bytes, password, input.name, how & READ_ANEW != 0, p.seed())
         let used = password ?? []
         wipe(mut used)
         match move opened {
-            .Ok(source) => return source
+            .Ok(source) => {
+                piped = .None
+                return source
+            }
             .Err(e) => {
                 if e.code != .Encrypted || e.message.starts_with("unsupported") {
                     fail e

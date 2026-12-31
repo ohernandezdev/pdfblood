@@ -548,30 +548,57 @@ def pictures_left_out() -> None:
 
 
 def named_pipes() -> None:
-    """A pipe with a name is opened once: whoever writes into it gets no second reader."""
+    """A pipe with a name is opened once: whoever writes into it gets no second reader. That holds for a damaged file as well, which is read a second time."""
     if WINDOWS:
         raise NotHere("there a pipe has no name in a folder")
     data = document([text_page(b"page %d" % i) for i in range(1, 13)])
     pipe = WORK / "once.pipe"
+
+    def through(command: list[str], data: bytes) -> tuple[int, bytes, bytes]:
+        """What a command says of a pipe that stands in the place of PIPE."""
+        pipe.unlink(missing_ok=True)
+        os.mkfifo(pipe)
+
+        def feed() -> None:
+            with contextlib.suppress(BrokenPipeError):
+                # at once when somebody opens it, and then it is gone
+                end = os.open(pipe, os.O_WRONLY)
+                os.write(end, data)
+                os.close(end)
+
+        threading.Thread(target=feed, daemon=True).start()
+        p = subprocess.Popen([BIN, *(str(pipe) if a == "PIPE" else a for a in command)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            out, err = p.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            sys.exit(f"{command[0]} of a named pipe waits for ever")
+        return p.returncode, out, err
+
     for command in (["text"], ["markdown"], ["info", "--json"], ["read"], ["rotate", "--by", "90", "-o", "-"]):
         for _ in range(10):
-            pipe.unlink(missing_ok=True)
-            os.mkfifo(pipe)
-            def feed() -> None:
-                with contextlib.suppress(BrokenPipeError):
-                    # at once when somebody opens it, and then it is gone
-                    end = os.open(pipe, os.O_WRONLY)
-                    os.write(end, data)
-                    os.close(end)
+            code, out, err = through([*command, "PIPE"], data)
+            check(f"{command[0]} of a named pipe", code == 0 and len(out) > 80, (code, out[:200], err))
 
-            threading.Thread(target=feed, daemon=True).start()
-            p = subprocess.Popen([BIN, *command, str(pipe)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            try:
-                out, err = p.communicate(timeout=20)
-            except subprocess.TimeoutExpired:
-                p.kill()
-                sys.exit(f"{command[0]} of a named pipe waits for ever")
-            check(f"{command[0]} of a named pipe", p.returncode == 0 and len(out) > 80, (p.returncode, out[:200], err))
+    # a process that ends at the ceiling has read the pipe, so another one is not told to try again
+    dense = b"BT /F1 2 Tf " + b"".join(b"1 0 0 1 %d %d Tm (%d) Tj " % (i * 7 % 200, i * 13 % 199, i % 97) for i in range(300_000)) + b"ET"
+    code, out, err = through(["chars", "--json", "--max-memory", "64M", "PIPE", write("pipe-other.pdf", document([text_page(b"beside")]))], document([stream(zlib.compress(dense), b"/Filter /FlateDecode ")]))
+    check("a named pipe at the ceiling of memory", code == 6 and b"takes more than 64 MB" in err and len(json.loads(out.splitlines()[-1])["pages"]) == 1, (code, out[-300:], err))
+
+    secret, other, apart = write("pipe.password", b"word\n"), write("pipe-other.pdf", document([text_page(b"beside")])), WORK / "pipe-parts"
+    damaged = data.replace(b"startxref", b"startxxxx")
+    # sound to look at, and found out on the way: what a page draws is elsewhere than it says
+    astray = re.sub(rb"(?<=\n)\d{10}(?= 00000 n \n(?:\d{10} 00000 n \n){2}trailer)", b"0000000099", data)
+    for name, broken in (("damaged", damaged), ("astray", astray)):
+        path = write("pipe-file.pdf", broken)
+        for command in (["merge", "PIPE", other, "-o", "-"], ["merge", other, "PIPE", "-o", "-"], ["rotate", "PIPE", "--by", "90", "-o", "-"], ["pages", "PIPE", "--keep", "2-11", "-o", "-"], ["split", "PIPE", "-o", str(apart), "--force"],
+                        ["compress", "PIPE", "-o", "-"], ["encrypt", "PIPE", "--password-file", secret, "-o", "-"], ["text", "PIPE", other], ["form", "PIPE"], ["pii", "PIPE"], ["images", "PIPE", "-o", str(apart), "--force"]):
+            code, out, err = through(command, broken)
+            again = subprocess.run([BIN, *(path if a == "PIPE" else a for a in command)], stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+            plain = lambda b: b.replace(str(pipe).encode(), b"NAME").replace(path.encode(), b"NAME").replace(b"once.pipe", b"pipe-file")  # noqa: E731
+            # what is encrypted is another each time
+            same = abs(len(out) - len(again.stdout)) < 100 if command[0] == "encrypt" else plain(out) == plain(again.stdout)
+            check(f"{' '.join(command[:2])} of a {name} file from a named pipe", code == again.returncode and same and plain(err) == plain(again.stderr), (code, out[:200], err, again.returncode, again.stdout[:200], again.stderr))
 
 
 def several_threads() -> None:
