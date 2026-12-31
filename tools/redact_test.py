@@ -3557,6 +3557,19 @@ def test_registers():
         redact(f"rows: one name in {lines}", "one.pdf", "one.out.pdf", "--text", "Rita Soren")
         left = run("text", "one.out.pdf").stdout.decode()
         check(f"rows: one name in {lines}, goes", "Rita" not in left and "Soren" not in left, left)
+    # a list of people that a line or a cell wraps within a name: signs part whole names there, and the two halves are one
+    for g, n in (("Karen", "Vexmoor"), ("Rita", "Soren"), ("Mary", "Hill")):
+        for lines in ((f"Otto Lee, {g}", f"{n}, Anna Hart"), (f"Otto Lee, Anna Stone, {g}", f"{n}, Peter Brandt, Lars Holm"), (f"Lee, Otto; {n},", f"{g}; Holm, Lars"), (f"Otto Lee  {g}", f"{n}  Lars Holm"), (f"OTTO LEE, {g.upper()}", f"{n.upper()}, LARS HOLM"),
+                      (f"Otto Lee / {g}", f"{n} / Lars Holm"), (f"Otto Lee [{g}", f"{n}] Lars Holm"), (f"Otto Lee, Mr. {g}", f"{n}, Boston"), (f"Mr. {g}", f"{n}, Anna Hart"), (f"Ana {g}", f"{n} Ruiz"), (f"Otto Lee, {g}", f"{n}")):
+            paper([(72, 700 - 14 * i, 11, t) for i, t in enumerate(lines)])
+            for given in (f"{g} {n}", f"{n}, {g}"):
+                redact(f"a wrapped list, {lines}, {given}", "one.pdf", "one.out.pdf", "--text", given)
+                left = run("text", "one.out.pdf").stdout.decode().lower().split()
+                check(f"a wrapped list, {lines}, {given}: goes", not any(w.strip(",;[]") in (g.lower(), n.lower()) for w in left), left)
+    for given, lines in (("Marta Lindholm", ("Hartley, Marta", "Lindholm, Rita")), ("Marta Lindholm", ("Castellano Prado, Marta", "Lindholm, Rita")), ("Lindholm, Marta", ("HARTLEY, MARTA", "LINDHOLM, RITA"))):
+        paper([(72, 700 - 14 * i, 11, t) for i, t in enumerate(lines)])
+        r = run("redact", "one.pdf", "--text", given, "-o", "one.out.pdf", "--force")
+        check(f"two rows with the surname first, {lines}: whole", r.returncode in (0, 6) and all(t in run("text", "one.out.pdf").stdout.decode() for t in lines), run("text", "one.out.pdf").stdout)
     # the town at the end of a row is no first name of the surname that begins the next
     for towns in (("Salem", "Boston"), ("Boston", "Salem"), ("Girona", "Girona")):
         paper([(60, 740 - 12 * i, 10, f"{n} {7260042 + i} {t}") for i, (n, t) in enumerate(zip(("Wendmark, Emil", "Soren, Irene", "Harbor, Otto"), towns + ("Salem",)))])
