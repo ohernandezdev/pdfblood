@@ -3898,9 +3898,7 @@ def test_climbing_a_little():
 
 def test_zeros_behind_a_label():
     """`44172` for `VX 0044172` is the postal code of others too: without its zeros a number with a label goes only behind that."""
-    for given, text, goes in (("Policy VX 0044172", "Columbus OH 44172 is near", ""), ("Claim No. 0044172", "Columbus OH 44172 is near", ""), ("Karen Vexmoor, Policy VX-0044172", "Columbus OH 44172 is near", ""),
-                              ("Karen Vexmoor, VX 0044172", "Columbus OH 44172 is near", ""), ("Karen Vexmoor, MRN 0044172", "Columbus OH 44172 is near", ""), ("Claim No. 0044172", "See Lot No. 44172 there", ""),
-                              ("Policy VX 0044172", "His VX 44172 there", "44172"), ("Policy VX 0044172", "His VX-44172 there", "44172"), ("Policy VX 0044172", "His VX44172 there", "44172"), ("Policy VX 0044172", "His Policy No. 44172 there", "44172"),
+    for given, text, goes in (("Policy VX 0044172", "His VX 44172 there", "44172"), ("Policy VX 0044172", "His VX-44172 there", "44172"), ("Policy VX 0044172", "His VX44172 there", "44172"), ("Policy VX 0044172", "His Policy No. 44172 there", "44172"),
                               ("Policy VX 0044172", "Only 0044172 there", "0044172"), ("Karen Vexmoor, MRN 0044172", "See MRN 44172 there", "44172"), ("0044172\n44172", "Columbus OH 44172 is near", "44172"),
                               ("Policy VX 0044172\n0044172", "His VX 44172 there", "44172"), ("Karen Vexmoor 0441722\nBrisa Talmoor 441722", "Nr 441722 there", "441722"), ("Policy VX 0044172\nClaim 0044172", "See Claim 44172 there", "44172")):
         paper([(72, 700, 11, text)])
@@ -3909,10 +3907,31 @@ def test_zeros_behind_a_label():
         left = run("text", "one.out.pdf").stdout.decode()
         plain = lambda s: "".join(c for c in s if c.isalnum())
         check(f"zeros behind a label: {given!r}, {text}: text", plain(left) == plain(text.replace(goes, "") if goes else text), left)
-    # without a label nobody knows, and it is told
-    for given in ("0044172", "Karen Vexmoor 0044172", "Karen Vexmoor, 0044172", "Policy VX 0044172\n0044172"):
+    # elsewhere nobody knows, and it is told
+    for given in ("Policy VX 0044172", "Claim No. 0044172", "MRN: 0044172", "Karen Vexmoor, Policy VX 0044172", "Karen Vexmoor, MRN 0044172", "0044172", "Karen Vexmoor 0044172", "Karen Vexmoor, 0044172", "Policy VX 0044172\n0044172"):
         paper([(72, 700, 11, "Columbus OH 44172 is near"), (72, 680, 11, "It is $44,172.00 there")])
         both_ways(f"zeros without a label: {given!r}", given.split("\n"), (), ("44172", "$44,172.00"), 6, b"1 day or number to remove can still stand")
+
+
+def test_what_is_left_refuses_nothing():
+    """What the finder leaves by one of its rules is no reason to refuse the file: from seven figures on a number goes without its zeros too, and a longer word is none of the list."""
+    for given in ("MRN 004417220", "Karen Vexmoor, MRN 004417220", "Account No. 0044172209", "Policy VX 0044172209", "0044172209"):
+        bare = given.split("0", 1)[1].lstrip("0")
+        for shown in (f"Chart {bare}", f"Patient {bare} came.", f"MRN of the patient: {bare}", f"Boston, MA {bare}"):
+            paper([(72, 700, 11, shown)])
+            both_ways(f"left and written: {given}, {shown}", [given], (bare,), (shown.split(bare)[0].strip(),))
+            page_doc(f"BT /H 11 Tf 3 Tc 72 700 Td ({shown}) Tj ET").write("one.pdf")
+            redact(f"left and written: {given}, {shown}, set apart", "one.pdf", "one.out.pdf", "--text", given)
+            check(f"left and written: {given}, {shown}, set apart: text", not set(letters_left("one.out.pdf")) & set("0123456789"), letters_left("one.out.pdf"))
+    for given, shown in (("MRN: 00441722", "MRN of the patient: 441722"), ("MRN 0044172", "Chart 44172")):
+        paper([(72, 700, 11, shown)])
+        both_ways(f"left and told: {given}, {shown}", [given], (), (shown,), 6, b"1 day or number to remove can still stand")
+    for given, shown in (("Ana Mart\u00ednez", "Ana Mart\u00ednezes"), ("Ana Mart\u00ednez", "Ana Mart\u00ednezx"), ("Ana Mart\u00ednen", "Ana Mart\u00ednenx"), ("Quillon Vexmoor", "Quillon Vexmoor\u00e9s"), ("Quillon Vexmoor", "Quillon Vexmoor\u00eb")):
+        m = page_doc(f"BT /H 11 Tf 72 700 Td ({shown}) Tj ET", more="/Annots[{note}]")
+        m.add("note", f"<</Type/Annot/Subtype/Text/Rect[9 9 20 20]/Contents<{('FEFF' + shown.encode('utf-16-be').hex()).upper()}>>>")
+        m.write("one.pdf")
+        r = run("redact", "one.pdf", "--text", given, "-o", "one.out.pdf", "--force")
+        check(f"left and written: {given}, {shown}", r.returncode in (0, 6) and shown in run("text", "one.out.pdf").stdout.decode(), (r.returncode, r.stderr))
 
 
 def test_numbers_of_others_at_the_end():
