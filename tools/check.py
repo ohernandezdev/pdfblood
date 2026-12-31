@@ -208,7 +208,7 @@ SOURCES = [
     ("tests/cases/*", "reading edit pii redact"),
 ]
 # These start what the others do, so that they use all of it.
-STARTERS = {"src/main.blood", "src/calls.blood", "src/wasm.blood", "src/cli.blood", "src/run.blood", "src/pipeline.blood", "src/edit.blood", "src/edit_run.blood", "src/help_table.blood", "src/completions.blood"}
+STARTERS = {"src/main.blood", "src/calls.blood", "src/wasm.blood", "src/cli.blood", "src/run.blood", "src/apart.blood", "src/pipeline.blood", "src/edit.blood", "src/edit_run.blood", "src/help_table.blood", "src/completions.blood"}
 # Tests that are started by hand: no step has them.
 BY_HAND = "cjk_test encoding_test extract_test image_test jpeg_test paint_test shape_test style_test subset_test type_test vary_test webp_test windows_test woff_test".split()
 # Which commands the bombs try for an area; for everything, all.
