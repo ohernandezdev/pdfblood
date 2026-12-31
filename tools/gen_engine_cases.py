@@ -357,6 +357,15 @@ def main() -> None:
                7: b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Arial /DW 1000 /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /W [%s] >>"
                % b" ".join(b"%d [%d]" % place for place in places)}
     write("E58-font-outside", b"BT /F1 12 Tf 72 700 Td <%s> Tj ET" % b"".join(b"%04X" % (ord(c) - 29) for c in "Rocket and Spacecraft"), outside)
+    # the same letters, and behind them quotes, dashes and accents in the three orders that fonts have; the widths tell which
+    behind = {"windows": {179: 333, 180: 333, 182: 222, 178: 1000, 135: 350}, "apple": {180: 333, 181: 333, 183: 222, 179: 1000, 135: 350}, "latin": {171: 556, 167: 556, 189: 556},
+              "open": {182: 222, 135: 350}, "none": {182: 610, 135: 700}}
+    shown = {"windows": (179, "Rocket", 180, 178, 182, "s", 135), "apple": (180, "Rocket", 181, 179, 183, "s", 135), "latin": ("Rock", 171, "t", 167, 189), "open": ("Rocket", 182, "s", 135), "none": ("Rocket", 182, "s", 135)}
+    for number, order in enumerate(behind, 70):
+        part = dict(outside)
+        part[7] = outside[7].replace(b"/W [", b"/W [" + b" ".join(b"%d [%d]" % item for item in behind[order].items()) + b" ")
+        codes = b"".join(b"%04X" % (x if isinstance(x, int) else ord(x) - 29) for one in shown[order] + (" and Spacecraft",) for x in ((one,) if isinstance(one, int) else one))
+        write(f"E{number}-order-{order}", b"BT /F1 12 Tf 72 700 Td <%s> Tj ET" % codes, part)
 
 
 if __name__ == "__main__":
