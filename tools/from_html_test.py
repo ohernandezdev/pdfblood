@@ -212,7 +212,9 @@ def main() -> None:
 
         (folder / "damaged.ttf").write_bytes(plain_font[:40] + bytes(400))
         p = Page(binary, folder, "<style>@font-face{font-family:Damaged;src:url(damaged.ttf)}body{font-family:Damaged}</style><p>Weight", "a damaged font of the page, and plain text")
-        p.check("another font has the text, and that is said", p.status == 6 and p.text == "Weight" and "damaged.ttf" in p.said)
+        p.check("another font has the text, and that is said", p.status == 0 and p.text == "Weight" and "damaged.ttf" in p.said)
+        p = Page(binary, folder, "<style>@font-face{font-family:Damaged;src:url(damaged.ttf)}body{font-family:Damaged}</style><p>Weight &#x10fffd;", "a damaged font of the page, and a character that no font has")
+        p.check("both are said, and the character is lost", p.status == 6 and "damaged.ttf" in p.said and "no font has the character U+10FFFD" in p.said)
 
         # -apple-system is a font on macOS alone
         absent = "'No Such Font'" if sys.platform == "darwin" else "-apple-system,BlinkMacSystemFont"
