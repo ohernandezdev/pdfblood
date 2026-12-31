@@ -640,6 +640,64 @@ def several_threads() -> None:
     check("a reader that leaves", (p.wait(timeout=30), p.stderr.read()) == (0, b""), "pipe")
 
 
+def read_once() -> None:
+    """What gives its bytes only once, under whatever name, is read as the file itself is, also where threads would have to give up."""
+    if WINDOWS:
+        raise NotHere("there a pipe has no name in a folder")
+    env = {k: v for k, v in os.environ.items() if k != "PDFBLOOD_PASSWORD"}
+    plain = [stream(b"BT /F1 9 Tf 20 180 Td (Page %d) Tj 0 -20 Td (%s) Tj ET" % (i, b" ".join(b"w%d" % (i * k % 97) for k in range(9)))) for i in range(1, 41)]
+    crowd = stream(b"BT /F1 2 Tf " + b"".join(b"1 0 0 1 %d %d Tm (%d) Tj " % (i * 7 % 200, i * 13 % 199, i % 97) for i in range(25_000)) + b"ET")
+    files = {
+        "plain": document(plain),
+        "a wrong place": re.sub(rb"(?<=\n)\d{10}(?= 00000 n \n(?:\d{10} 00000 n \n){20}trailer)", b"0000000099", document(plain)),
+        # one thread's share of a page's limits is not enough for it
+        "one crowded page": document(plain[:30] + [crowd] + plain[30:]),
+    }
+    path, pipe = WORK / "once.pdf", WORK / "once.pipe"
+    pipe.unlink(missing_ok=True)
+    os.mkfifo(pipe)
+
+    def fed(command: list[str], name: str, data: bytes, how: str) -> tuple[int, bytes, bytes]:
+        if how == "a file as standard input":
+            with open(path, "rb") as f:
+                p = subprocess.run([*command, name], stdin=f, capture_output=True, timeout=30, env=env)
+            return p.returncode, p.stdout, p.stderr
+        ends = os.pipe()
+        # a named pipe is opened by whoever reads it; the others are there already
+        p = subprocess.Popen([*command, name.replace("N", str(ends[0]))], stdin=ends[0], pass_fds=[ends[0]], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        os.close(ends[0])
+
+        def feed() -> None:
+            try:
+                with open(pipe if how == "a named pipe" else ends[1], "wb") as f:
+                    f.write(data)
+            except BrokenPipeError:
+                pass
+
+        writer = threading.Thread(target=feed, daemon=True)
+        writer.start()
+        try:
+            out, err = p.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.communicate()
+            sys.exit(f"{how}: it waits for ever")
+        if how == "a named pipe":
+            os.close(ends[1])
+        return p.returncode, out, err
+
+    ways = {"-": "standard input", "/dev/stdin": "standard input by its name", "/dev/fd/N": "a pipe of the shell", str(pipe): "a named pipe"}
+    for title, data in files.items():
+        path.write_bytes(data)
+        for command in (["text"], ["markdown"], ["text", "--json"]):
+            wanted = subprocess.run([BIN, *command, "--jobs", "1", str(path)], capture_output=True, timeout=30, env=env)
+            check(f"{title}: {' '.join(command)}", wanted.returncode == 0 and wanted.stdout.count(b"Page") == 40, (wanted.returncode, wanted.stderr))
+            for jobs in ([], ["--jobs", "4"]):
+                for name, how in [*ways.items(), ("-", "a file as standard input"), ("/dev/stdin", "a file as standard input")]:
+                    got = fed([BIN, *command, *jobs], name, data, how)
+                    check(f"{title}, {how} {name}: {' '.join(command + jobs)}", got == (wanted.returncode, wanted.stdout, wanted.stderr), (got[0], len(got[1]), len(wanted.stdout), got[2]))
+
+
 def leaders() -> None:
     """A row of dots in another slant does not change where the words before it end."""
     for dots in (5, 20, 48, 90):
@@ -1216,5 +1274,5 @@ def ceiling_on_one() -> None:
 if __name__ == "__main__":
     # the longest first
     groups = (abandoned, halves, faults, ceiling, ceiling_on_one, blame, chart, repeated, commands, usage, damage, several, directories,
-              drawn_again, halo, not_twice, double_letters, ligatures, pictures_left_out, named_pipes, several_threads, leaders, bullets, slanted, bent, stamped)
+              drawn_again, halo, not_twice, double_letters, ligatures, pictures_left_out, named_pipes, several_threads, read_once, leaders, bullets, slanted, bent, stamped)
     sys.exit(main("cli_test", "cli tests", [g.__name__ for g in groups]))

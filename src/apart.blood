@@ -271,9 +271,18 @@ const END_ALL: u8 = 0
 const END_CLOSED: u8 = 1
 const END_ODD: u8 = 2
 
-/// Reads the pages of an open file with up to `jobs` threads and writes them. None when they have to be read in turn after all: what is
-/// written by then stands, and the document is as it was when nothing is.
-pub fn read_apart(mut doc: Document, mut run: PagesRun, o: Options, job: Job, jobs: u64, mut out: Outlet, keeper: Keeper) -> Option<FileResult> needs { std.sys.Stdio, Processes, std.tasks.Tasks } {
+/// How the reading by several threads ended.
+pub enum Shared {
+    Done { result: FileResult },
+    /// They have to be read in turn after all. What is written by then stands, and the document has nothing but the bytes of the file any
+    /// more, with the gaps in them.
+    GivenUp,
+    /// One thread is as good: nothing has been done.
+    NotWorth,
+}
+
+/// Reads the pages of an open file with up to `jobs` threads and writes them.
+pub fn read_apart(mut doc: Document, mut run: PagesRun, o: Options, job: Job, jobs: u64, mut out: Outlet, keeper: Keeper) -> Shared needs { std.sys.Stdio, Processes, std.tasks.Tasks } {
     let gaps = doc.spared()
     let size = doc.data.len()
     for g in gaps {
@@ -283,7 +292,7 @@ pub fn read_apart(mut doc: Document, mut run: PagesRun, o: Options, job: Job, jo
     // a quarter of what may be held leaves room for the largest stream that is decoded, whoever reads it
     let most = doc.limits.held / 4
     if hands < 2 || doc.held() >= most {
-        return .None
+        return .NotWorth
     }
     let limits = Used { work: doc.work_left, links: LEAST_WORK / 8, order: doc.order_left, held: most - doc.held() }
     let problems = file_problems(doc, run.tree)
@@ -293,7 +302,8 @@ pub fn read_apart(mut doc: Document, mut run: PagesRun, o: Options, job: Job, jo
     // one for each thread but this one: what the pages have in common
     let told: Vec<std.sync.Channel<Profile>> = Vec.new_linear()
     // a page that needs more than its part has the file read in turn, with all of it
-    doc.limits = doc.limits.of_a_hand()
+    doc.limits = doc.limits.of_a_hand(doc.held())
+    let _ = doc.room()
     let whole = std.mem.take(mut doc.data)
     for _ in 1..hands {
         // made by this thread: what a new one asks for first the system library takes from pages of its own, and writes the zeros
@@ -326,12 +336,16 @@ pub fn read_apart(mut doc: Document, mut run: PagesRun, o: Options, job: Job, jo
     told.drain_with { move c => c.close_drain { move _x => () } }
     let how = std.sync.Atomic.into_inner(move end)
     if how == END_ODD {
-        return .None
+        // the first thread has read from the bytes themselves, the others from copies
+        doc.data = std.mem.take(mut mine.doc.data)
+        doc.gaps = std.mem.take(mut mine.doc.gaps)
+        return .GivenUp
     }
     if how == END_CLOSED {
-        return .Some(FileResult { status: run.status, produced: true })
+        return .Done { result: FileResult { status: run.status, produced: true } }
     }
-    .Some(run.end_pages(problems, o, job, Chunk.new()) { move chunk => out.write(chunk, keeper) })
+    let result = run.end_pages(problems, o, job, Chunk.new()) { move chunk => out.write(chunk, keeper) }
+    .Done { result }
 }
 
 /// Gives out all there is to do, and writes the pages as they come.

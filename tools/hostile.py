@@ -305,6 +305,12 @@ def repeated_work() -> dict[str, bytes]:
     out["crowded-pages"] = pages_with(200, plain, [stream(words([(rng.uniform(0, 600), rng.uniform(0, 790)) for _ in range(60_000)], 9)), helvetica])
     # the pages sampled for Markdown are held until they are written
     out["crowded-curves"] = pages_with(30, plain, [stream(b"".join(b"%d %d m %d %d %d %d %d %d c f " % (i % 600, i * 7 % 790, i % 50, i % 60, i % 70, i % 80, i % 90, i % 99) for i in range(300_000))), helvetica])
+    # each page has a font of its own with a map of characters that fills what may be held of a file: read beside each other they are too much
+    maps = [stream(b"begincmap 1 begincodespacerange <0000> <ffff> endcodespacerange\n4000000 beginbfchar\n" + b"<0041> <0041>\n" * 4_500_000 + b"endbfchar endcmap %% %d" % i) for i in range(9)]
+    fonts = [b"<< /Type /Font /Subtype /Type0 /BaseFont /A%d /Encoding /Identity-H /ToUnicode %d 0 R /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /A%d /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>] >>" % (i, 3 + i, i) for i in range(9)]
+    full = [stream(b" " * 24_000_000 + b"BT /F1 12 Tf 50 700 Td <0041> Tj ET %% %d" % i) for i in range(9)]
+    pages = [b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 %d 0 R >> >> /Contents %d 0 R >>" % (12 + i, 21 + i) for i in range(9)]
+    out["pages-that-hold-much"] = pdf([catalog, b"<< /Type /Pages /Count 9 /Kids [%s] >>" % b" ".join(b"%d 0 R" % (30 + i) for i in range(9)), *maps, *fonts, *full, *pages])
     cut = zlib.compress(b" " * 50_000_000, 9)[:-20]
     out["pages-share-damaged-content"] = pages_with(2000, b"<< /Type /Page /Contents 3 0 R >>", [b"<< /Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream" % (len(cut), cut)])
     rows = stream(b"\0" * 10, b" /DecodeParms << /Predictor 12 /Columns 16000000 /Colors 4 >>")
