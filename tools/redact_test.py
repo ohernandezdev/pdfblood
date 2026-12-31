@@ -2543,7 +2543,13 @@ def test_places_to_look_at():
 
 
 def test_limits():
-    """A limit of the search is said, with the status 6; and forty thousand names of fonts take no longer than other fields."""
+    """A limit of the search is said, with the status 6; and forty thousand names of fonts take no longer than other fields. Of a pattern that is not read whole nothing is written."""
+    for what, inside in (("numbers", "0 " * 2_000_001 + "n BT /H 6 Tf 0 20 Td (Jane Roe) Tj ET"), ("a list", "BT /H 6 Tf 0 20 Td [" + "0 " * 2_000_001 + "(Jane Roe)] TJ ET")):
+        m = page_doc("/Pattern cs /pt scn 0 0 300 300 re f BT /H 12 Tf 50 700 Td (Jane Roe) Tj ET", resources="/Pattern<</pt {pat}>>")
+        m.add("pat", "<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 300 300]/XStep 300/YStep 300/Resources<</Font<</H {helv}>>>>>>", inside.encode())
+        m.write("limit.pdf")
+        r = redact(f"limits: {what} in a pattern", "limit.pdf", "limit.out.pdf", "--text", "Jane Roe", status=4)
+        check(f"limits: {what} in a pattern, said", b"limit_exceeded" in r.stderr, r.stderr)
     count = 340
     m = page_doc("BT /H 12 Tf 60 740 Td (A form) Tj ET", catalog="/AcroForm<</Fields[" + "".join(f"{{f{k}}}" for k in range(2 * count)) + "]>>")
     for k in range(2 * count):
