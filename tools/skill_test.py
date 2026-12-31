@@ -62,7 +62,7 @@ def form() -> bytes:
 def commands(text: str) -> list[str]:
     """The lines of the blocks marked sh, without the comments."""
     lines = [line for block in re.findall(r"^```sh\n(.*?)^```", text, re.M | re.S) for line in block.splitlines()]
-    return [re.sub(r"\s{2,}#.*", "", line).strip() for line in lines if line.strip()]
+    return [re.sub(r"\s{2,}#.*", "", line).strip() for line in lines if line.strip() and not line.strip().startswith("#")]
 
 
 def help_of(command: str) -> str:
