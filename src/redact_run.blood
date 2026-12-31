@@ -670,18 +670,17 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         looked_for.given = given_lines(query.texts, listed, order, numbers)
         for round in 0..MOST_TAKEN_MORE {
             outcomes.clear()
-            bytes.clear()
+            bytes = []
             maker.settle_fonts(mut doc, store)
             maker.begin_writing()
+            // the new file is about as long as the old one: one piece of memory, and not one that grows
+            maker.w.out.reserve(doc.data.len() + 65536)
             maker.go_through(mut doc, mut store, tree, removal, mut outcomes)
             maker.check_work(doc)
             if maker.problem is .Some(e) {
                 fail e.clone()
             }
-            let _ = maker.w.hand_on() { part, _from, _len, _digest =>
-                bytes.push_bytes(part)
-                true
-            }
+            bytes = maker.w.take_all()?
             proof = prove(mut bytes, looked_for, count, maker.bare, maker.marked, what.under_boxes)?
             for _ in 0u64..MOST_AGAIN {
                 let held = false
@@ -694,8 +693,10 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
                     break
                 }
                 outcomes.clear()
-                bytes.clear()
+                bytes = []
                 maker.begin_writing()
+                // the new file is about as long as the old one: one piece of memory, and not one that grows
+                maker.w.out.reserve(doc.data.len() + 65536)
                 let unused: Vec<u32> = if held { [] } else { proof.loose.clone() }
                 for number in unused {
                     // a drawing under an area was made, and then nothing drew with it: once more without what nothing leads to
@@ -706,10 +707,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
                 if maker.problem is .Some(e) {
                     fail e.clone()
                 }
-                let _ = maker.w.hand_on() { part, _from, _len, _digest =>
-                    bytes.push_bytes(part)
-                    true
-                }
+                bytes = maker.w.take_all()?
                 proof = prove(mut bytes, looked_for, count, maker.bare, maker.marked, what.under_boxes)?
             }
             // where nothing moved and a text can still be read, it stands there in an order that was not thought of: those letters go as well
@@ -860,6 +858,10 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     if what.dry_run {
         r.redaction(o, count, marks, 0, [], outcomes, kinds, maker.covers, maker.on_paper)
         return
+    }
+    if !maker.w.gave(bytes.view_of()) {
+        // what goes out is what was searched, from the first byte to the last
+        fail PdfError.new(.Internal, "the new file is not the one that was searched")
     }
     let opened = try p.begin_file(p.place)
     match move opened {
