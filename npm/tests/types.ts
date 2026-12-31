@@ -45,6 +45,9 @@ export async function results (pdf: PDF): Promise<void> {
   // @ts-expect-error there are web, all and none
   await page.extractMarkdown({ links: 'some' })
   await using again = await open('a.pdf')
+  await using alone = await open('a.pdf', { jobs: 1 })
+  // @ts-expect-error a number
+  await open('a.pdf', { jobs: '1' })
   void again
 }
 

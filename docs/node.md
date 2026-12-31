@@ -71,6 +71,7 @@ await pdf.close()
 | `password` | for an encrypted file; the command's `PDFBLOOD_PASSWORD` is not looked at |
 | `signal` | an `AbortSignal`: stops the work, and what waits for it is rejected with its reason |
 | `maxMemory: '512M'` | the most memory that reading this file may take |
+| `jobs: 1` | how many threads may read text and Markdown of a long file |
 | `strict`, `onWarning` | see [errors and warnings](#errors-and-warnings) |
 | `compat: 'pdfplumber'` | what pdfplumber gives, where pdfblood by default gives [something better](reference.md#behaviour-and---compat-pdfplumber) |
 
@@ -81,6 +82,8 @@ All functions below take `password`, `signal`, `maxMemory`, `strict` and `onWarn
   until the call is over.
 - A path is read again when more is asked for. When there is another file by then, that is an error with the code `io_error`, and never a mixture of both.
 - A named pipe or a device is read once, up to `maxMemory` and at most 1 GB. A pipe waits until somebody writes, so give a path from a stranger a `signal`.
+- A long file, from 8 pages on, is read by up to 3 threads when its text or Markdown is asked for and it is given as a path: that is two to three times as fast and takes about half as much memory again.
+  `jobs: 1` keeps it to one thread. A file given as bytes, and a named pipe, are always read by one.
 
 ## Pages
 
@@ -747,7 +750,7 @@ app.get('/invoices/:id', async (request, response) => {
 ```
 
 **Many at once.** Ask for as much as you like. At most as many programs run at the same time as there are processors, or 2 when there is one; the other calls wait
-for their turn, and a `signal` ends the wait too. `setConcurrency(2)` changes the number. The memory to plan for is `maxMemory` times that number, and what your own process
+for their turn, and a `signal` ends the wait too. `setConcurrency(2)` changes the number. Each may read a long file with up to 3 threads: on a server that is busy anyway, `jobs: 1` saves memory and loses little. The memory to plan for is `maxMemory` times that number, and what your own process
 holds: the files that you give as bytes, the results, and up to 256 KB for each kind of result in a loop. A program takes about 10 MB for a common file, and up to 2 GB for
 a very bad one unless `maxMemory` says less.
 
@@ -867,7 +870,7 @@ What is different there:
   `fromHtml`: `fonts: [await (await fetch('/fonts/inter.ttf')).arrayBuffer()]`. Letters that no font has are said to `onWarning`.
   In a Worker the size of the font counts: a line of Japanese was printed with Noto Sans CJK of 19 MB, while Noto Serif CJK of 26 MB ended in `limit_exceeded`. A font of 4 to 10 MB
   leaves room for the page.
-- **It works in your thread**, and nothing else does meanwhile. Between two calls, and between every 32 pages of `for await`, others get their turn; only there does a
+- **It works in your thread**, and nothing else does meanwhile; `jobs` changes nothing there. Between two calls, and between every 32 pages of `for await`, others get their turn; only there does a
   `signal` stop it. A warning about many pages comes in as many parts. In a browser, put large files into a Web Worker, which you can also end.
 - **Files stay outside the module**, which asks for their bytes as it needs them: to join or turn 100 MB it takes 107 MB of its own, to `compress` them 223, and to `redact` them 277. `open` makes a copy of what you give it, so that you can go
   on using your bytes. `open(await file.arrayBuffer(), { transfer: true })` makes none: it takes the memory over, and your `ArrayBuffer` is empty afterwards.

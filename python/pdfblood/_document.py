@@ -96,12 +96,14 @@ def _stop_all(live: Set[Running]) -> None:
 class _File:
     """Runs the program on one file, and keeps what is needed to do that seldom."""
 
-    def __init__(self, path: Optional[str], data: Optional[bytes], password: Optional[str], options: Sequence[str], mark: Optional[Mark] = None) -> None:
+    def __init__(self, path: Optional[str], data: Optional[bytes], password: Optional[str], options: Sequence[str], mark: Optional[Mark] = None, jobs: Optional[int] = None) -> None:
         self.path = path
         self.mark = mark
         self.data = data
         self.password = password
         self.options = list(options)
+        # for the commands that read the pages of one file with several threads
+        self.jobs = [] if jobs is None else ["--jobs", str(jobs)]
         self.numbers: Sequence[int] = ()
         self.closed = False
         self.messages: List[Message] = []
@@ -114,7 +116,8 @@ class _File:
         if self.closed:
             raise ValueError("the PDF is closed")
         file = "-" if self.path is None else self.path
-        running = Running([*command, *self.options, "--", file], self.data, self.password)
+        jobs = self.jobs if command[0] in ("text", "markdown") else []
+        running = Running([*command, *jobs, *self.options, "--", file], self.data, self.password)
         self.live.add(running)
         return running
 
@@ -575,6 +578,7 @@ def open(  # noqa: A001 - the name that callers know
     password: Optional[str] = None,
     compat: Optional[str] = None,
     max_memory: Union[int, str, None] = None,
+    jobs: Optional[int] = None,
 ) -> PDF:
     """Opens a PDF: a path, the bytes of a file, or a file object opened in binary mode.
 
@@ -582,14 +586,17 @@ def open(  # noqa: A001 - the name that callers know
     `password`    for encrypted files. The environment variable of the command, PDFBLOOD_PASSWORD, is not looked at.
     `compat`      `"pdfplumber"` gives what pdfplumber gives, or rule names, comma separated.
     `max_memory`  the most memory to use for this file, such as `"512M"`.
+    `jobs`        how many threads may read text and Markdown of a long file, from 1 to 256; never more than 3 do. `jobs=1` takes the least memory.
     """
+    if jobs is not None and (isinstance(jobs, bool) or not isinstance(jobs, int) or not 1 <= jobs <= 256):
+        raise UsageError("jobs takes a whole number from 1 to 256", "usage")
     path, data, mark = read_source(path_or_fp, max_memory)
     options: List[str] = []
     if compat is not None:
         options += ["--compat", compat]
     if max_memory is not None:
         options += ["--max-memory", str(max_memory)]
-    opened = _File(path, data, password, options, mark)
+    opened = _File(path, data, password, options, mark, jobs)
     try:
         wanted = None if pages is None else sorted(set(pages))
         if wanted is not None and (not wanted or wanted[0] < 1):
