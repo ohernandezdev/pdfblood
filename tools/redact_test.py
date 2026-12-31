@@ -3306,6 +3306,52 @@ def test_initials_and_things():
             check(f"mail in pieces of {step}: {other} beside {listed}", other in run("text", "one.out.pdf").stdout.decode().replace(" ", ""), (r.returncode, run("text", "one.out.pdf").stdout))
 
 
+def test_short_words_drawn_twice():
+    """Where each word is drawn twice a word of one or two letters goes with its copy as the words beside it do, and a true double stays."""
+    def page(text, off, times, angle):
+        c, z, x, ops = math.cos(math.radians(angle)), math.sin(math.radians(angle)), 0, []
+        for w in text.split(" "):
+            for d in [off * k for k in range(times)][::-1]:
+                ops.append(f"BT /H 11 Tf {c:.5f} {z:.5f} {-z:.5f} {c:.5f} {72 + (x + d) * c + d * z:.3f} {300 + (x + d) * z - d * c:.3f} Tm ({w}) Tj ET")
+            x += helvetica(w, 11) + 3.06
+        page_doc(" ".join(ops)).write("one.pdf")
+
+    for name in ("Karen Vexmoor II", "Luis de la O", "Al Vexmoor", "Li Harbor", "J. Vexmoor", "Bo Li"):
+        for off in (0.4, 0.8, 1.2):
+            for angle in (0, 30):
+                page(f"Seen by {name} there today", off, 2, angle)
+                redact(f"twice: {name}, {off}, {angle}", "one.pdf", "one.out.pdf", "--text", name)
+                left = run("text", "one.out.pdf").stdout.decode().split()
+                check(f"twice: {name}, {off}, {angle}: nothing of it stays", sorted(set(left)) == ["Seen", "by", "there", "today"], left)
+    for text in ("Room 11 of II there", "Hall 1100 and 77 there", "Mimi Lala 1212 there"):
+        for off in (0.4, 1.2):
+            page(f"Seen by Karen Vexmoor in {text}", off, 2, 0)
+            redact(f"twice: {text}, {off}", "one.pdf", "one.out.pdf", "--text", "Karen Vexmoor")
+            before = sorted(w for w in re.findall(r"\w", run("text", "one.pdf").stdout.decode().replace("Karen", "").replace("Vexmoor", "")))
+            check(f"twice: {text}, {off}: stays", sorted(re.findall(r"\w", run("text", "one.out.pdf").stdout.decode())) == before, (run("text", "one.pdf").stdout, run("text", "one.out.pdf").stdout))
+
+
+def test_halo_on_a_curve():
+    """A line along a curve whose letters have copies around them is read and found as one without."""
+    for text, kind in (("SSN 219-11-9900", "ssn"), ("SSN 536-22-8147", "ssn")):
+        for radius in (90, 200):
+            for over in (False, True):
+                places, along, whole, wide = [], 0, sum(HELVETICA.get(c, 556) for c in text) * 0.011, 0
+                for c in text:
+                    wide = HELVETICA.get(c, 278 if c == " " else 333 if c == "-" else 556) * 0.011
+                    turn = (along + wide / 2 - whole / 2) / radius
+                    places.append((c, 306 + radius * math.sin(turn) - wide / 2 * math.cos(turn), 300 + radius * math.cos(turn) + wide / 2 * math.sin(turn), -turn))
+                    along += wide
+
+                def put(c, x, y, q):
+                    return f"BT /H 11 Tf {math.cos(q):.5f} {math.sin(q):.5f} {-math.sin(q):.5f} {math.cos(q):.5f} {x:.3f} {y:.3f} Tm ({c}) Tj ET"
+                around = [(0.6, 0), (-0.6, 0), (0, 0.6), (0, -0.6)]
+                ops = [put(c, x + u, y + v, q) for c, x, y, q in places for u, v in around + ([] if over else [(0, 0)])] + ([put(*p) for p in places] if over else [])
+                page_doc(" ".join(ops)).write("one.pdf")
+                found = [f["type"] for f in json.loads(run("pii", "one.pdf", "--json").stdout)["findings"]]
+                check(f"halo on a curve: {text}, {radius}, {'the line over it' if over else 'by letters'}", kind in found, found)
+
+
 def test_registers():
     """A register of many people over pages, some of them to go: nobody else goes, and what stands beside the places that were emptied is not read as somebody of the list."""
     def register(kind, pages, name="reg.pdf"):

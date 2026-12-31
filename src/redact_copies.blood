@@ -28,6 +28,9 @@ pub fn copies_on(page: PageContent, mut skip: Vec<bool>) -> Vec<(u32, u32)> {
         }
     }
     let next: u64 = 0
+    // the word before that is drawn again: where its copies lie, and where they end
+    let around: Vec<(f64, f64)> = []
+    let end: u64 = 0
     let i: u64 = 0
     while i + 1 < n && work > 0 {
         let to = i
@@ -69,15 +72,42 @@ pub fn copies_on(page: PageContent, mut skip: Vec<bool>) -> Vec<(u32, u32)> {
             while times < MOST_COPIES && i + (times + 1) * wide <= n && is_word_again(page, i, i + times * wide, wide, mut work) {
                 times += 1
             }
-            let kept = middle_copy(page, i, wide, times)
-            for k in 0..times * wide {
-                if k / wide != kept {
-                    pairs.push(((i + kept * wide + k % wide).to_u32(), (i + k).to_u32()))
-                    skip[i + k] = true
+            mark_again(page, i, wide, times, mut skip, mut pairs)
+            to = i + times * wide
+            around.clear()
+            for k in 1..times {
+                around.push(way_between(page.chars[i], page.chars[i + k * wide]))
+            }
+            // the short words before it, which say nothing by themselves: `5` of `5 Elm St.`
+            let first = i
+            while work > 0 {
+                while first > end && is_blank(char_text(page, first - 1)) {
+                    first -= 1
+                }
+                let short: u64 = 0
+                for m in 1..SHORT_WORD + 1 {
+                    if short == 0 && first >= end + m * times && is_short_again(page, first - m * times, m, around, mut work) {
+                        short = m
+                    }
+                }
+                if short == 0 {
+                    break
+                }
+                first -= short * times
+                mark_again(page, first, short, times, mut skip, mut pairs)
+            }
+            end = to
+            break
+        }
+        if to == i && around.len() > 0 && i >= end && i <= end + 2 && (for k in end..i { if !is_blank(char_text(page, k)) { break false } } else { true }) {
+            // and those behind it: `II` of `Quillon Vexmoor II`
+            for m in 1..SHORT_WORD + 1 {
+                if to == i && is_short_again(page, i, m, around, mut work) {
+                    mark_again(page, i, m, around.len() + 1, mut skip, mut pairs)
+                    to = i + m * (around.len() + 1)
+                    end = to
                 }
             }
-            to = i + times * wide
-            break
         }
         i = std.num.max(to, i + 1)
     }
@@ -106,6 +136,47 @@ pub fn copies_on(page: PageContent, mut skip: Vec<bool>) -> Vec<(u32, u32)> {
         pairs.push((left[p.0.to_u64()], left[p.1.to_u64()]))
     }
     pairs
+}
+
+/// A word of so many letters says by itself hardly whether it is drawn again: `11` can be a number.
+const SHORT_WORD: u64 = 3
+
+/// Whether the word of `wide` characters at `i` is drawn again right behind it, with the copies where those of the word beside it lie.
+@inline(never)
+priv fn is_short_again(page: PageContent, i: u64, wide: u64, around: Vec<(f64, f64)>, mut work: u64) -> bool {
+    let times = around.len() + 1
+    if i + wide * times > page.chars.len() || work <= wide * times {
+        return false
+    }
+    work -= wide * times
+    for m in 0..wide {
+        if is_blank(char_text(page, i + m)) {
+            return false
+        }
+        let off = 0.05 * em_of(page.chars[i + m])
+        for k in 1..times {
+            if !is_same_near(page, i + m, i + k * wide + m) {
+                return false
+            }
+            let (x, y) = way_between(page.chars[i + m], page.chars[i + k * wide + m])
+            if std.f64.abs(x - around[k - 1].0) > off || std.f64.abs(y - around[k - 1].1) > off {
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// Notes the copies of a word that is drawn `times` times.
+@inline(never)
+priv fn mark_again(page: PageContent, i: u64, wide: u64, times: u64, mut skip: Vec<bool>, mut pairs: Vec<(u32, u32)>) {
+    let kept = middle_copy(page, i, wide, times)
+    for k in 0..times * wide {
+        if k / wide != kept {
+            pairs.push(((i + kept * wide + k % wide).to_u32(), (i + k).to_u32()))
+            skip[i + k] = true
+        }
+    }
 }
 
 /// Gives every copy of a letter that goes to the same text, wherever it lies.
