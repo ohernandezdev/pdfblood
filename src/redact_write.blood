@@ -40,6 +40,11 @@ pub struct Redactor {
     plain: Map<u32, u32> = []
     forms: Map<u32, u32> = []
     pictures: Map<u32, u32> = []
+    /// Pictures that were unpacked and packed anew, by their data and what they lose: a file is written more than once, and that is most of its time.
+    made_pictures: Map<u64, MadePicture> = []
+    made_bytes: u64 = 0
+    /// For pictures with a mask whether it hides something that they still have.
+    hiding_masks: Map<u32, bool> = []
     /// Tables of scans that hold drawings of letters of a page that lost some.
     lost_tables: Map<u32, bool> = []
     patterns: Map<u32, u32> = []
@@ -86,6 +91,7 @@ pub struct Redactor {
     /// Pages whose letters are drawn as shapes, and those that have such letters beside their text.
     shaped_on: Vec<u64> = []
     part_shaped_on: Vec<u64> = []
+    small_shapes_on: Vec<u64> = []
     /// Pages with pictures that are drawn so small that nobody can read them.
     tiny_on: Vec<u64> = []
     /// What is seen of each picture, in its unit square, by all its drawings.
@@ -122,13 +128,20 @@ pub struct Redactor {
     laid: Vec<PageCover> = []
     /// Of a mask: the box in which something is painted through it.
     window: Option<Box4> = Option.None
-    /// Pictures that lost pixels, and that are written with all that is seen of them: each with a page.
+    /// Pictures that lost pixels, and that are written with all that is seen of them: each with its page, or its pages.
     cut_pictures: Map<u32, u64> = []
-    kept_pictures: Map<u32, u64> = []
+    kept_pictures: Map<u32, Vec<u64>> = []
     /// Pictures of which nobody sees anything, that lost what nobody sees, and that could not lose it.
     pictures_unseen: u64 = 0
     pictures_trimmed: u64 = 0
     pictures_untrimmed: u64 = 0
+    /// Of the picture at hand: it loses only what no page shows; and it stayed as it is, for that is all of one colour.
+    only_unseen: bool = false
+    left_plain: bool = false
+    /// Pictures that were unpacked and packed in another way, and their bytes before and now.
+    repacked: u64 = 0
+    repacked_from: u64 = 0
+    repacked_to: u64 = 0
     page: u64 = 0
     /// Scenes that were searched, and for each of the first pass whether nothing was found; the lines of the last one.
     searches: u64 = 0
@@ -158,6 +171,8 @@ pub struct Redactor {
     cut_on: Vec<u64> = []
     /// The same for amounts.
     cut_amounts_on: Vec<u64> = []
+    /// Where a shorter name stands at the end of a line or before a gap, with which one of the list begins: `Ana Martín` for Ana Martínez.
+    cut_names_on: Vec<u64> = []
     /// Pages with running text from which something goes.
     running_on: Vec<u64> = []
     /// The end of the page before, and places of texts that go on over the end of a page: known when all pages are read.
@@ -165,7 +180,9 @@ pub struct Redactor {
     /// Names of which a word stays beside another that goes: as `ProofResult.doubts`.
     near: Vec<(u8, u32, u64)> = []
     /// Pages of names that went and have a further first name, one for each place.
-    further: Vec<u64> = []
+    further: Vec<(u32, u64)> = []
+    /// How the paper writes the words of the names.
+    usage: WordUse = WordUse {}
     /// The same for texts in two halves with other lines between them.
     /// Names of one or two signs that went from inside a row of signs without blanks, and the pages.
     dense: u64 = 0
@@ -277,6 +294,9 @@ pub fn Redactor.begin_writing(mut r: Redactor) {
     r.pictures_unseen = 0
     r.pictures_trimmed = 0
     r.pictures_untrimmed = 0
+    r.repacked = 0
+    r.repacked_from = 0
+    r.repacked_to = 0
     // what was found holds, and is laid over the pages once more
     r.covering = CoverWork { cut: r.covering.cut }
     r.hits.clear()
@@ -1309,12 +1329,20 @@ pub fn Redactor.search(mut r: Redactor, mut s: Scene, mut doc: Document, store: 
     let out = r.wanted.on_readings(s.page, orders, spans, readings, mut told)
     take_hanging(s.page, orders, mut out)
     let amount = false
-    if r.dry && r.wanted.short_cuts(s.page, orders, mut amount) > 0 {
-        if amount {
+    let named = false
+    if r.dry && r.wanted.short_cuts(s.page, orders, out, mut amount, mut named) > 0 {
+        if named {
+            note_page(mut r.cut_names_on, r.page)
+        } else if amount {
             note_page(mut r.cut_amounts_on, r.page)
         } else {
             note_page(mut r.cut_on, r.page)
         }
+    }
+    if r.dry && r.wanted.people.len() > 0 {
+        let l = TextLetters {}
+        orders.letters_of(s.page, 1, mut l)
+        r.wanted.note_use(l, mut r.usage)
     }
     if r.dry && !r.shorts && r.wanted.people.len() > 0 {
         r.shorts = r.wanted.has_short(s.page, orders)
@@ -1360,8 +1388,8 @@ pub fn Redactor.search(mut r: Redactor, mut s: Scene, mut doc: Document, store: 
             for source in r.wanted.seconds_on(s.page, orders) {
                 r.near.push((DOUBT_SECOND, source, r.page + 1))
             }
-            for _ in r.wanted.further_on(s.page, orders) {
-                r.further.push(r.page)
+            for source in r.wanted.further_on(s.page, orders) {
+                r.further.push((source, r.page))
             }
             r.count_dense(s.page, lines, out)
         }

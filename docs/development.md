@@ -107,6 +107,16 @@ python3 tools/readme_test.py     # runs every example of the README and compares
 The examples of the README are run by `tools/readme_test.py`, which `scripts/check.sh` calls: if the output changes, the
 check fails until the README says what the program prints.
 
+## Words
+
+A drawn string must not come apart in the words: two glyphs that a page draws one behind the other stand side by side in what is read. After a change to `src/words.blood` compare the build with the last release over
+all the files there are; the check fails if a string is torn that was whole.
+
+```sh
+blood build pdfblood.stringorder.main -o build/string_order    # once in a checkout of the release, once here
+python3 tools/string_order.py OLD/build/string_order build/string_order LIST   # LIST: a file with the path of a PDF on each line
+```
+
 ## Personal data
 
 `src/pii.blood` names the files of the search for personal data and what each does. New labels go into `src/pii_labels.blood`, words that are no names into
@@ -134,6 +144,20 @@ blood build pdfblood.probes.main -o build/probes
 python3 tools/redact_proof_test.py build/probes --cases 4000                        # a text put into any object at random: the proof has to see it
 python3 tools/redact_proof_test.py build/probes --cases 1500 --redact ./pdfblood    # the same before redact: it has to be gone
 ```
+
+## JPEG 2000 in redact
+
+A picture that loses pixels, or that reaches over its page and loses what nobody sees of it, is unpacked and packed again without loss when it is JPEG 2000: the program reads that format and does not write it. On fifteen scans that reach over their page 4.0 MB became 31.3 MB. A note of `redact` says what it cost. Only where all that is hidden has exactly one colour does the picture stay as it is.
+
+What does not help:
+
+- A crop by the header: the hidden part stays in the data.
+- Leaving out tiles: many scans have one, and in the others the tiles at the edge hold visible pixels too.
+- Leaving out precincts: none of the fifteen had any of its own.
+- Leaving out code-blocks: they have 32 or 64 coefficients a side, which is 64 or 128 pixels at the finest level, and more at the others. The strip beside a page is often narrower than that, so visible pixels would go with it.
+- JPEG instead: 15.0 MB at quality 95 and 10.6 MB at 90, and every visible pixel changes a little, which `redact` promises not to do.
+
+What should work, and is not written: fill the hidden part, transform the picture again with the quantisation steps of the file, and code only those blocks anew that the part touches. All others keep their bytes. It needs the forward transforms (5/3 and 9/7), the coder of the blocks, and new packet headers. The size should then stay about the same; nobody has measured it.
 
 ## HTML and CSS
 

@@ -1,0 +1,200 @@
+// Telephones of a list: a paper writes one with the code of its country, with the figure that is dialled at home, or with neither.
+namespace pdfblood
+
+/// The codes of countries, each with how many figures a number has behind it without the one that is dialled at home.
+const COUNTRY_CODES: str = "1:10 7:10 20:9-10 27:9 30:10 31:9 32:8-9 33:9 34:9 36:8-9 39:8-11 40:9 41:9 43:9-11 44:10 45:8 46:8-9 47:8 48:9 49:9-11 51:9 52:10 53:8 54:10-11 55:10-11 56:9 57:10 58:10 60:8-10 61:9 62:9-11 63:10 64:8-10 65:8 66:8-9 81:9-10 82:8-10 84:9-10 86:10-11 90:10 91:10 92:10 93:9 94:9 95:8-10 98:10 212:9 213:8-9 216:8 233:9 234:8-10 254:9 255:9 256:9 351:9 352:8-9 353:8-9 355:8-9 356:8 357:8 358:8-10 359:8-9 370:8 371:8 372:8 373:8 374:8 375:9 380:9 381:8-9 382:8 385:8-9 386:8 387:8 389:8 420:9 421:9 502:8 503:8 504:8 505:8 506:8 507:8 509:8 591:8 593:8-9 595:9 598:8 852:8 853:8 855:8-9 880:10 886:8-9 961:8 962:8-9 963:9 964:10 965:8 966:9 968:8 970:9 971:8-9 972:8-9 973:8 974:8 977:10 992:9 994:9 995:9 996:9 998:9"
+
+/// A text as a telephone: its figures without a `00` in front, how many stand in each group, and what stands before them.
+priv struct ReadTelephone {
+    figures: str = ""
+    groups: Vec<u64> = []
+    plus: bool = false
+    /// `+` or `00`: a code of a country follows.
+    abroad: bool = false
+}
+
+@inline(never)
+priv fn read_telephone(text: str) -> Option<ReadTelephone> {
+    let t = ReadTelephone { groups: [0], plus: text.trim().starts_with("+") || text.trim().starts_with("(+") }
+    for c in text.trim().chars() {
+        let v: u32 = c
+        if v >= '0' && v <= '9' {
+            t.figures.push_char(c)
+            t.groups[t.groups.len() - 1] += 1
+        } else if v == ' ' || v == '-' || v == '.' || v == '(' || v == ')' || v == '+' || v == '/' || v == 0xa0 || v == 0x202f || v >= 0x2010 && v <= 0x2013 {
+            if t.groups[t.groups.len() - 1] > 0 {
+                t.groups.push(0)
+            }
+        } else {
+            return .None
+        }
+    }
+    if t.groups[t.groups.len() - 1] == 0 {
+        let _ = (try t.groups.pop()).ok()
+    }
+    t.abroad = t.plus
+    if !t.plus && t.figures.starts_with("00") && t.groups.len() > 0 {
+        t.abroad = true
+        t.figures = t.figures[2..].clone()
+        t.groups[0] -= std.num.min(t.groups[0], 2)
+        if t.groups[0] == 0 {
+            t.groups = t.groups.view_of()[1..].to_vec()
+        }
+    }
+    if t.groups.len() == 0 || t.figures.len() < 8 || t.figures.len() > 15 { .None } else { .Some(t) }
+}
+
+/// How many figures of a telephone are the code of its country, when the rest is as long as numbers of that country are; the naught behind it, as in `+44 (0)20`, is
+/// none of the rest.
+@inline(never)
+priv fn ReadTelephone.code(t: ReadTelephone) -> Option<u64> {
+    for one in COUNTRY_CODES.split(" ") {
+        let at = one.find(":") ?? continue
+        // `1910 799 1411` and `8912 345-67-89` have it joined to their first group
+        let joined = at == 1 && t.groups[0] == 4 && t.figures.len() == 11
+        if !t.figures.starts_with(one[..at]) || t.groups.len() > 1 && t.groups[0] != at && !t.abroad && !joined {
+            continue
+        }
+        let rest = t.figures.len() - at
+        let naught: u64 = if t.figures.len() > at && t.figures.byte(at) == '0' && one[..at] != "39" { 1 } else { 0 }
+        let sizes = one[at + 1..]
+        let dash = sizes.find("-") ?? sizes.len()
+        let least = figures_of_code(sizes[..dash])
+        let most = if dash < sizes.len() { figures_of_code(sizes[dash + 1..]) } else { least }
+        if rest - naught >= least && rest - naught <= most {
+            return .Some(at)
+        }
+    }
+    // a country that is not in the list, where a sign says how long its code is
+    if t.abroad && t.groups.len() > 1 && t.groups[0] >= 1 && t.groups[0] <= 3 && t.figures.len() >= t.groups[0] + 8 { .Some(t.groups[0]) } else { .None }
+}
+
+priv fn figures_of_code(figures: str) -> u64 {
+    let out: u64 = 0
+    for b in std.bytes.of_str(figures) {
+        out = 10 * out + (b - '0').to_u64()
+    }
+    out
+}
+
+/// How many figures of a telephone are the code of a country behind `+` or `00`, with that `00`; 0 for a text without.
+@inline(never)
+pub fn country_code(text: str) -> u64 {
+    let .Some(t) = read_telephone(text) else { return 0 }
+    if !t.abroad {
+        return 0
+    }
+    (t.code() ?? return 0) + (if t.plus { 0 } else { 2 })
+}
+
+/// Whether a text is a telephone that begins with the code of its country without a `+`.
+@inline(never)
+pub fn has_loose_code(text: str) -> bool {
+    let .Some(t) = read_telephone(text) else { return false }
+    !t.abroad && !t.figures.starts_with("0") && other_telephone(text).len() > 0 && other_telephone(text).len() < t.figures.len()
+}
+
+/// Whether it is one of Russia or Kazakhstan, where an 8 is dialled at home.
+pub fn is_dialled_with_eight(text: str) -> bool {
+    let .Some(t) = read_telephone(text) else { return false }
+    t.figures.len() == 11 && (t.figures.starts_with("7") || t.figures.starts_with("8")) && other_telephone(text).len() == 10
+}
+
+/// A telephone as its country writes it for itself, without its code and what is dialled at home: `612345678` for `+34 612 345 678`, `2079460018` for `020 7946 0018`.
+/// For one that has neither the same with the code, where that is known: `+1 555 010 0142` for `(555) 010-0142`. Empty for another text.
+@inline(never)
+pub fn other_telephone(text: str) -> str {
+    let .Some(t) = read_telephone(text) else { return "" }
+    let n = t.figures.len()
+    // without a sign as many figures can be anything
+    if t.abroad || n >= 10 && n <= 13 && !t.figures.starts_with("0") {
+        if t.code() is .Some(code) {
+            let rest: str = t.figures[code..].clone()
+            let own: str = if rest.starts_with("0") && !(code == 2 && t.figures.starts_with("39")) { rest[1..].clone() } else { rest }
+            if t.abroad || own.len() >= (if t.groups.len() > 1 { 8u64 } else { 9 }) {
+                return own
+            }
+        }
+    }
+    if t.abroad {
+        return ""
+    }
+    if t.figures.starts_with("0") && !t.figures.starts_with("00") && n >= (if t.groups.len() > 1 { 9u64 } else { 10 }) && n <= 12 {
+        // the naught that is dialled at home
+        return t.figures[1..].clone()
+    }
+    if n == 11 && t.figures.starts_with("8") && (t.groups.len() == 1 || t.groups[0] == 1 || t.groups[0] == 4) {
+        return t.figures[1..].clone()
+    }
+    if n == 10 && t.groups.len() >= 3 && t.groups[0] == 3 && t.groups[1] == 3 {
+        return "1${t.figures}"
+    }
+    let first = t.figures.byte(0)
+    if n == 9 && first >= '6' && first <= '9' && t.groups.len() >= 3 && !(t.groups.len() == 3 && t.groups[0] == 3 && t.groups[1] == 2) { "34${t.figures}" } else { "" }
+}
+
+/// Words before the extension of a telephone.
+const EXTENSION_WORDS: str = "ext extn extension x int interno anexo poste durchwahl dw"
+
+/// The telephones of a line that have an extension or a word behind them, `+1 (910) 555-0134 ext 12` and `910-555-0134 (home)`, each without that, and the
+/// extension or an empty text.
+@inline(never)
+pub fn telephones_with_more(line: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let bytes = std.bytes.of_str(line)
+    let i: u64 = 0
+    while i < bytes.len() {
+        if !(is_digit(bytes[i]) || bytes[i] == '+' || bytes[i] == '(') || i > 0 && (is_digit(bytes[i - 1]) || is_letter(bytes[i - 1]) || bytes[i - 1] >= 0x80) {
+            i += 1
+            continue
+        }
+        let to = i
+        // behind the last figure
+        let end = i
+        while to < bytes.len() && (is_digit(bytes[to]) || bytes[to] == ' ' || bytes[to] == '-' || bytes[to] == '.' || bytes[to] == '(' || bytes[to] == ')' || bytes[to] == '+' || bytes[to] == '/') {
+            end = if is_digit(bytes[to]) { to + 1 } else { end }
+            to += 1
+        }
+        let text: str = line[i..end].trim().clone()
+        let from = i
+        i = std.num.max(to, i + 1)
+        let .Some(t) = read_telephone(text) else { continue }
+        if t.figures.len() < 9 {
+            continue
+        }
+        let words: Vec<str> = []
+        let behind: str = line[end..].clone()
+        for w in behind.replace("(", " ").replace(")", " ").replace("#", " x ").replace(":", " ").replace(",", " ").split(" ") {
+            if w.trim().len() > 0 {
+                words.push(std.text.lower(w.trim()))
+            }
+        }
+        if words.len() == 0 {
+            continue
+        }
+        // `x12`, `ext. 12`
+        let own: str = ""
+        let figures: str = ""
+        for c in words[0].chars() {
+            let v: u32 = c
+            if v >= '0' && v <= '9' {
+                figures.push_char(c)
+            } else if v != '.' {
+                own.push(if figures.len() > 0 { " " } else { "" })
+                own.push_char(c)
+            }
+        }
+        if is_in_list(own, EXTENSION_WORDS) {
+            let number = if figures.len() > 0 { figures } else if words.len() > 1 && figures_in(words[1]) == words[1].len() { words[1].clone() } else { "" }
+            if number.len() > 0 && number.len() < 7 {
+                out.push((text, number))
+                continue
+            }
+        }
+        // a word or two behind it, and before it nothing or what leads to it
+        if (t.groups.len() > 1 || t.plus) && words.len() < 4 && !(for w in words { if figures_in(w) > 0 { break true } } else { false }) && figures_in(line[..from]) == 0 {
+            out.push((text, ""))
+        }
+    }
+    out
+}

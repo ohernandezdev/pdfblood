@@ -120,6 +120,7 @@ class _PageInspection(TypedDict):
     characters: int
     unreadable_characters: int
     images: int
+    images_not_counted: int
     image_coverage: float
     large_images: List[LargeImage]
 

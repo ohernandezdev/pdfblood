@@ -1,0 +1,264 @@
+// The amounts of a list, by their value. A list says `1,250.00`, and the paper `$1,250`, `USD 1.250,00` or `1 250 €`: cents that are none and the currency make
+// no other amount of it. `1250` without any of that can be a year or the number of a house as well: it stays and is told.
+namespace pdfblood
+
+/// Words of a currency beside a number; signs such as `$` are noted with the letters.
+const CURRENCIES: str = "usd eur gbp chf cad aud nzd mxn cop ars clp pen brl jpy cny inr sek nok dkk pln czk huf us usdollars dollars dollar euro euros pounds sterling pesos peso dólares dolares dólar dolar francs franken kr rs"
+/// A bare number with fewer figures than this is told nowhere: every page has a `50`.
+const TOLD_FIGURES: u64 = 3
+const MOST_AMOUNT_FIGURES: u64 = 13
+
+/// An amount as it is written.
+@derive(Copy)
+pub struct WrittenAmount {
+    from: u64
+    to: u64
+    /// In hundredths.
+    value: u64
+    /// It has cents: two figures behind a point or a comma.
+    cents: bool = false
+    /// The sign between its thousands, 0 for none, and whether it could be that of the decimals as well, as in `1.250`.
+    thousands: u16 = 0
+    open: bool = false
+    /// One figure stands behind its point, a naught: a cell can have cut the other.
+    cut: bool = false
+    /// One of its blanks stands between figures.
+    blanks: bool = false
+    /// A currency stands beside it.
+    money: bool = false
+    /// Nothing says that it is more than a number, and how many figures that has.
+    bare: u64 = 0
+}
+
+/// An amount of the list, and the text that counts for it.
+@derive(Copy)
+pub struct ListedAmount {
+    amount: WrittenAmount
+    text: u32
+    source: u32
+}
+
+const SIGN_OF_THOUSANDS: u16 = 1
+
+pub fn is_currency_sign(c: u32) -> bool {
+    c == '$' || c >= 0xa3 && c <= 0xa5 || c >= 0x20a0 && c <= 0x20cf || c == 0xfe69 || c == 0xff04 || c == 0xffe1 || c == 0xffe5
+}
+
+/// Whether the sign of a currency stands before a letter.
+pub fn TextLetters.has_coin(l: TextLetters, i: u64) -> bool {
+    coin_stands_at(l.coins, i)
+}
+
+/// Whether it stands right behind the figure before this place.
+priv fn TextLetters.has_coin_behind(l: TextLetters, i: u64) -> bool {
+    i == l.codes.len() && l.coin > 1 || coin_stands_at(l.tails, i)
+}
+
+priv fn coin_stands_at(list: Vec<u32>, i: u64) -> bool {
+    let (a, b) = (0u64, list.len())
+    while a < b {
+        let m = (a + b) / 2
+        if list[m].to_u64() < i {
+            a = m + 1
+        } else {
+            b = m
+        }
+    }
+    a < list.len() && list[a].to_u64() == i
+}
+
+/// Whether a figure goes on the number of the one before it, with a point, a comma, an apostrophe or nothing between them.
+priv fn TextLetters.goes_on_in_amount(l: TextLetters, k: u64) -> bool {
+    k > 0 && k < l.codes.len() && is_figure(l.codes[k]) && is_figure(l.codes[k - 1]) && l.is_near(k) && l.signs_at(k) & (NUMBER_SIGNS | SIGN_WIDE | SIGN_LINE | SIGN_COLUMN | SIGN_PIECE) & ~(SIGN_COMMA | SIGN_STOP) == 0 && !l.has_coin(k) && !l.has_coin_behind(k)
+}
+
+/// The number that begins at `i`, read as an amount; with `blanks` one can part its thousands.
+@inline(never)
+priv fn TextLetters.read_amount(l: TextLetters, i: u64, blanks: bool) -> Option<WrittenAmount> {
+    let n = l.codes.len()
+    // the figures of each group, how many they are, and the sign before it
+    let groups: Vec<(u64, u64, u16)> = [(0, 0, 0)]
+    let k = i
+    let all: u64 = 0
+    let blank = false
+    while k < n && is_figure(l.codes[k]) {
+        if k > i {
+            let sign = l.signs_at(k) & (SIGN_COMMA | SIGN_STOP)
+            if l.goes_on_in_amount(k) {
+                if sign != 0 || coin_stands_at(l.ticks, k) {
+                    groups.push((0, 0, if sign != 0 { sign } else { SIGN_OF_THOUSANDS }))
+                }
+            } else if blanks && !l.is_near(k) && l.signs_at(k) & (NUMBER_SIGNS | SIGN_WIDE | SIGN_LINE | SIGN_COLUMN | SIGN_PIECE) == 0 && !l.has_coin(k) && !l.has_coin_behind(k) && k + 3 <= n && is_figure(l.codes[k + 1]) && is_figure(l.codes[k + 2]) {
+                groups.push((0, 0, SIGN_OF_THOUSANDS))
+                blank = true
+            } else {
+                break
+            }
+        }
+        let last = groups.len() - 1
+        groups[last] = (groups[last].0 * 10 + (l.codes[k] - '0').to_u64(), groups[last].1 + 1, groups[last].2)
+        all += 1
+        if all > MOST_AMOUNT_FIGURES {
+            return .None
+        }
+        k += 1
+    }
+    let m = groups.len() - 1
+    let out = WrittenAmount { from: i, to: k, value: 0, blanks: blank }
+    let whole = m + 1
+    if m > 0 && groups[m].2 != SIGN_OF_THOUSANDS && (groups[m].1 == 2 || groups[m].1 == 1 && groups[m].0 == 0) {
+        out.cents = groups[m].1 == 2
+        out.cut = !out.cents
+        whole = m
+    }
+    for j in 0..whole {
+        if j > 0 && (groups[j].1 != 3 || groups[0].1 > 3 || groups[0].1 == 0 || groups[j].2 != groups[1].2 || whole == m && groups[j].2 == groups[m].2) {
+            return .None
+        }
+        out.value = out.value * 1000 + groups[j].0
+    }
+    if whole == 1 {
+        out.value = groups[0].0
+        out.bare = if m == 0 { groups[0].1 } else { 0 }
+    } else {
+        out.thousands = groups[1].2
+        // `1.250` can be one and a quarter
+        out.open = m == 1 && groups[1].2 != SIGN_OF_THOUSANDS
+    }
+    out.value = out.value * 100 + (if whole == m && groups[m].1 == 2 { groups[m].0 } else { 0 })
+    .Some(out)
+}
+
+/// The amount that begins at `i`, with what stands beside it.
+@inline(never)
+priv fn TextLetters.amount_at(l: TextLetters, i: u64) -> Option<WrittenAmount> {
+    if !is_figure(l.codes[i]) || l.goes_on_in_amount(i) {
+        return .None
+    }
+    let wide = SIGN_WIDE | SIGN_LINE | SIGN_COLUMN | SIGN_PIECE
+    let figure = i > 0 && is_figure(l.codes[i - 1])
+    let before = l.has_coin(i) || i > 0 && !figure && l.codes[i - 1] != 0 && l.signs_at(i) & (wide | NUMBER_SIGNS) == 0 && l.word_in(l.word_before(i), i, CURRENCIES)
+    for blanks in [true, false] {
+        let .Some(one) = l.read_amount(i, blanks) else { continue }
+        if blanks && !one.blanks {
+            continue
+        }
+        let to = one.to
+        let n = l.codes.len()
+        let behind = l.has_coin_behind(to) || to < n && l.codes[to] != 0 && !is_figure(l.codes[to]) && l.signs_at(to) & (wide | NUMBER_SIGNS) == 0 && l.word_in(to, l.word_end(to), CURRENCIES)
+        one.money = before || behind
+        if one.blanks && !one.cents && !one.money {
+            continue
+        }
+        return .Some(one)
+    }
+    .None
+}
+
+/// Whether the figures of a bare number are a part of something longer: `A1250`, `12-1250-3`. In `1250-1300` they are not.
+priv fn TextLetters.is_part_of_code(l: TextLetters, a: WrittenAmount) -> bool {
+    let touched = a.from > 0 && l.codes[a.from - 1] != 0 && l.is_near(a.from)
+    let goes = a.to < l.codes.len() && l.codes[a.to] != 0 && l.is_near(a.to)
+    if touched && goes {
+        return true
+    }
+    if touched {
+        let sign = l.signs_at(a.from) & NUMBER_SIGNS
+        let k = a.from
+        while k > 0 && is_figure(l.codes[k - 1]) && (k == a.from || l.is_near(k) && l.signs_at(k) & NUMBER_SIGNS == 0) {
+            k -= 1
+        }
+        return sign == 0 || a.from - k > 0 && a.from - k != a.to - a.from
+    }
+    if goes {
+        let k = a.to
+        while k < l.codes.len() && is_figure(l.codes[k]) && (k == a.to || l.is_near(k) && l.signs_at(k) & NUMBER_SIGNS == 0) {
+            k += 1
+        }
+        return l.signs_at(a.to) & NUMBER_SIGNS == 0 || k > a.to && k - a.to != a.to - a.from
+    }
+    false
+}
+
+/// Whether neither a word nor a figure stands right beside an amount: it is all of a cell or of a line, or a sign parts it from what stands there, as in
+/// `total: 1,250, paid`; and `1,250.-` has the sign of its cents.
+priv fn TextLetters.stands_alone(l: TextLetters, a: WrittenAmount) -> bool {
+    let parted = SIGN_WIDE | SIGN_LINE | SIGN_COLUMN | SIGN_PIECE | SIGN_COMMA | SIGN_COLON | SIGN_QUOTE
+    let behind = if a.to < l.codes.len() { l.signs_at(a.to) } else { parted }
+    if behind & (SIGN_STOP | SIGN_HYPHEN) == SIGN_STOP | SIGN_HYPHEN {
+        return true
+    }
+    (a.from == 0 || l.codes[a.from - 1] == 0 || l.signs_at(a.from) & parted != 0) && (a.to >= l.codes.len() || l.codes[a.to] == 0 || behind & (parted | SIGN_STOP) != 0)
+}
+
+/// Calls `each` with every amount in some letters that is one of the list, or can be: from, to, which, and whether it surely is.
+@inline(never)
+pub fn Wanted.each_amount(w: Wanted, l: TextLetters, each: (u64, u64, ListedAmount, bool) -> ()) {
+    if w.amounts.len() == 0 || l.raw {
+        return
+    }
+    let done: u64 = 0
+    for i in 0..l.codes.len() {
+        if i < done || !is_figure(l.codes[i]) {
+            continue
+        }
+        let .Some(there) = l.amount_at(i) else { continue }
+        done = there.to
+        for at in w.sums.lookup(there.value) ?? [] {
+            let one = w.amounts[at.to_u64()]
+            let own = one.amount.thousands
+            let decimals: u16 = if own == SIGN_COMMA { SIGN_STOP } else if own == SIGN_STOP { SIGN_COMMA } else { 0 }
+            if there.cut && there.value < 10_000 {
+                // `1.0` is the number of a version as well
+                continue
+            }
+            if there.bare > 0 && (!there.money || w.proves) {
+                if there.bare >= TOLD_FIGURES && !l.is_part_of_code(there) {
+                    each(there.from, there.to, one, false)
+                }
+            } else {
+                // `1,250 people` and `Page 1,250` are numbers of something else: a currency, the cents or a place of its own make an amount of it
+                let own_place = there.money || there.cents || there.cut || l.stands_alone(there)
+                each(there.from, there.to, one, own_place && !there.cut && (!there.open || own != 0 && there.thousands != 0 && there.thousands != decimals || own == 0 && there.thousands == SIGN_COMMA))
+            }
+        }
+    }
+}
+
+/// The amount that a line of the list is; none for a line that says more, and for a number that nothing makes an amount.
+@inline(never)
+pub fn amount_of_line(line: str) -> Option<WrittenAmount> {
+    let l = TextLetters {}
+    l.add(std.bytes.of_str(line).view_of(), 0)
+    let n = l.codes.len()
+    if n == 0 || n > 30 {
+        return .None
+    }
+    let i: u64 = 0
+    while i < n && !is_figure(l.codes[i]) {
+        i += 1
+    }
+    if i == n || i > 0 && !(l.word_end(0) == i && l.word_in(0, i, CURRENCIES)) {
+        return .None
+    }
+    let .Some(one) = l.amount_at(i) else { return .None }
+    if one.to < n && !(l.word_end(one.to) == n && l.word_in(one.to, n, CURRENCIES)) {
+        return .None
+    }
+    // with cents it is found as it stands, and only the word of a currency can hide it
+    let word = i > 0 || one.to < n
+    if one.cut || one.cents && one.value % 100 != 0 && !word || !one.cents && !one.money && (one.bare > 0 || one.open && one.thousands != SIGN_COMMA) || one.value == 0 {
+        return .None
+    }
+    .Some(one)
+}
+
+/// Adds the amount of a line for the text `source`.
+pub fn Wanted.add_amounts(mut w: Wanted, l: ListedText, source: u64) {
+    let .Some(one) = l.amount else { return }
+    let at = w.amounts.len().to_u32()
+    w.amounts.push(ListedAmount { amount: one, text: source.to_u32(), source: source.to_u32() })
+    let list = w.sums.remove(one.value) ?? []
+    list.push(at)
+    w.sums.insert(one.value, list)
+}

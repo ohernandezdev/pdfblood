@@ -15,6 +15,8 @@ pub struct ListedName {
     halves: Vec<str> = []
     /// It is not certain that the words of the line are a name: where they stand is told, and nothing goes.
     unsure: bool = false
+    /// Its surname by itself is told all the same.
+    lone: bool = false
 }
 
 /// What a line of a list says beside its own words: other forms to look for, and how it was understood.
@@ -24,8 +26,18 @@ pub struct ListedText {
     turned: Vec<str> = []
     /// Numbers and addresses beside a name that are long enough to be somebody's, each to be looked for by itself.
     numbers: Vec<str> = []
+    /// A number with and without zeros in front, which is looked for as a whole only.
+    zeros: Vec<str> = []
+    /// For those without the zeros that the list has: the words that it has before the number, of which one has to stand before it in the paper.
+    behind: Map<str, Vec<str>> = []
+    /// Other writings of it, such as `12 Quay St` for `12 Quay Street`.
+    ways: Vec<str> = []
+    /// Its addresses, each to be found with its words written short or whole.
+    streets: Vec<str> = []
     /// Telephones with the code of a country that the list does not write, and how many figures that has.
     coded: Vec<(str, u64)> = []
+    /// Those of the numbers that are telephones without the code that the line has: what they begin with is none.
+    bases: Vec<str> = []
     /// The surname stands first in it.
     reversed: bool = false
     /// Something was left out: a title, a degree, a number in front.
@@ -41,8 +53,14 @@ pub struct ListedText {
     columns: str = ""
     /// The days that it names, in their own words.
     dates: Vec<(str, WrittenDate)> = []
+    /// The amount that it is.
+    amount: Option<WrittenAmount> = .None
     /// It is the heading of a column.
     heading: bool = false
+    /// The list says that it has names: a heading stands over it, or it names more than one person.
+    named: bool = false
+    /// Where in `people` each name of the line begins: one can be there in several ways, with a nickname or the name before a marriage.
+    begins: Vec<u64> = []
 }
 
 pub const LIST_TITLES: str = "mr mrs ms miss mx dr prof professor judge justice hon honorable rev reverend fr sister capt captain sgt lt officer sir madam attorney herr frau señor sr señora sra srta don doña dña monsieur mme mlle med"
@@ -106,7 +124,7 @@ priv fn name_words(part: str) -> Vec<str> {
     out
 }
 
-priv fn figures_in(text: str) -> u64 {
+pub fn figures_in(text: str) -> u64 {
     let n: u64 = 0
     for b in std.bytes.of_str(text) {
         n += if is_digit(b) { 1 } else { 0 }
@@ -169,9 +187,31 @@ priv fn without_titles(mut words: Vec<str>, least: u64) -> bool {
     any
 }
 
+/// Whether a word is a short number, which can have a letter or two before it: `441`, `#441`, `A-441`.
+pub fn is_short_code(word: str) -> bool {
+    let figures: u64 = 0
+    let letters: u64 = 0
+    for b in std.bytes.of_str(word) {
+        if is_digit(b) {
+            figures += 1
+        } else if is_letter(b) && figures == 0 {
+            letters += 1
+        } else if !(b == '#' || b == '-' || b == '/' || b == '.' || b == ',') {
+            return false
+        }
+    }
+    figures > 0 && figures < 6 && letters < 4
+}
+
 /// The number or the sign that counts a line, as `12.`, `12)`, `-` or `12` before a tab.
 priv fn without_counter(line: str) -> Option<str> {
     let bytes = std.bytes.of_str(line)
+    // `No. 441 Vexmoor, Quillon`, `A-441 Quillon Vexmoor`, `#441 Quillon Vexmoor`
+    let words = line.split(" ")
+    let head: u64 = if words.len() > 2 && is_in_list(words[0], COUNTING_WORDS) { 1 } else { 0 }
+    if words.len() > head + 1 && is_short_code(words[head]) && (head > 0 || !is_digit(bytes[0]) || words[head].contains(",") && !words[head].ends_with(",")) {
+        return .Some(line[words[head].len() + (if head > 0 { words[0].len() + 1 } else { 0 })..].trim().clone())
+    }
     let i: u64 = 0
     while i < bytes.len() && is_digit(bytes[i]) {
         i += 1
@@ -469,6 +509,16 @@ pub fn names_in_words(given: Vec<str>, turned: bool, mut out: ListedText) {
         // `VEXMOOR QUILLON A`
         list.push((some_words(words, 0, n - 2), some_words(words, n - 2, n)))
         out.reversed = true
+        // but `José de la Cruz M` has the first name first
+        let k: u64 = 1
+        while k + 2 < n && !is_in_list(words[k], PARTICLES) {
+            k += 1
+        }
+        if k + 2 < n && !is_in_list(words[0], PARTICLES) {
+            let first = some_words(words, 0, k)
+            first.push(words[n - 1].clone())
+            list.push((some_words(words, k, n - 1), first))
+        }
     } else if is_in_list(words[0], PARTICLES) && !((is_known_first(words[0]) || is_in_list(words[0], "al")) && plain_word(words[1]).char_count() == 1) {
         // `de la Cruz Ana`, but `Al B Vexmoor`
         let k: u64 = 0
@@ -795,7 +845,14 @@ priv fn read_piece(given: str, listed: bool, turned: bool, mut out: ListedText) 
         }
     }
     if names.len() == 1 {
+        let before = out.people.len()
         names_in_words(names[0], turned, mut out)
+        let words = names[0].clone()
+        if out.people.len() == before && line.trim() != one_name(words) && words.len() > 2 && is_in_list(words[0], RUN_BOTH) && is_in_list(words[1], PARTICLES) {
+            // `Di van Roe, 44172209`: nobody can say what of it is the surname, so it is looked for as the paper would write it, both ways
+            out.numbers.push(one_name(words))
+            out.numbers.push("${one_name(words.view_of()[1..].to_vec())}, ${words[0]}")
+        }
     } else if names.len() > 1 {
         out.reversed = true
         let first = names[1].clone()
@@ -1081,15 +1138,15 @@ priv fn ListedText.add_unhyphened(mut l: ListedText, from: u64) {
     }
 }
 
-/// Reads texts that are to be removed. Those from `typed` on are the lines of a list, whose first ones can be headings. With `pasted` they are what somebody gave,
-/// which can have more than a name in any form, and not names that were found.
+/// Reads texts that are to be removed. Those from `typed` on are the lines of a list, one of whose first two can be a heading, unless
+/// `headed` says that it has none. With `pasted` they are what somebody gave, which can have more than a name in any form, and not names that were found.
 @inline(never)
-pub fn read_list(texts: Vec<str>, typed: u64, pasted: bool) -> Vec<ListedText> {
+pub fn read_list(texts: Vec<str>, typed: u64, headed: bool, pasted: bool) -> Vec<ListedText> {
     let out: Vec<ListedText> = []
     let lexicon: Vec<PiiLexicon> = []
     let head = ListHead {}
     let heading: Option<u64> = .None
-    for k in typed..std.num.min(texts.len(), typed + 2) {
+    for k in typed..(if headed { std.num.min(texts.len(), typed + 2) } else { typed }) {
         let own = heading_of(texts[k])
         if own.roles.len() > 0 && heading is .None && texts.len() > k + 1 {
             head = own
@@ -1165,11 +1222,13 @@ pub fn read_list(texts: Vec<str>, typed: u64, pasted: bool) -> Vec<ListedText> {
                 one.take_in(other)
             } else {
                 one.add_unhyphened(0)
+                one.begins.push(0)
                 one.dates = dates_of_line(texts[k], true)
-                one.add_telephones(line)
+                one.add_ways(line, line)
             }
         }
         one.columned = below
+        one.named = one.named || below
         out.push(one)
     }
     out
@@ -1187,14 +1246,55 @@ priv fn with_plain_hyphens(text: str) -> str {
     line
 }
 
-/// Adds the telephones among its numbers with and without the code of their country.
-priv fn ListedText.add_telephones(mut l: ListedText, line: str) {
+/// Adds the other writings of what the line has: its amount, or its address and numbers, and its telephones with and without the code of their country.
+priv fn ListedText.add_ways(mut l: ListedText, line: str, written: str) {
+    l.amount = amount_of_line(line)
+    if l.people.len() == 0 && l.amount is .None {
+        let own = without_label(line)
+        l.zeros.append_move(ways_with_zeros(if own.len() > 0 { own } else { line.clone() }))
+    }
+    for t in l.numbers {
+        l.zeros.append_move(ways_with_zeros(t))
+    }
+    if l.amount is .None {
+        l.ways.append_move(other_ways(written, l.people.len() > 0))
+        l.streets.append_move(streets_of_line(written, l.people.len() > 0))
+    }
+    for t in l.zeros {
+        if figures_in(t) == t.len() && !t.starts_with("0") && line.contains("0$t") {
+            let labels = labels_before(line, "0$t", l.people)
+            if labels.len() > 0 {
+                l.behind.insert(t.clone(), labels)
+            }
+        }
+    }
+    for t in (if l.amount is .None { telephones_with_more(written) } else { [] }) {
+        if t.1.len() > 0 {
+            for own in [t.0.clone(), other_telephone(t.0)] {
+                for word in ["ext", "x", "extension"] {
+                    if own.len() > 0 {
+                        l.ways.push("$own $word ${t.1}")
+                    }
+                }
+            }
+        }
+        if !l.numbers.contains(t.0.clone()) {
+            l.numbers.push(t.0.clone())
+        }
+    }
     let given: Vec<str> = [line.clone()]
     for t in l.numbers {
         given.push(t.clone())
+        l.ways.append_move(other_ways(t, false))
+        l.streets.append_move(streets_of_line(t, false))
     }
     for t in given {
         let other = other_telephone(t)
+        if is_dialled_with_eight(t) {
+            // `8912 345-67-89`
+            l.coded.push(("8$other", 1))
+            l.coded.push(("7$other", 1))
+        }
         if other.len() == 0 {
             continue
         }
@@ -1202,6 +1302,7 @@ priv fn ListedText.add_telephones(mut l: ListedText, line: str) {
         if other.len() > own {
             l.coded.push((other.clone(), other.len() - own))
         } else {
+            l.bases.push(other.clone())
             l.numbers.push(other)
         }
     }
@@ -1210,6 +1311,22 @@ priv fn ListedText.add_telephones(mut l: ListedText, line: str) {
 /// Adds what another reading of the same line has.
 @inline(never)
 priv fn ListedText.take_in(mut l: ListedText, other: ListedText) {
+    for t in other.zeros {
+        l.zeros.push(t.clone())
+        if other.behind.lookup(t.clone()) is .Some(labels) {
+            l.behind.insert(t.clone(), labels.clone())
+        }
+    }
+    for t in other.ways {
+        l.ways.push(t.clone())
+    }
+    for t in other.streets {
+        l.streets.push(t.clone())
+    }
+    l.amount = other.amount
+    if other.people.len() > 0 {
+        l.begins.push(l.people.len())
+    }
     for p in other.people {
         let known = for own in l.people {
             if own.as_written(true) == p.as_written(true) && own.last == p.last && own.unsure == p.unsure {
@@ -1228,6 +1345,9 @@ priv fn ListedText.take_in(mut l: ListedText, other: ListedText) {
     for t in other.coded {
         l.coded.push((t.0.clone(), t.1))
     }
+    for t in other.bases {
+        l.bases.push(t.clone())
+    }
     for t in other.numbers {
         if !l.numbers.contains(t.clone()) {
             l.numbers.push(t.clone())
@@ -1245,11 +1365,23 @@ priv fn ListedText.take_in(mut l: ListedText, other: ListedText) {
 priv fn read_line(text: str, listed: bool, turned: bool, first_first: bool, pasted: bool, mut lexicon: Vec<PiiLexicon>) -> ListedText {
     let one = ListedText { first_first: first_first && !text.contains(", ") }
     let line = with_plain_hyphens(text)
+    let written = line.clone()
     // a day is no name with a number in front: `14 March 1961`
     let day = dates_of_line(line, false)
     if day.len() == 1 && is_whole_date(line) {
         one.dates = day
         return one
+    }
+    let given: str = text.clone()
+    for d in dates_of_line(line, true) {
+        // `Mary Roe, Mar 2, 2018`: Mar and May are first names too, and the days are looked for by themselves
+        if figures_in(d.0) < d.0.char_count() && (for b in std.bytes.of_str(d.0) { if is_letter(b) { break true } } else { false }) {
+            line = line.replace(d.0, "\t").trim().clone()
+            given = given.replace(d.0, "\t").trim().clone()
+        }
+    }
+    while line.ends_with(",") || line.ends_with(";") {
+        line = line[..line.len() - 1].trim().clone()
     }
     if account_of_iban(line) is .Some(number) {
         one.numbers.push(number)
@@ -1269,31 +1401,43 @@ priv fn read_line(text: str, listed: bool, turned: bool, first_first: bool, past
         let other = ListedText { trimmed: true, first_first: one.first_first }
         for piece in pieces_of_line(plain) {
             for name in people_of(piece) {
+                let before = other.people.len()
                 read_piece(name, listed, turned, mut other)
+                if other.people.len() > before {
+                    other.begins.push(before)
+                }
             }
         }
         if other.people.len() > 0 {
             if pasted {
-                other.read_runs(text, turned, mut lexicon)
+                other.read_runs(given, turned, mut lexicon)
             }
             other.add_unhyphened(0)
             other.dates = dates_of_line(text, true)
+            other.add_ways(line, written)
             return other
         }
     }
     let pieces = pieces_of_line(line)
+    let persons: u64 = 0
     for piece in pieces {
         let names = people_of(piece)
         for name in names {
+            let before = one.people.len()
             read_piece(name, listed, turned, mut one)
+            if one.people.len() > before {
+                persons += 1
+                one.begins.push(before)
+            }
         }
     }
     if pasted {
-        one.read_runs(text, turned, mut lexicon)
+        one.read_runs(given, turned, mut lexicon)
     }
     one.add_unhyphened(0)
+    one.named = persons > 1
     one.dates = dates_of_line(text, one.people.len() > 0)
-    one.add_telephones(line)
+    one.add_ways(line, written)
     one
 }
 

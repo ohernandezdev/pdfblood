@@ -193,7 +193,7 @@ pub fn TextLetters.has_title_before(l: TextLetters, i: u64) -> bool {
     if i == 0 || l.codes[i - 1] == 0 || !l.is_large_at(i) || l.signs_at(i) & (SIGN_COMMA | SIGN_COLON | SIGN_ELSE | SIGN_QUOTE | SIGN_PIECE) != 0 || l.signs_at(i) & (SIGN_WIDE | SIGN_TURN) == SIGN_WIDE {
         return false
     }
-    let a = l.word_before(i)
+    let a = l.whole_before(i)
     l.is_large_at(a) && l.word_in(a, i, SURNAME_TITLES)
 }
 
@@ -348,7 +348,7 @@ pub fn Wanted.is_name_like(w: Wanted, l: TextLetters, a: u64, e: u64) -> bool {
 }
 
 /// Who somebody is, before the surname, in small letters too: `the witness Miller`, `patient: miller`.
-const ROLE_WORDS: str = "patient patients tenant landlord lessor lessee witness plaintiff defendant petitioner respondent appellant appellee claimant debtor creditor client nurse doctor physician attorney counsel employee applicant borrower decedent deceased victim suspect inmate deponent juror guardian paciente inquilino inquilina arrendador arrendadora arrendatario arrendataria notario notaria juez jueza fiador fiadora avalista comprador compradora vendedor vendedora medico medica perito perita foreman bailiff grandma grandpa kaufer kauferin kaeufer verkaufer verkaeufer vermieter vermieterin notar richter richterin burge klager klagerin beklagter beklagte arzt arztin notaire juge acheteur vendeur bailleur testigo demandante demandado demandada cliente enfermero enfermera acusado acusada denunciante trabajador trabajadora empleado empleada solicitante alumno alumna abogado abogada procurador procuradora deudor deudora acreedor propietario propietaria doctora patientin zeuge zeugin mieter mieterin mandant mandantin patiente temoin locataire"
+pub const ROLE_WORDS: str = "patient patients tenant landlord lessor lessee witness plaintiff defendant petitioner respondent appellant appellee claimant debtor creditor client nurse doctor physician attorney counsel employee applicant borrower decedent deceased victim suspect inmate deponent juror guardian paciente inquilino inquilina arrendador arrendadora arrendatario arrendataria notario notaria juez jueza fiador fiadora avalista comprador compradora vendedor vendedora medico medica perito perita foreman bailiff grandma grandpa kaufer kauferin kaeufer verkaufer verkaeufer vermieter vermieterin notar richter richterin burge klager klagerin beklagter beklagte arzt arztin notaire juge acheteur vendeur bailleur testigo demandante demandado demandada cliente enfermero enfermera acusado acusada denunciante trabajador trabajadora empleado empleada solicitante alumno alumna abogado abogada procurador procuradora deudor deudora acreedor propietario propietaria doctora patientin zeuge zeugin mieter mieterin mandant mandantin patiente temoin locataire"
 /// What a letter begins with, and what somebody is called.
 const GREETING_WORDS: str = "lady lord sister brother father mother uncle aunt dear hi hello hey estimado estimada estimados querido querida hola cher chere liebe lieber geehrte geehrter geehrten hallo attn attention atte cc bcc"
 
@@ -418,7 +418,7 @@ priv fn TextLetters.is_called(l: TextLetters, i: u64) -> bool {
 /// Whether the word from `i` to `b` is proven to be one of the language by what stands behind it: the label of a figure (`Price: 12.50`) or what is counted (`Page 3`,
 /// `May 12`). Where that is a number of somebody it is none, and neither is a word in capitals that begins a line before what somebody says.
 @inline(never)
-priv fn TextLetters.is_label(l: TextLetters, i: u64, b: u64) -> bool {
+pub fn TextLetters.is_label(l: TextLetters, i: u64, b: u64) -> bool {
     let n = l.codes.len()
     if b >= n || !is_figure(l.codes[b]) {
         return false
@@ -496,10 +496,14 @@ pub fn Wanted.each_alone(w: Wanted, l: TextLetters, each: (u64, u64, u64, bool) 
             }
         }
         let large = l.is_large_at(at) || p.particle
-        if p.unsure || !(part == PART_WHOLE || part >= PART_CORE) || p.source.to_u64() >= FOUND_BY_RULE || known.contains(i) {
+        if p.unsure && !p.lone || !(part == PART_WHOLE || part >= PART_CORE) || p.source.to_u64() >= FOUND_BY_RULE || known.contains(i) {
             continue
         }
         let called = l.is_called(i)
+        if w.terms.contains(p.source) && !called && !(large && b - at > (if part == PART_WHOLE { p.last.len() } else { p.cores[part - PART_CORE].len() })) {
+            // one word of a term by itself is no name, but behind a title or as a family it is
+            continue
+        }
         if !large && p.last_is_word && !called {
             continue
         }
@@ -548,10 +552,10 @@ pub fn Wanted.each_alone(w: Wanted, l: TextLetters, each: (u64, u64, u64, bool) 
     }
 }
 
-/// The surnames by themselves on a page: the first character of each, and whose it is; and in `lone` all their characters.
+/// The surnames by themselves on a page: the first character of each, whose it is, and all its characters; and in `lone` all their characters.
 @inline(never)
-pub fn Wanted.alone_on(w: Wanted, page: PageContent, orders: PageOrders, mut lone: Map<u32, bool>) -> Vec<(u32, u32)> {
-    let out: Vec<(u32, u32)> = []
+pub fn Wanted.alone_on(w: Wanted, page: PageContent, orders: PageOrders, mut lone: Map<u32, bool>) -> Vec<(u32, u32, Vec<u32>)> {
+    let out: Vec<(u32, u32, Vec<u32>)> = []
     if w.people.len() == 0 {
         return out
     }
@@ -559,7 +563,7 @@ pub fn Wanted.alone_on(w: Wanted, page: PageContent, orders: PageOrders, mut lon
     let others: Map<u32, bool> = []
     let places: Vec<(u32, u32, Vec<u32>)> = []
     for which in 1..orders.lists.len() {
-        if which > 1 && which < orders.flows && !orders.turned {
+        if orders.place_of(which) > 1 && which < orders.flows && !orders.turned {
             continue
         }
         orders.letters_of(page, which, mut l)
@@ -580,7 +584,7 @@ pub fn Wanted.alone_on(w: Wanted, page: PageContent, orders: PageOrders, mut lon
         if others.contains(p.0) || lone.contains(p.0) {
             continue
         }
-        out.push((p.0, p.1))
+        out.push((p.0, p.1, p.2.clone()))
         for i in p.2 {
             lone.insert(i, true)
         }
@@ -626,7 +630,7 @@ pub fn Wanted.further_on(w: Wanted, page: PageContent, orders: PageOrders) -> Ve
     let seen: Map<u32, bool> = []
     let places: Vec<(u32, u32)> = []
     for which in 1..(if w.people.len() > 0 { orders.lists.len() } else { 0 }) {
-        if which > 1 && which < orders.flows {
+        if orders.place_of(which) > 1 && which < orders.flows {
             continue
         }
         orders.letters_of(page, which, mut l)
@@ -725,7 +729,7 @@ pub fn Wanted.seconds_on(w: Wanted, page: PageContent, orders: PageOrders) -> Ve
     let out: Vec<u32> = []
     let l = TextLetters {}
     for which in 1..(if w.people.len() > 0 { orders.lists.len() } else { 0 }) {
-        if which > 1 && which < orders.flows {
+        if orders.place_of(which) > 1 && which < orders.flows {
             continue
         }
         orders.letters_of(page, which, mut l)

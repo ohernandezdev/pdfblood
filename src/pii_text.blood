@@ -18,6 +18,10 @@ pub const MARK_SLANTED: u8 = 4
 /// A gap of this many heights of the line ends a cell. A blank is a quarter of it, and the widest ones of justified text are
 /// about one; the words of forms take the same measure for their labels.
 const CELL_GAP: f64 = 1.2
+/// The gap behind which something else begins on a slanted line, in sizes.
+const SLANTED_CELL_GAP: f64 = 2.0
+/// The reach of a line that is not level.
+const NO_REACH: Box4 = Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
 /// Letters in the boxes of a form stand at most this many heights apart.
 const COMB_GAP: f64 = 3.0
 /// So many letters by themselves in a row are a comb.
@@ -280,7 +284,7 @@ pub fn page_pii_text(page: PageContent, all: Rules) -> PiiText {
     let held: Vec<u8> = []
     t.rules = rulings_of(page)
     for line in lines.lines {
-        // slanted text comes at the end, as it was drawn
+        // slanted text comes at the end
         if words.words[order[line.from].to_u64()].direction == 4 {
             continue
         }
@@ -355,7 +359,12 @@ pub fn page_pii_text(page: PageContent, all: Rules) -> PiiText {
         t.close_run(from, reach, way)
     }
     t.part_columns()
-    t.add_slanted(page, pool, mut held)
+    for line in lines.lines {
+        if words.words[order[line.from].to_u64()].direction == 4 {
+            t.add_slanted_line(page, words, order[line.from..line.to], mut held)
+        }
+    }
+    t.add_unplaced(page, mut held)
     t
 }
 
@@ -629,40 +638,83 @@ priv fn PiiText.part_columns(mut t: PiiText) {
     t.runs = runs
 }
 
-/// Adds the letters that run neither level nor up or down, in the order in which they are drawn: a letter goes on with the one
-/// before it as long as it stands within its reach.
-priv fn PiiText.add_slanted(mut t: PiiText, page: PageContent, pool: [u8], mut held: Vec<u8>) {
+/// Adds a line that runs neither level nor up or down, or along a curve, in the words that reading the text gives.
+priv fn PiiText.add_slanted_line(mut t: PiiText, page: PageContent, words: WordList, order: [u32], mut held: Vec<u8>) {
+    let from = t.norm.len()
+    let last: Option<Char> = .None
+    for k in order {
+        let w = words.words[k.to_u64()]
+        let c = page.chars[words.members[w.first].to_u64()]
+        if c.direction == 4 && c.tall == 0 {
+            // the page does not say how it is turned, and its letters are no line
+            continue
+        }
+        if last is .Some(p) {
+            let gap = slanted_gap(p, c) ?? middles_apart(p, c)
+            if gap > SLANTED_CELL_GAP {
+                t.close_run(from, NO_REACH, 4)
+                t.separate('\n', false)
+                from = t.norm.len()
+            } else if gap > 0.05 || gap < -0.3 || is_digit(t.norm[t.norm.len() - 1]) || is_digit(words.text[w.at]) {
+                // as on a level line
+                t.separate(' ', false)
+            }
+        } else if from > 0 {
+            t.separate('\n', false)
+            from = t.norm.len()
+        }
+        for m in w.first..w.first + w.count {
+            if t.norm.len() > MOST_LETTERS {
+                t.cut = true
+                break
+            }
+            let one = page.chars[words.members[m].to_u64()]
+            t.add_slanted(page, one, mut held)
+            last = .Some(one)
+        }
+    }
+    t.close_run(from, NO_REACH, 4)
+}
+
+/// Adds the slanted letters of which the page does not say how they are turned, in the order in which they are drawn: a letter goes on
+/// with the one before it as long as it stands within its reach.
+priv fn PiiText.add_unplaced(mut t: PiiText, page: PageContent, mut held: Vec<u8>) {
     let last: Option<Char> = .None
     let from = t.norm.len()
     for c in page.chars {
-        if c.direction != 4 || c.len == 0 {
+        if c.direction != 4 || c.tall != 0 || c.len == 0 {
             continue
         }
         if t.norm.len() > MOST_LETTERS {
             t.cut = true
             break
         }
-        if last is .Some(p) {
-            let across = 0.5 * (c.x0 + c.x1 - p.x0 - p.x1)
-            let down = 0.5 * (c.top + c.bottom - p.top - p.bottom)
-            let far = std.f64.sqrt(across * across + down * down) / std.f64.max(c.size, 1.0)
-            // the box of a slanted letter is as high as it is long and wide together
-            if far > 2.0 {
-                t.close_run(from, Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, 4)
+        let far = if last is .Some(p) { middles_apart(p, c) } else { 1000.0 }
+        if far > SLANTED_CELL_GAP {
+            t.close_run(from, NO_REACH, 4)
+            if t.norm.len() > 0 {
                 t.separate('\n', false)
-                from = t.norm.len()
-            } else if far > 0.75 {
-                t.separate(' ', false)
             }
-        } else if t.norm.len() > 0 {
-            t.separate('\n', false)
             from = t.norm.len()
+        } else if far > 0.75 {
+            t.separate(' ', false)
         }
-        let marks = MARK_SLANTED | (if c.shade & (CHAR_UNSEEN | CHAR_CROPPED) != 0 { MARK_UNSEEN } else { 0 })
-        let _ = t.add(pool[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()], SmallBox { x0: c.x0.to_f32(), top: c.top.to_f32(), x1: c.x1.to_f32(), bottom: c.bottom.to_f32() }, marks, false, 0, mut held)
+        t.add_slanted(page, c, mut held)
         last = .Some(c)
     }
-    t.close_run(from, Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, 4)
+    t.close_run(from, NO_REACH, 4)
+}
+
+priv fn PiiText.add_slanted(mut t: PiiText, page: PageContent, c: Char, mut held: Vec<u8>) {
+    let marks = MARK_SLANTED | (if c.shade & (CHAR_UNSEEN | CHAR_CROPPED) != 0 { MARK_UNSEEN } else { 0 })
+    let _ = t.add(page.text.view_of()[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()], SmallBox { x0: c.x0.to_f32(), top: c.top.to_f32(), x1: c.x1.to_f32(), bottom: c.bottom.to_f32() }, marks, false, 0, mut held)
+}
+
+/// How far the middles of two letters are apart, in sizes.
+priv fn middles_apart(a: Char, b: Char) -> f64 {
+    let across = 0.5 * (b.x0 + b.x1 - a.x0 - a.x1)
+    let down = 0.5 * (b.top + b.bottom - a.top - a.bottom)
+    std.f64.sqrt(across * across + down * down) / std.f64.max(b.size, 1.0)
 }
 
 /// A string as such a text; each of its lines is a run.

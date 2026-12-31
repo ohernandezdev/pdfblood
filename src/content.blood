@@ -34,7 +34,17 @@ pub struct Char {
     face: u8 = 0
     /// The link on it, as its place in `PageContent.links` from 1; 0 for none.
     link: u32 = 0
+    /// How far its line is turned, against the clock, in parts of `WHOLE_TURN`; 0 where that is less than three degrees off a
+    /// line across, up or down. Of slanted text (direction 4) also how high its letters are, in 65536ths of `SLANTED_REACH` times
+    /// the longer side of the box.
+    turn: u16 = 0
+    tall: u16 = 0
 }
+
+/// A full turn, as `Char.turn` counts it.
+pub const WHOLE_TURN: f64 = 65536.0
+/// No letter is higher than this many times the longer side of the box around it.
+pub const SLANTED_REACH: f64 = 1.5
 
 /// Drawn invisibly (render modes 3 and 7, no opacity, under a point in size).
 pub const CHAR_UNSEEN: u8 = 1
@@ -150,6 +160,11 @@ pub struct PageContent {
     outside_box: u64 = 0
     /// Characters on layers that are switched off, which were left out.
     on_off_layers: u64 = 0
+    /// Pictures on such layers, and with `Document.counting` those that a pattern paints; and the patterns that were looked into for that.
+    images_unseen: u64 = 0
+    looked_into: Vec<u32> = []
+    /// With `Document.says`: where the data of each form that was drawn begins in the file.
+    forms_drawn: Vec<u64> = []
     /// Field values drawn anew because the file asks for it, and values that are not the ones shown.
     drawn_anew: u64 = 0
     stale_values: u64 = 0
@@ -795,6 +810,9 @@ priv fn Interpreter.glyphs(mut it: Interpreter, font: Font, m: Matrix, data: [u8
         let lean = (m.a * m.c + m.b * m.d) / std.f64.abs(m.a * m.d - m.b * m.c)
         face = font.face | (if s.render == 2 { FACE_BOLD } else { 0 }) | if !font.vertical && lean > 0.12 && lean < 0.5 { FACE_ITALIC } else { 0 }
     }
+    let slope: u16 = if std.f64.min(std.f64.abs(along_x), std.f64.abs(along_y)) > 0.05 * std.f64.max(std.f64.abs(along_x), std.f64.abs(along_y)) { std.num.max(1u64, std.f64.round(std.f64.atan2(along_y, along_x) / 6.283185307179586 * WHOLE_TURN + WHOLE_TURN).to_u64() % 65536).to_u16() } else { 0 }
+    // across the line: the area of the box of a letter by the length of its foot
+    let across = if direction == 4 { std.f64.abs(s.size * (m.a * m.d - m.b * m.c)) / std.f64.sqrt(m.a * m.a + m.b * m.b) } else { 0.0 }
     let begun = page.chars.len()
     let g = page.geometry
     loop (at: u64 = 0) {
@@ -884,6 +902,8 @@ priv fn Interpreter.glyphs(mut it: Interpreter, font: Font, m: Matrix, data: [u8
                 upright,
                 direction: if font.vertical { 5 } else { direction },
                 font: s.font,
+                turn: if font.vertical { 0 } else { slope },
+                tall: if direction != 4 || font.vertical { 0 } else { std.f64.min(65535.0, across / (SLANTED_REACH * std.f64.max(box.x1 - box.x0, box.y1 - box.y0)) * 65536.0).to_u64().to_u16() },
             })
             if it.says {
                 page.note_strangers(1)
@@ -1413,19 +1433,33 @@ priv fn PageContent.see_through(mut page: PageContent, mask: u32, box: Box4) {
     }
 }
 
+/// So many patterns of a page are looked into for pictures.
+const MOST_PATTERNS: u64 = 64
+
 /// Notes the pattern whose name is on the stack, when it is a drawing.
 priv fn Interpreter.note_pattern(mut it: Interpreter, mut doc: Document, resources: u32, mut page: PageContent) {
     let n = it.operands.len()
-    if !it.says || n == 0 || it.operands[n - 1].kind != OPERAND_NAME {
+    if !it.says && !doc.counting || n == 0 || it.operands[n - 1].kind != OPERAND_NAME {
         return
     }
-    page.moments.push(Moment { visit: it.visit, op: it.op, time: page.time() })
+    if it.says {
+        page.moments.push(Moment { visit: it.visit, op: it.op, time: page.time() })
+    }
     let name = it.operands[n - 1]
     let bytes = it.bytes.view_of()[name.at.to_u64()..name.at.to_u64() + name.len.to_u64()].to_vec()
     let broken = doc.broken_hits
     let object = doc.resolve(it.resource(mut doc, resources, "Pattern", bytes.view_of()))
     doc.broken_hits = broken
-    if doc.objs.kind(object) == .Stream {
+    if doc.counting && doc.objs.kind(object) == .Stream && page.looked_into.len() < MOST_PATTERNS && !page.looked_into.contains(object) {
+        page.looked_into.push(object)
+        let pictures = doc.get(doc.get(object, "Resources"), "XObject")
+        for k in 0..std.num.min(doc.objs.dict_len(pictures), 64) {
+            if doc.objs.is_name(doc.get(doc.resolve(doc.objs.dict_value(pictures, k)), "Subtype"), "Image") {
+                page.images_unseen += 1
+            }
+        }
+    }
+    if it.says && doc.objs.kind(object) == .Stream {
         let _ = page.note_aside(AsideUse { object, resources, matrix: it.base, pattern: true })
     }
 }
@@ -1652,6 +1686,7 @@ priv fn Interpreter.subpath(it: Interpreter, from: u64, to: u64, m: Matrix, pain
 /// The box an image placed by the CTM covers: the unit square.
 priv fn Interpreter.image(it: Interpreter, kind: u8, object: u32, sheer: bool, mut page: PageContent, most: u64) {
     if it.is_off() {
+        page.images_unseen += 1
         if it.says {
             page.drawn.push(ShownPicture { object, matrix: it.state.ctm, seen: Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, over: 0, after: 0, visit: it.visit, op: it.op, clip: 0, hides: false, sheer, darkens: 0, time: page.time() })
         }
@@ -2030,6 +2065,10 @@ priv fn skip_balanced(d: [u8], from: u64, in_dictionary: bool, mut odd: bool) ->
         }
         i += 1
     }
+    if depth > 0 {
+        // its end is missing, and all that follows went with it
+        odd = true
+    }
     i
 }
 
@@ -2123,7 +2162,8 @@ pub fn Interpreter.operand(mut it: Interpreter, d: [u8], pos: u64, rules: Rules)
         }
         return (.Some(Operand { kind: OPERAND_STRING, at: at.to_u32(), len: (it.bytes.len() - at).to_u32(), value: 0.0 }), found.end)
     }
-    if c == '{' {
+    // braces belong to functions, not to the content of a page: what follows a stray one is read
+    if c == '{' && !rules.has(RULE_BRACES) {
         return (.Some(Operand { kind: OPERAND_OTHER, at: 0, len: 0, value: 0.0 }), skip_balanced(d, pos + 1, false, mut it.garbled))
     }
     (.None, pos)
@@ -2420,6 +2460,9 @@ pub fn Interpreter.enter(mut it: Interpreter, mut doc: Document, object: u32, re
         return
     }
     it.forms += 1
+    if it.says && doc.objs.stream_data(object) is .Some(place) && !page.forms_drawn.contains(place.start) {
+        page.forms_drawn.push(place.start)
+    }
     let data: u64 = 0
     let cached = it.stream_of.lookup(object.to_u64())
     if cached is .Some(i) {

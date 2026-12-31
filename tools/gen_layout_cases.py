@@ -387,10 +387,89 @@ def typed_columns():
     return [p]
 
 
+def touching_strings():
+    """Strings that start over the end of the one before them, drawn in and out of order; and what is no such pair."""
+    p = Page()
+    for i, (first, second, x) in enumerate((("days", "during", 69.5), ("Test ", "and", 70.6), ("substantial", "amount", 99.0), ("within ninety ", "calendar", 103.5))):
+        p.text(54, 80 + 20 * i, first)
+        p.text(x, 80 + 20 * i, second)
+    # the second one first
+    p.text(69.5, 160, "during")
+    p.text(54, 160, "days")
+    # one word in two strings, set tight; a string drawn twice to look bold; an accent over the last letter
+    p.text(54, 180, "Wa")
+    p.text(68.6, 180, "vering")
+    p.text(54, 200, "Heading")
+    p.text(54.3, 200, "Heading")
+    p.text(54, 220, "caf")
+    p.text(67.3, 220, "e")
+    p.text(68.4, 220, "\xb4")
+    p.text(72.9, 220, "s here")
+    # three in a row, in all ways in which the third can stand
+    for i, x in enumerate((88.0, 91.5, 93.0)):
+        p.text(54, 280 + 20 * i, "If you ")
+        p.text(76.0, 280 + 20 * i, "only ")
+        p.text(x, 280 + 20 * i, "owe the tax")
+    # a figure or a capital after a small letter, without a blank: another word
+    p.text(54, 340, "the Service")
+    p.text(97.5, 340, "Mr. Lee")
+    p.text(54, 360, "a_long_T")
+    p.text(88.5, 360, "ouring_car")
+    p.text(54, 380, "the smaller ")
+    p.text(105.2, 380, "of two")
+    # a long overlap of long strings, on a line where another string lies over the end of a third
+    p.text(54, 400, "Do not ")
+    p.text(82.0, 400, "include the meals and entertainment of others in ")
+    p.text(268.0, 400, "the amount on line three of the worksheet")
+    # a word of one letter at the end of a string, and one that only touches the next; the second string stands a little higher
+    p.text(54, 420, "If you were a ")
+    p.text(104.0, 420.8, "full-year resident,")
+    p.text(177.5, 420, "go to line two of the form")
+    p.text(54, 440, "the lower of line one or the ")
+    p.text(170.7, 440, "smaller ", 10, "F2")
+    p.text(207.6, 440, "of line two")
+    # the second string starts over two words of the first; and two strings with a third one over the end of the first
+    p.text(54, 460, "this applies only if ")
+    p.text(112.5, 460, "both ")
+    p.text(134.0, 460, "of them were residents")
+    p.text(54, 480, "meals, lodging, etc., that ")
+    p.text(101.0, 480, "did not ")
+    p.text(160.0, 480, "involve overnight travel")
+    # a figure in two strings, the second over the blank of the first; and two figures drawn so
+    p.text(54, 500, "in all 1,3 ")
+    p.text(90.6, 500, "95")
+    p.text(200, 500, "and 1,395 ")
+    p.text(243.5, 500, "20")
+    # one word whose halves overlap, on a line that draws its blanks; a stroke through a letter
+    p.text(54, 240, "one regi")
+    p.text(88.0, 240, "ster of all")
+    p.text(54, 260, "by \xb7")
+    p.text(67.2, 260, "Lukasz")
+    return [p]
+
+
+def beside_cells():
+    """The same strings on a page with a ruled table, where each word is placed by itself."""
+    p = Page()
+    for y in (100, 120, 140):
+        p.rule(54, y, 254, y)
+    for x in (54, 154, 254):
+        p.rule(x, 100, x, 140)
+    for i, t in enumerate(("Line", "Amount", "One", "Two")):
+        p.text(60 + 100 * (i % 2), 114 + 20 * (i // 2), t)
+    p.text(54, 200, "If you were a ")
+    p.text(104.0, 200, "part-year resident,", 10, "F2")
+    p.text(198.5, 200, "skip line seven")
+    # a string over another one is a line of its own, and does not change places with it
+    p.text(54, 230, "Payments in prior years, see instructions. Do not")
+    p.text(255.0, 230, "include")
+    return [p]
+
+
 CASES = {"M1-two-columns": two_columns, "M2-side-box": side_box, "M3-open-table": open_table, "M4-headings": headings,
          "M5-initial": initial, "M6-turned": turned, "M18-turned-long": turned_long, "M7-odd-sizes": odd_sizes, "M8-framed-table": framed_table, "M9-drawn-letters": drawn_letters,
          "M10-running-down": running_down, "M11-set-under": set_under, "M12-titles": titles, "M13-named-sections": named_sections, "M14-numbered-notes": numbered_notes, "M15-tiers": tiers, "M16-shadow": shadow, "M17-beside-lines": beside_lines,
-         "M19-scan-face": scan_face, "M20-typed-columns": typed_columns}
+         "M19-scan-face": scan_face, "M20-typed-columns": typed_columns, "M21-touching-strings": touching_strings, "M22-beside-cells": beside_cells}
 
 if __name__ == "__main__":
     out = Path(sys.argv[1] if len(sys.argv) > 1 else "tests/cases")

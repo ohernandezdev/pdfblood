@@ -1,0 +1,315 @@
+// Letters that are drawn more than once for a halo, a shadow or a bold face: `JJaannee` where each letter is followed by its copy, `Jane Jane` where each
+// word is. The search reads them once, and with a letter that goes all copies of it go.
+namespace pdfblood
+
+/// So far from each other, in sizes, the copies of a letter lie, along the line and across it: those of a halo lie on both sides of it. The next line is
+/// further away.
+const COPY_REACH: f64 = 0.85
+/// Copies of one letter that are looked for, and letters of one word.
+const MOST_COPIES: u64 = 17
+const MOST_WORD: u64 = 40
+/// How many letters say whether all are drawn again.
+const COPY_LETTERS: u64 = 24
+/// What the copies of one page may take, in letters compared for each letter of it.
+const COPY_WORK: u64 = 400
+
+/// The copies on a page: pairs of a letter that is read and one that is drawn again. `skip` gets the latter.
+@inline(never)
+pub fn copies_on(page: PageContent, mut skip: Vec<bool>) -> Vec<(u32, u32)> {
+    let n = page.chars.len()
+    let pairs: Vec<(u32, u32)> = []
+    skip = Vec.filled(n, false)
+    let work = n * COPY_WORK + 10000
+    // where a letter does not stand behind the one before it: only there a word can begin once more
+    let backs: Vec<u32> = []
+    for k in 1..n {
+        if !stands_further(page.chars[k - 1], page.chars[k]) {
+            backs.push(k.to_u32())
+        }
+    }
+    let next: u64 = 0
+    let i: u64 = 0
+    while i + 1 < n && work > 0 {
+        let to = i
+        if is_same_near(page, i, i + 1) {
+            let times: u64 = 2
+            while times < MOST_COPIES && i + times < n && is_same_near(page, i, i + times) {
+                times += 1
+            }
+            // as many as there are: on one spot four copies look like two of a double letter
+            while times > 1 && to == i {
+                let firsts = letters_again(page, i, times, mut work)
+                if firsts.len() > 0 {
+                    let kept = middle_copy(page, i, 1, times)
+                    for at in firsts {
+                        for k in 0..times {
+                            if k != kept {
+                                pairs.push(((at + kept).to_u32(), (at + k).to_u32()))
+                                skip[at + k] = true
+                            }
+                        }
+                    }
+                    to = firsts[firsts.len() - 1] + times
+                }
+                times -= 1
+            }
+        }
+        while next < backs.len() && backs[next].to_u64() < i + 2 {
+            next += 1
+        }
+        for b in next..(if to == i { backs.len() } else { 0 }) {
+            let wide = backs[b].to_u64() - i
+            if wide > MOST_WORD || i + 2 * wide > n {
+                break
+            }
+            if !is_same_near(page, i, i + wide) || !is_word_again(page, i, i + wide, wide, mut work) {
+                continue
+            }
+            let times: u64 = 2
+            while times < MOST_COPIES && i + (times + 1) * wide <= n && is_word_again(page, i, i + times * wide, wide, mut work) {
+                times += 1
+            }
+            let kept = middle_copy(page, i, wide, times)
+            for k in 0..times * wide {
+                if k / wide != kept {
+                    pairs.push(((i + kept * wide + k % wide).to_u32(), (i + k).to_u32()))
+                    skip[i + k] = true
+                }
+            }
+            to = i + times * wide
+            break
+        }
+        i = std.num.max(to, i + 1)
+    }
+    // whole strings that are drawn again anywhere on the page
+    if pairs.len() == 0 {
+        mark_strings(page.chars.view_of(), page.text.view_of(), mut skip, mut pairs)
+        return pairs
+    }
+    let left: Vec<u32> = []
+    let few: Vec<Char> = []
+    for k in 0..n {
+        if !skip[k] {
+            left.push(k.to_u32())
+            few.push(page.chars[k])
+        }
+    }
+    let part: Vec<bool> = Vec.filled(few.len(), false)
+    let more: Vec<(u32, u32)> = []
+    mark_strings(few.view_of(), page.text.view_of(), mut part, mut more)
+    for k in 0..part.len() {
+        if part[k] {
+            skip[left[k].to_u64()] = true
+        }
+    }
+    for p in more {
+        pairs.push((left[p.0.to_u64()], left[p.1.to_u64()]))
+    }
+    pairs
+}
+
+/// Gives every copy of a letter that goes to the same text, wherever it lies.
+@inline(never)
+pub fn take_copies(pairs: Vec<(u32, u32)>, mut gone: Vec<u32>) {
+    // a letter with a halo can be a copy itself, of one in another string
+    let more = pairs.len() > 0
+    while more {
+        more = false
+        for p in pairs {
+            let (a, b) = (gone[p.0.to_u64()], gone[p.1.to_u64()])
+            if a != 0 && b == 0 {
+                gone[p.1.to_u64()] = a
+                more = true
+            } else if a == 0 && b != 0 {
+                gone[p.0.to_u64()] = b
+                more = true
+            }
+        }
+    }
+}
+
+/// Whether a level character begins to the right of another and on its line, as the next one does.
+@inline
+priv fn stands_further(a: Char, b: Char) -> bool {
+    a.direction == 0 && b.direction == 0 && b.x0 > a.x0 && a.base == b.base
+}
+
+/// Whether two characters are the same and lie so near that one can be a copy of the other.
+@inline
+priv fn is_same_near(page: PageContent, i: u64, k: u64) -> bool {
+    let (a, b) = (page.chars[i], page.chars[k])
+    let reach = COPY_REACH * em_of(a)
+    std.f64.abs(a.x0 - b.x0) <= reach && std.f64.abs(a.top - b.top) <= reach && a.len == b.len && a.direction == b.direction && std.f64.abs(em_of(a) - em_of(b)) <= 0.02 * em_of(a) && std.bytes.eq(char_text(page, i), char_text(page, k))
+}
+
+/// From one character to another, in points.
+@inline
+priv fn way_between(a: Char, b: Char) -> (f64, f64) {
+    (b.x0 - a.x0, b.top - a.top)
+}
+
+/// Where the letters begin that are each drawn `times` times from `i` on, the copies of all in the same places around them; none where that is no copy.
+@inline(never)
+priv fn letters_again(page: PageContent, i: u64, times: u64, mut work: u64) -> Vec<u64> {
+    let n = page.chars.len()
+    let firsts: Vec<u64> = []
+    let visible: u64 = 0
+    let differ = false
+    // letters whose copies stand as the next letters of a text would
+    let beside: u64 = 0
+    // whether they lie over each other for the most part, or beside the line
+    let close = true
+    let beside_line = false
+    let good = false
+    let at = i
+    let blanks: u64 = 0
+    while at + times <= n && work > times {
+        work -= times
+        let same = is_same_near(page, at, at + 1)
+        for k in 1..(if same { times } else { 0 }) {
+            let (x, y) = way_between(page.chars[at], page.chars[at + k])
+            let last = if firsts.len() > 0 { firsts[firsts.len() - 1] } else { at }
+            let (p, q) = way_between(page.chars[last], page.chars[last + k])
+            let off = 0.05 * em_of(page.chars[at])
+            if !is_same_near(page, at, at + k) || std.f64.abs(x - p) > off || std.f64.abs(y - q) > off {
+                same = false
+                break
+            }
+        }
+        if same && firsts.len() > 0 {
+            // the next letter of a line, and not one more copy
+            let last = page.chars[firsts[firsts.len() - 1]]
+            let (x, y) = way_between(last, page.chars[at])
+            let step = std.f64.max(std.f64.abs(x), std.f64.abs(y))
+            same = same_step(step, em_of(last))
+            for k in 1..(if same { times } else { 0 }) {
+                let (p, q) = way_between(page.chars[at], page.chars[at + k])
+                beside_line = beside_line || std.f64.abs(p * y - q * x) > 0.05 * em_of(last) * step
+            }
+        }
+        if !same {
+            // a blank can be drawn once
+            if firsts.len() > 0 && blanks < 2 && is_blank(char_text(page, at)) {
+                blanks += 1
+                at += 1
+                continue
+            }
+            break
+        }
+        blanks = 0
+        if !is_blank(char_text(page, at)) {
+            visible += 1
+            differ = differ || !std.bytes.eq(char_text(page, at), char_text(page, i))
+            beside += if stands_behind(page, at, times, if firsts.len() > 0 { firsts[firsts.len() - 1] } else { at }) { 1 } else { 0 }
+            for k in 1..times {
+                let (x, y) = way_between(page.chars[at], page.chars[at + k])
+                let c = page.chars[at]
+                let wide = if c.direction == 4 { 0.24 * em_of(c) } else { let (a, b, _) = line_place(c)
+                    b - a }
+                close = close && std.f64.max(std.f64.abs(x), std.f64.abs(y)) < 0.5 * wide
+            }
+        }
+        firsts.push(at)
+        at += times
+        if !good && visible >= COPY_LETTERS {
+            if !differ || beside * 2 >= visible {
+                break
+            }
+            good = true
+        }
+    }
+    if !good && (!differ || visible < (if close || beside_line { 2 } else { 3 }) || beside * 2 >= visible) {
+        firsts.clear()
+    }
+    firsts
+}
+
+/// Whether a step is one to the next letter of a line, in points.
+@inline
+priv fn same_step(step: f64, size: f64) -> bool {
+    step > 0.1 * size && step < 3.0 * size
+}
+
+/// Whether the characters from `at` on stand one behind the other as those of `11` do, and not over each other: the next letter then stands behind all of
+/// them. `before` is where the one before it begins, or `at`.
+priv fn stands_behind(page: PageContent, at: u64, times: u64, before: u64) -> bool {
+    let c = page.chars[at]
+    let size = em_of(c)
+    let (x, y) = way_between(c, page.chars[at + 1])
+    for k in 2..times {
+        let (p, q) = way_between(page.chars[at + k - 1], page.chars[at + k])
+        if std.f64.abs(p - x) > 0.05 * size || std.f64.abs(q - y) > 0.05 * size {
+            return false
+        }
+    }
+    let step = std.f64.sqrt(x * x + y * y)
+    if c.direction == 4 || c.turn != 0 {
+        // how wide one is that leans its box does not say, and only the way from the letter before does
+        if step < 0.2 * size || before == at {
+            return false
+        }
+    } else {
+        let (a, b, _) = line_place(c)
+        let sideways = c.direction == 1 || c.direction == 3 || c.direction == 5
+        if std.f64.abs(if sideways { y } else { x }) < 0.9 * (b - a) || std.f64.abs(if sideways { x } else { y }) > 0.05 * size {
+            return false
+        }
+    }
+    if before == at {
+        return true
+    }
+    let (p, q) = way_between(page.chars[before], c)
+    let way = std.f64.sqrt(p * p + q * q)
+    way >= times.to_f64() * step - 0.05 * size && p * x + q * y >= 0.98 * way * step
+}
+
+/// Whether the word of `wide` characters at `i` is drawn again at `k`, a little beside it.
+@inline(never)
+priv fn is_word_again(page: PageContent, i: u64, k: u64, wide: u64, mut work: u64) -> bool {
+    if work <= wide {
+        work = 0
+        return false
+    }
+    let (x, y) = way_between(page.chars[i], page.chars[k])
+    let off = 0.05 * em_of(page.chars[i])
+    let differ = false
+    let visible: u64 = 0
+    for m in 0..wide {
+        work -= 1
+        if !is_same_near(page, i + m, k + m) {
+            return false
+        }
+        let (p, q) = way_between(page.chars[i + m], page.chars[k + m])
+        if std.f64.abs(p - x) > off || std.f64.abs(q - y) > off {
+            return false
+        }
+        visible += if is_blank(char_text(page, i + m)) { 0 } else { 1 }
+        differ = differ || !std.bytes.eq(char_text(page, i), char_text(page, i + m))
+    }
+    // `lala` is no copy of a syllable: the second begins where the first ends
+    let (p, q) = way_between(page.chars[i], page.chars[i + wide - 1])
+    let long = std.f64.sqrt(p * p + q * q) + 0.2 * em_of(page.chars[i])
+    visible > 1 && differ && std.f64.sqrt(x * x + y * y) < (if visible > 2 { 0.8 } else { 0.5 }) * long
+}
+
+/// Which of the copies is read: the one in the middle of all, where the letter would stand without a halo, and of two the last, which lies on top.
+@inline(never)
+priv fn middle_copy(page: PageContent, i: u64, wide: u64, times: u64) -> u64 {
+    let (x, y) = (0.0f64, 0.0f64)
+    for k in 0..times {
+        let (p, q) = way_between(page.chars[i], page.chars[i + k * wide])
+        x += p / times.to_f64()
+        y += q / times.to_f64()
+    }
+    let best: u64 = 0
+    let least = 1000000000000.0
+    for k in 0..times {
+        let (p, q) = way_between(page.chars[i], page.chars[i + k * wide])
+        let far = std.f64.abs(p - x) + std.f64.abs(q - y)
+        if far <= least + 0.01 * em_of(page.chars[i]) {
+            best = k
+            least = std.f64.min(least, far)
+        }
+    }
+    best
+}

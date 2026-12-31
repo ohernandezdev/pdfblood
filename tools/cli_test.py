@@ -1,8 +1,10 @@
 """End-to-end tests of the command line on small PDFs built here: output, errors, exit statuses."""
 
+import collections
 import concurrent.futures
 import hashlib
 import json
+import math
 import os
 import pathlib
 import re
@@ -296,6 +298,214 @@ def chart() -> None:
         for command in ("text", "markdown"):
             code, out, err = run(command, path)
             check(f"{command} of a chart of {points} marks", code == status and "after the chart" in out and ("a limit was reached" in err) == (status == 6), (code, out[:200], err))
+
+
+def drawn_again() -> None:
+    """Text drawn twice, a little apart, to look bold: each letter counts once, in all sizes and also the narrow ones. True double letters stay."""
+    words = "FILLING LIBRARY ill. 11.250 mm 1,111.11"
+    for size in (3, 4, 4.95, 5, 6, 8, 10, 14):
+        for shift in (0.2, 0.4, 0.6, 0.7, 0.8, 0.9, 1.0, 1.2):
+            for right, down in ((1, 0), (0.7, -0.7), (-1, 0)):
+                again = b"".join(b"BT /F1 %g Tf %g %g Td (%s) Tj ET " % (size, 20 + k * right * shift, 100 + k * down * shift, words.encode()) for k in (0, 1))
+                page = stream(b"BT /F1 9 Tf 20 150 Td (before) Tj ET " + again)
+                code, out, err = run("text", write("twice.pdf", document([page])))
+                check(f"drawn twice at {size} pt, {shift} pt apart {right, down}", code == 0 and out == f"before\n{words}\n", (code, out, err))
+    # letter by letter, and word by word
+    for parts in ((words.split(" ")), list("ill. 11.250")):
+        page, x = b"", 20.0
+        for part in parts:
+            for k in (0, 1):
+                page += b"BT /F1 5 Tf %g 100 Td (%s) Tj ET " % (x + 0.7 * k, part.encode())
+            x += sum({"i": 0.222, "l": 0.222, ".": 0.278, ",": 0.278, " ": 0.278, "I": 0.278, "m": 0.833, "L": 0.556, "F": 0.611, "N": 0.722, "G": 0.778, "B": 0.667, "R": 0.722, "A": 0.667, "Y": 0.667}.get(c, 0.556) for c in part) * 5
+            x += 1.39 if len(parts) < 9 else 0
+        code, out, err = run("text", write("twice.pdf", document([stream(page)])))
+        want = words if len(parts) < 9 else "ill. 11.250"
+        check(f"drawn twice in {len(parts)} parts", code == 0 and out == want + "\n", (code, out, err))
+
+
+def halo() -> None:
+    """Each letter drawn some times around its place in white, and the whole string over it: one string, also slanted."""
+    wide = {"M": 0.833, "e": 0.556, "a": 0.556, "d": 0.556, "o": 0.556, "w": 0.722, " ": 0.278, "P": 0.667, "l": 0.222, "i": 0.222, "t": 0.278}
+    for turn in (0, 30, 45, -20, 90):
+        cos, sin = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+        for around in (((0.6, 0), (-0.6, 0)), ((0.6, 0), (-0.6, 0), (0, 0.6)), ((0.6, 0), (-0.6, 0), (0, 0.6), (0, -0.6))):
+            for over in (True, False):
+                page, at = b"1 g ", -35.0
+                for c in "Meadow Mall":
+                    for right, up in around:
+                        page += b"BT /F1 9 Tf %.5f %.5f %.5f %.5f %.3f %.3f Tm (%s) Tj ET " % (cos, sin, -sin, cos, 100 + at * cos + right, 100 + at * sin + up, c.encode())
+                    at += 9 * wide[c]
+                if over:
+                    page += b"0 g BT /F1 9 Tf %.5f %.5f %.5f %.5f %.3f %.3f Tm (Meadow Mall) Tj ET " % (cos, sin, -sin, cos, 100 - 35 * cos, 100 - 35 * sin)
+                code, out, err = run("text", write("halo.pdf", document([stream(page)])))
+                check(f"a halo of {len(around)} at {turn}, {over}", code == 0 and out == "Meadow Mall\n", (code, out, err))
+
+
+def not_twice() -> None:
+    """Equal letters set close, rows of points and texts that begin alike are no copies."""
+    for name, page, want in (
+        ("figures", b"BT /F1 10 Tf 20 100 Td -1.6 Tc (page 11, 117 and 1111. and so on) Tj ET", "page 11, 117 and 1111. and so on"),
+        ("points", b"BT /F1 10 Tf 20 100 Td (3...2...1...0) Tj ET", "3...2...1...0"),
+        ("points one by one", b"BT /F1 10 Tf 20 100 Td " + b" ".join(b"(.) Tj" for _ in range(6)) + b" ET", "......"),
+    ):
+        code, out, err = run("text", write("close.pdf", document([stream(page)])))
+        check(f"no copies: {name}", code == 0 and out == want + "\n", (code, out, err))
+    # the same word in two rows, each with a tab of a much larger size in front
+    page = b"".join(b"BT 1 0 0 1 95.6 %.1f Tm /F1 81 Tf 2000 Tz (\\t) Tj 1 0 0 1 103.3 %.1f Tm /F1 9.5 Tf 138 Tz (hauling ) Tj ET " % (y, y) for y in (111.7, 99.7))
+    code, out, err = run("text", write("rows.pdf", document([stream(page)])))
+    check("the same word in two rows", code == 0 and out.count("hauling") == 2, (code, out, err))
+    # one text over another that begins alike; and one that goes on past the end of the other
+    code, out, err = run("text", write("alike.pdf", document([stream(b"BT /F1 10 Tf 20 100 Td (option 8) Tj ET BT /F1 10 Tf 20 96 Td (option 2) Tj ET")])))
+    check("two texts that begin alike", code == 0 and "8" in out and "2" in out and out.count("option") == 2, (code, out, err))
+    code, out, err = run("text", write("longer.pdf", document([stream(b"BT /F1 10 Tf 20 100 Td (FURI) Tj ET BT /F1 10 Tf 22.2 100 Td (FURIC 80 TAB.) Tj ET")])))
+    check("the longer one stays", code == 0 and out == "FURIC 80 TAB.\n", (code, out, err))
+
+
+def double_letters() -> None:
+    """`11` and `ll` stay two at every angle, in small print, narrow, wide or set tight, on curves, and beside a halo."""
+    wide = {c: 0.222 for c in "il"} | {c: 0.278 for c in " It"} | {"A": 0.667, "M": 0.833, "c": 0.5, "w": 0.722} | {c: 0.556 for c in "0123456789abdnoe"}
+    lines = ("Anna 11223344 ill", "aabbccdd 1100", "ll 1111 2222 3333")
+
+    def draw(turn, size, stretch, spacing, how, radius, halo):
+        content = b""
+        for k, text in enumerate(lines):
+            at, base = 0.0, 40.0 * (k - 1)
+            cos, sin = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+            start = b"BT /F1 %g Tf %g Tc %g Tz " % (size, spacing, stretch * 100)
+            if how == "string":
+                content += start + b"%.5f %.5f %.5f %.5f %.3f %.3f Tm (%s) Tj ET " % (cos, sin, -sin, cos, 306 + base * sin, 396 - base * cos, text.encode())
+                continue
+            for c in text:
+                a = math.radians(turn) - (at / radius if radius else 0)
+                x, y = (306 + (radius + base) * (math.cos(a + math.pi / 2)), 396 + (radius + base) * math.sin(a + math.pi / 2)) if radius else (306 + base * sin + at * cos, 396 - base * cos + at * sin)
+                if c != " ":
+                    content += start + b"%.5f %.5f %.5f %.5f %.3f %.3f Tm (%s) Tj ET " % (math.cos(a), math.sin(a), -math.sin(a), math.cos(a), x, y, c.encode())
+                at += (wide[c] * size + spacing) * stretch
+        if halo:
+            at = 20.0
+            for c in "Mall":
+                for right, up in ((0.6, 0), (-0.6, 0), (0, 0.6)):
+                    content += b"BT 0 Tc 100 Tz /F1 9 Tf %g %g Td (%s) Tj ET " % (at + right, 20 + up, c.encode())
+                at += 9 * wide[c]
+        return document([stream(content)])
+
+    sorts = [(turn, size, 1, 0, how, 0, halo) for turn in (0, 5, 20, 45, 75, 90, 120, 200, 290, 340) for size, halo in ((3, False), (5, False), (11, True)) for how in ("string", "letters")]
+    sorts += [(turn, 10, stretch, spacing, how, 0, False) for turn in (0, 20, 45, 90) for stretch, spacing in ((0.4, 0), (1.6, 0), (1, -1), (1, -1.5), (1, -2)) for how in ("string", "letters")]
+    sorts += [(turn, 10, 1, 0, "letters", radius, False) for turn in (0, 45, 200) for radius in (100, 400, 1500)]
+    for turn in (45, 90, 200, 330):
+        for radius in (600, 1500, 3000):
+            code, out, err = run("text", write("wide.pdf", draw(turn, 10, 1, 0, "letters", radius, False)))
+            check(f"a wide curve of {radius} at {turn}", code == 0 and [line.replace(" ", "") for line in out.splitlines()] in (want := [line.replace(" ", "") for line in lines], want[::-1]), (code, out, err))
+    want = collections.Counter("".join(lines).replace(" ", ""))
+    for sort in sorts:
+        code, out, err = run("text", write("double.pdf", draw(*sort)))
+        check(f"double letters {sort}", code == 0 and collections.Counter("".join(out.split())) == want + collections.Counter("Mall" if sort[-1] else ""), (code, out, err))
+
+
+def leaders() -> None:
+    """A row of dots in another slant does not change where the words before it end."""
+    for dots in (5, 20, 48, 90):
+        for slant in (0, 0.21, 0.35):
+            page = stream(b"BT /F1 6 Tf 10 100 Td (1.2 Foundations and walls) Tj ET BT /F1 5 Tf 1 0 %g 1 80 100 Tm (%s) Tj ET" % (slant, b"." * dots))
+            code, out, err = run("text", write("dots.pdf", document([page])))
+            check(f"{dots} dots, slant {slant}", code == 0 and re.fullmatch(r"1\.2 Foundations and walls ?\.+\n", out) is not None, (code, out[:200], err))
+
+
+def bullets() -> None:
+    """A list stays a list whichever dash or mark stands before its items, and is no table."""
+    items = ("Capex +10%;", "Opex +10%;", "Non-aeronautical revenues -10%;", "Indexation +1%; and", "Full private sector contribution.")
+    for sign in "-\u2010\u2011\u2012\u2013\u2014\u2015\u2212\u2022\u2023\u2043\u25aa\u25ab\u25a0\u25a1\u25cf\u25cb\u25e6\u25c6\u25c7\u25fc\u25fe\u27a2\u27a4\u25ba\u00b7\u2219\u22c5":
+        page = b"BT /F1 9 Tf 10 185 Td (These tests have been run for each of the schemes:) Tj ET "
+        for k, item in enumerate(items):
+            page += b"BT /F2 9 Tf 15 %d Td (A) Tj ET BT /F1 9 Tf 30 %d Td (%s) Tj ET " % (165 - 14 * k, 165 - 14 * k, item.encode())
+        name = b"begincmap 1 begincodespacerange <00> <ff> endcodespacerange 1 beginbfchar <41> <%04x> endbfchar endcmap" % ord(sign)
+        file = pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [4 0 R] /Count 1 /MediaBox [0 0 250 200] >>", b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+                    b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 3 0 R /F2 6 0 R >> >> >>", stream(page), b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 7 0 R >>", stream(name)], b"")
+        code, out, err = run("markdown", write("bullets.pdf", file))
+        # a formula that goes on with a minus sign is no list, and keeps it
+        if sign == "\u2212":
+            for formula in ("log(x) (5.11)", "G(0) + b", "2x + 1 = 0", "(a - b)"):
+                page2 = stream(b"BT /F1 9 Tf 10 185 Td (These tests have been run for each of the schemes:) Tj ET BT /F2 9 Tf 40 160 Td (A) Tj /F1 9 Tf 9 0 Td (%s) Tj ET" % formula.replace("(", "\\(").replace(")", "\\)").encode())
+                _, text, _ = run("markdown", write("minus.pdf", file.replace(stream(page), page2)))
+                check(f"a formula with a minus sign, {formula}", "\u2212 " in text and "\n- " not in text, text)
+        # the mark by itself, or with a blank or one letter behind it
+        for rest in ("", " ", " x", "  "):
+            alone = stream(b"BT /F1 9 Tf 10 185 Td (These tests have been run for each of the schemes:) Tj ET BT /F2 9 Tf 40 160 Td (A) Tj /F1 9 Tf (%s) Tj ET BT /F1 9 Tf 10 130 Td (after) Tj ET" % rest.encode())
+            code2, text, err2 = run("markdown", write("alone.pdf", file.replace(stream(page), alone)))
+            check(f"{sign!a} alone, {rest!r}", code2 == 0 and "after" in text, (code2, text, err2))
+        check(f"a list with {sign!a}", code == 0 and [x for x in out.splitlines() if x.startswith("- ")] == [f"- {t}" for t in items] and "|" not in out, (code, out, err))
+
+
+def slanted() -> None:
+    """Labels turned by any angle, as on the plan of a building that does not stand square on the sheet, read as lines of their own."""
+    labels = ("Bedroom 12.50 sqm", "Kitchen 8.20 sqm")
+    for turn in range(0, 360, 5):
+        cos, sin = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+        for size in (3, 14):
+            for apart in (1.3, 4):
+                lines = []
+                for k, t in enumerate(labels):
+                    along, below = -4.3 * size, (k - 0.5) * apart * size
+                    lines.append(b"BT /F1 %g Tf %.5f %.5f %.5f %.5f %.3f %.3f Tm (%s) Tj ET " % (size, cos, sin, -sin, cos, 100 + along * cos + below * sin, 100 + along * sin - below * cos, t.encode()))
+                name = write("slanted.pdf", document([stream(b"".join(lines))]))
+                code, out, err = run("text", name)
+                check(f"text turned by {turn}, {size} pt, {apart:g} apart", code == 0 and [x for x in out.split("\n") if x] == list(labels), (code, out, err))
+                code, out, err = run("markdown", name)
+                check(f"Markdown turned by {turn}, {size} pt, {apart:g} apart", code == 0 and all(t in out for t in labels), (code, out, err))
+                code, out, err = run("words", name)
+                check(f"words turned by {turn}, {size} pt, {apart:g} apart", code == 0 and [x.split("\t")[-1] for x in out.strip().split("\n")] == " ".join(labels).split(), (code, out, err))
+        # letter by letter, without the blanks
+        wide = {"B": 0.667, "r": 0.333, "m": 0.833, " ": 0.278, ".": 0.278, "s": 0.5}
+        at, letters = -55.0, b""
+        for c in labels[0]:
+            if c != " ":
+                letters += b"BT /F1 14 Tf %.5f %.5f %.5f %.5f %.3f %.3f Tm (%s) Tj ET " % (cos, sin, -sin, cos, 100 + at * cos, 100 + at * sin, c.encode())
+            at += 14 * wide.get(c, 0.556)
+        code, out, err = run("text", write("slanted.pdf", document([stream(letters)])))
+        check(f"letters turned by {turn}", code == 0 and out == labels[0] + "\n", (code, out, err))
+
+
+def bent() -> None:
+    """Lettering in perspective, whose line climbs while its stems stay upright, and names along a curve, letter by letter."""
+    for turn in (-60, -45, -30, -15, 15, 30, 45, 60):
+        cos, sin = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+        page = b"BT /F1 12 Tf %.5f %.5f 0 1 %.2f %.2f Tm (Ethernet Data Cable) Tj ET" % (cos, sin, 100 - 50 * cos, 100 - 50 * sin)
+        name = write("stems.pdf", document([stream(page)]))
+        code, out, err = run("text", name)
+        check(f"in perspective at {turn}", code == 0 and out == "Ethernet Data Cable\n", (code, out, err))
+        code, out, err = run("markdown", name)
+        check(f"in perspective at {turn}, Markdown", code == 0 and "Ethernet Data Cable" in out, (code, out, err))
+    wide = {"N": 0.722, "o": 0.556, "r": 0.333, "t": 0.278, "h": 0.556, "F": 0.611, "k": 0.5, " ": 0.278, "R": 0.722, "i": 0.222, "v": 0.5, "e": 0.556}
+    name = "North Fork River"
+    for radius in (40, 60, 120, 400):
+        for begin in (0, 45, 90, 160, 250):
+            for apart in (0, 0.3):
+                for blanks in (True, False):
+                    # letters set that far apart and without blanks do not say where a word ends, on a straight line neither
+                    if apart and not blanks:
+                        continue
+                    for way in (1, -1):
+                        at, page = -4.0 * (1 + apart), b""
+                        for c in name:
+                            half = 5 * wide[c]
+                            angle = math.radians(begin) - way * (at * 10 + half) / radius
+                            # the middle of the foot of the letter lies on the circle
+                            x, y = 100 + radius * (math.cos(angle + way * math.pi / 2) - math.cos(math.radians(begin) + way * math.pi / 2)), 100 + radius * (math.sin(angle + way * math.pi / 2) - math.sin(math.radians(begin) + way * math.pi / 2))
+                            if c != " " or blanks:
+                                page += b"BT /F1 10 Tf %.5f %.5f %.5f %.5f %.3f %.3f Tm (%s) Tj ET " % (math.cos(angle), math.sin(angle), -math.sin(angle), math.cos(angle), x - half * math.cos(angle), y - half * math.sin(angle), c.encode())
+                            at += wide[c] + apart
+                        code, out, err = run("text", write("curve.pdf", document([stream(page)])))
+                        check(f"on a circle of {radius}, from {begin}, {apart} apart, {blanks}, {way}", code == 0 and out == name + "\n", (code, out, err))
+
+
+def stamped() -> None:
+    """A slanted stamp over a table that says the same in a cell, and a formula whose signs stand at three heights."""
+    lines = b"".join(b"%d %d m %d %d l S " % l for l in ((20, 60, 180, 60), (20, 80, 180, 80), (20, 100, 180, 100), (20, 120, 180, 120), (20, 60, 20, 120), (100, 60, 100, 120), (180, 60, 180, 120)))
+    cells = b"".join(b"BT /F1 8 Tf %d %d Td (%s) Tj ET " % c for c in ((24, 106, b"Bill"), (104, 106, b"State"), (24, 86, b"One"), (104, 86, b"Paid in full"), (24, 66, b"Two"), (104, 66, b"Open")))
+    code, out, err = run("markdown", write("stamp.pdf", document([stream(lines + cells + b"BT /F1 30 Tf 0.7071 0.7071 -0.7071 0.7071 60 40 Tm (Paid in full) Tj ET")])))
+    check("a stamp over a table", code == 0 and out.count("Paid in full") == 2, (code, out, err))
+    code, out, err = run("markdown", write("formula.pdf", document([stream(b"BT /F1 10 Tf 20 100 Td (a) Tj 0 3 Td 7 0 Td (b) Tj 7 3 Td (c) Tj ET BT /F1 10 Tf 60 100 Td (and so on to the end) Tj ET")])))
+    check("signs that climb are no slanted line", code == 0 and "and so on to the end" in out, (code, out, err))
 
 
 def faults() -> None:
@@ -767,5 +977,6 @@ def ceiling_on_one() -> None:
 
 if __name__ == "__main__":
     # the longest first
-    groups = (abandoned, halves, faults, ceiling, ceiling_on_one, blame, chart, repeated, commands, usage, damage, several, directories)
+    groups = (abandoned, halves, faults, ceiling, ceiling_on_one, blame, chart, repeated, commands, usage, damage, several, directories,
+              drawn_again, halo, not_twice, double_letters, leaders, bullets, slanted, bent, stamped)
     sys.exit(main("cli_test", "cli tests", [g.__name__ for g in groups]))

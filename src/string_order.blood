@@ -1,0 +1,105 @@
+// Which strings of a file come apart in its words: `blood build pdfblood.stringorder.main -o build/string_order`, then
+// `build/string_order FILE`. Two glyphs that a page draws one behind the other, in one font and along one line, have to stand
+// side by side in the words too. Prints a line for each two that do not: the page, `w` within a word or `s` over a blank, and
+// their places in hundredths of a point. `tools/string_order.py` compares two builds by it over many files. With `strings` as a
+// second argument it prints the strings themselves instead, one a line, as they are drawn.
+namespace pdfblood.stringorder
+
+/// Where a glyph starts and ends along its line, and the baseline.
+priv fn along(c: pdfblood.Char) -> (f64, f64, f64) {
+    match c.direction {
+        1 => (0.0 - c.bottom, 0.0 - c.top, c.base)
+        2 => (0.0 - c.x1, 0.0 - c.x0, c.base)
+        3 => (c.top, c.bottom, c.base)
+        _ => (c.x0, c.x1, c.base)
+    }
+}
+
+/// Whether `b`, drawn after `a`, goes on with its string.
+priv fn goes_on_from(a: pdfblood.Char, b: pdfblood.Char) -> bool {
+    if a.font != b.font || a.size != b.size || a.direction != b.direction || a.direction > 3 {
+        return false
+    }
+    let (from, end, base) = along(a)
+    let (start, _, other) = along(b)
+    std.f64.abs(base - other) < 0.05 * a.size && start > from && start - end < 0.3 * a.size && end - start < 0.3 * a.size
+}
+
+/// Whether two glyphs lie over each other, as an accent does over its letter: it is read behind that wherever it is drawn.
+priv fn is_over(chars: Vec<pdfblood.Char>, k: u64) -> bool {
+    if k == 0 || k >= chars.len() || chars[k].direction != chars[k - 1].direction {
+        return false
+    }
+    let (a0, a1, _) = along(chars[k - 1])
+    let (b0, b1, _) = along(chars[k])
+    std.f64.min(a1, b1) - std.f64.max(a0, b0) > 0.5 * std.f64.min(a1 - a0, b1 - b0)
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let doc = pdfblood.Document.empty()
+    let opened = try pdfblood.open_document(std.sys.Fs.read(args[0])?, .None, pdfblood.Rules.better(), mut doc)
+    if opened is .Err(_) {
+        return 4
+    }
+    let tree = doc.page_tree()
+    let store = pdfblood.FontStore.new()
+    let out = std.bytes.Bytes.new()
+    for number in 0..tree.pages.len() {
+        let page = pdfblood.read_page(mut doc, mut store, tree.pages[number])
+        let n = page.chars.len()
+        if args.len() > 1 {
+            for i in 0..n {
+                let c = page.chars[i]
+                if i > 0 && !goes_on_from(page.chars[i - 1], c) {
+                    out.push_str("\n")
+                }
+                out.push_str(std.text.from_utf8_lossy(page.text.view_of()[c.at.to_u64()..(c.at + c.len).to_u64()]))
+            }
+            out.push_str("\n")
+            continue
+        }
+        let words = pdfblood.extract_words(page.chars.view_of(), page.text.view_of(), pdfblood.WordSettings {}, doc.rules)
+        // the place of each glyph among those of the words, from 1; 0 for a blank or a copy
+        let place: Vec<u64> = Vec.filled(n, 0u64)
+        for k in 0..words.members.len() {
+            place[words.members[k].to_u64()] = k + 1
+        }
+        let last: Option<u64> = .None
+        for i in 0..n {
+            if last is .Some(k) && !goes_on_from(page.chars[k], page.chars[i]) {
+                last = .None
+            }
+            if place[i] == 0 {
+                // a blank goes on with the string, and so does what follows it
+                if last is .Some(k) && i > k + 1 {
+                    last = .None
+                }
+                if last is .Some(k) && i + 1 < n && place[i + 1] != 0 && goes_on_from(page.chars[i], page.chars[i + 1]) {
+                    if place[i + 1] != place[k] + 1 {
+                        report(mut out, number + 1, "s", page.chars[k], page.chars[i + 1])
+                    }
+                }
+                last = .None
+                continue
+            }
+            if last is .Some(k) && place[i] != place[k] + 1 && !is_over(page.chars, k) && !is_over(page.chars, i) && !is_over(page.chars, i + 1) {
+                report(mut out, number + 1, "w", page.chars[k], page.chars[i])
+            }
+            last = .Some(i)
+        }
+    }
+    std.sys.Stdio.write_out(out.view_of())?
+    0
+}
+
+priv fn report(mut out: std.bytes.Bytes, page: u64, kind: str, a: pdfblood.Char, b: pdfblood.Char) {
+    out.push_i64(page.to_i64())
+    out.push_str(" ")
+    out.push_str(kind)
+    for v in [a.x0, a.top, b.x0, b.top] {
+        out.push_str(" ")
+        out.push_i64((v * 100.0).to_i64())
+    }
+    out.push_str("\n")
+}
