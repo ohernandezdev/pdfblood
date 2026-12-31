@@ -715,6 +715,41 @@ def shuffled() -> None:
         check(f"{len(words)} words, each once", len(got) == lines * columns, len(got))
 
 
+def capitals() -> None:
+    """Text typed small and set in capitals, in a font whose table of characters stands behind more than a share of the memory lets be read: with
+    several threads, and with several files in one run, it is read as with all of it."""
+
+    def made(size: int) -> bytes:
+        table = struct.pack(">HHHHL", 0, 1, 3, 1, 12) + struct.pack(">7H", 4, 32, 0, 4, 4, 1, 0) + struct.pack(">9H", 0x5A, 0xFFFF, 0, 0x41, 0xFFFF, (1 - 0x41) & 0xFFFF, 1, 0, 0)
+        table += bytes(-len(table) % 4)
+        head = struct.pack(">LHHHH", 0x10000, 2, 0, 0, 0) + struct.pack(">4sLLL", b"cmap", 0, 44 + size, len(table)) + struct.pack(">4sLLL", b"glyf", 0, 44, size)
+        program = zlib.compress(head + bytes(size) + table, 9)
+        text = b"begincmap 1 begincodespacerange <00> <ff> endcodespacerange 1 beginbfrange <41> <5a> <0061> endbfrange endcmap"
+        objects = [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Count 12 /MediaBox [0 0 600 800] /Kids [%s] >>" % b" ".join(b"%d 0 R" % (7 + 2 * i) for i in range(12)),
+            stream(program, b"/Filter /FlateDecode /Length1 %d " % (44 + size + len(table))),
+            b"<< /Type /FontDescriptor /FontName /ABCDEF+Big /Flags 32 /FontFile2 3 0 R /ItalicAngle 0 /Ascent 800 /Descent -200 /FontBBox [0 0 1000 1000] >>",
+            stream(text),
+            b"<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Big /Encoding /WinAnsiEncoding /FirstChar 65 /LastChar 90 /Widths [%s] /FontDescriptor 4 0 R /ToUnicode 5 0 R >>" % (b"600 " * 26),
+        ]
+        for i in range(12):
+            objects.append(b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 6 0 R >> >> /Contents %d 0 R >>" % (8 + 2 * i))
+            objects.append(stream(b"BT /F1 14 Tf 50 700 Td (HEADING) Tj 0 -30 Td (SECOND) Tj ET %% %d" % i))
+        return pdf(objects)
+
+    other = write("light-1.pdf", document([text_page(b"first")]))
+    for size in (10_000_000, 20_000_000):
+        path = write("capitals.pdf", made(size))
+        for command in ("text", "markdown"):
+            for files in ([path], [path, other], [other, path, other]):
+                alone = run(command, "--jobs", "1", *files)
+                check(f"capitals, {size} bytes, {command} of {len(files)}", alone[0] == 0 and alone[1].count("HEADING") == 12 and "heading" not in alone[1], (alone[0], alone[1][:200], alone[2]))
+                for jobs in ("2", "4", "16"):
+                    got = run(command, "--jobs", jobs, *files)
+                    check(f"capitals, {size} bytes, {command} of {len(files)} with {jobs} jobs", got == alone, (got[0], got[1][:200], got[2]))
+
+
 def leaders() -> None:
     """A row of dots in another slant does not change where the words before it end."""
     for dots in (5, 20, 48, 90):
@@ -1291,5 +1326,5 @@ def ceiling_on_one() -> None:
 if __name__ == "__main__":
     # the longest first
     groups = (abandoned, halves, faults, ceiling, ceiling_on_one, blame, chart, repeated, commands, usage, damage, several, directories,
-              drawn_again, halo, not_twice, double_letters, ligatures, pictures_left_out, named_pipes, several_threads, read_once, shuffled, leaders, bullets, slanted, bent, stamped)
+              drawn_again, halo, not_twice, double_letters, ligatures, pictures_left_out, named_pipes, several_threads, read_once, shuffled, capitals, leaders, bullets, slanted, bent, stamped)
     sys.exit(main("cli_test", "cli tests", [g.__name__ for g in groups]))
