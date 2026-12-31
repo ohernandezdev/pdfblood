@@ -13,7 +13,7 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import zlib from 'node:zlib'
 import { links, tooManyRules } from './files.mjs'
-import { answers } from './wasm-calls.mjs'
+import { answers, settled } from './wasm-calls.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const root = path.join(here, '..', '..')
@@ -182,6 +182,16 @@ const PLACES = {
 }
 
 let failed = 0
+{
+  // the same warnings from a computer with nothing else to do and from a busy one, and then with one that is missing or another
+  const said = (...texts) => JSON.stringify(settled(texts.map((text) => ['a.pdf', false, 'note', text])))
+  const all = 'pages 1-40: 40 invisible characters were left out'
+  const idle = said('read by scanning', 'pages 39-40: 2 invisible characters were left out', all)
+  const right = idle === said('read by scanning', 'page 40: 1 invisible character was left out', all) && idle === said('read by scanning', all) &&
+    ![said('read by scanning', 'page 40: 1 invisible character was left out'), said(all), said('read by scanning', 'page 41: 1 invisible character was left out', all), said('read by scanning', 'page 40: 1 letter was left out', all),
+      said('read by scanning', 'pages 1-39: 39 invisible characters were left out')].includes(idle)
+  if (!right) { failed++; console.log(`FAIL what is said of pages, busy or not: ${idle}`) }
+}
 {
   // in the thread of a page Chromium makes no instance of a module of more than 8 MB at once, only by and by
   const { Instance } = WebAssembly

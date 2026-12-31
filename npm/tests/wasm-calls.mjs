@@ -28,10 +28,31 @@ function nested (times) {
   return kinds.flatMap((a) => kinds.map((b) => (a + b).repeat(times) + 'x'))
 }
 
+/** The pages that a warning names, and the warning without them and without how many there are. @param {string} text */
+function named (text) {
+  const [, list, rest] = /^pages? ([0-9][0-9, -]*): (.*)$/s.exec(text) ?? []
+  if (list === undefined) return null
+  const pages = new Set(list.split(',').flatMap((part) => {
+    const [from, to = from] = part.split('-').map(Number)
+    return Array.from({ length: to - from + 1 }, (_, i) => from + i)
+  }))
+  return { pages, rest: rest.replace(/[0-9]+/g, 'N').replace(/\bwere\b/g, 'was').replace(/s\b/g, '') }
+}
+
+/** Warnings without those that another one says for the same pages and more. When pages are read one after another, a program reads on ahead, and
+ * how far it comes before it has to give way depends on what else the computer does: once it says "pages 39-40" and once "page 40". What is said of
+ * all pages at the end holds both. @param {any[][]} said [name, partial, code, text] */
+export function settled (said) {
+  const all = said.map((one) => ({ one, of: named(one[3]) }))
+  return all.filter(({ one, of }, i) => of === null || !all.some((other, j) => i !== j && other.of !== null && other.of.rest === of.rest && one.slice(0, 3).every((x, k) => x === other.one[k]) &&
+    [...of.pages].every((page) => other.of.pages.has(page)) && (other.of.pages.size > of.pages.size || j < i))).map(({ one }) => one)
+}
+
 /** Every call gets the library, the files by name, and a list for the warnings. */
 export const CALLS = {
-  async reading (lib, files, said) {
+  async reading (lib, files, told) {
     const out = {}
+    const said = []
     for (const [name, data] of Object.entries(files).filter(([name]) => name.endsWith('.pdf'))) {
       const options = { onWarning: (m) => { said.push([name, m.partial, m.code, m.text]) } }
       try {
@@ -46,6 +67,7 @@ export const CALLS = {
         out[name] = [error.name, error.code, error.message]
       }
     }
+    told.push(...settled(said))
     return out
   },
   async settings (lib, files) {
