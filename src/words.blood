@@ -246,7 +246,7 @@ priv fn mark_doubles(chars: [Char], pool: [u8], mut skip: Vec<bool>) {
 }
 
 /// Strings and words near a new one that are looked at for the one that it repeats: far more than stand there on any page.
-const LOOKED_STRINGS: u64 = 400
+const LOOKED_STRINGS: u64 = 100
 
 /// Marks strings that are drawn again a little beside themselves, to look bold or as a shadow. Judged letter by letter
 /// (`drawn_twice`), the narrow ones of small print stay double, as they are shifted by most of their width: `11.250` would read
@@ -302,10 +302,10 @@ priv fn mark_each(chars: [Char], pool: [u8], mut skip: Vec<bool>) -> bool {
 
 /// Marks the strings that repeat another one. `pairs` gets each of their letters behind the same one of the other.
 pub fn mark_strings(chars: [Char], pool: [u8], mut skip: Vec<bool>, mut pairs: Vec<(u32, u32)>) {
-    // where strings and words begin: a copy can be of a whole line, or word by word; by the height at which they stand, the newest
-    // first, with the one before it in the same row. 0 ends a row
+    // where strings and words begin: a copy can be of a whole line, or word by word; by the place on the page where they stand, the
+    // newest first, with the one before it in the same field. 0 ends a field
     let starts: Vec<(u32, u32, f64, f64)> = [(0, 0, 0.0, 0.0)]
-    let rows: Vec<u32> = Vec.filled(1024, 0u32)
+    let fields: Vec<u32> = Vec.filled(4096, 0u32)
     let copied = false
     let j: u64 = 0
     let n = chars.len()
@@ -325,18 +325,21 @@ pub fn mark_strings(chars: [Char], pool: [u8], mut skip: Vec<bool>, mut pairs: V
         if !goes_on {
             let reach = 0.5 * std.f64.max(chars[j].size, height_of(chars[j]))
             let looked: u64 = 0
-            let row = row_of(y - reach)
-            let last = std.num.min(row_of(y + reach), row + 1023)
+            let row = row_of(y - reach, 0.125)
+            let last = std.num.min(row_of(y + reach, 0.125), row + 63)
+            let (left, right) = (row_of(x - reach, 0.03125), std.num.min(row_of(x + reach, 0.03125), row_of(x - reach, 0.03125) + 63))
             while row <= last && length == 0 {
-                let k = rows[(row & 1023).to_u64()]
-                while k > 0 && looked < LOOKED_STRINGS && length == 0 {
-                    let one = starts[k.to_u64()]
-                    if std.f64.abs(one.2 - x) <= reach && std.f64.abs(one.3 - y) <= reach {
-                        first = one.0.to_u64()
-                        length = copy_length(chars, pool, first, j)
+                for column in left..right + 1 {
+                    let k = fields[field_at(row, column)]
+                    while k > 0 && looked < LOOKED_STRINGS && length == 0 {
+                        let one = starts[k.to_u64()]
+                        if std.f64.abs(one.2 - x) <= reach && std.f64.abs(one.3 - y) <= reach {
+                            first = one.0.to_u64()
+                            length = copy_length(chars, pool, first, j)
+                        }
+                        k = one.1
+                        looked += 1
                     }
-                    k = one.1
-                    looked += 1
                 }
                 row += 1
             }
@@ -356,19 +359,25 @@ pub fn mark_strings(chars: [Char], pool: [u8], mut skip: Vec<bool>, mut pairs: V
             continue
         }
         if !goes_on || copied || chars[j].direction == 0 && x - chars[j - 1].x1 > 0.1 * chars[j].size || is_blank(text_of(pool, chars[j - 1])) {
-            let row = (row_of(y) & 1023).to_u64()
-            starts.push((j.to_u32(), rows[row], x, y))
-            rows[row] = (starts.len() - 1).to_u32()
+            let field = field_at(row_of(y, 0.125), row_of(x, 0.03125))
+            starts.push((j.to_u32(), fields[field], x, y))
+            fields[field] = (starts.len() - 1).to_u32()
         }
         copied = false
         j += 1
     }
 }
 
-/// The row of a height on the page, for looking up what stands near it.
+/// The row of a height on the page, or the column of a place across it, for looking up what stands near.
 @inline
-priv fn row_of(y: f64) -> i64 {
-    std.f64.floor(std.f64.clamp(y, -1000000.0, 1000000.0) * 0.125).to_i64()
+priv fn row_of(y: f64, share: f64) -> i64 {
+    std.f64.floor(std.f64.clamp(y, -1000000.0, 1000000.0) * share).to_i64()
+}
+
+/// The field of a row and a column among the 4096 that there are; far ones share theirs, which only costs a look.
+@inline
+priv fn field_at(row: i64, column: i64) -> u64 {
+    ((row * 31 + column) & 4095).to_u64()
 }
 
 /// How often the letters from `i` on are each drawn in a row, and how many letters that goes on for: `(3, 6)` where each of six is
