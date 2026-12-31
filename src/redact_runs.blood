@@ -244,6 +244,42 @@ priv fn without_run_ends(mut words: Vec<str>) {
     }
 }
 
+/// `Jane Roe, Mary Lee` was read as one person with two surnames and two first names, as `Prado Ruiz, Ana María` is. Where each part has a first name that everybody
+/// knows in front and a surname behind it, they are two people as well. Where nobody knows the first names, only the surnames that stand alone are told.
+@inline(never)
+priv fn ListedText.add_people_of_parts(mut l: ListedText, parts: LineParts, turned: bool, lexicon: PiiLexicon) {
+    let whole: Vec<Vec<str>> = []
+    let sure = true
+    for r in parts.runs {
+        if r.part != whole.len() || r.words.len() != parts.texts[r.part].len() {
+            break
+        }
+        let last = r.words[r.words.len() - 1].clone()
+        if r.words.len() < 2 || r.words.len() > 4 || plain_word(last).char_count() < 2 || is_known_first(last) || is_in_list(r.words[0], PARTICLES) || r.kind(lexicon) != RUN_NAME {
+            break
+        }
+        sure = sure && is_known_first(r.words[0])
+        whole.push(r.words.clone())
+    }
+    if whole.len() < 2 {
+        return
+    }
+    for words in whole {
+        if sure {
+            let one = ListedText {}
+            names_in_words(words, turned, mut one)
+            l.begins.push(l.people.len())
+            for p in one.people {
+                l.people.push(p.clone())
+            }
+        } else {
+            let n = words.len()
+            l.people.push(ListedName { given: words[0].clone(), middles: words.view_of()[1..n - 1].to_vec(), last: words[n - 1].clone(), parts: [], unsure: true, lone: true })
+        }
+    }
+    l.pasted = l.pasted || sure
+}
+
 /// `Jane "Jay" Roe 44172209`: the line without what she is called, and that.
 priv fn nick_in_line(line: str) -> Option<(str, str)> {
     for (open, close) in [("\"", "\""), ("\u{201c}", "\u{201d}"), ("(", ")")] {
@@ -432,6 +468,9 @@ pub fn ListedText.read_runs(mut l: ListedText, line: str, turned: bool, mut lexi
     }
     if lexicon.len() == 0 {
         lexicon.push(PiiLexicon.new())
+    }
+    if l.people.len() > 0 {
+        l.add_people_of_parts(parts, turned, lexicon[0])
     }
     let known = l.people.len()
     let names: u64 = 0

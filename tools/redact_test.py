@@ -2412,6 +2412,28 @@ def test_one_text_for_the_net():
     check("two on a line: whose surname it is", got == [[{"text": 1, "from": 20, "to": 24}]], got)
 
 
+def test_two_people_with_a_comma():
+    """Two first names that everybody knows, each with a surname behind it, are two people; two surnames and two first names are one."""
+    for given in ("Karen Vexmoor, Mary Hill", "Karen B. Vexmoor, Mary Hill", "Karen Vexmoor, Mary Hill, Peter Talmoor"):
+        for line, name in (("Seen by Mary Hill there", "Hill"), ("Seen by Hill, Mary there", "Hill"), ("Seen by Karen Vexmoor there", "Vexmoor")):
+            paper([(72, 700, 11, line)])
+            both_ways(f"two people with a comma: {given}, {line}", [given], (name,), ("Seen by", "there"))
+        for line in ("Seen by Ms. Hill there", "Seen by M. Hill there", "Seen by Mr. Vexmoor there"):
+            paper([(72, 700, 11, line)])
+            both_ways(f"two people with a comma: {given}, {line}", [given], (), (line,), 6)
+    # nobody knows these first names: the surnames alone are told
+    for line in ("Seen by Ms. Talmoor there", "Seen by Mr. Vexmoor there"):
+        paper([(72, 700, 11, line)])
+        both_ways(f"two people with a comma: not sure, {line}", ["Quillon Vexmoor, Brisa Talmoor"], (), (line,), 6)
+    # one person, and what stands beside a name
+    for given, line, status in (("Prado Ruiz, Ana Mar\u00eda", "Seen by Mar\u00eda there", 0), ("Garc\u00eda L\u00f3pez, Jos\u00e9 Luis", "Seen by Luis there", 0), ("Karen Vexmoor, New York", "Seen in York there", 0), ("Karen Vexmoor, Quay Street", "Seen in the Street there", 0)):
+        paper([(72, 700, 11, line)])
+        redact(f"two people with a comma: {given} is one, {line}", "one.pdf", "one.out.pdf", "--text", given, status=status)
+        check(f"two people with a comma: {given} is one, {line}, text", " ".join(run("text", "one.out.pdf").stdout.decode().split()) == line)
+    paper([(72, 700, 11, "Seen by Ana Mar\u00eda Prado Ruiz there")])
+    both_ways("two people with a comma: one of them", ["Prado Ruiz, Ana Mar\u00eda"], ("Ruiz", "Ana"), ("Seen by", "there"))
+
+
 def test_table_of_writings():
     """The table of the reference that says what goes, what is told and what stays is true, cell by cell."""
     text = (pathlib.Path(ROOT) / "docs/reference.md").read_text()
