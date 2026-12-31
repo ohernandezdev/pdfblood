@@ -386,6 +386,19 @@ pub fn PageContent.empty(geometry: PageGeometry) -> PageContent {
 pub struct FontStore {
     fonts: Vec<Font> = []
     by_object: Map<u64, u64> = []
+    /// Characters of the fullest page so far.
+    fullest: u64 = 0
+}
+
+/// The room for a list of `n` characters that is made at once. A list that grows by doubling leaves a block of every size behind, and
+/// one that is made to measure a block for every page, in each thread that reads pages: so there are few sizes.
+pub fn room_for(n: u64) -> u64 {
+    loop (room: u64 = 4096) {
+        if room >= n || room >= 65_536 {
+            break room
+        }
+        continue(2 * room)
+    }
 }
 
 pub fn FontStore.new() -> FontStore {
@@ -2599,6 +2612,7 @@ pub fn read_page_with(mut doc: Document, mut store: FontStore, info: PageRef, tr
         }
     }
     if page.failed is .None {
+        page.chars.reserve(room_for(store.fullest))
         it.streams.push(move main)
         it.checked.push(it.as_written)
         let frames: Vec<Frame> = []
@@ -2614,6 +2628,7 @@ pub fn read_page_with(mut doc: Document, mut store: FontStore, info: PageRef, tr
         if it.crowded {
             page.limit = true
         }
+        store.fullest = std.num.max(store.fullest, page.chars.len())
         let _ = doc.spend(CHAR_WORK * (page.chars.len() + page.shapes.len()))
     }
     if doc.broken_hits != broken || info.damaged {

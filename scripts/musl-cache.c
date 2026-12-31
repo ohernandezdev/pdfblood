@@ -20,6 +20,9 @@
 #define CLASSES (8 + 4 * (LARGEST_SHIFT - 7))
 /* What a thread keeps at most. Less makes it slower (2 MB by a tenth), more takes memory for little. */
 #define MOST ((size_t)4 << 20)
+/* After so many bytes that were freed a thread gives back the blocks that it has not needed since the last time: a page is made of
+ * some hundred kilobytes, and what only one of them asked for would stay else, in every thread. */
+#define ROUND ((size_t)4 << 20)
 
 void *__libc_malloc_impl(size_t);
 void *__libc_realloc(void *, size_t);
@@ -29,7 +32,9 @@ struct block { struct block *next; };
 
 static _Thread_local struct {
 	struct block *kept[CLASSES];
-	size_t held;
+	/* how many there are of each size, and the fewest there were in this round */
+	unsigned count[CLASSES], fewest[CLASSES];
+	size_t held, freed;
 } mine;
 
 static inline struct block *hidden_link(struct block *at, struct block *next)
@@ -43,6 +48,7 @@ static struct block *take(unsigned c)
 	struct block *next = hidden_link(b, b->next);
 	if ((uintptr_t)next & 15) __builtin_trap();
 	mine.kept[c] = next;
+	if (--mine.count[c] < mine.fewest[c]) mine.fewest[c] = mine.count[c];
 	return b;
 }
 
@@ -52,6 +58,24 @@ void __cache_flush(void)
 	for (unsigned i = 0; i < CLASSES; i++)
 		while (mine.kept[i]) __libc_free(take(i));
 	mine.held = 0;
+}
+
+static inline size_t size_of(unsigned c)
+{
+	return c < 8 ? 16 * (size_t)(c + 1) : (size_t)(5 + (c - 8) % 4) << (5 + (c - 8) / 4);
+}
+
+/* Gives back what was there all through the round. */
+static void end_round(void)
+{
+	for (unsigned c = 0; c < CLASSES; c++) {
+		for (unsigned n = mine.fewest[c]; n; n--) {
+			mine.held -= size_of(c);
+			__libc_free(take(c));
+		}
+		mine.fewest[c] = mine.count[c];
+	}
+	mine.freed = 0;
 }
 
 /* The class for `n` bytes, and in `size` the bytes that its blocks have. */
@@ -95,7 +119,10 @@ void __cache_free(void *p)
 	struct block *b = p;
 	b->next = hidden_link(b, mine.kept[c]);
 	mine.kept[c] = b;
+	mine.count[c]++;
 	mine.held += size;
+	mine.freed += size;
+	if (mine.freed > ROUND) end_round();
 }
 
 void *__cache_realloc(void *p, size_t n)
