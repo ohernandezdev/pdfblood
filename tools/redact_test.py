@@ -1904,11 +1904,9 @@ def test_no_figure_is_cut():
         r = run("redact", "one.pdf", "-o", "one.out.pdf", "--force", "--text", given)
         text = run("text", "one.out.pdf").stdout.decode().strip()
         check(f"a day in doubt: {given}, {line}, told or gone", r.returncode == (6 if text == line else 0), (r.returncode, text, r.stderr))
-    # what the search holds back and the content still says is told and never refused
-    for given, line in (("1,250.00", "Nr 125000A there"),):
-        paper([(72, 700, 11, line)])
-        redact(f"held back, not refused: {line}", "one.pdf", "one.out.pdf", "--text", given, status=6)
-        check(f"held back, not refused: {line}, text", run("text", "one.out.pdf").stdout.decode().strip() == line, run("text", "one.out.pdf").stdout)
+    # figures on both sides of a day with another sign than in the list
+    paper([(72, 700, 11, "Nr 4417214.05.19857 there")])
+    both_ways("a day between figures", ["14/05/1985"], (), ("4417214.05.19857",), 6)
     # telephones as other programs write them, in one piece
     for given, line, left in (("19107991411", "Call (910) 799-1411 now", "Call  now"), ("09876543210", "Call (+91) 98765 43210 now", ""), ("+74951234567", "Call 495 123 45 67 now", ""), ("9107991411", "Call 1910-799-1411 now", ""), ("05321234567", "Call 90 532 123 4567 now", "")):
         paper([(72, 700, 11, line)])
@@ -1926,6 +1924,32 @@ def test_no_figure_is_cut():
     both_ways("the line above", ["19107991411"], ("1411",), ("Room 1",))
     paper([(72, 700, 11, "Call 8912 345-67-89 now")])
     both_ways("another head of a telephone", ["9123456789"], (), ("8912 345-67-89",), 6)
+
+
+def test_held_back_and_hidden():
+    """What the search holds back refuses the file where the content still says it, whether it can be seen or not; the same in sight on another page changes nothing."""
+    text = "BT /H 11 Tf 72 620 Td (Nr 125000A there) Tj ET"
+    word = "BT /H 11 Tf 72 620 Td (word) Tj ET"
+    form = "<</Type/XObject/Subtype/Form/BBox[0 0 612 792]/Resources<</Font<</H {helv}>>>>%s>>"
+    places = {
+        "in sight": (text, "", "", form % ""), "white": ("1 1 1 rg " + text, "", "", form % ""), "off the page": (text.replace("72 620", "72 -300"), "", "", form % ""), "clipped": ("q 0 0 5 5 re W n " + text + " Q", "", "", form % ""),
+        "behind black": (text + " 0 g 60 610 200 25 re f", "", "", form % ""), "ActualText": ("/Span<</ActualText(Nr 125000A there)>>BDC " + word + " EMC", "", "", form % ""), "layer": ("/OC /L0 BDC " + text + " EMC", "/Properties<</L0 {layer}>>", "", form % ""),
+        "soft mask": ("q /G0 gs 72 600 50 10 re f Q", "/ExtGState<</G0<</SMask<</S/Luminosity/G {form}>>>>>>", "", form % "/Group<</S/Transparency/CS/DeviceGray>>"), "hidden note": (word, "", "/Annots[<</Type/Annot/Subtype/Stamp/F 2/Rect[72 600 200 620]/AP<</N {form}>>>>]", form % "")}
+    for place, (content, resources, more, drawing) in places.items():
+        for sight in ("", text):
+            m = Maker()
+            m.add("root", "<</Type/Catalog/Pages {tree}/OCProperties<</OCGs[{layer}]/D<</OFF[{layer}]/Order[]>>>>>>")
+            m.add("layer", "<</Type/OCG/Name(Layer)>>")
+            m.add("tree", "<</Type/Pages/Count 2/Kids[{p0} {p1}]>>")
+            m.add("helv", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>")
+            m.add("form", drawing, text.encode())
+            for k, (own, res, other) in enumerate(((content, resources, more), (sight, "", ""))):
+                m.add(f"p{k}", f"<</Type/Page/Parent {{tree}}/MediaBox[0 0 612 792]/Contents {{c{k}}}/Resources<</Font<</H {{helv}}>>{res}>>{other}>>")
+                m.add(f"c{k}", "<<>>", ("BT /H 11 Tf 72 760 Td (We go on here.) Tj ET " + own).encode())
+            m.write("held.pdf")
+            (WORK / "held.out.pdf").unlink(missing_ok=True)
+            redact(f"held back, {place}, {'and in sight' if sight else 'alone'}", "held.pdf", "held.out.pdf", "--text", "1,250.00", status=4)
+            check(f"held back, {place}: nothing is written", not (WORK / "held.out.pdf").exists())
 
 
 def test_cut_by_a_string():
