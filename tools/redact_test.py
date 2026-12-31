@@ -3424,6 +3424,10 @@ def test_registers():
                 r = run("redact", "reg.pdf", "-o", "reg.out.pdf", "--force", "--text", "Karen Selenfield", "--text", "Yusra Rasimere")
                 left = words()
                 check(f"register, {kind}: {last} / {', '.join(between + [first])}", r.returncode in (0, 6) and last in left and first in left and "Rasimere" not in left, (r.returncode, left[:300], r.stderr[-300:]))
+        for last, first in (("Karen Ann", "Selenfield"), ("Karen A.", "Selenfield")) if kind == "names" else ():
+            register(kind, [others + [last], [first] + others])
+            redact(f"register, {kind}: {last} / {first}", "reg.pdf", "reg.out.pdf", "--text", "Karen Selenfield")
+            check(f"register, {kind}: {last} / {first}: one person with a middle name goes", "Selenfield" not in words() and "Karen" not in words(), words())
         register(kind, [others + ["Karen"], ["Selenfield"] + others])
         r = run("redact", "reg.pdf", "-o", "reg.out.pdf", "--force", "--text", "Karen Selenfield")
         check(f"register, {kind}: a name in two halves over the end of a page", r.returncode == 6 or r.returncode == 0 and "Selenfield" not in words(), r.stderr[-300:])
