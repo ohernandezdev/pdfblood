@@ -815,6 +815,17 @@ def main():
             lines = [sorted({float(y) for y, w, h in re.findall(rb"^[\d.]+ ([\d.]+) ([\d.]+) ([\d.]+) re$", part, re.M) if float(h) == width < float(w)}) for part in contents]
             counts = [part.count(b"x") for part in run(args.binary, "text", folder / "o.pdf").stdout.split(b"\f")]
             check(f"lines of rows of {height}px at the end of a page", len(lines) == 3 and all(len(ys) == n + 1 for ys, n in zip(lines, counts)) and all(ys[0] <= 20 for ys in lines), (counts, [(len(ys), ys[:1], ys[-2:]) for ys in lines]))
+        # a short page does not get a tower of paper full of the same things: that is said, and what comes but once is there with a longer one
+        tower = "<!DOCTYPE html><title>t</title><style>@page{size:300px 340px;margin:30px%s}</style>%s<div style='height:2e7px'>x</div>"
+        many = "word " * 4000
+        for name, sheet, before, told in (
+            ("boxes around", "", "<fieldset>" * 60, "too many pieces"), ("fixed text", "", f"<div style='position:fixed;top:0;font-size:2px'>{many}</div>", "too many pieces"),
+            ("text in the margin", ";@top-left{content:'" + many[:4000] + "'}", "", "too many pieces"), ("a fixed drawing", "", "<div style='position:fixed'><svg width=9 height=9>" + "<path d='M0 0h9v9z'/>" * 500 + "</svg></div>", "too many elements"),
+        ):
+            r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=(tower % (sheet, before)).encode())
+            check(f"a tower of paper: {name}", r.returncode == 6 and told.encode() in r.stderr and (folder / "o.pdf").stat().st_size < 60_000_000, (r.returncode, r.stderr[-200:], (folder / "o.pdf").stat().st_size))
+        r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=("<!DOCTYPE html><title>t</title><style>p{break-after:page}</style>" + "<div style='border:1px solid'>" * 40 + "<p>word" * 3000).encode())
+        check("three thousand pages with forty boxes around", r.returncode == 0 and not r.stderr, (r.returncode, r.stderr[-200:]))
         # tables as mails have them; the places are those of Chromium
         table = "<style>@page{size:1600px 400px;margin:0}body{margin:0}td{padding:0}table{border-spacing:0}i{display:block;height:5px}</style><table width=%s>%s</table>"
         wide = "<i style='width:%dpx'></i>"

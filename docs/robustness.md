@@ -72,7 +72,9 @@ come only from the folder of the page, below it, and from folders that `--allow`
 The page is made into a PDF by a second process, with a ceiling for its memory as above. When it fails, the first one says so and leaves no file.
 What a page can ask for is bounded. Elements are kept 512 deep, as in browsers, and nothing of what is deeper is lost. Selectors get 200 million
 tests, about two seconds; then the rest of the rules does not count. Columns more than three deep become one. There are at most 100,000
-pages and 100,000 files. All but the first are said when they happen, and a page that asks for more pages or memory than there is
+pages and 100,000 files. What is painted is bounded by the size of the page: 500,000 pieces, and more for a longer one, up to five million.
+Only what comes again on every sheet, such as the edges of boxes around a line that is as high as a tower, makes more of a short page; the
+rest is left out then. All but the first are said when they happen, and a page that asks for more pages or memory than there is
 ends with status 4. So does one that takes more than ten minutes, the last resort against work without an end.
 
 `tools/html_fuzz.py` makes pages of random elements, rules and values, some of them thousands deep, breaks bytes in them, and breaks the fonts and
