@@ -906,8 +906,9 @@ priv fn push_rows(mut out: Vec<u8>, text: [u8], from: u64, end: u64) {
 }
 
 /// What a row in a table needs over it to be understood: the lines above the table and its head. Where the head is not sure
-/// that is said, and for a table that began on an earlier page both beginnings are shown.
-priv fn push_top(mut into: PageMatches, text: [u8], top: TableTop, began: Option<TableHead>) {
+/// that is said, and for a table that began on an earlier page both beginnings are shown. `row` is where the row starts that
+/// follows: it can be one of these itself, and is not printed twice.
+priv fn push_top(mut into: PageMatches, text: [u8], top: TableTop, row: u64, began: Option<TableHead>) {
     let page = into.page
     let out: Vec<u8> = []
     std.mem.swap(mut out, mut into.lines)
@@ -926,7 +927,7 @@ priv fn push_top(mut into: PageMatches, text: [u8], top: TableTop, began: Option
             into.begun_end = out.len()
         }
         push_text(mut out, note("and on this page with:"))
-        push_rows(mut out, text, top.from, row_end(text, top.from))
+        push_rows(mut out, text, top.from, std.num.min(row, row_end(text, top.from)))
         std.mem.swap(mut out, mut into.lines)
         return
     }
@@ -934,7 +935,7 @@ priv fn push_top(mut into: PageMatches, text: [u8], top: TableTop, began: Option
     if top.sort != TOP_HEAD {
         push_text(mut out, note("the first row of this table on this page:"))
     }
-    push_rows(mut out, text, top.from, top.end)
+    push_rows(mut out, text, top.from, std.num.min(row, top.end))
     std.mem.swap(mut out, mut into.lines)
 }
 
@@ -1162,8 +1163,9 @@ priv fn Search.page(mut s: Search, page: ReadPage, number: u64, began: Option<Ta
             table += 1
         }
         let row = table > 0 && i < end && text[i] == '|'
-        // a match in the head itself says nothing without the rows under it
-        let headed = row && (if heads[table - 1].sort == TOP_HEAD { i > heads[table - 1].end } else { i > heads[table - 1].from })
+        // the first row of a table needs nothing over it, unless the table began on another page
+        let at_row = i
+        let headed = row && (i > heads[table - 1].from || (table == 1 && began is .Some(_)))
         i = end + 1
         let folded = fold(line)
         let at: u64 = 0
@@ -1193,7 +1195,7 @@ priv fn Search.page(mut s: Search, page: ReadPage, number: u64, began: Option<Ta
             let .Some(found) = first else { break }
             exact_outside = exact_outside || !headed
             if headed && exact_head != table {
-                push_top(mut exact, text, heads[table - 1], if table == 1 { began } else { .None })
+                push_top(mut exact, text, heads[table - 1], at_row, if table == 1 { began } else { .None })
                 exact_head = table
             }
             let shown = push_match(mut exact.lines, number, line, folded.from[found.0].to_u64(), folded.from[found.1].to_u64())
@@ -1230,7 +1232,7 @@ priv fn Search.page(mut s: Search, page: ReadPage, number: u64, began: Option<Ta
         }
         loose_outside = loose_outside || !headed
         if headed && loose_head != table {
-            push_top(mut loose, text, heads[table - 1], if table == 1 { began } else { .None })
+            push_top(mut loose, text, heads[table - 1], at_row, if table == 1 { began } else { .None })
             loose_head = table
         }
         // words far apart in a long paragraph: its first part is shown

@@ -152,6 +152,13 @@ def main() -> None:
         return run("read", str(WORK / f"{name}.pdf"), "--find", find)[1]
     out = made("unit", "<h2>Sales</h2><p>In thousands of EUR<table><tr><th>Region<th>2025<th>2025<th>2024<th>2024<tr><td><td>Q1<td>Q2<td>Q1<td>Q2<tr><td>Split<td>11<td>12<td>13<td>14<tr><td>Zagreb<td>21<td>22<td>23<td>24</table>", "Zagreb")
     check("the unit and both rows of the head stand over a row", re.search(r"Sales\n\nIn thousands of EUR\n\n\| Region .*\n\| --- .*\n\|.*Q1 \| Q2 .*\n\| Zagreb \|", out) and "Split" not in out, out)
+    out = made("cash", "<p>Balance in millions<table><tr><th>Item<th>2025<th>2024<tr><td>Cash<td>-<td>-<tr><td>Debt<td>1,200<td>900</table>", "Cash")
+    check("a row without amounts right under the head has it too", re.search(r"Balance in millions\n\n\| Item .*\n\| --- .*\n\| Cash \|", out) and out.count("| Cash") == 1, out)
+    over = "<table style='break-after: page; table-layout: fixed'><tr><th>Name<th>In<th>Out<tr><td>Oak<td>500<td>700<tr><td>Ash<td>600<td>800</table><table style='table-layout: fixed'><tr><td>Fir<td>300<td>400<tr><td>Pine<td>510<td>610<tr><td>Yew<td>511<td>611</table>"
+    out = made("over", over, "Fir")
+    check("the first row of a page on which a table goes on has the head of that", re.search(r"page 1, where it begins with: -->\n\| Name .*\n\| --- .*\n<!-- and on this page with: -->\n\| Fir \| 300 \| 400 \|\n", out) and out.count("| Fir") == 1, out)
+    out = made("over", over, "Fir|Yew")
+    check("and is not there twice", out.count("| Fir") == 1 and out.count("| Name") == 1 and out.index("| Name") < out.index("| Fir") < out.index("| Yew"), out)
     out = made("nil", "<table><tr><td>Zagreb<td>-<td>600<tr><td>Split<td>2,000<td>601<tr><td>Osijek<td>2,100<td>602</table>", "Osijek")
     check("a dash does not make a head", "first row of this table on this page: -->\n| Zagreb | - | 600 |" in out, out)
     out = made("people", "<table><tr><td>Ana Lopez<td>Madrid<td>Sales<tr><td>Bo Lind<td>Oslo<td>Stock<tr><td>Cy Poe<td>Bern<td>Office</table>", "Cy Poe")
