@@ -677,17 +677,16 @@ def group_due():
         r = run(*left, *args)
         check(f"usage {args}", r.returncode == 2 and not r.stdout and not (WORK / "x.pdf").exists(), r)
     # a library says that it waits: when it is gone, so is what it has started, and there is no file. Without the word a file is wanted whoever listens
-    if os.name != "nt":
-        # some seconds of work: a page with much text
-        words = b"BT /F 9 Tf " + b"".join(b"1 0 0 1 %d %d Tm (word %d) Tj " % (i % 500, i % 700, i * 7919) for i in range(900_000)) + b"ET"
-        many = document([b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>", b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Contents 4 0 R>>", b"<</Length %d>>stream\n%s\nendstream" % (len(words), words)])
-        (WORK / "many.pdf").write_bytes(many)
-        for word, there in (({"PDFBLOOD_ATTENDED": "1"}, False), ({}, True)):
-            (WORK / "out.pdf").unlink(missing_ok=True)
-            p = subprocess.Popen([BIN, "compress", "many.pdf", "--for", "archive", "-o", "out.pdf", "--json"], cwd=WORK, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={**os.environ, **word})
-            p.stdout.close()
-            p.wait(60)
-            check(f"nobody listens any more, {word}", (WORK / "out.pdf").exists() == there and not list(WORK.glob(".pdfblood*")), p.returncode)
+    # some seconds of work: a page with much text
+    words = b"BT /F 9 Tf " + b"".join(b"1 0 0 1 %d %d Tm (word %d) Tj " % (i % 500, i % 700, i * 7919) for i in range(900_000)) + b"ET"
+    many = document([b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>", b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Contents 4 0 R>>", b"<</Length %d>>stream\n%s\nendstream" % (len(words), words)])
+    (WORK / "many.pdf").write_bytes(many)
+    for word, there in (({"PDFBLOOD_ATTENDED": "1"}, False), ({}, True)):
+        (WORK / "out.pdf").unlink(missing_ok=True)
+        p = subprocess.Popen([BIN, "compress", "many.pdf", "--for", "archive", "-o", "out.pdf", "--json"], cwd=WORK, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={**os.environ, **word})
+        p.stdout.close()
+        p.wait(60)
+        check(f"nobody listens any more, {word}", (WORK / "out.pdf").exists() == there and not list(WORK.glob(".pdfblood*")), p.returncode)
     # the report beside a PDF that goes to standard output
     r = run("compress", "a.pdf", "-o", "-", "--json")
     j = json.loads(r.stderr)

@@ -859,6 +859,40 @@ class Test(unittest.TestCase):
                 self.assertEqual(len(pdf.pages), pages)
         self.assertGreater(ended, 5)
 
+    def test_a_program_does_not_outlive_who_has_started_it(self) -> None:
+        (self.folder / "long.pdf").write_bytes(many_pages(20000))
+        script = self.folder / "ends.py"
+        script.write_text(
+            "import subprocess, sys, warnings, pdfblood\n"
+            "warnings.simplefilter('ignore')\n"
+            "call, output = sys.argv[1:]\n"
+            "real = subprocess.Popen.__init__\n"
+            "def begin(*arguments, **options):\n"
+            "    real(*arguments, **options)\n"
+            "    print('started', flush=True)\n"
+            "subprocess.Popen.__init__ = begin\n"
+            "{'redact': lambda: pdfblood.redact('long.pdf', output, texts=['Nobody Atall']), 'compress': lambda: pdfblood.compress('long.pdf', output, for_='archive')}[call]()\n"
+        )
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join(os.path.abspath(p) for p in sys.path if p), "PDFBLOOD_BINARY": os.path.abspath(pdfblood.find_program())}
+        early = 0
+        for call in ("redact", "compress"):
+            begun = time.monotonic()
+            subprocess.run([sys.executable, str(script), call, f"{call}.pdf"], cwd=self.folder, env=env, stdout=subprocess.DEVNULL, check=True)
+            usual = time.monotonic() - begun
+            self.assertTrue((self.folder / f"{call}.pdf").exists())
+            out = self.folder / f"{call}-ended.pdf"
+            with subprocess.Popen([sys.executable, str(script), call, out.name], cwd=self.folder, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as caller:
+                assert caller.stdout is not None
+                caller.stdout.readline()
+                time.sleep(0.02)
+                done = out.exists()
+                caller.kill()
+            early += not done
+            time.sleep(3 * usual + 0.5)
+            self.assertTrue(done or not out.exists(), f"{call} wrote its file for nobody")
+        self.assertGreater(early, 0)
+        self.assertEqual([name for name in os.listdir(self.folder) if name.startswith(".")], [])
+
     @unittest.skipIf(os.name == "nt", "it is a script for a shell")
     def test_a_program_of_another_version(self) -> None:
         program = self.folder / "pdfblood"

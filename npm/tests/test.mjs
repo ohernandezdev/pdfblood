@@ -1359,46 +1359,62 @@ await { rotate: () => rotate(pdf, 90, to), encrypt: () => encrypt(pdf, { passwor
 }, WINDOWS)
 
 test('a program does not outlive who has started it', async () => {
-  const source = path.join(folder, 'long.pdf')
-  fs.writeFileSync(source, manyPages(20000))
-  const output = path.join(folder, 'out.pdf')
+  fs.writeFileSync(path.join(folder, 'long.pdf'), manyPages(20000))
   fs.writeFileSync(path.join(folder, 'ends.mjs'), `
-import { Worker, isMainThread } from 'node:worker_threads'
-const lib = await import(process.argv[2])
-const call = () => lib[process.argv[3]](...{ redact: ['long.pdf', { texts: ['Nobody Atall'], output: 'out.pdf', onWarning () {} }], compress: ['long.pdf', { for: 'archive', output: 'out.pdf' }], rotate: ['long.pdf', 90, { output: 'out.pdf' }] }[process.argv[3]])
-if (!isMainThread) await call()
-else if (process.argv[4] === 'worker') { const worker = new Worker(new URL(import.meta.url), { argv: process.argv.slice(2) }); process.on('message', async () => { await worker.terminate(); process.send('ended') }) } else await call()
+import childProcess from 'node:child_process'
+import { Worker, isMainThread, parentPort } from 'node:worker_threads'
+const [module, call, way, output] = process.argv.slice(2)
+if (way === 'worker' && isMainThread) {
+  const worker = new Worker(new URL(import.meta.url), { argv: process.argv.slice(2) })
+  worker.on('message', () => { process.stdout.write('started') })
+  // this process lives on, and only the thread is gone
+  process.stdin.on('data', async () => { await worker.terminate(); process.stdout.write('ended') }).on('end', () => process.exit())
+} else {
+  const real = childProcess.spawn
+  childProcess.spawn = (...args) => { const child = real(...args); if (isMainThread) process.stdout.write('started'); else parentPort.postMessage('started'); return child }
+  const lib = await import(module)
+  await { redact: () => lib.redact('long.pdf', { texts: ['Nobody Atall'], output, onWarning () {} }), compress: () => lib.compress('long.pdf', { for: 'archive', output }), rotate: () => lib.rotate('long.pdf', 90, { output }) }[call]()
+}
 `)
   const module = MODULE.startsWith('file:') ? MODULE : pathToFileURL(createRequire(import.meta.url).resolve(MODULE)).href
-  let early = 0
-  for (const call of ['redact', 'compress', 'rotate']) {
-    for (const way of globalThis.Deno || globalThis.Bun ? ['SIGKILL'] : ['SIGKILL', 'SIGTERM', 'worker']) {
-      const before = left()
-      const child = spawn(process.execPath, [...process.execArgv, ...(globalThis.Deno ? ['run', '-A'] : []), 'ends.mjs', module, call, way], { cwd: folder, stdio: ['ignore', 'ignore', 'ignore', ...(way === 'worker' ? ['ipc'] : [])] })
-      while (left() <= before && child.exitCode === null) await sleep(2)
-      await sleep(30)
-      const over = fs.existsSync(output)
-      if (way === 'worker') {
-        const answer = new Promise((resolve) => child.once('message', resolve))
-        child.send('end')
-        await answer
-      } else child.kill(way)
-      const begun = Date.now()
-      await nothingLeft(before, 5000)
-      const took = Date.now() - begun
-      if (!over) {
-        early++
-        assert(took < 1500, `${call} ${way}: ${took} ms`)
-        assert(!fs.existsSync(output), `${call} ${way} wrote its file for nobody`)
-      }
-      if (way === 'worker') child.disconnect()
-      if (child.exitCode === null && child.signalCode === null) await new Promise((resolve) => child.once('exit', resolve))
-      fs.rmSync(output, { force: true })
-    }
+  const start = async (call, way, output) => {
+    const child = spawn(process.execPath, [...process.execArgv, ...(globalThis.Deno ? ['run', '-A'] : []), 'ends.mjs', module, call, way, output], { cwd: folder, stdio: ['pipe', 'pipe', 'ignore'] })
+    const over = new Promise((resolve) => child.once('exit', resolve))
+    await new Promise((resolve) => { child.stdout.once('data', resolve); child.once('exit', resolve) })
+    return { child, over }
   }
+  const before = left()
+  let early = 0
+  // no list of processes, which every system has in its own way: what counts is that no file comes, however long one waits
+  await Promise.all(['redact', 'compress', 'rotate'].map(async (call) => {
+    const begun = Date.now()
+    await (await start(call, 'none', `${call}.pdf`)).over
+    const usual = Date.now() - begun
+    assert(fs.existsSync(path.join(folder, `${call}.pdf`)), call)
+    await Promise.all((globalThis.Deno || globalThis.Bun ? ['SIGKILL'] : ['SIGKILL', 'SIGTERM', 'worker']).map(async (way) => {
+      const output = `${call}-${way}.pdf`
+      const { child, over } = await start(call, way, output)
+      await sleep(20)
+      const done = fs.existsSync(path.join(folder, output))
+      if (way === 'worker') {
+        const answer = new Promise((resolve) => child.stdout.once('data', resolve))
+        child.stdin.write('end')
+        await answer
+      } else {
+        child.kill(way)
+        await over
+      }
+      if (!done) early++
+      await sleep(3 * usual + 1000)
+      assert(done || !fs.existsSync(path.join(folder, output)), `${call} ${way} wrote its file for nobody`)
+      child.stdin.end()
+      await over
+    }))
+  }))
   assert(early >= 2, `${early}`)
+  await nothingLeft(before, 2000)
   assert.deepEqual(fs.readdirSync(folder).filter((name) => name.startsWith('.')), [])
-}, !LINUX)
+})
 
 test('nothing of a file with a password lies in the folder for temporary files', async () => {
   const two = fs.readFileSync(one('A8-two-pages.pdf'))
