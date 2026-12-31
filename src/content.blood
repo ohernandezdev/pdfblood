@@ -150,6 +150,9 @@ pub struct PageContent {
     outside_box: u64 = 0
     /// Characters on layers that are switched off, which were left out.
     on_off_layers: u64 = 0
+    /// Pictures on such layers, and with `Document.counting` those that a pattern paints; and the patterns that were looked into for that.
+    images_unseen: u64 = 0
+    looked_into: Vec<u32> = []
     /// Field values drawn anew because the file asks for it, and values that are not the ones shown.
     drawn_anew: u64 = 0
     stale_values: u64 = 0
@@ -1413,19 +1416,33 @@ priv fn PageContent.see_through(mut page: PageContent, mask: u32, box: Box4) {
     }
 }
 
+/// So many patterns of a page are looked into for pictures.
+const MOST_PATTERNS: u64 = 64
+
 /// Notes the pattern whose name is on the stack, when it is a drawing.
 priv fn Interpreter.note_pattern(mut it: Interpreter, mut doc: Document, resources: u32, mut page: PageContent) {
     let n = it.operands.len()
-    if !it.says || n == 0 || it.operands[n - 1].kind != OPERAND_NAME {
+    if !it.says && !doc.counting || n == 0 || it.operands[n - 1].kind != OPERAND_NAME {
         return
     }
-    page.moments.push(Moment { visit: it.visit, op: it.op, time: page.time() })
+    if it.says {
+        page.moments.push(Moment { visit: it.visit, op: it.op, time: page.time() })
+    }
     let name = it.operands[n - 1]
     let bytes = it.bytes.view_of()[name.at.to_u64()..name.at.to_u64() + name.len.to_u64()].to_vec()
     let broken = doc.broken_hits
     let object = doc.resolve(it.resource(mut doc, resources, "Pattern", bytes.view_of()))
     doc.broken_hits = broken
-    if doc.objs.kind(object) == .Stream {
+    if doc.counting && doc.objs.kind(object) == .Stream && page.looked_into.len() < MOST_PATTERNS && !page.looked_into.contains(object) {
+        page.looked_into.push(object)
+        let pictures = doc.get(doc.get(object, "Resources"), "XObject")
+        for k in 0..std.num.min(doc.objs.dict_len(pictures), 64) {
+            if doc.objs.is_name(doc.get(doc.resolve(doc.objs.dict_value(pictures, k)), "Subtype"), "Image") {
+                page.images_unseen += 1
+            }
+        }
+    }
+    if it.says && doc.objs.kind(object) == .Stream {
         let _ = page.note_aside(AsideUse { object, resources, matrix: it.base, pattern: true })
     }
 }
@@ -1652,6 +1669,7 @@ priv fn Interpreter.subpath(it: Interpreter, from: u64, to: u64, m: Matrix, pain
 /// The box an image placed by the CTM covers: the unit square.
 priv fn Interpreter.image(it: Interpreter, kind: u8, object: u32, sheer: bool, mut page: PageContent, most: u64) {
     if it.is_off() {
+        page.images_unseen += 1
         if it.says {
             page.drawn.push(ShownPicture { object, matrix: it.state.ctm, seen: Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, over: 0, after: 0, visit: it.visit, op: it.op, clip: 0, hides: false, sheer, darkens: 0, time: page.time() })
         }

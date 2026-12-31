@@ -24,6 +24,10 @@ pub struct TextLetters {
     /// Those before which a semicolon stands.
     semis: Vec<u32> = []
     semi: bool = false
+    /// Those before which the sign of a currency stands, and those where it belongs to the figure before them; and what was seen of one since the last letter.
+    coins: Vec<u32> = []
+    tails: Vec<u32> = []
+    coin: u8 = 0
     /// What stood there since the last letter, and how many blanks in a row.
     signs: u16 = 0
     blanks: u64 = 0
@@ -108,6 +112,11 @@ priv fn sign_kind(c: u32) -> u16 {
     }
 }
 
+/// The sign of a currency before the next letter, one that stands behind a figure, and such a one with a blank behind it.
+const COIN_BEFORE: u8 = 1
+const COIN_BEHIND: u8 = 2
+const COIN_ENDS: u8 = 3
+
 const LETTER_NONE: u8 = 0
 const LETTER_SMALL: u8 = 1
 const LETTER_LARGE: u8 = 2
@@ -115,7 +124,7 @@ const LETTER_FIGURE: u8 = 3
 
 /// Signs and blanks: they never decide whether two texts are the same.
 @inline(never)
-priv fn is_no_letter(c: u32) -> bool {
+pub fn is_no_letter(c: u32) -> bool {
     if c < 0x80 {
         return !(c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z')
     }
@@ -322,6 +331,11 @@ priv fn TextLetters.one(mut l: TextLetters, given: u32, owner: u32) {
         l.signs |= sign_kind(c) | (if c == '<' { SIGN_FILLER } else { 0 })
         l.fillers = l.fillers || c == '<'
         l.semi = l.semi || c == ';' || c == 0xff1b
+        if is_currency_sign(c) {
+            l.coin = if l.coin != 0 { l.coin } else if l.last == LETTER_FIGURE && l.signs & (SIGN_WIDE | SIGN_LINE) == 0 { COIN_BEHIND } else { COIN_BEFORE }
+        } else if blank && l.coin == COIN_BEHIND {
+            l.coin = COIN_ENDS
+        }
         l.blanks = if c == 32 || c == 0xa0 { l.blanks + 1 } else { 0 }
         l.signs |= if l.blanks >= 3 { SIGN_WIDE } else { 0 }
         return
@@ -363,6 +377,12 @@ priv fn TextLetters.push(mut l: TextLetters, c: u32, owner: u32, begins: bool) {
         l.semis.push((l.codes.len() - 1).to_u32())
     }
     l.semi = false
+    if l.coin == COIN_ENDS || l.coin == COIN_BEHIND && (l.signs & (SIGN_WIDE | SIGN_LINE) != 0 || !is_figure(c)) {
+        l.tails.push((l.codes.len() - 1).to_u32())
+    } else if l.coin != 0 {
+        l.coins.push((l.codes.len() - 1).to_u32())
+    }
+    l.coin = 0
     l.signs = 0
     l.near = true
     l.linked = true
@@ -380,6 +400,9 @@ pub fn TextLetters.clear(mut l: TextLetters) {
     l.semis.clear()
     l.coded.clear()
     l.semi = false
+    l.coins.clear()
+    l.tails.clear()
+    l.coin = 0
     l.near = false
     l.linked = false
     l.over = false
@@ -453,6 +476,10 @@ pub struct WantedText {
     strict: bool = false
     /// Nothing is looked for by it: it counts places of another text.
     counts_only: bool = false
+    /// It is a number with zeros that the list does not have, whose figures have to stand together: a `0` in the cell before it is none of them.
+    tight: bool = false
+    /// The list has it in another writing: it is no part of a word that goes on in the next string, as `12 Quay St` in `12 Quay Station`.
+    closed: bool = false
     /// It is a telephone that begins with the code of a country, of so many figures.
     code: u64 = 0
     /// It begins with a 1, a 7 or 34 that can be the code of a country, without a `+`, and is looked for without it too.
@@ -483,6 +510,12 @@ pub fn is_capital_letter(text: [u8]) -> bool {
 }
 
 pub struct Wanted {
+    /// Given texts that the paper uses as words of its language: nothing is said of their words by themselves.
+    terms: Map<u32, bool> = []
+    /// The whole paper is not read yet: what may be told of a term is decided later.
+    uses_later: bool = false
+    /// Given texts of ordinary words, which go as they were given also beside other words with a capital.
+    common: Map<u32, bool> = []
     texts: Vec<WantedText> = []
     /// By the first letters, three where there are so many.
     starts: Map<u64, Vec<u32>> = []
@@ -502,6 +535,12 @@ pub struct Wanted {
     people: Vec<Person> = []
     /// The days of the list, by their figures, and the letters with which a month begins.
     dates: Vec<ListedDate> = []
+    /// The amounts, and where those of a value are among them.
+    amounts: Vec<ListedAmount> = []
+    sums: Map<u64, Vec<u32>> = []
+    /// They are looked for in a file from which they went. A sign that stayed there, as in `$ [gone] 6 May`, makes no amount of the next number, and
+    /// `$6` stands in many data that are no text.
+    proves: bool = false
     /// How the list writes each of them.
     day_ways: Vec<Vec<u16>> = []
     days: Map<u32, Vec<u32>> = []
@@ -921,7 +960,7 @@ priv fn Wanted.take_people(mut w: Wanted, other: Wanted) {
     w.labels = other.labels.clone()
     for k in 0..other.people.len() {
         let p = other.people[k]
-        let one = Person { source: p.source, text: w.texts.len().to_u32(), given: looks_of(p.given), last: looks_of(p.last), middles: p.middles.map { m => looks_of(m) }, parts: p.parts.map { m => looks_of(m) }, particle: p.particle, as_asked: p.as_asked, initials: looks_of(p.initials), first_parts: p.first_parts.map { m => looks_of(m) }, cores: p.cores.map { m => looks_of(m) }, last_words: p.last_words.map { m => looks_of(m) }, particles: p.particles.map { m => looks_of(m) }, given_forms: p.given_forms.map { m => looks_of(m) }, middle_forms: p.middle_forms.map { m => looks_of(m) }, is_maria: p.is_maria, has_maria: p.has_maria, double: p.double, is_wordy: p.is_wordy, last_is_word: p.last_is_word, given_is_word: p.given_is_word, is_small: p.is_small, halves: p.halves.map { m => looks_of(m) } }
+        let one = Person { source: p.source, text: w.texts.len().to_u32(), given: looks_of(p.given), last: looks_of(p.last), middles: p.middles.map { m => looks_of(m) }, parts: p.parts.map { m => looks_of(m) }, particle: p.particle, as_asked: p.as_asked, initials: looks_of(p.initials), first_parts: p.first_parts.map { m => looks_of(m) }, cores: p.cores.map { m => looks_of(m) }, last_words: p.last_words.map { m => looks_of(m) }, particles: p.particles.map { m => looks_of(m) }, given_forms: p.given_forms.map { m => looks_of(m) }, middle_forms: p.middle_forms.map { m => looks_of(m) }, is_maria: p.is_maria, has_maria: p.has_maria, double: p.double, is_wordy: p.is_wordy, last_is_word: p.last_is_word, given_is_word: p.given_is_word, given_is_known: p.given_is_known, last_is_known: p.last_is_known, titled: p.titled, is_ordinary: p.is_ordinary, has_capitals: p.has_capitals, is_phrase: p.is_phrase, is_unknown: p.is_unknown, is_small: p.is_small, halves: p.halves.map { m => looks_of(m) } }
         w.texts.push(WantedText { letters: [], anywhere: false, label: "", keep: 0, counts_only: true })
         w.origin.push(p.text)
         w.add_surnames(one, k.to_u32())
@@ -1360,10 +1399,10 @@ pub fn Wanted.note_covered(w: Wanted, page: PageContent, orders: PageOrders, gon
 /// The same, or with `inside` those places where one stands in a longer word.
 @inline(never)
 pub fn Wanted.each_place(w: Wanted, l: TextLetters, inside: bool, each: (u64, u64, u64) -> ()) {
-    if inside || w.dates.len() == 0 {
+    if inside || w.dates.len() + w.amounts.len() == 0 {
         w.each_given(l, inside, each)
     } else {
-        // a day that stands as the list writes it was found so already
+        // a day or an amount that stands as the list writes it was found so already
         let places: Vec<(u64, u64, u64)> = []
         let known: Map<u64, bool> = []
         let days = w.days_in(l)
@@ -1377,6 +1416,11 @@ pub fn Wanted.each_place(w: Wanted, l: TextLetters, inside: bool, each: (u64, u6
         w.match_days(l, days) { from, to, day, sure =>
             if sure && !known.contains(from << 32 | to) && !l.cuts_a_figure(from, to) {
                 places.push((from, to, day.text.to_u64()))
+            }
+        }
+        w.each_amount(l) { from, to, one, sure =>
+            if sure && !known.contains(from << 32 | to) {
+                places.push((from, to, one.text.to_u64()))
             }
         }
         for one in places {
@@ -1457,10 +1501,16 @@ priv fn Wanted.each_given(w: Wanted, l: TextLetters, inside: bool, each: (u64, u
                 if same && !whole && to < n && l.codes[to] >= 0x1161 && l.codes[to] <= 0x11ff {
                     continue
                 }
+                if same && t.closed && (l.is_joint(i) || l.is_joint(to)) {
+                    continue
+                }
+                if same && t.tight && !(for k in i + 1..to { if !l.is_near(k) || l.signs_at(k) & (NUMBER_SIGNS | SIGN_APART) != 0 { break false } } else { true }) {
+                    continue
+                }
                 if same && !plain && t.strict && !(for w in t.ways { if l.is_parted_as(i, w) { break true } } else { false }) {
                     continue
                 }
-                if same && whole && !inside && w.name_forms.contains(index) && (!t.turned && (l.is_of_another(i, to) || l.has_comma_and_line(i, to)) || l.is_over_piece(i, to) || l.is_of_two_entries(i, to)) {
+                if same && whole && !inside && w.name_forms.contains(index) && !w.common.contains(index) && (!t.turned && (l.is_of_another(i, to) || l.has_comma_and_line(i, to)) || l.is_over_piece(i, to) || l.is_of_two_entries(i, to)) {
                     continue
                 }
                 if same && whole && !inside && t.turned && w.is_end_of_other(l, i, index) {
@@ -1595,15 +1645,92 @@ pub fn Wanted.each_cut(w: Wanted, page: PageContent, order: Vec<u32>, l: TextLet
             while p >= LEAST_CUT && p < t.letters.len() {
                 // `30,000` is no `300,000` that was cut off, but another number, and neither is `15,450` the beginning of
                 // `1545-0074`, or `5/31/202` that of `5/31/2024` where a 6 follows
-                if (t.ways.len() == 0 || (!l.is_joined_at(i) || begins_string(page, order, l.owners[i].to_u64())) && !l.is_joined_at(i + p) && t.has_way(l, i, 0, p)) && t.borders.len() == t.letters.len() && !t.borders[p] && (t.is_more_than_a_word(p) || t.is_more_than_a_word(t.letters.len())) && (i + p == n || l.starts[i + p]) && ends_string(page, order, l.owners[i + p - 1].to_u64()) && !l.is_joint(i + p) && !(w.apart && has_letter_behind(page, order, l.owners[i + p - 1].to_u64())) {
+                if (t.ways.len() == 0 || (!l.is_joined_at(i) || begins_string(page, order, l.owners[i].to_u64())) && !l.is_joined_at(i + p) && t.has_way(l, i, 0, p)) && t.borders.len() == t.letters.len() && !t.borders[p] && (t.is_more_than_a_word(p) || t.is_more_than_a_word(t.letters.len())) && (i + p == n || l.starts[i + p]) && ends_string(page, order, l.owners[i + p - 1].to_u64()) && !l.is_joint(i + p) && t.end_there(w, l, i, p, page, order) != WORD_IS_WHOLE && !(w.apart && has_letter_behind(page, order, l.owners[i + p - 1].to_u64())) {
                     // of an amount that can be another one as well: a person has to look
-                    each(i, i + p, index.to_u64(), !t.strict && t.is_more_than_a_word(p) && p.to_f64() >= CUT_SHARE * t.letters.len().to_f64())
+                    let sure = t.end_there(w, l, i, p, page, order) == WORD_IS_CUT
+                    each(i, i + p, index.to_u64(), sure && !t.strict && t.is_more_than_a_word(p) && p.to_f64() >= CUT_SHARE * t.letters.len().to_f64())
                     break
                 }
                 p -= 1
             }
         }
     }
+}
+
+/// So many letters of a name at the end of a line are told as those of somebody who may be meant.
+const LEAST_NAME: u64 = 6
+
+/// How a word ends on the page.
+pub const WORD_IS_WHOLE: u8 = 0
+pub const WORD_MAY_GO_ON: u8 = 1
+pub const WORD_IS_CUT: u8 = 2
+/// The next word begins as far behind it as a blank is wide.
+pub const WORD_BEFORE_NEXT: u8 = 3
+
+/// Whether a word that a string ends with was cut off by a cell: only where a clip ends right there or the next cell begins over it. A blank, a sign or the next word
+/// behind it say that it is whole, and at the end of a line or before a wide gap nobody knows: `Ana Martín` is not Ana Martínez.
+@inline(never)
+pub fn end_of_word(page: PageContent, order: Vec<u32>, k: u64) -> u8 {
+    let own = order[k].to_u64()
+    let c = page.chars[own]
+    let em = em_of(c)
+    let edge = line_place(c).1
+    if c.direction == 0 && own < page.char_clips.len() {
+        let seen = seen_between(page, own)
+        if seen.1 < page.geometry.width - 1.0 && edge > seen.1 - 0.1 * em {
+            return WORD_IS_CUT
+        }
+    }
+    if k + 1 >= order.len() || order[k + 1] >= MARK_PIECE {
+        return WORD_MAY_GO_ON
+    }
+    let next = order[k + 1].to_u64()
+    if c.direction == 4 && page.chars[next].direction == 4 {
+        // on a line that leans the boxes overlap, and the way from one letter to the next says whether a word goes on
+        let (dx, dy) = step_between(c, page.chars[next])
+        return if dx * dx + dy * dy <= 0.5625 { WORD_IS_WHOLE } else { WORD_MAY_GO_ON }
+    }
+    let gap = (gap_along(c, page.chars[next]) ?? return WORD_MAY_GO_ON) / em
+    if is_blank(char_text(page, next)) {
+        // two blanks or more part columns
+        return WORD_IS_WHOLE
+    }
+    if are_in_two_cells(page, own, next) || gap < -0.05 && gap > -3.0 {
+        return WORD_IS_CUT
+    }
+    // `FEATHE` and `male`: capitals do not go on in small letters
+    if k > 0 && order[k - 1] < MARK_PIECE && is_capital_letter(char_text(page, order[k - 1].to_u64())) && is_capital_letter(char_text(page, own)) && begins_small(char_text(page, next)) {
+        return WORD_IS_CUT
+    }
+    if gap > -3.0 && gap <= 1.0 / 6.0 { WORD_IS_WHOLE } else if gap > 0.0 && gap < 0.8 { WORD_BEFORE_NEXT } else { WORD_MAY_GO_ON }
+}
+
+/// What the end of a string says of a text of which only the first `n` letters stand before it. Before a wide gap and at the end of a line nobody knows, and then the word
+/// itself tells: `Martín` is a surname and `3` a number, and `Feathe` is nothing.
+@inline(never)
+pub fn WantedText.end_there(t: WantedText, w: Wanted, l: TextLetters, i: u64, n: u64, page: PageContent, order: Vec<u32>) -> u8 {
+    let from = n - 1
+    while from > 0 && !t.borders[from] {
+        from -= 1
+    }
+    if t.ways.len() > 0 || n - from < 2 && !is_figure(t.letters[from]) {
+        return WORD_IS_CUT
+    }
+    let state = end_of_word(page, order, l.owners[i + n - 1].to_u64())
+    if state != WORD_MAY_GO_ON && state != WORD_BEFORE_NEXT {
+        return state
+    }
+    let whole: u8 = if state == WORD_BEFORE_NEXT { WORD_IS_WHOLE } else { WORD_MAY_GO_ON }
+    if is_figure(t.letters[n - 1]) {
+        return whole
+    }
+    let word: Vec<u8> = []
+    for k in from..n {
+        word.push(if t.letters[k] < 128 { t.letters[k].to_u8() } else { 63 })
+    }
+    let text = std.text.from_utf8_lossy(word.view_of())
+    let h = word_hash(text)
+    if is_surname(h) || is_given(h) || w.lexicon.len() > 0 && is_word_of_ours(text, w.lexicon[0]) { whole } else { WORD_IS_CUT }
 }
 
 /// Whether a character is the first of the string that shows it: the text of a cell can begin right where that of the one before was cut off.
@@ -3275,14 +3402,16 @@ pub fn Wanted.is_plainly_on(w: Wanted, page: PageContent, orders: PageOrders) ->
 
 /// How many beginnings of wanted texts stand cut off on a page and are too short to be taken for them. `amount` says that one is of an amount.
 @inline(never)
-pub fn Wanted.short_cuts(w: Wanted, page: PageContent, orders: PageOrders, mut amount: bool) -> u64 {
+pub fn Wanted.short_cuts(w: Wanted, page: PageContent, orders: PageOrders, mut amount: bool, mut named: bool) -> u64 {
     let n: u64 = 0
     if orders.lists.len() > 1 && page.chars.len() > 0 {
         let l = TextLetters {}
         orders.letters_of(page, 1, mut l)
-        w.each_cut(page, orders.lists[1], l) { _from, _to, text, most =>
+        w.each_cut(page, orders.lists[1], l) { from, to, text, most =>
             n += if most || w.texts[text].turned { 0 } else { 1 }
             amount = amount || w.texts[text].strict
+            // enough of a name for somebody else to have it
+            named = named || !most && !w.texts[text].turned && w.name_forms.contains(text.to_u32()) && to - from >= LEAST_NAME && w.texts[text].is_more_than_a_word(to - from) && w.texts[text].end_there(w, l, from, to - from, page, orders.lists[1]) == WORD_MAY_GO_ON
         }
         w.each_piece(page, orders.lists[1], l) { _from, _to, _text, most => n += if most { 0 } else { 1 } }
     }
@@ -3478,7 +3607,7 @@ const END_LINES: u64 = 9
 const MOST_SKIPPED: u64 = 3
 
 pub fn TextLetters.again(l: TextLetters) -> TextLetters {
-    TextLetters { codes: l.codes.clone(), owners: l.owners.clone(), starts: l.starts.clone(), marks: l.marks.clone(), nears: l.nears.clone(), overs: l.overs.clone(), semis: l.semis.clone(), semi: l.semi, coded: l.coded.clone() }
+    TextLetters { codes: l.codes.clone(), owners: l.owners.clone(), starts: l.starts.clone(), marks: l.marks.clone(), nears: l.nears.clone(), overs: l.overs.clone(), semis: l.semis.clone(), semi: l.semi, coded: l.coded.clone(), coins: l.coins.clone(), tails: l.tails.clone(), coin: l.coin }
 }
 
 /// Adds another reading of the same page.
@@ -3733,10 +3862,12 @@ pub fn TextLetters.append(mut l: TextLetters, line: TextLetters) {
         l.signs = own | (if k == 0 && l.codes.len() > 0 { l.signs | SIGN_APART | SIGN_WIDE | SIGN_TURN | SIGN_LINE } else { 0 })
         l.near = k > 0 && line.is_near(k)
         l.semi = l.semi && k == 0 || line.semis.contains(k.to_u32())
+        l.coin = if k == 0 && l.coin != 0 { l.coin } else if line.coins.contains(k.to_u32()) { COIN_BEFORE } else if line.tails.contains(k.to_u32()) { COIN_ENDS } else { 0 }
         l.push(line.codes[k], line.owners[k], line.starts[k] || k == 0)
     }
     l.signs = line.signs
     l.semi = line.semi
+    l.coin = line.coin
 }
 
 /// Whether two lines are of different sizes, or further from each other than the lines of one text.

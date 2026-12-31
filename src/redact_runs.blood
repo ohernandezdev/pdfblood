@@ -282,6 +282,10 @@ priv fn WordRun.kind(r: WordRun, lexicon: PiiLexicon) -> u8 {
     }
     let first = std.text.lower(plain_word(words[0]))
     let last = std.text.lower(plain_word(words[n - 1]))
+    if long == 1 && first.char_count() == 1 && last.char_count() > 2 && r.before + r.behind >= 6 && !is_in_list(last, RUN_STREETS) {
+        // `D. R. Roe 69686130`
+        return RUN_NAME
+    }
     if long < 1 || !(n == 2 && is_in_list(first, RUN_SHORT_FIRST)) && long == 1 && first.char_count() > 1 && last.char_count() > 1 {
         return RUN_NONE
     }
@@ -375,12 +379,26 @@ pub fn ListedText.read_runs(mut l: ListedText, line: str, turned: bool, mut lexi
     for k in 0..parts.runs.len() {
         let r = parts.runs[k].clone()
         let whole = r.words.clone()
-        without_run_ends(mut r.words)
+        if !(for w in r.words { if std.text.lower(w) != w { break false } } else { true }) {
+            // in a line of small letters `para` can be a word of it as well
+            without_run_ends(mut r.words)
+        }
+        let end = r.words.len() - 1
+        for tail in ["'s", "\u{2019}s"] {
+            if r.words[end].len() > tail.len() + 2 && r.words[end].ends_with(tail) {
+                // `Quillon Vexmoor's chart`
+                r.words[end] = r.words[end][..r.words[end].len() - tail.len()].clone()
+            }
+        }
         if r.maiden && names > 0 && r.words.len() == 1 && known == 0 {
             // `Quillon Vexmoor née Talmoor`
             let one = l.people[0].clone()
             l.people.push(ListedName { given: one.given.clone(), middles: one.middles.clone(), last: r.words[0].clone(), parts: [], unsure: one.unsure })
             continue
+        }
+        if r.words.len() == 2 && plain_word(r.words[1]).char_count() == 1 && plain_word(r.words[0]).char_count() > 2 && r.before + r.behind >= 6 {
+            // `Vexmoor Q 44172209`
+            r.words = [r.words[1].clone(), r.words[0].clone()]
         }
         let kind = r.kind(lexicon[0])
         if kind == RUN_NONE {
@@ -444,6 +462,7 @@ pub fn ListedText.read_runs(mut l: ListedText, line: str, turned: bool, mut lexi
             continue
         }
         names += if kind == RUN_NAME { 1 } else { 0 }
+        l.begins.push(l.people.len())
         for p in one.people {
             let own = p.clone()
             own.unsure = kind != RUN_NAME

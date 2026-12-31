@@ -18,6 +18,37 @@ pub struct AskedTexts {
     turned: Vec<(u64, u64)> = []
     /// For each given text the number by which a message calls it.
     numbers: Vec<u64> = []
+    /// Of lines with several names, for each name: which text, the how manieth name of it from 0, and the texts that count for it.
+    names: Vec<(u64, u64, Vec<u64>)> = []
+}
+
+/// Which names of lines with several were found nowhere, though others of their line were: the text and the name, from 0. `found` says it of a text.
+@inline(never)
+pub fn names_left(names: Vec<(u64, u64, Vec<u64>)>, found: (u64) -> bool) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for one in names {
+        let there = false
+        for t in one.2 {
+            there = there || found(t)
+        }
+        if !there {
+            out.push((one.0, one.1))
+        }
+    }
+    out
+}
+
+/// `name 2 of number 1`, for all of them.
+pub fn names_words(left: Vec<(u64, u64)>) -> str {
+    let out: str = ""
+    for k in 0..std.num.min(left.len(), 20) {
+        out.push(if k > 0 { ", " } else { "" })
+        out.push("name ${left[k].1 + 1} of number ${left[k].0 + 1}")
+    }
+    if left.len() > 20 {
+        out.push(" and ${left.len() - 20} more")
+    }
+    out
 }
 
 pub fn number_label(number: u64) -> str {
@@ -48,7 +79,7 @@ pub fn asked_texts(texts: Vec<str>, listed: Vec<ListedText>, order: Vec<u64>, wo
     // `Roe, Jane` is Jane Roe in every list of names; found so, it counts for the text that was given
     for k in 0..rows.len() {
         let l = listed[rows[k]]
-        out.add_spellings(l, k, word)
+        let machine = out.add_spellings(l, k, word)
         out.wanted.add_dense(texts[rows[k]], k.to_u32())
         out.same.add_dense(texts[rows[k]], k.to_u32())
         let plain = plain_spelling(texts[rows[k]])
@@ -61,7 +92,28 @@ pub fn asked_texts(texts: Vec<str>, listed: Vec<ListedText>, order: Vec<u64>, wo
         let nothing: Vec<str> = []
         let none: Vec<str> = []
         let _ = out.same.add_listed(l, k, number_label(out.numbers[k]), 0, mut nothing, mut none)
-        for other in out.wanted.add_listed(l, k, word, keep, mut out.removed, mut out.turned_forms) {
+        let forms = out.wanted.add_listed(l, k, word, keep, mut out.removed, mut out.turned_forms)
+        if l.begins.len() > 1 {
+            // each person has two forms, and four with a middle name
+            let at: u64 = 0
+            for j in 0..l.people.len() {
+                let n: u64 = if l.people[j].middles.len() > 0 { 4 } else { 2 }
+                if l.begins.contains(j) {
+                    out.names.push((k, how_manieth(l.begins, j), []))
+                }
+                let own = out.names.len() - 1
+                for i in at..std.num.min(at + n, forms.len()) {
+                    out.names[own].2.push(forms[i])
+                }
+                for m in machine {
+                    if m.0 == j {
+                        out.names[own].2.push(m.1)
+                    }
+                }
+                at += n
+            }
+        }
+        for other in forms {
             if other != k {
                 out.turned.push((k, other))
             }
@@ -87,10 +139,12 @@ pub fn asked_texts(texts: Vec<str>, listed: Vec<ListedText>, order: Vec<u64>, wo
     out
 }
 
-/// The lines of a passport, and the same in other places, which is told.
+/// The lines of a passport, and the same in other places, which is told. Gives back whose the new texts are, and which.
 @inline(never)
-priv fn AskedTexts.add_spellings(mut a: AskedTexts, l: ListedText, k: u64, word: str) {
-    for p in l.people {
+priv fn AskedTexts.add_spellings(mut a: AskedTexts, l: ListedText, k: u64, word: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for j in 0..l.people.len() {
+        let p = l.people[j]
         for t in [p.with_surname_first(true), p.with_surname_first(false)] {
             let plain = plain_spelling(t)
             if plain.len() == 0 {
@@ -103,6 +157,7 @@ priv fn AskedTexts.add_spellings(mut a: AskedTexts, l: ListedText, k: u64, word:
                 a.wanted.texts[new].machine = true
                 a.same.texts[other].machine = true
                 a.turned.push((k, new))
+                out.push((j, new))
             }
             let _ = a.spelled.add(std.bytes.of_str(plain).view_of(), "", 0)
         }
@@ -111,4 +166,14 @@ priv fn AskedTexts.add_spellings(mut a: AskedTexts, l: ListedText, k: u64, word:
             let _ = a.spelled.add(std.bytes.of_str(plain).view_of(), "", 0)
         }
     }
+    out
+}
+
+priv fn how_manieth(list: Vec<u64>, v: u64) -> u64 {
+    for k in 0..list.len() {
+        if list[k] == v {
+            return k
+        }
+    }
+    0
 }

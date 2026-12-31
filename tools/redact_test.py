@@ -18,7 +18,7 @@ import zlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from groups import main  # noqa: E402
 from pdf_reader import Pdf, Ref  # noqa: E402
-from processes import MADE, ran, spent  # noqa: E402
+from processes import ROOT, MADE, ran, spent  # noqa: E402
 
 WORK = MADE / "redact"
 failures = []
@@ -357,9 +357,22 @@ def hunt(name, file, texts):
         check(f"{name}: not to be read", re.sub(r"[^0-9a-z]", "", text.lower()) not in shown, text)
 
 
+def same_as_data(name, r):
+    """Whatever is an error or a warning on standard error is in `look` too and the other way round, and the status 6 is never without a reason there."""
+    got = json.loads(r.stdout)
+    said = {(m[1].decode(), m[2].decode() if m[2] else None, m[3].decode("utf-8", "replace")) for m in re.finditer(rb"^pdfblood: (error|warning)(?:\[(\w+)\])?: (.*)$", r.stderr, re.M)}
+    look = {(e["kind"], e["code"], e["text"]) for e in got["look"]}
+    check(f"{name}: what is said is in look", said == look, (said ^ look))
+    check(f"{name}: notes", {t for _, _, t in said} <= set(got["notes"]), said)
+    check(f"{name}: places are counted", all(e.get("count", 0) >= len(e.get("boxes", ())) for e in got["look"]), got["look"])
+    check(f"{name}: a reason for the status", (r.returncode == 6) == any(e["kind"] == "error" for e in got["look"]), r.stderr[-300:])
+
+
 def redact(name, source, out, *args, status=0):
-    r = run("redact", source, "-o", out, "--force", *args)
+    r = run("redact", source, "-o", out, "--force", *args, *(() if "--json" in args else ("--json",)))
     check(f"{name}: status", r.returncode == status, (r.returncode, r.stderr[-300:]))
+    if r.returncode in (0, 6):
+        same_as_data(name, r)
     if r.returncode in (0, 6) and (WORK / out).exists():
         wrong = odd_operators((WORK / out).read_bytes())
         check(f"{name}: operators", not wrong, wrong[:3])
@@ -1517,6 +1530,71 @@ def test_lines_stay():
     check("lines: heads with clips", place("lines.out.pdf") == [(249, "Exercised"), (323, "Cancelled"), (402, "Lapsed")], place("lines.out.pdf"))
 
 
+def test_terms():
+    """A line of a list that is made of ordinary words is no name: it goes where it stands, and nothing is said of its words. A name of ordinary words is one all the same."""
+    lines = [(72, 700, 11, "Natural Disaster Relief and Recovery"), (72, 670, 11, "The relief came late, and each disaster was another."), (72, 640, 11, "Relief Disaster"), (72, 610, 11, "Disaster Relief")]
+    paper(lines)
+    both_ways("a term", ["Disaster Relief"], ("Disaster Relief", "Relief Disaster"), ("Natural", "and Recovery", "The relief came late, and each disaster was another."))
+    # a term is looked for in all the forms of a name, and one doubt makes it a name: no census has Al Sailors
+    for what, given, lines, gone in (("cells", ["Al Sailors"], ["Last name|First name|Age", "Sailors|Al|44", "Vexmoor|Ann|31"], "Sailors"), ("surname first", ["Al Sailors"], ["Present:", "Sailors, Al    14"], "Sailors"),
+                                     ("a title", ["Al Sailors"], ["We write to Al Sailors about it.", "Dear Mr. Sailors,"], "Sailors"), ("a middle letter", ["Al Sailors"], ["It was signed by Al J. Sailors there.", "Al Sailors came."], "Sailors"),
+                                     ("two on a line", ["Jane Vexmoor and Chip Harbor"], ["Patient: Chip Harbor", "Jane Vexmoor came too."], "Chip Harbor"), ("a heading", ["Last Name,First Name", "Sailors,Al"], ["Patient: Al Sailors", "He came on Friday."], "Al Sailors")):
+        paper([(72 + 150 * k, 700 - 30 * i, 11, t) for i, line in enumerate(lines) for k, t in enumerate(line.split("|"))])
+        both_ways(f"a rare name, {what}", given, (gone,))
+    for what, given, last in (("alone", ["Al Sailors"], "Dr. Lee saw Sailors again."), ("a list of names", ["Quillon Vexmoor", "Al Sailors"], "Sailors: 14 days")):
+        paper([(72, 700, 11, "Al Sailors came with the other sailors."), (72, 670, 11, "Quillon Vexmoor came."), (72, 640, 11, last)])
+        both_ways(f"a rare name, {what}", given, ("Al Sailors",), (last,), 6 if what == "alone" else 0)
+    for given, gone, lines in (("Tomás Prado", "Tomás Prado", ["Se revisan las tomas de agua del garaje y las del patio.", "El prado de la entrada se riega de noche. El otro prado, por la tarde.", "Asiste don Tomás Prado, vecino del 3.º B.", "Prado pide que se cambien las tomas."]),
+                               ("Mar Casas", "Mar Casas", ["El propietario alquila una de las dos casas que tiene frente al mar.", "Las casas se entregan limpias, y la fachada da al mar.", "Firmado por la inquilina, D.ª Mar Casas, y por el propietario.", "Entrega de llaves: Casas recoge las llaves el día 5."])):
+        paper([(72, 700 - 30 * i, 11, t) for i, t in enumerate(lines)])
+        both_ways(f"a name that the paper has small: {given}", [given], (gone,), (lines[3],), 6)
+    # words that stand small many times, and once as a name does; and both words near each other, whatever they are
+    for what, given, lines, last in (("once within a sentence", "Red Baker", ["Our bakery needs a second baker. The red ovens are old, and a baker has asked for red bricks.", "The lease of the bakery was signed by Red Baker in Boston.", "In May the bank wrote to Baker about the rent."], "to Baker"),
+                                     ("at the head of a sentence", "Mar Casas", ["El propietario alquila una de las dos casas que tiene frente al mar.", "Las casas se entregan limpias, y la fachada da al mar.", "Firmado por la inquilina, Mar Casas, y por el propietario.", "Entrega de llaves: Casas recoge las llaves."], "Casas recoge"),
+                                     ("a stroke", "Chip Harbor", ["The chip fell off in the harbor. Another harbor has a chip too.", "On Monday Harbor/Chip came."], "Harbor/Chip"), ("the family", "Red Baker", ["Our bakery needs a second baker. The red ovens are old, and a baker has asked for red bricks.", "The lease of the bakery was signed by Red Baker in Boston.", "We asked the Bakers about it."], "the Bakers"), ("in capitals", "Al Sailors", ["THE LEASE WAS SIGNED BY AL SAILORS IN BOSTON.", "THE BANK WROTE TO SAILORS ABOUT THE RENT."], "TO SAILORS")):
+        paper([(72, 700 - 30 * i, 11, t) for i, t in enumerate(lines)])
+        both_ways(f"a name of words, {what}", [given], (), (last,), 6)
+    paper([(72, 740, 11, "Name"), (150, 740, 11, "Age"), (200, 740, 11, "Surname"), (72, 720, 11, "Chip"), (150, 720, 11, "44"), (200, 720, 11, "Harbor")])
+    both_ways("a name of words, a row", ["Chip Harbor"], (), ("Harbor",), 6)
+    paper([(72, 700, 11, "Mark Price came."), (72, 670, 11, "Defendant Price said so.")])
+    both_ways("a name of ordinary words", ["Mark Price"], ("Mark",), ("Defendant Price",), 6, b"alone in 1 place")
+    paper([(72, 700, 11, "Dr. Disaster Relief came."), (72, 670, 11, "I asked Relief on that day.")])
+    both_ways("a term behind a title", ["Dr. Disaster Relief"], ("Disaster",), ("I asked Relief on that day.",), 6)
+    # words of a language that no list here has: the paper itself uses them in small letters
+    text = ["Il relativo trattamento economico viene pagato ogni mese.", "Per il trattamento di fine rapporto vale un altro ufficio.", "Il quadro economico viene allegato agli atti del primo ufficio.", "Il valore relativo viene letto dal secondo ufficio.", "Il Ministero e la Regione Veneto hanno firmato a Roma."]
+    paper([(72, 700 - 30 * i, 11, t) for i, t in enumerate(text)])
+    both_ways("a term of the paper", ["relativo trattamento economico"], ("relativo trattamento",), ("Per il trattamento di fine", "Il quadro economico viene", "Il valore relativo"))
+    # and both of its words near each other are told, whatever they are
+    paper([(72, 700 - 30 * i, 11, t) for i, t in enumerate([*text, "Il quadro economico del trattamento viene allegato."])])
+    both_ways("words of a term near each other", ["trattamento economico"], (), ("economico del trattamento",), 6, b"near each other")
+    # but not where a title says that it is somebody, where a word stands only with a capital, or where the paper has no capitals at all
+    paper([(72, 700 - 30 * i, 11, t) for i, t in enumerate([*text[1:], "Dr. Trattamento Economico ha firmato.", "Economico non era presente."])])
+    both_ways("a name of such words behind a title", ["Trattamento Economico"], ("Trattamento Economico",), ("Economico non era presente",), 6)
+    paper([(72, 700 - 30 * i, 11, t) for i, t in enumerate([*text, "Quillon Vexmoor ha firmato.", "Vexmoor non era presente, e il quillon era rotto."])])
+    both_ways("a name with one word that is used", ["Quillon Vexmoor"], ("Quillon Vexmoor",), ("Vexmoor non era presente",), 6)
+    paper([(72, 700 - 30 * i, 11, t) for i, t in enumerate(["we saw quillon vexmoor on that day in the town", "later quillon came again and so did vexmoor", "and then vexmoor left while quillon stayed there"])])
+    both_ways("a name in a paper without capitals", ["quillon vexmoor"], ("quillon vexmoor",), ("later quillon came",), 6)
+    # a coordinate of the page is no number that was asked for
+    page_doc("BT /H 11 Tf 72 700 Td (It is 111.111 long and 36.124 wide) Tj ET 111.111 36.124 m 300 36.124 l S").write("one.pdf")
+    redact("a number that is a coordinate", "one.pdf", "one.out.pdf", "--text", "111.111", "--text", "36.124")
+    left = run("text", "one.out.pdf").stdout.decode()
+    check("a number that is a coordinate", "111" not in left and "36.1" not in left and "wide" in left, left)
+
+
+def test_beside_a_name():
+    """What stands beside a name and is none of it stays: the next word of a title in small capitals, and a blank that placing alone makes."""
+    caps = lambda x, y, text: [one for k, w in enumerate(text.split()) for one in ((x + 190 * k, y, 30, w[0]), (x + 190 * k + 21.7, y, 24, w[1:]))]
+    paper(caps(40, 500, "HAROLD VEXMOOR") + caps(120, 440, "REVENUES"), caps(40, 700, "DECEMBER") + [(40, 640, 11, "The next page")])
+    both_ways("a title in small capitals", ["HAROLD VEXMOOR"], ("VEXMOOR",), ("REVENUES", "DECEMBER"))
+    # but an initial that begins the next line is one
+    paper([(72, 700, 11, "It was signed there by Vexmoor, Quillon"), (72, 686, 11, "A. and the paper went to the clerk on that day."), (72, 672, 11, "Nothing else was said of it before noon that day.")])
+    both_ways("an initial on the next line", ["Quillon Vexmoor"], ("Vexmoor", "A. and"), ("the paper went",))
+    page_doc(f"BT /H 11 Tf 72 700 Td (Quillon sat for a while in the) Tj ET BT /H 11 Tf {72 + helvetica('Quillon sat for a while in the', 11) + 3.05:.2f} 700 Td (sun) Tj ET").write("one.pdf")
+    redact("a blank by placing", "one.pdf", "one.out.pdf", "--text", "Quillon")
+    left = run("text", "one.out.pdf").stdout.decode()
+    check("a blank by placing", "in the sun" in left, left)
+
+
 def test_surnames_by_themselves():
     """A surname of the list that is still there is told, also when it is a word of the language: all but labels, counts, small words and other people."""
     says = ["Dear Mr. {S},", "Mr. {S} paid the rent.", "Patient: {S}", "Attn: {S}", "{S} paid the rent.", "He met {S} there.", "Mr. {S}: I agree.", "{S}: I agree.", "MR. {U}: I agree.", "{U}: I agree.", "{U}: 12 years ago I came.", "THE WITNESS {U}: I agree.", "Mr. {S} 12", "Mr. {S} 219-09-9999",
@@ -1651,7 +1729,8 @@ def test_pasted_lines():
     for line in (f"To: {n} <qv@example.org>", f"From: {n} [mailto:qv@example.org]", f"{n} qv@example.org", f"a) {n}", f"#1 {n}", f"No. 1 {n}", f"Mr. & Mrs. {n}", f"{n} // comment", f"name={n}", f"{n}, CEO", f"{n}, Tenant", f"{n}, Vexcorp Inc.", f"{n}, Boston, MA 02134", f"{n} 12 Quay Street", f"{n} et al.", f"Patient {n}", f"Estate of {n}",
                  f"the late {n}", f"D.\u00aa {n}, DNI 43768122F", f"D. {n}", f"{n} n\u00e9e Talmoor", f"Patient 1: {n}", f"{n} 62", f"Dear {n},", f"Sincerely, {n}"):
         (WORK / "line.txt").write_text(line + "\n")
-        redact(f"a pasted line: {line!a}", "one.pdf", "one.out.pdf", "--text-file", "line.txt")
+        # of an address beside the name two words stand in the paper by themselves
+        redact(f"a pasted line: {line!a}", "one.pdf", "one.out.pdf", "--text-file", "line.txt", status=6 if "Quay" in line else 0)
         left = run("text", "one.out.pdf").stdout.decode()
         check(f"a pasted line: {line!a}, text", "moor" not in left and "Quillon" not in left and "Quay Street" in left, left)
     for line, given in (("Ana Mar\u00eda de la Cruz 44172209", "Ana de la Cruz"), ("J. R. Vexmoor 4417", "J. R. Vexmoor"), ("Mary-Ann Smith-Jones 44172209", "Mary Ann Smith"), ("quillon vexmoor 44172209", n), ("Carlos Garc\u00eda L\u00f3pez 44172209 03/14/1961", "Carlos Garc\u00eda"), (f"Cc: {n}; Brisa Talmoor", n), (f"Cc: {n}; Brisa Talmoor", "Brisa Talmoor"), (f"{n} / Brisa Talmoor", "Brisa Talmoor"), ("Mark Price 44172209", "Mark Price"), ("Maria do Carmo de Oliveira Talmoor 44172209", "Maria do Carmo de Oliveira Talmoor"), ("44172209 Maria do Carmo de Oliveira Talmoor", "Maria do Carmo de Oliveira Talmoor")):
@@ -2064,7 +2143,7 @@ def test_one_number_of_many():
     before = run("text", "amounts.pdf").stdout.decode().split()
     before.remove("18.00")
     check("one number, all others stay", sorted(left) == sorted(before), set(before) ^ set(left))
-    for given, gone, stays in (("0,49", ["0,49"], ["10,49", "0,4", "49", "0,495"]), ("11.1", ["11.1"], ["1.1", "1.11", "11", "1", "11.12"]), ("12,5", ["12,5"], ["1", "2", "5", "12", "112,5"]), ("555-0142", ["555-0142", "555 0142", "555.0142", "5550142"], ["Room 555", "Code 0142", "555-0199"]), ("4929 1234 5678 9010", ["4929-1234-5678-9010", "4929123456789010", "4929 1234 5678 9010"], ["1234", "9010"]), ("1,250.00", ["1,250.00", "1250.00"], ["11,250.00", "250.00", "1,250"]), ("300,000", ["300,000"], ["30,000", "3,000", "1,300,000"]), ("7,12", ["7,12"], ["(1,3,7) 12", "7) 12"]), ("1545-0074", ["1545-0074"], ["15,450", "15450"]), ("1,500,000,000", ["1,500,000,000"], ["15,000,000", "500,000,000"]), ("5/31/2024", ["5/31/2024"], ["5/31/2026", "5/31/202"]),
+    for given, gone, stays in (("0,49", ["0,49"], ["10,49", "0,4", "49", "0,495"]), ("11.1", ["11.1"], ["1.1", "1.11", "11", "1", "11.12"]), ("12,5", ["12,5"], ["1", "2", "5", "12", "112,5"]), ("555-0142", ["555-0142", "555 0142", "555.0142", "5550142"], ["Room 555", "Code 0142", "555-0199"]), ("4929 1234 5678 9010", ["4929-1234-5678-9010", "4929123456789010", "4929 1234 5678 9010"], ["1234", "9010"]), ("1,250.00", ["1,250.00", "1250.00", "1,250"], ["11,250.00", "250.00"]), ("300,000", ["300,000"], ["30,000", "3,000", "1,300,000"]), ("7,12", ["7,12"], ["(1,3,7) 12", "7) 12"]), ("1545-0074", ["1545-0074"], ["15,450", "15450"]), ("1,500,000,000", ["1,500,000,000"], ["15,000,000", "500,000,000"]), ("5/31/2024", ["5/31/2024"], ["5/31/2026", "5/31/202"]),
                                 ("0.33", ["0.33µF", "$0.33", "(0.33)", "0.33%", "-0.33"], ["10.33", "0.335", "0.33.1", "1,0.33"]), ("250.00", ["250.00"], ["1,250.00", "1'250.00"])):
         texts = [t for k in range(max(len(gone), len(stays))) for t in (stays[k:k + 1] + gone[k:k + 1])]
         paper([(72, 740 - 30 * i, 11, t + " here") for i, t in enumerate(texts)], name="amounts.pdf")
@@ -2087,6 +2166,8 @@ def test_one_number_of_many():
     long = "/W 10 Tf -4.3 Tc (21) Tj 11.43 0 Td (7) Tj 5.71 0 Td (66) Tj 13.5 0 Td (3) Tj 5.71 0 Td (4) Tj 0 Tc /H 11 Tf 200 0 Td (634) Tj"
     cases = [("an amount over the end of a text", "(Sum 25) Tj 32.3 0 Td (0.00EUR due) Tj", "250.00", ("25", "0.00"), ("EUR due",)), ("a cell over the next one", "(5170) Tj 21.5 0 Td (3,660,854) Tj", "3,660,854", ("660",), ("5170",)),
              ("a cell under the next one", "(5170) Tj 21.5 0 Td (3,660,854) Tj", "5170", ("5170",), ("3,660,854",)), ("a part of an amount", "-2.2 Tc (1,234.56) Tj 0 Tc 100 0 Td (56) Tj", "56", (), ("1,234.56",)),
+             ("an amount with the next number close behind", "(1,2) Tj 13.6 0 Td (50.00) Tj 29.2 0 Td (417.00) Tj", "1,250.00", ("1,2", "50.00"), ("417.00",)),
+             ("an amount with another number close before", "(417.00) Tj 35.3 0 Td (1,2) Tj 13.6 0 Td (50.00) Tj", "1,250.00", ("1,2", "50.00"), ("417.00",)),
              ("a part of two strings", "(Sum 25) Tj 32.3 0 Td (0.00EUR due) Tj", "50.00", (), ("Sum25", "0.00EUR due"))]
     cases += [(f"a part of a tight number: {part}", tight, part, (), ("2176634",)) for part in ("634", "21", "21766", "76634", "766")]
     cases += [(f"a {how} number", body, "2176634", ("2176634", "217", "766"), ("634",)) for how, body in (("tight", tight), ("parted", single), ("wide", long))]
@@ -2101,6 +2182,124 @@ def test_one_number_of_many():
     redact("the same figures", "amounts.pdf", "amounts.out.pdf", "--text", "1,250", "--text", "12,50")
     left = run("text", "amounts.out.pdf").stdout.decode().split()
     check("the same figures", left == ["here", "here", "125,0", "here"], left)
+
+
+def test_hidden_edge():
+    """What of a JPEG 2000 picture lies outside the page goes, for which the picture is packed anew; where all of that is of one colour the picture stays as it is."""
+    edges = {
+        "plain": "AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAAMAAAAEAAAQcHAAAAAAAPY29scgEAAAAAABEAAAGdanAyY/9P/1EAKQAAAAAAQAAAADAAAAAAAAAAAAAAAEAAAAAwAAAAAAAAAAAAAQcBAf9SAAwAAAABAAAEBAAB/1wABEBA/2QAJQABQ3JlYXRlZCBieSBPcGVuSlBFRyB2ZXJzaW9uIDIuNS40/5AACgAAAAABKwAB/5PPt0ZAFABcr/rx7Upj9XYdH/2zw/l2v98BNAAAAAABhIS7hlAAYSEvBJsAAMJCXgC0AAGEhLwBaAADCQl4AtAABhIS8AWgAAwkJeALQAAYSEvAFoAAMJCXgC0AAGEhLwBaAADCQl4AtAABhIS8AWgAAwkJeALQAAYSEvAFoAAMJCXgC0AAGEhL/oBKAAAAAMJCX/6lJAAAAAAAAMJCX/8sPgAAAAAAAADCQl/xzRAAAAAGEhLuvWABhIS8EmwAAwkJeALQAAYSEvAFoAAMJCXgC0AAGEhLwBaAADCQl4AtAABhIS8AWgAAwkJeALQAAYSEvAFoAAMJCXgC0AAGEhLwBaAADCQl4AtAABhIS8AWgAAwkJeALQAAYSEv/3//2Q==",
+        "written": "AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAAMAAAAEAAAQcHAAAAAAAPY29scgEAAAAAABEAAAGqanAyY/9P/1EAKQAAAAAAQAAAADAAAAAAAAAAAAAAAEAAAAAwAAAAAAAAAAAAAQcBAf9SAAwAAAABAAAEBAAB/1wABEBA/2QAJQABQ3JlYXRlZCBieSBPcGVuSlBFRyB2ZXJzaW9uIDIuNS40/5AACgAAAAABOAAB/5PPt0mAFABcr/rx7Upj9XYdH/2zw/l2v98BNAAAAAABhIS7hlAAYSEvBJsAAMJCXgC0AAGEhLwBaAADCQl4AtAABhIS8AWgAAwkJeALQAAYSEvAFoAAMJCXgC0AAGEhLwBaAADCQl4AtAABhIS8AWgAAwkJeALQAAYSEvAFoAAMJCXgC0AAGEhL/oBKAAAAAMJCX/6lJAAAAAAAAMJCX/8MiAAAAiyugRFiJAm1FdAm/yIEAAAAAAwkJf8OqwAAAAAwkJd16wAMJCXgk2AAGEhLwBaAADCQl4AtAABhIS8AWgAAwkJeALQAAYSEvAFoAAMJCXgC0AAGEhLwBaAADCQl4AtAABhIS8AWgAAwkJeALQAAYSEvAFoAAMJCXgC0AAGEhLwBaAADCQl//9k=",
+    }
+    for name, coded in edges.items():
+        # eight of its 64 columns lie to the right of the page
+        m = page_doc(f"q 480 0 0 360 192 300 cm /P Do Q BT /H 11 Tf 72 200 Td (Paid by {A[0]}) Tj ET", resources="/XObject<</P {p}>>")
+        m.add("p", "<</Type/XObject/Subtype/Image/Width 64/Height 48/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/JPXDecode>>", base64.b64decode(coded)).write("edge.pdf")
+        redact(f"hidden edge: {name}", "edge.pdf", "edge.out.pdf", "--text", A[0])
+        out = (WORK / "edge.out.pdf").read_bytes()
+        check(f"hidden edge: {name}", (b"JPXDecode" in out) == (name == "plain") and base64.b64decode(coded)[-60:-4] not in (out if name == "written" else b""), len(out))
+
+
+def test_names_of_a_line():
+    """Of a line with several names each is told by itself when it is nowhere, by the list and by the finds; and other ways to write one name are not told."""
+    page_doc("BT /H 11 Tf 72 700 Td (Signed by Zorina Quelbeth today) Tj 0 -20 Td (Vexmoor, Quillon A. came) Tj ET").write("one.pdf")
+    for what, given, left in (("one is there", "Zorina Quelbeth; Ottokar Zzwim", [2]), ("the first is not", "Ottokar Zzwim; Zorina Quelbeth", [1]), ("one of three", "Zorina Quelbeth; Ottokar Zzwim; Anselm Orrvik", [2, 3]), ("both are there", "Zorina Quelbeth; Quillon Vexmoor", []),
+                              ("a nickname", 'Quillon "Quill" Vexmoor', []), ("one name", "Zorina Quelbeth", [])):
+        both_ways(f"names of a line, {what}", [given], ("Quelbeth",) if "Quelbeth" in given else ("Vexmoor",), words=b"another name of the same line" if left else b"")
+        for way in (("--text-file", "one.txt"), ("--from", "one.json")):
+            r = redact(f"names of a line, {what}", "one.pdf", "one.out.pdf", *way, "--json")
+            got = [e for e in json.loads(r.stdout)["look"] if e["why"] == "missing"]
+            check(f"names of a line, {what}: look", [(e["texts"], e["names"], e["count"]) for e in got] == ([([1], left, len(left))] if left else []), got)
+    r = redact("names of a line, none is there", "one.pdf", "one.out.pdf", "--text", "Ottokar Zzwim; Anselm Orrvik", "--json")
+    check("names of a line, none is there", ["names" in e for e in json.loads(r.stdout)["look"] if e["why"] == "missing"] == [False], r.stdout)
+
+
+def test_one_picture_on_many_pages():
+    """A picture that loses pixels on one page and keeps them on others: all of these are named, and it is an error, which makes the status 6."""
+    m = Maker()
+    m.add("root", "<</Type/Catalog/Pages {tree}>>").add("tree", "<</Type/Pages/Count 5/Kids[" + "".join(f"{{p{k}}}" for k in range(1, 6)) + "]>>")
+    m.add("content", "<<>>", b"q 300 0 0 300 72 300 cm /P Do Q").add("other", "<<>>", b"72 300 9 9 re f").add("p", "<</Type/XObject/Subtype/Image/Width 30/Height 30/ColorSpace/DeviceGray/BitsPerComponent 8>>", bytes(range(200, 230)) * 30)
+    for k in range(1, 6):
+        m.add(f"p{k}", f"<</Type/Page/Parent {{tree}}/MediaBox[0 0 612 792]/Contents {{{'other' if k == 1 else 'content'}}}/Resources<</XObject<</P {{p}}>>>>>>")
+    m.write("many.pdf")
+    r = redact("one picture on many pages", "many.pdf", "many.out.pdf", "--area", "3:100,250,200,300", "--json", status=6)
+    got = [(e["kind"], e["page"]) for e in json.loads(r.stdout)["look"] if e["why"] == "picture_kept"]
+    check("one picture on many pages", got == [("error", 2), ("error", 4), ("error", 5)], r.stdout)
+
+
+def test_seen_by_a_person_only():
+    """Pictures in patterns and on layers that are off are counted by `inspect`; hardly any text and much that is drawn small is a note, on a page with text it is none."""
+    picture = "<</Type/XObject/Subtype/Image/Width 30/Height 30/ColorSpace/DeviceGray/BitsPerComponent 8>>"
+    for what, content, resources, catalog in (("a pattern", "/Pattern cs /T scn 72 300 200 200 re f", "/Pattern<</T {t}>>", ""), ("a layer that is off", "/OC /L BDC q 200 0 0 200 72 300 cm /P Do Q EMC", "/XObject<</P {p}>>/Properties<</L {l}>>", "/OCProperties<</OCGs[{l}]/D<</OFF[{l}]>>>>"),
+                                             ("the page", "q 200 0 0 200 72 300 cm /P Do Q", "/XObject<</P {p}>>", "")):
+        m = page_doc(content, resources=resources, catalog=catalog)
+        m.add("p", picture, bytes(900)).add("l", "<</Type/OCG/Name(One)>>").add("t", "<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 200 200]/XStep 200/YStep 200/Resources<</XObject<</P {p}>>>>>>", b"q 200 0 0 200 0 0 cm /P Do Q").write("seen.pdf")
+        page = json.loads(run("inspect", "seen.pdf", "--json").stdout)["pages"][0]
+        check(f"inspect counts: {what}", (page["images"], page["images_not_counted"]) == ((1, 0) if what == "the page" else (0, 1)), page)
+    dots = " ".join(f"{100 + 5 * (k % 40)} {600 - 9 * (k // 40)} 3 3 re f" for k in range(900) if k % 7)
+    for what, text, told in (("alone", "", True), ("beside text", "BT /H 9 Tf 72 200 Td " + "".join(f"({RUNNING[k % 3]}) Tj 0 -12 Td " for k in range(6)) + "ET ", False)):
+        page_doc(text + dots).write("dots.pdf")
+        r = redact(f"small shapes {what}", "dots.pdf", "dots.out.pdf", "--text", A[0])
+        listed = run("pii", "dots.pdf")
+        check(f"small shapes {what}", (b"small shapes" in r.stderr, b"small shapes" in listed.stderr) == (told, told), (r.stderr, listed.stderr))
+
+
+def test_samples_like_letters():
+    """A picture whose first rows have the shade of a letter is no text: no word is read in it by chance, but a run of letters that says a removed text is found."""
+    rnd = random.Random(3)
+    noise = bytes(rnd.choice(b"\x05\x80\xc0 abk") for _ in range(120_000))
+    for name, samples, status in (("by chance", b"7" * 4000 + noise + b" kkab " + noise, 0), ("a text", b"7" * 4000 + b"\x80" * 1000 + b"signed by Quillon Vexmoor on that day" + b"\x80" * 963, 4)):
+        width = 1000
+        samples = samples[:len(samples) // width * width]
+        m = page_doc(f"q 200 0 0 200 72 300 cm /P Do Q BT /H 11 Tf 72 200 Td (Paid by {A[0]}) Tj ET", resources="/XObject<</P {p}>>")
+        m.add("p", f"<</Type/XObject/Subtype/Image/Width {width}/Height {len(samples) // width}/ColorSpace/DeviceGray/BitsPerComponent 8>>", samples).write("shade.pdf")
+        given = ("--text", "kkab") if status == 0 else ("--text", "Quillon Vexmoor")
+        redact(f"samples like letters: {name}", "shade.pdf", "shade.out.pdf", *given, status=status)
+
+
+def test_text_as_samples():
+    """A picture whose samples are written as the text of a page is refused like one, however its strings are written."""
+    octal = "".join(f"\\{ord(c):03o}" for c in "Quillon Vexmoor")
+    ways = ["(Quillon Vexmoor) Tj", "(Quillon\\040Vexmoor) Tj", f"({octal}) Tj", "[(Quil)-10(lon Ve)5(xmoor)]TJ", "[(Quillon)-250(Vexmoor)]TJ", "<" + " ".join(f"{ord(c):02x}" for c in "Quillon Vexmoor") + "> Tj", "(Quillon) Tj 9 0 Td (Vexmoor) Tj", "(Quil\\\nlon Vexmoor) Tj", "(roomxeV nolliuQ) Tj", "/Quillon#20Vexmoor gs"]
+    for way in ways:
+        for head in (b"BT /F 11 Tf 72 700 Td\n", b"7" * 4000 + b"\x80" * 500):
+            samples = (head + way.encode() + b"\nET\n" + (b"0 0 m 9 9 l S\n" * 2000 if head[:1] == b"B" else b"\x80" * 30000))[:20000]
+            m = page_doc("q 200 0 0 100 72 400 cm /P Do Q BT /H 11 Tf 72 700 Td (Paid by Quillon Vexmoor) Tj ET", resources="/XObject<</P {p}>>")
+            m.add("p", "<</Type/XObject/Subtype/Image/Width 200/Height 100/ColorSpace/DeviceGray/BitsPerComponent 8>>", samples).write("said.pdf")
+            r = run("redact", "said.pdf", "-o", "said.out.pdf", "--force", "--text", "Quillon Vexmoor")
+            check(f"text as samples: {way}", r.returncode == 4, (head[:9], r.returncode, r.stderr))
+
+
+def test_places_to_look_at():
+    """What a person has to look at is there as data: page, part of the file, line of the list and box, with a reason that the reference names."""
+    m = page_doc("BT /H 12 Tf 72 700 Td (Paid by Jane Roe today.) Tj 0 -60 Td (Then Roe came back.) Tj 0 -60 Td (Mark Hill and Jane Q. Roe) Tj ET", catalog="/Outlines {marks}")
+    m.add("marks", "<</Type/Outlines/First {one}/Last {one}/Count 1>>").add("one", "<</Title(The Roe case)/Parent {marks}/Dest[{page}/Fit]>>")
+    m.write("look.pdf")
+    r = redact("look", "look.pdf", "look.out.pdf", "--text", "Nobody Here", "--text", "Jane Roe", "--json", status=6)
+    got = json.loads(r.stdout)
+    look = got["look"]
+    alone = [e for e in look if e["why"] == "alone"]
+    check("look: a surname on the page", [(e["page"], e["in"], e["texts"], e["count"], e["kind"], e["code"]) for e in alone if e["page"]] == [(1, "page", [2], 1, "error", "unsupported_feature")], look)
+    boxes = [b for e in alone for b in e.get("boxes", [])]
+    word = next(w for w in json.loads(run("words", "look.pdf", "--json").stdout)["pages"][0]["words"] if w["text"] == "Roe" and w["top"] > 130)
+    check("look: its box", len(boxes) == 1 and all(abs(a - b) < 1.5 for a, b in zip(boxes[0], (word["x0"], word["top"], word["x1"], word["bottom"]))), (boxes, word))
+    check("look: a bookmark", [(e["page"], e["in"], e["texts"]) for e in alone if e["page"] is None] == [(None, "bookmark", [2])], look)
+    check("look: a line that is nowhere", [e["texts"] for e in look if e["why"] == "missing"] == [[1]], look)
+    check("look: errors first", [e["kind"] for e in look] == sorted(e["kind"] for e in look), look)
+    said = "\n".join(got["notes"])
+    check("look: its sentences are those of the notes", all(e["text"] in said for e in look), look)
+    check("look: no value", not any(v in json.dumps(look) for v in ("Roe", "Jane", "Nobody")), look)
+    # every reason of the program is one that the reference names
+    root = pathlib.Path(ROOT)
+    code = (root / "src/redact_run.blood").read_text()
+    ways = {"other"} | set(re.findall(r'look_(?:at|on|beside|boxes|covers)\("(\w+)"', code)) | set(re.findall(r'"(\w+)"', re.search(r"DOUBT_NAMES[^\n]*", (root / "src/pii_listed.blood").read_text())[0]))
+    text = (root / "docs/reference.md").read_text()
+    table = text[text.index("| `why` | What a person"):].split("\n\n")[0]
+    named = {w for row in table.splitlines()[2:] for w in re.findall(r"`(\w+)`", row.split("|")[1])}
+    check("look: reasons as in the reference", ways == named, ways ^ named)
+    # nothing to look at
+    paper([(72, 700, 12, "Paid by Jane Roe today.")], name="look.pdf")
+    r = redact("look: nothing", "look.pdf", "look.out.pdf", "--text", "Jane Roe", "--json")
+    check("look: nothing", json.loads(r.stdout)["look"] == [], r.stdout)
 
 
 def test_limits():
@@ -2419,6 +2618,15 @@ def test_headings():
         r = redact(f"headings: {name}", "head.pdf", "head.out.pdf", *(args or ("--text-file", "head.txt")))
         left = run("text", "head.out.pdf").stdout.decode()
         check(f"headings: {name}", ("Client" not in left) == gone and (b"heading of the list" in r.stderr) != gone, (left, r.stderr))
+    # a list that a program wrote has none, and says so
+    paper([(72, 700, 11, "The Client Name is on file 7."), (72, 670, 11, "Quillon Vexmoor came.")], name="heads.pdf")
+    (WORK / "heads.txt").write_text("Client Name\nQuillon Vexmoor\n")
+    for way in ((), ("--no-heading",)):
+        r = redact("headings: said by an option", "heads.pdf", "heads.out.pdf", "--text-file", "heads.txt", *way)
+        left = run("text", "heads.out.pdf").stdout.decode()
+        listed = run("pii", "heads.pdf", "--text-file", "heads.txt", "--types", "iban", *way)
+        check("headings: said by an option", "Vexmoor" not in left and all((v == bool(way)) for v in ("Client Name" not in left, b"heading of the list" not in r.stderr, b"heading of the list" not in listed.stderr)), (way, left, r.stderr, listed.stderr))
+    check("headings: the option alone", run("redact", "heads.pdf", "--text", "Vexmoor", "--no-heading", "-o", "heads.out.pdf").returncode == 2 and run("pii", "heads.pdf", "--no-heading").returncode == 2)
 
 
 def test_halves():
@@ -2481,11 +2689,11 @@ def test_common_words():
     left = run("text", "common.out.pdf").stdout.decode()
     check("strings within words", "filing separately" in left and "Status" not in left, left)
     # the same on a page that is turned, where the text runs up
-    turned = f"q 0 1 -1 0 700 0 cm BT /H 11 Tf 72 300 Td (A list of handgun permits since the per) Tj (mit check is done) Tj ET BT /H 11 Tf 72 200 Td (Permit Handgun) Tj ET Q"
+    turned = f"q 0 1 -1 0 700 0 cm BT /H 11 Tf 72 300 Td (A list of handgun permits since the per) Tj (mit check is done) Tj ET BT /H 11 Tf 72 200 Td (Handgun Permit) Tj ET Q"
     page_doc(turned, more="/Rotate 90").write("common.pdf")
     redact("turned page", "common.pdf", "common.out.pdf", "--text", "handgun permit")
     left = run("text", "common.out.pdf").stdout.decode()
-    check("turned page", "handgun permits since" in left and "Permit Handgun" not in left, left)
+    check("turned page", "handgun permits since" in left and "Handgun Permit" not in left, left)
     lines = ["Section 1103 says so.  The rest of it is on the next page.", "may, subject to the bankruptcy court's word, employ others.", "Section 330 says so.  Others do not.", "It is asked for in Bankruptcy Code 1103."]
     page_doc("".join(f"BT /H 11 Tf 72 {700 - 14 * i} Td ({t}) Tj ET " for i, t in enumerate(lines))).write("common.pdf")
     redact("a common beginning", "common.pdf", "common.out.pdf", "--text", "Bankruptcy Code")
@@ -2691,7 +2899,7 @@ def test_cut_cells():
     """A cell that is too narrow shows the beginning of a text: most of one goes, little of one is told, and a shorter name that stands by itself stays."""
     def page(*texts):
         page_doc("".join(f"BT /H 11 Tf {x} 700 Td ({t}) Tj ET " for x, t in texts)).write("cut.pdf")
-    page((72, "Maximilian Feather"), (180, "male"), (300, "987-65-43"), (400, "Dayton"))
+    page((72, "Maximilian Featherst"), (190, "male"), (300, "987-65-43"), (400, "Dayton"))
     r = redact("cut cells", "cut.pdf", "cut.out.pdf", "--text", "Maximilian Featherston", "--text", B[1])
     left = run("text", "cut.out.pdf").stdout.decode().split()
     check("cut cells", left == ["male", "Dayton"], (left, r.stderr))
@@ -2729,6 +2937,57 @@ def test_cut_cells():
     page((72, "consult"), (180, "male"), (300, "a consultant"))
     r = redact("cut: another word", "cut.pdf", "cut.out.pdf", "--text", "consultant")
     check("cut: another word", run("text", "cut.out.pdf").stdout.decode().split()[:2] == ["consult", "male"] and b"cut off" not in r.stderr, r.stderr)
+
+
+def test_lines_with_a_month():
+    """Mar, May and June are first names and months: beside a name on a line a day is a day, and the name goes."""
+    paper([(72, 700, 11, "Then Mary Wendmark came."), (72, 660, 11, "It was on May 2, 2018 there.")])
+    for line in ("Mary Wendmark, May 2, 2018", "Mary Wendmark\tMay 2, 2018", "Mary Wendmark. May 2, 2018", "Mary Wendmark May 2, 2018", "Wendmark, Mary, May 2, 2018", "Mary Wendmark, May 2, 2018 44172209"):
+        (WORK / "line.txt").write_text(line + "\n")
+        redact(f"a month in a line: {line!r}", "one.pdf", "one.out.pdf", "--text-file", "line.txt")
+        left = run("text", "one.out.pdf").stdout.decode()
+        check(f"a month in a line: {line!r}, text", "Wendmark" not in left and "2018" not in left, left)
+
+
+def test_holes_of_the_net():
+    """The net asks for the words of a line whatever else of it was found, and a number of six figures counts in every line."""
+    for given, text, what, status in (("Vexmoor Q 44172209", "Quillon Vexmoor has 44172209", "Quillon Vexmoor", 6), ("Vexmoor/Quillon", "Quillon Vexmoor came", "Quillon Vexmoor", 6), ("Vexmoor (Quillon)", "Quillon Vexmoor came", "Quillon Vexmoor", 6), ("Quillon Vexmoor's chart", "Quillon Vexmoor came", "", 0),
+                                      ("chart 44172209", "the number 44172209 there", "", 0), ("MRN 44172209", "the number 44172209 there", "", 0), ("D. R. Harbor 69686130", "D. R. Harbor came", "", 0), ("para realizar este", "al volver a realizar este paso", "realizar este", 6)):
+        paper([(72, 700, 11, text)])
+        redact(f"holes of the net: {given}", "one.pdf", "one.out.pdf", "--text", given, status=status)
+        left = run("text", "one.out.pdf").stdout.decode()
+        check(f"holes of the net: {given}, text", what in left if what else not set(re.findall(r"\w{6,}", given)) & set(re.findall(r"\w{6,}", left)), left)
+    for given, text in (("03/14/1961", "see v3.14.1961 there"), ("03/14/1961", "see version 3.14.1961 there"), ("03/14/1961", "on 14 March 61 men came"), ("04/15/2013", "see Title 4-15-13 of the Code")):
+        paper([(72, 700, 11, text)])
+        both_ways(f"no days: {text}", [given], (), (text,), 6, b"as figures that can be something else")
+    # two sections below each other
+    page_doc("BT /H 11 Tf 72 700 Td (\\247 55-8-12) Tj 0 -14 Td (\\247 45-38-22) Tj ET").write("one.pdf")
+    r = run("redact", "one.pdf", "-o", "one.out.pdf", "--force", "--text", "Mary Okafor, 1/2/45")
+    check("two sections", r.returncode in (0, 6) and "55-8-12" in run("text", "one.out.pdf").stdout.decode() and "45-38-22" in run("text", "one.out.pdf").stdout.decode(), run("text", "one.out.pdf").stdout)
+
+
+def test_shorter_names():
+    """`Ana Mart\u00edn` is not Ana Mart\u00ednez: with a string for each word and no blanks in the file, in a line, at its end and in a cell. What is really cut off goes."""
+    def draw(text):
+        ops, y = [], 700
+        for line in text.split("^"):
+            x = 72
+            for word in re.split("([ ~])", line):
+                if word and word not in " ~":
+                    ops.append((x, y, 11, word))
+                    x += helvetica(word.replace("\u00ed", "i").replace("\u00f3", "o"), 11)
+                elif word:
+                    x += 3.1
+            y -= 14
+        page_doc("".join(f"BT /H {z} Tf {x:.2f} {y} Td <{t.encode('cp1252').hex()}> Tj ET " for x, y, z, t in [*ops, (72, 500, 11, "The end")])).write("one.pdf")
+    for given, text, what, status, stays in (
+        ("Ana Mart\u00ednez", "Ana Mart\u00edn~pag\u00f3 la renta", "Mart\u00edn", 0, True), ("Ana Mart\u00ednez", "vino Ana Mart\u00edn^Pag\u00f3 la renta", "Mart\u00edn", 6, True), ("Ana Mart\u00ednez", "Ana Mart\u00edn~~~~~44", "Mart\u00edn", 6, True), ("Ana Mart\u00ednez", "Ana Mart\u00ednez~pag\u00f3", "Mart", 0, False),
+        ("Will Robertson", "Will Roberts~paid the rent", "Roberts", 0, True), ("Will Robertson", "and Will Roberts^Paid the rent", "Roberts", 6, True), ("Peter Johnson", "Peter Johns~came", "Johns", 0, True), ("Anna Leeds", "Anna Lee~came", "Lee", 0, True), ("December 31, 2018", "On December 3~he came", "December 3", 0, True),
+        ("December 31, 2018", "It was December 3^he came", "December 3", 0, True), ("Maximilian Featherston", "Maximilian Feathe~~~~~male", "Feathe", 0, False), ("Quillon Vexmoor", "Quillon Vexmo~~~~~44", "Vexmo", 0, False), ("Quillon Vexmoor", "Quillon Vexmo~Brisa Tal", "Vexmo", 0, False),
+    ):
+        draw(text)
+        redact(f"shorter names: {text!a}", "one.pdf", "one.out.pdf", "--text", given, status=status)
+        check(f"shorter names: {text!a}, text", (what in run("text", "one.out.pdf").stdout.decode()) == stays, run("text", "one.out.pdf").stdout)
 
 
 def test_hanging_signs():
@@ -2991,6 +3250,53 @@ def test_signs():
     page_doc("BT /H 12 Tf 72 700 Td (Soc. Sec. #) Tj 0 -20 Td (123-45-6789) Tj ET").write("label.pdf")
     redact("signs: a label", "label.pdf", "label.out.pdf", "--text", A[1])
     check("signs: that of a label stays", "Soc. Sec. #" in run("text", "label.out.pdf").stdout.decode())
+
+
+def test_other_writings():
+    """What the list has in one writing goes from a paper that has it in another, or is told; and what is something else stays."""
+    cases = (("1,250.00", ["$1,250", "1,250", "USD 1,250", "1250 USD", "$1250", "1,250.-", "1.250,00", "1 250,00", "1 250 EUR", "1'250.00", "$1,250."], ["11,250.00", "1,250.50", "1,250,000", "A1250", "555-1250", "12-1250-7"], ["1250", "1.250", "1250-1300", "1250.0"]),
+             ("$1,250", ["1,250.00", "USD 1250.00", "1.250,00"], ["$12.50", "$1,250.75"], []),
+             ("1.250,00 €", ["1250 €", "1.250", "$1,250.00"], ["1.250,50", "250 €"], ["1,250"]),
+             ("USD 1,250.75", ["$1,250.75", "1.250,75 EUR"], ["$1,250.00", "1250"], []),
+             ("$50.00", ["$50", "50.00", "50 USD"], ["50", "50%", "$50.50", "50 $60"], []),
+             ("1250", ["1250"], ["$1,250.00"], []),
+             ("MRN 44-17-22", ["441722", "44 17 22", "MRN: 441722"], ["44-17-23", "44-17"], []),
+             ("0044172", ["44172"], ["0144172"], []),
+             ("44172", ["0044172"], ["1044172"], []),
+             ("24-cv-01234", ["24-CV-1234", "2024-cv-01234", "1:24-cv-01234"], ["23-cv-01234", "24-cr-01234"], []),
+             ("2024-cv-1234", ["24-cv-01234"], ["2023-cv-1234"], []),
+             ("12 Harbor Street", ["12 Harbor St.", "12 HARBOR ST"], ["14 Gull St."], []),
+             ("44 Vexmoor Blvd., Apt 4", ["44 Vexmoor Boulevard, Apartment 4"], ["44 Gull Boulevard"], []),
+             ("44 N Talmoor Dr, Ste. 7", ["44 North Talmoor Drive, Suite 7"], ["Dr. Miller"], []),
+             ("Quillon Vexmoor, 12 Harbor Street, Talmoor", ["12 Harbor St., Talmoor"], ["14 Gull St."], []),
+             ("Harborstraße 12", ["Harborstr. 12"], ["Gullstr. 12"], []),
+             ("C/ Quillon 12", ["Calle Quillon 12"], ["Calle Gull 14"], []),
+             ("P.O. Box 4417", ["POB 4417", "PO Box 4417"], ["Box 4418"], []),
+             ("St. Peter", ["St. Peter"], ["Street Pete"], []),
+             ("quillon@example.org", ["quillon(at)example.org", "quillon [at] example [dot] org"], ["gull(at)example.org"], []),
+             ("https://www.example.org/quillon", ["example.org/quillon", "www.example.org/quillon"], ["example.org/gull"], []),
+             ("example.org/quillon", ["https://www.example.org/quillon"], ["https://www.example.org/gull"], []))
+    for given, gone, stays, told in cases:
+        for some, status in ((gone + stays, 0), (told, 6)):
+            if not some:
+                continue
+            paper([(72, 740 - 30 * i, 11, "see: " + t + " , here") for i, t in enumerate(some)], name="ways.pdf")
+            r = redact(f"other writings: {given}", "ways.pdf", "ways.out.pdf", "--text", given, status=status)
+            left = [t.removeprefix("see: ").removesuffix(" , here") for t in run("text", "ways.out.pdf").stdout.decode().splitlines() if t.strip()]
+            for t in some:
+                check(f"other writings: {given} and {t}", (t in left) == (t not in gone), left)
+            if told:
+                check(f"other writings: {given}, what is said", status == 0 or b"1 amount to remove can still stand" in r.stderr, r.stderr)
+    # a naught in the cell before a number is no zero in front of it
+    paper([(72, 700 - 20 * k, 11, t) for k, t in enumerate(("0", "44172 Cr."))] + [(300, 700, 11, "0"), (310, 700, 11, "44172"), (400, 700, 11, "0 44172 Cr.")])
+    redact("other writings: a naught beside it", "one.pdf", "one.out.pdf", "--text", "44172")
+    left = run("text", "one.out.pdf").stdout.decode()
+    check("other writings: a naught beside it, text", "44172" not in left and left.split().count("0") == 3, left)
+    # the sign that stays makes no amount of the next number
+    paper([(72, 700, 11, "Paid $6.00 6 May, and $1,250 1300 there")])
+    redact("other writings: a sign that stays", "one.pdf", "one.out.pdf", "--text", "6.00", "--text", "1,250.00")
+    left = run("text", "one.out.pdf").stdout.decode()
+    check("other writings: a sign that stays, text", "6 May" in left and "1300" in left and "1,250" not in left and "6.00" not in left, left)
 
 
 def test_dates():

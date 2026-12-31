@@ -181,7 +181,7 @@ priv fn margin_of(mut doc: Document, object: u32) -> f64 {
 /// A picture of the file as one drawing of it leaves it; 0 when nothing is left. `holes` lose their pixels.
 pub fn Redactor.picture(mut r: Redactor, mut doc: Document, object: u32, resources: u32, holes: Vec<Hole>, again: bool) -> u32 {
     if holes.len() == 0 && r.pictures.lookup(object) is .Some(known) {
-        r.kept_pictures.insert(object, r.page)
+        r.keep_picture(object)
         return known
     }
     // one that loses something in one place and keeps it in another is told
@@ -190,7 +190,7 @@ pub fn Redactor.picture(mut r: Redactor, mut doc: Document, object: u32, resourc
             r.cut_pictures.insert(object, r.page)
         }
     } else {
-        r.kept_pictures.insert(object, r.page)
+        r.keep_picture(object)
     }
     let raw: Vec<u8> = if doc.objs.stream_data(object) is .Some(info) { doc.raw_stream(object, info) } else { [] }
     let number: u32 = 0
@@ -221,13 +221,16 @@ pub fn Redactor.picture(mut r: Redactor, mut doc: Document, object: u32, resourc
             all.push(u)
         }
         let (gone, changed) = (r.pictures_gone, r.pictures_changed)
+        r.only_unseen = holes.len() == 0
+        r.left_plain = false
         number = r.make_picture_object(mut doc, object, raw, resources, all)
+        r.only_unseen = false
         r.pictures_changed = if holes.len() == 0 { changed } else { r.pictures_changed }
         if number == 0 {
             r.pictures_gone = gone
             r.pictures_untrimmed += 1
             number = r.make_picture_object(mut doc, object, raw, resources, holes)
-        } else {
+        } else if !r.left_plain {
             // what an area took is no news
             let more = for u in unseen {
                 let b = box_of_corners(u.corners)
@@ -259,6 +262,15 @@ priv fn box_of_corners(p: [Point; 4]) -> Box4 {
     Box4 { x0: min4(p[0].x, p[1].x, p[2].x, p[3].x), y0: min4(p[0].y, p[1].y, p[2].y, p[3].y), x1: max4(p[0].x, p[1].x, p[2].x, p[3].x), y1: max4(p[0].y, p[1].y, p[2].y, p[3].y) }
 }
 
+/// Notes that a page has a picture as it was.
+priv fn Redactor.keep_picture(mut r: Redactor, object: u32) {
+    let list = r.kept_pictures.remove(object) ?? []
+    if list.len() == 0 || list[list.len() - 1] != r.page {
+        list.push(r.page)
+    }
+    r.kept_pictures.insert(object, list)
+}
+
 /// The object for a picture with the entries of `dict` and the data `raw`.
 @inline(never)
 pub fn Redactor.make_picture_object(mut r: Redactor, mut doc: Document, dict: u32, raw: Vec<u8>, resources: u32, holes: Vec<Hole>) -> u32 {
@@ -272,6 +284,73 @@ pub fn Redactor.make_picture_object(mut r: Redactor, mut doc: Document, dict: u3
         r.pictures_changed += 1
     }
     r.add_stream_once(entries, data.view_of(), true)
+}
+
+/// A picture as it was packed: its width, height, parts and bits, the entries for that, and the data. Without sizes it stays as it is in the file.
+pub struct MadePicture {
+    holes: Vec<Hole>
+    sizes: Option<(u64, u64, u64, u64)>
+    entries: Vec<u8>
+    data: Vec<u8>
+}
+
+/// So much of them is kept for the next writing; the others are made again.
+const MOST_MADE_BYTES: u64 = 200_000_000
+
+priv fn same_holes(a: Vec<Hole>, b: Vec<Hole>) -> bool {
+    a.len() == b.len() && (for k in 0..a.len() {
+        let other = a[k].tight != b[k].tight
+        for i in 0u64..4 {
+            other = other || a[k].corners[i].x != b[k].corners[i].x || a[k].corners[i].y != b[k].corners[i].y
+        }
+        if other {
+            break false
+        }
+    } else {
+        true
+    })
+}
+
+/// Whether all that each of the holes covers is of exactly one colour, so that nothing can be hidden there: two shades that look the same can be a text.
+@inline(never)
+priv fn Samples.is_plain_in(s: Samples, holes: Vec<Hole>) -> bool {
+    if s.bits != 8 || s.parts > 4 || s.cut || s.data.len() < s.width * s.height * s.parts {
+        return false
+    }
+    for hole in holes {
+        let low: [u32; 4] = [255; 4]
+        let high: [u32; 4] = [0; 4]
+        for y in 0..s.height {
+            let .Some((x0, x1)) = hole_span(hole, s.width, s.height, y.to_f64(), (y + 1).to_f64()) else { continue }
+            let from = std.num.min(std.f64.max(x0, 0.0).to_u64(), s.width)
+            let to = std.num.min(std.f64.max(std.f64.ceil(x1), 0.0).to_u64(), s.width)
+            for i in from * s.parts..to * s.parts {
+                let v = s.data[y * s.width * s.parts + i].to_u32()
+                let k = i % s.parts
+                low[k] = std.num.min(low[k], v)
+                high[k] = std.num.max(high[k], v)
+            }
+            for k in 0..s.parts {
+                if high[k] > low[k] {
+                    return false
+                }
+            }
+        }
+    }
+    true
+}
+
+priv fn made_key(dict: u32, raw: [u8], holes: Vec<Hole>, depth: u64) -> u64 {
+    let key = std.hash.xxh64(raw, dict.to_u64() << 1 | depth)
+    for h in holes {
+        key = key.wrapping_mul(if h.tight { 5 } else { 3 })
+        for p in h.corners {
+            for v in [p.x, p.y] {
+                key = (key ^ (if std.f64.is_finite(v) { (std.f64.clamp(v, -1000000.0, 1000000.0) + 1000000.0) * 1000000.0 } else { 0.0 }).to_u64()).wrapping_mul(0x100000001b3)
+            }
+        }
+    }
+    key
 }
 
 /// The dictionary and data of a picture. `depth` is 1 for a mask. False when it cannot be read as far as is needed.
@@ -307,9 +386,13 @@ priv fn Redactor.picture_parts(mut r: Redactor, mut doc: Document, dict: u32, ra
     }
     // what a mask makes transparent is seen by nobody
     let stencil = doc.objs.boolean(doc.get(dict, "ImageMask")) ?? false
-    let alpha: Option<Alpha> = if depth == 0 && !stencil { alpha_of_picture(mut doc, dict) } else { .None }
-    if alpha is .Some(_) && !hides_samples(mut doc, dict, alpha) {
-        alpha = .None
+    let alpha: Option<Alpha> = if depth == 0 && !stencil && (r.hiding_masks.lookup(dict) ?? true) { alpha_of_picture(mut doc, dict) } else { .None }
+    if alpha is .Some(_) {
+        let hides = r.hiding_masks.lookup(dict) ?? hides_samples(mut doc, dict, alpha)
+        r.hiding_masks.insert(dict, hides)
+        if !hides {
+            alpha = .None
+        }
     }
     let keyed = depth == 0 && name != "DCTDecode" && doc.objs.kind(doc.get(dict, "Mask")) == .Array
     let whole = holes.len() == 0 && alpha is .None && !keyed && !(name == "JPXDecode" && (doc.get_int(dict, "SMaskInData") ?? 0) > 0)
@@ -352,6 +435,21 @@ priv fn Redactor.picture_parts(mut r: Redactor, mut doc: Document, dict: u32, ra
         }
     }
     // the samples themselves
+    let key = made_key(dict, raw.view_of(), holes, depth)
+    let may_stay = r.only_unseen && depth == 0 && name == "JPXDecode" && n == 1 && !keyed && !larger && alpha is .None && (doc.get_int(dict, "SMaskInData") ?? 0) == 0
+    let before: Option<MadePicture> = if r.made_pictures.lookup(key) is .Some(known) && same_holes(known.holes, holes) { .Some(known) } else { .None }
+    if before is .Some(one) {
+        if one.sizes is .None {
+            return r.leave_plain(mut doc, dict, resources, parms, raw.view_of(), mut entries, mut data)
+        }
+        if !r.picture_entries(mut doc, dict, resources, holes, depth, one.sizes, mut entries) {
+            return false
+        }
+        entries.push_bytes(one.entries)
+        data = one.data.clone()
+        r.note_repacked(name, raw.len(), data.len())
+        return true
+    }
     let made = try recipe_of(mut doc, dict, raw.clone(), resources, 1)
     match move made {
         .Ok(found) => {
@@ -375,6 +473,10 @@ priv fn Redactor.picture_parts(mut r: Redactor, mut doc: Document, dict: u32, ra
                     if larger {
                         samples.cut_to(recipe.width, recipe.height)
                     }
+                    if may_stay && samples.alpha.len() == 0 && samples.is_plain_in(holes) {
+                        r.made_pictures.insert(key, MadePicture { holes: holes.clone(), sizes: .None, entries: [], data: [] })
+                        return r.leave_plain(mut doc, dict, resources, parms, raw.view_of(), mut entries, mut data)
+                    }
                     samples.blank(holes)
                     if samples.alpha.len() == samples.width * samples.height && samples.alpha.len() > 0 && alpha is .None {
                         alpha = .Some(Alpha { width: samples.width, height: samples.height, data: samples.alpha.clone() })
@@ -390,7 +492,8 @@ priv fn Redactor.picture_parts(mut r: Redactor, mut doc: Document, dict: u32, ra
                     if !r.picture_entries(mut doc, dict, resources, holes, depth, .Some((samples.width, samples.height, parts, bits)), mut entries) {
                         return false
                     }
-                    if samples.alpha.len() == samples.width * samples.height && samples.alpha.len() > 0 && doc.objs.lookup(dict, "SMask") == 0 {
+                    let masked = samples.alpha.len() == samples.width * samples.height && samples.alpha.len() > 0 && doc.objs.lookup(dict, "SMask") == 0
+                    if masked {
                         // a JPEG 2000 file said itself how opaque it is
                         let mask = Samples { width: samples.width, height: samples.height, parts: 1, bits: 8, data: std.mem.take(mut samples.alpha) }
                         mask.blank(holes)
@@ -404,13 +507,41 @@ priv fn Redactor.picture_parts(mut r: Redactor, mut doc: Document, dict: u32, ra
                         put(mut entries, "/SMask")
                         put_ref(mut entries, r.add_stream_once(inner, packed.view_of(), true))
                     }
+                    let from = entries.len()
                     data = samples.pack(mut entries)
+                    // one with a mask of its own names an object of this writing
+                    if !masked && r.made_bytes + data.len() < MOST_MADE_BYTES {
+                        r.made_bytes += data.len()
+                        r.made_pictures.insert(key, MadePicture { holes: holes.clone(), sizes: .Some((samples.width, samples.height, parts, bits)), entries: entries.view_of()[from..].to_vec(), data: data.clone() })
+                    }
+                    r.note_repacked(name, raw.len(), data.len())
                     true
                 }
                 .Err(_) => false
             }
         }
         .Err(_) => false
+    }
+}
+
+/// Writes a JPEG 2000 picture as it is: what no page shows of it is all of one colour, and unpacked it would be several times as large.
+priv fn Redactor.leave_plain(mut r: Redactor, mut doc: Document, dict: u32, resources: u32, parms: u32, raw: [u8], mut entries: Vec<u8>, mut data: Vec<u8>) -> bool {
+    data = plain_jpeg2000(raw)
+    if data.len() == 0 || !r.picture_entries(mut doc, dict, resources, [], 0, .None, mut entries) {
+        return false
+    }
+    put(mut entries, "/Filter/JPXDecode")
+    r.filter_entries(mut doc, parms, mut entries)
+    r.left_plain = true
+    true
+}
+
+/// Counts the pictures that had a packing of their own and have another now.
+priv fn Redactor.note_repacked(mut r: Redactor, name: str, before: u64, now: u64) {
+    if name.len() > 0 {
+        r.repacked += 1
+        r.repacked_from += before
+        r.repacked_to += now
     }
 }
 

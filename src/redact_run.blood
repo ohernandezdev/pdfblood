@@ -14,6 +14,164 @@ priv struct RedactOutcome {
     notes: Vec<str> = []
     /// What is said of the new file: kind, code and text, in the order in which it was found.
     told: Vec<(str, str, str)> = []
+    /// The same as data: an entry for each page or part of the file that an error or a warning names.
+    look: Vec<RedactPlace> = []
+    /// For each of `told` whether it has such an entry.
+    placed: Vec<bool> = []
+}
+
+/// A place at which a person has to look. `why` is one of a short list that the reference has, and `text` the sentence that was told.
+priv struct RedactPlace {
+    kind: str
+    code: str
+    why: str
+    text: str
+    /// From 1; none outside the pages.
+    page: Option<u64> = .None
+    inside: str = "page"
+    /// Lines of the list, from 0.
+    texts: Vec<u64> = []
+    /// Of a line with several names those that are meant, from 0.
+    names: Vec<u64> = []
+    boxes: Vec<Box4> = []
+    count: u64 = 0
+}
+
+priv fn kilobytes(n: u64) -> u64 {
+    (n + 500) / 1000
+}
+
+/// Notes where what was told last is.
+@inline(never)
+priv fn RedactOutcome.look_at(mut r: RedactOutcome, why: str, page: u64, inside: str, texts: Vec<u64>, boxes: Vec<Box4>, count: u64) {
+    if r.told.len() == 0 {
+        return
+    }
+    let one = r.told[r.told.len() - 1]
+    let own: Vec<u64> = []
+    for t in texts {
+        if t < OF_FINDS && !own.contains(t) {
+            own.push(t)
+        }
+    }
+    r.placed[r.told.len() - 1] = true
+    r.look.push(RedactPlace { kind: one.0.clone(), code: one.1.clone(), why: why.clone(), text: one.2.clone(), page: if page > 0 { .Some(page) } else { .None }, inside: inside.clone(), texts: own, boxes: boxes.clone(), count: std.num.max(count, boxes.len()) })
+}
+
+/// The same for some pages of which nothing more is known.
+priv fn RedactOutcome.look_on(mut r: RedactOutcome, why: str, pages: Vec<u64>) {
+    for p in pages {
+        r.look_at(why, p, "page", [], [], 0)
+    }
+}
+
+/// The same for the parts of a file beside its pages.
+priv fn RedactOutcome.look_beside(mut r: RedactOutcome, why: str, o: OutsideRest, texts: Vec<u64>, count: u64) {
+    let parts: [str; 4] = ["bookmark", "note", "field", "other"]
+    for k in 0u64..4 {
+        if o.places[k] {
+            r.look_at(why, 0, parts[k], texts, [], count)
+        }
+    }
+}
+
+/// The same for places that have a page, a text and a box: an entry for each page.
+@inline(never)
+priv fn RedactOutcome.look_boxes(mut r: RedactOutcome, why: str, places: Vec<(u64, u32, Box4)>, pages: Vec<u64>, numbers: Vec<u64>) {
+    for page in pages {
+        let texts: Vec<u64> = []
+        let boxes: Vec<Box4> = []
+        for one in places {
+            if one.0 == page {
+                if one.1.to_u64() < numbers.len() {
+                    texts.push(numbers[one.1.to_u64()])
+                }
+                boxes.push(one.2)
+            }
+        }
+        r.look_at(why, page, "page", texts, boxes, boxes.len())
+    }
+}
+
+/// The same for what lies over or under something.
+@inline(never)
+priv fn RedactOutcome.look_covers(mut r: RedactOutcome, why: str, list: Vec<PageCover>) {
+    let pages: Vec<u64> = []
+    for c in list {
+        note_page(mut pages, c.page)
+    }
+    for page in pages {
+        let boxes: Vec<Box4> = []
+        let n: u64 = 0
+        for c in list {
+            if c.page + 1 == page {
+                boxes.push(c.around)
+                n += 1
+            }
+        }
+        r.look_at(why, page, "page", [], boxes, n)
+    }
+}
+
+/// Writes them, errors before warnings.
+@inline(never)
+priv fn RedactOutcome.put_look(mut r: RedactOutcome) {
+    r.out.push_str(",\"look\":[")
+    let sign: str = ""
+    for kind in ["error", "warning"] {
+        for one in r.look.clone() {
+            if one.kind != kind {
+                continue
+            }
+            r.out.push_str(sign)
+            sign = ","
+            r.out.push_str("{\"why\":\"")
+            r.out.push_str(one.why)
+            r.out.push_str("\",\"kind\":\"")
+            r.out.push_str(kind)
+            r.out.push_str("\",\"code\":")
+            if one.code.len() > 0 { json_text(mut r.out, one.code) } else { r.out.push_str("null") }
+            if one.page is .Some(p) { r.number_entry(",\"page\":", p) } else { r.out.push_str(",\"page\":null") }
+            r.out.push_str(",\"in\":\"")
+            r.out.push_str(one.inside)
+            r.out.push_str("\"")
+            if one.texts.len() > 0 {
+                r.out.push_str(",\"texts\":[")
+                for k in 0..one.texts.len() {
+                    r.number_entry(if k > 0 { "," } else { "" }, one.texts[k] + 1)
+                }
+                r.out.push_str("]")
+            }
+            if one.names.len() > 0 {
+                r.out.push_str(",\"names\":[")
+                for k in 0..one.names.len() {
+                    r.number_entry(if k > 0 { "," } else { "" }, one.names[k] + 1)
+                }
+                r.out.push_str("]")
+            }
+            if one.boxes.len() > 0 {
+                r.out.push_str(",\"boxes\":[")
+                for k in 0..std.num.min(one.boxes.len(), 200) {
+                    let b = one.boxes[k]
+                    r.out.push_str(if k > 0 { ",[" } else { "[" })
+                    let sides = [b.x0, b.y0, b.x1, b.y1]
+                    for j in 0u64..4 {
+                        r.out.push_str(if j > 0 { "," } else { "" })
+                        r.out.push_str("${std.f64.round(sides[j] * 100.0) / 100.0}")
+                    }
+                    r.out.push_str("]")
+                }
+                r.out.push_str("]")
+            }
+            if one.count > 0 {
+                r.number_entry(",\"count\":", one.count)
+            }
+            r.out.push_str(",\"text\":")
+            json_text(mut r.out, one.text)
+            r.out.push_str("}")
+        }
+    }
+    r.out.push_str("]")
 }
 
 pub fn Plan.run_redact(p: Plan, o: EditOptions, password: Option<Vec<u8>>) -> u8 needs { Processes, std.sys.Fs, std.sys.Stdio } {
@@ -23,6 +181,11 @@ pub fn Plan.run_redact(p: Plan, o: EditOptions, password: Option<Vec<u8>>) -> u8
     match done {
         .Ok(_) => {
             write_errors(r.err.view_of())
+            if p.place.stdout {
+                // the PDF has the other way out for itself
+                write_errors(r.out.view_of())
+                return r.status
+            }
             // until this is said the new file goes again when the program is ended
             if p.tell(r.out.view_of()) == WRITE_FAILED {
                 std.sys.Stdio.eprintln("pdfblood: error[io_error]: cannot write the output")
@@ -113,7 +276,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     if query.text_file.len() > 0 {
         query.add_lines(read_whole(query.text_file)?.view_of())?
     }
-    let listed = read_list(query.texts, typed, true)
+    let listed = read_list(query.texts, typed, !query.bare_list, true)
     let given: Option<GivenFindings> = .None
     if what.from.len() > 0 {
         given = .Some(read_findings(read_whole(what.from)?.view_of())?)
@@ -124,8 +287,8 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         fail PdfError.new(.Usage, "the list of finds is of another file; make it anew with pii --json")
     }
     if given is .Some(g) && g.cut {
-        r.status = 6
-        message_line(mut r.err, nobody(), "error", code_name(.LimitExceeded), "the list of finds says itself that the search was not complete; some places may be missing: a person has to look")
+        r.tell("error", code_name(.LimitExceeded), "the list of finds says itself that the search was not complete; some places may be missing: a person has to look")
+        r.look_at("finds", 0, "file", [], [], 0)
     }
     let doc = Document.empty()
     open_document(move data, password, pii_rules(Rules.better()), mut doc)?
@@ -138,11 +301,12 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         fail PdfError.new(.InvalidPdf, "no readable pages")
     }
     for w in doc.warnings {
-        message_line(mut r.err, nobody(), "warning", "", w)
+        r.tell("warning", "", w)
+        r.look_at("file", 0, "file", [], [], 0)
     }
     for e in file_problems(doc, tree) {
-        r.status = 6
-        message_line(mut r.err, nobody(), "error", code_name(e.code), e.message)
+        r.tell("error", code_name(e.code), e.message)
+        r.look_at("file", 0, "file", [], [], 0)
     }
     let removal = Removal {}
     for a in what.areas {
@@ -162,6 +326,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     }
     if twins.len() > 0 {
         r.tell("warning", "", "${page_words(twins.view_of())} ${if twins.len() == 1 { "shows" } else { "show" }} the same as a page with an area, and ${if twins.len() == 1 { "keeps" } else { "keep" }} what goes there: give the area for ${if twins.len() == 1 { "it" } else { "them" }} too")
+        r.look_on("same_page", twins)
     }
     let word: str = if what.word.len() > 0 { "[${what.word}]" } else { "[REDACTED]" }
     // the texts that finds stand for go the way of a list, wherever else they stand: who means one place only has --area
@@ -184,6 +349,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     let turned = std.mem.take(mut asked.turned)
     let turned_forms = std.mem.take(mut asked.turned_forms)
     let numbers = std.mem.take(mut asked.numbers)
+    let line_names = std.mem.take(mut asked.names)
     // what rules find and where the texts stand once more are two searches: a text that is a part of a number would take the place of the number
     let searches: Vec<PiiQuery> = []
     for personal in [true, false] {
@@ -224,15 +390,19 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
             fail too_much_work()
         }
         for e in found.problems {
-            r.status = 6
-            message_line(mut r.err, nobody(), "error", code_name(e.code), e.message)
+            r.tell("error", code_name(e.code), e.message)
+            r.look_at("search", 0, "file", [], [], 0)
         }
         if rules {
             notes = look_notes(found)
             // whoever names a profile takes the rules at their word
             if beyond_words(found) is .Some(words) {
-                r.status = 6
-                message_line(mut r.err, nobody(), "error", code_name(.UnsupportedFeature), words)
+                r.tell("error", code_name(.UnsupportedFeature), words)
+                for one in found.look {
+                    if one.beyond == BEYOND_LANGUAGE || one.beyond == BEYOND_MANY {
+                        r.look_at("beyond_rules", one.page + 1, "page", [], one.boxes, 0)
+                    }
+                }
             }
         }
         for f in found.list {
@@ -390,6 +560,9 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     let proof = ProofResult {}
     let net = net_of_list(query.texts, listed)
     if !what.dry_run {
+        maker.wanted.find_terms(maker.usage)
+        same.terms = maker.wanted.terms.clone()
+        wanted.terms = maker.wanted.terms.clone()
         let looked_for = proof_texts(move same, removed)
         looked_for.spelled = move spelled
         looked_for.net = net.clone()
@@ -475,12 +648,15 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     }
     if what.personal && finds.len() == 0 && unsure == 0 {
         r.tell("warning", "", "no personal data was found; that does not mean that there is none: a person has to look")
+        r.look_at("no_finds", 0, "file", [], [], 0)
     }
     if given is .Some(g) && finds.len() == 0 {
         r.tell("warning", "", "the list of finds names nothing, so nothing was removed by it")
+        r.look_at("finds", 0, "file", [], [], 0)
     }
     if given is .Some(g) && g.digest.len() == 0 {
         r.tell("warning", "", "the list of finds does not say of which file it is, so nobody can tell whether it is of this one")
+        r.look_at("finds", 0, "file", [], [], 0)
     }
     if unsure > 0 && what.personal {
         r.tell_count("note", "", unsure, "less sure find was", "less sure finds were", " left as they are; pdfblood pii --sure low shows them, and redact --sure low removes them")
@@ -490,6 +666,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         spread[k] = spread[k] || spread[other] || other < maker.hits.len() && maker.hits[other] > 0
     }
     for one in maker.near {
+        // both words are there, and that is told of a term too
         proof.doubts.push(one)
     }
     let words_of: Vec<(u64, u64)> = []
@@ -501,7 +678,12 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         }
     }
     r.tell_rest(proof, numbers, words_of)
-    let further = maker.further.clone()
+    let further: Vec<u64> = []
+    for one in maker.further {
+        if !wanted.terms.contains(one.0) {
+            further.push(one.1)
+        }
+    }
     if given is .Some(g) && g.further.len() > further.len() {
         // where the finds hold their values, both searches saw the same ones
         further = g.further.clone()
@@ -512,6 +694,9 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
             note_page(mut pages, page)
         }
         r.tell_count("warning", "", further.len(), "name went that has a further first name which", "names went that have a further first name which", " the list does not give, on ${page_words(pages.view_of())}: see whether ${if further.len() == 1 { "it is" } else { "they are" }} of the same person")
+        for page in pages {
+            r.look_at("further", page, "page", [], [], 0)
+        }
     }
     r.tell_doubts(proof, numbers)
     if given is .Some(g) {
@@ -525,6 +710,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     r.tell_doubtful(doubtful)
     if doc.is_encrypted() {
         r.tell("warning", "", unlocked_words(mut doc))
+        r.look_at("unlocked", 0, "file", [], [], 0)
     }
     // names that were found within an address, a link or the name of a file only
     let in_places: Vec<bool> = Vec.filled(numbers.len(), false)
@@ -543,10 +729,30 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     maker.nameless_on = unread.letters_on.clone()
     if unread.signs > 0 {
         r.tell("warning", "", sign_words(unread.signs, unread.signs_on))
+        r.look_on("signs_unknown", unread.signs_on)
     }
     r.tell_redaction(maker, proof, numbers, spread, in_places, marks, empty, what)
+    let left = names_left(line_names) { t => t < maker.hits.len() && maker.hits[t] > 0 || t < spread.len() && spread[t] || (if wanted.places_of.lookup(t.to_u32()) is .Some(other) { other.to_u64() < maker.hits.len() && maker.hits[other.to_u64()] > 0 } else { false }) }
+    let half: Vec<(u64, u64)> = []
+    for one in left {
+        // a line of which nothing was found is told as one, and what may stand there in two halves is not nowhere
+        let halved = for d in proof.doubts { if d.0 == DOUBT_HALVES && d.1.to_u64() == one.0 { break true } } else { false }
+        let others: u64 = 0
+        let all: u64 = 0
+        for n in line_names {
+            all += if n.0 == one.0 { 1 } else { 0 }
+        }
+        for n in left {
+            others += if n.0 == one.0 { 1 } else { 0 }
+        }
+        if !halved && others < all && numbers[one.0] < OF_FINDS {
+            half.push((numbers[one.0], one.1))
+        }
+    }
+    r.tell_names(half, "in the order given")
     if !p.place.stdout && !what.dry_run && wanted.names_it(o.output) {
         r.tell("warning", "", "the name of the new file says what was removed from it: give it another one")
+        r.look_at("file_name", 0, "file", [], [], 0)
     }
     r.settle()
     if what.dry_run {
@@ -560,7 +766,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
             let w = PdfWriter.new(PdfWriterOptions {})
             w.out = move bytes
             let written = p.commit_file(file, mut w, [])?
-            if !p.place.stdout {
+            if !p.place.stdout || o.json {
                 let known = std.bytes.Bytes.new()
                 p.made_fields(mut known)
                 r.redaction(o, count, marks, written, known.view_of(), outcomes, kinds, maker.covers, maker.on_paper)
@@ -602,41 +808,47 @@ priv fn lines_with(found: Map<u64, bool>, words_of: Vec<(u64, u64)>) -> Vec<u64>
 @inline(never)
 priv fn RedactOutcome.tell_rest(mut r: RedactOutcome, proof: ProofResult, numbers: Vec<u64>, words_of: Vec<(u64, u64)>) {
     if proof.halves > 0 {
-        r.status = 6
         r.tell_count("error", code_name(.UnsupportedFeature), proof.halves, "removed text can still stand in two halves", "removed texts can still stand in two halves", ", at the end of one line and at the beginning of another, on ${page_words(proof.halves_on.view_of())} or the page before: a person has to look")
+        r.look_boxes("halves", proof.halves_at, proof.halves_on, numbers)
     }
     if proof.in_names > 0 {
-        r.status = 6
         r.tell_count("error", code_name(.UnsupportedFeature), proof.in_names, "removed name can still stand in the names of two parts of the file", "removed names can still stand in the names of two parts of the file", ", such as two inks or fonts, one with the first name and one with the surname: a person has to look")
+        r.look_at("names_of_parts", 0, "file", [], [], proof.in_names)
     }
     if proof.drawn > 0 {
-        r.status = 6
         r.tell_count("error", code_name(.UnsupportedFeature), proof.drawn, "drawing of the file has", "drawings of the file have", " both words of a name to remove in different lines or cells: a person has to look")
+        r.look_at("drawing", 0, "file", [], [], proof.drawn)
     }
     let o = proof.outside
     if o.halves > 0 {
-        r.status = 6
         r.tell_count("error", code_name(.UnsupportedFeature), o.halves, "removed text can still stand in two halves", "removed texts can still stand in two halves", ", in two texts that follow each other in ${o.where_it_is()}: a person has to look")
+        r.look_beside("halves", o, [], o.halves)
     }
     if o.words > 0 {
         r.tell_count("warning", "", o.words, "single word", "single words", " of the removed texts still ${if o.words == 1 { "stands" } else { "stand" }} in ${o.where_it_is()}${in_the_order(lines_with(o.words_found, words_of))}; name them too if they have to go")
+        r.look_beside("words", o, [], o.words)
     }
     if o.inside > 0 {
         r.tell_count("warning", "", o.inside, "longer word in ${o.where_it_is()} holds", "longer words in ${o.where_it_is()} hold", " a removed text or a name of it, as a plural does; --everywhere takes out those with the text or the surname")
+        r.look_beside("longer_words", o, [], o.inside)
     }
     if proof.alone > 0 {
-        r.status = 6
         r.tell("error", code_name(.UnsupportedFeature), "the surname of a name to remove still stands ${if proof.alone == 1 { "alone in 1 place" } else { "alone in ${proof.alone} places" }}, on ${page_words(proof.alone_on.view_of())}${lone_words(proof.doubts, numbers)}; add it to the list if it has to go")
+        r.look_boxes("alone", proof.alone_at, proof.alone_on, numbers)
     }
     if o.alone > 0 {
-        r.status = 6
         r.tell("error", code_name(.UnsupportedFeature), "the surname of a name to remove still stands ${if o.alone == 1 { "alone in 1 place" } else { "alone in ${o.alone} places" }}, in ${o.where_it_is()}${lone_words(o.lone, numbers)}; add it to the list if it has to go")
+        r.look_beside("alone", o, lone_numbers(o.lone, numbers), o.alone)
     }
     if proof.spelled > 0 {
         r.tell_count("warning", "", proof.spelled, "removed name still stands", "removed names still stand", " in another spelling, such as ue for ü or the letter O for a zero, on ${page_words(proof.spelled_on.view_of())}: give that spelling as a text too if it has to go")
+        r.look_on("spelling", proof.spelled_on)
     }
     if proof.words > 0 {
         r.tell_count("warning", "", proof.words, "single word", "single words", " of the removed texts still ${if proof.words == 1 { "stands" } else { "stand" }} on ${page_words(proof.words_on.view_of())}${in_the_order(lines_with(proof.words_found, words_of))}; name them too if they have to go")
+        for one in proof.words_at {
+            r.look_at("words", one.0, "page", [], one.2, one.1)
+        }
     }
 }
 
@@ -651,6 +863,28 @@ priv fn lone_words(doubts: Vec<(u8, u32, u64)>, numbers: Vec<u64>) -> str {
         }
     }
     in_the_order(which)
+}
+
+/// The lines of the list whose surnames stand alone.
+priv fn lone_numbers(doubts: Vec<(u8, u32, u64)>, numbers: Vec<u64>) -> Vec<u64> {
+    let which: Vec<u64> = []
+    let found: Vec<u64> = []
+    for d in doubts {
+        add_source(d.1.to_u64(), numbers, mut which, mut found)
+    }
+    which
+}
+
+/// The lines of the list of which something is doubted on a page.
+priv fn texts_on(doubts: Vec<(u8, u32, u64)>, kind: u64, page: u64, numbers: Vec<u64>) -> Vec<u64> {
+    let which: Vec<u64> = []
+    let found: Vec<u64> = []
+    for d in doubts {
+        if d.0.to_u64() == kind && d.2 == page {
+            add_source(d.1.to_u64(), numbers, mut which, mut found)
+        }
+    }
+    which
 }
 
 /// `number 3, 7 in the order given`, or the numbers of finds.
@@ -707,8 +941,10 @@ priv fn RedactOutcome.tell_doubts(mut r: RedactOutcome, proof: ProofResult, numb
         if which.len() + found.len() == 0 {
             continue
         }
-        r.status = 6
-        r.tell_count("error", code_name(.UnsupportedFeature), which.len() + found.len(), if kind == DOUBT_DATE.to_u64() { "day or number to remove can still stand" } else { "name to remove can still stand" }, if kind == DOUBT_DATE.to_u64() { "days or numbers to remove can still stand" } else { "names to remove can still stand" }, " ${DOUBT_WAYS[kind]} on ${page_words(pages.view_of())}${in_the_order(which)}; look at it, and add what has to go to the list")
+        r.tell_count("error", code_name(.UnsupportedFeature), which.len() + found.len(), "${doubted_things(kind).0} to remove can still stand", "${doubted_things(kind).1} to remove can still stand", " ${DOUBT_WAYS[kind]} on ${page_words(pages.view_of())}${in_the_order(which)}; look at it, and add what has to go to the list")
+        for page in pages {
+            r.look_at(DOUBT_NAMES[kind], page, "page", texts_on(proof.doubts, kind, page, numbers), [], 0)
+        }
     }
     let which: Vec<u64> = []
     let found: Vec<u64> = []
@@ -716,8 +952,8 @@ priv fn RedactOutcome.tell_doubts(mut r: RedactOutcome, proof: ProofResult, numb
         add_source(who.to_u64(), numbers, mut which, mut found)
     }
     if which.len() + found.len() > 0 {
-        r.status = 6
         r.tell_count("error", code_name(.UnsupportedFeature), which.len() + found.len(), "name to remove can still stand", "names to remove can still stand", " in another form in ${proof.outside.where_it_is()}${in_the_order(which)}; a person has to look")
+        r.look_beside("form", proof.outside, which, 0)
     }
 }
 
@@ -743,14 +979,27 @@ priv fn RedactOutcome.tell_given(mut r: RedactOutcome, g: GivenFindings, proof: 
             }
         }
         if which.len() > 0 {
-            r.status = 6
             let places: str = if pages.len() == 0 { "outside the pages" } else if outside { "on ${page_words(pages.view_of())} and outside the pages" } else { "on ${page_words(pages.view_of())}" }
-            r.tell_count("error", code_name(.UnsupportedFeature), which.len(), if kind == DOUBT_DATE.to_u64() { "day or number of the list can still stand" } else { "name of the list can still stand" }, if kind == DOUBT_DATE.to_u64() { "days or numbers of the list can still stand" } else { "names of the list can still stand" }, " ${DOUBT_WAYS[kind]} $places: number ${numbers_text(which)} of the texts that pii was given; look at it, and add what has to go to the list")
+            r.tell_count("error", code_name(.UnsupportedFeature), which.len(), "${doubted_things(kind).0} of the list can still stand", "${doubted_things(kind).1} of the list can still stand", " ${DOUBT_WAYS[kind]} $places: number ${numbers_text(which)} of the texts that pii was given; look at it, and add what has to go to the list")
+            for page in pages {
+                let texts: Vec<u64> = []
+                for d in g.doubts {
+                    if d.0.to_u64() == kind && d.2 != NO_PAGE && d.2 + 1 == page {
+                        texts.push(d.1)
+                    }
+                }
+                r.look_at(DOUBT_NAMES[kind], page, "page", texts, [], 0)
+            }
+            if outside {
+                r.look_at(DOUBT_NAMES[kind], 0, "other", which, [], 0)
+            }
         }
     }
     if g.missing.len() > 0 {
         r.tell_count("warning", "", g.missing.len(), "text that pii was given was", "texts that pii was given were", " found nowhere: number ${numbers_text(g.missing)} in the order given")
+        r.look_at("missing", 0, "file", g.missing, [], g.missing.len())
     }
+    r.tell_names(g.missing_names, "of the texts that pii was given")
 }
 
 /// Says how the lines of a list were read, and before all else when most of them were not found: then the list may be of another file, or was
@@ -764,6 +1013,7 @@ priv fn RedactOutcome.tell_list(mut r: RedactOutcome, m: Redactor, listed: Vec<L
     let texts = numbers.len()
     if texts >= 3 && found > 0 && 2 * found < texts {
         r.tell("warning", "", "only $found of the $texts texts to remove ${if found == 1 { "was" } else { "were" }} found in the file: see whether the list is of this file and has one text on each line")
+        r.look_at("few_found", 0, "file", [], [], found)
     }
     let reversed: u64 = 0
     let trimmed: u64 = 0
@@ -787,7 +1037,8 @@ priv fn RedactOutcome.tell_list(mut r: RedactOutcome, m: Redactor, listed: Vec<L
         }
     }
     if headings.len() > 0 {
-        r.tell("warning", "", "number ${numbers_text(headings)} of the texts was taken for the heading of the list, and was not looked for: give it with --text if it has to go. The list was read as: ${listed[headings[0]].columns}")
+        r.tell("warning", "", "number ${numbers_text(headings)} of the texts was taken for the heading of the list, and was not looked for: with --no-heading it is a text as the others are. The list was read as: ${listed[headings[0]].columns}")
+        r.look_at("heading", 0, "file", headings, [], headings.len())
     }
     if reversed > 0 {
         r.tell_count("note", "", reversed, "text was", "texts were", " read as a name with the surname first, and looked for in both orders")
@@ -800,9 +1051,11 @@ priv fn RedactOutcome.tell_list(mut r: RedactOutcome, m: Redactor, listed: Vec<L
     }
     if guessed.len() > 0 {
         r.tell("warning", "", "of the texts number ${numbers_text(guessed)} was read as a name with something beside it, and those words went wherever they stand together: see whether they are a name")
+        r.look_at("guessed", 0, "file", guessed, [], guessed.len())
     }
     if rest.len() > 0 {
         r.tell("warning", "", "of the texts number ${numbers_text(rest)} has more than a name: its other parts were not looked for by themselves; give each a line of its own if it has to go")
+        r.look_at("other_parts", 0, "file", rest, [], rest.len())
     }
 }
 
@@ -826,15 +1079,23 @@ priv fn RedactOutcome.tell_scattered(mut r: RedactOutcome, m: Redactor, proof: P
         note_page(mut still_on, one.1 - 1)
     }
     if still.len() > 0 {
-        r.status = 6
         r.tell_count("error", code_name(.UnsupportedFeature), still.len(), "text to remove still stands", "texts to remove still stand", " on ${page_words(still_on.view_of())}: number ${numbers_text(still)} in the order given; take it out with --area")
+        for page in still_on {
+            let own: Vec<u64> = []
+            for one in proof.net.still {
+                if one.1 == page {
+                    own.push(one.0.to_u64())
+                }
+            }
+            r.look_at("still", page, "page", own, [], own.len())
+        }
     }
     let near: Vec<u64> = []
     let near_on: Vec<u64> = []
     for one in proof.net.near {
         let k = one.0.to_u64()
-        // under a heading the whole list can have been read in a wrong way, and what went was a part of the line
-        if k < found.len() && (!found[k] || net.is_columned(one.0)) {
+        // also where a part of the line was found: `Vexmoor Q 44172209` has a number that went, and a name that nobody read
+        if k < found.len() {
             if !near.contains(k) {
                 near.push(k)
             }
@@ -842,25 +1103,43 @@ priv fn RedactOutcome.tell_scattered(mut r: RedactOutcome, m: Redactor, proof: P
         }
     }
     if near.len() > 0 {
-        r.status = 6
         r.tell_count("error", code_name(.UnsupportedFeature), near.len(), "line of the list has", "lines of the list have", " words that still stand near each other on ${page_words(near_on.view_of())}, and may have been read wrongly: number ${numbers_text(near)} in the order given; look there, and write the name in the list as the paper has it")
+        for page in near_on {
+            let own: Vec<u64> = []
+            for one in proof.net.near {
+                if one.1 == page && near.contains(one.0.to_u64()) && !own.contains(one.0.to_u64()) {
+                    own.push(one.0.to_u64())
+                }
+            }
+            r.look_at("net", page, "page", own, [], own.len())
+        }
     }
     let (astray, all) = net.lines_astray(proof.net, found)
     if all > 1 && 2 * astray > all {
         let columns = for l in listed { if l.heading { break l.columns.clone() } } else { "" }
-        r.status = 6
         r.tell("error", code_name(.UnsupportedFeature), "the list may have been read wrongly: $astray of its $all lines were found nowhere though their words stand in the file. Its columns were read as: $columns")
+        r.look_at("columns", 0, "file", [], [], astray)
     }
 }
 
 @inline(never)
 priv fn RedactOutcome.tell(mut r: RedactOutcome, kind: str, code: str, text: str) {
+    // every error makes the status 6, and nothing else does
+    r.status = if kind == "error" { 6 } else { r.status }
     r.told.push((kind.clone(), code.clone(), text.clone()))
+    r.placed.push(false)
 }
 
-/// Writes what was told, with that first for which a person has to do something: errors, then warnings, then notes.
+/// Writes what was told, with that first for which a person has to do something: errors, then warnings, then notes. All sentences come this way, so an error
+/// or a warning that nobody gave a place has one all the same: the whole file.
 @inline(never)
 priv fn RedactOutcome.settle(mut r: RedactOutcome) {
+    for k in 0..r.told.len() {
+        let one = r.told[k]
+        if !r.placed[k] && one.0 != "note" {
+            r.look.push(RedactPlace { kind: one.0.clone(), code: one.1.clone(), why: "other", text: one.2.clone(), inside: "file" })
+        }
+    }
     for kind in ["error", "warning", "note"] {
         for one in r.told {
             if one.0 == kind {
@@ -870,6 +1149,7 @@ priv fn RedactOutcome.settle(mut r: RedactOutcome) {
         }
     }
     r.told.clear()
+    r.placed.clear()
 }
 
 /// `1 thing` or `7 things`.
@@ -899,6 +1179,18 @@ priv fn RedactOutcome.tell_widths(mut r: RedactOutcome, m: Redactor) {
         }
         places.push(if m.measured_at.len() > 3 { " and ${m.measured_at.len() - 3} more on ${page_words(m.measured_on.view_of())}" } else { "" })
         r.tell("warning", "", "something beside a removed text kept its place and tells how wide that text was, at times enough to guess it; --area takes that out too, as in --area ${places}")
+        for page in m.measured_on {
+            let boxes: Vec<Box4> = []
+            for a in m.measured_at {
+                if a.page + 1 == page {
+                    boxes.push(a.box)
+                }
+            }
+            // the pages beyond the first places are named by the sentence only where there are more of them
+            if boxes.len() > 0 || m.measured_at.len() > 3 {
+                r.look_at("width", page, "page", [], boxes, boxes.len())
+            }
+        }
     }
     let parts: str = ""
     if m.held.len() > 0 {
@@ -1010,6 +1302,7 @@ priv fn RedactOutcome.tell_doubtful(mut r: RedactOutcome, list: Vec<Finding>) {
     }
     tail.push("; --everywhere removes it there too")
     r.tell_count("warning", "", list.len(), "place is", "places are", tail)
+    r.look_on("repeated", sorted)
 }
 
 @inline(never)
@@ -1022,13 +1315,16 @@ priv fn add_left(mut list: Vec<str>, n: u64, one: str, many: str) {
 /// Says where something may hide text and the program cannot tell.
 @inline(never)
 priv fn RedactOutcome.tell_unsure(mut r: RedactOutcome, m: Redactor) {
+    // whoever asked for what is under boxes gets the status 6
+    let kind: str = if m.under_boxes { "error" } else { "warning" }
+    let code: str = if m.under_boxes { code_name(.UnsupportedFeature) } else { "" }
     if m.unsure_on.len() > 0 {
-        r.status = if m.under_boxes { 6 } else { r.status }
-        r.tell("warning", "", "on ${page_words(m.unsure_on.view_of())} something lies over text or pictures through a mask, letters or a mixture of colours, and this program cannot tell whether it hides them: a person has to look")
+        r.tell(kind, code, "on ${page_words(m.unsure_on.view_of())} something lies over text or pictures through a mask, letters or a mixture of colours, and this program cannot tell whether it hides them: a person has to look")
+        r.look_on("mixture", m.unsure_on)
     }
     if m.partly_on.len() > 0 {
-        r.status = if m.under_boxes { 6 } else { r.status }
-        r.tell("warning", "", "letters that something opaque hides in part ${if m.under_boxes { "stayed" } else { "stand" }} on ${page_words(m.partly_on.view_of())}: a person has to look what can be read of them")
+        r.tell(kind, code, "letters that something opaque hides in part ${if m.under_boxes { "stayed" } else { "stand" }} on ${page_words(m.partly_on.view_of())}: a person has to look what can be read of them")
+        r.look_on("partly_hidden", m.partly_on)
     }
 }
 
@@ -1080,42 +1376,51 @@ priv fn RedactOutcome.tell_covers(mut r: RedactOutcome, m: Redactor, taken: bool
             r.tell_count("note", "", alike.len(), "text", "texts", " that looked like the ground under ${if alike.len() == 1 { "it was" } else { "them were" }} taken out: ${places_text(alike, true)}")
         }
         if bare > 0 {
-            r.status = 6
             r.tell_count("error", "unsupported_feature", bare, "letter stands", "letters stand", " on the bare paper in its own colour: ${places_text(m.on_paper, false)}; nobody sees them, nothing lies over or under them, and they stayed: --area takes them out")
+            r.look_covers("paper_colour", m.on_paper)
         }
         if m.covers.len() + m.on_paper.len() + m.partly_on.len() + m.unsure_on.len() == 0 {
             r.tell("warning", "", "--under-boxes found no cover and took nothing out; that does not mean that nothing is hidden: a person has to look")
+            r.look_at("no_cover", 0, "file", [], [], 0)
         }
         r.tell_unsure(m)
         if gaps.len() > 0 {
             r.tell("warning", "", "what lies over it is drawn with a pattern or in dashes, so something may have been seen that is gone now: ${places_text(gaps, false)}")
+            r.look_covers("pattern", gaps)
         }
         if m.reaching_on.len() > 0 {
             r.tell("warning", "", "drawings that something opaque hides in part stayed whole on ${page_words(m.reaching_on.view_of())}: --area takes them out")
+            r.look_on("partly_hidden", m.reaching_on)
         }
         return
     }
     r.tell_unsure(m)
     if m.covering.cut {
         r.tell("warning", "", "so many things lie over each other that not all of them were looked at: text or pictures can lie under others")
+        r.look_at("limit", 0, "file", [], [], 0)
     }
     if scans.len() > 0 {
         r.tell("note", "", "text lies under a picture that fills ${page_words(scans.view_of())}, as programs that recognise scans put it there; --under-boxes takes it out")
     }
     if under.len() > 0 {
         r.tell_count("warning", "", letters, "letter lies", "letters lie", " under something opaque that was drawn over them: ${places_text(under, false)}; nobody sees them, but whoever copies the text can read them; --under-boxes takes them out")
+        r.look_covers("covered", under)
     }
     if alike.len() > 0 {
         r.tell_count("warning", "", same, "letter looks", "letters look", " like the ground under ${if same == 1 { "it" } else { "them" }}, as black on black: ${places_text(alike, false)}; nobody sees them, but whoever copies the text can read them; --under-boxes takes them out")
+        r.look_covers("ground_colour", alike)
     }
     if bare > 0 {
         r.tell_count("warning", "", bare, "letter stands", "letters stand", " on the bare paper in its own colour: ${places_text(m.on_paper, false)}; nobody sees them, but whoever copies the text can read them; --area takes them out")
+        r.look_covers("paper_colour", m.on_paper)
     }
     if over_pictures.len() > 0 {
         r.tell("warning", "", "something opaque lies over pictures, which still have what is under it: ${places_text(over_pictures, false)}; --under-boxes takes it out")
+        r.look_covers("covered_picture", over_pictures)
     }
     if proposed.len() > 0 {
         r.tell("warning", "", "redactions were proposed and never carried out, so what they name is still there: ${places_text(proposed, false)}; --under-boxes takes it out")
+        r.look_covers("proposed", proposed)
     }
 }
 
@@ -1154,6 +1459,29 @@ priv fn places_text(list: Vec<PageCover>, counts: bool) -> str {
     out
 }
 
+/// Says which names of lines with several were found nowhere, though others of their line were.
+@inline(never)
+priv fn RedactOutcome.tell_names(mut r: RedactOutcome, left: Vec<(u64, u64)>, order: str) {
+    if left.len() == 0 {
+        return
+    }
+    r.tell_count("warning", "", left.len(), "name was", "names were", " found nowhere, though another name of the same line was: ${names_words(left)} $order")
+    let done: Vec<u64> = []
+    for one in left {
+        if !done.contains(one.0) {
+            done.push(one.0)
+            let own: Vec<u64> = []
+            for other in left {
+                if other.0 == one.0 {
+                    own.push(other.1)
+                }
+            }
+            r.look_at("missing", 0, "file", [one.0], [], own.len())
+            r.look[r.look.len() - 1].names = own
+        }
+    }
+}
+
 /// Says what a person has to know of the new file: what is not in it, and what nobody but a person can check.
 @inline(never)
 priv fn RedactOutcome.tell_redaction(mut r: RedactOutcome, m: Redactor, proof: ProofResult, numbers: Vec<u64>, spread: Vec<bool>, in_places: Vec<bool>, marks: u64, empty: u64, what: RedactOptions) {
@@ -1180,30 +1508,41 @@ priv fn RedactOutcome.tell_redaction(mut r: RedactOutcome, m: Redactor, proof: P
     }
     if placed.len() > 0 {
         r.tell_count("warning", "", placed.len(), "name was", "names were", " found in addresses, links or names of files only, where ${if placed.len() == 1 { "it was" } else { "they were" }} taken out, and nowhere by ${if placed.len() == 1 { "itself" } else { "themselves" }}: ${numbered_words(placed)}; the paper may write ${if placed.len() == 1 { "it" } else { "them" }} in another way")
+        r.look_at("addresses", 0, "file", placed, [], placed.len())
     }
     if missing.len() > 0 && missing.len() == texts {
         r.tell("warning", "", if texts == 1 { "the text to remove was found nowhere in the file" } else { "none of the $texts texts to remove was found in the file" })
+        r.look_at("missing", 0, "file", missing, [], missing.len())
     } else if missing.len() > 0 {
         r.tell_count("warning", "", missing.len(), "text of $texts to remove was", "texts of $texts to remove were", " found nowhere: ${numbered_words(missing)}")
+        r.look_at("missing", 0, "file", missing, [], missing.len())
     }
     if proof.inside > 0 {
         r.tell_count("warning", "", proof.inside, "longer word holds", "longer words hold", " a removed text or a name of it, as a plural does, on ${page_words(proof.inside_on.view_of())}; --everywhere takes out those with the text or the surname")
+        for one in proof.inside_at {
+            r.look_at("longer_words", one.0, "page", [], [], one.1)
+        }
     }
     if m.dense > 0 {
         r.tell_count("note", "", m.dense, "place", "places", " of a name of one or two signs ${if m.dense == 1 { "was" } else { "were" }} inside a row of such signs, where it can be a part of a longer name or word, on ${page_words(m.dense_on.view_of())}")
     }
+    if m.cut_names_on.len() > 0 {
+        r.tell("error", code_name(.UnsupportedFeature), "a name on ${page_words(m.cut_names_on.view_of())} is the beginning of a longer one to remove, at the end of a line or before a gap: look whether it was cut off or is somebody else, and add it to the list as it stands there if it has to go")
+        r.look_on("cut_name", m.cut_names_on)
+    }
     if m.cut_amounts_on.len() > 0 {
-        r.status = 6
         r.tell("error", code_name(.UnsupportedFeature), "a number on ${page_words(m.cut_amounts_on.view_of())} can be the beginning of an amount to remove that its cell cut off: look at it, and add it to the list as it stands there if it has to go")
+        r.look_on("cut_amount", m.cut_amounts_on)
     }
     if m.cut_on.len() > 0 {
         r.tell("warning", "", "the beginning of a removed text stands cut off, as in a cell that is too narrow, on ${page_words(m.cut_on.view_of())}: give what is left of it as a text too if it has to go")
+        r.look_on("cut", m.cut_on)
     }
     if empty > 0 {
         r.tell_count("warning", "", empty, "place of the finds has", "places of the finds have", " no letter on its page, so nothing was removed there")
+        r.look_at("no_letter", 0, "file", [], [], empty)
     }
     if m.nameless + m.doubted > 0 {
-        r.status = 6
         let pages = m.nameless_on.clone()
         for p in m.doubted_on {
             if !pages.contains(p) {
@@ -1213,38 +1552,47 @@ priv fn RedactOutcome.tell_redaction(mut r: RedactOutcome, m: Redactor, proof: P
         let order = sorted_order(pages.len()) { a, b => pages[a] > pages[b] }
         let on: Vec<u64> = order.map { i => pages[i] }
         r.tell("error", "unsupported_feature", nameless_words(m.nameless + m.doubted, on))
+        for page in on {
+            r.look_at("letters_unknown", page, "page", [], [], 0)
+        }
     }
     if m.short_search {
-        r.status = 6
         r.tell("error", code_name(.LimitExceeded), "the file has more ends of lines, blocks of text or pairs of fields than are compared, so a name in two halves can still stand in it: a person has to look")
+        r.look_at("limit", 0, "file", [], [], 0)
     }
     if m.bookmarks_cut {
         r.tell("note", "", "the file has more bookmarks than are kept; the rest was left out")
     }
     if m.dark_on.len() > 0 {
-        r.status = 6
         r.tell("error", "unsupported_feature", "${dark_words(m.dark_on)}, and names and numbers there stay; print the paper anew, or have its text recognised, before it is redacted")
+        r.look_on("letters_unknown", m.dark_on)
     }
     if m.unread > 0 {
-        r.status = 6
         r.tell_count("error", "damaged_file", m.unread, "part of the content could not be read and is", "parts of the content could not be read and are", " not in the new file, or only as far as they could")
+        r.look_at("unread", 0, "file", [], [], m.unread)
     }
     r.tell_covers(m, what.under_boxes)
     let asked = numbers.len() > 0 || what.personal || !what.from.is_empty()
     if m.bare_on.len() > 0 && asked {
-        r.status = 6
         r.tell("error", "unsupported_feature", "${bare_words(m.bare_on)}, and names and numbers in it stay: have the text recognised first, or take them out with --area")
+        r.look_on("picture", m.bare_on)
     }
     if m.shaped_on.len() > 0 {
         r.status = if asked { 6 } else { r.status }
         r.tell(if asked { "error" } else { "note" }, if asked { "unsupported_feature" } else { "" }, "${shaped_words(m.shaped_on)}, and names and numbers there stay: have the text recognised first, or take them out with --area")
+        if asked {
+            r.look_on("shapes", m.shaped_on)
+        }
     }
     if m.part_shaped_on.len() > 0 {
         r.tell("note", "", "some letters on ${page_words(m.part_shaped_on.view_of())} are drawn as shapes, as in charts and logos: a person has to look at them")
     }
+    if m.small_shapes_on.len() > 0 {
+        r.tell("note", "", small_words(m.small_shapes_on))
+    }
     if m.thin_on.len() > 0 && asked {
-        r.status = 6
         r.tell("error", "unsupported_feature", "${thin_words(m.thin_on)}, and names and numbers in it stay: have the text recognised first, or take them out with --area")
+        r.look_on("thin_text", m.thin_on)
     }
     let others: Vec<u64> = []
     for p in m.pictures_on {
@@ -1260,13 +1608,14 @@ priv fn RedactOutcome.tell_redaction(mut r: RedactOutcome, m: Redactor, proof: P
     }
     let whole_on: Vec<u64> = []
     for one in m.cut_pictures.keys() {
-        if m.kept_pictures.lookup(one) is .Some(page) {
+        for page in m.kept_pictures.lookup(one) ?? [] {
             note_page(mut whole_on, page)
         }
     }
+    whole_on.sort()
     if whole_on.len() > 0 {
-        r.status = 6
-        r.tell("warning", "", "a picture that lost pixels in one place is also used on ${page_words(whole_on.view_of())}, where it keeps what is seen of it there")
+        r.tell("error", code_name(.UnsupportedFeature), "a picture that lost pixels in one place is also used on ${page_words(whole_on.view_of())}, where it keeps what is seen of it there")
+        r.look_on("picture_kept", whole_on)
     }
     if m.pictures_unseen > 0 {
         r.tell_count("note", "", m.pictures_unseen, "picture that no page shows was", "pictures that no page shows were", " left out")
@@ -1274,8 +1623,12 @@ priv fn RedactOutcome.tell_redaction(mut r: RedactOutcome, m: Redactor, proof: P
     if m.pictures_trimmed > 0 {
         r.tell_count("note", "", m.pictures_trimmed, "picture", "pictures", " lost parts that no page shows")
     }
+    if m.repacked_to > m.repacked_from + 50_000 && m.repacked_to > m.repacked_from + m.repacked_from / 10 {
+        r.tell_count("note", "", m.repacked, "picture", "pictures", " had to be packed anew without loss and ${if m.repacked == 1 { "takes" } else { "take" }} ${kilobytes(m.repacked_to)} kB instead of ${kilobytes(m.repacked_from)} kB; compress can make the file smaller")
+    }
     if m.pictures_untrimmed > 0 {
         r.tell_count("warning", "", m.pictures_untrimmed, "picture has", "pictures have", " parts that no page shows and that could not be taken out")
+        r.look_at("picture_unseen", 0, "file", [], [], m.pictures_untrimmed)
     }
     if m.pictures_gone > 0 {
         r.tell_count("note", "", m.pictures_gone, "picture", "pictures", " could not be cleaned and went whole")
@@ -1396,6 +1749,7 @@ priv fn RedactOutcome.redaction(mut r: RedactOutcome, o: EditOptions, pages: u64
         }
         r.out.push_str("],\"notes\":")
         push_texts(mut r.out, r.notes)
+        r.put_look()
         r.out.push_str("}\n")
         return
     }

@@ -1,0 +1,222 @@
+// What a list says in one writing and a paper in another: the short words of an address, a number behind its label, zeros in front, the number of a case, an
+// address of mail that is hidden from machines. Each other way is a text of its own that counts for the line. Amounts are compared by their value.
+namespace pdfblood
+
+/// Words of addresses, and how they are written short; the first of each is the whole one.
+const ADDRESS_WORDS: [str; 22] = ["street st str straße strasse", "avenue ave av", "road rd", "boulevard blvd", "drive dr", "lane ln", "court ct", "place pl", "square sq", "highway hwy", "parkway pkwy", "suite ste", "apartment apt", "building bldg", "north n", "south s", "east e", "west w", "calle c cl", "avenida avda av", "plaza pza plza", "carretera ctra"]
+/// Those of them that say that a line is an address, when a number stands in it.
+const STREET_NAMES_SHORT: str = "street st str straße strasse avenue ave av road rd boulevard blvd drive dr lane ln court ct place pl square sq highway hwy parkway pkwy calle c cl avenida avda plaza pza plza carretera ctra"
+/// So many ways are made of one line at most.
+const MOST_WAYS: u64 = 48
+
+/// The words of a line in small letters, without the signs between them; figures and letters are apart only where a sign is.
+priv fn words_without_signs(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word: str = ""
+    for c in "$line ".chars() {
+        if is_no_letter(c) && c != '\'' {
+            if word.len() > 0 {
+                out.push(std.mem.replace(mut word, ""))
+            }
+        } else {
+            word.push_char(c)
+        }
+    }
+    out
+}
+
+/// The other ways to write a line of a list, or a number or an address beside a name in it; each is looked for as the line is. Of a line that is read as a name,
+/// as `12 Harbor Street` is with a number in front, only those of an address count.
+@inline(never)
+pub fn other_ways(line: str, is_name: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    let words = words_without_signs(line)
+    if words.len() == 0 || line.len() > 300 {
+        return out
+    }
+    out.append_move(address_ways(words))
+    if is_name {
+        // an address in the cells behind the name, by its street alone and with what follows
+        let from: u64 = 0
+        for k in 0..line.len() {
+            let b = line.byte(k)
+            if b == ',' || b == ';' || b == '|' || b == 9 {
+                from = k + 1
+            } else if from > 0 && k == from + (if from < line.len() && line.byte(from) == ' ' { 1 } else { 0 }) && is_digit(b) {
+                let end = k
+                while end < line.len() && !(line.byte(end) == ',' || line.byte(end) == ';' || line.byte(end) == '|' || line.byte(end) == 9) {
+                    end += 1
+                }
+                out.append_move(address_ways(words_without_signs(line[k..end])))
+                if end < line.len() {
+                    out.append_move(address_ways(words_without_signs(line[k..])))
+                }
+            }
+        }
+        return out
+    }
+    out.append_move(number_behind_label(line))
+    out.append_move(mail_ways(line))
+    out
+}
+
+/// `12 Harbor St.` for `12 Harbor Street`, both ways, and `Vexmühlstr. 12`; none for a line that is no address.
+priv fn address_ways(words: Vec<str>) -> Vec<str> {
+    let small: Vec<str> = words.map { w => std.text.lower(w) }
+    let figures = for w in small { if figures_in(w) > 0 { break true } } else { false }
+    let post = small.len() >= 2 && figures && (small[0] == "pob" || small[0] == "po" && small[1] == "box" || small.len() >= 3 && small[0] == "p" && small[1] == "o" && small[2] == "box" || small[0] == "apartado")
+    if post && small[0] != "apartado" {
+        let from: u64 = if small[0] == "pob" { 1 } else if small[0] == "po" { 2 } else { 3 }
+        let rest: str = ""
+        for k in from..words.len() {
+            rest.push(" ")
+            rest.push(words[k])
+        }
+        return ["PO Box$rest", "POB$rest", "Post Office Box$rest"]
+    }
+    let street = for j in 0..small.len() { let w = small[j]; if is_in_list(w, STREET_NAMES_SHORT) && (j > 0 || w.len() > 3 || w == "c") || w.ends_with("straße") || w.ends_with("strasse") || w.len() > 5 && w.ends_with("str") { break true } } else { false }
+    if !figures || !street || words.len() > 14 || words.len() < 2 {
+        return []
+    }
+    let ways: Vec<str> = [""]
+    for k in 0..words.len() {
+        let one: Vec<str> = [words[k].clone()]
+        // `12 St. Peter Street`
+        let saint = small[k] == "st" && (for w in small.view_of()[k + 1..] { if is_in_list(w, STREET_NAMES_SHORT) { break true } } else { false })
+        for list in ADDRESS_WORDS {
+            if saint {
+                break
+            }
+            // `C` and `N` are words of an address only where they can be one: `c` is a street at the beginning, and a letter behind the number that of a door
+            if is_in_list(small[k], list) && (k > 0 || small[k].len() > 3 || small[k] == "c") && (small[k].len() > 1 || k == 0 || k + 1 < words.len() && figures_in(small[k - 1]) > 0) {
+                for other in list.split(" ") {
+                    if other != small[k] && !one.contains(other.clone()) {
+                        one.push(other.clone())
+                    }
+                }
+                break
+            }
+        }
+        for (long, short) in [("straße", "str"), ("strasse", "str"), ("str", "strasse")] {
+            if small[k].len() > long.len() + 1 && small[k].ends_with(long) {
+                one.push("${small[k][..small[k].len() - long.len()]}$short")
+                break
+            }
+        }
+        let next: Vec<str> = []
+        for w in ways {
+            for o in one {
+                if next.len() < MOST_WAYS {
+                    next.push("$w $o")
+                }
+            }
+        }
+        ways = next
+    }
+    // the first is the line itself
+    ways.view_of()[1..].to_vec()
+}
+
+/// Where the figures of a line begin that has nothing but them and their signs, or words and then those; none for another line.
+priv fn figures_begin(line: str) -> Option<u64> {
+    let at: u64 = 0
+    let bytes = std.bytes.of_str(line)
+    while at < bytes.len() && !is_digit(bytes[at]) {
+        at += 1
+    }
+    for b in std.bytes.of_str(line[at..]) {
+        if !(is_digit(b) || b == ' ' || b == '-' || b == '.' || b == '/') {
+            return .None
+        }
+    }
+    if at < line.len() { .Some(at) } else { .None }
+}
+
+/// `44-17-22` for `MRN 44-17-22`.
+priv fn number_behind_label(line: str) -> Vec<str> {
+    let .Some(at) = figures_begin(line) else { return [] }
+    let label = for b in std.bytes.of_str(line[..at]) { if is_letter(b) || b >= 0x80 { break true } } else { false }
+    if label && figures_in(line[at..]) >= 6 && dates_of_line(line, true).len() == 0 { [line[at..].trim().clone()] } else { [] }
+}
+
+/// The same number with and without zeros in front, and that of a case with both forms of the year. None of these is looked for within longer numbers.
+@inline(never)
+pub fn ways_with_zeros(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let words = words_without_signs(line)
+    // `24-cv-01234`
+    if words.len() == 3 && (words[0].len() == 2 || words[0].len() == 4) && figures_in(words[0]) == words[0].len() && words[1].len() == 2 && figures_in(words[1]) == 0 && words[2].len() >= 3 && words[2].len() <= 6 && figures_in(words[2]) == words[2].len() {
+        let year: str = words[0][words[0].len() - 2..].clone()
+        let bare = without_zeros(words[2])
+        for y in [year.clone(), "20$year"] {
+            for n in [words[2].clone(), bare.clone(), zeros_before(bare, 4), zeros_before(bare, 5)] {
+                let one: str = "$y-${words[1]}-$n"
+                if !out.contains(one.clone()) {
+                    out.push(one)
+                }
+            }
+        }
+        return out
+    }
+    let .Some(at) = figures_begin(line) else { return out }
+    let tail: str = line[at..].trim().clone()
+    // `0044172` and `44172`; an amount has no zeros in front
+    let digits: str = ""
+    for b in std.bytes.of_str(tail) {
+        if is_digit(b) {
+            digits.push_char(std.text.Char.check(b.to_u32()) ?? '0')
+        }
+    }
+    let bare = without_zeros(digits)
+    // a round number stands in rows of single figures too
+    if tail == digits && bare.len() >= 5 && !bare.ends_with("000") {
+        if bare.len() < digits.len() {
+            out.push(bare)
+        } else if digits.len() < 10 {
+            for n in 1u64..5 {
+                out.push(zeros_before(digits, digits.len() + n))
+            }
+        }
+    }
+    out
+}
+
+priv fn without_zeros(figures: str) -> str {
+    let k: u64 = 0
+    while k + 1 < figures.len() && figures.byte(k) == '0' {
+        k += 1
+    }
+    figures[k..].clone()
+}
+
+priv fn zeros_before(figures: str, long: u64) -> str {
+    let out: str = ""
+    for _ in figures.len()..std.num.max(long, figures.len()) {
+        out.push("0")
+    }
+    out.push(figures)
+    out
+}
+
+/// `quillon(at)example[dot]org`, and a link without its beginning.
+priv fn mail_ways(line: str) -> Vec<str> {
+    let text: str = line.trim().clone()
+    let out: Vec<str> = []
+    let parts = text.split("@")
+    if parts.len() == 2 && !text.contains(" ") && parts[0].len() > 0 && parts[1].contains(".") {
+        out.push("${parts[0]} at ${parts[1]}")
+        out.push("${parts[0]} at ${parts[1].replace(".", " dot ")}")
+        out.push("${parts[0].replace(".", " dot ")} at ${parts[1].replace(".", " dot ")}")
+        return out
+    }
+    let low = std.text.lower(text)
+    if text.contains(" ") {
+        return out
+    }
+    let from: u64 = if low.starts_with("https://") { 8 } else if low.starts_with("http://") { 7 } else { 0 }
+    let bare: u64 = if low[from..].starts_with("www.") { from + 4 } else { from }
+    if bare > 0 && text.len() > bare + 4 && text[bare..].contains(".") {
+        out.push(text[bare..].clone())
+    }
+    out
+}

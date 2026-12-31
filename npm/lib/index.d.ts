@@ -192,6 +192,8 @@ export interface PageInspection {
   characters: number
   unreadableCharacters: number
   images: number
+  /** Pictures that a pattern paints, and those on layers that are off. */
+  imagesNotCounted: number
   /** The part of the page that images cover, from 0 to 1. */
   imageCoverage: number
   largeImages: LargeImage[]

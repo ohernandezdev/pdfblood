@@ -202,10 +202,51 @@ const SHAPED_NONE: u8 = 0
 const SHAPED_PART: u8 = 1
 /// Most of it is, so that the page says next to nothing that can be searched.
 const SHAPED_PAGE: u8 = 2
+/// Hardly any text, and hundreds of small shapes all over: a drawing, or letters made of dots.
+const SHAPED_SMALL: u8 = 3
+
+/// So many shapes of at most so many points, in so many squares of twelve points, on a page with fewer letters than this. Of 12,779 public pages 31 are such, and nearly all
+/// of them have letters drawn as shapes that are told anyway.
+const MANY_SMALL_SHAPES: u64 = 500
+const SMALL_SHAPE: f64 = 6.0
+const SMALL_SQUARES: u64 = 60
+const HARDLY_TEXT: u64 = 200
+
+@inline(never)
+priv fn has_small_shapes(page: PageContent) -> bool {
+    if page.shapes.len() < MANY_SMALL_SHAPES {
+        return false
+    }
+    let n: u64 = 0
+    let squares: Map<u64, bool> = []
+    for s in page.shapes {
+        if s.kind != SHAPE_LINE && s.paint & PAINT_FILL != 0 && s.paint & (PAINT_FILL_WHITE | PAINT_FILL_CLEAR) == 0 && s.x1 - s.x0 <= SMALL_SHAPE && s.bottom - s.top <= SMALL_SHAPE {
+            n += 1
+            squares.insert(std.f64.clamp(s.x0 / 12.0, 0.0, 100000.0).to_u64() << 32 | std.f64.clamp(s.top / 12.0, 0.0, 100000.0).to_u64(), true)
+        }
+    }
+    if n < MANY_SMALL_SHAPES || squares.len() < SMALL_SQUARES {
+        return false
+    }
+    let letters: u64 = 0
+    for i in 0..page.chars.len() {
+        letters += if is_blank(char_text(page, i)) { 0 } else { 1 }
+        if letters >= HARDLY_TEXT {
+            return false
+        }
+    }
+    true
+}
 
 /// How much of the writing of a page is drawn as shapes, by the same look as `inspect` and `pii` take.
 @inline(never)
 priv fn shaped_state(mut doc: Document, page: PageContent) -> u8 {
+    let state = drawn_state(mut doc, page)
+    if state == SHAPED_NONE && has_small_shapes(page) { SHAPED_SMALL } else { state }
+}
+
+@inline(never)
+priv fn drawn_state(mut doc: Document, page: PageContent) -> u8 {
     let curves: u64 = 0
     for s in page.shapes {
         curves += if s.kind == SHAPE_CURVE { 1 } else { 0 }
@@ -235,6 +276,8 @@ pub fn Redactor.note_shapes(mut r: Redactor, mut doc: Document, page: PageConten
         note_page(mut r.shaped_on, r.page)
     } else if state == SHAPED_PART {
         note_page(mut r.part_shaped_on, r.page)
+    } else if state == SHAPED_SMALL {
+        note_page(mut r.small_shapes_on, r.page)
     }
 }
 
@@ -259,6 +302,11 @@ pub fn bare_words(pages: Vec<u64>) -> str {
 
 pub fn shaped_words(pages: Vec<u64>) -> str {
     "the letters on ${page_words(pages.view_of())} are drawn as shapes, so what they say was not searched"
+}
+
+/// A note: it can be a map or a pattern as well.
+pub fn small_words(pages: Vec<u64>) -> str {
+    "${page_words(pages.view_of())} ${if pages.len() == 1 { "has" } else { "have" }} hardly any text and much that is drawn with small shapes, which can be letters too: a person has to look"
 }
 
 pub fn thin_words(pages: Vec<u64>) -> str {
@@ -287,6 +335,7 @@ pub struct UnseenPages {
     thin_on: Vec<u64> = []
     /// Pages whose letters are drawn as shapes.
     shaped_on: Vec<u64> = []
+    small_shapes_on: Vec<u64> = []
 }
 
 /// Looks at a page as it was read, with what its letters look like.
@@ -317,8 +366,11 @@ pub fn UnseenPages.look(mut u: UnseenPages, mut looks: GlyphLooks, page: PageCon
     } else if state == SCAN_THIN {
         note_page(mut u.thin_on, index)
     }
-    if shaped_state(mut doc, page) == SHAPED_PAGE {
+    let shapes = shaped_state(mut doc, page)
+    if shapes == SHAPED_PAGE {
         note_page(mut u.shaped_on, index)
+    } else if shapes == SHAPED_SMALL {
+        note_page(mut u.small_shapes_on, index)
     }
 }
 

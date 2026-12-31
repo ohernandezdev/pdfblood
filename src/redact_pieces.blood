@@ -131,7 +131,7 @@ pub fn Wanted.piece_index(w: Wanted) -> Map<u64, Vec<(u32, u32)>> {
     for k in 0..w.texts.len() {
         let t = w.texts[k]
         let n = t.letters.len()
-        if n <= PIECE_LETTERS || n > 400 || t.counts_only {
+        if n <= PIECE_LETTERS || n > 400 || t.counts_only || t.tight {
             continue
         }
         for p in 0..n - PIECE_LETTERS + 1 {
@@ -219,7 +219,11 @@ pub fn Wanted.each_piece(w: Wanted, page: PageContent, order: Vec<u32>, l: TextL
                 // `A. Vexmoor` is no end of `Anna Vexmoor`: a capital begins a name
                 let large = !whole_front && is_capital_letter(char_text(page, order[first].to_u64())) && (t.borders[at + 1] || begins_small(char_text(page, order[l.owners[i + 1].to_u64()].to_u64())))
                 let front = whole_front || !large && is_cut_before(w, page, order, first, fields, within)
-                let back = whole_back || is_cut_behind(w, page, order, last, if i + m < n { l.owners[i + m].to_u64() } else { order.len() }, fields, within)
+                // a word of letters is cut only where its cell ends, or where the next field of a report begins; and a piece that begins within a word is cut all the same
+                let next = if i + m < n { l.owners[i + m].to_u64() } else { order.len() }
+                let field = next < order.len() && order[next] < MARK_PIECE && next == last + 1 && fields.begins(page, within, order[next].to_u64(), w.apart)
+                let end_state = if whole_back || field || !whole_front || at > 0 || t.ways.len() > 0 { WORD_IS_CUT } else { t.end_there(w, l, i, m, page, order) }
+                let back = whole_back || end_state != WORD_IS_WHOLE && is_cut_behind(w, page, order, last, if i + m < n { l.owners[i + m].to_u64() } else { order.len() }, fields, within)
                 if front && back && !(whole_front && whole_back) {
                     let figures = for k in at..end {
                         if t.letters[k] < '0' || t.letters[k] > '9' {
@@ -239,7 +243,7 @@ pub fn Wanted.each_piece(w: Wanted, page: PageContent, order: Vec<u32>, l: TextL
                     if !figures && !t.is_more_than_a_word(t.letters.len()) {
                         break
                     }
-                    each(i, i + m, one.0.to_u64(), (figures || words) && m.to_f64() >= PIECE_SHARE * t.letters.len().to_f64())
+                    each(i, i + m, one.0.to_u64(), end_state == WORD_IS_CUT && (figures || words) && m.to_f64() >= PIECE_SHARE * t.letters.len().to_f64())
                     done.insert(one.0, i + m)
                     break
                 }

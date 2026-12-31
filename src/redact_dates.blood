@@ -7,7 +7,11 @@ const DATE_MONTHS: str = "january february march april may june july august sept
 const DAY_ENDINGS: str = "st nd rd th"
 const DATE_WORDS: str = "of de del the day days dia dias mes ano year in ad anno"
 /// Words and letters before figures that are no date, as in `Section 14.3.61`, `P/N 03-14-61` and `Sort code 14-03-61`.
-const NO_DATE_WORDS: str = "section sections sec sect chapter chapters ch art article clause paragraph para par no nr num number numbers nos numero pn n part parts pt version versions ver v rev revision release build code codes sort id ref reference file case item model serial sn lot batch page pages p pp fig figure table step rule form policy account acct exhibit appendix annex schedule room unit seccion capitulo articulo apartado expediente abschnitt kapitel artikel nummer"
+/// Small words behind a day that no number counts.
+const NEVER_COUNTED: str = "a an and are as at because before but by during for from had has he here his her i if in into is it its of on or our she so than that the their then there they this to until was we were when where which while who will with y a al con cuando de del desde el en es fue la las lo los o para pero por que se su un una und am bis der die das ist war mit"
+/// Words before the number of a version, which can have a year in full too.
+const VERSION_WORDS: str = "v ver version versions release build firmware rev revision"
+const NO_DATE_WORDS: str = "title titles subtitle subsection subpart regulation reg docket section sections sec sect chapter chapters ch art article clause paragraph para par no nr num number numbers nos numero pn n part parts pt version versions ver v rev revision release build code codes sort id ref reference file case item model serial sn lot batch page pages p pp fig figure table step rule form policy account acct exhibit appendix annex schedule room unit seccion capitulo articulo apartado expediente abschnitt kapitel artikel nummer"
 const DAY_OF_BIRTH: str = "dob b born birth birthdate birthday geb geboren geburtsdatum nacimiento nac nacido nacida fdn"
 
 /// A day as it is written: the year in full or its last two figures, and a month and a day, or two numbers of which nobody can say which is which.
@@ -24,6 +28,8 @@ pub struct WrittenDate {
     certain: bool
     /// The year has two figures and points or hyphens stand between them: a section and a part have such numbers as well.
     loose: bool = false
+    /// Two figures behind the name of a month with a blank between: they can count what stands behind them.
+    thin: bool = false
     /// Eight figures without a sign between them.
     plain: bool = false
 }
@@ -173,7 +179,8 @@ priv fn TextLetters.date_from(l: TextLetters, i: u64) -> Option<WrittenDate> {
         }
         let e = l.whole_end(k)
         let month = date_month(l, k, e)
-        if month == 0 {
+        if month == 0 || l.signs_at(k) & SIGN_COMMA != 0 {
+            // `No. 14, March 1961`
             return .None
         }
         k = e
@@ -199,7 +206,7 @@ priv fn TextLetters.date_from(l: TextLetters, i: u64) -> Option<WrittenDate> {
             // `Room 12 March 14, 1961`: the day begins at the month
             return .None
         }
-        return if a >= 1 && a <= 31 && (wide_c == 4 || wide_c == 2) { .Some(WrittenDate { from: i, to: end, year: c, short: wide_c == 2, first: month, second: a, certain: true }) } else { .None }
+        return if a >= 1 && a <= 31 && (wide_c == 4 || wide_c == 2) { .Some(WrittenDate { from: i, to: end, year: c, short: wide_c == 2, first: month, second: a, certain: true, thin: wide_c == 2 && l.is_only_blank(k) }) } else { .None }
     }
     // `March 14, 1961`, `marzo 14 de 1961`
     let k = l.whole_end(i)
@@ -261,8 +268,13 @@ priv fn TextLetters.has_points(l: TextLetters, d: WrittenDate) -> bool {
 
 /// Whether figures stand where a day does not: behind `Section` and its like, or stuck to a letter.
 priv fn TextLetters.is_no_day(l: TextLetters, d: WrittenDate) -> bool {
+    if d.thin && d.to < l.codes.len() && l.codes[d.to] != 0 && !is_figure(l.codes[d.to]) && !l.is_large_at(d.to) && l.is_only_blank(d.to) && !l.word_in(d.to, l.whole_end(d.to), NEVER_COUNTED) && !l.is_birth_day(d) {
+        // `14 March 61 men came`
+        return true
+    }
     if !d.loose {
-        return false
+        let begins = d.from > 0 && l.codes[d.from - 1] != 0 && l.word_in(l.whole_before(d.from), d.from, VERSION_WORDS)
+        return begins && l.has_points(d)
     }
     if d.from == 0 || l.codes[d.from - 1] == 0 {
         return l.heads_a_section(d)
