@@ -390,7 +390,7 @@ pub fn page_notes(page: PageContent) -> Vec<PageNote> {
 }
 
 /// What one page gives: its content in the chosen format and its error.
-priv struct PageOutput {
+pub struct PageOutput {
     content: std.bytes.Bytes
     has_content: bool
     error: Option<PdfError>
@@ -398,21 +398,33 @@ priv struct PageOutput {
     continues: Option<u64>
 }
 
-priv fn page_output(mut doc: Document, mut store: FontStore, tree: PageTree, mut places: Places, number: u64, o: Options, job: Job, mut profile: Profile, mut said: Said, mut tables_written: u64, mut tail: Option<TailTable>) -> PageOutput {
+pub fn PageOutput.empty() -> PageOutput {
+    PageOutput { content: std.bytes.Bytes.new(), has_content: false, error: .None, continues: .None }
+}
+
+/// A page that was looked at with the sample and needs no reading any more.
+pub fn sampled_output(mut profile: Profile, index: u64, o: Options, mut notes: Vec<PageNote>) -> Option<PageOutput> {
+    let content = std.bytes.Bytes.new()
+    let .Some(changes) = write_sampled(mut profile, index, o.format, mut content) else { return .None }
+    for note in change_notes(changes) {
+        notes.push(note.clone())
+    }
+    .Some(PageOutput { content, has_content: true, error: .None, continues: .None })
+}
+
+pub fn page_output(mut doc: Document, mut store: FontStore, tree: PageTree, mut places: Places, number: u64, o: Options, job: Job, mut profile: Profile, mut notes: Vec<PageNote>, mut tables_written: u64, mut tail: Option<TailTable>) -> PageOutput {
     doc.looking = o.look
     doc.counting = o.command == COMMAND_INSPECT
     doc.faces = o.command == COMMAND_MARKDOWN && o.emphasis
     let info = tree.pages[number - 1]
     if o.command == COMMAND_LINKS {
-        return links_output(mut doc, mut store, tree, mut places, number, o, job, mut said)
+        return links_output(mut doc, mut store, tree, mut places, number, o, job, mut notes)
     }
     let content = std.bytes.Bytes.new()
     if o.command == COMMAND_MARKDOWN {
-        if write_sampled(mut profile, number - 1, o.format, mut content) is .Some(changes) {
-            for note in change_notes(changes) {
-                said.add(number, note)
-            }
-            return PageOutput { content, has_content: true, error: .None, continues: .None }
+        let sampled = sampled_output(mut profile, number - 1, o, mut notes)
+        if move sampled is .Some(output) {
+            return output
         }
     }
     let page = read_page(mut doc, mut store, info)
@@ -460,7 +472,7 @@ priv fn page_output(mut doc: Document, mut store: FontStore, tree: PageTree, mut
                                 continues = .Some(t.page)
                                 if o.format == FORMAT_CSV {
                                     let text: str = "the first table continues table ${t.number} of page ${t.page}"
-                                    said.add(number, PageNote { kind: "note", one: text, many: "the first table continues the last one of the page before" })
+                                    notes.push(PageNote { kind: "note", one: text, many: "the first table continues the last one of the page before" })
                                 }
                             }
                         }
@@ -482,7 +494,7 @@ priv fn page_output(mut doc: Document, mut store: FontStore, tree: PageTree, mut
         }
     }
     for note in page_notes(page) {
-        said.add(number, note)
+        notes.push(note.clone())
     }
     let error: Option<PdfError> = .None
     if failure is .Some(e) {
@@ -496,7 +508,7 @@ priv fn page_output(mut doc: Document, mut store: FontStore, tree: PageTree, mut
 }
 
 /// The links of one page. A page without any is not read: nothing about its text is asked.
-priv fn links_output(mut doc: Document, mut store: FontStore, tree: PageTree, mut places: Places, number: u64, o: Options, job: Job, mut said: Said) -> PageOutput {
+priv fn links_output(mut doc: Document, mut store: FontStore, tree: PageTree, mut places: Places, number: u64, o: Options, job: Job, mut notes: Vec<PageNote>) -> PageOutput {
     let content = std.bytes.Bytes.new()
     let info = tree.pages[number - 1]
     let broken = doc.broken_hits
@@ -515,7 +527,7 @@ priv fn links_output(mut doc: Document, mut store: FontStore, tree: PageTree, mu
     if links.len() > 0 {
         page = read_page(mut doc, mut store, info)
         for note in page_notes(page) {
-            said.add(number, note)
+            notes.push(note.clone())
         }
     }
     // a page that cannot be read has its links all the same; what is wrong with it is said
@@ -602,11 +614,39 @@ pub fn run_document(move data: Vec<u8>, o: Options, password: Option<Vec<u8>>, j
 
 /// The same over an empty `doc`, which has the file's bytes afterwards.
 pub fn run_opened(mut doc: Document, move data: Vec<u8>, o: Options, password: Option<Vec<u8>>, job: Job, emit: (move Chunk) -> bool) -> FileResult {
-    let again = FileResult { status: 0, produced: false, again: true }
+    let begun = begin_run(mut doc, move data, o, password, job, emit)
+    match move begun {
+        .Ended { result } => result
+        .Open { run } => {
+            let r = run
+            read_in_turn(mut doc, mut r, o, job, emit)
+        }
+    }
+}
+
+/// A file that is open, with what was said of its pages so far.
+pub struct PagesRun {
+    tree: PageTree
+    /// The pages to read, from 0.
+    pages: Vec<u64>
+    status: u8 = 0
+    said: Said = Said {}
+    /// Nothing was found on any page.
+    empty: bool = true
+}
+
+/// What opening a file comes to: it is done with already, or its pages can be read.
+pub enum Begun {
+    Ended { result: FileResult },
+    Open { run: PagesRun },
+}
+
+/// Opens a file and writes what comes before its pages.
+pub fn begin_run(mut doc: Document, move data: Vec<u8>, o: Options, password: Option<Vec<u8>>, job: Job, emit: (move Chunk) -> bool) -> Begun {
+    let again = Begun.Ended { result: FileResult { status: 0, produced: false, again: true } }
     if job.sharing > 0 {
         doc.limits = Limits.share(job.sharing)
     }
-    let store = FontStore.new()
     let opened = try open_document(move data, password, o.rules, mut doc)
     if doc.wants_more() {
         return again
@@ -624,9 +664,9 @@ pub fn run_opened(mut doc: Document, move data: Vec<u8>, o: Options, password: O
             chunk.out.push_str("\"encrypted\":true,\"page_count\":null,\"pages\":null}\n")
             chunk.last = true
             let _ = emit(move chunk)
-            return FileResult { status: 0, produced: true }
+            return Begun.Ended { result: FileResult { status: 0, produced: true } }
         }
-        return refuse(job, o, PdfError.new(e.code, e.message), emit)
+        return Begun.Ended { result: refuse(job, o, PdfError.new(e.code, e.message), emit) }
     }
     let tree = doc.page_tree()
     if doc.wants_more() {
@@ -637,18 +677,17 @@ pub fn run_opened(mut doc: Document, move data: Vec<u8>, o: Options, password: O
         let chunk = Chunk.new()
         doc_warnings(mut doc, job, mut chunk.err)
         let _ = emit(move chunk)
-        return refuse(job, o, PdfError.new(.InvalidPdf, "no readable pages"), emit)
+        return Begun.Ended { result: refuse(job, o, PdfError.new(.InvalidPdf, "no readable pages"), emit) }
     }
     let selected = try select_pages(o.pages, count)
     let pages: Vec<u64> = []
     match selected {
         .Ok(list) => pages = list.clone()
-        .Err(e) => return refuse(job, o, PdfError.new(e.code, e.message), emit)
+        .Err(e) => return Begun.Ended { result: refuse(job, o, PdfError.new(e.code, e.message), emit) }
     }
     if o.command == COMMAND_PII {
-        return run_pii(mut doc, tree, pages, o, job, emit)
+        return Begun.Ended { result: run_pii(mut doc, tree, pages, o, job, emit) }
     }
-    let status: u8 = 0
     let head = Chunk.new()
     doc_warnings(mut doc, job, mut head.err)
     let json = o.format == FORMAT_JSON
@@ -694,107 +733,124 @@ pub fn run_opened(mut doc: Document, move data: Vec<u8>, o: Options, password: O
     }
     head.head = true
     if !emit(move head) {
-        return FileResult { status, produced: true }
+        return Begun.Ended { result: FileResult { status: 0, produced: true } }
     }
+    Begun.Open { run: PagesRun { tree, pages } }
+}
+
+/// Reads the pages one after another.
+pub fn read_in_turn(mut doc: Document, mut run: PagesRun, o: Options, job: Job, emit: (move Chunk) -> bool) -> FileResult {
+    let store = FontStore.new()
     let tables_written: u64 = if job.first { 0 } else { 1 }
     let places = Places {}
-    let profile = if o.command == COMMAND_MARKDOWN { survey_document(mut doc, mut store, tree, mut places, o) } else { Profile {} }
+    let profile = if o.command == COMMAND_MARKDOWN { survey_document(mut doc, mut store, run.tree, mut places, o) } else { Profile {} }
     if doc.wants_whole() {
-        return again
+        return FileResult { status: 0, produced: false, again: true }
     }
     let tail: Option<TailTable> = .None
-    let said = Said {}
-    let empty = true
-    for k in 0..pages.len() {
-        let index = pages[k]
-        let number = index + 1
-        let chunk = Chunk.new()
-        let output = page_output(mut doc, mut store, tree, mut places, number, o, job, mut profile, mut said, mut tables_written, mut tail)
+    for k in 0..run.pages.len() {
+        let number = run.pages[k] + 1
+        let notes: Vec<PageNote> = []
+        let output = page_output(mut doc, mut store, run.tree, mut places, number, o, job, mut profile, mut notes, mut tables_written, mut tail)
         if doc.wants_more() {
-            return again
+            return FileResult { status: 0, produced: false, again: true }
         }
+        let chunk = Chunk.new()
         doc_warnings(mut doc, job, mut chunk.err)
-        empty = empty && output.content.len() == 0
-        if output.error is .Some(e) {
-            status = 6
-            said.add(number, PageNote.error(e))
+        run.write_page(k, output, notes, o, job, mut chunk)
+        if !emit(move chunk) {
+            return FileResult { status: run.status, produced: true }
         }
-        if json {
-            if k > 0 {
+    }
+    run.finish(mut doc, mut places, o, job, emit)
+}
+
+/// Writes page `k` of those that are read; to be called in their order.
+pub fn PagesRun.write_page(mut run: PagesRun, k: u64, output: PageOutput, notes: Vec<PageNote>, o: Options, job: Job, mut chunk: Chunk) {
+    let number = run.pages[k] + 1
+    let json = o.format == FORMAT_JSON
+    for note in notes {
+        run.said.add(number, note)
+    }
+    run.empty = run.empty && output.content.len() == 0
+    if output.error is .Some(e) {
+        run.status = 6
+        run.said.add(number, PageNote.error(e))
+    }
+    if json {
+        if k > 0 {
+            chunk.out.push_str(",")
+        }
+        chunk.out.push_str("{\"page\":")
+        chunk.out.push_u64(number)
+        if output.has_content {
+            if o.command == COMMAND_INFO || o.command == COMMAND_INSPECT {
                 chunk.out.push_str(",")
-            }
-            chunk.out.push_str("{\"page\":")
-            chunk.out.push_u64(number)
-            if output.has_content {
-                if o.command == COMMAND_INFO || o.command == COMMAND_INSPECT {
-                    chunk.out.push_str(",")
-                } else {
-                    chunk.out.push_str(",\"")
-                    chunk.out.push_str(field_name(o.command))
-                    chunk.out.push_str("\":")
-                }
-                chunk.out.push_bytes(output.content.view_of())
-            }
-            if output.continues is .Some(p) {
-                chunk.out.push_str(",\"continues_page\":")
-                chunk.out.push_u64(p)
-            }
-            if output.error is .Some(e) {
-                chunk.out.push_str(",\"error\":")
-                json_error(mut chunk.out, e)
-            }
-            chunk.out.push_str("}")
-        } else if o.format == FORMAT_JSONL {
-            chunk.out.push_str("{\"file\":")
-            json_text(mut chunk.out, job.name)
-            chunk.out.push_str(",\"page\":")
-            chunk.out.push_u64(number)
-            chunk.out.push_str(",\"result\":")
-            if !output.has_content {
-                chunk.out.push_str("null")
-            } else if o.command == COMMAND_INFO || o.command == COMMAND_INSPECT {
-                chunk.out.push_str("{")
-                chunk.out.push_bytes(output.content.view_of())
-                chunk.out.push_str("}")
             } else {
-                chunk.out.push_bytes(output.content.view_of())
-            }
-            chunk.out.push_str(",\"error\":")
-            if output.error is .Some(e) {
-                json_error(mut chunk.out, e)
-            } else {
-                chunk.out.push_str("null")
-            }
-            if output.continues is .Some(p) {
-                chunk.out.push_str(",\"continues_page\":")
-                chunk.out.push_u64(p)
-            }
-            chunk.out.push_str("}\n")
-        } else {
-            if o.command == COMMAND_TEXT && k > 0 {
-                chunk.out.push_byte(12)
-            }
-            if o.command == COMMAND_MARKDOWN && k > 0 {
-                chunk.out.push_byte('\n')
-                chunk.out.push_str(note("page $number"))
-                chunk.out.push_byte('\n')
+                chunk.out.push_str(",\"")
+                chunk.out.push_str(field_name(o.command))
+                chunk.out.push_str("\":")
             }
             chunk.out.push_bytes(output.content.view_of())
         }
-        if !emit(move chunk) {
-            return FileResult { status, produced: true }
+        if output.continues is .Some(p) {
+            chunk.out.push_str(",\"continues_page\":")
+            chunk.out.push_u64(p)
         }
+        if output.error is .Some(e) {
+            chunk.out.push_str(",\"error\":")
+            json_error(mut chunk.out, e)
+        }
+        chunk.out.push_str("}")
+    } else if o.format == FORMAT_JSONL {
+        chunk.out.push_str("{\"file\":")
+        json_text(mut chunk.out, job.name)
+        chunk.out.push_str(",\"page\":")
+        chunk.out.push_u64(number)
+        chunk.out.push_str(",\"result\":")
+        if !output.has_content {
+            chunk.out.push_str("null")
+        } else if o.command == COMMAND_INFO || o.command == COMMAND_INSPECT {
+            chunk.out.push_str("{")
+            chunk.out.push_bytes(output.content.view_of())
+            chunk.out.push_str("}")
+        } else {
+            chunk.out.push_bytes(output.content.view_of())
+        }
+        chunk.out.push_str(",\"error\":")
+        if output.error is .Some(e) {
+            json_error(mut chunk.out, e)
+        } else {
+            chunk.out.push_str("null")
+        }
+        if output.continues is .Some(p) {
+            chunk.out.push_str(",\"continues_page\":")
+            chunk.out.push_u64(p)
+        }
+        chunk.out.push_str("}\n")
+    } else {
+        if o.command == COMMAND_TEXT && k > 0 {
+            chunk.out.push_byte(12)
+        }
+        if o.command == COMMAND_MARKDOWN && k > 0 {
+            chunk.out.push_byte('\n')
+            chunk.out.push_str(note("page $number"))
+            chunk.out.push_byte('\n')
+        }
+        chunk.out.push_bytes(output.content.view_of())
     }
+}
+
+/// Writes what comes after the pages.
+pub fn PagesRun.finish(mut run: PagesRun, mut doc: Document, mut places: Places, o: Options, job: Job, emit: (move Chunk) -> bool) -> FileResult {
+    let json = o.format == FORMAT_JSON
     let tail = Chunk.new()
-    if json {
-        tail.out.push_str("]")
-    }
     if o.command == COMMAND_LINKS && o.pages.len() == 0 {
         // bookmarks stand on no page, so they are for those who ask for the whole file
         let (broken, limits) = (doc.broken_hits, doc.limit_hits)
-        let marks = if o.crop is .None { doc.bookmark_links(mut places, tree) } else { [] }
+        let marks = if o.crop is .None { doc.bookmark_links(mut places, run.tree) } else { [] }
         if json {
-            tail.out.push_str(",\"bookmarks\":")
+            tail.out.push_str("],\"bookmarks\":")
             bookmarks_value(marks, o.format, mut tail.out, job)
         } else if o.format == FORMAT_JSONL && marks.len() > 0 {
             tail.out.push_str("{\"file\":")
@@ -804,25 +860,31 @@ pub fn run_opened(mut doc: Document, move data: Vec<u8>, o: Options, password: O
             tail.out.push_str(",\"error\":null}\n")
         } else if o.format == FORMAT_PLAIN {
             bookmarks_value(marks, o.format, mut tail.out, job)
-            empty = empty && marks.len() == 0
+            run.empty = run.empty && marks.len() == 0
         }
         if doc.broken_hits != broken || doc.limit_hits != limits {
-            status = 6
+            run.status = 6
             error_line(mut tail.err, job, PdfError.new(if doc.limit_hits != limits { ErrorCode.LimitExceeded } else { ErrorCode.InvalidPdf }, "some of the bookmarks could not be read"))
         }
     }
-    if json {
-        tail.out.push_str("}\n")
-    }
-    if o.command == COMMAND_LINKS && o.format == FORMAT_PLAIN && empty && !job.named {
+    if o.command == COMMAND_LINKS && o.format == FORMAT_PLAIN && run.empty && !job.named {
         message_line(mut tail.err, job, "note", "", "no links")
     }
-    said.print(job, mut tail.err)
-    for e in file_problems(doc, tree) {
-        status = 6
+    run.end_pages(file_problems(doc, run.tree), o, job, move tail, emit)
+}
+
+/// Ends the output of a file: `tail` has what follows the list of the pages, `problems` what is wrong with the file as a whole.
+pub fn PagesRun.end_pages(mut run: PagesRun, problems: Vec<PdfError>, o: Options, job: Job, move tail: Chunk, emit: (move Chunk) -> bool) -> FileResult {
+    let tail = tail
+    if o.format == FORMAT_JSON {
+        tail.out.push_str(if o.command == COMMAND_LINKS && o.pages.len() == 0 { "}\n" } else { "]}\n" })
+    }
+    run.said.print(job, mut tail.err)
+    for e in problems {
+        run.status = 6
         error_line(mut tail.err, job, e)
     }
     tail.last = true
     let _ = emit(move tail)
-    FileResult { status, produced: true }
+    FileResult { status: run.status, produced: true }
 }

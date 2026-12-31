@@ -573,6 +573,73 @@ def named_pipes() -> None:
             check(f"{command[0]} of a named pipe", p.returncode == 0 and len(out) > 80, (p.returncode, out[:200], err))
 
 
+def several_threads() -> None:
+    """The pages of a long file are read by several threads, and what comes out is the same as with one."""
+    env = {k: v for k, v in os.environ.items() if k != "PDFBLOOD_PASSWORD"}
+    words = [b"BT /F1 %d Tf 20 180 Td (Page %d) Tj /F1 8 Tf 0 -20 Td (%s) Tj 0 -10 Td (and a second line) Tj ET" % (14 if i % 5 == 0 else 8, i, b" ".join(b"w%d" % (i * k % 97) for k in range(9))) for i in range(1, 41)]
+    plain = [stream(w) for w in words]
+    broken = stream(b"not a deflated stream at all", b"/Filter /FlateDecode ")
+    lost = stream(b"BT /F9 8 Tf 20 100 Td (a font that is not there) Tj ET")
+    files = {
+        "plain": document(plain),
+        "faults on some pages": document([broken if i in (3, 17, 30) else lost if i in (5, 6, 29) else c for i, c in enumerate(plain)]),
+        "no table": document(plain).replace(b"startxref", b"startxxxx"),
+        "bytes before the header": b"some bytes\n" + document(plain),
+        "wrong lengths": document([c.replace(b"/Length ", b"/Length 9") if i % 7 == 2 else c for i, c in enumerate(plain)]),
+        # found on the way: from there on the file is read by scanning
+        "a wrong place": re.sub(rb"(?<=\n)\d{10}(?= 00000 n \n(?:\d{10} 00000 n \n){20}trailer)", b"0000000099", document(plain)),
+        # each leads to the other, so what comes of them hangs on which was asked for first
+        "a knot": document([b"<< /Length %d 0 R >>\nstream\n%s\nendstream" % (5 + 2 * (i ^ 1), w) if 10 <= i < 14 else stream(w) for i, w in enumerate(words)]),
+        "more pages than words": document(plain[:8] + [stream(b"")] * 30 + plain[8:12]),
+        "one large page": document(plain[:10] + [stream(b"BT /F1 2 Tf " + b"".join(b"1 0 0 1 %d %d Tm (%d) Tj " % (i * 7 % 200, i * 13 % 199, i % 97) for i in range(20_000)) + b"ET")] + plain[10:]),
+    }
+    commands = (("text",), ("markdown",), ("text", "--json"), ("markdown", "--jsonl"), ("text", "--pages", "3,1-20,3,40"), ("markdown", "--pages", "30-40"), ("text", "--crop", "0,0,100,200"))
+    for name, data in files.items():
+        path = write("threads.pdf", data)
+        for command in commands:
+            alone = run(*command, "--jobs", "1", path)
+            check(f"{name}: {' '.join(command)}", ("Page" in alone[1] or "w1" in alone[1]) and alone[0] in (0, 6), alone)
+            for jobs in ("2", "4", "9"):
+                got = run(*command, "--jobs", jobs, path)
+                check(f"{name}, {jobs} threads: {' '.join(command)}", got == alone, [(r[0], len(r[1]), r[2]) for r in (alone, got)])
+    path = scan("threads.pdf", plain, 300_000)
+    for command in commands:
+        alone = run(*command, "--jobs", "1", path)
+        check(f"beside pictures: {' '.join(command)}", alone[0] == 0 and run(*command, "--jobs", "4", path) == alone, alone[2])
+
+    # the limits hold for all pages together: a small file with a hundred pages of the same crowd
+    crowd = zlib.compress(b"BT /F1 2 Tf " + b"".join(b"1 0 0 1 %d %d Tm (%d) Tj " % (i * 7 % 200, i * 13 % 199, i % 97) for i in range(30_000)) + b"ET")
+    shared = document([stream(crowd, b"/Filter /FlateDecode ")] + plain[:1] * 119)
+    path = write("threads.pdf", re.sub(rb"/Contents \d+ 0 R", lambda m: b"/Contents 5 0 R".ljust(len(m[0])), shared))
+    alone = subprocess.run([BIN, "text", "--jobs", "1", path], capture_output=True, timeout=60, env=env)
+    several = subprocess.run([BIN, "text", "--jobs", "4", path], capture_output=True, timeout=60, env=env)
+    check("a limit over all pages", (alone.returncode, alone.stdout, alone.stderr) == (several.returncode, several.stdout, several.stderr), (alone.returncode, several.returncode, alone.stderr, several.stderr))
+
+    # the ceiling of memory: four such pages at a time reach it, and then they are read one by one
+    dense = stream(zlib.compress(b"BT /F1 2 Tf " + b"".join(b"1 0 0 1 %d %d Tm (%d) Tj " % (i * 7 % 200, i * 13 % 199, i % 97) for i in range(90_000)) + b"ET"), b"/Filter /FlateDecode ")
+    path = write("threads.pdf", document(plain[:4] + [dense] * 8 + plain[4:8]))
+    whole = subprocess.run([BIN, "text", "--jsonl", "--jobs", "1", path], capture_output=True, timeout=60, env=env)
+    for mb in ("64M", "80M", "96M", "128M", "1G"):
+        one, four = (subprocess.run([BIN, "text", "--jsonl", "--jobs", jobs, "--max-memory", mb, path], capture_output=True, timeout=60, env=env) for jobs in ("1", "4"))
+        check(f"a ceiling of {mb}", (four.returncode, four.stdout) == (one.returncode, one.stdout) if one.returncode else four.stdout == whole.stdout, (one.returncode, len(one.stdout), four.returncode, len(four.stdout), four.stderr))
+
+    # the reading process dies: the file is read again by one thread, and what is out is not written twice
+    for form in ("--jsonl", "--json"):
+        whole = subprocess.run([BIN, "text", form, "--jobs", "4", path], capture_output=True, timeout=60, env=env)
+        p = subprocess.Popen([BIN, "text", form, "--jobs", "4", path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, bufsize=0)
+        begun = p.stdout.read(200)
+        end(second_process(p.pid, 0.02))
+        out, err = p.communicate(timeout=60)
+        check(f"one death is made good {form}", (p.returncode, begun + out, err) == (0, whole.stdout, whole.stderr), (p.returncode, len(begun + out), len(whole.stdout), err[-300:]))
+
+    # a reader that leaves
+    path = write("threads.pdf", document([stream(w * 40) for w in words] * 10))
+    p = subprocess.Popen([BIN, "text", "--jobs", "4", path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    p.stdout.read(10)
+    p.stdout.close()
+    check("a reader that leaves", (p.wait(timeout=30), p.stderr.read()) == (0, b""), "pipe")
+
+
 def leaders() -> None:
     """A row of dots in another slant does not change where the words before it end."""
     for dots in (5, 20, 48, 90):
@@ -1149,5 +1216,5 @@ def ceiling_on_one() -> None:
 if __name__ == "__main__":
     # the longest first
     groups = (abandoned, halves, faults, ceiling, ceiling_on_one, blame, chart, repeated, commands, usage, damage, several, directories,
-              drawn_again, halo, not_twice, double_letters, ligatures, pictures_left_out, named_pipes, leaders, bullets, slanted, bent, stamped)
+              drawn_again, halo, not_twice, double_letters, ligatures, pictures_left_out, named_pipes, several_threads, leaders, bullets, slanted, bent, stamped)
     sys.exit(main("cli_test", "cli tests", [g.__name__ for g in groups]))

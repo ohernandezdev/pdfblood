@@ -1,0 +1,448 @@
+// The pages of one long file read by several threads, and written in their order.
+//
+// Each thread has a document of its own, a copy of the one that was opened, and the fonts that it met. What comes out is the same to the
+// byte as when one thread reads all of them. Few things in a document hang on what was read before: the limits, which count
+// over all pages, and damage that is found on the way and has the file scanned. The first are added up here over all threads, which
+// never gives less than one alone would use; when a sum comes near a limit, or a thread meets anything of that kind, all of them stop and
+// the file is read again in turn, without writing twice.
+namespace pdfblood
+
+/// Threads that read one file, the one that writes counted with them. A fourth would make it faster again, but each takes some three
+/// megabytes for the page that it reads and what it holds of the file.
+const MOST_HANDS: u64 = 3
+/// With fewer pages than this for each thread one is as fast.
+const LEAST_SHARE: u64 = 2
+pub const LEAST_PAGES: u64 = 8
+/// How much of a file two and three threads may each hold, for all of them to take about half as much memory again as one.
+const SHARED_BY_TWO: u64 = 16_777_216
+const SHARED_BY_THREE: u64 = 2_621_440
+/// Pages that may wait to be written, for each thread, and bytes of their output.
+const PAGES_AHEAD: u64 = 4
+const BYTES_AHEAD: u64 = 16_777_216
+
+const ORDER_SAMPLE: u8 = 0
+const ORDER_FINISH: u8 = 1
+const ORDER_PAGE: u8 = 2
+
+/// What was written of a file so far. The other commands hand a closure on for this; among threads the compiler takes none.
+pub struct Outlet {
+    state: u8 = WRITE_OK
+    chunks: u64 = 0
+}
+
+pub fn Outlet.write(mut out: Outlet, chunk: Chunk, keeper: Keeper) -> bool needs { std.sys.Stdio, Processes } {
+    out.chunks += 1
+    out.state = keeper.write(chunk, 0)
+    out.state == WRITE_OK
+}
+
+/// Something to do for whichever thread is free.
+priv struct Order {
+    kind: u8
+    /// Which one of its kind it is, and the page, from 0.
+    k: u64
+    index: u64 = 0
+    draft: Option<PageDraft> = .None
+    /// How often the threads have been told what the pages have in common when this can be done.
+    after: u64 = 0
+}
+
+/// What came of an order.
+priv struct Answer {
+    k: u64
+    hand: u64
+    draft: Option<PageDraft> = .None
+    page: Option<PageOutput> = .None
+    notes: Vec<PageNote> = []
+    /// Something was met that hangs on the order of the pages.
+    odd: bool = false
+    used: Used = Used {}
+}
+
+/// What a thread has used so far of what one file may.
+@derive(Copy)
+priv struct Used {
+    work: u64 = 0
+    links: u64 = 0
+    order: u64 = 0
+    held: u64 = 0
+}
+
+/// Whether the pages of a file may be read by several of `jobs` threads, whatever it holds.
+pub fn may_share(o: Options, pages: u64, jobs: u64) -> bool {
+    (o.command == COMMAND_TEXT || o.command == COMMAND_MARKDOWN) && pages >= LEAST_PAGES && jobs > 1
+}
+
+/// A thread with all that it needs to read pages.
+priv struct Hand {
+    number: u64
+    doc: Document
+    store: FontStore = FontStore {}
+    places: Places = Places {}
+    /// What the pages have in common, and how often that was told.
+    profile: Profile = Profile {}
+    heard: u64 = 0
+    /// How the document was at first.
+    scanned: bool
+    knots: u64
+    limits: u64
+    at_first: Used
+}
+
+priv fn Hand.new(number: u64, move doc: Document) -> Hand {
+    let at_first = Used { work: doc.work_left, order: doc.order_left, held: doc.held() }
+    Hand { number, scanned: doc.scanned, knots: doc.knots, limits: doc.limit_hits, at_first, doc }
+}
+
+/// Does what an order says.
+priv fn Hand.obey(mut h: Hand, move todo: Order, tree: PageTree, o: Options, job: Job) -> Answer {
+    let Order { kind, k, index, draft, after: _ } = move todo
+    let answer = Answer { k, hand: h.number }
+    if kind == ORDER_SAMPLE {
+        answer.draft = sample_page(mut h.doc, mut h.store, tree, mut h.places, index, o)
+    } else if kind == ORDER_FINISH {
+        if move draft is .Some(d) {
+            let whole = d
+            finish_draft(mut whole, h.profile)
+            answer.draft = .Some(move whole)
+        }
+    } else {
+        // these are for tables, which go on from page to page
+        let tables: u64 = 0
+        let tail: Option<TailTable> = .None
+        let page = page_output(mut h.doc, mut h.store, tree, mut h.places, index + 1, o, job, mut h.profile, mut answer.notes, mut tables, mut tail)
+        answer.odd = page.error is .Some(e) && e.code == .LimitExceeded
+        answer.page = .Some(move page)
+    }
+    answer.odd = answer.odd || h.doc.gap_hits > 0 || h.doc.scanned != h.scanned || h.doc.knots != h.knots || h.doc.limit_hits != h.limits || h.doc.warnings.len() > 0
+    let held = h.doc.held()
+    answer.used = Used { work: h.at_first.work - h.doc.work_left, links: h.places.used(), order: h.at_first.order - h.doc.order_left, held: held - std.num.min(h.at_first.held, held) }
+    answer
+}
+
+/// What a thread does beside the first one, until there are no more orders.
+priv fn lend_a_hand(docs: std.sync.Channel<Document>, orders: std.sync.Channel<Order>, answers: std.sync.Channel<Answer>, told: [std.sync.Channel<Profile>], number: u64, tree: PageTree, o: Options, job: Job) needs { std.tasks.Tasks } {
+    let .Ok(doc) = (try docs.recv()) else { return }
+    let h = Hand.new(number, move doc)
+    loop (n: u64 = 0) {
+        let got = try orders.recv()
+        let .Ok(todo) = move got else { break }
+        while h.heard < todo.after {
+            if (try told[number - 1].recv()) is .Ok(p) {
+                h.profile = p.clone()
+            }
+            h.heard += 1
+        }
+        if answers.send(h.obey(move todo, tree, o, job)) is .Err(_) {
+            break
+        }
+        continue(n + 1)
+    }
+}
+
+/// Tells all threads what the pages have in common.
+priv fn Hand.tell(mut h: Hand, told: [std.sync.Channel<Profile>], profile: Profile) needs { std.tasks.Tasks } {
+    for t in told {
+        let _ = t.send(profile.clone())
+    }
+    h.profile = profile.clone()
+    h.heard += 1
+}
+
+/// The next answer. While there is none this thread does something itself, and waits only when all is given out.
+priv fn Hand.next_answer(mut h: Hand, orders: std.sync.Channel<Order>, answers: std.sync.Channel<Answer>, tree: PageTree, o: Options, job: Job) -> Option<Answer> needs { std.tasks.Tasks } {
+    let come = answers.try_recv()
+    if move come is .Ok(answer) {
+        return .Some(move answer)
+    }
+    let order = orders.try_recv()
+    if move order is .Ok(todo) {
+        return .Some(h.obey(move todo, tree, o, job))
+    }
+    let got = try answers.recv()
+    match move got {
+        .Ok(answer) => .Some(move answer)
+        .Err(_) => .None
+    }
+}
+
+/// The sums of what all threads have used.
+priv struct Meter {
+    hands: Vec<Used>
+    most: Used
+}
+
+/// Lets the work done so far not count.
+priv fn Meter.forget_work(mut m: Meter) {
+    for u in m.hands {
+        m.most.work += u.work
+    }
+}
+
+/// Counts an answer; false when one thread alone might have reached a limit by now.
+priv fn Meter.add(mut m: Meter, a: Answer) -> bool {
+    m.hands[a.hand] = a.used
+    let sum = Used {}
+    for u in m.hands {
+        sum.work += u.work
+        sum.links += u.links
+        sum.order += u.order
+        sum.held += u.held
+    }
+    !a.odd && sum.work < m.most.work && sum.links < m.most.links && sum.order < m.most.order && sum.held < m.most.held
+}
+
+/// Less of a picture is not worth a gap; and so much is left at either end of one, for what looks at how a stream begins and ends.
+const LEAST_LEFT_OUT: u64 = 8192
+const LEFT_AT_END: u64 = 256
+/// The dictionary of a stream is looked for in so many bytes.
+const HEAD_BYTES: u64 = 2048
+
+/// What a copy of the document does without: the insides of the pictures, which nobody asks for, and what was missing before. A file that
+/// had to be scanned finds its streams by looking at all of it.
+priv fn Document.spared(doc: Document) -> Vec<(u64, u64)> {
+    let out = doc.gaps.clone()
+    if doc.scanned {
+        return out
+    }
+    let d: [u8] = doc.data.view_of()
+    let places: Vec<u64> = []
+    for x in doc.xref {
+        if x.kind == ENTRY_AT && x.offset < d.len() {
+            places.push(x.offset)
+        }
+    }
+    places.push(d.len())
+    places.sort_by { a, b => a.cmp(b) }
+    for i in 1..places.len() {
+        // an object reaches at most to where the next one begins
+        let (from, to) = (places[i - 1], places[i])
+        if to - from < LEAST_LEFT_OUT || is_missing(doc.gaps, from, to - from) {
+            continue
+        }
+        let last = from + HEAD_BYTES
+        let word = std.bytes.find(d, from, last, b"stream")
+        if word < last && names_image(d[from..word]) {
+            let start = word + LEFT_AT_END
+            out.push((start, to - LEFT_AT_END - start))
+        }
+    }
+    out.sort_by { a, b => a.0.cmp(b.0) }
+    out
+}
+
+/// A copy of a document whose bytes were taken out, with `d` but for the gaps.
+priv fn Document.beside(doc: Document, d: [u8], gaps: Vec<(u64, u64)>) -> Document {
+    let copy = doc.clone()
+    // fresh pages of zeros take no memory until something is written into them
+    copy.data = Vec.filled(d.len(), 0u8)
+    let at: u64 = 0
+    for g in gaps {
+        copy.data.copy_from_slice(at, d, at, g.0 - at)
+        at = g.0 + g.1
+    }
+    copy.data.copy_from_slice(at, d, at, d.len() - at)
+    copy.gaps = gaps.clone()
+    copy
+}
+
+/// How many threads may read a file of which each holds `size` bytes.
+priv fn hands_for(size: u64, pages: u64, jobs: u64) -> u64 {
+    let most: u64 = if size <= SHARED_BY_THREE { MOST_HANDS } else if size <= SHARED_BY_TWO { 2 } else { 1 }
+    std.num.min(std.num.min(jobs, most), pages / LEAST_SHARE)
+}
+
+const END_ALL: u8 = 0
+const END_CLOSED: u8 = 1
+const END_ODD: u8 = 2
+
+/// Reads the pages of an open file with up to `jobs` threads and writes them. None when they have to be read in turn after all: what is
+/// written by then stands, and the document is as it was when nothing is.
+pub fn read_apart(mut doc: Document, mut run: PagesRun, o: Options, job: Job, jobs: u64, mut out: Outlet, keeper: Keeper) -> Option<FileResult> needs { std.sys.Stdio, Processes, std.tasks.Tasks } {
+    let gaps = doc.spared()
+    let size = doc.data.len()
+    for g in gaps {
+        size -= g.1
+    }
+    let hands = hands_for(size, run.pages.len(), jobs)
+    // a quarter of what may be held leaves room for the largest stream that is decoded, whoever reads it
+    let most = doc.limits.held / 4
+    if hands < 2 || doc.held() >= most {
+        return .None
+    }
+    let limits = Used { work: doc.work_left, links: LEAST_WORK / 8, order: doc.order_left, held: most - doc.held() }
+    let problems = file_problems(doc, run.tree)
+    let docs: std.sync.Channel<Document> = std.sync.Channel.unbounded()
+    let orders: std.sync.Channel<Order> = std.sync.Channel.unbounded()
+    let answers: std.sync.Channel<Answer> = std.sync.Channel.unbounded()
+    // one for each thread but this one: what the pages have in common
+    let told: Vec<std.sync.Channel<Profile>> = Vec.new_linear()
+    let whole = std.mem.take(mut doc.data)
+    for _ in 1..hands {
+        // made by this thread: what a new one asks for first the system library takes from pages of its own, and writes the zeros
+        let _ = docs.send(doc.beside(whole.view_of(), gaps))
+        told.push_linear(std.sync.Channel.unbounded())
+    }
+    doc.data = whole
+    let mine = Hand.new(0, std.mem.replace(mut doc, Document.empty()))
+    let tree = run.tree.clone()
+    let end = std.sync.Atomic<u8>.new(END_ODD)
+    // should this process end now, another one reads the file in turn, and knows which page is to blame
+    keeper.together(true)
+    scope {
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+        for h in 1..hands {
+            tasks.push_linear(fork { lend_a_hand(docs, orders, answers, told.view_of(), h, tree, o, job) })
+        }
+        let meter = Meter { hands: Vec.filled(hands, Used {}), most: limits }
+        end.store(hand_out(mut run, tree, o, job, mut mine, mut meter, orders, answers, told.view_of(), mut out, keeper), .SeqCst)
+        orders.close()
+        for t in told {
+            t.close()
+        }
+        tasks.drain_with { move t => std.tasks.Task.join_ok(move t) }
+    }
+    keeper.together(false)
+    docs.close_drain { move _x => () }
+    orders.close_drain { move _x => () }
+    answers.close_drain { move _x => () }
+    told.drain_with { move c => c.close_drain { move _x => () } }
+    let how = std.sync.Atomic.into_inner(move end)
+    if how == END_ODD {
+        return .None
+    }
+    if how == END_CLOSED {
+        return .Some(FileResult { status: run.status, produced: true })
+    }
+    .Some(run.end_pages(problems, o, job, Chunk.new()) { move chunk => out.write(chunk, keeper) })
+}
+
+/// Gives out all there is to do, and writes the pages as they come.
+priv fn hand_out(mut run: PagesRun, tree: PageTree, o: Options, job: Job, mut mine: Hand, mut meter: Meter, orders: std.sync.Channel<Order>, answers: std.sync.Channel<Answer>, told: [std.sync.Channel<Profile>], mut out: Outlet, keeper: Keeper) -> u8 needs { std.sys.Stdio, Processes, std.tasks.Tasks } {
+    let profile = Profile {}
+    if o.command == COMMAND_MARKDOWN {
+        let n = tree.pages.len()
+        let size = sample_size(n)
+        for k in 0..size {
+            let _ = orders.send(Order { kind: ORDER_SAMPLE, k, index: sampled_page(n, k) })
+        }
+        let room = SAMPLE_BYTES
+        let good = gather_drafts(size, tree, o, job, mut mine, mut meter, orders, answers) { move draft => profile.take_sample(move draft, mut room) }
+        if !good {
+            return END_ODD
+        }
+        // looking does not use up what the file may still have interpreted
+        meter.forget_work()
+        profile.settle()
+        let drafts = std.mem.take(mut profile.drafts)
+        mine.tell(told, profile)
+        let count = drafts.len()
+        let k: u64 = 0
+        for draft in move drafts {
+            let _ = orders.send(Order { kind: ORDER_FINISH, k, draft: .Some(move draft), after: mine.heard })
+            k += 1
+        }
+        let done: Vec<PageDraft> = []
+        let good = gather_drafts(count, tree, o, job, mut mine, mut meter, orders, answers) { move draft => done.push(move draft) }
+        if !good {
+            return END_ODD
+        }
+        profile.rank_titles(move done)
+        let kept = std.mem.take(mut profile.drafts)
+        mine.tell(told, profile)
+        profile.drafts = move kept
+    }
+    write_pages(mut run, tree, o, job, mut profile, mut mine, mut meter, orders, answers, mut out, keeper)
+}
+
+/// Has `count` pages of the sample read and hands them on in their order; false when the file has to be read in turn.
+priv fn gather_drafts(count: u64, tree: PageTree, o: Options, job: Job, mut mine: Hand, mut meter: Meter, orders: std.sync.Channel<Order>, answers: std.sync.Channel<Answer>, each: (move PageDraft) -> ()) -> bool needs { std.tasks.Tasks } {
+    let come: Vec<bool> = Vec.filled(count, false)
+    let waiting: Vec<Option<PageDraft>> = []
+    for _ in 0..count {
+        waiting.push(.None)
+    }
+    let next: u64 = 0
+    while next < count {
+        let got = mine.next_answer(orders, answers, tree, o, job)
+        let .Some(answer) = move got else { return false }
+        if !meter.add(answer) {
+            return false
+        }
+        come[answer.k] = true
+        waiting[answer.k] = std.mem.replace(mut answer.draft, .None)
+        while next < count && come[next] {
+            if std.mem.replace(mut waiting[next], .None) is .Some(draft) {
+                each(move draft)
+            }
+            next += 1
+        }
+    }
+    true
+}
+
+/// A page that has been read and waits for those before it.
+priv struct Waiting {
+    come: bool = false
+    output: PageOutput
+    notes: Vec<PageNote> = []
+}
+
+/// Has the pages read and writes them in their order. No more are given out than a few ahead of the one that is written.
+priv fn write_pages(mut run: PagesRun, tree: PageTree, o: Options, job: Job, mut profile: Profile, mut mine: Hand, mut meter: Meter, orders: std.sync.Channel<Order>, answers: std.sync.Channel<Answer>, mut out: Outlet, keeper: Keeper) -> u8 needs { std.sys.Stdio, Processes, std.tasks.Tasks } {
+    let n = run.pages.len()
+    let ring = meter.hands.len() * PAGES_AHEAD
+    let waiting: Vec<Waiting> = []
+    for _ in 0..ring {
+        waiting.push(Waiting { output: PageOutput.empty() })
+    }
+    // the sample has some of them, which need no reading
+    let asked: Vec<bool> = Vec.filled(n, false)
+    let bytes: u64 = 0
+    let given: u64 = 0
+    let next: u64 = 0
+    while next < n {
+        while given < n && given < next + ring && (given == next || bytes < BYTES_AHEAD) {
+            if !profile.has_page(run.pages[given]) {
+                asked[given] = true
+                let _ = orders.send(Order { kind: ORDER_PAGE, k: given, index: run.pages[given], after: mine.heard })
+            }
+            given += 1
+        }
+        let ready = false
+        let one = Waiting { output: PageOutput.empty() }
+        if asked[next] {
+            if waiting[next % ring].come {
+                std.mem.swap(mut one, mut waiting[next % ring])
+                bytes -= one.output.content.len()
+                ready = true
+            }
+        } else if sampled_output(mut profile, run.pages[next], o, mut one.notes) is .Some(whole) {
+            one.output = whole.clone()
+            ready = true
+        } else {
+            // a page asked for twice is in the sample only once
+            asked[next] = true
+            let _ = orders.send(Order { kind: ORDER_PAGE, k: next, index: run.pages[next], after: mine.heard })
+        }
+        if ready {
+            let chunk = Chunk.new()
+            run.write_page(next, one.output, one.notes, o, job, mut chunk)
+            if !out.write(chunk, keeper) {
+                return END_CLOSED
+            }
+            next += 1
+            continue
+        }
+        let got = mine.next_answer(orders, answers, tree, o, job)
+        let .Some(answer) = move got else { return END_ODD }
+        if !meter.add(answer) {
+            return END_ODD
+        }
+        if std.mem.replace(mut answer.page, .None) is .Some(page) {
+            bytes += page.content.len()
+            waiting[answer.k % ring] = Waiting { come: true, output: move page, notes: std.mem.take(mut answer.notes) }
+        }
+    }
+    END_ALL
+}
