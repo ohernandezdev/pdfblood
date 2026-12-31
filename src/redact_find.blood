@@ -543,6 +543,9 @@ pub struct Wanted {
     texts: Vec<WantedText> = []
     /// By the first letters, three where there are so many.
     starts: Map<u64, Vec<u32>> = []
+    /// Those with fewer than eight letters by the first three, and the others by the first eight.
+    short: Map<u64, Vec<u32>> = []
+    longer: Map<u64, Vec<u32>> = []
     /// Lengths of beginnings that occur: 1, 2, 3.
     lengths: [bool; 4] = [false, false, false, false]
     /// Longer words in which one of them stands go too.
@@ -604,9 +607,59 @@ const LONG_NUMBER: u64 = 6
 pub fn beginning(codes: [u32], from: u64, n: u64) -> u64 {
     let key: u64 = n
     for k in 0..n {
-        key = (key << 20) ^ codes[from + k].to_u64()
+        // more letters than three do not fit side by side
+        key = if n > 3 { (key ^ codes[from + k].to_u64()).wrapping_mul(0x9e3779b97f4a7c15) ^ (key >> 29) } else { (key << 20) ^ codes[from + k].to_u64() }
     }
     key
+}
+
+/// Texts of so many letters are kept by as many of them too: a list can have ten thousand telephones of one town, which begin alike.
+const LONG_BEGINNING: u64 = 8
+/// Where no more begin alike each is compared.
+const MANY_ALIKE: u64 = 32
+
+/// Of the texts that begin with the three letters at `i` the shorter ones, and of those with eight letters or more the ones that have the first eight in common
+/// with the page. Their order is that of the list.
+@inline(never)
+priv fn Wanted.alike_at(w: Wanted, l: TextLetters, i: u64) -> Vec<u32> {
+    let short: Vec<u32> = []
+    if w.short.get_view(beginning(l.codes.view_of(), i, 3)) is .Some(list) {
+        short = list.view_of().to_vec()
+    }
+    if i + LONG_BEGINNING > l.codes.len() {
+        return short
+    }
+    let .Some(long) = w.longer.get_view(beginning(l.codes.view_of(), i, LONG_BEGINNING)) else { return short }
+    let out: Vec<u32> = []
+    let (a, b) = (0u64, 0u64)
+    while a < short.len() || b < long.len() {
+        if b == long.len() || a < short.len() && short[a] < long[b] {
+            out.push(short[a])
+            a += 1
+        } else {
+            out.push(long[b])
+            b += 1
+        }
+    }
+    out
+}
+
+/// Keeps a text by its beginning.
+priv fn Wanted.keep_beginning(mut w: Wanted, letters: Vec<u32>, index: u32) {
+    if letters.len() < 3 {
+        return
+    }
+    let long = letters.len() >= LONG_BEGINNING
+    let key = beginning(letters.view_of(), 0, if long { LONG_BEGINNING } else { 3 })
+    if long {
+        let list = w.longer.remove(key) ?? []
+        list.push(index)
+        w.longer.insert(key, list)
+    } else {
+        let list = w.short.remove(key) ?? []
+        list.push(index)
+        w.short.insert(key, list)
+    }
 }
 
 /// Adds a text. False when it has no letters or figures, so that nothing could be compared.
@@ -668,6 +721,7 @@ pub fn Wanted.add(mut w: Wanted, text: [u8], label: str, keep: u64) -> bool {
     let list = w.starts.remove(key) ?? []
     list.push(index)
     w.starts.insert(key, list)
+    w.keep_beginning(l.codes, index)
     w.lengths[first] = true
     let given: Vec<Vec<u16>> = [l.way_of(0, n)]
     let ways: Vec<Vec<u16>> = if figures == n { given.clone() } else { [] }
@@ -1020,6 +1074,7 @@ priv fn Wanted.add_letters(mut w: Wanted, letters: Vec<u32>, index: u32) {
     let list = w.starts.remove(key) ?? []
     list.push(w.texts.len().to_u32())
     w.starts.insert(key, list)
+    w.keep_beginning(letters, w.texts.len().to_u32())
     w.lengths[first] = true
     w.texts.push(WantedText { letters: letters.clone(), anywhere: false, label: "", keep: 0 })
     w.origin.push(index)
@@ -1594,8 +1649,9 @@ priv fn Wanted.each_given(w: Wanted, l: TextLetters, inside: bool, each: (u64, u
                 continue
             }
             let found = w.starts.get_view(beginning(l.codes.view_of(), i, first))
-            let .Some(list) = found else { continue }
-            for index in list {
+            let .Some(whole_list) = found else { continue }
+            let few: Vec<u32> = if first == 3 && whole_list.len() > MANY_ALIKE { w.alike_at(l, i) } else { whole_list.view_of().to_vec() }
+            for index in few {
                 let t = w.texts[index.to_u64()]
                 let to = i + t.letters.len()
                 if to > n {
@@ -1766,8 +1822,21 @@ pub fn Wanted.each_cut(w: Wanted, page: PageContent, order: Vec<u32>, l: TextLet
         if !l.starts[i] || i + 3 > n || !w.lengths[3] {
             continue
         }
-        let .Some(list) = w.starts.get_view(beginning(l.codes.view_of(), i, 3)) else { continue }
-        for index in list {
+        let .Some(whole_list) = w.starts.get_view(beginning(l.codes.view_of(), i, 3)) else { continue }
+        // a beginning ends where a word and a string do: that has to be so for as many letters as the text and the page have in common
+        let least = LEAST_CUT
+        let few: Vec<u32> = if whole_list.len() > MANY_ALIKE {
+            while i + least < n && !(l.starts[i + least] && ends_string(page, order, l.owners[i + least - 1].to_u64())) {
+                least += 1
+            }
+            if least >= LONG_BEGINNING { w.alike_at(l, i) } else { whole_list.view_of().to_vec() }
+        } else {
+            whole_list.view_of().to_vec()
+        }
+        for index in few {
+            if whole_list.len() > MANY_ALIKE && (i + least > n || w.texts[index.to_u64()].letters.len() < least || w.texts[index.to_u64()].letters[least - 1] != l.codes[i + least - 1]) {
+                continue
+            }
             if w.is_end_of_other(l, i, index) {
                 continue
             }
@@ -1881,12 +1950,21 @@ priv fn folded_figure(text: [u8]) -> u32 {
 /// So many letters of a name at the end of a line are told as those of somebody who may be meant.
 const LEAST_NAME: u64 = 6
 
+/// From this gap on, in sizes, nobody knows whether a column or the end of a line follows.
+const COLUMN_IS_CLOSE: f64 = 0.9
+
+/// So many figures of a longer number are the beginning of that one, and so many can be.
+const SURE_FIGURES: u64 = 8
+const FIGURES_OF_AN_ACCOUNT: u64 = 4
+
 /// How a word ends on the page.
 pub const WORD_IS_WHOLE: u8 = 0
 pub const WORD_MAY_GO_ON: u8 = 1
 pub const WORD_IS_CUT: u8 = 2
 /// The next word begins as far behind it as a blank is wide.
 pub const WORD_BEFORE_NEXT: u8 = 3
+/// Another string begins close behind it, with no blank between: the next column, as a report writes it that cuts its texts itself.
+pub const WORD_BEFORE_COLUMN: u8 = 4
 
 /// Whether the character that is drawn next stands right behind one, a little higher or lower, as on a line that leans too little to be read as a slanted one.
 priv fn climbs_on(page: PageContent, own: u64) -> bool {
@@ -1942,6 +2020,15 @@ pub fn end_of_word(page: PageContent, order: Vec<u32>, k: u64) -> u8 {
     if gap > -3.0 && gap <= 1.0 / 6.0 { WORD_IS_WHOLE } else if gap > 0.0 && gap < 0.8 { WORD_BEFORE_NEXT } else { WORD_MAY_GO_ON }
 }
 
+/// How many figures stand right before a letter of a text.
+priv fn WantedText.figures_before(t: WantedText, n: u64) -> u64 {
+    let k = n
+    while k > 0 && is_figure(t.letters[k - 1]) {
+        k -= 1
+    }
+    n - k
+}
+
 /// What the end of a string says of a text of which only the first `n` letters stand before it. Before a wide gap and at the end of a line nobody knows, and then the word
 /// itself tells: `Martín` is a surname and `3` a number, and `Feathe` is nothing.
 @inline(never)
@@ -1954,12 +2041,16 @@ pub fn WantedText.end_there(t: WantedText, w: Wanted, l: TextLetters, i: u64, n:
         return WORD_IS_CUT
     }
     let state = end_of_word(page, order, l.owners[i + n - 1].to_u64())
-    if state != WORD_MAY_GO_ON && state != WORD_BEFORE_NEXT {
+    if (state == WORD_IS_WHOLE || state == WORD_BEFORE_NEXT) && l.is_before_column(page, order, i, i + n) {
+        state = WORD_BEFORE_COLUMN
+    }
+    if state == WORD_IS_WHOLE || state == WORD_IS_CUT {
         return state
     }
-    let whole: u8 = if state == WORD_BEFORE_NEXT { WORD_IS_WHOLE } else { WORD_MAY_GO_ON }
+    let whole: u8 = if state == WORD_BEFORE_NEXT { WORD_IS_WHOLE } else { state }
     if is_figure(t.letters[n - 1]) {
-        return whole
+        // `3` can be a number of its own, and so much of the number of an account is nobody else's
+        return if t.figures_before(n) >= SURE_FIGURES { WORD_IS_CUT } else { whole }
     }
     let word: Vec<u8> = []
     for k in from..n {
@@ -1968,6 +2059,35 @@ pub fn WantedText.end_there(t: WantedText, w: Wanted, l: TextLetters, i: u64, n:
     let text = std.text.from_utf8_lossy(word.view_of())
     let h = word_hash(text)
     if is_surname(h) || is_given(h) || w.lexicon.len() > 0 && is_word_of_ours(text, w.lexicon[0]) { whole } else { WORD_IS_CUT }
+}
+
+/// Whether the next column begins close behind the letters from `i` to `to`: a string of its own, on the same line and with no blank before it. Where the words of the text
+/// itself stand apart by such a gap and no blank, it is the next word of a sentence.
+priv fn TextLetters.is_before_column(l: TextLetters, page: PageContent, order: Vec<u32>, i: u64, to: u64) -> bool {
+    let last = l.owners[to - 1].to_u64()
+    if to >= l.owners.len() || l.owners[to].to_u64() != last + 1 || order[last] >= MARK_PIECE || order[last + 1] >= MARK_PIECE {
+        return false
+    }
+    let (own, next) = (order[last].to_u64(), order[last + 1].to_u64())
+    let (c, d) = (page.chars[own], page.chars[next])
+    // a small figure that stands higher is the mark of a note
+    if show_of(page, own) == show_of(page, next) || c.direction == 4 || climbs_on(page, own) || em_of(d) < 0.8 * em_of(c) && std.f64.abs(line_place(c).2 - line_place(d).2) > 0.1 * em_of(c) {
+        return false
+    }
+    let gap = (gap_along(c, d) ?? return false) / em_of(c)
+    if gap < -0.05 || gap >= COLUMN_IS_CLOSE {
+        return false
+    }
+    for k in i + 1..to {
+        let (a, b) = (l.owners[k - 1].to_u64(), l.owners[k].to_u64())
+        if l.starts[k] && b == a + 1 && order[a] < MARK_PIECE && order[b] < MARK_PIECE {
+            let inner = (gap_along(page.chars[order[a].to_u64()], page.chars[order[b].to_u64()]) ?? continue) / em_of(c)
+            if inner > 0.1 && gap >= 0.6 * inner && gap <= 1.6 * inner {
+                return false
+            }
+        }
+    }
+    true
 }
 
 /// Whether a character is the first of the string that shows it: the text of a cell can begin right where that of the one before was cut off.
@@ -3815,9 +3935,12 @@ pub fn Wanted.short_cuts(w: Wanted, page: PageContent, orders: PageOrders, gone:
                 return
             }
             n += if most || w.texts[text].turned { 0 } else { 1 }
-            amount = amount || w.texts[text].strict || !most && w.texts[text].ways.len() > 0 && (to - from).to_f64() >= CUT_SHARE * w.texts[text].letters.len().to_f64()
+            let t = w.texts[text]
+            amount = amount || t.strict || !most && t.ways.len() > 0 && (to - from).to_f64() >= CUT_SHARE * t.letters.len().to_f64()
+            // a group of the number of an account that is not whole
+            amount = amount || !most && t.ways.len() == 0 && to - from >= LEAST_NAME && is_figure(t.letters[to - from]) && t.figures_before(to - from) >= FIGURES_OF_AN_ACCOUNT && !goes_whole(across, l, to - 1, to, gone)
             // enough of a name for somebody else to have it
-            named = named || !most && !w.texts[text].turned && w.name_forms.contains(text.to_u32()) && to - from >= LEAST_NAME && w.texts[text].is_more_than_a_word(to - from) && w.texts[text].end_there(w, l, from, to - from, page, across) == WORD_MAY_GO_ON
+            named = named || !most && !w.texts[text].turned && w.name_forms.contains(text.to_u32()) && to - from >= LEAST_NAME && t.is_more_than_a_word(to - from) && (l.is_before_column(page, across, from, to) || t.end_there(w, l, from, to - from, page, across) == WORD_MAY_GO_ON)
         }
         w.each_piece(page, across, l) { from, to, text, most =>
             if goes_whole(across, l, from, to, gone) {

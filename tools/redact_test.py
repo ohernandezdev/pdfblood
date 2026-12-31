@@ -3209,6 +3209,47 @@ def test_cut_cells():
     check("cut: another word", run("text", "cut.out.pdf").stdout.decode().split()[:2] == ["consult", "male"] and b"cut off" not in r.stderr, r.stderr)
 
 
+def test_cut_before_the_next_column():
+    """A report cuts its texts at the width of a column itself, without a clip: what is left of an entry goes, or is told with its page, however close the next column begins."""
+    def row(cut, gap, behind="male"):
+        page_doc(f"BT /H 11 Tf 72 700 Td ({cut}) Tj ET BT /H 11 Tf {72 + helvetica(cut, 11) + gap:.2f} 700 Td ({behind}) Tj ET BT /H 11 Tf 72 660 Td (Another line of it) Tj ET").write("cut.pdf")
+
+    def ends(given, cut, gap, behind="male"):
+        """Whether it goes, or is told as an error with its page."""
+        row(cut, gap, behind)
+        r = run("redact", "cut.pdf", "-o", "cut.out.pdf", "--force", "--text", given)
+        left = run("text", "cut.out.pdf").stdout.decode()
+        goes = cut.split()[-1] not in left and cut[:4] not in left
+        told = r.returncode == 6 and b"on page 1" in r.stderr
+        check(f"column: {cut!r} for {given!r}, {gap} points before {behind!r}", behind in left and (r.returncode == 0 if goes else told), (r.returncode, left[:80], r.stderr[-200:]))
+        return goes
+    for given in ("Maximilian Featherstone", "Peter Stonebridge", "Karen Hollowaydale", "Ana Martinez"):
+        first = given.index(" ") + 1
+        for n in range(max(first + 2, 7), len(given)):
+            for gap in (1.5, 2, 5, 8, 15):
+                ends(given, given[:n], gap, "male" if n % 2 else "1961-03-14")
+    # what is no word and no name was cut off for sure
+    for gap in (2, 5, 8, 15):
+        check(f"column: a rest that is no word goes, {gap}", ends("Maximilian Featherstone", "Maximilian Feath", gap))
+        check(f"column: a rest that is a name is told, {gap}", not ends("Maximilian Featherstone", "Maximilian Feather", gap))
+    # the number of an account within a group: eight figures of it are nobody else's
+    for cut in ("ES91 2100 041", "ES91 2100 0418 4502 0", "ES91 2100 0418 4502 00", "ES91 2100 0418 4502 0005 13"):
+        for gap in (0, 1, 5, 10, 40):
+            goes = ends("ES91 2100 0418 4502 0005 1332", cut, gap)
+            check(f"column: an account, {cut!r}, {gap}", goes or len(cut) < 16)
+    for gap in (1, 5, 15):
+        ends("12 Quay Street", "12 Quay Stre", gap)
+    # another person in a sentence, where the next word is a string of its own: with a blank before it, and set as TeX does, where every gap is a step
+    for text in ("(Ana Mart\\355n) Tj ( came in.) Tj", "(Ana Mart\\355n ) Tj (came in.) Tj", "[(Ana) -333 (Mart\\355n)] TJ 3.5 0 Td [(came) -333 (in.)] TJ"):
+        moved = text.replace("3.5 0 Td", f"{helvetica('AnaMartin', 11) + 0.666 * 11:.2f} 0 Td")
+        page_doc(f"BT /H 11 Tf 72 700 Td {moved} ET").write("cut.pdf")
+        r = redact(f"column: another person, {text}", "cut.pdf", "cut.out.pdf", "--text", "Ana Mart\u00ednez")
+        check(f"column: another person stays, {text}", "Mart\u00edn" in run("text", "cut.out.pdf").stdout.decode(), r.stderr[-200:])
+    # the mark of a note behind a name is no column
+    page_doc(f"BT /H 11 Tf 72 700 Td (Ana Martin) Tj /H 7 Tf {helvetica('Ana Martin', 11) + 1:.2f} 3 Td (1) Tj ET").write("cut.pdf")
+    redact("column: the mark of a note", "cut.pdf", "cut.out.pdf", "--text", "Ana Martinez")
+
+
 def test_lines_with_a_month():
     """Mar, May and June are first names and months: beside a name on a line a day is a day, and the name goes."""
     paper([(72, 700, 11, "Then Mary Wendmark came."), (72, 660, 11, "It was on May 2, 2018 there.")])
@@ -4085,15 +4126,67 @@ def test_dense_pages():
         check(f"dense pages: {what}: status", r.returncode in (0, 6) or r.returncode == 4 and b"limit_exceeded" in r.stderr and not (WORK / "dense.out.pdf").exists(), (r.returncode, r.stderr[-300:]))
         if r.returncode in (0, 6):
             check(f"dense pages: {what}: gone", b"Vexmoor" not in run("text", "dense.out.pdf").stdout)
-    # more than is spent on one file: it says so, and what needs none of that work goes on
-    page_doc(strings(16000, "{a:.2f} {b:.2f} 75 11 re S", width=1e9)).write("dense.pdf")
+    # more than is spent on one page: it says so, and what needs none of that work goes on
+    page_doc(strings(30000, "{a:.2f} {b:.2f} 75 11 re S", width=1e9)).write("dense.pdf")
     (WORK / "dense.out.pdf").unlink(missing_ok=True)
     begun = spent()
     r = run("redact", "dense.pdf", "--text", "Quillon Vexmoor", "-o", "dense.out.pdf", "--force")
     check("dense pages: the limit", r.returncode == 4 and b"limit_exceeded" in r.stderr and b"--keep-places" in r.stderr and not (WORK / "dense.out.pdf").exists(), (r.returncode, r.stderr[-300:]))
-    check("dense pages: the limit: time", spent() - begun < 20 * (4 if os.name == "nt" else 1), spent() - begun)
+    check("dense pages: the limit: time", spent() - begun < 60 * (4 if os.name == "nt" else 1), spent() - begun)
     r = run("redact", "dense.pdf", "--text", "Quillon Vexmoor", "-o", "dense.out.pdf", "--force", "--keep-places")
     check("dense pages: the limit, all in its place", r.returncode in (0, 6) and b"Vexmoor" not in run("text", "dense.out.pdf").stdout, (r.returncode, r.stderr[-300:]))
+
+
+def test_long_lists():
+    """What people do with a list of patients: a table of many pages with a frame around each cell, some names in each row, and plans with thousands of strokes. None
+    is refused, only the names go, and it takes some seconds of the processor."""
+    name = "Karen Vexmoor"
+
+    def table(rows, cols, names):
+        w, h, out = 540 / cols, 720 / rows, []
+        for i in range(rows):
+            for j in range(cols):
+                x, y = 30 + w * j, 40 + h * i
+                out.append(f"{x:.2f} {y:.2f} {w:.2f} {h:.2f} re S BT /H {min(7, h * .7, w / 7):.2f} Tf {x + 2:.2f} {y + 3:.2f} Td ({name if j < names else f'{i},{j * 7:03}.00'}) Tj ET")
+        return " ".join(out)
+
+    def plan(kind, shapes, finds):
+        r = random.Random(8)
+        at = lambda: f"{r.randrange(10, 600)} {r.randrange(10, 600)}"
+        drawn = [f"{at()} m {at()} l {at()} l h S" if kind == "triangles" else f"{20 + 8 * (i % 70)} {20 + 4 * (i // 70 % 185)} 8 4 re S" for i in range(shapes)]
+        return " ".join(drawn + [f"BT /H 5 Tf 40 {760 - 12 * i} Td ({(name + ' came with ') * 8}us) Tj ET" for i in range(finds // 8)])
+
+    for what, pages, content, most in (("100 pages", 100, table(70, 12, 4), 12), ("40 pages of small cells", 40, table(120, 30, 2), 14), ("a plan of triangles", 1, plan("triangles", 30000, 480), 7), ("a plan of cells", 1, plan("cells", 30000, 480), 4)):
+        m = Maker()
+        m.add("root", "<</Type/Catalog/Pages {tree}>>")
+        m.add("tree", f"<</Type/Pages/Count {pages}/Kids[{' '.join('{p%d}' % i for i in range(pages))}]>>")
+        for i in range(pages):
+            m.add(f"p{i}", "<</Type/Page/Parent {tree}/MediaBox[0 0 612 792]/Contents {content}/Resources<</Font<</H {helv}>>>>>>")
+        m.add("helv", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>")
+        m.add("content", "<<>>", content.encode())
+        m.write("long.pdf")
+        begun = spent()
+        r = run("redact", "long.pdf", "--text", name, "-o", "long.out.pdf", "--force")
+        took = spent() - begun
+        check(f"long lists: {what}: status", r.returncode == 0, (r.returncode, r.stderr[-300:]))
+        check(f"long lists: {what}: time", took < most * (4 if os.name == "nt" else 1), took)
+        # all other letters stay, as often as they were
+        old, new = (sorted("".join(run("text", f).stdout.decode().replace(name, " ").split())) for f in ("long.pdf", "long.out.pdf"))
+        check(f"long lists: {what}: only the names", old == new, (len(old), len(new)))
+    # three thousand telephones of one town begin alike, and each is looked for on each page
+    phones = [f"(910) 555-{k:04}" for k in range(3000)]
+    paper(*([(72 + 130 * (k % 4), 760 - 12 * (k // 4), 8, p) for k, p in enumerate(phones[a:a + 240])] for a in range(0, 3000, 240)))
+    (WORK / "one.txt").write_text("\n".join(phones) + "\n")
+    begun = spent()
+    redact("long lists: telephones", "one.pdf", "one.out.pdf", "--text-file", "one.txt")
+    took = spent() - begun
+    check("long lists: telephones: time", took < 6 * (4 if os.name == "nt" else 1), took)
+    check("long lists: telephones: text", "555" not in run("text", "one.out.pdf").stdout.decode())
+    # the beginnings of many alike right at the end of a page
+    for last in ("(910)", "(910) 5", "(910) 555", "(910) 555-0", "910555", "9105"):
+        paper([(72, 700, 11, "Call us"), (72, 680, 11, last)])
+        r = run("redact", "one.pdf", "--text-file", "one.txt", "-o", "one.out.pdf", "--force")
+        check(f"long lists: ends with {last}", r.returncode in (0, 6), (r.returncode, r.stderr[-300:]))
 
 
 def test_lying():

@@ -1920,21 +1920,19 @@ priv fn ScenePlan.stay(mut plan: ScenePlan, page: PageContent, list: Vec<u32>, g
 /// What setting a part of a line takes, in steps: it is compared with the shapes, rules and clips of the page, and each shape beside it with all others and
 /// with the letters.
 @inline(never)
-priv fn LineEdges.cost_of_part(e: LineEdges, page: PageContent, first: Char, letters: u64, start: f64, end: f64, size: f64) -> u64 {
+priv fn LineEdges.cost_of_part(e: LineEdges, page: PageContent, old: Box4, gone: Vec<Box4>, letters: u64, start: f64, end: f64, size: f64) -> u64 {
     // shapes beside it, and those that stand around something in it
     let near: u64 = 0
     let around: u64 = 0
-    let shift = page.geometry.x_shift
-    let (from, to) = (start + shift - 2.0 * size, end + shift + 2.0 * size)
+    let (from, to) = (old.x0 - 2.0 * size, old.x1 + 2.0 * size)
     for s in page.shapes {
-        if s.bottom > first.top - 2.0 * size && s.top < first.bottom + 2.0 * size {
-            let (left, right) = (s.x0 > from && s.x0 < to, s.x1 > from && s.x1 < to)
-            near += if left || right { 1 } else { 0 }
-            around += if left && right { 1 } else { 0 }
+        if s.bottom > old.y0 - 2.0 * size && s.top < old.y1 + 2.0 * size && (s.x0 > from && s.x0 < to || s.x1 > from && s.x1 < to) {
+            near += 1
+            around += if is_around(old, gone, Box4 { x0: s.x0, y0: s.top, x1: s.x1, y1: s.bottom }) { 10 * page.count_middles(s.top, s.bottom) + page.images.len() } else { 0 }
         }
     }
     let same = count_at(e.starts, e.by_start, start) + count_at(e.ends, e.by_end, end) + count_at(e.middles, e.by_middle, (start + end) * 0.5)
-    100 + letters * (20 + e.things.len()) + 8 * same + 8 * page.shapes.len() + e.down.len() + 4 * page.images.len() + 20 * page.clip_paths.len() + near * (200 + letters) + around * (2 * page.shapes.len() + 2 * page.chars.len())
+    100 + letters * (20 + e.things.len()) + 8 * same + 8 * page.shapes.len() + e.down.len() + 4 * page.images.len() + 20 * page.clip_paths.len() + near * (200 + letters) + around
 }
 
 /// Sets a part of a line anew. `limit` is where the next thing in the line begins.
@@ -1977,7 +1975,21 @@ priv fn ScenePlan.set_anew(mut plan: ScenePlan, page: PageContent, trace: Vec<Tr
     for k in a..b {
         size = std.f64.max(size, em_of(page.chars[list[k].to_u64()]))
     }
-    if !work.take(edges.cost_of_part(page, page.chars[first], (b - a) * MARK_WIDTHS.len(), old_start, old_end, size)) {
+    let all: Option<Box4> = .None
+    let lost: Vec<Box4> = []
+    for k in a..b {
+        let c = page.chars[list[k].to_u64()]
+        let box = Box4 { x0: c.x0, y0: c.top, x1: c.x1, y1: c.bottom }
+        all = .Some(if all is .Some(o) { union_of(o, box) } else { box })
+        if gone[list[k].to_u64()] != 0 {
+            if lost.len() > 0 && k > a && gone[list[k - 1].to_u64()] != 0 {
+                lost[lost.len() - 1] = union_of(lost[lost.len() - 1], box)
+            } else {
+                lost.push(box)
+            }
+        }
+    }
+    if all is .Some(o) && !work.take(edges.cost_of_part(page, o, lost, (b - a) * MARK_WIDTHS.len(), old_start, old_end, size)) {
         return
     }
     let places: Vec<f64> = Vec.filled(b, 0.0f64)
