@@ -816,7 +816,7 @@ dates that no rule knows stay, or went as guesses, and those with a scan or a pi
 - The rest of a line closes up behind the mark, so that the gap does not tell how long the text was. `--keep-places` moves nothing, and the mark then shows the width.
 - The information about the document and the tags for accessibility are always left out.
 
-Known faults of 0.7.0: status 6 comes often, also for lists of ordinary terms, whose words are read as
+Known faults of 0.7.1: status 6 comes often, also for lists of ordinary terms, whose words are read as
 names, and a short number can lead to a refusal when the file has the same figures as a measure. In some files a blank between two words of a line that was set anew is lost to the eye. On a slanted line that is drawn letter by letter and without blanks,
 a name can stay with status 0: at about 6 to 28 degrees all of it, and the message then says that it was found nowhere in the file; on a steeper line its first letters, and nothing is said.
 
@@ -941,7 +941,7 @@ Parts of pictures that no page shows go always: what a frame cuts off, what a ma
 
 - *On the page*: the letters, also where they are invisible, clipped, outside the page or on a layer that is off, in forms, patterns, masks and fonts made of drawings; underlines and shades as wide as the text; blanks at the ends of its line; dots that lead from it to a number;
   `ActualText`; links, highlights and notes that lie over it. Pixels under an area or under a removed text on a scan go from the data of the picture and its mask; the others stay as they were, in a JPEG too.
-- *In forms*: the text in values, defaults, choices, captions and names. When a number is spread over several fields, each of them loses its part. Of a choice that changed the other choices go too. A box over a field takes its value, also when the field is shown on other pages as well, one over a tick the tick, and one over a button its caption.
+- *In forms*: the text in values, defaults, choices, captions and names. When a number is spread over several fields, each of them loses its part. Of a choice that changed the other choices go too. A box that takes a letter of a field takes its value, its default, its rich text and its whole drawing, wherever the field is shown, as a value can be longer than what is seen of it. In a field of several lines the words that are still seen stay, where value and drawing say the same letter by letter. A box on the frame that takes no letter leaves the field, with the status 6 where it has more than is seen. Two fields of one full name count as one, and so does a value in the field above and in the places that show it. A field with letters beyond its edge, or with a default value that says other words than its value, is named without any box too. An empty field with a default value keeps that under a box, and is named. One over a menu or a list takes all its lines, also when none is chosen, one over a tick the tick, and one over a button its caption.
 - *Always, as it could hold anything*: title, author and other metadata, attachments, scripts, XFA, private data of programs, tags for accessibility, signatures, thumbnails, boxes that only propose a redaction, links to other files, older versions of the file, and objects that nothing
   uses. All that was there is named on standard error. Encryption goes as well.
 - *In bookmarks, page labels and names of layers*: only the text; the rest of them stays.
@@ -990,7 +990,7 @@ So a warning that a width stands in the file can be trusted, and that there is n
 - The new file has no tags, so screen readers have less to go by.
 - A text that is found nowhere is said in a warning, by its number in the list. The file is written all the same, and the status is 0, unless both words of a name stand near each other.
 - When common words are removed, those that stay can come to stand beside each other and read like a removed text. Then the page is set anew without moving anything, and what still reads so goes as well. Where that does not help, as in a drawing beside the pages, nothing is written; the message says which text it is, by its number or its kind, and where it stands.
-- Two people who are named together can lose more than they should: the surname at the end of one line and the first name on the next may be two. Where a list is long and its names are words, look at the marks.
+- Two people who are named together can lose more than they should: the surname at the end of one line and the first name on the next may be two. Two rows of a register are read as two people, but not always where each begins with two surnames: with `Rocío Blanco` in the list, `Cortés Peña, Alberto Rocío` above `Blanco Domínguez, Mercè Ainhoa` loses `Rocío` and `Blanco`, with the status 0. Where a list is long and its names are words, look at the marks.
 
 **Before you send it**
 
@@ -1043,6 +1043,8 @@ So a warning that a width stands in the file can be trusted, and that there is n
 | `picture`, `picture_kept`, `picture_unseen` | a page that is only a picture; a picture that stayed whole; pictures from which hidden parts could not be taken |
 | `shapes`, `thin_text` | letters drawn as shapes; text too thin to be read |
 | `covered`, `covered_picture`, `partly_hidden`, `mixture` | text or pictures under something opaque, text hidden in part, or through a mask |
+| `field_emptied`, `field_part` | an area or a cover took all that a field said; a field of several lines keeps the words that are still seen |
+| `field_grazed`, `field_beyond` | an area touches a field without taking a letter, and the field has more than is seen; a field has letters beyond its edge or another default value. `boxes` are the fields, on every page on which they stand |
 | `ground_colour`, `paper_colour`, `pattern` | text in the colour of its ground or of the paper, or painted with a pattern |
 | `proposed` | redactions that were proposed and not carried out |
 | `addresses` | a text was found in addresses or links |
