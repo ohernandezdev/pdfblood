@@ -1,0 +1,136 @@
+// `mask`: pictures, gradients and parts of an SVG that say how much of a box is seen at each place.
+//
+// The layers become one group, and what it covers is the mask. A layer that is taken away from those below, or meets them in another way
+// than by lying on top, is painted through a mask made of them.
+namespace pdfblood.html
+
+/// The state that lets through what the mask of a box does; `given` is its border box.
+pub fn Painter.box_mask(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, given: Rect, s: Style, mut notes: Notes) -> u32 needs { std.sys.Fs } {
+    let ground = styles.ground(s)
+    // on whole pixels, as the box itself is painted
+    let rect = whole_rect(given.x.to_f64(), given.y.to_f64(), given.w.to_f64(), given.h.to_f64())
+    // the filters are for the box and not for its mask, which is no text either
+    let tones = std.mem.take(mut p.tones)
+    let bare = std.mem.replace(mut p.bare, true)
+    let on = std.mem.replace(mut p.hits_on, false)
+    let state = if ground.mask_node != 0 {
+        let to = pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: rect.x.to_f64(), f: rect.y.to_f64() }
+        p.svg_mask_state(doc, styles, images, loader, mut fonts, ground.mask_node, Rect { x: 0.0, y: 0.0, w: rect.w, h: rect.h }, SvgSpace { w: rect.w, h: rect.h }, to, mut notes)
+    } else {
+        p.mask_of_layers(styles, images, loader, mut fonts, rect, s, mut notes)
+    }
+    p.bare = bare
+    p.tones = tones
+    p.hits_on = on
+    state
+}
+
+priv fn Painter.mask_of_layers(mut p: Painter, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, rect: Rect, s: Style, mut notes: Notes) -> u32 needs { std.sys.Fs } {
+    let ground = styles.ground(s)
+    let edge = styles.edge(s)
+    let shape = corners(styles, rect, edge, 0)
+    let widths = widths_of(edge, 0)
+    let padding = widths
+    for i in 0u64..4 {
+        padding[i] += styles.resolve(styles.box(s).padding[i], rect.w) ?? 0.0
+    }
+    let outer = std.mem.replace(mut p.ink, Ink {})
+    let outside = p.page_matrix
+    p.page_matrix = pdfblood.Matrix.identity()
+    // the first layer lies on top
+    let k = ground.mask_count.to_u64()
+    let below = false
+    while k > 0 {
+        k -= 1
+        let layer = styles.layers[ground.masks.to_u64() + k]
+        if layer.kind == .None || layer.kind == .Image && layer.image == 0 {
+            // a picture that is not there masks nothing, as in browsers
+            continue
+        }
+        let old: u32 = if below && layer.meets != .Add { p.taken(rect) } else { 0 }
+        // apart from the others where it is not just put on top
+        let apart = old != 0 || layer.by_light
+        let around: Option<Ink> = if apart { .Some(std.mem.replace(mut p.ink, Ink {})) } else { .None }
+        let clip = p.part_shape(shape, widths, padding, layer.clip, edge)
+        p.ground_layer(styles, images, loader, mut fonts, layer, clip, p.part_shape(shape, widths, padding, layer.origin, edge).rect, rect, mut notes)
+        if around is .Some(ink) {
+            let new = p.taken(rect)
+            if layer.by_light {
+                p.through(new, true, false, 0, rect)
+                new = p.taken(rect)
+            }
+            p.ink = ink
+            if old != 0 && layer.meets != .Exclude {
+                // beside its own part of the box a layer leaves the others as they are, as in browsers
+                p.ink.save()
+                p.ink.rectangle(rect)
+                p.ink.rounded(clip)
+                p.ink.clip(true)
+                p.through(0, false, false, old, rect)
+                p.ink.restore()
+            }
+            match if old == 0 { MaskWay.Add } else { layer.meets } {
+                .Add => p.through(0, false, false, new, rect)
+                .Intersect => p.through(old, false, false, new, rect)
+                .Subtract => p.through(old, false, true, new, rect)
+                .Exclude => {
+                    p.through(old, false, true, new, rect)
+                    p.through(new, false, true, old, rect)
+                }
+            }
+        }
+        below = true
+    }
+    let content = std.mem.take(mut p.ink.out)
+    let state = if below { p.soft_mask_in(content, false, true, rect) } else { 0 }
+    p.ink = outer
+    p.page_matrix = outside
+    state
+}
+
+/// What has been painted so far as a form, and the ink begins anew.
+priv fn Painter.taken(mut p: Painter, rect: Rect) -> u32 {
+    let content = std.mem.take(mut p.ink.out)
+    let form = p.form_in(content, true, rect)
+    p.ink = Ink {}
+    form
+}
+
+/// Paints the form `what`, or black everywhere for 0, through the form `by`: where that covers, where it is bright (`light`), or where it does not cover
+/// (`beside`). Without `by` it is just painted.
+priv fn Painter.through(mut p: Painter, by: u32, light: bool, beside: bool, what: u32, rect: Rect) {
+    p.ink.save()
+    if by != 0 {
+        let outer = std.mem.replace(mut p.ink, Ink {})
+        p.ink.name(.Object, by)
+        p.ink.word("Do")
+        let content = std.mem.take(mut p.ink.out)
+        let state = p.soft_mask_in(content, false, !light, rect)
+        if beside {
+            // white, and black over it where the other one covers: its light is what is left
+            p.ink = Ink {}
+            p.ink.color(0xffff_ffff, "g", "rg")
+            p.ink.rectangle(rect)
+            p.ink.word("f")
+            p.ink.name(.State, state)
+            p.ink.word("gs")
+            p.ink.color(BLACK, "g", "rg")
+            p.ink.rectangle(rect)
+            p.ink.word("f")
+            let left = std.mem.take(mut p.ink.out)
+            state = p.soft_mask_in(left, true, false, rect)
+        }
+        p.ink = outer
+        p.ink.name(.State, state)
+        p.ink.word("gs")
+    }
+    if what != 0 {
+        p.ink.name(.Object, what)
+        p.ink.word("Do")
+    } else {
+        p.fill_color(BLACK)
+        p.ink.rectangle(rect)
+        p.ink.word("f")
+    }
+    p.ink.restore()
+}

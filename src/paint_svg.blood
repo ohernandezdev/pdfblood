@@ -852,6 +852,9 @@ priv fn Painter.svg_node(mut p: Painter, doc: Doc, styles: Styles, images: Image
     if ground.filter_count > 0 || doc.has_attr(n, W_FILTER) && !std.bytes.eq(doc.attr(n, W_FILTER), std.bytes.of_str("none").view_of()) {
         p.say(mut notes, "filters in SVG, such as shadows and blur, are not drawn")
     }
+    if ground.mask_count > 0 {
+        p.say(mut notes, "pictures and gradients as masks of the parts of an SVG are not drawn; a <mask> is")
+    }
     let plain = m.a == 1.0 && m.b == 0.0 && m.c == 0.0 && m.d == 1.0 && m.e == 0.0 && m.f == 0.0
     let grouped = ground.is_group()
     let outside = p.page_matrix
@@ -1625,12 +1628,24 @@ pub fn Painter.svg_clip(mut p: Painter, doc: Doc, styles: Styles, node: u32, box
 
 /// Lets what follows through where a `<mask>` is bright.
 priv fn Painter.svg_mask(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, node: u32, box: Rect, z: SvgSpace, mut notes: Notes) needs { std.sys.Fs } {
+    let state = p.svg_mask_state(doc, styles, images, loader, mut fonts, node, box, z, pdfblood.Matrix.identity(), mut notes)
+    if state != 0 {
+        p.ink.name(.State, state)
+        p.ink.word("gs")
+    }
+}
+
+/// The state for it, 0 for none. `to` leads from the space of the mask to that of what it is for.
+pub fn Painter.svg_mask_state(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, node: u32, box: Rect, z: SvgSpace, to: pdfblood.Matrix, mut notes: Notes) -> u32 needs { std.sys.Fs } {
     if doc.node(node).tag != TAG_MASK || z.depth >= DEEPEST_SVG {
-        return
+        return 0
     }
     let outer = std.mem.replace(mut p.ink, Ink {})
     let outside = p.page_matrix
     p.page_matrix = pdfblood.Matrix.identity()
+    if !is_identity(to) {
+        p.ink.transform(to)
+    }
     if std.bytes.eq(doc.attr(node, ATTR_MASKCONTENTUNITS), b"objectBoundingBox") {
         p.ink.transform(pdfblood.Matrix { a: box.w.to_f64(), b: 0.0, c: 0.0, d: box.h.to_f64(), e: box.x.to_f64(), f: box.y.to_f64() })
     }
@@ -1641,8 +1656,7 @@ priv fn Painter.svg_mask(mut p: Painter, doc: Doc, styles: Styles, images: Image
     let state = p.soft_mask(content, false, false)
     p.ink = outer
     p.page_matrix = outside
-    p.ink.name(.State, state)
-    p.ink.word("gs")
+    state
 }
 
 // ---------------------------------------------------------------- markers

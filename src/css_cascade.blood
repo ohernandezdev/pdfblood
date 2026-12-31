@@ -30,6 +30,8 @@ pub struct Extra {
     counter_increment: Span = Span {}
     counter_set: Span = Span {}
     lists: [Span; 8] = [Span {}, Span {}, Span {}, Span {}, Span {}, Span {}, Span {}, Span {}]
+    /// In `Styles.mask_lists`.
+    masks: u32 = 0
     line_bits: u8 = 0
     /// Inline elements are painted in pieces, so their `opacity` goes into the colours: that of all inline elements around, and the
     /// colour of the text without it, for boxes inside, which fade as a whole.
@@ -970,6 +972,7 @@ pub fn Cascade.draft_of(c: Cascade, index: u32) -> Draft {
         svg: c.styles.svgs[s.svg.to_u64()],
         colored: 63,
         lists: c.extras[index.to_u64()].lists,
+        masks: c.styles.mask_lists[c.extras[index.to_u64()].masks.to_u64()],
         line_bits: c.extras[index.to_u64()].line_bits,
         content: c.extras[index.to_u64()].content,
     }
@@ -1342,6 +1345,9 @@ pub fn Cascade.finish(mut c: Cascade, mut doc: Doc, mut d: Draft, parent: u32, s
                 c.styles.clips.push(ClipShape { kind: .Node, node })
             }
         }
+        if !svg && d.names[3] != 0 {
+            d.ground.mask_node = c.node_with(mut doc, d.names[3])
+        }
         c.finish_ground(mut d, z, css, mut loader, mut images, mut notes)
         s.ground = c.styles.grounds.len().to_u32()
         c.styles.grounds.push(d.ground)
@@ -1388,7 +1394,14 @@ pub fn Cascade.finish(mut c: Cascade, mut doc: Doc, mut d: Draft, parent: u32, s
         s.svg = 0
     }
     c.styles.list.push(s)
-    c.extras.push(Extra { inside: if s.display == .Contents { around } else { s.display }, container: holder, scope, content: d.content, counter_reset: d.counter_reset, counter_increment: d.counter_increment, counter_set: d.counter_set, lists: d.lists, line_bits: d.line_bits, fade: faded, clear })
+    let masks: u32 = 0
+    for list in d.masks {
+        if list.from < list.to && masks == 0 {
+            masks = c.styles.mask_lists.len().to_u32()
+            c.styles.mask_lists.push(d.masks)
+        }
+    }
+    c.extras.push(Extra { masks, inside: if s.display == .Contents { around } else { s.display }, container: holder, scope, content: d.content, counter_reset: d.counter_reset, counter_increment: d.counter_increment, counter_set: d.counter_set, lists: d.lists, line_bits: d.line_bits, fade: faded, clear })
     c.styles.list.len().to_u32() - 1
 }
 
@@ -1516,7 +1529,12 @@ pub fn Cascade.nth_line(c: Cascade, name: u32, n: i32, from: u32, count: u32) ->
 /// Puts the background together, loads its pictures, and joins the four ways to transform.
 pub fn Cascade.finish_ground(mut c: Cascade, mut d: Draft, z: Sizing, css: Css, mut loader: Loader, mut images: Images, mut notes: Notes) needs { std.sys.Fs } {
     ground_layers(css, d.lists, z, mut d.ground, mut c.styles)
-    for i in d.ground.layers.to_u64()..(d.ground.layers + d.ground.layer_count).to_u64() {
+    d.ground.mask_count = 0
+    if d.masks[LIST_IMAGE].from < d.masks[LIST_IMAGE].to {
+        mask_layers(css, d.masks, z, mut d.ground, mut c.styles)
+    }
+    // the two stand one behind the other
+    for i in d.ground.layers.to_u64()..(d.ground.layers + d.ground.layer_count + d.ground.mask_count).to_u64() {
         if c.styles.layers[i].kind == .Image {
             let token = c.styles.layers[i].image
             c.styles.layers[i].image = c.picture(token, css, mut loader, mut images, mut notes)

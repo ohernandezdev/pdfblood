@@ -840,6 +840,18 @@ def main():
         for depth in (2, 100, 400):
             r, data, content = filtered("", "<div style='filter:drop-shadow(1px 1px 2px #000)'>" * depth + "deep words " * 5000)
             check(f"filter: {depth} shadows, one in the other", r.returncode == 0 and len(data) < 6_000_000 and (depth > 2 or not r.stderr), (r.returncode, r.stderr, len(data)))
+        # masks: the box is painted through a group, and text stays text
+        icon = "url(\"data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 9 9%27%3E%3Cpath d=%27M0 0h9L4 9z%27/%3E%3C/svg%3E\")"
+        for name, value, masks, light in (
+            ("an icon", f"-webkit-mask:{icon} no-repeat center/contain", 1, 0), ("a gradient", "mask-image:linear-gradient(#000,transparent)", 2, 1), ("by light", "mask:linear-gradient(#fff,#000) luminance", 2, 1),
+            ("nothing", "mask:none", 0, 0), ("a picture that is not there", "mask:url(no.png)", 0, 0), ("one that is no value", "mask:7", 0, 0), ("one of the page", "mask:url(#m)", 1, 1),
+            ("a frame", "padding:3px;mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)", 5, 2),
+        ):
+            r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<!DOCTYPE html><title>T</title><svg width=0 height=0><mask id=m><rect width=9 height=9 fill=#fff /></mask></svg><div style='{value.replace(chr(39), '%27')}'>seen</div>".encode())
+            data = (folder / "o.pdf").read_bytes()
+            content = data + b"\n".join(unpacked(data))
+            found = (content.count(b"/SMask<<"), content.count(b"/S/Luminosity"))
+            check(f"a mask: {name}", r.returncode in (0, 6) and found == (masks, light) and run(args.binary, "text", folder / "o.pdf").stdout.strip() == b"seen", (r.returncode, r.stderr, found))
         # two colours that let different amounts through: the clearer one counts less in the middle; the numbers are those that Chromium prints
         r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<!DOCTYPE html><title>T</title><div style='height:20px;background:linear-gradient(90deg,#ff000080,#0000ff)'>")
         content = b"\n".join(unpacked((folder / "o.pdf").read_bytes())) + (folder / "o.pdf").read_bytes()

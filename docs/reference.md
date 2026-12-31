@@ -1346,6 +1346,8 @@ transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
 - `filter` with `grayscale()`, `sepia()`, `saturate()`, `hue-rotate()`, `invert()`, `brightness()`, `contrast()`, `opacity()` and `drop-shadow()`. Text under it stays text, and pictures keep their data. A shadow
   has the shape of all that is painted, letters and clear parts of pictures too, and is a picture of its own in which no text is found. A page made of hundreds of large shadows gets coarser ones, and in the end some are left out, which is said. `blur()` and filters of an SVG
   (`url(#...)`) are not drawn: such a value counts for nothing, which is said. Pictures in CMYK keep their colours, which is said as well.
+- `mask` and its parts, also with the prefix `-webkit-`: icons that are a colour seen through a picture, texts that fade out, borders with a gradient, and a `<mask>` of the page. With `mask-composite: exclude` a layer
+  is cut out of the one below, as browsers show it and not as Chromium prints it.
 - Not supported: scripts, frames, `backdrop-filter`, `background-blend-mode`, pictures as borders. The readings of
   `<ruby>` stand after their characters.
 

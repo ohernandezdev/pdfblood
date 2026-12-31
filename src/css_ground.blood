@@ -315,6 +315,100 @@ priv fn list_entry(css: Css, list: Span, k: u64) -> Span {
     css.trimmed(Span { from, to: list.to })
 }
 
+/// The parts of a box that a mask knows; those of SVG are its border box here.
+pub fn is_mask_box(word: u32) -> bool {
+    word is W_BORDER_BOX | W_PADDING_BOX | W_CONTENT_BOX | W_FILL_BOX | W_STROKE_BOX | W_VIEW_BOX | W_NO_CLIP
+}
+
+/// How a picture lets through: true when by its light, and none for a word that is something else.
+pub fn mask_mode(css: Css, t: Token) -> Option<bool> {
+    if t.kind != .Ident {
+        .None
+    } else if t.word == W_LUMINANCE {
+        .Some(true)
+    } else if t.word == W_MATCH_SOURCE || same_letters(css.name(t), "alpha") {
+        .Some(false)
+    } else {
+        .None
+    }
+}
+
+/// How a layer meets those below it, also in the words that came before the standard.
+pub fn mask_way(word: u32) -> Option<MaskWay> {
+    match word {
+        W_ADD | W_SOURCE_OVER => .Some(.Add)
+        W_SUBTRACT | W_SOURCE_OUT => .Some(.Subtract)
+        W_INTERSECT | W_SOURCE_IN => .Some(.Intersect)
+        W_EXCLUDE | W_XOR => .Some(.Exclude)
+        _ => .None
+    }
+}
+
+/// Reads one entry of a list of the mask.
+pub fn read_mask_part(css: Css, mut r: Span, z: Sizing, list: u64, mut layer: GroundLayer, mut styles: Styles) -> Option<Verdict> {
+    if list < LIST_ORIGIN {
+        return read_layer_part(css, mut r, z, list, mut layer, mut styles)
+    }
+    let t = css.token(r.from)
+    if r.from >= r.to || t.kind != .Ident {
+        return .None
+    }
+    r.from = css.solid(r.from + 1, r.to)
+    if list == LIST_MODE {
+        layer.by_light = mask_mode(css, t)?
+    } else if list == LIST_WAY {
+        layer.meets = mask_way(t.word)?
+    } else {
+        let part: BoxPart = if t.word == W_PADDING_BOX { .Padding } else if t.word == W_CONTENT_BOX { .Content } else if is_mask_box(t.word) && (t.word != W_NO_CLIP || list == LIST_CLIP) { .Border } else { return .None }
+        if list == LIST_ORIGIN {
+            layer.origin = part
+        } else {
+            layer.clip = part
+        }
+        if t.word == W_NO_CLIP {
+            return .Some(.Unsupported)
+        }
+    }
+    .Some(.Good)
+}
+
+/// Puts the layers of a mask together from its lists, the topmost first. One without a picture lets nothing through, so beside others it is left out; what they
+/// are left with is the same but for `intersect`.
+pub fn mask_layers(css: Css, lists: [Span; 9], z: Sizing, mut ground: GroundStyle, mut styles: Styles) {
+    let from = styles.layers.len()
+    for k in 0..std.num.min(entries_of(css, lists[LIST_IMAGE]), MOST_LAYERS) {
+        let layer = GroundLayer { origin: .Border }
+        for list in 0u64..9 {
+            let entry = list_entry(css, lists[list], k)
+            if entry.from < entry.to {
+                let address = entry.from
+                let _ = read_mask_part(css, mut entry, z, list, mut layer, mut styles)
+                if list == LIST_IMAGE && layer.kind == .Image {
+                    layer.image = address
+                }
+            }
+        }
+        if layer.kind != .None {
+            styles.layers.push(layer)
+        }
+    }
+    ground.masks = from.to_u32()
+    ground.mask_count = (styles.layers.len() - from).to_u32()
+}
+
+/// How many entries a list with commas has.
+priv fn entries_of(css: Css, list: Span) -> u64 {
+    let count: u64 = if list.from == list.to { 0 } else { 1 }
+    let i = list.from
+    while i < list.to {
+        if css.token(i).kind == .Comma {
+            count += 1
+        }
+        i = css.skip(i, list.to)
+    }
+    count
+}
+
 /// The most layers one background may have.
 const MOST_LAYERS: u64 = 1000
 
@@ -323,15 +417,7 @@ const MOST_LAYERS: u64 = 1000
 pub fn ground_layers(css: Css, lists: [Span; 8], z: Sizing, mut ground: GroundStyle, mut styles: Styles) {
     ground.layers = styles.layers.len().to_u32()
     ground.layer_count = 0
-    let images = lists[LIST_IMAGE]
-    let count: u64 = if images.from == images.to { 0 } else { 1 }
-    let i = images.from
-    while i < images.to {
-        if css.token(i).kind == .Comma {
-            count += 1
-        }
-        i = css.skip(i, images.to)
-    }
+    let count = entries_of(css, lists[LIST_IMAGE])
     for k in 0..std.num.min(count, MOST_LAYERS) {
         let layer = GroundLayer {}
         for list in 0u64..LIST_ATTACHMENT {
