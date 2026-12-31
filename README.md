@@ -41,6 +41,8 @@ password, find and take out personal data, and make PDFs from HTML.
 Then check it with: pdfblood --version
 ```
 
+As a plugin for Claude Code or Codex, and what to allow so that it reads without a question: [with coding agents](docs/agents.md).
+
 **Linux and macOS:**
 
 ```sh
@@ -85,6 +87,7 @@ far as it goes, and what is missing is said.
 ```console
 $ pdfblood tables --csv warn-report.pdf > notices.csv
 pdfblood: note: pages 2-16: the first table continues the last one of the page before
+pdfblood: note: pages 15-16: figures with a comma in them stand in quotes: a CSV reader keeps them whole, cutting the lines at commas does not
 $ head -3 notices.csv
 Notice Date,Effective,Received,Company,City,No. Of,Layoff/Closure
 06/22/2015,03/25/2016,07/01/2015,Maxim Integrated Product,San Jose,150,Closure Permanent
