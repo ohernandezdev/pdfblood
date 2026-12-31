@@ -521,7 +521,7 @@ def pictures_left_out() -> None:
 
     if not WINDOWS:
         # there the memory is counted that is asked for, not what is in use
-        path = scan("album.pdf", texts, 60_000_000)
+        path = scan("album.pdf", texts, 150_000_000)
         for command in (("text",), ("markdown",), ("text", "--jobs", "4", str(WORK / "pictures.pdf"))):
             code, out, err = run(*command, path, "--max-memory", "64M")
             check(f"memory without the pictures: {command[0]}", (code, err) == (0, "") and "page 3" in out, (code, out, err))
