@@ -10,7 +10,7 @@ const OUTLINE_GAP: f64 = 0.16
 /// Whether something that can be read is drawn where a text goes that is not painted itself: outlines, strokes, a pattern with a drawing, or
 /// letters that say something else. `covered` tells for each character whether nobody sees it.
 @inline(never)
-pub fn stands_on_drawing(page: PageContent, gone: Vec<u32>, covered: Vec<bool>) -> bool {
+pub fn stands_on_drawing(page: PageContent, gone: Vec<u32>, covered: Vec<bool>, mut work: CoverWork) -> bool {
     let tiled = for one in page.asides {
         if one.pattern {
             break true
@@ -30,6 +30,9 @@ pub fn stands_on_drawing(page: PageContent, gone: Vec<u32>, covered: Vec<bool>) 
         last = gone[i]
         if asked > 3 {
             continue
+        }
+        if !work.take(page.washes.len() + page.shapes.len() + 8 * page.clip_paths.len() + page.chars.len()) {
+            return false
         }
         let c = page.chars[i]
         let quarter = 0.25 * (c.bottom - c.top)
@@ -73,23 +76,53 @@ pub fn stands_on_drawing(page: PageContent, gone: Vec<u32>, covered: Vec<bool>) 
 /// Whether a text that has paint is not seen either, where a drawing stands: it is white and the drawing was painted over it, or something opaque lies
 /// between them. Only plain boxes are looked for here: `--under-boxes` sees to the others.
 @inline(never)
-pub fn is_under_drawing(page: PageContent, i: u64) -> bool {
+pub fn is_under_drawing(page: PageContent, plain: BoxGrid, after: Map<u64, u32>, i: u64, mut work: CoverWork) -> bool {
     let c = page.chars[i]
     let quarter = 0.25 * (c.bottom - c.top)
     let body = Box4 { x0: c.x0, y0: c.top + quarter, x1: std.f64.max(c.x1, c.x0 + 0.01), y1: c.bottom - quarter }
-    if c.shade & CHAR_WHITE != 0 {
+    if c.shade & CHAR_WHITE != 0 && work.take(4 * page.shapes.len()) {
         for k in 0..page.shapes.len() {
             if k < page.painted.len() && page.painted[k].after.to_u64() > i && is_letter_ink(page, page.shapes[k], body, em_of(c)) {
                 return true
             }
         }
     }
+    let spent: u64 = 0
+    let under = plain.any_near(body) { b =>
+        spent += 1
+        box_holds(b, body) && (after.lookup(box_key(b)) ?? 0).to_u64() > i
+    }
+    let _ = work.take(spent)
+    under
+}
+
+/// The plain boxes among what covers something, and when the last one of each place was painted.
+@inline(never)
+pub fn plain_covers(page: PageContent, mut after: Map<u64, u32>) -> BoxGrid {
+    let boxes: Vec<Box4> = []
     for d in page.coverings {
-        if d.after.to_u64() > i && !d.gaps && d.wide == 0.0 && !d.all && d.outline.points.len() <= 5 && d.outline.starts.len() == 1 && box_of_path(d.outline) is .Some(b) && box_holds(b, body) {
-            return true
+        if !d.gaps && d.wide == 0.0 && !d.all && d.outline.points.len() <= 5 && d.outline.starts.len() == 1 && box_of_path(d.outline) is .Some(b) {
+            let key = box_key(b)
+            if after.lookup(key) is .Some(old) {
+                after.insert(key, std.num.max(old, d.after))
+            } else {
+                after.insert(key, d.after)
+                boxes.push(b)
+            }
         }
     }
-    false
+    BoxGrid.new(boxes)
+}
+
+priv fn box_key(b: Box4) -> u64 {
+    let bytes: Vec<u8> = []
+    for v in [b.x0, b.y0, b.x1, b.y1] {
+        let n = v.to_bits()
+        for k in 0u32..8 {
+            bytes.push((n >> (8 * k) & 255).to_u8())
+        }
+    }
+    std.hash.xxh64(bytes.view_of(), 7)
 }
 
 /// Whether a shape is seen in a box and can be a part of a letter: rules, shades and frames are not.

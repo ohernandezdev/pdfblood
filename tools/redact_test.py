@@ -4000,6 +4000,55 @@ def test_initials_beside_a_short_number():
         check(f"initials: {line}: no name", "grace period" in run("text", "one.out.pdf").stdout.decode())
 
 
+def test_dense_pages():
+    """A small file can hold thousands of names that stand beside, over or under each other and what is drawn: what that takes grows hardly faster than the
+    page, or ends with a reason. Counted in the time of the processor; the first of these took nine seconds, with the third power of the letters."""
+    name = "Quillon Vexmoor "
+
+    def letters(n, a=1.0, b=0.0, size=1, step=1.0, width=600, lead=1.0):
+        x = y = 0.0
+        out = [f"BT /H {size} Tf"]
+        for i in range(n):
+            out.append(f"{a:.4f} {b:.4f} {-b:.4f} {a:.4f} {120 + x * a + y * b if b else 5 + x:.2f} {300 + x * b - y * a if b else 780 - y:.2f} Tm ({name[i % 16]}) Tj")
+            x += step
+            if x > width:
+                x, y = 0.0, y + lead
+        return " ".join(out) + " ET "
+
+    def strings(n, beside="", text="Quillon Vexmoor", size=9, step=80, lead=11, width=500):
+        x, y, out = 40.0, 750.0, []
+        for i in range(n):
+            out.append(f"BT /H {size} Tf {x:.2f} {y:.2f} Td ({text}) Tj ET {beside.format(a=x - 2, b=y - 3, c=x + 66, d=y + 4)}")
+            x += step
+            if x > 40 + width:
+                x, y = 40.0, y - lead
+                y = 750.0 if y < 30 else y
+        return " ".join(out)
+
+    pages = {"close": letters(12000), "slanted": letters(12000, 0.9397, 0.342, width=400), "words of one row": letters(12000, width=1e9), "boxes around": strings(2500, "{a:.2f} {b:.2f} 75 11 re S"), "boxes in one row": strings(2500, "{a:.2f} {b:.2f} 75 11 re S", width=1e9),
+             "rules between": strings(2500, "{a:.2f} {b:.2f} m {a:.2f} {d:.2f} l S"), "raised figures in one row": strings(2500, "BT /H 4 Tf {c:.2f} {d:.2f} Td (12) Tj ET", width=1e9), "dots in one row": strings(1200, "", "nobody..........", width=1e9) + "BT /H 9 Tf 10 750 Td (Quillon Vexmoor) Tj ET",
+             "tall rules": strings(1500) + " ".join(f"{40 + i * 0.1:.2f} 30 1 740 re f" for i in range(1500)), "small lines": strings(4000, size=1, step=8, lead=1), "in one spot": strings(3000, step=0.05, lead=0), "drawn over": strings(1200, "0 g") + " 30 20 560 760 re f" * 1200}
+    for what, content in pages.items():
+        page_doc(content).write("dense.pdf")
+        (WORK / "dense.out.pdf").unlink(missing_ok=True)
+        begun = spent()
+        r = run("redact", "dense.pdf", "--text", "Quillon Vexmoor", "-o", "dense.out.pdf", "--force")
+        took = spent() - begun
+        check(f"dense pages: {what}: time", took < 4 * (4 if os.name == "nt" else 1), took)
+        check(f"dense pages: {what}: status", r.returncode in (0, 6) or r.returncode == 4 and b"limit_exceeded" in r.stderr and not (WORK / "dense.out.pdf").exists(), (r.returncode, r.stderr[-300:]))
+        if r.returncode in (0, 6):
+            check(f"dense pages: {what}: gone", b"Vexmoor" not in run("text", "dense.out.pdf").stdout)
+    # more than is spent on one file: it says so, and what needs none of that work goes on
+    page_doc(strings(16000, "{a:.2f} {b:.2f} 75 11 re S", width=1e9)).write("dense.pdf")
+    (WORK / "dense.out.pdf").unlink(missing_ok=True)
+    begun = spent()
+    r = run("redact", "dense.pdf", "--text", "Quillon Vexmoor", "-o", "dense.out.pdf", "--force")
+    check("dense pages: the limit", r.returncode == 4 and b"limit_exceeded" in r.stderr and b"--keep-places" in r.stderr and not (WORK / "dense.out.pdf").exists(), (r.returncode, r.stderr[-300:]))
+    check("dense pages: the limit: time", spent() - begun < 20 * (4 if os.name == "nt" else 1), spent() - begun)
+    r = run("redact", "dense.pdf", "--text", "Quillon Vexmoor", "-o", "dense.out.pdf", "--force", "--keep-places")
+    check("dense pages: the limit, all in its place", r.returncode in (0, 6) and b"Vexmoor" not in run("text", "dense.out.pdf").stdout, (r.returncode, r.stderr[-300:]))
+
+
 def test_lying():
     """A font that says other letters than it shows: the name is found by what its letters look like."""
     rest = "".join(f"BT /H 12 Tf 72 {680 - i * 12} Td (This is a line of the rest of the letter) Tj ET\n" for i in range(40))
