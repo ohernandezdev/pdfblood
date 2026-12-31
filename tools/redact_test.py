@@ -3209,6 +3209,47 @@ def test_cut_cells():
     check("cut: another word", run("text", "cut.out.pdf").stdout.decode().split()[:2] == ["consult", "male"] and b"cut off" not in r.stderr, r.stderr)
 
 
+def test_cut_before_the_next_column():
+    """A report cuts its texts at the width of a column itself, without a clip: what is left of an entry goes, or is told with its page, however close the next column begins."""
+    def row(cut, gap, behind="male"):
+        page_doc(f"BT /H 11 Tf 72 700 Td ({cut}) Tj ET BT /H 11 Tf {72 + helvetica(cut, 11) + gap:.2f} 700 Td ({behind}) Tj ET BT /H 11 Tf 72 660 Td (Another line of it) Tj ET").write("cut.pdf")
+
+    def ends(given, cut, gap, behind="male"):
+        """Whether it goes, or is told as an error with its page."""
+        row(cut, gap, behind)
+        r = run("redact", "cut.pdf", "-o", "cut.out.pdf", "--force", "--text", given)
+        left = run("text", "cut.out.pdf").stdout.decode()
+        goes = cut.split()[-1] not in left and cut[:4] not in left
+        told = r.returncode == 6 and b"on page 1" in r.stderr
+        check(f"column: {cut!r} for {given!r}, {gap} points before {behind!r}", behind in left and (r.returncode == 0 if goes else told), (r.returncode, left[:80], r.stderr[-200:]))
+        return goes
+    for given in ("Maximilian Featherstone", "Peter Stonebridge", "Karen Hollowaydale", "Ana Martinez"):
+        first = given.index(" ") + 1
+        for n in range(max(first + 2, 7), len(given)):
+            for gap in (1.5, 2, 5, 8, 15):
+                ends(given, given[:n], gap, "male" if n % 2 else "1961-03-14")
+    # what is no word and no name was cut off for sure
+    for gap in (2, 5, 8, 15):
+        check(f"column: a rest that is no word goes, {gap}", ends("Maximilian Featherstone", "Maximilian Feath", gap))
+        check(f"column: a rest that is a name is told, {gap}", not ends("Maximilian Featherstone", "Maximilian Feather", gap))
+    # the number of an account within a group: eight figures of it are nobody else's
+    for cut in ("ES91 2100 041", "ES91 2100 0418 4502 0", "ES91 2100 0418 4502 00", "ES91 2100 0418 4502 0005 13"):
+        for gap in (0, 1, 5, 10, 40):
+            goes = ends("ES91 2100 0418 4502 0005 1332", cut, gap)
+            check(f"column: an account, {cut!r}, {gap}", goes or len(cut) < 16)
+    for gap in (1, 5, 15):
+        ends("12 Quay Street", "12 Quay Stre", gap)
+    # another person in a sentence, where the next word is a string of its own: with a blank before it, and set as TeX does, where every gap is a step
+    for text in ("(Ana Mart\\355n) Tj ( came in.) Tj", "(Ana Mart\\355n ) Tj (came in.) Tj", "[(Ana) -333 (Mart\\355n)] TJ 3.5 0 Td [(came) -333 (in.)] TJ"):
+        moved = text.replace("3.5 0 Td", f"{helvetica('AnaMartin', 11) + 0.666 * 11:.2f} 0 Td")
+        page_doc(f"BT /H 11 Tf 72 700 Td {moved} ET").write("cut.pdf")
+        r = redact(f"column: another person, {text}", "cut.pdf", "cut.out.pdf", "--text", "Ana Mart\u00ednez")
+        check(f"column: another person stays, {text}", "Mart\u00edn" in run("text", "cut.out.pdf").stdout.decode(), r.stderr[-200:])
+    # the mark of a note behind a name is no column
+    page_doc(f"BT /H 11 Tf 72 700 Td (Ana Martin) Tj /H 7 Tf {helvetica('Ana Martin', 11) + 1:.2f} 3 Td (1) Tj ET").write("cut.pdf")
+    redact("column: the mark of a note", "cut.pdf", "cut.out.pdf", "--text", "Ana Martinez")
+
+
 def test_lines_with_a_month():
     """Mar, May and June are first names and months: beside a name on a line a day is a day, and the name goes."""
     paper([(72, 700, 11, "Then Mary Wendmark came."), (72, 660, 11, "It was on May 2, 2018 there.")])
