@@ -419,7 +419,7 @@ def layout_model_cases() -> None:
     code, out, _ = run("M21-touching-strings", "text")
     want = ["days during", "Test and", "substantial amount", "within ninety calendar", "days during", "Wavering", "Heading", "cafés here", "one register of all"] + ["If you only owe the tax"] * 3 + ["the Service Mr. Lee", "a_long_Touring_car", "the smaller of two", "Do not include the meals and entertainment of others in the amount on line three of the worksheet",
         "If you were a full-year resident, go to line two of the form", "the lower of line one or the smaller of line two",
-        "this applies only if both of them were residents"]
+        "this applies only if both of them were residents", "in all 1,395 and 1,395 20"]
     check("M21 a stroke breaks no word", "Lukasz" in out.replace("\u00b7", ""), out)
     _, below, _ = run("M22-beside-cells", "text")
     check("M22 a word that the next one covers keeps its place", "If you were a part-year resident, skip line seven" in below, below)

@@ -435,6 +435,11 @@ def touching_strings():
     p.text(54, 480, "meals, lodging, etc., that ")
     p.text(101.0, 480, "did not ")
     p.text(160.0, 480, "involve overnight travel")
+    # a figure in two strings, the second over the blank of the first; and two figures drawn so
+    p.text(54, 500, "in all 1,3 ")
+    p.text(90.6, 500, "95")
+    p.text(200, 500, "and 1,395 ")
+    p.text(243.5, 500, "20")
     # one word whose halves overlap, on a line that draws its blanks; a stroke through a letter
     p.text(54, 240, "one regi")
     p.text(88.0, 240, "ster of all")
