@@ -2005,6 +2005,39 @@ def test_no_figure_is_cut():
     both_ways("another head of a telephone", ["9123456789"], (), ("8912 345-67-89",), 6)
 
 
+def test_held_back_where_no_page_shows_it():
+    """What is held back is told also in the text that is said for some letters, in a drawing that no page draws and in the label of a page: with the status 6, never with 0."""
+    helv = "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>"
+    word = "BT /H 11 Tf 72 620 Td (word) Tj ET"
+    form = "<</Type/XObject/Subtype/Form/BBox[0 0 612 792]/Resources<</Font<</H {helv}>>>>%s>>"
+    cell = "<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 200 20]/XStep 200/YStep 20/Resources<</Font<</H {helv}>>>>>>"
+    note = "/Annots[<</Type/Annot/Subtype/Stamp%s/Rect[72 600 200 620]/AP<</N %s>>>>]"
+    for given, held in (("219-09-9999", "5219 09 9999"), ("44172209", "4417 22091"), ("03/14/1961", "031419611"), ("(910) 799-1411", "5910 799 1411"), ("Quillon Vexmoor", "Vexmoor"), ("Quillon Vexmoor", "nobody of the list")):
+        text = f"BT /H 11 Tf 72 620 Td (See {held} there) Tj ET"
+        # content, resources, entries of the page, the drawing, entries of the catalogue, and where the message says it is
+        unseen, seen = b"in texts that no page shows", b"on page 1"
+        places = {
+            "ActualText": (f"/Span<</ActualText(See {held} there)>>BDC {word} EMC", "", "", form % "", "", unseen), "ActualText as on the page": (f"/Span<</ActualText(See {held} there)>>BDC {text} EMC", "", "", form % "", "", seen),
+            "soft mask": ("q /G0 gs 72 600 50 10 re f Q", "/ExtGState<</G0<</SMask<</S/Luminosity/G {form}>>>>>>", "", form % "/Group<</S/Transparency/CS/DeviceGray>>", "", unseen), "pattern": ("/Pattern cs /P0 scn 72 600 50 10 re f", "/Pattern<</P0 {form}>>", "", cell, "", unseen),
+            "hidden note": (word, "", note % ("/F 2", "{form}"), form % "", "", unseen), "note": (word, "", note % ("", "{form}"), form % "", "", seen), "form that is drawn": ("/X0 Do", "/XObject<</X0 {form}>>", "", form % "", "", seen),
+            "form that is not drawn": (word, "/XObject<</X0 {form}>>", "", form % "", "", b""), "label": (word, "", "", form % "", f"/PageLabels<</Nums[0<</P(See {held} there)>>]>>", b"in other texts beside the pages"), "label with a number": (word, "", "", form % "", f"/PageLabels<</Nums[0<</S/r/P(See {held} there )>>]>>", b"in other texts beside the pages")}
+        for place, (content, resources, more, drawing, catalog, where) in places.items():
+            if held == "Vexmoor" and "label" in place:
+                continue
+            m = Maker()
+            m.add("root", f"<</Type/Catalog/Pages {{tree}}{catalog}>>")
+            m.add("tree", "<</Type/Pages/Count 1/Kids[{page}]>>")
+            m.add("helv", helv)
+            m.add("form", drawing, text.encode())
+            m.add("page", f"<</Type/Page/Parent {{tree}}/MediaBox[0 0 612 792]/Contents {{content}}/Resources<</Font<</H {{helv}}>>{resources}>>{more}>>")
+            m.add("content", "<<>>", ("BT /H 11 Tf 72 760 Td (We go on here.) Tj ET " + content).encode())
+            m.write("unseen.pdf")
+            # a drawing that nothing draws is not in the new file
+            nobody = "nobody" in held or not where
+            r = redact(f"no page shows it: {held}, {place}", "unseen.pdf", "unseen.out.pdf", "--text", given, status=0 if nobody else 6)
+            check(f"no page shows it: {held}, {place}, where", nobody or where in r.stderr and (where != seen or unseen not in r.stderr), r.stderr)
+
+
 def test_held_back_and_hidden():
     """What the search holds back refuses the file where the content still says it, whether it can be seen or not; the same in sight on another page changes nothing."""
     text = "BT /H 11 Tf 72 620 Td (Nr 125000A there) Tj ET"

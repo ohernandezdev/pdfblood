@@ -138,6 +138,10 @@ priv fn labels_of(mut doc: Document, pages: u64, mut out: Vec<JoinedText>) {
             let number = label_number(first + page - from.to_u64(), if style.len() == 1 { style[0] } else { 0 })
             if number.len() > 0 {
                 out.push(JoinedText { parts: [text.clone(), number], kind: JOINED_LABEL })
+            } else {
+                // the prefix is all of it
+                out.push(JoinedText { parts: [text.clone()], kind: JOINED_LABEL })
+                break
             }
         }
     }
@@ -271,13 +275,92 @@ pub struct OutsideRest {
     lone: Vec<(u8, u32, u64)> = []
     /// Names that can be somebody of the list, by their texts.
     doubts: Vec<u32> = []
-    /// Bookmarks, notes, fields, and whatever else.
-    places: [bool; 4] = [false; 4]
+    /// Bookmarks, notes, fields, whatever else, and what no page shows.
+    places: [bool; 5] = [false; 5]
+}
+
+/// In `OutsideRest.places`: the text that is said for some letters of a page, and drawings that no page draws, such as those of a mask, a pattern or a hidden note.
+const NOT_SHOWN: u64 = 4
+
+/// Adds what can be somebody of the list in a text that no page shows.
+@inline(never)
+pub fn OutsideRest.add_unseen(mut o: OutsideRest, doubts: Vec<u32>, lone: Vec<u32>) {
+    for source in doubts {
+        o.doubts.push(source)
+    }
+    for source in lone {
+        o.alone += 1
+        if !(for one in o.lone { if one.1 == source { break true } } else { false }) {
+            o.lone.push((DOUBT_ALONE, source, 0))
+        }
+    }
+    o.places[NOT_SHOWN] = o.places[NOT_SHOWN] || doubts.len() + lone.len() > 0
+}
+
+/// The same for what is said for the letters of a page, unless these say it too.
+@inline(never)
+pub fn OutsideRest.add_spoken(mut o: OutsideRest, whole: Wanted, page: PageContent, orders: PageOrders, info: PageRef) {
+    if page.spoken.len() == 0 {
+        return
+    }
+    let texts: Vec<FileText> = []
+    spoken_texts(page, info, 0, mut texts)
+    let l = TextLetters {}
+    let shown = TextLetters {}
+    for t in texts {
+        l.clear()
+        l.add(std.bytes.of_str(t.text).view_of(), 0)
+        let doubts: Vec<u32> = whole.doubts_in(l).map { d => d.1 }
+        let lone: Vec<u32> = []
+        whole.each_alone(l) { who, _from, _to, alone =>
+            if alone {
+                lone.push(whole.people[who].source)
+            }
+        }
+        if doubts.len() + lone.len() == 0 {
+            continue
+        }
+        let there = false
+        for which in 0..orders.lists.len() {
+            orders.letters_of(page, which, mut shown)
+            there = there || shown.has_row(l.codes)
+        }
+        if !there {
+            o.add_unseen(doubts, lone)
+        }
+    }
+}
+
+/// Whether some letters stand in it one after the other.
+priv fn TextLetters.has_row(l: TextLetters, letters: Vec<u32>) -> bool {
+    let n = letters.len()
+    if n == 0 || n > l.codes.len() {
+        return n == 0
+    }
+    for i in 0..l.codes.len() - n + 1 {
+        if l.codes[i] == letters[0] && (for k in 1..n { if l.codes[i + k] != letters[k] { break false } } else { true }) {
+            return true
+        }
+    }
+    false
 }
 
 @inline(never)
-pub fn outside_rest(mut doc: Document, tree: PageTree, whole: Wanted, words: Wanted, mut all: bool) -> OutsideRest {
+pub fn outside_rest(mut doc: Document, tree: PageTree, whole: Wanted, words: Wanted, joined: Vec<JoinedText>, mut all: bool) -> OutsideRest {
     let out = OutsideRest {}
+    let labels: Map<str, bool> = []
+    for j in joined {
+        // the prefix of the labels of some pages stands for all of these
+        if j.kind == JOINED_LABEL && !labels.contains(j.parts[0].clone()) {
+            labels.insert(j.parts[0].clone(), true)
+            let one = TextLetters {}
+            one.add(std.bytes.of_str(j.parts[0]).view_of(), 0)
+            for d in whole.doubts_in(one) {
+                out.doubts.push(d.1)
+                out.places[3] = true
+            }
+        }
+    }
     let pages: Vec<u64> = []
     for i in 0..tree.pages.len() {
         pages.push(i)
@@ -334,9 +417,9 @@ pub fn outside_rest(mut doc: Document, tree: PageTree, whole: Wanted, words: Wan
 
 /// `bookmarks, notes and fields`.
 pub fn OutsideRest.where_it_is(o: OutsideRest) -> str {
-    let names: [str; 4] = ["bookmarks", "notes", "form fields", "other texts beside the pages"]
+    let names: [str; 5] = ["bookmarks", "notes", "form fields", "other texts beside the pages", "texts that no page shows, such as the replacement text for some letters, a mask, a pattern or a hidden note"]
     let found: Vec<str> = []
-    for k in 0u64..4 {
+    for k in 0u64..5 {
         if o.places[k] {
             found.push(names[k].clone())
         }

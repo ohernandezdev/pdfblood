@@ -962,6 +962,8 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
     let parts = if texts.whole.parts.len() > 0 { texts.whole.parts[0].clone() } else { texts.whole.half_index() }
     let last_halves = HalvesBefore {}
     let breaks = TextBreaks {}
+    // the forms that some page draws, by the place of their data
+    let drawn: Map<u64, bool> = []
     // the content that is read with its page, by object
     let read_there: Map<u32, bool> = []
     for i in 0..tree.pages.len() {
@@ -1112,6 +1114,10 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
                 out.spelled_on.push(i + 1)
             }
         }
+        out.outside.add_spoken(texts.whole, page, orders, tree.pages[i])
+        for at in page.forms_drawn {
+            drawn.insert(at, true)
+        }
         // surnames by themselves, each place once, whatever the order in which it was read
         let lone: Map<u32, bool> = []
         let places = texts.whole.alone_on(page, orders, mut lone)
@@ -1169,13 +1175,16 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
         }
     }
     let all = true
-    for j in joined_texts(mut doc, tree, mut all) {
+    let joined = joined_texts(mut doc, tree, mut all)
+    for j in joined {
         if j.says(texts.whole) {
             out.found.push(if j.kind == JOINED_LABEL { "the label of a page" } else if j.kind == JOINED_FIELD { "the full name of a field" } else if j.kind == JOINED_CHOICE { "a choice of a field" } else { "a note" })
             break
         }
     }
-    out.outside = outside_rest(mut doc, tree, texts.whole, texts.words, mut all)
+    let on_pages = std.mem.replace(mut out.outside, OutsideRest {})
+    out.outside = outside_rest(mut doc, tree, texts.whole, texts.words, joined, mut all)
+    out.outside.add_unseen(on_pages.doubts, on_pages.lone.map { d => d.1 })
     if !all {
         fail not_searched()
     }
@@ -1223,6 +1232,18 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
                 out.found.push(what)
             }
             out.drawn += if apart { 1 } else { 0 }
+            if !drawn.contains(place.start) && (doc.objs.is_name(doc.get(h, "Subtype"), "Form") || doc.objs.lookup(h, "PatternType") != 0) && std.bytes.find(bytes.view_of(), 0, bytes.len(), b"BT") < bytes.len() {
+                // nobody sees it on a page, so what was held back there is told by itself
+                let own = doc.objs.lookup(h, "Resources")
+                if own == 0 && tree.pages.len() > 0 {
+                    own = tree.pages[0].resources
+                }
+                let s = read_scene(mut doc, mut store, h, own, Matrix.identity(), page_geometry(Box4 { x0: 0.0, y0: 0.0, x1: 1000.0, y1: 1000.0 }, 0, doc.rules))
+                let orders = page_orders(s.page, line_runs(s.page.chars.view_of()))
+                let lone: Map<u32, bool> = []
+                let alone = texts.whole.alone_on(s.page, orders, mut lone)
+                out.outside.add_unseen(texts.whole.doubts_on(s.page, orders).map { d => d.1 }, alone.map { a => a.1 })
+            }
         }
         doc.let_go(mark, scanned)
     }
