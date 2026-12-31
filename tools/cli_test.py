@@ -608,6 +608,39 @@ def capitals() -> None:
                     check(f"capitals, {size} bytes, {command} of {len(files)} with {jobs} jobs", got == alone, (got[0], got[1][:200], got[2]))
 
 
+def drawn_cells() -> None:
+    """A table with cells drawn as outlines keeps its lines, however many points of curves stand on its page: what no longer fits is said, and with a share of
+    the memory the file is read again."""
+    cells = b"".join(b"%d %d m %d %d l %d %d l %d %d l %d %d l h S " % (x, y, x + 25, y, x + 50, y, x + 50, y + 20, x, y + 20) for x in (20, 70, 120) for y in (100, 120, 140))
+    words = b"BT /F1 9 Tf " + b"".join(b"1 0 0 1 %d %d Tm (%s) Tj " % (23 + 50 * c, 146 - 20 * r, w) for r, row in enumerate([(b"Name", b"Town", b"Sum"), (b"Ada", b"Oslo", b"12"), (b"Bob", b"Bergen", b"79")]) for c, w in enumerate(row)) + b"ET"
+
+    def outlines(points: int, each: int) -> bytes:
+        return (b"20 20 m " + b"21 22 l 23 20 l " * (each // 2) + b"S ") * (points // each)
+
+    def made(points: int) -> bytes:
+        # ever smaller ones, so that the list is full to the last when the table comes
+        full = outlines(points, 5000) + outlines(20_000, 500) + b"20 20 m 21 22 l 23 20 l 24 24 l S " * 400
+        return document([stream(zlib.compress(full + cells + words), b"/Filter /FlateDecode "), stream(cells + words)])
+
+    other = write("light-1.pdf", document([text_page(b"first")]))
+    wanted = [[["Name", "Town", "Sum"], ["Ada", "Oslo", "12"], ["Bob", "Bergen", "79"]]]
+    for points in (1000, 215_000, 900_000):
+        path = write("cells.pdf", made(points))
+        for command in (("tables", "--jsonl"), ("markdown",)):
+            alone = run(*command, "--jobs", "1", path, other)
+            if command[0] == "tables":
+                records = [json.loads(line) for line in alone[1].splitlines()]
+                rows = [[t["rows"] if isinstance(t, dict) and "rows" in t else t for t in r["result"]] for r in records[:2]]
+                check(f"a table beside {points} points", alone[0] == 0 and rows == [wanted, wanted], (alone[0], rows, alone[2]))
+            else:
+                check(f"a table beside {points} points in Markdown", alone[0] == 0 and alone[1].count("| Ada | Oslo | 12 |") == 2, alone)
+            for jobs in ("2", "4", "16"):
+                got = run(*command, "--jobs", jobs, path, other)
+                check(f"a table beside {points} points, {command[0]} with {jobs} jobs", got == alone, (got[0], got[1][:300], got[2]))
+    code, out, err = run("tables", "--jsonl", write("cells.pdf", made(2_000_000)))
+    check("more points than are kept", code == 6 and "limit_exceeded" in err and "Bergen" in out.splitlines()[1], (code, out[:300], err))
+
+
 def leaders() -> None:
     """A row of dots in another slant does not change where the words before it end."""
     for dots in (5, 20, 48, 90):
@@ -1184,5 +1217,5 @@ def ceiling_on_one() -> None:
 if __name__ == "__main__":
     # the longest first
     groups = (abandoned, halves, faults, ceiling, ceiling_on_one, blame, chart, repeated, commands, usage, damage, several, directories,
-              drawn_again, halo, not_twice, double_letters, ligatures, pictures_left_out, named_pipes, capitals, leaders, bullets, slanted, bent, stamped)
+              drawn_again, halo, not_twice, double_letters, ligatures, pictures_left_out, named_pipes, capitals, drawn_cells, leaders, bullets, slanted, bent, stamped)
     sys.exit(main("cli_test", "cli tests", [g.__name__ for g in groups]))
