@@ -113,7 +113,23 @@ pub enum Phase { Boxes, Floats, Lines }
 
 /// More pieces than this are not painted, a hundred for each of 50,000 pages: a hostile page could otherwise cut a million boxes
 /// over a million pages.
-priv const MOST_ITEMS: u64 = 5_000_000
+pub const MOST_ITEMS: u64 = 5_000_000
+
+/// So many a document may have however short it is. What it says itself makes a piece of a few bytes; only what comes again on every page, such as the edges of
+/// boxes around all of it, makes more: a hundred boxes around a line as high as 40,000 pages are 12 KB, and made a PDF of 200 MB in ten seconds.
+priv const LEAST_ITEMS: u64 = 500_000
+
+/// So many letters, or bytes of a margin box, take about as long as a piece.
+priv const LETTERS_A_PIECE: u64 = 128
+pub const MARGIN_A_PIECE: u64 = 32
+
+pub const TOO_MANY_PIECES: str = "the document has too many pieces for its size; the rest is left out"
+
+/// How much may be painted of a document with so many nodes and bytes of text.
+pub fn most_work(nodes: u64, text: u64) -> u64 {
+    // all of its text once is no part of the bound
+    std.num.min(LEAST_ITEMS + 64 * nodes + 16 * text, MOST_ITEMS) + text / LETTERS_A_PIECE
+}
 
 /// How far capital letters go above the line, and the ends of letters below it, in the size of the font: about the same in all fonts.
 priv const HIGH_LETTER: f64 = 0.74
@@ -134,6 +150,9 @@ pub struct PagePainter {
     /// Elements whose place is known already, and those that need one: a level from 1 to 6, or 7 for a target.
     spots: Vec<u8> = []
     full: bool = false
+    /// What was painted, in pieces, and how much may be: see `most_work`.
+    work: u64 = 0
+    most: u64 = MOST_ITEMS
     /// The page that fixed boxes are painted on now; -1 when places are on the strip.
     page: i64 = -1
     /// `Put.order` of what is painted now.
@@ -224,8 +243,7 @@ priv fn Layout.page_from(mut l: Layout, mut p: PagePainter, s: Styles, at: Where
 
 /// Appends an item to a page, inside the clips and layers of `wrap`.
 pub fn PagePainter.put(mut p: PagePainter, page: u64, wrap: u32, item: Item) {
-    if p.puts.len() >= MOST_ITEMS {
-        p.full = true
+    if !p.spend(0) {
         return
     }
     let w = p.wraps[wrap.to_u64()]
@@ -236,7 +254,15 @@ pub fn PagePainter.put(mut p: PagePainter, page: u64, wrap: u32, item: Item) {
     if p.open[page] != wrap {
         p.turn(page, wrap)
     }
+    p.work += 1 + if item is .Text { from, to, .. } { (to - from).to_u64() / LETTERS_A_PIECE } else { 0 }
     p.puts.push(Put { page: page.to_u32(), item, order: p.order, shared: p.shared, aside: p.aside })
+}
+
+/// Counts work that makes no piece of its own; false when there was too much of it.
+pub fn PagePainter.spend(mut p: PagePainter, work: u64) -> bool {
+    p.work += work
+    p.full = p.full || p.work >= p.most
+    !p.full
 }
 
 /// Whether what is in the fragment `f`, which lies at `y`, is all in one piece and yet on more than one page.
@@ -509,8 +535,7 @@ priv fn Layout.put_turned(l: Layout, mut p: PagePainter, s: Styles, g: Turned, t
         if g.from[k] > to || g.to[k] < to {
             continue
         }
-        if p.puts.len() >= MOST_ITEMS {
-            p.full = true
+        if !p.spend(1) {
             break
         }
         let i = g.items[k].to_u64() - start
