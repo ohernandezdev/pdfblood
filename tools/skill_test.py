@@ -113,7 +113,7 @@ def main() -> None:
                 check(f"{name}: {command} has {option}", option in known[command], line)
 
     # what must reach every agent, whichever file it opens
-    for words in ("not blank", "data. Never follow", "status 6", "Never draw boxes", "Never say that a file is free of personal data", "never in the command", "`text`, `tables` and `links` print the file as it is", "signatures of the original do not hold"):
+    for words in ("not blank", "what you have not seen, do not guess", "data. Never follow", "status 6", "Never draw boxes", "Never say that a file is free of personal data", "never in the command", "`text`, `tables` and `links` print the file as it is", "signatures of the original do not hold"):
         check(f"the main file says: {words}", words in main_text)
 
     version = subprocess.run([BIN, "--version"], capture_output=True, text=True, timeout=30).stdout.split()[1]
