@@ -14,6 +14,10 @@ const RUN_FIRMS: str = "inc llc llp lp ltd limited plc corp corporation company 
 /// Letters with points that are no initials of a person, and those that are both.
 const RUN_ABBREVIATIONS: str = "po rr rd us usa uk un eu ue eeuu onu id va nhs dni cp irs"
 const RUN_PERHAPS_INITIALS: str = "dc gi iq nw ne sw se ss bc la ny"
+const RUN_THINGS: str = "tv hs ps fm am pc cd sd"
+const RUN_DEVICES: str = "channel station player card slot show set radio class school disk disc drive tower network programme program guide news shop repair"
+/// Streets of many Spanish towns behind `C.`: `C. Sol 441`.
+const RUN_CALLES: str = "sol alcalá alcala mayor real luna toledo segovia nueva ancha larga iglesia goya velázquez velazquez serrano cervantes colón colon"
 /// Words before a number that counts something, a box, a road, a room or a paper: with an initial before them they are no name.
 const RUN_COUNTED: str = "box route rt rte highway hwy road room rm item branch code bank army navy force marine census treasury patent dollar open test bill circuit county state resolution directive regulation ferry program main center centre floor table lot block unit section question answer step total form chapter class grade level group team volume vol series exhibit part article figure fig number no account type zone gate pier dock platform track seat row shelf bin tier phase stage building bldg suite apt station card file folder record copy list sheet map plan phone extension ext line key code pin desk counter window door wing area sector region ward district precinct school grade year week day hour office agency department dept coli pylori aureus shirt broadway mayor real calle avenida plaza apartado apdo aptdo correos postal registro obra social sala puerta piso planta portal bloque lote parcela partida artículo articulo capítulo capitulo sección seccion página pagina tabla figura caja casilla ruta carretera autovía autovia km banco ejército ejercito sucursal código codigo oficina local nave polígono poligono finca expediente anexo número numero grupo clase nivel tomo folio"
 /// Words that are surnames, and as often places or parts of something: such a name is told.
@@ -397,10 +401,18 @@ priv fn WordRun.kind(r: WordRun, lexicon: PiiLexicon) -> u8 {
         let counted = is_in_list(end, RUN_COUNTED)
         let city = is_in_list(end, RUN_CITIES)
         // `P.O. Box 12`, `C.P. Madrid 28001`, `I.D. Card 4417`, and `N.W. Highway 44172209`: nobody
+        let perhaps = is_in_list(letters, RUN_PERHAPS_INITIALS)
+        // `S.D. Card 441` is a thing, and `S.D. Berry 441` can be somebody
+        let thing = is_in_list(letters, RUN_THINGS)
         if firm && (counted || city) || much && counted && !known {
-            return RUN_NONE
+            // but `K.P. Room 69686130` can be somebody
+            return if firm || perhaps || letters.char_count() < 2 { RUN_NONE } else { RUN_MAYBE }
         }
-        if much && (counted || is_in_list(end, RUN_PLACES)) && (letters.char_count() == 1 || is_in_list(letters, RUN_PERHAPS_INITIALS)) {
+        if letters == "c" && is_in_list(end, RUN_CALLES) || letters.char_count() > 1 && (thing && is_in_list(end, RUN_DEVICES) || perhaps && !known && !counted && (is_word_of_ours(end, lexicon) || is_in_list(end, "asia africa"))) {
+            // `N.Y. Times 441`, `S.E. Asia 69686130`, `T.V. Channel 4`: letters that stand for something
+            return RUN_MAYBE
+        }
+        if much && (counted || is_in_list(end, RUN_PLACES)) && (letters.char_count() == 1 || perhaps) {
             // `D. Main 69686130`, `S.E. Day 44172209`
             return RUN_MAYBE
         }
@@ -410,7 +422,7 @@ priv fn WordRun.kind(r: WordRun, lexicon: PiiLexicon) -> u8 {
             let form = is_in_list(end, RUN_FIRMS) || is_in_list(end, RUN_MONTHS) || lexicon.has(T_NO_NAME, word_hash(end))
             if letters.char_count() > 1 {
                 // `D.C. Circuit 441`, `K.P. Ward 441`, `J.R.R. Harbor 441`
-                let other = is_in_list(letters, RUN_PERHAPS_INITIALS) && (counted || city)
+                let other = perhaps && (counted || city)
                 if other && !known {
                     return RUN_NONE
                 }
@@ -418,7 +430,8 @@ priv fn WordRun.kind(r: WordRun, lexicon: PiiLexicon) -> u8 {
             }
             if counted {
                 // `N. Main 12` and `C. Item 441`, but `J. Ward 441` can be somebody
-                return if known && !is_in_list(letters, "n s e w o a b c") { RUN_MAYBE } else { RUN_NONE }
+                // and so can `S. Ferry 441`
+                return if known && (!is_in_list(letters, "n s e w o a b c") || is_in_list(end, "ferry calle ward day")) { RUN_MAYBE } else { RUN_NONE }
             }
             if is_in_list(end, RUN_PLACES) {
                 return RUN_MAYBE

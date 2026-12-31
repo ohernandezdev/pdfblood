@@ -536,6 +536,21 @@ priv fn TextLetters.label_number(l: TextLetters, i: u64, labels: Map<u64, u8>) -
     n
 }
 
+/// Whether a line begins at `i` and the one before it begins with a surname and a comma as well: `Wendmark, Emil 7260042 Salem` and `Soren, Irene 3011492 Boston` are two
+/// rows of a register, and Salem is no first name of a Soren.
+priv fn TextLetters.follows_a_like_row(l: TextLetters, i: u64) -> bool {
+    if i == 0 || l.signs_at(i) & SIGN_LINE == 0 {
+        return false
+    }
+    let a = i - 1
+    while a > 0 && l.signs_at(a) & SIGN_LINE == 0 {
+        a -= 1
+    }
+    let e = l.word_end(a)
+    let begins = l.is_large_at(a) && !is_figure(l.codes[a]) && l.codes[a] != 0
+    begins && e < i && l.signs_at(e) & SIGN_COMMA != 0 && l.is_large_at(e) && !is_figure(l.codes[e]) && l.codes[e] != 0
+}
+
 /// Whether a surname at `i` has a first name of its own before it, and the first name that ends at `to` a surname behind it: `Adam Smith, John Roe` has
 /// no John Smith.
 @inline(never)
@@ -597,7 +612,9 @@ priv fn TextLetters.counts_a_line(l: TextLetters, b: u64) -> bool {
 @inline(never)
 pub fn Wanted.each_name(w: Wanted, l: TextLetters, each: (u8, u64, u64, u64) -> ()) {
     w.each_named(l) { kind, who, from, to =>
-        if !w.people[who].unsure {
+        if (kind == NAME_TAKEN || kind == NAME_WAITS) && w.are_two_rows(l, from, to) {
+            each(DOUBT_NEAR, who, from, to)
+        } else if !w.people[who].unsure {
             each(kind, who, from, to)
         } else if kind == NAME_TAKEN {
             each(DOUBT_LINE, who, from, to)
@@ -795,6 +812,9 @@ priv fn Wanted.parts_people(w: Wanted, p: Person, l: TextLetters, i: u64, b: u64
     if a == 0 || l.codes[a - 1] == 0 || is_figure(l.codes[a - 1]) || l.signs_at(a) & (SIGN_COMMA | SIGN_COLON | SIGN_QUOTE | SIGN_ELSE | SIGN_HYPHEN | SIGN_WIDE | SIGN_LINE | SIGN_PIECE | SIGN_COLUMN) != 0 && l.signs_at(a) & SIGN_TURN == 0 {
         return COMMA_OF_HER
     }
+    if l.follows_a_like_row(a) {
+        return COMMA_OF_HER
+    }
     let c = l.whole_before(a)
     if !l.is_large_at(c) || l.word_in(c, a, SURNAME_TITLES) || l.word_in(c, a, PERSON_TITLES) {
         return COMMA_OF_HER
@@ -826,6 +846,62 @@ pub fn Wanted.is_end_of_other(w: Wanted, l: TextLetters, i: u64, index: u32) -> 
         return l.has_at(i, p.last) && w.is_half_of_other(p, l, i, i + p.last.len())
     }
     l.is_second_half(i)
+}
+
+/// Whether a name that would go over the end of a line is made of two people below each other: `Juan García` and `María López` in a register are no García, María.
+/// Then each line, or its cell, has nothing but words that can be names, and more of them than belong to the name.
+@inline(never)
+pub fn Wanted.are_two_rows(w: Wanted, l: TextLetters, from: u64, to: u64) -> bool {
+    let over = for k in from + 1..to {
+        if l.signs_at(k) & SIGN_LINE != 0 {
+            break true
+        }
+    } else {
+        false
+    }
+    if !over {
+        return false
+    }
+    let ends = SIGN_LINE | SIGN_WIDE | SIGN_PIECE | SIGN_COLUMN | SIGN_COLON
+    let before: u64 = 0
+    let a = from
+    while a > 0 && l.signs_at(a) & ends == 0 && l.codes[a - 1] != 0 && !is_figure(l.codes[a - 1]) {
+        a = l.word_before(a)
+        if before > 3 || !w.can_be_name(l, a) {
+            return false
+        }
+        before += 1
+    }
+    let behind: u64 = 0
+    let e = to
+    while e < l.codes.len() && l.signs_at(e) & ends == 0 && l.codes[e] != 0 && !is_figure(l.codes[e]) {
+        if behind > 3 || !w.can_be_name(l, e) {
+            return false
+        }
+        behind += 1
+        e = l.word_end(e)
+    }
+    before > 0 && behind > 0
+}
+
+/// Whether a word with a capital is a name of a census, or no word of the language; or an initial.
+priv fn Wanted.can_be_name(w: Wanted, l: TextLetters, i: u64) -> bool {
+    let e = l.word_end(i)
+    if l.codes[i] >= 0x530 {
+        // scripts without capitals do not say so
+        return false
+    }
+    if !l.is_large_at(i) {
+        return l.word_in(i, e, PARTICLES)
+    }
+    if e - i < 2 || l.is_known_word(i, false) || l.is_known_word(i, true) || w.lexicon.len() == 0 {
+        return true
+    }
+    let word: Vec<u8> = []
+    for k in i..e {
+        word.push(if l.codes[k] < 128 { l.codes[k].to_u8() } else { 63 })
+    }
+    !is_word_of_ours(std.text.from_utf8_lossy(word.view_of()), w.lexicon[0])
 }
 
 /// Whether a surname is joined by a hyphen or a dash to a word with a capital before it.
