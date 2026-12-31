@@ -793,7 +793,7 @@ dates that no rule knows stay, or went as guesses, and those with a scan or a pi
 
 - For papers that leave the house use a list of what has to go, or `--strict`, and look at the result. In our test with 40 made-up papers in English, 2,634 values, `--profile hipaa` left 13.6 of 100 values in the file:
   6.5 in papers with headings and sentences, 22.4 in papers full of codes. `--profile hipaa --strict` left 0.49 of 100, about 1 in 200, and 87 % of the harmless words stood.
-- Status 0: nothing of the list was found in the new file. Status 6: a file was written, and a person has to look; the message says at what, and on which page. What the search held back as somebody else's and the new file still says is told so too. When a file is refused, nothing is written.
+- Status 0: nothing of the list was found in the new file. Status 6: a file was written, and a person has to look; the message says at what, and on which page. When a file is refused, nothing is written.
 - `pii` and `redact` name pages for a person to look at. In that test they were 27 of the 39 on which something had been missed: a page that is not named can still hold something.
 - What stays: words in pictures and in scans without recognised text, and letters drawn as shapes. Recognise the text first, or take the place out with `--area`.
 - What stays: first names alone, nicknames and slips of the pen. Single words of a removed name that still stand are counted in a warning; a surname alone ends with status 6.
