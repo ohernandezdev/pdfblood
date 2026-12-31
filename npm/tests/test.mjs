@@ -1136,6 +1136,24 @@ test('options that nobody knows, and values of the wrong kind', async () => {
   for (const [name, value] of Object.entries(wrong)) await assert.rejects(pdfblood.redact(file, { texts, [name]: value }), (e) => e instanceof TypeError && e.message.startsWith(`${name} is `), name)
   for (const area of [{ page: 1 }, { box: [0, 0, 1, 1] }, { page: 1, box: [0, 0, 1, 1], pages: 2 }, [1, [0, 0, 1, 1]], 5]) await assert.rejects(pdfblood.redact(file, { areas: [area] }), TypeError)
   for (const options of [['Cable'], 'Cable', 5, null]) await assert.rejects(pdfblood.redact(file, options), TypeError)
+  // so are those of encrypt and compress: with a misspelled password of the owner everybody would have the rights of one
+  await assert.rejects(pdfblood.encrypt(file, { password: SECRET, ownerpassword: OWNER }), { name: 'TypeError', message: "encrypt has no option 'ownerpassword': did you mean 'ownerPassword'?" })
+  await assert.rejects(pdfblood.compress(file, { maxsize: '1KB' }), { name: 'TypeError', message: "compress has no option 'maxsize': did you mean 'maxSize'?" })
+  // the others go on, and say it, once for each call
+  const form = one('N1-filled-form.pdf')
+  const calls = {
+    open: async (o) => (await pdfblood.open(file, o)).close(), read: (o) => pdfblood.read(file, o), merge: (o) => pdfblood.merge([file], o), rotate: (o) => pdfblood.rotate(file, 90, o), selectPages: (o) => pdfblood.selectPages(file, { keep: 1, ...o }),
+    split: (o) => pdfblood.split(file, o), extractImages: (o) => pdfblood.extractImages(file, o), decrypt: (o) => pdfblood.decrypt(file, o), readForm: (o) => pdfblood.readForm(form, o), fillForm: (o) => pdfblood.fillForm(form, { t: 'x' }, o), fromHtml: (o) => pdfblood.fromHtml('<p>x', { fonts: [], ...o })
+  }
+  for (const [name, call] of Object.entries(calls)) {
+    const partials = (seen) => seen.map((one) => one.text ?? one).filter((text) => text.includes('has no option'))
+    assert.deepEqual(partials(await warned(() => call({ onwarning: 'geheim' }))), [`${name} has no option 'onwarning': did you mean 'onWarning'?`], name)
+    const heard = []
+    await call({ pasword: 'x', onWarning: (m) => heard.push(m.text) })
+    assert.deepEqual(partials(heard), [`${name} has no option 'pasword': did you mean 'password'?`], name)
+    assert.deepEqual(partials(await warned(() => call({}))), [], name)
+  }
+  assert((await warned(() => pdfblood.merge([{ source: file, page: 1 }]))).some((one) => one.text === "a source of merge has no option 'page': did you mean 'pages'?"))
   // what is not given is not wrong
   assert.equal((await pdfblood.redact(file, { texts, types: undefined, output: undefined, ...quiet })).marks, 1)
 })

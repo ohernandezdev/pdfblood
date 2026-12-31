@@ -1,6 +1,7 @@
 // An open PDF and its pages.
 'use strict'
 const { PdfbloodError, PasswordError, UsageError, isAboutPages, errorOf, errorOfAll, messagesOf, jsonOf, camelled, fromJson, viewOf, takenOver } = require('./messages.js')
+const { noticing } = require('./options.js')
 
 /** @typedef {import('./index').Message} Message */
 /** @typedef {import('./index').Box} Box */
@@ -577,5 +578,5 @@ module.exports = (runs) => {
     }
   }
 
-  return { open, pagesOf }
+  return { open: noticing('open', 1, open, tell), pagesOf }
 }

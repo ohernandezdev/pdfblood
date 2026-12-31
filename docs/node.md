@@ -402,7 +402,8 @@ warning missing on page null 1
 | `keepLast`, `keepPlaces`, `dryRun` | 1 to 4 letters at the end stay; nothing else on the page moves; nothing is written and you only hear what would go. Whether something would be left is not known then, for that takes the finished file |
 | `draftOutput`, `draft` | where a file goes that a person has to look at first; see above |
 
-An option that `redact` or `pii` does not know, and a value of the wrong kind, is a `TypeError`, and nothing is done.
+An option that `redact` or `pii` does not know, and a value of the wrong kind, is a `TypeError`, and nothing is done; so it is with `encrypt` and `compress`. All other functions go on, with a warning that names the
+option; in 0.8 that will be an error too.
 
 **To find what there is** in a paper, take `pii`:
 

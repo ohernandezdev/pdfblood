@@ -2,7 +2,7 @@
 // Each function is one run of the program. A source is never changed.
 'use strict'
 const { PdfbloodError, UsageError, NeedsReviewError, errorOfAll, messagesOf, fromJson, snaked, inOurWords } = require('./messages.js')
-const { checked } = require('./options.js')
+const { checked, noticing } = require('./options.js')
 const { waitsForScripts } = require('./scripts.js')
 
 const FINISH_FIRST = 'the page has scripts and almost nothing else, and scripts are not run: what they would show is missing. Finish the HTML first, ' +
@@ -494,6 +494,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
 
   /** @param {Source} source @param {any} [options] @returns {Promise<any>} */
   async function compress (source, options = {}) {
+    checked('compress', options)
     const { password, for: purpose, maxSize, decrypt: unlocks, breakSignatures, dryRun, ...rest } = options
     if (password !== undefined && password !== '') needsLocks('compress with a password')
     if (dryRun && rest.output !== undefined) throw new UsageError('dryRun writes nothing: leave out output', 'usage')
@@ -517,6 +518,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
   /** @param {Source} source @param {any} options @returns {Promise<any>} */
   async function encrypt (source, options) {
     needsLocks('encrypt')
+    checked('encrypt', options)
     const { password, ownerPassword, allow, breakSignatures, ...rest } = options ?? {}
     if (password === undefined) throw new UsageError('encrypt takes a password', 'usage')
     /** @type {string[]} */
@@ -621,5 +623,17 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
     })
   }
 
-  return { merge, rotate, selectPages, split, extractImages, compress, encrypt, decrypt, pii, redact, readForm, fillForm, fromHtml, read }
+  return {
+    compress, encrypt, pii, redact,
+    merge: noticing('merge', 1, merge, tell),
+    rotate: noticing('rotate', 2, rotate, tell),
+    selectPages: noticing('selectPages', 1, selectPages, tell),
+    split: noticing('split', 1, split, tell),
+    extractImages: noticing('extractImages', 1, extractImages, tell),
+    decrypt: noticing('decrypt', 1, decrypt, tell),
+    readForm: noticing('readForm', 1, readForm, tell),
+    fillForm: noticing('fillForm', 2, fillForm, tell),
+    fromHtml: noticing('fromHtml', 1, fromHtml, tell),
+    read: noticing('read', 1, read, tell)
+  }
 }

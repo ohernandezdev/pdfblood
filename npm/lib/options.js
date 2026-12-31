@@ -1,5 +1,6 @@
-// Whether options are those of a function. A name that nobody knows would otherwise be passed over, and with `redact` what it was to take out
-// would go out into the world: so there a wrong name, or a value of the wrong kind, ends the call. No value stands in a message.
+// Whether options are those of a function. A name that nobody knows would otherwise be passed over: with `redact` what it was to take out would go
+// out into the world, and with `encrypt` everybody would have the rights of the owner. So there, and for `compress` and `pii`, a wrong name or a value
+// of the wrong kind ends the call. The other functions go on with a warning, which is to be an error in 0.8. No value stands in a message.
 'use strict'
 
 /** @typedef {'string' | 'text or number' | 'number' | 'boolean' | 'function' | 'signal' | 'path' | 'words' | 'texts' | 'pages' | 'finds' | 'areas'} Kind */
@@ -27,15 +28,35 @@ const KINDS = {
 /** @type {Record<string, Kind>} */
 const RUN = { password: 'string', signal: 'signal', maxMemory: 'text or number', onWarning: 'function', strict: 'boolean' }
 /** @type {Record<string, Kind>} */
+const FILE = { output: 'path', overwrite: 'boolean' }
+/** @type {Record<string, Kind>} */
 const SEARCH = { ...RUN, texts: 'texts', profile: 'string', types: 'words', sure: 'string', unexplained: 'boolean' }
 /** @type {Record<string, Record<string, Kind>>} */
 const OPTIONS = {
   pii: { ...SEARCH, show: 'boolean', pages: 'pages' },
   redact: {
     ...SEARCH, finds: 'finds', areas: 'areas', everywhere: 'boolean', underBoxes: 'boolean', mark: 'string', keepLast: 'number', keepPlaces: 'boolean', dryRun: 'boolean',
-    output: 'path', overwrite: 'boolean', draft: 'boolean', draftOutput: 'path'
+    ...FILE, draft: 'boolean', draftOutput: 'path'
   },
-  'an area': { page: 'pages', box: 'texts' }
+  'an area': { page: 'pages', box: 'texts' },
+  compress: { ...RUN, ...FILE, for: 'string', maxSize: 'text or number', decrypt: 'boolean', breakSignatures: 'boolean', dryRun: 'boolean' },
+  encrypt: { ...RUN, ...FILE, ownerPassword: 'string', allow: 'words', breakSignatures: 'boolean' }
+}
+const names = (/** @type {string} */ own, /** @type {Record<string, Kind>[]} */ ...more) => [...Object.keys(Object.assign({}, RUN, ...more)), ...own.split(' ').filter(Boolean)]
+/** Those of the functions that go on, by their names alone @type {Record<string, string[]>} */
+const NAMES = {
+  open: names('pages compat transfer'),
+  read: names('pages find maxBytes links emphasis'),
+  merge: names('', FILE),
+  'a source of merge': ['source', 'pages'],
+  rotate: names('pages', FILE),
+  selectPages: names('keep drop', FILE),
+  split: names('every ranges bookmarks pages directory overwrite'),
+  extractImages: names('pages minSize directory overwrite'),
+  decrypt: names('breakSignatures', FILE),
+  readForm: names(''),
+  fillForm: names('font flatten', FILE),
+  fromHtml: names('paper landscape margin scale header footer tagged pdfUa base allow files fonts', FILE)
 }
 /** What people write who have the command or another library in mind. */
 const MEANT = { list: 'texts', names: 'texts', from: 'finds', force: 'overwrite', path: 'output', file: 'output', out: 'output', review: 'draft' }
@@ -62,19 +83,39 @@ function nearest (name, known) {
   return best !== undefined && best.far <= Math.max(1, Math.floor(own.length / 3)) ? best.one : null
 }
 
+/** What is wrong with a name that `what` does not know. @param {string} what @param {string} name @param {string[]} known */
+function unknown (what, name, known) {
+  const shown = name.slice(0, 40)
+  const meant = nearest(shown, known)
+  return `${what} has no option '${shown}'${meant === null ? `; it has ${known.join(', ')}` : `: did you mean '${meant}'?`}`
+}
+
 /** Throws a TypeError for a name that `what` does not know, and for a value of the wrong kind. @param {string} what @param {any} options */
 function checked (what, options) {
   if (options === undefined) return
-  if (!isObject(options) || isList(options)) throw new TypeError(`${what} takes its options as an object, such as { texts: [...] }`)
+  if (!isObject(options) || isList(options)) throw new TypeError(`${what} takes its options as an object, and this is none`)
   const known = OPTIONS[what] ?? {}
   for (const [name, value] of Object.entries(options)) {
     const kind = Object.hasOwn(known, name) ? known[name] : undefined
-    if (kind === undefined) {
-      const meant = nearest(name.slice(0, 40), Object.keys(known))
-      throw new TypeError(`${what} has no option '${name.slice(0, 40)}'${meant === null ? `; it has ${Object.keys(known).join(', ')}` : `: did you mean '${meant}'?`}`)
-    }
+    if (kind === undefined) throw new TypeError(unknown(what, name, Object.keys(known)))
     if (value !== undefined && !KINDS[kind][1](value)) throw new TypeError(`${name} is ${KINDS[kind][0]}`)
   }
 }
 
-module.exports = { checked }
+/** The same function, which says what options it does not know: the one at the place `at`. @template {(...args: any[]) => Promise<any>} F
+ * @param {string} what @param {number} at @param {F} work @param {(messages: any[], all: any[], options: any, loud: string[]) => void} tell @returns {F} */
+function noticing (what, at, work, tell) {
+  return /** @type {F} */ (async (...args) => {
+    const options = args[at]
+    const said = []
+    if (isObject(options)) for (const name of Object.keys(options)) if (!NAMES[what]?.includes(name)) said.push(unknown(what, name, NAMES[what] ?? []))
+    if (what === 'merge' && isList(args[0])) {
+      // looked at only where it can be done twice
+      for (const one of Array.isArray(args[0]) ? args[0] : []) if (isObject(one) && Object.hasOwn(one, 'source')) for (const name of Object.keys(one)) if (!NAMES['a source of merge']?.includes(name)) said.push(unknown('a source of merge', name, ['source', 'pages']))
+    }
+    if (said.length > 0) tell(said.map((text) => ({ partial: false, code: null, text })), [], { onWarning: options?.onWarning }, said)
+    return await work(...args)
+  })
+}
+
+module.exports = { checked, noticing }
