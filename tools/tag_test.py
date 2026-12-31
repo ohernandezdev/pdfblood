@@ -74,6 +74,7 @@ def marked(data):
             assert inside == texts, "a mark crosses a text object"
         else:
             texts += (op[0] == b"BT") - (op[0] == b"ET")
+            assert texts >= 0, "a text object has no start"
             open_ = [s[0] for s in stack if s[0] is not None]
             if op[0] in DRAWS:
                 assert open_ or op[0] == b"Do", f"{op} stands in no mark"

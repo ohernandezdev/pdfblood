@@ -123,7 +123,7 @@ def verify(path, only=None, source=None, said=b""):
         except AssertionError as e:
             # a filter that the reader of the tests does not have, and what was broken before; pictures in the content end elsewhere for it when they are damaged
             kept = traceback.extract_tb(e.__traceback__)[-1].name == "data"  # a stream whose end is damaged, as below
-            if not kept and not str(e).startswith("(b'EI'") and str(e) not in ("LZWDecode", "a text object has no end", "operands without an operator"):
+            if not kept and not str(e).startswith("(b'EI'") and str(e) not in ("LZWDecode", "a text object has no end", "a text object has no start", "a mark has no end", "operands without an operator"):
                 raise
         except zlib.error:
             # a stream that was damaged before stays so, on a page without tags
