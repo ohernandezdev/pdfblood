@@ -483,6 +483,8 @@ pub struct WantedText {
     tail: str = ""
     /// It is a name with the surname first, which nobody gave so.
     turned: bool = false
+    /// How many of its letters stand before the `@` of an address of mail; 0 for every other text.
+    mail: u64 = 0
     /// It is spelled as the lines for machines in passports have it: found only among their `<`.
     machine: bool = false
     /// Where its words and the groups of a number begin.
@@ -703,7 +705,9 @@ pub fn Wanted.add(mut w: Wanted, text: [u8], label: str, keep: u64) -> bool {
     let one = TextLetters {}
     let place: u32 = 0
     let large: Vec<bool> = []
+    let mail: u64 = 0
     for c in std.text.from_utf8_lossy(text).chars() {
+        mail = if c == '@' { one.codes.len() } else { mail }
         let sign: str = ""
         sign.push_char(c)
         one.add(std.bytes.of_str(sign).view_of(), place)
@@ -730,7 +734,7 @@ pub fn Wanted.add(mut w: Wanted, text: [u8], label: str, keep: u64) -> bool {
     let code = if figures == n && other_telephone(std.text.from_utf8_lossy(text)).len() > 0 { country_code(std.text.from_utf8_lossy(text)) } else { 0 }
     let loose_code = figures == n && has_loose_code(std.text.from_utf8_lossy(text))
     code = if loose_code { n - other_telephone(std.text.from_utf8_lossy(text)).len() } else { code }
-    w.texts.push(WantedText { code, loose_code, is_number_of_letters: figures >= LONG_NUMBER && figures < n && 2 * figures > n, given, ways, strict, letters: std.mem.take(mut l.codes), anywhere: figures == n && n >= LONG_NUMBER && !strict, label: label.clone(), keep: if keep < n { keep } else { 0 }, head, tail, borders: std.mem.take(mut l.starts), capitals })
+    w.texts.push(WantedText { mail, code, loose_code, is_number_of_letters: figures >= LONG_NUMBER && figures < n && 2 * figures > n, given, ways, strict, letters: std.mem.take(mut l.codes), anywhere: figures == n && n >= LONG_NUMBER && !strict, label: label.clone(), keep: if keep < n { keep } else { 0 }, head, tail, borders: std.mem.take(mut l.starts), capitals })
     true
 }
 
@@ -1862,7 +1866,7 @@ pub fn Wanted.each_cut(w: Wanted, page: PageContent, order: Vec<u32>, l: TextLet
             while p >= t.least_cut() && p < t.letters.len() {
                 // `30,000` is no `300,000` that was cut off, but another number, and neither is `15,450` the beginning of
                 // `1545-0074`, or `5/31/202` that of `5/31/2024` where a 6 follows
-                if (t.ways.len() == 0 || (!l.is_joined_at(i) || begins_string(page, order, l.owners[i].to_u64())) && !l.is_joined_at(i + p) && t.has_way(l, i, 0, p)) && t.borders.len() == t.letters.len() && !t.borders[p] && (t.is_more_than_a_word(p) || t.is_more_than_a_word(t.letters.len())) && (i + p == n || l.starts[i + p]) && ends_string(page, order, l.owners[i + p - 1].to_u64()) && !l.is_joint(i + p) && t.end_there(w, l, i, p, page, order) != WORD_IS_WHOLE && !(w.apart && has_letter_behind(page, order, l.owners[i + p - 1].to_u64())) {
+                if (t.ways.len() == 0 || (!l.is_joined_at(i) || begins_string(page, order, l.owners[i].to_u64())) && !l.is_joined_at(i + p) && t.has_way(l, i, 0, p)) && t.borders.len() == t.letters.len() && (!t.borders[p] || t.mail > 0 && p > t.mail) && (t.is_more_than_a_word(p) || t.is_more_than_a_word(t.letters.len())) && (i + p == n || l.starts[i + p] || t.mail > 0 && p > t.mail) && (ends_string(page, order, l.owners[i + p - 1].to_u64()) || t.mail > 0 && ends_with_point(page, order, l.owners[i + p - 1].to_u64())) && (!l.is_joint(i + p) || t.mail > 0 && p > t.mail) && t.end_there(w, l, i, p, page, order) != WORD_IS_WHOLE && !(w.apart && has_letter_behind(page, order, l.owners[i + p - 1].to_u64())) {
                     // of an amount that can be another one as well: a person has to look
                     let sure = t.end_there(w, l, i, p, page, order) == WORD_IS_CUT && (t.ways.len() == 0 || l.is_parted(i, i + p) || is_number_cut(page, order, l.owners[i].to_u64(), l.owners[i + p - 1].to_u64(), t.letters.view_of()[p..]))
                     each(i, i + p, index.to_u64(), sure && !t.strict && t.is_more_than_a_word(p) && p.to_f64() >= CUT_SHARE * t.letters.len().to_f64())
@@ -1963,6 +1967,10 @@ pub const WORD_MAY_GO_ON: u8 = 1
 pub const WORD_IS_CUT: u8 = 2
 /// The next word begins as far behind it as a blank is wide.
 pub const WORD_BEFORE_NEXT: u8 = 3
+/// The line climbs or leans, and is read in pieces that end within a word or before the next: nothing is cut off there.
+pub const WORD_IN_PIECES: u8 = 5
+/// It is no name and no word, and a sentence goes on behind it: it can be the name of somebody whom no census knows, or what is left of a longer one.
+pub const WORD_IN_DOUBT: u8 = 6
 /// Another string begins close behind it, with no blank between: the next column, as a report writes it that cuts its texts itself.
 pub const WORD_BEFORE_COLUMN: u8 = 4
 
@@ -1993,8 +2001,7 @@ pub fn end_of_word(page: PageContent, order: Vec<u32>, k: u64) -> u8 {
         }
     }
     if climbs_on(page, own) {
-        // a line that climbs a little is read in pieces, and one ends within a word or before the next: nothing is cut off there
-        return WORD_IS_WHOLE
+        return WORD_IN_PIECES
     }
     if k + 1 >= order.len() || order[k + 1] >= MARK_PIECE {
         return WORD_MAY_GO_ON
@@ -2003,7 +2010,7 @@ pub fn end_of_word(page: PageContent, order: Vec<u32>, k: u64) -> u8 {
     if c.direction == 4 && page.chars[next].direction == 4 {
         // on a line that leans the boxes overlap, and the way from one letter to the next says whether a word goes on
         let (dx, dy) = step_between(c, page.chars[next])
-        return if dx * dx + dy * dy <= 0.5625 { WORD_IS_WHOLE } else { WORD_MAY_GO_ON }
+        return if dx * dx + dy * dy <= 0.5625 { WORD_IN_PIECES } else { WORD_MAY_GO_ON }
     }
     let gap = (gap_along(c, page.chars[next]) ?? return WORD_MAY_GO_ON) / em
     if is_blank(char_text(page, next)) {
@@ -2044,8 +2051,8 @@ pub fn WantedText.end_there(t: WantedText, w: Wanted, l: TextLetters, i: u64, n:
     if (state == WORD_IS_WHOLE || state == WORD_BEFORE_NEXT) && l.is_before_column(page, order, i, i + n) {
         state = WORD_BEFORE_COLUMN
     }
-    if state == WORD_IS_WHOLE || state == WORD_IS_CUT {
-        return state
+    if state == WORD_IN_PIECES || state == WORD_IS_CUT {
+        return if state == WORD_IS_CUT { state } else { WORD_IS_WHOLE }
     }
     let whole: u8 = if state == WORD_BEFORE_NEXT { WORD_IS_WHOLE } else { state }
     if is_figure(t.letters[n - 1]) {
@@ -2058,14 +2065,14 @@ pub fn WantedText.end_there(t: WantedText, w: Wanted, l: TextLetters, i: u64, n:
     }
     let text = std.text.from_utf8_lossy(word.view_of())
     let h = word_hash(text)
-    if is_surname(h) || is_given(h) || w.lexicon.len() > 0 && is_word_of_ours(text, w.lexicon[0]) { whole } else { WORD_IS_CUT }
+    if is_surname(h) || is_given(h) || w.lexicon.len() > 0 && is_word_of_ours(text, w.lexicon[0]) { whole } else if state == WORD_IS_WHOLE { WORD_IN_DOUBT } else { WORD_IS_CUT }
 }
 
 /// Whether the next column begins close behind the letters from `i` to `to`: a string of its own, on the same line and with no blank before it. Where the words of the text
 /// itself stand apart by such a gap and no blank, it is the next word of a sentence.
 priv fn TextLetters.is_before_column(l: TextLetters, page: PageContent, order: Vec<u32>, i: u64, to: u64) -> bool {
     let last = l.owners[to - 1].to_u64()
-    if to >= l.owners.len() || l.owners[to].to_u64() != last + 1 || order[last] >= MARK_PIECE || order[last + 1] >= MARK_PIECE {
+    if last + 1 >= order.len() || order[last] >= MARK_PIECE || order[last + 1] >= MARK_PIECE {
         return false
     }
     let (own, next) = (order[last].to_u64(), order[last + 1].to_u64())
@@ -2075,7 +2082,23 @@ priv fn TextLetters.is_before_column(l: TextLetters, page: PageContent, order: V
         return false
     }
     let gap = (gap_along(c, d) ?? return false) / em_of(c)
-    if gap < -0.05 || gap >= COLUMN_IS_CLOSE {
+    let text = char_text(page, next)
+    if is_blank(text) {
+        // blanks that push an amount to the right; one alone parts the words of a sentence
+        let k = last + 2
+        while k < order.len() && order[k] < MARK_PIECE && show_of(page, order[k].to_u64()) == show_of(page, next) && is_blank(char_text(page, order[k].to_u64())) {
+            k += 1
+        }
+        if k < last + 3 || k >= order.len() || order[k] >= MARK_PIECE || show_of(page, order[k].to_u64()) != show_of(page, next) {
+            return false
+        }
+        let first = char_text(page, order[k].to_u64())
+        return is_figure(folded_figure(first)) || same_bytes(first, "$") || same_bytes(first, "€") || same_bytes(first, "£") || same_bytes(first, "-") || same_bytes(first, "+") || same_bytes(first, "(")
+    }
+    // a comma or a bracket belongs to the word before it, and so does a hyphen between two surnames
+    let hyphen = is_hyphen(text) && to < l.owners.len() && l.owners[to].to_u64() == last + 2 && order[last + 2] < MARK_PIECE && !is_figure(l.codes[to]) && (gap_along(d, page.chars[order[last + 2].to_u64()]) ?? 9.0) < 0.1 * em_of(d)
+    let least = if hyphen { 1.0 / 6.0 } else if is_closing(text) { 0.04 } else { -0.05 }
+    if gap < least || gap >= COLUMN_IS_CLOSE {
         return false
     }
     for k in i + 1..to {
@@ -2088,6 +2111,19 @@ priv fn TextLetters.is_before_column(l: TextLetters, page: PageContent, order: V
         }
     }
     true
+}
+
+priv fn is_closing(text: [u8]) -> bool {
+    for sign in [",", ".", ";", ":", "!", "?", ")", "]", "}", "…", "»", "”", "’"] {
+        if same_bytes(text, sign) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_hyphen(text: [u8]) -> bool {
+    same_bytes(text, "-") || same_bytes(text, "‐") || same_bytes(text, "‑")
 }
 
 /// Whether a character is the first of the string that shows it: the text of a cell can begin right where that of the one before was cut off.
@@ -2147,6 +2183,11 @@ pub fn ends_string(page: PageContent, order: Vec<u32>, k: u64) -> bool {
         next += 1
     }
     next == k + 1 || dots
+}
+
+/// Whether a point stands behind a letter, and the string ends with it: `quillon@example.` of a longer address.
+priv fn ends_with_point(page: PageContent, order: Vec<u32>, k: u64) -> bool {
+    k + 1 < order.len() && order[k + 1] < MARK_PIECE && same_bytes(char_text(page, order[k + 1].to_u64()), ".") && show_of(page, order[k].to_u64()) == show_of(page, order[k + 1].to_u64()) && ends_string(page, order, k + 1)
 }
 
 /// The same letters as if no clip parted any that touch.
@@ -3934,13 +3975,23 @@ pub fn Wanted.short_cuts(w: Wanted, page: PageContent, orders: PageOrders, gone:
             if goes_whole(across, l, from, to, gone) {
                 return
             }
-            n += if most || w.texts[text].turned { 0 } else { 1 }
             let t = w.texts[text]
+            // a surname and a first name on two lines are those of two people
+            let here = !most && (!t.turned || is_on_one_line(page, across.view_of()[l.owners[from].to_u64()..l.owners[to - 1].to_u64() + 1]))
+            n += if most || t.turned { 0 } else { 1 }
             amount = amount || t.strict || !most && t.ways.len() > 0 && (to - from).to_f64() >= CUT_SHARE * t.letters.len().to_f64()
             // a group of the number of an account that is not whole
             amount = amount || !most && t.ways.len() == 0 && to - from >= LEAST_NAME && is_figure(t.letters[to - from]) && t.figures_before(to - from) >= FIGURES_OF_AN_ACCOUNT && !goes_whole(across, l, to - 1, to, gone)
             // enough of a name for somebody else to have it
-            named = named || !most && !w.texts[text].turned && w.name_forms.contains(text.to_u32()) && to - from >= LEAST_NAME && t.is_more_than_a_word(to - from) && (l.is_before_column(page, across, from, to) || t.end_there(w, l, from, to - from, page, across) == WORD_MAY_GO_ON)
+            let enough = here && w.name_forms.contains(text.to_u32()) && to - from >= LEAST_NAME && t.is_more_than_a_word(to - from)
+            if enough && !named {
+                let state = t.end_there(w, l, from, to - from, page, across)
+                enough = state == WORD_MAY_GO_ON || state == WORD_IN_DOUBT || l.is_before_column(page, across, from, to)
+            }
+            if enough || here && t.mail > 0 && to - from > t.mail {
+                named = true
+                n += 1
+            }
         }
         w.each_piece(page, across, l) { from, to, text, most =>
             if goes_whole(across, l, from, to, gone) {

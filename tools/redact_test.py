@@ -3245,6 +3245,31 @@ def test_cut_before_the_next_column():
         page_doc(f"BT /H 11 Tf 72 700 Td {moved} ET").write("cut.pdf")
         r = redact(f"column: another person, {text}", "cut.pdf", "cut.out.pdf", "--text", "Ana Mart\u00ednez")
         check(f"column: another person stays, {text}", "Mart\u00edn" in run("text", "cut.out.pdf").stdout.decode(), r.stderr[-200:])
+    # a column of amounts, telephones or marks begins with a sign, or with blanks that push it to the right
+    for behind in ("$12.00", "$ 12.00", "\\(910\\) 555-0134", "-12.00", "\\20012", "\\24312", "#441", "\\225 paid", "*", '"x"', "+34 612", "/", "   12.00", ", x", ": x", ".5", "%"):
+        for gap in (0.6, 1.5, 3, 8):
+            for given, cut in (("Maximilian Featherstone", "Maximilian Feather"), ("Peter Stonebridge", "Peter Stone")):
+                page_doc(f"BT /H 11 Tf 72 700 Td ({cut}) Tj ET BT /H 11 Tf {72 + helvetica(cut, 11) + gap:.2f} 700 Td ({behind}) Tj ET").write("cut.pdf")
+                r = redact(f"column: {cut!r}, {gap} points before {behind!r}", "cut.pdf", "cut.out.pdf", "--text", given, status=6)
+                check(f"column: {cut!r}, {gap} points before {behind!r}, told", b"on page 1 is the beginning" in r.stderr, r.stderr[-200:])
+    for behind in (" came in.", ", and more", ". He came.", ")", "-Lopez"):
+        page_doc(f"BT /H 11 Tf 72 700 Td (Ana Martin) Tj ({behind.replace(')', chr(92) + ')')}) Tj ET").write("cut.pdf")
+        redact(f"column: a sentence goes on with {behind!r}", "cut.pdf", "cut.out.pdf", "--text", "Ana Martinez")
+    # the surname first, and the first name is cut to another one
+    for given, cut in (("Hill, Alexandra", "Hill, Alex"), ("Johnson, Elizabeth", "Johnson, Eliza"), ("Baker, Christopher", "Baker, Chris"), ("Maximilian Featherstone", "Featherstone, Maxim"), ("Elizabeth Johnson", "Johnson, Eliza")):
+        for gap, behind in ((3, "male"), (3, "$12.00"), (20, "male"), (0, "")):
+            page_doc(f"BT /H 11 Tf 72 700 Td ({cut}) Tj ET BT /H 11 Tf {72 + sum(HELVETICA.get(c, 278) for c in cut) * 0.011 + gap:.2f} 700 Td ({behind}) Tj ET").write("cut.pdf")
+            r = redact(f"column: surname first, {cut!r} for {given!r}, {gap}, {behind!r}", "cut.pdf", "cut.out.pdf", "--text", given, status=6)
+            check(f"column: surname first, {cut!r} for {given!r}, {gap}, {behind!r}, told", b"on page 1 is the beginning" in r.stderr, r.stderr[-200:])
+    # an address of mail that is cut behind its @, also where a whole word or a point ends it
+    for cut in ("q.vexmoor@example.or", "q.vexmoor@example.", "q.vexmoor@example", "q.vexmoor@exam"):
+        for gap in (0, 1.5, 6):
+            for behind in ("male", "42", "$40", ""):
+                page_doc(f"BT /H 11 Tf 72 700 Td ({cut}) Tj ET BT /H 11 Tf {72 + sum({'@': 1015, '.': 278}.get(c) or HELVETICA[c] for c in cut) * 0.011 + gap:.2f} 700 Td ({behind}) Tj ET").write("cut.pdf")
+                r = run("redact", "cut.pdf", "-o", "cut.out.pdf", "--force", "--text", "q.vexmoor@example.org")
+                check(f"column: {cut!r}, {gap} points before {behind!r}", r.returncode == 6 or r.returncode == 0 and "vexmoor" not in run("text", "cut.out.pdf").stdout.decode(), r.stderr[-200:])
+    paper([(72, 700, 11, "Write to q.vexmoor@example.com or to m.vexmoor@example.org soon.")])
+    redact("column: other addresses of mail", "one.pdf", "one.out.pdf", "--text", "q.vexmoor@example.org")
     # the mark of a note behind a name is no column
     page_doc(f"BT /H 11 Tf 72 700 Td (Ana Martin) Tj /H 7 Tf {helvetica('Ana Martin', 11) + 1:.2f} 3 Td (1) Tj ET").write("cut.pdf")
     redact("column: the mark of a note", "cut.pdf", "cut.out.pdf", "--text", "Ana Martinez")
