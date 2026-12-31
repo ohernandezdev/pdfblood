@@ -83,6 +83,7 @@ STEPS = [
     Step("calls", "env PDFBLOOD_CALLS=1 python3 -I tools/cases.py", "calls redact pii", 2, 2, needs="build probes"),
     Step("completions", "tools/completions_test.py", CODE, 4),
     Step("readme", "tools/readme_test.py", CODE + " readme", 2),
+    Step("skill", "tools/skill_test.py", CODE + " skill", 3),
     Step("cli", "tools/cli_test.py", "cli reading", 20, 4, 2),
     Step("marks", "tools/marks_test.py", "cli reading", 15, 1.5),
     Step("read", "tools/read_test.py", "reading", 2),
@@ -163,7 +164,7 @@ SOURCES = [
     ("src/redact_probe.blood", "redact"),
     # started by hand
     ("src/pii_dump.blood src/layout_html_probe.blood src/type_probe.blood src/string_order.blood", CODE),
-    ("src/help_table.blood src/completions.blood", "cli"),
+    ("src/help_table.blood src/completions.blood src/hints.blood", "cli"),
     ("pdfdata/src/licences.blood", "cli"),
     # reading any file uses these, whatever their names say
     ("src/redact_proof.blood src/redact_map.blood src/redact_hidden.blood src/redact_picture.blood src/redact_cff.blood src/redact_grid.blood", "redact *"),
@@ -196,7 +197,8 @@ SOURCES = [
     ("npm/*", "node wasm"),
     ("docs/node.md", "node readme"),
     ("README.md benchmark/*", "readme"),
-    ("docs/* site/* skills/* packaging/* reports/* .github/* third_party/* flake.* *.md LICENSE .gitignore .gitattributes blood-resource.json", EVERY),
+    ("skills/* .claude-plugin/*", "skill"),
+    ("docs/* site/* packaging/* reports/* .github/* third_party/* flake.* *.md LICENSE .gitignore .gitattributes blood-resource.json", EVERY),
     ("scripts/check_python.sh", "python"),
     ("scripts/check_node.sh scripts/node_tools.sh", "node wasm"),
     ("scripts/check_wasm.sh scripts/wasm.sh scripts/wasm_files.py", "wasm"),
@@ -208,7 +210,7 @@ SOURCES = [
     ("tests/cases/*", "reading edit pii redact"),
 ]
 # These start what the others do, so that they use all of it.
-STARTERS = {"src/main.blood", "src/calls.blood", "src/wasm.blood", "src/cli.blood", "src/run.blood", "src/pipeline.blood", "src/edit.blood", "src/edit_run.blood", "src/help_table.blood", "src/completions.blood"}
+STARTERS = {"src/main.blood", "src/calls.blood", "src/wasm.blood", "src/cli.blood", "src/run.blood", "src/pipeline.blood", "src/edit.blood", "src/edit_run.blood", "src/help_table.blood", "src/completions.blood", "src/hints.blood"}
 # Tests that are started by hand: no step has them.
 BY_HAND = "cjk_test encoding_test extract_test image_test jpeg_test paint_test shape_test style_test subset_test type_test vary_test webp_test windows_test woff_test".split()
 # Which commands the bombs try for an area; for everything, all.
