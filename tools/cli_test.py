@@ -698,6 +698,23 @@ def read_once() -> None:
                     check(f"{title}, {how} {name}: {' '.join(command + jobs)}", got == (wanted.returncode, wanted.stdout, wanted.stderr), (got[0], len(got[1]), len(wanted.stdout), got[2]))
 
 
+def shuffled() -> None:
+    """A page with thousands of letters is read the same in whatever order they were drawn: long lists are sorted in another way than short ones."""
+    for lines, columns in ((20, 10), (190, 10), (190, 30)):
+        size = 1 if columns == 30 else 2
+        words = [(4 + 190 // columns * c, 197 - y - 0.25 * (c % 2), b"%c%03d" % (97 + (y * 7 + c) % 26, (y * 31 + c * 17) % 1000)) for y in range(lines) for c in range(columns)]
+        # some of them once more, a little beside themselves
+        words += [(x + 0.1, y, t) for x, y, t in words[::50]]
+        page = lambda order: document([stream(b"BT /F1 %d Tf " % size + b"".join(b"1 0 0 1 %.2f %.2f Tm (%s) Tj " % w for w in order) + b"ET")])
+        mixed = sorted(words, key=lambda w: hashlib.md5(repr(w).encode()).digest())
+        # of a word and its copy the one that was drawn first stays, so their places may differ by that little
+        for command in (("text",), ("markdown",)):
+            straight, other = run(*command, write("shuffled.pdf", page(words))), run(*command, write("shuffled.pdf", page(mixed)))
+            check(f"{len(words)} words in another order: {command[0]}", straight == other and straight[0] == 0 and b"%s" % words[-1][2] in straight[1].encode(), (straight[1][:200], other[1][:200]))
+        got = run("text", write("shuffled.pdf", page(mixed)))[1].split()
+        check(f"{len(words)} words, each once", len(got) == lines * columns, len(got))
+
+
 def leaders() -> None:
     """A row of dots in another slant does not change where the words before it end."""
     for dots in (5, 20, 48, 90):
@@ -1274,5 +1291,5 @@ def ceiling_on_one() -> None:
 if __name__ == "__main__":
     # the longest first
     groups = (abandoned, halves, faults, ceiling, ceiling_on_one, blame, chart, repeated, commands, usage, damage, several, directories,
-              drawn_again, halo, not_twice, double_letters, ligatures, pictures_left_out, named_pipes, several_threads, read_once, leaders, bullets, slanted, bent, stamped)
+              drawn_again, halo, not_twice, double_letters, ligatures, pictures_left_out, named_pipes, several_threads, read_once, shuffled, leaders, bullets, slanted, bent, stamped)
     sys.exit(main("cli_test", "cli tests", [g.__name__ for g in groups]))
