@@ -166,7 +166,7 @@ SOURCES = [
     ("src/help_table.blood src/completions.blood", "cli"),
     ("pdfdata/src/licences.blood", "cli"),
     # reading any file uses these, whatever their names say
-    ("src/redact_proof.blood src/redact_map.blood src/redact_hidden.blood src/redact_picture.blood src/redact_cff.blood", "redact *"),
+    ("src/redact_proof.blood src/redact_map.blood src/redact_hidden.blood src/redact_picture.blood src/redact_cff.blood src/redact_grid.blood", "redact *"),
     ("src/images_space.blood", "images *"),
     ("src/lock_aes.blood src/anew_run.blood", "lock *"),
     ("src/content.blood src/layout.blood src/text.blood src/said.blood src/emphasis.blood", "reading *"),
