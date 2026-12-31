@@ -182,6 +182,11 @@ priv fn slot(hash: u64, across: u64, down: u64, mask: u64) -> u64 {
 }
 
 pub fn drawn_twice(a: Char, b: Char, pool: [u8]) -> bool {
+    if a.direction == 4 {
+        // the box of a slanted letter is wider than the letter
+        let same = a.size == b.size && a.font == b.font && std.bytes.eq(text_of(pool, a), text_of(pool, b))
+        return same && way_to(a, b) is .Some(way) && std.f64.abs(way.0) < std.f64.min(1.0, 0.45 * way.2) && std.f64.abs(way.1) <= std.f64.min(1.0, 0.45 * way.2)
+    }
     // closer than a fraction of the glyph, so real double letters stay
     let across = std.f64.min(1.0, if a.x1 - a.x0 < 0.07 * a.size && mark_of(text_of(pool, a)) != 0 { 0.03 * a.size } else { 0.45 * (a.x1 - a.x0) })
     std.f64.abs(a.x0 - b.x0) < across && std.f64.abs(a.top - b.top) <= std.f64.min(1.0, 0.2 * a.size) && a.size == b.size && a.font == b.font && a.direction == b.direction && std.bytes.eq(text_of(pool, a), text_of(pool, b))
@@ -283,14 +288,14 @@ priv fn mark_each(chars: [Char], pool: [u8], mut skip: Vec<bool>) -> bool {
     while j + 1 < chars.len() {
         // text runs on: hardly any letter begins over the one before it
         if std.f64.abs(chars[j + 1].x0 - chars[j].x0) < 0.75 * (chars[j].x1 - chars[j].x0) {
-            let (times, letters) = some_times_each(chars, pool, j)
+            let (times, letters, copies) = some_times_each(chars, pool, j)
             if letters > 0 {
-                for m in 0..times * letters {
+                for m in 0..(if copies { times * letters } else { 0 }) {
                     if m % times != 0 {
                         skip[j + m] = true
                     }
                 }
-                any = true
+                any = any || copies
                 j += times * letters
                 continue
             }
@@ -381,19 +386,21 @@ priv fn field_at(row: i64, column: i64) -> u64 {
 }
 
 /// How often the letters from `i` on are each drawn in a row, and how many letters that goes on for: `(3, 6)` where each of six is
-/// drawn three times. All are shifted alike, and by less than the next of two equal letters is. 0 letters for fewer than three, or
-/// for one letter over and over.
-priv fn some_times_each(chars: [Char], pool: [u8], i: u64) -> (u64, u64) {
+/// drawn three times. All are shifted alike, and by less than the next of two equal letters is. 0 letters for fewer than three. Also
+/// says whether they are copies: one letter over and over is none, nor are the figures of `11223344` that are set tight.
+priv fn some_times_each(chars: [Char], pool: [u8], i: u64) -> (u64, u64, bool) {
     let times: u64 = 1
     while times < MOST_TIMES && i + times < chars.len() && is_letter_again(chars[i], chars[i + times], pool) {
         times += 1
     }
     if times < 2 {
-        return (0, 0)
+        return (0, 0, false)
     }
     let n: u64 = 0
     let visible: u64 = 0
     let differ = false
+    // how often the last of the equal letters stands between its neighbours as one of a row does
+    let rows: u64 = 0
     while i + (n + 1) * times <= chars.len() {
         let at = i + n * times
         let a = chars[at]
@@ -414,9 +421,10 @@ priv fn some_times_each(chars: [Char], pool: [u8], i: u64) -> (u64, u64) {
         let t = text_of(pool, a)
         differ = differ || !std.bytes.eq(t, text_of(pool, chars[i]))
         visible += if is_blank(t) { 0 } else { 1 }
+        rows += if n > 0 && stands_in_row(chars[at - 2], chars[at - 1], a) { 1 } else { 0 }
         n += 1
     }
-    if visible < 3 || !differ { (0, 0) } else { (times, n) }
+    if visible < 3 { (0, 0, false) } else { (times, n, differ && rows * 2 < n) }
 }
 
 /// A halo is drawn with four or eight copies of a letter around it.
@@ -430,8 +438,33 @@ priv fn is_as_large(a: Char, b: Char) -> bool {
 
 /// Whether `b` is the letter `a` once more, over most of it.
 priv fn is_letter_again(a: Char, b: Char, pool: [u8]) -> bool {
-    let wide = if a.direction == 1 || a.direction == 3 { a.bottom - a.top } else { a.x1 - a.x0 }
-    a.font == b.font && is_as_large(a, b) && a.direction == b.direction && std.f64.max(std.f64.abs(b.x0 - a.x0), std.f64.abs(b.top - a.top)) <= 0.75 * wide && std.bytes.eq(text_of(pool, a), text_of(pool, b))
+    a.font == b.font && is_as_large(a, b) && std.bytes.eq(text_of(pool, a), text_of(pool, b)) && way_to(a, b) is .Some(way) && std.f64.max(std.f64.abs(way.0), std.f64.abs(way.1)) <= 0.75 * way.2
+}
+
+/// Whether the second of two equal letters stands as far behind the first as `next` stands behind it, or less: `11` in front of a `2`. The
+/// next letter begins sooner behind a copy, which has moved into its own room.
+priv fn stands_in_row(a: Char, b: Char, next: Char) -> bool {
+    let step = way_to(a, b) ?? return false
+    let on = way_to(b, next) ?? return false
+    step.0 >= 0.45 * step.2 && std.f64.abs(step.1) <= 0.1 * step.2 && on.0 >= step.0 - 0.1 * step.2
+}
+
+/// How far a letter stands behind another along the line of that one, how far across it, and how wide the first is. `.None` where the
+/// two are not turned alike, as on a curve, or where the page does not say how.
+priv fn way_to(a: Char, b: Char) -> Option<(f64, f64, f64)> {
+    let away = if a.turn > b.turn { a.turn - b.turn } else { b.turn - a.turn }
+    if a.direction != b.direction || away > 20 && away < 65516 || a.direction == 4 && a.tall == 0 {
+        return .None
+    }
+    let (p, q) = if a.direction == 4 {
+        let angle = a.turn.to_f64() / WHOLE_TURN * 6.283185307179586
+        let (cos, sin) = (std.f64.cos(angle), std.f64.sin(angle))
+        (place_slanted(a, cos, sin, 0), place_slanted(b, cos, sin, 0))
+    } else {
+        let frame = frame_of(a, true)
+        (place(a, frame, 0), place(b, frame, 0))
+    }
+    .Some((q.u0 - p.u0, q.base - p.base, p.u1 - p.u0))
 }
 
 /// Whether `c` was drawn right behind `a`, as the next letter of a string.
@@ -1189,7 +1222,7 @@ priv fn drop_doubles(mut run: Vec<Placed>, chars: [Char], pool: [u8]) {
                 break
             }
             let a = run[i - back]
-            if !a.script && drawn_twice(chars[a.index.to_u64()], chars[b.index.to_u64()], pool) {
+            if !a.script && drawn_twice(chars[a.index.to_u64()], chars[b.index.to_u64()], pool) && !(b.index == a.index + 1 && are_set_tight(chars, pool, a.index.to_u64())) {
                 run[if a.index < b.index { i } else { i - back }].script = true
                 any = true
                 break
@@ -1199,6 +1232,25 @@ priv fn drop_doubles(mut run: Vec<Placed>, chars: [Char], pool: [u8]) {
     if any {
         remove_marked(mut run)
     }
+}
+
+/// Whether the equal letters `i` and `i + 1` lie over each other because the whole text is set so close, as `ll` with a spacing of -1.5
+/// points: then other letters near them reach as far into each other. Beside copies they do not.
+priv fn are_set_tight(chars: [Char], pool: [u8], i: u64) -> bool {
+    let step = way_to(chars[i], chars[i + 1]) ?? return false
+    let off = 0.05 * step.2
+    if step.0 <= off || std.f64.abs(step.1) > off {
+        return false
+    }
+    for k in std.num.max(i, 6) - 6..std.num.min(i + 8, chars.len() - 1) {
+        let on = way_to(chars[k], chars[k + 1]) ?? continue
+        // of two equal letters the second could be a copy itself
+        let telling = on.0 >= 0.5 * on.2 || on.0 > 0.0 && !std.bytes.eq(text_of(pool, chars[k]), text_of(pool, chars[k + 1]))
+        if telling && k != i && std.f64.abs(on.1) <= off && std.f64.abs(on.2 - on.0 - step.2 + step.0) <= off {
+            return true
+        }
+    }
+    false
 }
 
 /// Takes out the entries whose `script` is set.

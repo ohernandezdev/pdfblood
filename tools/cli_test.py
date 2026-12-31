@@ -1,5 +1,6 @@
 """End-to-end tests of the command line on small PDFs built here: output, errors, exit statuses."""
 
+import collections
 import concurrent.futures
 import hashlib
 import json
@@ -358,6 +359,43 @@ def not_twice() -> None:
     check("two texts that begin alike", code == 0 and "8" in out and "2" in out and out.count("option") == 2, (code, out, err))
     code, out, err = run("text", write("longer.pdf", document([stream(b"BT /F1 10 Tf 20 100 Td (FURI) Tj ET BT /F1 10 Tf 22.2 100 Td (FURIC 80 TAB.) Tj ET")])))
     check("the longer one stays", code == 0 and out == "FURIC 80 TAB.\n", (code, out, err))
+
+
+def double_letters() -> None:
+    """`11` and `ll` stay two at every angle, in small print, narrow, wide or set tight, on curves, and beside a halo."""
+    wide = {c: 0.222 for c in "il"} | {c: 0.278 for c in " It"} | {"A": 0.667, "M": 0.833, "c": 0.5, "w": 0.722} | {c: 0.556 for c in "0123456789abdnoe"}
+    lines = ("Anna 11223344 ill", "aabbccdd 1100", "ll 1111 2222 3333")
+
+    def draw(turn, size, stretch, spacing, how, radius, halo):
+        content = b""
+        for k, text in enumerate(lines):
+            at, base = 0.0, 40.0 * (k - 1)
+            cos, sin = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+            start = b"BT /F1 %g Tf %g Tc %g Tz " % (size, spacing, stretch * 100)
+            if how == "string":
+                content += start + b"%.5f %.5f %.5f %.5f %.3f %.3f Tm (%s) Tj ET " % (cos, sin, -sin, cos, 306 + base * sin, 396 - base * cos, text.encode())
+                continue
+            for c in text:
+                a = math.radians(turn) - (at / radius if radius else 0)
+                x, y = (306 + (radius + base) * (math.cos(a + math.pi / 2)), 396 + (radius + base) * math.sin(a + math.pi / 2)) if radius else (306 + base * sin + at * cos, 396 - base * cos + at * sin)
+                if c != " ":
+                    content += start + b"%.5f %.5f %.5f %.5f %.3f %.3f Tm (%s) Tj ET " % (math.cos(a), math.sin(a), -math.sin(a), math.cos(a), x, y, c.encode())
+                at += (wide[c] * size + spacing) * stretch
+        if halo:
+            at = 20.0
+            for c in "Mall":
+                for right, up in ((0.6, 0), (-0.6, 0), (0, 0.6)):
+                    content += b"BT 0 Tc 100 Tz /F1 9 Tf %g %g Td (%s) Tj ET " % (at + right, 20 + up, c.encode())
+                at += 9 * wide[c]
+        return document([stream(content)])
+
+    sorts = [(turn, size, 1, 0, how, 0, halo) for turn in (0, 5, 20, 45, 75, 90, 120, 200, 290, 340) for size, halo in ((3, False), (5, False), (11, True)) for how in ("string", "letters")]
+    sorts += [(turn, 10, stretch, spacing, how, 0, False) for turn in (0, 20, 45, 90) for stretch, spacing in ((0.4, 0), (1.6, 0), (1, -1), (1, -1.5), (1, -2)) for how in ("string", "letters")]
+    sorts += [(turn, 10, 1, 0, "letters", radius, False) for turn in (0, 45, 200) for radius in (100, 400, 1500)]
+    want = collections.Counter("".join(lines).replace(" ", ""))
+    for sort in sorts:
+        code, out, err = run("text", write("double.pdf", draw(*sort)))
+        check(f"double letters {sort}", code == 0 and collections.Counter("".join(out.split())) == want + collections.Counter("Mall" if sort[-1] else ""), (code, out, err))
 
 
 def leaders() -> None:
@@ -936,5 +974,5 @@ def ceiling_on_one() -> None:
 if __name__ == "__main__":
     # the longest first
     groups = (abandoned, halves, faults, ceiling, ceiling_on_one, blame, chart, repeated, commands, usage, damage, several, directories,
-              drawn_again, halo, not_twice, leaders, bullets, slanted, bent, stamped)
+              drawn_again, halo, not_twice, double_letters, leaders, bullets, slanted, bent, stamped)
     sys.exit(main("cli_test", "cli tests", [g.__name__ for g in groups]))
