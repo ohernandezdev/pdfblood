@@ -392,6 +392,10 @@ def double_letters() -> None:
     sorts = [(turn, size, 1, 0, how, 0, halo) for turn in (0, 5, 20, 45, 75, 90, 120, 200, 290, 340) for size, halo in ((3, False), (5, False), (11, True)) for how in ("string", "letters")]
     sorts += [(turn, 10, stretch, spacing, how, 0, False) for turn in (0, 20, 45, 90) for stretch, spacing in ((0.4, 0), (1.6, 0), (1, -1), (1, -1.5), (1, -2)) for how in ("string", "letters")]
     sorts += [(turn, 10, 1, 0, "letters", radius, False) for turn in (0, 45, 200) for radius in (100, 400, 1500)]
+    for turn in (45, 90, 200, 330):
+        for radius in (600, 1500, 3000):
+            code, out, err = run("text", write("wide.pdf", draw(turn, 10, 1, 0, "letters", radius, False)))
+            check(f"a wide curve of {radius} at {turn}", code == 0 and [line.replace(" ", "") for line in out.splitlines()] in (want := [line.replace(" ", "") for line in lines], want[::-1]), (code, out, err))
     want = collections.Counter("".join(lines).replace(" ", ""))
     for sort in sorts:
         code, out, err = run("text", write("double.pdf", draw(*sort)))
