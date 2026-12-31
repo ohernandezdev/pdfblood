@@ -2371,6 +2371,7 @@ pub fn PageOrders.part_at(mut o: PageOrders, page: PageContent, marks: Vec<Box4>
     if marks.len() == 0 {
         return
     }
+    let marks = BoxGrid.new(marks)
     for which in 0..o.lists.len() {
         let list: Vec<u32> = []
         let before = NEXT_PIECE
@@ -2394,14 +2395,9 @@ priv fn are_in_one_line(page: PageContent, a: u32, b: u32) -> bool {
 }
 
 /// Whether a mark stands right before a character.
-priv fn begins_at_mark(c: Char, marks: Vec<Box4>) -> bool {
+priv fn begins_at_mark(c: Char, marks: BoxGrid) -> bool {
     let y = (c.top + c.bottom) * 0.5
-    for m in marks {
-        if c.direction == 0 && m.y0 < y && m.y1 > y && m.x0 < c.x0 && c.x0 - m.x1 < em_of(c) {
-            return true
-        }
-    }
-    false
+    c.direction == 0 && marks.any_near(Box4 { x0: c.x0 - em_of(c), y0: y, x1: c.x0, y1: y }) { m => m.y0 < y && m.y1 > y && m.x0 < c.x0 && c.x0 - m.x1 < em_of(c) }
 }
 
 /// Whether a wanted text is still there with marks between its letters. Whole words that come to stand on both sides of a
@@ -2453,7 +2449,7 @@ pub fn letter_box(c: Char) -> Box4 {
 /// Whether the way from one character to the next, along a line or straight down, leads through a box, or from the end of a
 /// line to the start of another where a box stands behind the one or before the other.
 @inline(never)
-priv fn is_between(a: Char, b: Char, marks: Vec<Box4>) -> bool {
+priv fn is_between(a: Char, b: Char, marks: BoxGrid) -> bool {
     let ax = (a.x0 + a.x1) * 0.5
     let ay = (a.top + a.bottom) * 0.5
     let bx = (b.x0 + b.x1) * 0.5
@@ -2463,24 +2459,20 @@ priv fn is_between(a: Char, b: Char, marks: Vec<Box4>) -> bool {
         if a.direction != 0 || b.direction != 0 {
             return false
         }
-        for m in marks {
-            if ay >= m.y0 && ay <= m.y1 && m.x0 >= ax && m.x0 - a.x1 < 0.5 * near || by >= m.y0 && by <= m.y1 && m.x1 <= bx && b.x0 - m.x1 < 0.5 * near {
-                return true
-            }
-        }
-        return false
+        return marks.any_near(Box4 { x0: ax, y0: ay, x1: std.f64.max(a.x1 + 0.5 * near, ax), y1: ay }) { m => ay >= m.y0 && ay <= m.y1 && m.x0 >= ax && m.x0 - a.x1 < 0.5 * near } || marks.any_near(Box4 { x0: std.f64.min(b.x0 - 0.5 * near, bx), y0: by, x1: bx, y1: by }) { m => by >= m.y0 && by <= m.y1 && m.x1 <= bx && b.x0 - m.x1 < 0.5 * near }
     }
-    for m in marks {
+    marks.any_near(Box4 { x0: std.f64.min(ax, bx), y0: std.f64.min(ay, by), x1: std.f64.max(ax, bx), y1: std.f64.max(ay, by) }) { m =>
         for k in 1u64..16 {
             let t = k.to_f64() / 16.0
             let x = ax + t * (bx - ax)
             let y = ay + t * (by - ay)
             if x >= m.x0 && x <= m.x1 && y >= m.y0 && y <= m.y1 {
-                return true
+                break true
             }
+        } else {
+            false
         }
     }
-    false
 }
 
 /// The size of a character: `Char.size` is how high its box is, which is how wide it is when it stands on its side.
@@ -2639,6 +2631,7 @@ pub fn page_orders(page: PageContent, lines: LineRuns) -> PageOrders {
 @inline(never)
 pub fn marked_orders(page: PageContent, lines: LineRuns, marks: Vec<Box4>) -> PageOrders {
     let chars = page.chars.view_of()
+    let marks = BoxGrid.new(marks)
     let out = PageOrders { uprights: uprights_of(page), known: Vec.filled(chars.len(), false) }
     out.turned = for c in chars {
         if is_turned(page, c) {
@@ -2678,7 +2671,7 @@ pub fn marked_orders(page: PageContent, lines: LineRuns, marks: Vec<Box4>) -> Pa
 
 /// Adds the orders for some letters of a page, `drawn`, whose lines are given. Those that follow the text come behind all others.
 @inline(never)
-priv fn PageOrders.add_orders(mut out: PageOrders, page: PageContent, drawn: Vec<u32>, lines: LineRuns, marks: Vec<Box4>, mut flows: Vec<Vec<u32>>) -> PageTexts {
+priv fn PageOrders.add_orders(mut out: PageOrders, page: PageContent, drawn: Vec<u32>, lines: LineRuns, marks: BoxGrid, mut flows: Vec<Vec<u32>>) -> PageTexts {
     let chars = page.chars.view_of()
     let first = out.lists.len()
     let across: Vec<u32> = []
@@ -2728,7 +2721,7 @@ const GUTTER_REACH: u64 = 7
 /// Runs with narrow gaps put together again, but where the same gap goes on over the lines above and below: that parts two columns, however close they
 /// stand, and in a line that is stretched the gaps lie anywhere.
 @inline(never)
-priv fn with_gutters(cells: LineRuns, wide_too: bool, marks: Vec<Box4>) -> LineRuns {
+priv fn with_gutters(cells: LineRuns, wide_too: bool, marks: BoxGrid) -> LineRuns {
     let out = LineRuns { members: cells.members.clone() }
     // the first run of each line
     let firsts: Vec<u64> = []
@@ -2794,12 +2787,15 @@ priv fn with_gutters(cells: LineRuns, wide_too: bool, marks: Vec<Box4>) -> LineR
 }
 
 /// Where the first mark begins in the gap between `start` and `r`.
-priv fn mark_before(marks: Vec<Box4>, start: f64, r: LineRun) -> Option<f64> {
+priv fn mark_before(marks: BoxGrid, start: f64, r: LineRun) -> Option<f64> {
     let y = r.base - 0.3 * r.size
     let out: Option<f64> = .None
-    for m in marks {
-        if r.direction == 0 && m.y0 < y && m.y1 > y && m.x0 < r.start && m.x1 > start && !(out is .Some(x) && x <= m.x0) {
-            out = .Some(m.x0)
+    if r.direction == 0 && marks.boxes.len() > 0 {
+        let _ = marks.any_near(Box4 { x0: std.f64.min(start, r.start), y0: y, x1: std.f64.max(start, r.start), y1: y }) { m =>
+            if m.y0 < y && m.y1 > y && m.x0 < r.start && m.x1 > start && !(out is .Some(x) && x <= m.x0) {
+                out = .Some(m.x0)
+            }
+            false
         }
     }
     out
@@ -2851,26 +2847,45 @@ priv fn goes_over(cells: LineRuns, from: u64, to: u64, x: f64, r: LineRun) -> bo
 
 /// Whether a raised number fills the gap between `start` and `r`: the mark of a note, which has a line of its own.
 priv fn has_mark(cells: LineRuns, from: u64, to: u64, start: f64, r: LineRun) -> bool {
-    for i in from..to {
+    // the runs of a line stand in the order of their places
+    let i = first_run_from(cells, from, to, start - 0.4 * r.size)
+    while i < to && cells.runs[i].start < r.start + 0.4 * r.size {
         let q = cells.runs[i]
         if q.direction == r.direction && q.size < 0.85 * r.size && std.f64.abs(q.base - r.base) < 0.7 * r.size && q.start > start - 0.4 * r.size && q.end < r.start + 0.4 * r.size {
             return true
         }
+        i += 1
     }
     false
+}
+
+/// The first of the runs `from..to` of one line that begins at a place or behind it.
+priv fn first_run_from(cells: LineRuns, from: u64, to: u64, at: f64) -> u64 {
+    let (low, high) = (from, to)
+    while low < high {
+        let m = (low + high) / 2
+        if cells.runs[m].start < at {
+            low = m + 1
+        } else {
+            high = m
+        }
+    }
+    low
 }
 
 /// Whether one of the gaps before the runs `from..to` is, for half a size or more, over that between `start` and `r`, or the first of them begins where `r`
 /// does: the lines of two columns seldom stand at one height.
 priv fn has_gap(cells: LineRuns, from: u64, to: u64, start: f64, r: LineRun) -> bool {
-    for i in from..to {
+    if from < to && cells.runs[from].direction == r.direction && std.f64.abs(cells.runs[from].start - r.start) < 0.3 * r.size {
+        return true
+    }
+    let i = std.num.max(first_run_from(cells, from, to, start + 0.5 * r.size), from + 1)
+    while i < to && cells.runs[i - 1].end < r.start - 0.4 * r.size {
         let q = cells.runs[i]
-        if q.direction == r.direction && i == from && std.f64.abs(q.start - r.start) < 0.3 * r.size {
+        if q.direction == r.direction && std.f64.min(q.start, r.start) - std.f64.max(cells.runs[i - 1].end, start) > 0.5 * r.size {
             return true
         }
-        if q.direction == r.direction && i > from && std.f64.min(q.start, r.start) - std.f64.max(cells.runs[i - 1].end, start) > 0.5 * r.size {
-            return true
-        }
+        i += 1
     }
     false
 }
@@ -3593,9 +3608,10 @@ pub fn Wanted.on_part(w: Wanted, page: PageContent, orders: PageOrders, cuts: bo
             order_letters(page, single, mut l)
             orders.part_at_rules(page, single, mut l)
         }
+        // once for all finds: a page can have ten thousand
+        let order: Vec<u32> = if which < orders.lists.len() { orders.lists[which].clone() } else { single.clone() }
         w.each(l) { from, to, text =>
             // the signs between its letters go as well
-            let order = if which < orders.lists.len() { orders.lists[which] } else { single }
             let (a, b) = w.texts[text].with_signs(page, order, l.owners[from].to_u64(), l.owners[to - w.texts[text].keep - 1].to_u64() + 1, l.codes[from] >= '0' && l.codes[from] <= '9')
             if w.texts[text].machine && !(for k in a..b {
                 if order[k] < MARK_PIECE && same_bytes(char_text(page, order[k].to_u64()), "<") {
@@ -3688,6 +3704,8 @@ pub fn Wanted.on_part(w: Wanted, page: PageContent, orders: PageOrders, cuts: bo
         }
         let order = orders.lists[which]
         orders.letters_of(page, which, mut l)
+        // the word that was judged last, what it was, and for which text it went: in one that is as long as a line there can be thousands
+        let done: (u64, u64, bool, u32) = (0, 0, false, 0xffffffff)
         w.addresses[0].each(l) { from, to, text =>
             let a = l.owners[from].to_u64()
             let b = l.owners[to - 1].to_u64() + 1
@@ -3695,20 +3713,33 @@ pub fn Wanted.on_part(w: Wanted, page: PageContent, orders: PageOrders, cuts: bo
                 // a surname at the end of one row, and the first name of somebody else below it
                 return
             }
-            while a > 0 && are_one_word(page, order[a - 1], order[a]) {
-                a -= 1
-            }
-            while b < order.len() && are_one_word(page, order[b - 1], order[b]) {
-                b += 1
-            }
-            let whole: Vec<u8> = []
-            for k in a..b {
-                if order[k] < MARK_PIECE {
-                    whole.push_bytes(char_text(page, order[k].to_u64()))
+            let origin = w.addresses[0].origin[text]
+            if a >= done.0 && b <= done.1 {
+                if !done.2 || done.3 == origin {
+                    return
                 }
+                a = done.0
+                b = done.1
+            } else {
+                while a > 0 && are_one_word(page, order[a - 1], order[a]) {
+                    a -= 1
+                }
+                while b < order.len() && are_one_word(page, order[b - 1], order[b]) {
+                    b += 1
+                }
+                let whole: Vec<u8> = []
+                // what is found within one word later is of the same word, but not where a text of more words was found
+                let one = true
+                for k in a..b {
+                    one = one && (k == a || are_one_word(page, order[k - 1], order[k]))
+                    if order[k] < MARK_PIECE {
+                        whole.push_bytes(char_text(page, order[k].to_u64()))
+                    }
+                }
+                done = (a, if one { b } else { a }, is_address(whole.view_of()) || is_file_name(whole.view_of()), origin)
             }
-            if is_address(whole.view_of()) || is_file_name(whole.view_of()) {
-                let origin = w.addresses[0].origin[text]
+            if done.2 {
+                done.3 = origin
                 for k in a..b {
                     if order[k] < MARK_PIECE {
                         out[order[k].to_u64()] = (w.places_of.lookup(origin) ?? origin) + 1
@@ -3999,7 +4030,7 @@ pub fn TextLetters.again(l: TextLetters) -> TextLetters {
 pub fn PageEnds.add_reading(mut e: PageEnds, r: OtherReading) {
     let lines = line_runs(r.page.chars.view_of())
     let cells = runs_over_blanks(r.page.chars.view_of(), lines.members, NARROW_GAP, r.page.text.view_of())
-    let own = page_ends(r.page, lines, texts_of_page(r.page, with_gutters(cells, false, [])))
+    let own = page_ends(r.page, lines, texts_of_page(r.page, with_gutters(cells, false, BoxGrid {})))
     for f in 0..own.flows.len() {
         for k in 0..own.flows[f].first.len() {
             own.flows[f].first[k].1.owners = own.flows[f].first[k].1.owners.map { i => r.owner[i.to_u64()] }
