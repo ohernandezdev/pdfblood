@@ -44,6 +44,8 @@ const UNIT_BYTE: u8 = 0
 const UNIT_WIDE: u8 = 1
 const UNIT_WIDE_BACK: u8 = 2
 const UNIT_HEX: u8 = 3
+const UNIT_HEX_WIDE: u8 = 5
+const UNIT_HEX_WIDE_BACK: u8 = 6
 /// Letters of a code, which can stand between others.
 const UNIT_WITHIN: u8 = 4
 
@@ -91,23 +93,52 @@ priv fn ByteSearch.add(mut s: ByteSearch, bytes: [u8], unit: u8, strong: bool) {
     s.counting.push(counts_up(bytes, if unit == UNIT_WIDE { 1 } else { 0 }, if unit == UNIT_BYTE { 1 } else { 2 }) && (unit == UNIT_BYTE || unit == UNIT_WIDE || unit == UNIT_WIDE_BACK))
 }
 
-/// Whether the byte at `at`, in the way in which a pattern is written, is a letter: then the word goes on.
+/// How many bytes a letter takes in a way of writing.
+priv fn unit_width(unit: u8) -> u64 {
+    if unit == UNIT_BYTE { 1 } else if unit == UNIT_HEX_WIDE || unit == UNIT_HEX_WIDE_BACK { 4 } else { 2 }
+}
+
+/// Whether the letter that begins at `at`, in the way in which a pattern is written, is one of a word: then the word goes on.
 @inline(never)
 priv fn letter_at(d: [u8], at: i64, unit: u8) -> bool {
-    if at < 0 || at.to_u64() + 1 >= d.len() + (if unit == UNIT_BYTE { 1 } else { 0 }) {
+    if at < 0 || at.to_u64() + unit_width(unit) > d.len() {
         return false
     }
     let i = at.to_u64()
     if unit == UNIT_BYTE {
-        return is_letter(d[i])
+        return is_letter(d[i]) || is_accented_at(d, i)
     }
+    let v: u32 = 0
     if unit == UNIT_WIDE {
-        return d[i] == 0 && is_letter(d[i + 1])
+        v = d[i].to_u32() << 8 | d[i + 1].to_u32()
+    } else if unit == UNIT_WIDE_BACK {
+        v = d[i + 1].to_u32() << 8 | d[i].to_u32()
+    } else {
+        for k in 0..unit_width(unit) {
+            v = v << 4 | (hex_digit(d[i + k]) ?? return false).to_u32()
+        }
+        if unit == UNIT_HEX_WIDE_BACK {
+            v = (v & 0xff) << 8 | v >> 8
+        }
     }
-    if unit == UNIT_WIDE_BACK {
-        return d[i + 1] == 0 && is_letter(d[i])
+    v < 0x80 && is_letter(v.to_u8()) || v >= 0xe0 && v < 0x250 && v != 0xf7
+}
+
+/// The value of a digit in hexadecimal: the patterns are written in small letters, and files in either.
+priv fn hex_digit(b: u8) -> Option<u8> {
+    if is_digit(b) { .Some(b - '0') } else if small(b) >= 'a' && small(b) <= 'f' { .Some(small(b) - 'a' + 10) } else { .None }
+}
+
+/// Whether a small letter with an accent stands at a place, in one byte as Latin text has it or as one of the two bytes of UTF-8: `Vexmoorés` is a longer word.
+priv fn is_accented_at(d: [u8], i: u64) -> bool {
+    let c = d[i]
+    let behind = if i + 1 < d.len() { d[i + 1] } else { ' ' }
+    let before = if i > 0 { d[i - 1] } else { ' ' }
+    if c >= 0x80 && c < 0xc0 {
+        return before >= 0xc3 && before < 0xc6
     }
-    hex_number(d[i..i + 2]) is .Some(v) && is_letter(v.to_u8())
+    let goes_on = behind >= 0x80 && behind < 0xc0
+    if goes_on { c >= 0xc3 && c < 0xc6 } else { c >= 0xe0 && c < 0xfe && c != 0xf7 }
 }
 
 /// A figure or a point before or behind a number makes another number of it.
@@ -182,7 +213,7 @@ priv fn ByteSearch.finds(s: ByteSearch, d: [u8], syntax: bool, drawn: bool, raw:
             if unit == UNIT_WITHIN {
                 return true
             }
-            let step: i64 = if unit == UNIT_BYTE { 1 } else { 2 }
+            let step = unit_width(unit).to_i64()
             if s.counting[index.to_u64()] && goes_on_counting(d, from, p.len(), step.to_u64(), if unit == UNIT_WIDE { 1 } else { 0 }) {
                 continue
             }
@@ -268,7 +299,7 @@ priv fn ByteSearch.add_text(mut s: ByteSearch, text: str) {
             digits.push(set.byte((b >> 4).to_u64()))
             digits.push(set.byte((b & 15).to_u64()))
         }
-        s.add(digits.view_of(), if form.1 == UNIT_BYTE { UNIT_HEX } else { UNIT_BYTE }, true)
+        s.add(digits.view_of(), if form.1 == UNIT_BYTE { UNIT_HEX } else if form.1 == UNIT_WIDE { UNIT_HEX_WIDE } else { UNIT_HEX_WIDE_BACK }, true)
     }
     let coded = text.replace(" ", "%20")
     s.add(std.bytes.of_str(coded).view_of(), UNIT_BYTE, strong)
