@@ -6,6 +6,8 @@ namespace pdfblood
 const MOST_ANSWERS: u64 = 16_777_216
 /// Metadata longer than this is written anew.
 const MOST_ABOUT: u64 = 4_194_304
+/// What a step of a page takes from the work of a file: to put it in order, to move it and to mark it take more than to read it.
+const TAG_WORK: u64 = 120
 
 /// What is known of a document while its pages are worked on.
 pub struct Tagger {
@@ -406,6 +408,7 @@ pub fn Tagger.page(mut g: Tagger, mut s: Source, mut w: PdfWriter, move given: P
     let d = given
     let .Some(t) = std.mem.replace(mut d.trace, .None) else { return }
     let number = index + 1
+    let _ = s.doc.spend(TAG_WORK * t.steps.len())
     let sides = part_sides(d.layers[0].sheet, mut d.arranged.reading)
     if sides.changed {
         d.blocks = blocks_of(d.layers[0].sheet, d.arranged.reading, profile)
@@ -1072,6 +1075,12 @@ priv fn resources_with(mut s: Source, mut w: PdfWriter, resources: u32, swaps: V
     put(mut out, ">>>>")
 }
 
+/// The square of eight points that a place across or down the page is in.
+@inline(always)
+priv fn line_square(at: f64) -> u64 {
+    std.f64.min(std.f64.max(at / 8.0, 0.0), 1000000.0).to_u64()
+}
+
 /// Counts the pieces of text that stand right beside another one in a line, and of these how often the other is heard next: by the tags, where a
 /// border between two marks costs the blank in some programs, and by the content as it was. `old` is the place of each step before pieces moved.
 @inline(never)
@@ -1090,36 +1099,52 @@ priv fn Tagger.pairs_in_lines(mut g: Tagger, mut doc: Document, t: PageTrace, ol
     for i in 1..drawn.len() {
         by_content[said[drawn[i - 1]].0.to_u64()] = said[drawn[i]].0
     }
-    let level = sorted_order(said.len(), { x, y => t.looks[said[x].0.to_u64()].box.y0 + t.looks[said[x].0.to_u64()].box.y1 > t.looks[said[y].0.to_u64()].box.y0 + t.looks[said[y].0.to_u64()].box.y1 })
-    let from: u64 = 0
-    for i in 0..level.len() {
-        let a = said[level[i]].0.to_u64()
+    // by where they begin, in squares: on a crowded page thousands stand at one height
+    let squares: Vec<u64> = []
+    for one in said {
+        let box = t.looks[one.0.to_u64()].box
+        squares.push(line_square((box.y0 + box.y1) * 0.5) << 32 | line_square(box.x0))
+    }
+    let level = sorted_order(said.len(), { x, y => squares[x] > squares[y] })
+    for i in 0..said.len() {
+        let a = said[i].0.to_u64()
         let p = t.looks[a]
         let high = p.box.y1 - p.box.y0
         let y = (p.box.y0 + p.box.y1) * 0.5
         if p.count == 0 || p.slanted || high <= 0.0 {
             continue
         }
-        while from < i && (t.looks[said[level[from]].0.to_u64()].box.y0 + t.looks[said[level[from]].0.to_u64()].box.y1) * 0.5 < y - 0.3 * high {
-            from += 1
-        }
         let best: Option<u64> = .None
         let near = 0.6 * high
-        let k = from
-        while k < level.len() {
-            let b = said[level[k]].0.to_u64()
-            let q = t.looks[b]
-            if (q.box.y0 + q.box.y1) * 0.5 > y + 0.3 * high {
-                break
+        let (row, last) = (line_square(y - 0.3 * high), line_square(y + 0.3 * high))
+        let (left, right) = (line_square(p.box.x1 - 0.3 * high), line_square(p.box.x1 + near))
+        let looked: u64 = 0
+        // letters as high as a page are no line
+        while row <= last && last - row < 64 {
+            let k: u64 = 0
+            let high_end = level.len()
+            while k < high_end {
+                let half = (k + high_end) / 2
+                if squares[level[half]] < (row << 32 | left) {
+                    k = half + 1
+                } else {
+                    high_end = half
+                }
             }
-            let gap = q.box.x0 - p.box.x1
-            if b != a && q.count > 0 && gap > -0.3 * high && gap < near && q.box.x0 > p.box.x0 {
-                near = gap
-                best = .Some(b)
+            while k < level.len() && squares[level[k]] <= (row << 32 | right) {
+                let b = said[level[k]].0.to_u64()
+                let q = t.looks[b]
+                let gap = q.box.x0 - p.box.x1
+                if b != a && q.count > 0 && std.f64.abs((q.box.y0 + q.box.y1) * 0.5 - y) <= 0.3 * high && gap > -0.3 * high && gap < near && q.box.x0 > p.box.x0 {
+                    near = gap
+                    best = .Some(b)
+                }
+                k += 1
+                looked += 1
             }
-            k += 1
+            row += 1
         }
-        if !doc.spend((k - from) / 8 + 1) {
+        if !doc.spend(looked / 8 + 1) {
             return
         }
         if best is .Some(b) {
