@@ -222,7 +222,7 @@ def main() -> None:
     out = run("read", scan, "--find", "rent")[1]
     check("no match names the pages that nobody read", "no match on the pages that can be read. pages 2-3 may have the words" in out, out)
     check("a search without such pages is as before", "no match; try other words" in run("read", two, "--find", "zzz")[1], run("read", two, "--find", "zzz"))
-    said = "a picture without text: nothing of it is in the output"
+    said = "a picture with no text or a few words over it: what it shows is not in the output"
     blank = write("read-blank.pdf", document([stream(b"")]))
     for command in (["text"], ["words"], ["markdown"], ["tables"], ["tables", "--csv"], ["text", "--json"], ["markdown", "--json"], ["words", "--jsonl"], ["text", "--layout"]):
         code, out, err = run(*command, scan)
@@ -236,7 +236,7 @@ def main() -> None:
         stream(b"q 600 0 0 340 0 60 cm /I Do Q BT /F1 9 Tf 20 20 Td (Scanned with a telephone, page 7) Tj ET"), image, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]))
     for command in ("text", "words", "markdown", "tables"):
         code, out, err = run(command, stamped)
-        check(f"{command} names a scan with a stamp", code == 0 and err.startswith("pdfblood: note: page 1: almost all a picture: only the few words over it") and err.count("\n") == 1, err)
+        check(f"{command} names a scan with a stamp", code == 0 and err == f"pdfblood: note: page 1: {said}, look at the page itself\n", err)
         check(f"{command} looks at the part that is asked for", said in run(command, stamped, "--crop", "0,0,600,300")[2] and run(command, stamped, "--crop", "0,345,600,400")[2] == "", (run(command, stamped, "--crop", "0,0,600,300"), run(command, stamped, "--crop", "0,345,600,400")))
     for command in ("info", "inspect", "links", "chars"):
         check(f"{command} is as before", said not in run(command, scan)[2], run(command, scan))

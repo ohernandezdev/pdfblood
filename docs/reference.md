@@ -199,8 +199,8 @@ file ends in or whose checksum does not match, objects, character maps or conten
 fewer pages than the file says it has, and a file cut in the middle of an object or an update. A change that leaves the
 file well formed, such as a letter lost inside a string, cannot be told from the original.
 
-`text`, `words`, `markdown` and `tables` say on standard error which pages are pictures without text (`note: pages 1-2: a picture without text: nothing of it is in the output`), in one line for each file,
-or `almost all a picture` when only a stamp or a page number stands over it, and leave the status at 0: without it such a page would look like a blank one, of which nothing is said. `inspect` tells more about these pages.
+`text`, `words`, `markdown` and `tables` say on standard error which pages are pictures without text, or with no more than a stamp or a page number over them, in one line for each file
+(`note: pages 1-2: a picture with no text or a few words over it: what it shows is not in the output`), and leave the status at 0: without it such a page would look like a blank one, of which nothing is said. `inspect` tells more about these pages.
 
 What is odd but complete is not reported as damage: an annotation that the file names and does not have, padding between
 the parts of a page, or a character map with wrong counts whose characters are all there. Zeros in a string and operands to
