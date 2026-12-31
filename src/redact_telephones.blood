@@ -132,3 +132,69 @@ pub fn other_telephone(text: str) -> str {
     let first = t.figures.byte(0)
     if n == 9 && first >= '6' && first <= '9' && t.groups.len() >= 3 && !(t.groups.len() == 3 && t.groups[0] == 3 && t.groups[1] == 2) { "34${t.figures}" } else { "" }
 }
+
+/// Words before the extension of a telephone.
+const EXTENSION_WORDS: str = "ext extn extension x int interno anexo poste durchwahl dw"
+
+/// The telephones of a line that have an extension or a word behind them, `+1 (910) 555-0134 ext 12` and `910-555-0134 (home)`, each without that, and the
+/// extension or an empty text.
+@inline(never)
+pub fn telephones_with_more(line: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let bytes = std.bytes.of_str(line)
+    let i: u64 = 0
+    while i < bytes.len() {
+        if !(is_digit(bytes[i]) || bytes[i] == '+' || bytes[i] == '(') || i > 0 && (is_digit(bytes[i - 1]) || is_letter(bytes[i - 1]) || bytes[i - 1] >= 0x80) {
+            i += 1
+            continue
+        }
+        let to = i
+        // behind the last figure
+        let end = i
+        while to < bytes.len() && (is_digit(bytes[to]) || bytes[to] == ' ' || bytes[to] == '-' || bytes[to] == '.' || bytes[to] == '(' || bytes[to] == ')' || bytes[to] == '+' || bytes[to] == '/') {
+            end = if is_digit(bytes[to]) { to + 1 } else { end }
+            to += 1
+        }
+        let text: str = line[i..end].trim().clone()
+        let from = i
+        i = std.num.max(to, i + 1)
+        let .Some(t) = read_telephone(text) else { continue }
+        if t.figures.len() < 9 {
+            continue
+        }
+        let words: Vec<str> = []
+        let behind: str = line[end..].clone()
+        for w in behind.replace("(", " ").replace(")", " ").replace("#", " x ").replace(":", " ").replace(",", " ").split(" ") {
+            if w.trim().len() > 0 {
+                words.push(std.text.lower(w.trim()))
+            }
+        }
+        if words.len() == 0 {
+            continue
+        }
+        // `x12`, `ext. 12`
+        let own: str = ""
+        let figures: str = ""
+        for c in words[0].chars() {
+            let v: u32 = c
+            if v >= '0' && v <= '9' {
+                figures.push_char(c)
+            } else if v != '.' {
+                own.push(if figures.len() > 0 { " " } else { "" })
+                own.push_char(c)
+            }
+        }
+        if is_in_list(own, EXTENSION_WORDS) {
+            let number = if figures.len() > 0 { figures } else if words.len() > 1 && figures_in(words[1]) == words[1].len() { words[1].clone() } else { "" }
+            if number.len() > 0 && number.len() < 7 {
+                out.push((text, number))
+                continue
+            }
+        }
+        // a word or two behind it, and before it nothing or what leads to it
+        if (t.groups.len() > 1 || t.plus) && words.len() < 4 && !(for w in words { if figures_in(w) > 0 { break true } } else { false }) && figures_in(line[..from]) == 0 {
+            out.push((text, ""))
+        }
+    }
+    out
+}

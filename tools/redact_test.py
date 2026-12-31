@@ -2388,7 +2388,7 @@ def test_everyday_figures():
         paper([(72, 700, 11, "Rent"), (240, 700, 11, "1,250"), (400, 700, 11, "3,480"), (72, 660, 11, "1,250")])
         both_ways(f"everyday figures: {given} in a cell", [given], ("1,250",), ("Rent", "3,480"))
     # the end of a string is no sign of thousands
-    for given, parts, gone in (("$1,250.00", ("$1,2", "5", "0"), "1,2"), ("$84,000.00", ("$84,0", "00"), "84,"), ("$250,000.00", ("250,0", "0", "0 USD"), "250,"), ("0044172", ("441", "72"), "441")):
+    for given, parts, gone in (("$1,250.00", ("$1,2", "5", "0"), "1,2"), ("$84,000.00", ("$84,0", "00"), "84,"), ("$250,000.00", ("250,0", "0", "0 USD"), "250,"), ("0044172209", ("441", "72209"), "441")):
         at = 120.0
         text = "BT /H 11 Tf 72 700 Td (It is ) Tj ET "
         for part in parts:
@@ -3531,9 +3531,10 @@ def test_other_writings():
              ("$50.00", ["$50", "50.00", "50 USD"], ["50", "50%", "$50.50", "50 $60"], []),
              ("1250", ["1250"], ["$1,250.00"], []),
              ("MRN 44-17-22", ["441722", "44 17 22", "MRN: 441722"], ["44-17-23", "44-17"], []),
-             ("0044172", ["44172"], ["0144172"], []),
+             ("0044172", ["0044172"], ["0144172"], ["44172"]),
              ("044172209", ["4417 2209", "4417-2209", "44172209"], ["4417 2208", "44 | 172209"], []),
-             ("0441722", ["441722"], ["441 722"], []),
+             ("0441722", ["0441722"], ["441 722"], ["441722"]),
+             ("0044172\n44172", ["0044172", "44172"], ["0144172"], []),
              ("910.5550134", ["910-5550134", "910 555 0134"], ["910.55501"], []),
              ("44172", ["0044172"], ["1044172"], []),
              ("24-cv-01234", ["24-CV-1234", "2024-cv-01234", "1:24-cv-01234"], ["23-cv-01234", "24-cr-01234"], []),
@@ -3554,12 +3555,12 @@ def test_other_writings():
             if not some:
                 continue
             paper([(72, 740 - 30 * i, 11, "see: " + t + " , here") for i, t in enumerate(some)], name="ways.pdf")
-            r = redact(f"other writings: {given}", "ways.pdf", "ways.out.pdf", "--text", given, status=status)
+            r = redact(f"other writings: {given}", "ways.pdf", "ways.out.pdf", *(a for one in given.split("\n") for a in ("--text", one)), status=status)
             left = [t.removeprefix("see: ").removesuffix(" , here") for t in run("text", "ways.out.pdf").stdout.decode().splitlines() if t.strip()]
             for t in some:
                 check(f"other writings: {given} and {t}", (t in left) == (t not in gone), left)
             if told:
-                check(f"other writings: {given}, what is said", status == 0 or b"1 amount to remove can still stand" in r.stderr, r.stderr)
+                check(f"other writings: {given}, what is said", status == 0 or b"1 amount to remove can still stand" in r.stderr or b"1 day or number to remove can still stand" in r.stderr, r.stderr)
     # a naught in the cell before a number is no zero in front of it
     paper([(72, 700 - 20 * k, 11, t) for k, t in enumerate(("0", "44172 Cr."))] + [(300, 700, 11, "0"), (310, 700, 11, "44172"), (400, 700, 11, "0 44172 Cr.")])
     redact("other writings: a naught beside it", "one.pdf", "one.out.pdf", "--text", "44172")
@@ -3872,10 +3873,10 @@ def test_letters_drawn_again():
 def test_along_a_curve():
     """Other writings of a line, letter by letter on circles and slanted lines: letters that stand level among turned ones belong to the same word."""
     for kind, place in (("circle of 60", on_circle(60)), ("circle of 200", on_circle(200)), ("circle of 500", on_circle(500)), ("20 degrees", on_line(20)), ("90 degrees", on_line(90))):
-        for given, shown in (("12 Quay Street", "12 Quay St"), ("44172209", "44172209"), ("0044172", "44172"), ("1,250.00", "$1,250.00"), ("03/14/1961", "March 14, 1961"), ("910-799-1411", "+1 910 799 1411")):
+        for given, shown in (("12 Quay Street", "12 Quay St"), ("44172209", "44172209"), ("VX 0044172", "VX 44172"), ("1,250.00", "$1,250.00"), ("03/14/1961", "March 14, 1961"), ("910-799-1411", "+1 910 799 1411")):
             page_doc(letters_along(f"Sent to {shown} and paid", place)).write("curve.pdf")
             redact(f"along a {kind}: {shown}", "curve.pdf", "curve.out.pdf", "--text", given)
-            check(f"along a {kind}: {shown}: letters", letters_left("curve.out.pdf") == "".join(sorted("Senttoandpaid")), letters_left("curve.out.pdf"))
+            check(f"along a {kind}: {shown}: letters", letters_left("curve.out.pdf") == "".join(sorted("Senttoandpaid" + ("VX" if "VX" in shown else ""))), letters_left("curve.out.pdf"))
 
 
 def test_climbing_a_little():
@@ -3900,14 +3901,84 @@ def test_zeros_behind_a_label():
     for given, text, goes in (("Policy VX 0044172", "Columbus OH 44172 is near", ""), ("Claim No. 0044172", "Columbus OH 44172 is near", ""), ("Karen Vexmoor, Policy VX-0044172", "Columbus OH 44172 is near", ""),
                               ("Karen Vexmoor, VX 0044172", "Columbus OH 44172 is near", ""), ("Karen Vexmoor, MRN 0044172", "Columbus OH 44172 is near", ""), ("Claim No. 0044172", "See Lot No. 44172 there", ""),
                               ("Policy VX 0044172", "His VX 44172 there", "44172"), ("Policy VX 0044172", "His VX-44172 there", "44172"), ("Policy VX 0044172", "His VX44172 there", "44172"), ("Policy VX 0044172", "His Policy No. 44172 there", "44172"),
-                              ("Policy VX 0044172", "Only 0044172 there", "0044172"), ("Karen Vexmoor, MRN 0044172", "See MRN 44172 there", "44172"), ("0044172", "Columbus OH 44172 is near", "44172"),
-                              ("Karen Vexmoor, 0044172", "Columbus OH 44172 is near", "44172"), ("Policy VX 0044172\n0044172", "Columbus OH 44172 is near", "44172"), ("Policy VX 0044172\nClaim 0044172", "See Claim 44172 there", "44172")):
+                              ("Policy VX 0044172", "Only 0044172 there", "0044172"), ("Karen Vexmoor, MRN 0044172", "See MRN 44172 there", "44172"), ("0044172\n44172", "Columbus OH 44172 is near", "44172"),
+                              ("Policy VX 0044172\n0044172", "His VX 44172 there", "44172"), ("Karen Vexmoor 0441722\nBrisa Talmoor 441722", "Nr 441722 there", "441722"), ("Policy VX 0044172\nClaim 0044172", "See Claim 44172 there", "44172")):
         paper([(72, 700, 11, text)])
         (WORK / "one.txt").write_text(given + "\n")
         redact(f"zeros behind a label: {given!r}, {text}", "one.pdf", "one.out.pdf", "--text-file", "one.txt")
         left = run("text", "one.out.pdf").stdout.decode()
         plain = lambda s: "".join(c for c in s if c.isalnum())
         check(f"zeros behind a label: {given!r}, {text}: text", plain(left) == plain(text.replace(goes, "") if goes else text), left)
+    # without a label nobody knows, and it is told
+    for given in ("0044172", "Karen Vexmoor 0044172", "Karen Vexmoor, 0044172", "Policy VX 0044172\n0044172"):
+        paper([(72, 700, 11, "Columbus OH 44172 is near"), (72, 680, 11, "It is $44,172.00 there")])
+        both_ways(f"zeros without a label: {given!r}", given.split("\n"), (), ("44172", "$44,172.00"), 6, b"1 day or number to remove can still stand")
+
+
+def test_numbers_of_others_at_the_end():
+    """`06348` at the end of a line is no beginning of `6348123`; and `63481` is it only where something cut it off or the rest stands below."""
+    for given in ("6348123", "MRN 6348123", "Karen Vexmoor\t6348123"):
+        for lines in ([(72, 700, 11, "Boston, MA 06348")], [(72, 700, 11, "Boston, MA 06348"), (72, 686, 11, "Call us on Monday.")], [(72, 700, 11, "MA 06348"), (300, 700, 11, "closed")], [(72, 700, 11, "Item 0006348")]):
+            paper(lines)
+            both_ways(f"numbers of others: {given!r}, {lines[0][3]}, {len(lines)}", [given], (), ("6348",))
+        paper([(72, 700, 11, "Boston, MA 63481"), (300, 700, 11, "closed")])
+        redact(f"numbers of others: {given!r}, five figures", "one.pdf", "one.out.pdf", "--text", given, status=6)
+        check(f"numbers of others: {given!r}, five figures: text", "63481" in run("text", "one.out.pdf").stdout.decode())
+        paper([(72, 700, 11, "Number 63481"), (72, 686, 11, "23 more")])
+        redact(f"numbers of others: {given!r}, the rest below", "one.pdf", "one.out.pdf", "--text", given)
+        check(f"numbers of others: {given!r}, the rest below: text", "63481" not in run("text", "one.out.pdf").stdout.decode())
+    page_doc("q 71 697 32 14 re W n BT /H 11 Tf 72 700 Td (6348123) Tj ET Q").write("one.pdf")
+    redact("numbers of others: cut by a clip", "one.pdf", "one.out.pdf", "--text", "6348123")
+    check("numbers of others: cut by a clip: text", letters_left("one.out.pdf") == "", letters_left("one.out.pdf"))
+
+
+def test_telephones_with_an_extension():
+    """The number is found without its extension or the word behind it too, and the extension goes with it."""
+    for given in ("+1 (910) 555-0134 ext 12", "910-555-0134 x12", "Tel. 910-555-0134 x12", "Karen Vexmoor, 910-555-0134 ext. 12", "910-555-0134 (home)", "910-555-0134 mobile"):
+        for shown in ("(910) 555-0134", "910-555-0134", "+1 910 555 0134"):
+            for more, stays in (("", ""), (" ext 12", ""), (" x12", ""), (" extension 12", ""), (" ext 13", " ext 13")):
+                if more and "12" not in given:
+                    continue
+                paper([(72, 700, 11, f"Please call {shown}{more} before noon.")])
+                redact(f"an extension: {given}, {shown}{more}", "one.pdf", "one.out.pdf", "--text", given)
+                left = " ".join(run("text", "one.out.pdf").stdout.decode().split())
+                check(f"an extension: {given}, {shown}{more}: text", left == f"Please call{stays} before noon.", left)
+    paper([(72, 700, 11, "Llame al 612 34 56 78 hoy.")])
+    redact("an extension: of Spain", "one.pdf", "one.out.pdf", "--text", "+34 612 34 56 78 ext. 4")
+    check("an extension: of Spain: text", "612" not in run("text", "one.out.pdf").stdout.decode())
+
+
+def test_groups_like_the_code_of_a_country():
+    """`44 20 7946 0018` in cells: `44` can be the code of a country, and goes with the rest as the list has it."""
+    for given in ("44 20 7946 0018", "49 151 2345 6789", "45 20 40 60 80", "47 12 34 56 78", "65 6123 4567", "351 21 234 5678", "20 40 60 80 100"):
+        groups = given.split()
+        for gap in (3, 8, 12, 40):
+            at, line = 72.0, []
+            for g in groups:
+                line.append((at, 700, 10, g))
+                at += helvetica(g, 10) + gap
+            paper([(72, 740, 10, "Total")] + line)
+            both_ways(f"groups like a code: {given}, {gap} points", [given], tuple(groups), ("Total",))
+        paper([(72, 740, 10, "Total")] + [(72, 700 - 14 * k, 10, g) for k, g in enumerate(groups)])
+        both_ways(f"groups like a code: {given}, below each other", [given], tuple(groups), ("Total",))
+
+
+def test_initials_beside_a_short_number():
+    """An initial with a point and a word are a name on a list, whatever stands beside it."""
+    for name in ("S.P.K. Stone", "Dr. S.P.K. Stone", "S.P.K. van Harbor", "S.P.K. Stone Jr.", "J.R.R. Harbor", "D. R. Harbor", "S.P. Stone", "S. Stone", "S P Stone", "J. Church", "Mark Price"):
+        plain = name.removeprefix("Dr. ").removesuffix(" Jr.")
+        for line in (name, f"{name} 7", f"{name} 441", f"{name} 44172", f"{name} A-441", f"{name} No. 441", f"{name} #441", f"{name} 441-22", f"{name} 2.5", f"{name}, 441", f"441 {name}", f"A-441 {name}", f"#441 {name}", f"No. 441 {name}"):
+            paper([(72, 700, 11, f"Signed by {plain} in Boston.")])
+            (WORK / "one.txt").write_text(line + "\n")
+            redact(f"initials: {line}", "one.pdf", "one.out.pdf", "--text-file", "one.txt")
+            left = " ".join(run("text", "one.out.pdf").stdout.decode().split())
+            check(f"initials: {line}: text", left == "Signed by in Boston.", left)
+    # words that are no name
+    for line in ("Grace Period 2015", "Main Street 441"):
+        paper([(72, 700, 11, "The grace period ends in Main Street.")])
+        (WORK / "one.txt").write_text(line + "\n")
+        run("redact", "one.pdf", "--text-file", "one.txt", "-o", "one.out.pdf", "--force")
+        check(f"initials: {line}: no name", "grace period" in run("text", "one.out.pdf").stdout.decode())
 
 
 def test_lying():

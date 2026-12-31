@@ -124,6 +124,9 @@ priv fn parted_line(given: str, mut mails: Vec<str>) -> str {
             continue
         } else if v < 32 || v == 0x7f {
             true
+        } else if v == '-' && is_figure(after) && ends_short_code(all, i) {
+            // `A-441`
+            false
         } else if v == '-' || v == '/' || v == ',' || v == ':' {
             // `Vexmoor-44172209`, but not `Ann-Marie` and `03/14/1961`
             !(figures || v == '-' && before != 32 && after != 32 && !is_figure(after) && !is_figure(before) && before != '-' && after != '-' && after != '>')
@@ -148,6 +151,15 @@ priv fn parted_line(given: str, mut mails: Vec<str>) -> str {
     out
 }
 
+/// Whether the letters before a place are the one to three that begin a number, as in `A-441`.
+priv fn ends_short_code(all: Vec<u32>, at: u64) -> bool {
+    let k = at
+    while k > 0 && at - k < 4 && all[k - 1] < 128 && is_letter(all[k - 1].to_u8()) {
+        k -= 1
+    }
+    k < at && at - k < 4 && (k == 0 || all[k - 1] == 32 || all[k - 1] == 9 || all[k - 1] == '(')
+}
+
 /// Whether a word can be one of a name: letters, with a capital first unless the whole line is small.
 priv fn is_run_word(word: str, small: bool) -> bool {
     if word.len() == 1 && word.byte(0) >= 'A' && word.byte(0) <= 'Z' {
@@ -169,7 +181,8 @@ priv fn is_run_word(word: str, small: bool) -> bool {
 priv fn parts_of_run_line(line: str) -> LineParts {
     let out = LineParts {}
     let text = parted_line(line, mut out.mails)
-    let small = std.text.lower(text) == text && std.text.upper(text) != text
+    // `quillon vexmoor A-441`
+    let small = std.text.upper(text) != text && !(for w in text.replace("\t", " ").split(" ") { if std.text.lower(w) != w && figures_in(w) == 0 && !is_in_list(w, COUNTING_WORDS) { break true } } else { false })
     let part: u64 = 0
     let related = false
     let maiden = false
@@ -236,11 +249,12 @@ priv fn parts_of_run_line(line: str) -> LineParts {
 
 /// Takes from both ends of a row what is no word of a name, as long as two words stay.
 priv fn without_run_ends(mut words: Vec<str>) {
-    while words.len() > 2 && !(plain_word(words[0]).char_count() == 1 && plain_word(words[1]).char_count() == 1) && (is_in_list(words[0], RUN_LEADS) || is_in_list(words[0], LIST_TITLES) || is_in_list(words[0], LIST_HEADINGS) || is_in_list(words[0], LIST_PARTS)) {
-        words = words.view_of()[1..].to_vec()
-    }
+    // the end first: of `D. Roe No.` before a number the initial stays
     while words.len() > 2 && (is_in_list(words[words.len() - 1], RUN_TAILS) || is_in_list(words[words.len() - 1], LIST_DEGREES) && is_capitals(words[words.len() - 1]) || is_in_list(words[words.len() - 1], LIST_PARTS)) {
         words.truncate(words.len() - 1)
+    }
+    while words.len() > 2 && !(plain_word(words[0]).char_count() == 1 && plain_word(words[1]).char_count() == 1) && (is_in_list(words[0], RUN_LEADS) || is_in_list(words[0], LIST_TITLES) || is_in_list(words[0], LIST_HEADINGS) || is_in_list(words[0], LIST_PARTS)) {
+        words = words.view_of()[1..].to_vec()
     }
 }
 
@@ -357,6 +371,18 @@ priv fn WordRun.kind(r: WordRun, lexicon: PiiLexicon) -> u8 {
     if n == 2 && is_in_list(words[1], LIST_DEGREES) {
         return RUN_NONE
     }
+    let initials: u64 = 0
+    while initials + 1 < n && plain_word(words[initials]).char_count() == 1 && std.text.lower(words[initials]) != words[initials] {
+        initials += 1
+    }
+    // `S P Stone 441` as well, and `S Stone 441`, but not `A Price 12`
+    let known = initials > 1 || initials == 1 && first_word(words[0]) != "A" && is_surname(word_hash(std.text.lower(plain_word(words[n - 1]))))
+    if (words[0].char_count() == 2 && words[0].ends_with(".") || known) && plain_word(words[n - 1]).char_count() > 1 && !(for w in words.view_of()[..n - 1] { if plain_word(w).char_count() > 1 && !is_in_list(w, PARTICLES) { break true } } else { false }) {
+        // `S. P. Stone 441`: an initial with a point and a word are a name, whatever stands beside it, but for `12 S. Street`
+        let end = std.text.lower(plain_word(words[n - 1]))
+        let other = is_in_list(end, RUN_STREETS) || is_in_list(end, RUN_FIRMS) || is_in_list(end, RUN_MONTHS)
+        return if !other || is_surname(word_hash(end)) && !(is_in_list(end, RUN_STREETS) && r.before > 0) { RUN_NAME } else { RUN_MAYBE }
+    }
     let long: u64 = 0
     let ordinary: u64 = 0
     for k in 0..n {
@@ -397,6 +423,10 @@ priv fn WordRun.kind(r: WordRun, lexicon: PiiLexicon) -> u8 {
     }
     if is_in_list(first, RUN_TOWNS) && !given {
         return RUN_MAYBE
+    }
+    if n == 2 && given && is_known_first(first) && is_surname(word_hash(last)) {
+        // `Mark Price 441`
+        return RUN_NAME
     }
     // `Grace Period 2015`: words of the language, and a number that says nothing
     if ordinary == long && r.before + r.behind < 6 || ordinary > 1 && ordinary + 1 >= long && !given {
@@ -481,6 +511,9 @@ pub fn ListedText.read_runs(mut l: ListedText, line: str, turned: bool, mut lexi
         if !(for w in r.words { if std.text.lower(w) != w { break false } } else { true }) {
             // in a line of small letters `para` can be a word of it as well
             without_run_ends(mut r.words)
+        } else if r.behind > 0 && r.words.len() > 2 && is_in_list(r.words[r.words.len() - 1], COUNTING_WORDS) {
+            // `quillon vexmoor no. 441`
+            r.words.truncate(r.words.len() - 1)
         }
         let end = r.words.len() - 1
         for tail in ["'s", "\u{2019}s"] {

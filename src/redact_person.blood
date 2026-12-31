@@ -2,6 +2,9 @@
 // Quillon`: first name and surname have to agree whole, and what stands between or behind them says whether it can be the same person.
 namespace pdfblood
 
+/// A number of so many figures without the zeros that the list has is no postal code, no page and no year of others.
+const SURE_WITHOUT_ZEROS: u64 = 7
+
 pub struct Person {
     /// The number of the given text that it is of.
     source: u32
@@ -1126,6 +1129,13 @@ pub fn Wanted.add_listed(mut w: Wanted, l: ListedText, source: u64, word: str, k
     for t in l.numbers {
         let known = w.texts.len()
         let text = w.add_form(t, false, l.reversed, source, word, keep, mut added)
+        if text < known && w.texts[text].tight {
+            // another line has it with zeros in front, and this one as it is
+            w.texts[text].tight = false
+            w.texts[text].told = false
+            w.texts[text].behind = []
+            w.texts[text].anywhere = true
+        }
         if text >= known && l.bases.contains(t.clone()) {
             // `15123456789` of `+49 151 23456789` has no code of the USA before it
             w.texts[text].code = 0
@@ -1153,7 +1163,8 @@ pub fn Wanted.add_listed(mut w: Wanted, l: ListedText, source: u64, word: str, k
         let known = w.texts.len()
         // `24-cv-1234` stands in the bytes of `24-cv-12340` too, and says there that something was left
         let open: Vec<str> = []
-        let text = if figures_in(t) < t.len() { w.add_form(t, false, false, source, word, keep, mut open) } else { w.add_form(t, false, false, source, word, keep, mut added) }
+        let bare = figures_in(t) == t.len() && t.len() < SURE_WITHOUT_ZEROS && !t.starts_with("0")
+        let text = if figures_in(t) < t.len() || bare { w.add_form(t, false, false, source, word, keep, mut open) } else { w.add_form(t, false, false, source, word, keep, mut added) }
         if text >= known {
             w.texts[text].anywhere = false
             w.texts[text].is_number_of_letters = false
@@ -1163,13 +1174,15 @@ pub fn Wanted.add_listed(mut w: Wanted, l: ListedText, source: u64, word: str, k
         for label in l.behind.lookup(t.clone()) ?? [] {
             labels.push(folded_letters(std.bytes.of_str(label).view_of()))
         }
-        if text >= known {
-            w.texts[text].behind = labels
-        } else if labels.len() == 0 {
-            // another line has it without a label
-            w.texts[text].behind = []
-        } else if w.texts[text].behind.len() > 0 {
-            w.texts[text].behind.append_move(labels)
+        if w.texts[text].tight {
+            if labels.len() > 0 && (text >= known || w.texts[text].told || w.texts[text].behind.len() > 0) {
+                w.texts[text].behind.append_move(labels)
+            } else if labels.len() == 0 && bare {
+                w.texts[text].told = true
+            } else if labels.len() == 0 {
+                // another line has it without a label
+                w.texts[text].behind = []
+            }
         }
         out.push(text)
     }
