@@ -511,6 +511,73 @@ def looked_at(data):
     return out
 
 
+def beside():
+    """Blocks side by side are read one after the other where the file draws them so; the values of labels and tables stay in their lines."""
+    seller, buyer = ("Fish Ltd", "1 Quay Street", "Lima"), ("Mrs Ann Lee", "9 Hill Road", "Oslo")
+    column = lambda x, y, texts, step=14: "".join(line(x, y - step * i, t) for i, t in enumerate(texts))
+    after = prose(600)[0]
+    days = (("Monday", "Soup, bread and an apple,", "from noon until two in", "the large room."), ("Tuesday", "Fish with rice, from", "noon until two in the", "small room."), ("Wednesday", "Eggs and beans, from", "one until three beside", "the kitchen."),
+            ("Thursday", "Cheese and tomatoes,", "from noon until two in", "the garden."), ("Friday", "Fish soup, from noon", "until two in the large", "room."), ("Saturday", "Meat with potatoes,", "from noon until two in", "the hall."))
+    cards = "".join(line(72 + 165 * (i % 3), 690 - 90 * (i // 3), d[0], 12, "B") + column(72 + 165 * (i % 3), 672 - 90 * (i // 3), d[1:], 12) for i, d in enumerate(days))
+    foot = (("Fish Ltd", "1 Quay Street", "Lima", "Phone 555 0101"), ("Our bank", "Harbour Bank", "Account 12 34 56", "Lima"), ("Court", "Town court of Lima", "Number 77", "Director: Ann Lee"))
+    drawn = {"addresses": (column(72, 740, seller) + column(360, 740, buyer) + after, [*seller, *buyer]), "cards": (cards, [t for d in days for t in d]),
+             "foot": (after + "".join(column(72 + 170 * i, 100, f, 11) for i, f in enumerate(foot)), [t for f in foot for t in f]),
+             "from-below": (after + "".join(line(72 + 170 * i, 100 - 11 * k, f[k]) for i, f in reversed(list(enumerate(foot))) for k in (3, 2, 1, 0)), [t for f in foot for t in f]),
+             "numbered": (after + column(72, 100, ("Shop Ltd", "Tax no.: 32147382", "Reg.: NL820471616", "IBAN: NL27 0000 0265"), 10) + column(298, 100, ("Mr. Ben Odum", "Hill Road 409", "1216 JD Oslo"), 10), ["Shop Ltd", "Tax no.: 32147382", "Reg.: NL820471616", "IBAN: NL27 0000 0265", "Mr. Ben Odum", "Hill Road 409", "1216 JD Oslo"]),
+             "letter": (line(72, 676, "Dear Mr. Odum,") + column(72, 740, ("Shop Ltd", "9 Quay Street", "Lima", "Phone 555 0101")) + column(360, 740, buyer) + after, ["Shop Ltd", "9 Quay Street", "Lima", "Phone 555 0101", *buyer, "Dear Mr. Odum,"]),
+             "signatures": (after + column(72, 200, ("For the seller:", "Ann Lee, Lima", "1 May 2026")) + column(340, 200, ("For the buyer:", "Bob Ray, Oslo", "3 May 2026")), ["For the seller:", "Ann Lee, Lima", "1 May 2026", "For the buyer:", "Bob Ray, Oslo", "3 May 2026"])}
+    for name, (content, texts) in drawn.items():
+        file(f"{name}.pdf", content, info="<</Title(Beside)>>")
+        t, j = tagged(f"{name}.pdf", "--lang", "en", status=6)
+        check(f"{name}: one block after the other", " ".join(texts) in " ".join(spoken(t).split()) and "order" not in j["doubts"], (spoken(t), j["doubts"]))
+    # drawn line by line it is read so, and labels keep their values whatever the file does
+    labels, values = ("Date:", "Number:", "Customer:", "To pay:"), ("1 May 2026", "85873", "9501", "EUR 12.50")
+    rows_ = "".join(line(72, 740 - 14 * i, a) + line(200, 740 - 14 * i, b) for i, (a, b) in enumerate(zip(labels, values)))
+    for name, content, doubt in (("lines", rows_, False), ("labels", column(72, 740, labels) + column(200, 740, values), True)):
+        file(f"{name}.pdf", content + after, info="<</Title(Labels)>>")
+        t, j = tagged(f"{name}.pdf", "--lang", "en", status=6)
+        check(f"{name}: each label with its value", " ".join(f"{a} {b}" for a, b in zip(labels, values)) in " ".join(spoken(t).split()) and ("order" in j["doubts"] or "Table" in t.line or not doubt), (spoken(t), j["doubts"], t.line))
+
+
+def drawn_signs():
+    """What is drawn in a line and not written is listed with its place, and status 0 does not come; rules, frames and marks of lists are none."""
+    after = prose(600)[0]
+    box = lambda x, y, cross: f"{x} {y} 9 9 re S " + (f"{x} {y} m {x + 9} {y + 9} l S {x} {y + 9} m {x + 9} {y} l S " if cross else "")
+    cases = {"boxes": (line(72, 700, "I am allergic to penicillin:") + line(230, 700, "yes") + line(290, 700, "no") + ".8 w " + box(216, 699, True) + box(276, 699, False), 2),
+             "minus": (line(72, 700, "Keep it at") + line(133, 700, "18 degrees or colder, day and night.") + ".9 w 127 703.5 m 132 703.5 l S ", 1),
+             "struck": (line(72, 700, "The buyer may give the boat back within thirty days.") + ".9 w 72 703.5 m 325 703.5 l S ", 1),
+             "arrow": (line(72, 700, "The dose goes from") + line(170, 700, "5 mg") + line(222, 700, "50 mg on the third day.") + ".8 w 199 703 m 215 703 l S 211 706 m 215 703 l 211 700 l S ", 1),
+             "point": (line(72, 700, "Give the child 1") + line(151, 700, "5 ml of the syrup, not more.") + "148 700 1.4 1.4 re f ", 1),
+             "fraction": (line(72, 700, "Add") + line(98, 705, "1", 8) + line(98, 695, "2", 8) + line(108, 700, "cup of salt to the water.") + ".6 w 97 703 m 104 703 l S ", 1),
+             "none": (line(72, 700, "Read this line, which is underlined.") + ".7 w 72 698 m 250 698 l S 60 690 400 30 re S 66 690 m 66 720 l S " + "".join(f"74 {660 - 14 * i} 3 3 re f " + line(90, 659 - 14 * i, t) for i, t in enumerate(("the first thing", "the second thing", "the third thing"))), 0)}
+    for name, (content, count) in cases.items():
+        file(f"sign-{name}.pdf", content + after, info="<</Title(Signs)>>")
+        t, j = tagged(f"sign-{name}.pdf", "--lang", "en", status=6)
+        found = [p for x in j["left_out"] if x["kind"] == "sign" for p in x["places"]]
+        check(f"signs in {name}", len(found) == count and ("signs" in j["doubts"]) == bool(count) and all(p["page"] == 1 and len(p["box"]) == 4 for p in found), (j["left_out"], j["doubts"]))
+    file("high.pdf", line(72, 700, "Take 10") + "BT /F 7 Tf 113.5 704 Td (2) Tj ET " + line(120, 700, "units a day.") + after, info="<</Title(High)>>")
+    t, j = tagged("high.pdf", "--lang", "en", status=6)
+    check("a figure that stands high is told", "raised" in j["doubts"] and any("10 and 2" in x for x in j["look_at"]), j)
+    file("cut.pdf", after + "q 72 676 45 14 re W n " + line(72, 680, "EUR 12345678") + " Q " + line(72, 300, "This is whole."), info="<</Title(Cut)>>")
+    t, j = tagged("cut.pdf", "--lang", "en", status=6)
+    check("text of which a part is seen is told", "cut" in j["doubts"] and any("EUR 12345678" in x for x in j["look_at"]), j)
+    # rows in the columns of a table that its grid does not reach
+    x, texts = (72, 230, 320, 410, 500), ("Description", "Quantity", "Discount", "Price", "Amount")
+    head = ".85 .93 .98 rg 66 690 480 18 re f 0 g " + "".join(line(a, 695, b, 9, "B") for a, b in zip(x, texts))
+    items = [("Red boat", "1", "0%", "$10", "$10"), *((f"Blue boat {n}", "2", "5%", "$20", "$38") for n in range(2, 7))]
+    file("below.pdf", head + "".join(line(a, 677 - 16 * i, b, 9) for i, r in enumerate(items) for a, b in zip(x, r)) + after.replace("600", "500"), info="<</Title(Below)>>")
+    t, j = tagged("below.pdf", "--lang", "en", status=6)
+    check("rows below a table are in it, or that is told", t.line.count("TR(") == 7 or "table" in j["doubts"], (t.line, j["doubts"]))
+    # a description on two lines stays in its row, and rows behind something else are told
+    row = lambda i, y: "".join(line(a, y, b, 9) for a, b in zip(x, items[i]))
+    for name, content, told in (("wrapped", row(0, 677) + row(1, 661) + line(72, 651, "with a long oar", 9) + row(2, 635) + row(3, 619), False),
+                                ("broken-off", row(0, 677) + row(1, 661) + line(72, 640, "Goods of the second delivery, which came in the week after, are these:", 9) + row(2, 619) + row(3, 603), True)):
+        file(f"{name}.pdf", head + content + after.replace("600", "500"), info="<</Title(Below)>>")
+        t, j = tagged(f"{name}.pdf", "--lang", "en", status=6)
+        heard = " ".join(spoken(t).split())
+        check(f"{name}: rows below a table", "Blue boat 2 with a long oar 2 5%" in heard if not told else "table" in j["doubts"] or t.line.count("TR(") >= 5, (heard[:400], t.line[:300], j["doubts"]))
+
+
 def together():
     """Pieces of one element are one mark, as a reader can drop the blank between two; and nothing is moved that could change the picture."""
     said, x, under, boxed = "The old harbour wall fell in 10 days, after two very cold winters.", 72, "", ""
@@ -936,7 +1003,7 @@ def main():
     WORK.mkdir(parents=True, exist_ok=True)
     for f in WORK.iterdir():
         f.unlink()
-    for test in (plain_text, blanks, questions, answers_for_one_file, in_order, together, words_of_the_maker, all_is_read, tables, links, heads_and_feet, forms, marks_there, tags_there, archives, refused):
+    for test in (plain_text, blanks, questions, answers_for_one_file, in_order, together, beside, drawn_signs, words_of_the_maker, all_is_read, tables, links, heads_and_feet, forms, marks_there, tags_there, archives, refused):
         try:
             test()
         except Exception as e:  # noqa: BLE001

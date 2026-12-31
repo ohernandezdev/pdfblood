@@ -1191,6 +1191,15 @@ pdfblood tag report.pdf --json > open.json                     # fill in an "ans
 pdfblood tag report.pdf -o tagged.pdf --answers open.json
 ```
 
+**What it is not.** It puts in a structure, so that a screen reader finds headings, lists, tables and the order. It does not make a PDF accessible, and status 0 does not say so.
+
+- **Listen to the result before you give it to somebody, and compare it with the original.** A file can be heard worse than before: tables that are drawn in pieces, blocks side by side, pages that `Print to PDF` made.
+- Leave files whose maker wrote tags.
+- Edge can join two words where the output names `borders`, and counts columns wrong where cells are empty.
+- Signs that are drawn and not written, such as a cross in a box, are not read. They are listed with their places.
+- Arabic, Hebrew and Persian are not ready. A file that is written from right to left by a twentieth or more is refused: with the letters in their order Edge reads Arabic right and Acrobat parts its words, with them as they were drawn it is
+  the other way round, and nobody has listened to Hebrew. Where there is less of it, that is told.
+
 Puts a structure into a PDF that has none, for screen readers and other programs: headings with their levels, paragraphs, lists, tables with their head cells, links,
 figures, fields of forms, and the order in which all of it is read. The numbers of the pages, lines and grounds are marked as decoration, and a running head from the second time on. It finds
 what [markdown](#markdown) finds. Marks are put between the operators of a page. An array of strings that holds text of several cells or paragraphs is ended between them, which draws the same. What one string holds stays together: a table of which each row is one string becomes a paragraph for each row, which is said with the page.
@@ -1203,7 +1212,10 @@ is said. Two pictures or drawings are the same, and are told once, only when wha
 
 **It is read in the order that was found, not in that of the drawing.** A screen reader takes a mark as it comes. So the pieces of a paragraph, a cell or a heading are brought together in the order in which they are read, with the font, the
 colour and the place that each had, and the rules between them go behind them. That is done only where the page stays the same: nothing passes over or under something else of another colour, nor anything that is transparent there, nor a pattern, letters with thick outlines, or a layer that is switched off. Elsewhere a mark ends where the next piece of text is not the next to be read, and some programs, such as Edge, read the last word before that border and the first after it as one; that is told as a doubt, with how many such places there are and on which pages. Should the tags of a file still give a worse order
-than its content does, because much of it is drawn in one go and cannot be parted, no file is written and the reason is said.
+than its content does, because much of it is drawn in one go and cannot be parted, or should so many of these places be left that it would be heard worse in some programs, no file is written and the reason is said.
+
+**Blocks side by side**, such as two addresses, cards or the foot of an invoice, are read one after the other where the file draws them so. Labels stay with the values in their line. Where the file draws the sides one by one and that
+cannot be right, the lines are read across, and that is told as a doubt.
 
 **Words are parted by blanks.** Many programs, LaTeX among them, write no blanks and leave a gap instead. A screen reader that finds tags takes the characters as they come, and reads such a line as one word. So a blank is
 put behind each word that has none. It draws nothing and takes no room, so all letters stay where they are; where that ends an array of strings, a viewer that rounds each letter to whole pixels can
@@ -1241,7 +1253,7 @@ line in bold is a heading. `--json` gives one object, or with several files `{"f
 | `open` | what has to be answered: `kind`, `page`, `box`, `question`, and where there are any `number`, `sum`, `name` and `suggestion` |
 | `taken` | fields that are described by the words beside them: `number`, `page`, `box`, `sum`, `name`, `words`. `--alt` with the number says something else |
 | `refused` | what no answer mends: `reason`, `pages`, and `rule`, the clause of ISO 14289-1 by which a checker refuses the file; `null` when a checker lets it pass and a person would not |
-| `left_out` | what is not read: `kind` and `pages`. `page_number` with its `texts`, one for each of the pages; `again` for a line, or the heads of a table that goes on, that was read on an earlier page, with its `text`; `picture_again`; `shape` for a few plain shapes that are taken for decoration; `artifact` for text that the file itself marks as decoration; `unseen` with its `texts` for text that nobody can see, such as white on white; `layer` for text on a layer that is switched off; `twice` for text that is drawn a second time where it stands, and is read once |
+| `left_out` | what is not read: `kind` and `pages`. `page_number` with its `texts`, one for each of the pages; `again` for a line, or the heads of a table that goes on, that was read on an earlier page, with its `text`; `picture_again`; `shape` for a few plain shapes that are taken for decoration; `artifact` for text that the file itself marks as decoration; `unseen` with its `texts` for text that nobody can see, such as white on white; `layer` for text on a layer that is switched off; `twice` for text that is drawn a second time where it stands, and is read once; `sign` with its `places`, a `page` and a `box` each, for what is drawn in a line of text and not written: a cross in a box, a minus, a decimal point, an arrow, a line through words |
 | `unused` | answers that were not taken: `number` or `kind`, `answer`, `reason` |
 | `borders` | how often a paragraph, a cell or a heading goes on in another mark behind a blank, `in_line` or at the `line_end`, and the `pages` of the first. Some programs, such as Edge, drop the blank there and read two words as one |
 | `texts_lost` | with `--replace`: how many texts that the file said in the place of others have no place any more |
@@ -1249,7 +1261,7 @@ line in bold is a heading. `--json` gives one object, or with several files `{"f
 | `checker` | `passes`, `open` (it passes once the questions are answered), `refused`, or `unread`: a checker may let it pass, but some of its text cannot be read out |
 | `look_at` | what a person has to look at |
 | `accepted` | those of the `doubts` that the answers accept |
-| `doubts` | where pdfblood is not certain, one word for each kind: `fields` (described by the words beside them), `heads` (a table without), `merged` (cells), `rows` (a table read row by row), `joined` (text that cannot be parted from other), `place` (text read last), `order`, `words` (the file itself has blanks inside words, none between two in one string, or their letters from the end), `borders`, `numbers` (a line left out with the number of the page), `unread` (letters that nobody can tell), `shapes` |
+| `doubts` | where pdfblood is not certain, one word for each kind: `signs` (drawn in a line of text and not written), `cut` (a clip shows a part of some text or nothing, and all of it is heard), `raised` (figures that stand high or low behind others, so that 10² is heard as 102), `right_to_left`, `table` (lines in the columns of a table are not in it), `fields` (described by the words beside them), `heads` (a table without), `merged` (cells), `rows` (a table read row by row), `joined` (text that cannot be parted from other), `place` (text read last, or behind a table that goes on over pages and not before it), `order`, `words` (the file itself has blanks inside words, none between two in one string, or their letters from the end), `borders`, `numbers` (a line left out with the number of the page), `unread` (letters that nobody can tell), `shapes` |
 
 The exit status is 6 while something is open or refused, and also when pdfblood is not certain: a field took the words beside it, a table has no heads or has merged cells, plain shapes or words with the number of a page were left out, the order of a page can be wrong, words can be heard in another way than they are read or run together, some text had
 no place, an answer was not taken, or a description was lost. The file is written all the same.

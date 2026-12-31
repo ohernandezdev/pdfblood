@@ -52,6 +52,9 @@ pub struct Tagger {
     /// How many pieces of text follow the one that they follow when the document is read: by the tags, and in the order in which they are drawn.
     by_tags: u64 = 0
     by_content: u64 = 0
+    /// Pieces of a line that are heard one right after the other.
+    line_tags: u64 = 0
+    line_content: u64 = 0
     /// Borders between two pieces of one element, drawn apart, that could not be brought together.
     /// Pages with tags, and those that could not have any.
     tagged: u64 = 0
@@ -64,6 +67,19 @@ pub struct Tagger {
     doubtful: Vec<u64> = []
     /// Pages with words that are heard in another way than they are read, and those.
     odd: Vec<u64> = []
+    /// Pages with a table of which rows stand outside, with text that is cut, and with figures behind others that stand high or low.
+    parted: Vec<u64> = []
+    cut: Vec<u64> = []
+    cuts: Vec<str> = []
+    raised: Vec<u64> = []
+    figures: Vec<str> = []
+    /// What is drawn in lines of text and not written: the pages, and each with its box.
+    signed: Vec<u64> = []
+    signs: Vec<(u64, Box4)> = []
+    /// How many letters there are, how many are written from the right, and where.
+    letters: u64 = 0
+    from_right: u64 = 0
+    right: Vec<u64> = []
     odd_words: Vec<str> = []
     merged: Vec<u64> = []
     /// What is not read aloud: its text, if it was read on an earlier page, what it is, and on which pages.
@@ -237,6 +253,18 @@ pub fn Plan.write_tagged(p: Plan, o: EditOptions, mut s: Source, place: Destinat
         w.lock.forget()
         fail PdfError.new(.UnsupportedFeature, "none of the pages with text could be read whole, so none can have tags, and a reader that looks for tags would find an empty file")
     }
+    // Edge says Arabic right with the letters in their order, Acrobat with them as they were drawn; nobody has heard Hebrew
+    if g.from_right * 20 >= g.letters && g.from_right > 0 {
+        file.abandon()
+        w.lock.forget()
+        fail PdfError.new(.UnsupportedFeature, "much of this file is written from right to left, as Arabic, Hebrew and Persian are: with tags, screen readers part or turn its words, so it is left as it is")
+    }
+    // lines that the file gave whole and the tags do not
+    if g.line_tags * 100 < g.line_content * 90 && g.line_tags + 10 < g.line_content {
+        file.abandon()
+        w.lock.forget()
+        fail PdfError.new(.UnsupportedFeature, "with tags this file would be heard worse than without in some programs, such as Edge: its text is drawn in so many parts that cannot be brought together that words would run into each other")
+    }
     // tags that make a listener lose the thread are worse than none
     if g.by_tags * 100 < g.by_content * 98 {
         file.abandon()
@@ -375,6 +403,11 @@ pub fn Tagger.page(mut g: Tagger, mut s: Source, mut w: PdfWriter, move given: P
     let d = given
     let .Some(t) = std.mem.replace(mut d.trace, .None) else { return }
     let number = index + 1
+    let sides = part_sides(d.layers[0].sheet, mut d.arranged.reading)
+    if sides.changed {
+        d.blocks = blocks_of(d.layers[0].sheet, d.arranged.reading, profile)
+        mark_headings(d.layers[0].sheet, d.arranged.reading, mut d.blocks, profile)
+    }
     let info = s.tree.pages[index]
     g.old_page = info.num.to_u64()
     g.uses.count(t, number)
@@ -494,7 +527,54 @@ pub fn Tagger.page(mut g: Tagger, mut s: Source, mut w: PdfWriter, move given: P
             }
         }
     }
-    if b.is_doubtful() {
+    if b.parted {
+        g.parted.push(number)
+    }
+    if t.cuts.len() > 0 {
+        g.cut.push(number)
+        for one in t.cuts {
+            if g.cuts.len() < 1000 {
+                g.cuts.push(one.clone())
+            }
+        }
+    }
+    if t.raised.len() > 0 {
+        g.raised.push(number)
+        for one in t.raised {
+            if g.figures.len() < 1000 {
+                g.figures.push(one.clone())
+            }
+        }
+    }
+    g.letters += t.letters
+    g.from_right += t.from_right
+    if t.from_right > 0 {
+        g.right.push(number)
+    }
+    let known: Vec<Box4> = []
+    for note in b.notes {
+        if note.role == .Field {
+            for a in note.areas {
+                known.push(a)
+            }
+        }
+    }
+    for a in t.unread {
+        if a.reason == REASON_DRAWN {
+            known.push(a.box)
+        }
+    }
+    let signs = find_signs(mut s.doc, t, b.owner, known)
+    if signs.len() > 0 {
+        g.signed.push(number)
+        for one in signs {
+            if g.signs.len() < 10_000 {
+                g.signs.push((number, t.back(one)))
+            }
+        }
+    }
+    // in blocks side by side it goes back up on purpose
+    if sides.unsure || b.is_doubtful(sides.places) {
         g.doubtful.push(number)
     }
     if b.elements.any({ e => e.node.columns > 1 || e.node.rows > 1 }) {
@@ -697,7 +777,9 @@ pub fn Tagger.page(mut g: Tagger, mut s: Source, mut w: PdfWriter, move given: P
             latest = drawn[i]
         }
     }
-    let tags = g.flush(b, marks.parts, t.steps, t.looks, marks.ends, places, t.visits, keys, copies, index.to_u32())
+    let said: Vec<(u32, bool)> = []
+    let tags = g.flush(b, marks.parts, t.steps, t.looks, marks.ends, places, t.visits, keys, copies, index.to_u32(), mut said)
+    g.pairs_in_lines(mut s.doc, t, marks.old, said)
     let geometry = page_geometry(info.media, info.rotate, s.doc.rules)
     for f in b.figures {
         if f.element != 0 && b.elements[f.element.to_u64()].node.role == .Figure {
@@ -984,6 +1066,68 @@ priv fn resources_with(mut s: Source, mut w: PdfWriter, resources: u32, swaps: V
     put(mut out, ">>>>")
 }
 
+/// Counts the pieces of text that stand right beside another one in a line, and of these how often the other is heard next: by the tags, where a
+/// border between two marks costs the blank in some programs, and by the content as it was. `old` is the place of each step before pieces moved.
+@inline(never)
+priv fn Tagger.pairs_in_lines(mut g: Tagger, mut doc: Document, t: PageTrace, old: Vec<u32>, said: Vec<(u32, bool)>) {
+    let n = t.steps.len()
+    let by_tags: Vec<u32> = Vec.filled(n, std.u32.MAX)
+    let glued: Vec<bool> = Vec.filled(n, false)
+    for i in 0..said.len() {
+        if i > 0 {
+            by_tags[said[i - 1].0.to_u64()] = said[i].0
+        }
+        glued[said[i].0.to_u64()] = said[i].1
+    }
+    let drawn = sorted_order(said.len(), { x, y => old_place(old, said[x].0) > old_place(old, said[y].0) })
+    let by_content: Vec<u32> = Vec.filled(n, std.u32.MAX)
+    for i in 1..drawn.len() {
+        by_content[said[drawn[i - 1]].0.to_u64()] = said[drawn[i]].0
+    }
+    let level = sorted_order(said.len(), { x, y => t.looks[said[x].0.to_u64()].box.y0 + t.looks[said[x].0.to_u64()].box.y1 > t.looks[said[y].0.to_u64()].box.y0 + t.looks[said[y].0.to_u64()].box.y1 })
+    let from: u64 = 0
+    for i in 0..level.len() {
+        let a = said[level[i]].0.to_u64()
+        let p = t.looks[a]
+        let high = p.box.y1 - p.box.y0
+        let y = (p.box.y0 + p.box.y1) * 0.5
+        if p.count == 0 || p.slanted || high <= 0.0 {
+            continue
+        }
+        while from < i && (t.looks[said[level[from]].0.to_u64()].box.y0 + t.looks[said[level[from]].0.to_u64()].box.y1) * 0.5 < y - 0.3 * high {
+            from += 1
+        }
+        let best: Option<u64> = .None
+        let near = 0.6 * high
+        let k = from
+        while k < level.len() {
+            let b = said[level[k]].0.to_u64()
+            let q = t.looks[b]
+            if (q.box.y0 + q.box.y1) * 0.5 > y + 0.3 * high {
+                break
+            }
+            let gap = q.box.x0 - p.box.x1
+            if b != a && q.count > 0 && gap > -0.3 * high && gap < near && q.box.x0 > p.box.x0 {
+                near = gap
+                best = .Some(b)
+            }
+            k += 1
+        }
+        if !doc.spend((k - from) / 8 + 1) {
+            return
+        }
+        if best is .Some(b) {
+            g.line_tags += if by_tags[a] == b.to_u32() && !glued[b] { 1 } else { 0 }
+            g.line_content += if by_content[a] == b.to_u32() { 1 } else { 0 }
+        }
+    }
+}
+
+/// Where a step was before pieces moved, from 1; one that is new comes nowhere.
+priv fn old_place(old: Vec<u32>, step: u32) -> u32 {
+    if old.len() > step.to_u64() { old[step.to_u64()] } else { step + 1 }
+}
+
 const SEAM_NONE: u8 = 0
 const SEAM_IN_LINE: u8 = 1
 const SEAM_LINE_END: u8 = 2
@@ -1016,14 +1160,14 @@ priv fn seam_of(one: MarkedPart, next: MarkedPart, steps: Vec<ContentStep>, look
 }
 
 /// The kinds of doubt that there are, as `accept` in a file with answers names them.
-pub const DOUBTS: [str; 12] = ["fields", "heads", "merged", "rows", "joined", "place", "order", "words", "borders", "numbers", "unread", "shapes"]
+pub const DOUBTS: [str; 17] = ["signs", "cut", "raised", "right_to_left", "table", "fields", "heads", "merged", "rows", "joined", "place", "order", "words", "borders", "numbers", "unread", "shapes"]
 
 /// What pdfblood is not certain of, one word for each kind.
 @inline(never)
 pub fn Tagger.doubts(g: Tagger) -> Vec<str> {
-    let counts: [u64; 12] = [g.taken.len(), g.headless.len(), g.merged.len(), g.rowed.len(), g.joined.len(), g.loose.len(), g.doubtful.len(), g.odd.len(), g.borders, g.worded.len(), g.unread.len(), if g.left.any({ x => x.kind == LEFT_SHAPE }) { 1u64 } else { 0u64 }]
+    let counts: [u64; 17] = [g.signs.len(), g.cut.len(), g.raised.len(), g.right.len(), g.parted.len(), g.taken.len(), g.headless.len(), g.merged.len(), g.rowed.len(), g.joined.len(), g.loose.len(), g.doubtful.len(), g.odd.len(), g.borders, g.worded.len(), g.unread.len(), if g.left.any({ x => x.kind == LEFT_SHAPE }) { 1u64 } else { 0u64 }]
     let out: Vec<str> = []
-    for i in 0..12 {
+    for i in 0..17 {
         if counts[i] > 0 {
             out.push(DOUBTS[i].clone())
         }
@@ -1033,7 +1177,7 @@ pub fn Tagger.doubts(g: Tagger) -> Vec<str> {
 
 /// Puts the elements of a page behind those of the pages before, each with its marked parts in the order of reading. Returns their tags.
 @inline(never)
-pub fn Tagger.flush(mut g: Tagger, b: PageBuild, parts: Vec<MarkedPart>, steps: Vec<ContentStep>, looks: Vec<StepLook>, ends: Vec<bool>, places: Vec<u32>, visits: Vec<ContentVisit>, keys: Vec<u32>, copies: Vec<u32>, page: u32) -> Vec<u32> {
+pub fn Tagger.flush(mut g: Tagger, b: PageBuild, parts: Vec<MarkedPart>, steps: Vec<ContentStep>, looks: Vec<StepLook>, ends: Vec<bool>, places: Vec<u32>, visits: Vec<ContentVisit>, keys: Vec<u32>, copies: Vec<u32>, page: u32, mut said: Vec<(u32, bool)>) -> Vec<u32> {
     // by the element around it, and then by the order of reading: elements, and behind them the parts
     let n = b.elements.len()
     let kids: Vec<(u32, u32, u32)> = []
@@ -1082,17 +1226,23 @@ pub fn Tagger.flush(mut g: Tagger, b: PageBuild, parts: Vec<MarkedPart>, steps: 
         let part = parts[k - n]
         let v = part.visit.to_u64()
         let k = part.step.to_u64()
+        let begun = said.len()
         // a form that is marked from outside has all that is drawn in it
         while k <= part.end.to_u64() || k < steps.len() && steps[k].visit > part.visit && steps[part.end.to_u64()].kind == STEP_FORM {
             if places[k] != 0 {
                 g.by_tags += if places[k] == latest + 1 { 1 } else { 0 }
                 latest = places[k]
+                said.push((k.to_u32(), false))
             }
             k += 1
         }
         // two marks of one element side by side
         if at > starts[e] && kids[order[at - 1]].2.to_u64() >= n {
-            match seam_of(parts[kids[order[at - 1]].2.to_u64() - n], part, steps, looks, ends, places) {
+            let seam = seam_of(parts[kids[order[at - 1]].2.to_u64() - n], part, steps, looks, ends, places)
+            if seam != SEAM_NONE && begun < said.len() {
+                said[begun].1 = true
+            }
+            match seam {
                 SEAM_IN_LINE => {
                     g.borders += 1
                     if g.bordered.len() == 0 || g.bordered[g.bordered.len() - 1] != page.to_u64() + 1 {

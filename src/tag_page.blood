@@ -20,6 +20,8 @@ pub struct StepLook {
     from_right: bool = false
     /// It has a letter or a figure.
     says: bool = false
+    /// It does not run from left to right.
+    turned: bool = false
     /// It is an accent that is drawn by itself.
     accent: bool = false
 }
@@ -130,10 +132,14 @@ pub struct PageBuild {
     /// What is not read aloud, and whether some text was found at no place and is read last.
     aside: Vec<LeftOut> = []
     loose: bool = false
+    /// A line at the head of the page is read as text.
+    headed: bool = false
     /// The order of reading can be wrong.
     doubtful: bool = false
     /// Text was drawn a second time at its place, and is read once.
     doubled: bool = false
+    /// Lines in the columns of a table stand under it and are no part of it.
+    parted: bool = false
     /// Tables without a head that could be told.
     headless: u64 = 0
     /// Tables whose rows are paragraphs, as each was drawn in one go.
@@ -387,6 +393,7 @@ pub fn PageBuild.margin(mut b: PageBuild, sheet: Sheet, reading: Reading, owner:
         if kind != EDGE_TEXT && text.len() > 0 {
             b.aside.push(LeftOut { text: std.text.from_utf8_lossy(text), number: kind != EDGE_AGAIN, words: kind == EDGE_WORDS })
         }
+        b.headed = b.headed || kind == EDGE_TEXT && owner == OWNER_HEADER
         let to = if kind == EDGE_TEXT { b.add(1, .Paragraph) } else { owner }
         for k in row.first..row.first + row.count {
             b.put_word(sheet, sheet.pieces[reading.order[k].to_u64()].at, to)
@@ -535,6 +542,8 @@ pub fn PageBuild.walk(mut b: PageBuild, d: PageDraft, layer: u64, reading: Readi
     let captioned: Option<u32> = .None
     // the words of a row of heads that stands over the table which comes next
     let heads: Vec<Vec<u32>> = []
+    // blocks that went into the table over them
+    let gone: Vec<bool> = Vec.filled(n, false)
     for i in 0..n + 1 {
         for f in figures {
             if f.0 == i {
@@ -552,6 +561,9 @@ pub fn PageBuild.walk(mut b: PageBuild, d: PageDraft, layer: u64, reading: Readi
         if i == n {
             break
         }
+        if gone[i] {
+            continue
+        }
         let t = blocks.list[i]
         let text = blocks.text.view_of()[t.at..t.at + t.len]
         let first = main && i == 0
@@ -568,7 +580,12 @@ pub fn PageBuild.walk(mut b: PageBuild, d: PageDraft, layer: u64, reading: Readi
         if t.kind == BLOCK_TABLE {
             lists.clear()
             let none: Vec<Vec<u32>> = []
-            b.table(sheet, d.layers[layer].found, t.index, captioned, std.mem.replace(mut heads, none), first, mut flow, main && i + 1 == n)
+            let below = rows_below(sheet, reading, blocks, d.layers[layer].found.tables[t.index], i)
+            for k in below.blocks {
+                gone[k] = true
+            }
+            b.parted = b.parted || below.apart
+            b.table(sheet, d.layers[layer].found, t.index, captioned, std.mem.replace(mut heads, none), below.lines, first, mut flow, main && i + 1 == n)
             captioned = .None
             continue
         }
@@ -909,6 +926,10 @@ pub fn PageBuild.is_bold(b: PageBuild, found: Tables, c: CellText) -> bool {
     all > 0 && bold * 2 > all
 }
 
+priv fn names_year(t: [u8]) -> bool {
+    t.len() == 4 && (t[0] == '1' && t[1] == '9' || t[0] == '2' && t[1] == '0') && is_digit(t[2]) && is_digit(t[3])
+}
+
 /// How many rows at the top and whether the first column are heads: they are bold where the others are not, or words over figures. A first
 /// column of plain words is one of heads only where the corner over it is empty: else its own head says that it is a column like the others.
 @inline(never)
@@ -920,10 +941,12 @@ pub fn PageBuild.heads(b: PageBuild, found: Tables, t: Table, rows: Vec<u64>, co
     let filled: Vec<u64> = []
     let bold: Vec<u64> = []
     let figures: Vec<u64> = []
+    // those that are no year
+    let amounts: Vec<u64> = []
     let side: [u64; 3] = [0, 0, 0]
     let others: [u64; 3] = [0, 0, 0]
     for r in rows {
-        let sums: [u64; 3] = [0, 0, 0]
+        let sums: [u64; 4] = [0, 0, 0, 0]
         for c in cols {
             let cell = t.cells[r * t.cols + c]
             if !cell.present || cell.len == 0 {
@@ -934,7 +957,9 @@ pub fn PageBuild.heads(b: PageBuild, found: Tables, t: Table, rows: Vec<u64>, co
             sums[0] += 1
             sums[1] += if strong { 1 } else { 0 }
             sums[2] += if figure { 1 } else { 0 }
+            sums[3] += if figure && !names_year(found.text.view_of()[cell.at..cell.at + cell.len]) { 1 } else { 0 }
         }
+        amounts.push(sums[3])
         filled.push(sums[0])
         bold.push(sums[1])
         figures.push(sums[2])
@@ -951,7 +976,7 @@ pub fn PageBuild.heads(b: PageBuild, found: Tables, t: Table, rows: Vec<u64>, co
     while over.len() == 0 && head < 3 && head + 1 < n && filled[head] > 0 {
         let strong = bold[head] == filled[head] && below[1] * 2 < below[0]
         // a year over figures is a head as well
-        let words = figures[head] * 2 <= filled[head] && numbers && filled[head] + 1 >= std.num.min(cols.len(), 2)
+        let words = amounts[head] == 0 && figures[head] * 2 <= filled[head] && numbers && filled[head] + 1 >= std.num.min(cols.len(), 2)
         if head == 0 && !(strong || words) || head > 0 && !(strong && bold[head] > 1 || words && figures[head] == 0 && filled[head] > 1) {
             break
         }
@@ -978,6 +1003,15 @@ pub fn PageBuild.heads(b: PageBuild, found: Tables, t: Table, rows: Vec<u64>, co
     }
     let most = side[0] * 3 >= (n - head) * 2 && side[2] * 5 <= side[0]
     // nothing in the first column of any row of heads
+    // `Date:` and what it is
+    let labels: u64 = 0
+    for k in 0..n {
+        let cell = t.cells[rows[k] * t.cols + cols[0]]
+        labels += if cell.present && cell.len > 0 && found.text[cell.at + cell.len - 1] == ':' { 1 } else { 0 }
+    }
+    if over.len() == 0 && cols.len() == 2 && labels * 5 >= n * 3 {
+        return (0, true)
+    }
     let corner = (head > 0 || over.len() > 0 && over[cols[0]].len() == 0) && for k in 0..head {
         if t.cells[rows[k] * t.cols + cols[0]].len > 0 {
             break false
@@ -985,7 +1019,9 @@ pub fn PageBuild.heads(b: PageBuild, found: Tables, t: Table, rows: Vec<u64>, co
     } else {
         true
     }
-    let first = most && others[0] > 0 && (side[1] * 5 >= side[0] * 4 && others[1] * 2 < others[0] || corner)
+    // a word and its amount in each line, as sums have it
+    let sums = head == 0 && over.len() == 0 && cols.len() == 2 && side[0] == n && others[2] * 5 >= others[0] * 4
+    let first = most && others[0] > 0 && (side[1] * 5 >= side[0] * 4 && others[1] * 2 < others[0] || corner || sums)
     (head, first)
 }
 
@@ -1123,7 +1159,7 @@ priv fn row_over(sheet: Sheet, reading: Reading, t: TextBlock, table: Table) -> 
 
 /// Table `index` of those found. `made` is its element when its caption came before it, `over` the words of a row of heads over it.
 @inline(never)
-pub fn PageBuild.table(mut b: PageBuild, sheet: Sheet, found: Tables, index: u64, made: Option<u32>, over: Vec<Vec<u32>>, first: bool, mut flow: PageFlow, last: bool) {
+pub fn PageBuild.table(mut b: PageBuild, sheet: Sheet, found: Tables, index: u64, made: Option<u32>, over: Vec<Vec<u32>>, below: Vec<Vec<Vec<u32>>>, first: bool, mut flow: PageFlow, last: bool) {
     let t = found.tables[index]
     if b.drawn_by_rows(found, t) {
         b.rowed += 1
@@ -1137,6 +1173,14 @@ pub fn PageBuild.table(mut b: PageBuild, sheet: Sheet, found: Tables, index: u64
             }
         }
         b.rows_as_text(found, t)
+        for line in below {
+            let p = b.add(1, .Paragraph)
+            for words in line {
+                for w in words {
+                    b.put_word(sheet, sheet.pieces[w.to_u64()].at, p)
+                }
+            }
+        }
         return
     }
     let rows: Vec<u64> = []
@@ -1183,6 +1227,8 @@ pub fn PageBuild.table(mut b: PageBuild, sheet: Sheet, found: Tables, index: u64
     if again {
         b.aside.push(LeftOut { text: std.text.from_utf8_lossy(title.view_of()).trim(), number: false, words: false })
     }
+    // the head of the page comes behind it then
+    b.loose = b.loose || goes_on && b.headed
     let table = made ?? if goes_on { b.go_on(flow.table, .Table) } else { b.add(1, .Table) }
     if head == 0 && !side && !goes_on && over.len() == 0 {
         b.headless += 1
@@ -1283,6 +1329,20 @@ pub fn PageBuild.table(mut b: PageBuild, sheet: Sheet, found: Tables, index: u64
             }
         }
     }
+    for line in below {
+        let row = b.add(table, .Row)
+        for j in 0..cols.len() {
+            let words = line[cols[j]]
+            let named = side && j == 0 && words.len() > 0
+            let element = b.add(row, if named { .HeadCell } else { .Cell })
+            if named {
+                b.elements[element.to_u64()].node.scope = html.HeadScope.Row
+            }
+            for w in words {
+                b.put_word(sheet, sheet.pieces[w.to_u64()].at, element)
+            }
+        }
+    }
     flow.table = 0
     if last && rows.len() > 0 {
         flow.table = table
@@ -1297,7 +1357,7 @@ pub fn PageBuild.table(mut b: PageBuild, sheet: Sheet, found: Tables, index: u64
 /// Whether the order of reading can be wrong: text comes after some that stands below it in the same column, the order goes to and fro between
 /// two sides that lie beside each other, or one cell has much of the text of the page, as when a page is taken for a table.
 @inline(never)
-pub fn PageBuild.is_doubtful(b: PageBuild) -> bool {
+pub fn PageBuild.is_doubtful(b: PageBuild, known: Vec<Box4>) -> bool {
     let n = b.elements.len()
     let none = StepLook {}
     let own: Vec<StepLook> = Vec.filled(n, none)
@@ -1361,6 +1421,10 @@ pub fn PageBuild.is_doubtful(b: PageBuild) -> bool {
     let level: u64 = 0
     for k in 0..if order.len() <= 60 { order.len() } else { 0 } {
         let p = own[texts[order[k]]].box
+        let (x, y) = middle(p)
+        if known.any({ place => holds_point(place, x, y) }) {
+            continue
+        }
         for j in k + 2..order.len() {
             let q = own[texts[order[j]]].box
             if std.f64.abs(p.y0 - q.y0) < 2.0 && (q.x0 >= p.x1 || p.x0 >= q.x1) {
