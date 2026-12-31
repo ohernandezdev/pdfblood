@@ -22,8 +22,44 @@ class PartialError extends PdfbloodError {
   }
 }
 
+/** @param {number} n @param {string} one @param {string} many */
+const counted = (n, one, many) => `${n} ${n === 1 ? one : many}`
+
+/** `1`, `1 and 2`, `1, 2, 5 and 7 more`. @param {number[]} pages */
+function pagesIn (pages) {
+  const shown = pages.length > 9 ? [...pages.slice(0, 8), `${pages.length - 8} more`] : pages
+  return shown.length > 1 ? `${shown.slice(0, -1).join(', ')} and ${shown.at(-1)}` : `${shown[0]}`
+}
+
+class NeedsReviewError extends PdfbloodError {
+  /** `there`: where nothing was written, and whether an older file is there. @param {any} result @param {{ file: string, older: boolean } | null} [there] */
+  constructor (result, there = null) {
+    const left = result.look.filter((/** @type {any} */ one) => one.kind === 'error')
+    const places = left.reduce((/** @type {number} */ sum, /** @type {any} */ one) => sum + (one.count || one.boxes?.length || 1), 0)
+    const pages = /** @type {number[]} */ ([...new Set(left.map((/** @type {any} */ one) => one.page).filter((/** @type {any} */ page) => page !== null))].sort((a, b) => a - b))
+    const outside = left.some((/** @type {any} */ one) => one.page === null)
+    const where = pages.length === 0 ? '' : ` on page${pages.length === 1 ? '' : 's'} ${pagesIn(pages)}${outside ? ' and beside the pages' : ''}`
+    super(`${counted(places, 'place', 'places')}${where} may still have what was to go, and a person has to look first. So there is no new file${there === null ? '' : `, and nothing was written at '${there.file}'`}${
+      there?.older ? '; the file that is there is an older one and not of this call' : ''}. \`look\` of this error says what it is; \`draft: true\` or \`draftOutput\` gives the file to whoever looks (${[...new Set(left.map((/** @type {any} */ one) => one.text))].slice(0, 3).join('; ')})`, 'needs_review')
+    const { look, marks, notes, notFound } = result
+    // all of it, for of an error that is sent to another thread nothing else is kept
+    Object.defineProperty(this, 'cause', { value: { code: 'needs_review', look, marks, notes, notFound }, enumerable: false, configurable: true, writable: true })
+  }
+
+  get look () { return this.#told.look }
+  get marks () { return this.#told.marks }
+  get notes () { return this.#told.notes }
+  get notFound () { return this.#told.notFound }
+  /** @returns {any} */
+  get #told () { return this.cause }
+
+  toJSON () {
+    return { name: this.name, message: this.message, .../** @type {any} */ (this.cause) }
+  }
+}
+
 // on the prototype, as those of the language are: a name among the fields would be printed twice
-for (const [name, type] of Object.entries({ PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError })) {
+for (const [name, type] of Object.entries({ PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError, NeedsReviewError })) {
   Object.defineProperty(type.prototype, 'name', { value: name, configurable: true, writable: true })
 }
 
@@ -158,4 +194,4 @@ function takenOver (view) {
   }
 }
 
-module.exports = { takenOver, snaked, inOurWords, PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError, parse, isAboutPages, errorOf, errorOfAll, messagesOf, jsonOf, camelled, fromJson, sizeOf, viewOf }
+module.exports = { takenOver, snaked, inOurWords, PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError, NeedsReviewError, parse, isAboutPages, errorOf, errorOfAll, messagesOf, jsonOf, camelled, fromJson, sizeOf, viewOf }

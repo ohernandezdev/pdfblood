@@ -99,7 +99,7 @@ def made(path: pathlib.Path) -> "list[str]":
         list_.write_text("\n".join(texts) + "\n", "utf-8")
 
         def redacted(**options) -> bytes:
-            got = pdfblood.redact(path, **options)
+            got = pdfblood.redact(path, draft=True, **options)
             if got["needs_review"] != any(one["kind"] == "error" for one in got["look"]) or got["needs_review"] == ("data" in got):
                 wrong.append("redact: a review that is needed is not said")
             reviews.append(got["needs_review"])

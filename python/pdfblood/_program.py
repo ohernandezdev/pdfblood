@@ -64,7 +64,8 @@ def find_program() -> str:
 
 def environment(password: Optional[str]) -> Dict[str, str]:
     """The password goes through the environment: the arguments of a process can be read by every user."""
-    env = dict(os.environ)
+    # that somebody waits: else the program would go on, and write its file, after this process has been ended
+    env = {**os.environ, "PDFBLOOD_ATTENDED": "1"}
     env.pop("PDFBLOOD_PASSWORD", None)
     if password:
         env["PDFBLOOD_PASSWORD"] = password
@@ -133,10 +134,12 @@ class Told:
     """What a program says on standard output, none of it lost when an exception comes from outside, such as that of Ctrl+C.
 
     It is read straight into memory that is there already: what has come is in it, whether or not the next line of Python is reached.
-    The end is where the zeros begin, which JSON does not have."""
+    The end is where the zeros begin, which JSON does not have. A PDF does, but when one comes this way no file was made, and nothing has to be known
+    after an exception."""
 
     def __init__(self) -> None:
         self._memory = bytearray(65536)
+        self._pdf: Optional[bytes] = None
 
     def read(self, pipe: IO[bytes]) -> None:
         """Reads until nobody can write any more."""
@@ -148,11 +151,15 @@ class Told:
                 self._memory.extend(bytes(65536))
                 continue
             with memoryview(self._memory) as whole, whole[start:] as room:
-                if not raw.readinto(room):
-                    return
+                count = raw.readinto(room)
+            if not count:
+                return
+            if self._memory.startswith(b"%PDF-"):
+                self._pdf = bytes(self._memory[: start + count]) + raw.readall()
+                return
 
     def text(self) -> bytes:
-        return bytes(self._memory).partition(b"\0")[0]
+        return bytes(self._memory).partition(b"\0")[0] if self._pdf is None else self._pdf
 
 
 class _Process(subprocess.Popen):  # type: ignore[type-arg]

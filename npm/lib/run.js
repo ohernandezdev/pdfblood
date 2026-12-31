@@ -167,7 +167,9 @@ module.exports = (node) => {
     /** @param {string[]} args @param {Uint8Array | null} input @param {string | undefined} password @param {string | null} fonts @param {Uint8Array | null} secret @param {Uint8Array[]} before */
     start (args, input, password, fonts, secret, before) {
       // The password goes through the environment: the arguments of a process can be read by every user. That of the command is not ours.
-      const env = { ...process.env }
+      // that somebody waits: else it would go on, and write its file, after this process has been ended
+      /** @type {Record<string, string | undefined>} */
+      const env = { ...process.env, PDFBLOOD_ATTENDED: '1' }
       // Windows takes a name in small letters for the same one
       for (const name of Object.keys(env)) if (name.toUpperCase() === 'PDFBLOOD_PASSWORD') delete env[name]
       if (password) {
@@ -601,12 +603,16 @@ module.exports = (node) => {
   // ---- What there is to say ----
 
   /** Passes messages on; what is missing is never passed over in silence.
-   * @param {Message[]} fresh those that were not said yet @param {Message[]} all @param {Pick<RunOptions, 'strict' | 'onWarning'>} options */
-  function tell (fresh, all, { strict, onWarning }) {
+   * @param {Message[]} fresh those that were not said yet @param {Message[]} all @param {Pick<RunOptions, 'strict' | 'onWarning'>} options
+   * @param {string[]} [loud] what is said without a listener too, though nothing is missing */
+  function tell (fresh, all, { strict, onWarning }, loud = []) {
     for (const message of fresh) {
       if (onWarning) onWarning(message)
       else if (message.partial && !strict) process.emitWarning(message.text, { type: 'PdfbloodWarning', code: message.code ?? 'partial' })
     }
+    // one for each call
+    const quiet = onWarning ? [] : fresh.filter((m) => !m.partial && loud.includes(m.text)).map((m) => m.text)
+    if (quiet.length > 0) process.emitWarning(quiet.join('; '), { type: 'PdfbloodWarning', code: 'redact' })
     const missing = all.filter((m) => m.partial)
     if (strict && missing.length > 0) throw new PartialError(missing)
   }

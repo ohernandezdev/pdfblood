@@ -6,7 +6,7 @@ import json
 import re
 import sys
 import warnings
-from typing import Any, List, NamedTuple, Optional, Type, Union
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Type, Union
 
 
 class PdfbloodError(Exception):
@@ -38,6 +38,42 @@ class UsageError(PdfbloodError, ValueError):
 
 class OutputExistsError(PdfbloodError, FileExistsError):
     """There is a file already where the output is to go; `overwrite=True` replaces it."""
+
+
+class NeedsReviewError(PdfbloodError):
+    """`redact` has made no file, since something may be left in it and a person has to look first. `code` is `needs_review`.
+
+    `look` says at what, on which page and where; `marks`, `notes` and `not_found` are those of the result that there is not. Nothing of the paper is
+    in it. `draft=True` or `draft_output` give the file to whoever looks."""
+
+    def __init__(self, message: str, look: Sequence[Any] = (), marks: int = 0, notes: Sequence[str] = (), not_found: Sequence[int] = ()) -> None:
+        super().__init__(message, "needs_review")
+        self.look = list(look)
+        self.marks = marks
+        self.notes = list(notes)
+        self.not_found = list(not_found)
+
+    def __reduce__(self) -> Any:
+        return type(self), (self.message, self.look, self.marks, self.notes, self.not_found)
+
+
+def needs_review(result: Mapping[str, Any], path: Optional[str], older: bool) -> NeedsReviewError:
+    """The exception for a result in which something may be left. `path` is where nothing was written; `older` says that a file is there."""
+    left = [one for one in result["look"] if one["kind"] == "error"]
+    places = sum(one.get("count") or len(one.get("boxes", ())) or 1 for one in left)
+    pages = sorted({one["page"] for one in left if one["page"] is not None})
+    shown = [str(page) for page in pages[:9]] if len(pages) < 10 else [*map(str, pages[:8]), f"{len(pages) - 8} more"]
+    where = ""
+    if shown:
+        where = f" on page{'' if len(pages) == 1 else 's'} " + (", ".join(shown[:-1]) + " and " + shown[-1] if len(shown) > 1 else shown[0])
+        where += " and beside the pages" if any(one["page"] is None for one in left) else ""
+    there = "" if path is None else f", and nothing was written at '{path}'" + ("; the file that is there is an older one and not of this call" if older else "")
+    reasons = "; ".join(list(dict.fromkeys(one["text"] for one in left))[:3])
+    return NeedsReviewError(
+        f"{places} place{'' if places == 1 else 's'}{where} may still have what was to go, and a person has to look first. So there is no new file{there}. "
+        f"`look` of this exception says what it is; `draft=True` or `draft_output` gives the file to whoever looks ({reasons})",
+        result["look"], result["marks"], result["notes"], result["not_found"],
+    )  # fmt: skip
 
 
 class PdfbloodWarning(UserWarning):
@@ -151,12 +187,18 @@ def error_of_all(messages: List[Message], status: int) -> PdfbloodError:
     return error_of(errors[0].code, "; ".join(m.text for m in errors))
 
 
-def warn(message: Message) -> None:
-    """A Python warning that names the line of the caller, not one of this package."""
+def warn(message: Message, each_time: bool = False) -> None:
+    """A Python warning that names the line of the caller, not one of this package. Python shows a warning once for each line of code; with `each_time`
+    it is shown for each call, as for many papers in a loop."""
     level = 1
     frame = sys._getframe()
     inside = __name__.rpartition(".")[0]
     while frame.f_back is not None and frame.f_globals.get("__name__", "").rpartition(".")[0] == inside:
         frame = frame.f_back
         level += 1
-    warnings.warn(message.text, PartialWarning if message.kind == "error" else PdfbloodWarning, stacklevel=level)
+    kind = PartialWarning if message.kind == "error" else PdfbloodWarning
+    if each_time:
+        seen: Dict[Any, Any] = {}
+        warnings.warn_explicit(message.text, kind, frame.f_code.co_filename, frame.f_lineno, frame.f_globals.get("__name__", "__main__"), seen)
+    else:
+        warnings.warn(message.text, kind, stacklevel=level)

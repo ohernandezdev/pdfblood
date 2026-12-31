@@ -1,7 +1,8 @@
 // New files from old ones: merge, split, rotate, select pages, take out images, read and fill forms, compress, encrypt, decrypt; from HTML; and `read`.
 // Each function is one run of the program. A source is never changed.
 'use strict'
-const { PdfbloodError, UsageError, errorOfAll, messagesOf, fromJson, snaked, inOurWords } = require('./messages.js')
+const { PdfbloodError, UsageError, NeedsReviewError, errorOfAll, messagesOf, fromJson, snaked, inOurWords } = require('./messages.js')
+const { checked } = require('./options.js')
 const { waitsForScripts } = require('./scripts.js')
 
 const FINISH_FIRST = 'the page has scripts and almost nothing else, and scripts are not run: what they would show is missing. Finish the HTML first, ' +
@@ -133,7 +134,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
       }
       if (this.explain !== null) for (const one of done.said) one.text = this.explain(one.text)
       // 6: something is missing, and the messages say what
-      if ((done.status !== 0 && done.status !== 6) || done.out.length === 0) throw errorOfAll(this.reasons ? withReasons(done.said) : done.said, done.status, done.signal)
+      if ((done.status !== 0 && done.status !== 6) || done.out.length === 0) throw errorOfAll(this.reasons ? withReasons(done.said) : args[0] === 'redact' ? lastReason(done.said) : done.said, done.status, done.signal)
       return { out: done.out, errors: done.errors, status: done.status, messages: messagesOf(done.said, done.status, lost) }
     }
   }
@@ -152,10 +153,13 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
     throw new TypeError(`${what} is given as bytes, or as text`)
   }
 
+  /** Why `redact` made no file is said last; before that stands what it had found by then. @param {import('./messages').Said[]} said */
+  const lastReason = (said) => said.filter((m) => m.kind === 'error').slice(-1)
+
   /** @param {unknown} value */
   const isPath = (value) => typeof value === 'string' || value instanceof URL
 
-  /** @template T @param {RunOptions} options @param {unknown[]} sources @param {(call: Call) => Promise<{ value: T, messages: import('./index').Message[] }>} work */
+  /** @template T @param {RunOptions} options @param {unknown[]} sources @param {(call: Call) => Promise<{ value: T, messages: import('./index').Message[], loud?: string[] }>} work */
   async function calling (options, sources, work) {
     const { signal } = options
     signal?.throwIfAborted()
@@ -170,7 +174,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
       await call.over()
     }
     signal?.throwIfAborted()
-    tell(done.messages, done.messages, options)
+    tell(done.messages, done.messages, options, done.loud)
     return done.value
   }
 
@@ -306,15 +310,19 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
     })
   }
 
+  /** @typedef {{ data: any, report: any, status: number, messages: import('./index').Message[] }} Made */
+
   /** compress, encrypt or decrypt: the bytes, or null for a file that has its place, and what the program tells of it. When the call fails or is
    * given up, no matter when, there is no new file where there was none before.
    * @param {string} command @param {Source} source @param {RunOptions & Output} options without passwords @param {[words: unknown, what: string, option: string, isNew: boolean][]} passwords
-   * @param {string[]} args @param {{ lists?: Lists }} [more]
-   * @returns {Promise<{ data: any, report: any, status: number, messages: import('./index').Message[] }>} */
-  async function anew (command, source, options, passwords, args, { lists = [] } = {}) {
+   * @param {string[]} args
+   * @param {{ lists?: Lists, draft?: string | null, judge?: (made: Made) => any }} [more] `draft`: where a file goes that a person has to look at first, `-` for
+   * bytes; `judge` gives what comes of the call, or ends it, before anything is told @returns {Promise<any>} */
+  async function anew (command, source, options, passwords, args, { lists = [], draft = null, judge = (made) => ({ value: made }) } = {}) {
     const { output, overwrite } = options
     const file = output === undefined ? null : pathOf(output, 'output')
     const full = file === null ? null : path.resolve(file)
+    const aside = draft === null || draft === '-' ? null : path.resolve(draft)
     const secret = linesOf === null ? null : linesOf(passwords.map(([words, what, , isNew]) => [words, what, isNew]))
     const names = passwords.filter(([words]) => words !== undefined && words !== '').flatMap(([, , option]) => [option, '-'])
     const dry = args.includes('--dry-run')
@@ -322,7 +330,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
     let report = null
     const told = (/** @type {Uint8Array | null} */ text) => {
       // one line, and whole only with its end
-      if (text === null || text.at(-1) !== 10) return
+      if (text === null || text[0] !== 123 || text.at(-1) !== 10) return
       try {
         report = fromJson(textOf(text))
       } catch { /* said below, unless something else is wrong */ }
@@ -335,17 +343,16 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
         const given = []
         for (const [option, data, name] of lists) given.push(option, await call.list(data, name))
         const all = [command, await call.source(), ...given, ...names, ...args, '--json']
-        if (full === null && !dry) {
-          // the PDF takes standard output for itself, and what the program tells is a line beside its messages
-          const { out, errors, status, messages } = await call.run([...all, '-o', '-'])
-          return { value: { data: out, report: fromJson(errors.split('\n').findLast((line) => line.startsWith('{')) ?? ''), status, messages }, messages }
-        }
-        const { out, status, messages } = await call.run([...all, ...(full === null ? [] : ['-o', full]), ...(overwrite ? ['--force'] : [])], { writes: full !== null, told })
-        report ??= fromJson(textOf(out))
-        return { value: { data: /** @type {any} */ (null), report, status, messages }, messages }
+        const to = dry ? [] : ['-o', full ?? '-', ...(aside !== null ? ['--draft', aside] : full !== null && draft !== null ? ['--draft', '-'] : [])]
+        const { out, errors, status, messages } = await call.run([...all, ...to, ...(overwrite ? ['--force'] : [])], { writes: full !== null || aside !== null, told })
+        // a PDF takes standard output for itself, and what the program tells is a line beside its messages
+        const data = out[0] === 123 ? null : out
+        report ??= fromJson(data === null ? textOf(out) : errors.split('\n').findLast((line) => line.startsWith('{')) ?? '')
+        return { messages, .../** @type {{ value: any, loud?: string[] }} */ (await judge({ data, report, status, messages })) }
       })
     } catch (error) {
-      if (full !== null && report !== null) await takeBack(full, report)
+      const made = report?.draft ? aside : full
+      if (made !== null && report !== null) await takeBack(made, report)
       throw error
     } finally {
       secret?.fill(0)
@@ -406,6 +413,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
 
   /** @param {Source} source @param {any} [options] @returns {Promise<any>} */
   async function pii (source, options = {}) {
+    checked('pii', options)
     const { args, lists } = searchOf(options)
     if (options.show) args.push('--show')
     if (options.pages !== undefined) args.push('--pages', pagesOf(options.pages))
@@ -422,12 +430,20 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
 
   /** @param {Source} source @param {any} options @returns {Promise<any>} */
   async function redact (source, options) {
-    const { profile, types, sure, unexplained, texts, finds, everywhere, areas, underBoxes, mark, keepLast, keepPlaces, dryRun, ...rest } = options ?? {}
-    if (dryRun && rest.output !== undefined) throw new UsageError('dryRun writes nothing: leave out output', 'usage')
+    checked('redact', options)
+    const { profile, types, sure, unexplained, texts, finds, everywhere, areas, underBoxes, mark, keepLast, keepPlaces, dryRun, draft, draftOutput, ...rest } = options ?? {}
+    if (dryRun && (rest.output !== undefined || draftOutput !== undefined || draft)) throw new UsageError('dryRun writes nothing: leave out output, draft and draftOutput', 'usage')
+    if (draft && draftOutput !== undefined) throw new UsageError('draft gives the bytes back, and draftOutput writes them: take one of them', 'usage')
+    if (finds?.findings.length === 0 && texts === undefined && !areas && !underBoxes && profile === undefined && types === undefined && !unexplained) {
+      throw new UsageError('finds has no findings, so there is nothing to remove: the paper would come out as it is', 'usage')
+    }
     const { args, lists, at } = searchOf({ profile, types, sure, unexplained, texts })
     if (finds !== undefined) lists.push(['--from', bytesFrom(JSON.stringify(snaked(finds))), 'finds.json'])
     if (everywhere) args.push('--everywhere')
-    for (const { page, box } of areas ?? []) {
+    for (const area of areas ?? []) {
+      checked('an area', area)
+      const { page, box } = area
+      if (page === undefined || box === undefined) throw new TypeError('an area has a page and a box')
       const sides = [...box]
       if (sides.length !== 4 || !sides.every(Number.isFinite)) throw new UsageError('the box of an area is [x0, top, x1, bottom]', 'usage')
       args.push('--area', `${pagesOf(page)}:${sides.join()}`)
@@ -437,23 +453,38 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
     if (keepLast !== undefined) args.push('--keep-last', String(keepLast))
     if (keepPlaces) args.push('--keep-places')
     if (dryRun) args.push('--dry-run')
-    const { data, report: { input, output, outputMark, replaced, look, ...report }, status, messages } = await anew('redact', source, rest, [], args, { lists })
-    // What a person has to look at stands in the result, and with it the file has another name: who takes it without a look gets nothing
-    const missing = messages.filter((m) => m.partial)
-    // the status is the judge, whatever is explained
-    report.needsReview = status !== 0 || missing.length > 0
-    report.notes = report.notes.map(inOurWords)
-    report.look = look.map((/** @type {any} */ one) => ({
-      ...one,
-      text: inOurWords(one.text),
-      ...(one.words && { words: one.words.map((/** @type {any} */ word) => ({ text: word.text, from: at(word.text, word.from), to: at(word.text, word.to) })) })
-    }))
-    // what the program said and has no entry for: no review without its reason
-    for (const { code, text } of missing) if (!report.look.some((/** @type {any} */ one) => one.text === text)) report.look.push({ why: 'other', kind: 'error', code, page: null, in: 'file', text })
-    if (dryRun) return report
-    if (data !== null) report[report.needsReview ? 'draft' : 'data'] = data
-    else report[report.needsReview ? 'draftPath' : 'path'] = pathOf(rest.output, 'output')
-    return report
+    const file = rest.output === undefined ? null : pathOf(rest.output, 'output')
+    const aside = draftOutput === undefined ? null : pathOf(draftOutput, 'draftOutput')
+    return await anew('redact', source, rest, [], args, {
+      lists,
+      // with `strict` there is no draft either
+      draft: dryRun ? null : aside !== null && !rest.strict ? aside : '-',
+      async judge ({ data, report: { input, output, outputMark, replaced, draft: isDraft, look, ...report }, status, messages }) {
+        const missing = messages.filter((m) => m.partial)
+        // the status is the judge, whatever is explained
+        report.needsReview = status !== 0 || missing.length > 0
+        report.notes = report.notes.map(inOurWords)
+        report.look = look.map((/** @type {any} */ one) => ({
+          ...one,
+          text: inOurWords(one.text),
+          ...(one.words && { words: one.words.map((/** @type {any} */ word) => ({ text: word.text, from: at(word.text, word.from), to: at(word.text, word.to) })) })
+        }))
+        // what the program said and has no entry for: no review without its reason
+        for (const { code, text } of missing) if (!report.look.some((/** @type {any} */ one) => one.text === text)) report.look.push({ why: 'other', kind: 'error', code, page: null, in: 'file', text })
+        // of a text with several names one can be missing by itself, and then the text is there
+        const nowhere = report.look.filter((/** @type {any} */ one) => one.why === 'missing' && (texts === undefined || !one.text.includes('that pii was given')))
+        report.notFound = [...new Set(nowhere.flatMap((/** @type {any} */ one) => one.names ? [] : one.texts ?? []))].sort((a, b) => a - b)
+        if (report.needsReview && !dryRun && (rest.strict || !(draft || aside !== null))) {
+          throw new NeedsReviewError(report, file === null ? null : { file, older: await fs.promises.lstat(path.resolve(file)).then(() => true, () => false) })
+        }
+        // only the finished file is searched, so without one nobody knows whether something would be left
+        if (dryRun) delete report.needsReview
+        else if (report.needsReview) Object.assign(report, aside === null ? { draft: data } : { draftPath: aside })
+        else Object.assign(report, file === null ? { data } : { path: file })
+        // such as texts that are nowhere, or a file that has no password any more: said to whoever does not listen, too
+        return { value: report, loud: report.look.filter((/** @type {any} */ one) => one.kind === 'warning').map((/** @type {any} */ one) => one.text) }
+      }
+    })
   }
 
   /** @param {string} what */

@@ -14,5 +14,5 @@ const resolve = (name) => module.createRequire(path.join(here, 'x.js')).resolve(
 
 export const {
   open, read, merge, rotate, selectPages, split, extractImages, compress, encrypt, decrypt, pii, redact, readForm, fillForm, fromHtml, findProgram, setConcurrency,
-  PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError
+  PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError, NeedsReviewError
 } = core({ childProcess, fs, os, path, url, here, resolve })

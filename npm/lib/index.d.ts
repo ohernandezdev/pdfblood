@@ -772,30 +772,54 @@ export interface Redaction {
   /** What lay under something opaque. */
   covers: { page: number, box: Box, letters: number, picture: boolean, colour?: 'paper' | 'ground' }[]
   notes: string[]
+  /** The numbers of the texts that were found nowhere, from 1. */
+  notFound: number[]
+  look: Look[]
 }
 
 /** Nothing of what was asked for was found in the new file. */
 export interface Redacted extends Redaction {
   needsReview: false
-  look: Look[]
 }
 
-/** The new file was written, and a person has to look at it first. So it is no `data` and no `path`, but a `draft`. */
+/** A person has to look at the new file first. */
 export interface RedactedDraft extends Redaction {
   needsReview: true
   look: [Look, ...Look[]]
 }
 
 /** `bytes`: the size of the new file. */
-export type RedactedData = (Redacted & { bytes: number, data: Bytes, draft?: undefined }) | (RedactedDraft & { bytes: number, draft: Bytes, data?: undefined })
-export type RedactedFile = (Redacted & { bytes: number, path: string, draftPath?: undefined }) | (RedactedDraft & { bytes: number, draftPath: string, path?: undefined })
+export type RedactedData = Redacted & { bytes: number, data: Bytes, draft?: undefined, draftPath?: undefined }
+export type RedactedFile = Redacted & { bytes: number, path: string, draft?: undefined, draftPath?: undefined }
+export type DraftData = RedactedDraft & { bytes: number, draft: Bytes, data?: undefined, path?: undefined }
+export type DraftFile = RedactedDraft & { bytes: number, draftPath: string, data?: undefined, path?: undefined }
 
-/** A PDF without the texts, areas and personal data that are named: the text itself goes, not only its look. The new file is read again and searched before
- * it is given back; if anything still stands there it is refused, and there is no file. Look at `needsReview`: when it is `true` the file is in
- * `draft`, or at `draftPath`, and `look` says at what a person has to look. */
-export function redact(source: Source, options: RedactOptions & ToFile & { dryRun?: false | undefined }): Promise<RedactedFile>
-export function redact(source: Source, options: RedactOptions & ToBytes & { dryRun: true }): Promise<Redacted | RedactedDraft>
-export function redact(source: Source, options: RedactOptions & ToBytes & { dryRun?: false | undefined }): Promise<RedactedData>
+/** Without one of these a file that a person has to look at first is a `NeedsReviewError`. */
+export interface NoDraft {
+  draft?: false | undefined
+  draftOutput?: undefined
+}
+export interface DraftBack {
+  /** `true`: when a person has to look first, the call does not fail, and the bytes come back as `draft`. */
+  draft: boolean
+  draftOutput?: undefined
+}
+export interface DraftAside {
+  /** When a person has to look first, the call does not fail, and the file goes to this path: another one than `output`, best in a folder for drafts. */
+  draftOutput: string | URL
+  draft?: false | undefined
+}
+
+/** A PDF without the texts, areas and personal data that are named: the text itself goes, not only its look. The new file is read again and searched
+ * before it is given back. When something may be left and a person has to look first, the call is rejected with a `NeedsReviewError`, nothing is written,
+ * and `look` of the error says at what; `draft` or `draftOutput` ask for the file all the same, and then `needsReview` is `true` in the result. */
+export function redact(source: Source, options: RedactOptions & ToBytes & { dryRun: true, draft?: false | undefined, draftOutput?: undefined }): Promise<Redaction>
+export function redact(source: Source, options: RedactOptions & ToFile & NoDraft & { dryRun?: false | undefined }): Promise<RedactedFile>
+export function redact(source: Source, options: RedactOptions & ToFile & DraftBack & { dryRun?: false | undefined }): Promise<RedactedFile | DraftData>
+export function redact(source: Source, options: RedactOptions & ToFile & DraftAside & { dryRun?: false | undefined }): Promise<RedactedFile | DraftFile>
+export function redact(source: Source, options: RedactOptions & ToBytes & NoDraft & { dryRun?: false | undefined }): Promise<RedactedData>
+export function redact(source: Source, options: RedactOptions & ToBytes & DraftBack & { dryRun?: false | undefined }): Promise<RedactedData | DraftData>
+export function redact(source: Source, options: RedactOptions & DraftAside & { output?: undefined, overwrite?: boolean | undefined, dryRun?: false | undefined }): Promise<RedactedData | DraftFile>
 
 /** The fields of a form with their values and what they take. */
 export function readForm(source: Source, options?: RunOptions): Promise<Form>
@@ -879,6 +903,8 @@ export type ErrorCode =
   | 'closed'
   /** A `PartialError` whose messages have no code. */
   | 'partial'
+  /** `NeedsReviewError` */
+  | 'needs_review'
   /** A fault of pdfblood itself. */
   | 'internal_error'
 
@@ -898,6 +924,17 @@ export class UsageError extends PdfbloodError {}
 
 /** There is a file already where the output is to go; `overwrite: true` replaces it. */
 export class OutputExistsError extends PdfbloodError {}
+
+/** `redact` has made no file, since something may be left in it and a person has to look first. It holds nothing of the paper. Of what is sent to another
+ * thread or cloned, `cause` keeps all this in Node.js. */
+export class NeedsReviewError extends PdfbloodError {
+  readonly look: [Look, ...Look[]]
+  readonly marks: number
+  readonly notes: string[]
+  /** The numbers of the texts that were found nowhere, from 1. */
+  readonly notFound: number[]
+  readonly cause: { code: 'needs_review', look: [Look, ...Look[]], marks: number, notes: string[], notFound: number[] }
+}
 
 /** Something is missing, and `strict` was asked for. */
 export class PartialError extends PdfbloodError {

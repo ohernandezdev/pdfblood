@@ -12,8 +12,8 @@ import re
 import sys
 
 EXPORTS = """open, read, merge, rotate, selectPages, split, extractImages, compress, encrypt, decrypt, pii, redact, readForm, fillForm, fromHtml, findProgram, setConcurrency,
-  PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError"""
-MODULES = ["messages.js", "scripts.js", "document.js", "edit.js", "wasm/run.js", "wasm/core.js"]
+  PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError, NeedsReviewError"""
+MODULES = ["messages.js", "options.js", "scripts.js", "document.js", "edit.js", "wasm/run.js", "wasm/core.js"]
 HOST = ["env.pdfblood_host_given", "env.pdfblood_host_read", "env.pdfblood_host_size", "env.pdfblood_host_write"]
 # what scripts/wasm.sh asks the linker for
 STACK = 4 << 20

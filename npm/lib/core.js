@@ -1,7 +1,7 @@
 // The library itself. index.js and index.mjs hand it the modules of Node.js, so that it is the same one for `require` and
 // `import`, with the same classes, and so that a bundle of either kind works.
 'use strict'
-const { PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError } = require('./messages.js')
+const { PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError, NeedsReviewError } = require('./messages.js')
 
 /** @typedef {{
  *   childProcess: typeof import('node:child_process'), fs: typeof import('node:fs'), os: typeof import('node:os'),
@@ -22,7 +22,7 @@ function make (node) {
   const { findProgram, setConcurrency } = runs
   return {
     open, read, merge, rotate, selectPages, split, extractImages, compress, encrypt, decrypt, pii, redact, readForm, fillForm, fromHtml, findProgram, setConcurrency,
-    PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError
+    PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError, NeedsReviewError
   }
 }
 

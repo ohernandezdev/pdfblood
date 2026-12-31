@@ -331,7 +331,7 @@ Ms. [REDACTED] has a cough. [REDACTED] will call.
 - **Look at every page before you send it.** Pictures and scans are not read, and no program knows what else tells who is meant. `pii` names pages to look at first: 27 of the 39 on which it had missed something, so a page that is not named can still hold something. Exit status 6 says that there is something to look at; 0 does not say that nothing is left.
   It does not make a file meet a law.
 
-**In Python, Node.js and the browser** the same two are functions, such as `redact('chart.pdf', { texts: ['Jane Roe'] })`. A file that a person has to look at first comes back as a draft, so that nobody takes it for a finished one.
+**In Python, Node.js and the browser** the same two are functions, such as `redact('chart.pdf', { texts: ['Jane Roe'] })`. When something may be left and a person has to look first, the call fails and nothing is written, unless you ask for a draft.
 In the browser the file never leaves the device: [Node.js and browsers](docs/node.md#personal-data), [Python](docs/python.md#personal-data).
 
 Everything happens on your computer. [What is found, what goes, and what cannot be done](docs/reference.md#redact)

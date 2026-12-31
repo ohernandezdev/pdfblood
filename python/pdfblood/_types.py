@@ -346,7 +346,8 @@ class Look(_Look, _Where, total=False):
 
 
 class Redaction(TypedDict):
-    """What `redact` did. When `needs_review` is true a person has to look at the new file first, and `look` says at what."""
+    """What `redact` tells. `look` says at what a person has to look, and `not_found` has the numbers of the texts that were found nowhere, from 1.
+    This is all for `dry_run`: whether something would be left is known only of a finished file, which has `needs_review` beside it."""
 
     pages: int
     marks: int
@@ -354,23 +355,39 @@ class Redaction(TypedDict):
     types: Dict[str, int]
     covers: List[Dict[str, Any]]
     notes: List[str]
-    needs_review: bool
     look: List[Look]
+    not_found: List[int]
 
 
-class RedactedData(Redaction, total=False):
-    """`bytes` is the size of the new file. It is in `data`, or in `draft` when `needs_review` is true: who takes `data` without a look gets a `KeyError` then."""
+class RedactedData(Redaction):
+    """The new file is in `data`, and `bytes` is its size."""
 
+    needs_review: bool
     bytes: int
     data: "builtins.bytes"
+
+
+class RedactedFile(Redaction):
+    """The new file is at `output`, and `bytes` is its size."""
+
+    needs_review: bool
+    bytes: int
+    output: Path
+
+
+class DraftData(Redaction):
+    """A file that a person has to look at first, as `draft=True` asks for it: `needs_review` is true."""
+
+    needs_review: bool
+    bytes: int
     draft: "builtins.bytes"
 
 
-class RedactedFile(Redaction, total=False):
-    """`bytes` is the size of the new file. Its path is in `output`, or in `draft_output` when `needs_review` is true."""
+class DraftFile(Redaction):
+    """The same, at the path that `draft_output` gave."""
 
+    needs_review: bool
     bytes: int
-    output: Path
     draft_output: Path
 
 

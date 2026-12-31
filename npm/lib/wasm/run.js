@@ -396,6 +396,9 @@ module.exports = (place) => {
         for (const [name, data] of files.held) if (name.startsWith(inside)) given.push([`/fonts/${name.slice(inside.length)}`, data])
       }
       const answers = await inTurn(async () => {
+        // many calls can be asked for at once: others get their turn between them too
+        await take(undefined)
+        if (this.stopped) throw new PdfbloodError('stopped', 'closed')
         const limit = limitOf(given, this.most)
         const engine = await engineFor(module, limit)
         if (this.stopped) throw new PdfbloodError('stopped', 'closed')
@@ -489,12 +492,16 @@ module.exports = (place) => {
   const memory = ({ maxMemory }) => maxMemory === undefined ? [] : ['--max-memory', String(maxMemory)]
 
   /** Passes messages on; what is missing is never passed over in silence.
-   * @param {Message[]} fresh those that were not said yet @param {Message[]} all @param {Pick<RunOptions, 'strict' | 'onWarning'>} options */
-  function tell (fresh, all, { strict, onWarning }) {
+   * @param {Message[]} fresh those that were not said yet @param {Message[]} all @param {Pick<RunOptions, 'strict' | 'onWarning'>} options
+   * @param {string[]} [loud] what is said without a listener too, though nothing is missing */
+  function tell (fresh, all, { strict, onWarning }, loud = []) {
     for (const message of fresh) {
       if (onWarning) onWarning(message)
       else if (message.partial && !strict) console.warn(`pdfblood: ${message.text}`)
     }
+    // one for each call
+    const quiet = onWarning ? [] : fresh.filter((m) => !m.partial && loud.includes(m.text)).map((m) => m.text)
+    if (quiet.length > 0) console.warn(`pdfblood: ${quiet.join('; ')}`)
     const missing = all.filter((m) => m.partial)
     if (strict && missing.length > 0) throw new PartialError(missing)
   }

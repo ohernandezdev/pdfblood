@@ -111,7 +111,7 @@ async function personal (file) {
     }
     for (const [options, words] of remove) {
       const want = spawnSync(pdfblood.findProgram(), ['redact', file, ...words, '-o', '-'], { env, maxBuffer: 1 << 30 })
-      const got = await run((more) => lib.redact(source, { ...options, ...more }))
+      const got = await run((more) => lib.redact(source, { ...options, ...more, draft: true }))
       if (got.messages.some((m) => / --[a-z]/.test(m.text.replace(/"[^"]*"/g, '')))) wrong.push(`${name}: ${got.messages.map((m) => m.text)}`)
       check(`redact ${words}`, got, want, ({ data, draft, ...value }, out, status) => {
         const { bytes, ...told } = value

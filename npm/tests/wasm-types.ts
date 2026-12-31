@@ -12,7 +12,7 @@ export async function browser (file: File): Promise<void> {
   for (const image of await extractImages(made)) image.data?.byteLength.toFixed()
   const small: Bytes = (await compress(made, { for: 'screen' })).data
   const clean = await redact(await file.arrayBuffer(), { texts: ['Jane Roe'] })
-  void [small, clean.needsReview ? clean.look : new Blob([clean.data]), (await pii(made)).findings, await open(await file.arrayBuffer(), { transfer: true })]
+  void [small, new Blob([clean.data]), (await pii(made)).findings, await open(await file.arrayBuffer(), { transfer: true })]
   // @ts-expect-error there are no files here
   await open('a.pdf')
   // @ts-expect-error a page has no such setting

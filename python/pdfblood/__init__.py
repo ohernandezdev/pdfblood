@@ -14,9 +14,9 @@ file can cost an exception, never the program that asked. What could not be read
 
 from ._document import PDF, Page, Pages, Source, open
 from ._edit import compress, decrypt, encrypt, extract_images, fill_form, from_html, merge, pii, read_form, redact, rotate, select_pages, split
-from ._messages import Message, OutputExistsError, PartialWarning, PasswordError, PdfbloodError, PdfbloodWarning, UsageError
+from ._messages import Message, NeedsReviewError, OutputExistsError, PartialWarning, PasswordError, PdfbloodError, PdfbloodWarning, UsageError
 from ._program import find_program
-from ._types import BytesByKind, Char, Compressed, CompressedData, CompressedFile, Doubt, Field, FieldPlace, Finding, Form, ImageData, ImageFile, ImagePlace, Info, Inspection, LargeImage, LessDetail, Link, Links, Look, OcrArea, PageInfo, PageInspection, PartData, PartFile, PersonalData, Problem, RedactedData, RedactedFile, Redaction, Table, TableSettings, Unexplained, Word
+from ._types import BytesByKind, Char, Compressed, CompressedData, CompressedFile, Doubt, DraftData, DraftFile, Field, FieldPlace, Finding, Form, ImageData, ImageFile, ImagePlace, Info, Inspection, LargeImage, LessDetail, Link, Links, Look, OcrArea, PageInfo, PageInspection, PartData, PartFile, PersonalData, Problem, RedactedData, RedactedFile, Redaction, Table, TableSettings, Unexplained, Word
 
 __version__ = "0.7.0"
 
@@ -28,6 +28,8 @@ __all__ = [
     "CompressedData",
     "CompressedFile",
     "Doubt",
+    "DraftData",
+    "DraftFile",
     "Field",
     "FieldPlace",
     "Finding",
@@ -43,6 +45,7 @@ __all__ = [
     "Links",
     "Look",
     "Message",
+    "NeedsReviewError",
     "OcrArea",
     "OutputExistsError",
     "Page",

@@ -103,15 +103,15 @@ export const CALLS = {
     const options = { onWarning: (m) => { said.push([m.partial, m.code, m.text]) } }
     const out = []
     for (const [name, data] of Object.entries(files).filter(([name]) => name.endsWith('.pdf'))) {
-      const calls = [() => lib.pii(data, { sure: 'low', show: true, ...options }), () => lib.pii(data, { texts: ['Cable', 'Ann Members'], unexplained: true, ...options }), () => lib.redact(data, { texts: ['Cable', 'Ann Members'], mark: 'label', ...options }),
-        () => lib.redact(data, { profile: 'all', sure: 'low', underBoxes: true, ...options }), () => lib.redact(data, { areas: [{ page: 1, box: [0, 0, 300, 200] }], dryRun: true, ...options })]
+      const calls = [() => lib.pii(data, { sure: 'low', show: true, ...options }), () => lib.pii(data, { texts: ['Cable', 'Ann Members'], unexplained: true, ...options }), () => lib.redact(data, { texts: ['Cable', 'Ann Members'], mark: 'label', draft: true, ...options }),
+        () => lib.redact(data, { profile: 'all', sure: 'low', underBoxes: true, draft: true, ...options }), () => lib.redact(data, { areas: [{ page: 1, box: [0, 0, 300, 200] }], dryRun: true, ...options })]
       for (const call of calls) out.push([name, await call().catch((error) => [error.name, error.code, error.message])])
     }
     const a = files['A3-invoice.pdf']
     const finds = await lib.pii(a, { texts: ['Cable'], ...options })
-    out.push(await lib.redact(a, { finds, ...options }), await lib.redact(files['locked.pdf'], { password: 'pass€', texts: ['Cable'], ...options }).catch((error) => [error.name, error.code, error.message]))
-    for (const wrong of [{}, { texts: [] }, { texts: ['Cable', ''] }, { texts: 'Cable' }, { texts: ['x\ud800'] }, { types: ['nope'] }, { texts: ['Cable'], keepLast: 9 }, { areas: [{ page: 1, box: [1] }] }, { texts: ['Ann Members'], strict: true }]) {
-      out.push(await lib.redact(files['A8-two-pages.pdf'] ?? a, wrong).then(() => 'no error', (error) => [error.name, error.code, error.message]))
+    out.push(await lib.redact(a, { finds, draft: true, ...options }), await lib.redact(files['locked.pdf'], { password: 'pass€', texts: ['Cable'], ...options }).catch((error) => [error.name, error.code, error.message]))
+    for (const wrong of [{}, { texts: [] }, { texts: ['Cable', ''] }, { texts: 'Cable' }, { texts: ['x\ud800'] }, { types: ['nope'] }, { texts: ['Cable'], keepLast: 9 }, { areas: [{ page: 1, box: [1] }] }, { texts: ['Ann Members'], strict: true }, { texts: ['Ann Members'] }, { text: ['Cable'] }, { texts: ['Cable'], under_boxes: true }, { texts: ['Cable'], everywhere: 'no' }]) {
+      out.push(await lib.redact(files['A8-two-pages.pdf'] ?? a, wrong).then(() => 'no error', (error) => [error.name, error.code, error.message, error.look, error.marks, error.notFound, 'draft' in error, 'data' in error]))
     }
     return out
   },
@@ -237,6 +237,15 @@ export async function faults (lib, files) {
       for (let i = 0; i < 100000; i++) await lib.rotate(files['long.pdf'], 90, { signal })
     })().then(() => null, (e) => e)
     if (late?.name !== 'TimeoutError') problems.push(`a time limit between two calls: ${late}`)
+    // also between calls that are asked for at once
+    const signal = AbortSignal.timeout(200)
+    let longest = 0
+    let last = performance.now()
+    const ticks = setInterval(() => { longest = Math.max(longest, performance.now() - last); last = performance.now() }, 5)
+    const once = await Promise.allSettled(Array.from({ length: 400 }, () => lib.redact(files['long.pdf'], { texts: ['Nobody Atall'], signal, onWarning () {} })))
+    clearInterval(ticks)
+    if (!once.some((one) => one.reason?.name === 'TimeoutError')) problems.push(`a time limit for calls at once: ${once.filter((one) => one.status === 'fulfilled').length} of ${once.length} came to their end`)
+    if (longest > 1000) problems.push(`nobody else had a turn for ${longest} ms`)
     // and within one file: its pages are read some at a time
     const pages = await (async () => {
       const pdf = await lib.open(files['long.pdf'], { signal: AbortSignal.timeout(300) })
