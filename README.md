@@ -394,6 +394,8 @@ Everything happens on your computer. [What is found, what goes, and what cannot 
 | New HTML documents that look as in Chromium | **19 of 20** | 14 (blood-pdf) |
 <!-- end -->
 
+On twenty papers written before the program had seen them, 16 look the same as in Chromium, and all have every word and the same number of pages. That is the newer test, with 0.8.1, and its CSS was drawn by lot from what web pages use. The 19 of 20 in the table are an earlier set of common papers, run first with 0.7.0.
+
 **Speed and memory** you can measure yourself: `python3 benchmark/run.py`. For the native programs (pdfblood, pdftotext, qpdf,
 pdfimages) the start is counted; for the tools in Python, Java and JavaScript it is not.
 pdfblood reads the text and the Markdown of a long file with up to three threads, which takes more memory; `--jobs 1` keeps it to one.

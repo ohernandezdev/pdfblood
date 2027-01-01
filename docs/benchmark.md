@@ -78,6 +78,12 @@ HTML to PDF:
 Measured on 31 December 2026, pdfblood at `0b6d3e7`, against blood-pdf 0.2.15, bloodpdf 1.7.0, WeasyPrint 70.0.
 <!-- end -->
 
+These twenty are an earlier set of common papers, run first with 0.7.0. There is a newer test:
+
+**On twenty papers written before the program had seen them, 16 look the same as in Chromium, and all have every word and the same number of pages.** Their CSS was drawn by lot from what web pages use, before a line of them was written.
+They were run for the first time on 1 January 2027, with pdfblood at `64b565af`, on the way to 0.8.1; 0.8.0 gives the same 16. The share is 80 %, and with twenty papers it can be anything from 60 to 95 %. Of their 45 pages 40 look the
+same. In 15 of the 18 papers whose words can be compared one by one they also come in the same order with none run together. One person wrote all twenty.
+
 **Modern CSS**, new with 0.8.0: of twenty documents with modern CSS (gradients, shadows, filters, icons as masks), 19 print without a visible difference from Chromium. With 0.7.1 it was none, as 18 of them draw their icons as masks, which it did
 not know. We wrote them ourselves and fixed them before any converter but Chromium ran. Seven were run for the first time with this version; for the other thirteen the authors knew totals from earlier builds. They are other documents than the twenty of common kinds
 above, so the two figures say nothing about each other.
