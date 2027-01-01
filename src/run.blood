@@ -411,7 +411,7 @@ const FEW_CHARACTERS: u64 = 200
 
 /// What to say of a page, or of the part of it in `box`, that is a picture. Without a word its output would look like that of
 /// a blank page, or like all that the page holds.
-priv fn picture_note(mut doc: Document, page: PageContent, dict: u32, box: Box4) -> Option<PageNote> {
+pub fn picture_note(mut doc: Document, page: PageContent, dict: u32, box: Box4) -> Option<PageNote> {
     if page.failed is .Some(_) || page.images.len() == 0 {
         return .None
     }
@@ -426,10 +426,8 @@ priv fn picture_note(mut doc: Document, page: PageContent, dict: u32, box: Box4)
     }
     let cells: Vec<bool> = Vec.filled(4096, false)
     let covered = image_coverage(page.images, box, mut cells)
-    // one text for all of them, so that a file has one line
-    let text: str = "a picture with no text or a few words over it: what else it shows may be missing from the output, look at the page itself"
     if letters == 0 && covered >= LISTED_SHARE {
-        return .Some(PageNote { kind: "note", one: text.clone(), many: text })
+        return .Some(unread_picture())
     }
     if covered < 0.5 {
         return .None
@@ -437,10 +435,16 @@ priv fn picture_note(mut doc: Document, page: PageContent, dict: u32, box: Box4)
     // a good text layer says what the picture under it holds
     for area in inspect_page(mut doc, page, dict, false).areas {
         if area.reason == REASON_PICTURE {
-            return .Some(PageNote { kind: "note", one: text.clone(), many: text })
+            return .Some(unread_picture())
         }
     }
     .None
+}
+
+/// One text for all such pages, so that a file has one line.
+priv fn unread_picture() -> PageNote {
+    let text: str = "a picture with no text or a few words over it: what else it shows may be missing from the output, look at the page itself"
+    PageNote { kind: "note", one: text.clone(), many: text }
 }
 
 /// What one page gives: its content in the chosen format and its error.
@@ -456,17 +460,15 @@ pub fn PageOutput.empty() -> PageOutput {
     PageOutput { content: std.bytes.Bytes.new(), has_content: false, error: .None, continues: .None }
 }
 
-/// Whether a page gives next to nothing: it is read once more then, to tell a picture from a blank page.
-pub fn PageOutput.says_little(o: PageOutput) -> bool {
-    o.content.len() < 8 * FEW_CHARACTERS
-}
-
 /// A page that was looked at with the sample and needs no reading any more.
 pub fn sampled_output(mut profile: Profile, index: u64, o: Options, mut notes: Vec<PageNote>) -> Option<PageOutput> {
     let content = std.bytes.Bytes.new()
-    let .Some(changes) = write_sampled(mut profile, index, o.format, mut content) else { return .None }
-    for note in change_notes(changes) {
+    let .Some(written) = write_sampled(mut profile, index, o.format, mut content) else { return .None }
+    for note in change_notes(written.0) {
         notes.push(note.clone())
+    }
+    if written.1 {
+        notes.push(unread_picture())
     }
     .Some(PageOutput { content, has_content: true, error: .None, continues: .None })
 }
@@ -493,12 +495,6 @@ pub fn page_output(mut doc: Document, mut store: FontStore, tree: PageTree, mut 
     if o.command == COMMAND_MARKDOWN {
         let sampled = sampled_output(mut profile, number - 1, o, mut notes)
         if move sampled is .Some(output) {
-            if output.says_little() {
-                let again = read_page(mut doc, mut store, info)
-                if picture_note(mut doc, again, info.dict, again.geometry.box) is .Some(n) {
-                    notes.push(n.clone())
-                }
-            }
             return output
         }
     }
