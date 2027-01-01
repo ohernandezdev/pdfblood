@@ -250,6 +250,15 @@ def main():
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<style>input:checked+p{display:none}</style><input checked><p>stays")
         text = run(args.binary, "text", folder / "o.pdf").stdout.decode().split()
         check("text behind a text field with 'checked'", text == ["stays"], text)
+        # elements behind a list ask for its options, which are gone from the page by then: words of ours show the one that is chosen
+        choice = "<select id=s><option>a<option class=x selected>b</select>"
+        for rule, body, shown in (
+            ("select:has(.x:checked) + p", f"{choice}<p>text", True), ("select:has(.x:checked) ~ p", f"{choice}<i></i><p>text", True), ("div:has(.x:checked) ~ p", f"<div>{choice}</div><p>text", True), ("select:has(option:first-child:checked) + p", f"{choice}<p>text", False),
+            ("select:has(option + .x) + p", f"{choice}<p>text", True), ("select:empty + p", f"{choice}<p>text", False), ("div:has(.y) ~ p", f"<div>{choice}</div><p>text", False), ("progress:has(b) + p", "<progress><b>x</b></progress><p>text", True),
+            ("select:has(option:checked) + p", "<select multiple><option>a</select><p>text", False), ("select:has(optgroup .x:checked) + p", "<select><optgroup label=g><option class=x>a</optgroup></select><p>text", True), ("div:has(select:not(:has(.x:checked))) + p", f"<div>{choice}</div><p>text", False),
+        ):
+            done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<!DOCTYPE html><title>t</title><style>p{{display:none}}{rule}{{display:block}}</style>{body}".encode())
+            check(f"what stands in a field, for those behind it: {rule}", (b"text" in run(args.binary, "text", folder / "o.pdf").stdout) == shown, done.stderr)
         # a value that a field cannot hold is not printed, as in browsers; but it is told, with the field
         for field, told in (
             ("<input type=number name=amount value='1.234,50'>", b"the value '1.234,50' of the number field 'amount' is no number and is not printed"), ("<input type=number id=sum value='12 EUR' placeholder=p>", b"the value '12 EUR' of the number field 'sum' is no number"),
