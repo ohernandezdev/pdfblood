@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -229,6 +230,80 @@ def main():
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page)
         text = run(args.binary, "text", folder / "o.pdf").stdout.decode().replace("\u2022", "").split()
         check("fields of forms", done.returncode == 0 and sorted(text) == ["five", "four", "one", "seven", "six", "three", "two"], (text, done.stderr.decode()))
+        # which fields a pseudo-class is about: the words behind those that it fits, which are the same in the print of Chromium
+        def fitting(kind, cases):
+            rows = "".join(f"<div class=w><div class=c>{field.replace('~', 'class=t')}</div><b>{name}</b></div>" for name, field in cases.items())
+            style = f"<style>.c,b{{display:none}}.w:has(.t:{kind})>b{{display:block}}</style>"
+            done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<!DOCTYPE html><title>t</title>{style}{rows}<p>end".encode())
+            return " ".join(run(args.binary, "text", folder / "o.pdf").stdout.decode().split()[:-1])
+
+        found = fitting("checked", {
+            "box": "<input ~ type=CHECKBOX checked>", "radio": "<input ~ type=radio checked>", "text": "<input ~ checked>", "number": "<input ~ type=number checked>", "div": "<div ~ checked></div>", "open": "<input ~ type=checkbox>",
+            "first": "<select><option ~>a<option>b</select>", "second": "<select><option>a<option ~>b</select>", "chosen": "<select><option>a<option ~ selected>b</select>", "beaten": "<select><option ~ selected>a<option selected>b</select>",
+            "many": "<select multiple><option ~ selected>a<option selected>b</select>", "none": "<select multiple><option ~>a</select>", "list": "<select size=3><option ~>a</select>", "after-disabled": "<select><option disabled>a<option ~>b</select>",
+            "after-group": "<select><optgroup disabled label=g><option>a</optgroup><option ~>b</select>", "all-disabled": "<select><option ~ disabled>a</select>",
+            "radio-before": "<form><input type=radio name=a ~ checked><input type=radio name=a checked></form>", "radio-last": "<form><input type=radio name=a checked><input type=radio name=a ~ checked></form>", "radio-other-form": "<form><input type=radio name=a ~ checked></form><form><input type=radio name=a checked></form>",
+        })
+        check(":checked", found == "box radio first chosen many after-disabled after-group radio-last radio-other-form", found)
+        # the whole of a page that hides what goes with a field that is not ticked
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<style>input:checked+p{display:none}</style><input checked><p>stays")
+        text = run(args.binary, "text", folder / "o.pdf").stdout.decode().split()
+        check("text behind a text field with 'checked'", text == ["stays"], text)
+        # a value that a field cannot hold is not printed, as in browsers; but it is told, with the field
+        for field, told in (
+            ("<input type=number name=amount value='1.234,50'>", b"the value '1.234,50' of the number field 'amount' is no number and is not printed"), ("<input type=number id=sum value='12 EUR' placeholder=p>", b"the value '12 EUR' of the number field 'sum' is no number"),
+            ("<input type=number value=1e400>", b"the value '1e400' of the number field is no number"), ("<input type=range name=r value=20abc>", b"the value '20abc' of the slider 'r' is no number"), ("<input type=color value=reddish>", b"the value 'reddish' of the colour field is no colour"),
+            ("<input type=number value=-1.5e3>", b""), ("<input type=number value=' '>", b""), ("<input type=number>", b""), ("<input type=range value=20>", b""), ("<input type=color value=RED><input type=color value=#f00><input type=color value=' #0a8040 '>", b""), ("<input value='1.234,50'>", b""),
+        ):
+            done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<!DOCTYPE html><title>t</title><p>{field}".encode())
+            check(f"a value that is not printed: {field}", done.returncode == 0 and (told in done.stderr if told else not done.stderr), done.stderr)
+        # a date stays as it is written, and that is told
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<!DOCTYPE html><title>t</title><input type=date value=05/01/2026>")
+        check("a date that is none", b"05/01/2026" in run(args.binary, "text", folder / "o.pdf").stdout and b"as the page writes it" in done.stderr, done.stderr)
+        # features of the medium: with nothing behind the name, behind `not`, and with a word that there is not. The answers are those of Chromium when it prints
+        yes = ["(orientation)", "(color-gamut)", "(prefers-color-scheme)", "(display-mode)", "(width)", "(aspect-ratio)", "(resolution)", "(color)", "(overflow-block)", "(-webkit-device-pixel-ratio)", "print and (orientation)", "(orientation) and (width)", "screen, (orientation)"]
+        yes += [f"not ({name})" for name in ("hover", "any-hover", "pointer", "any-pointer", "prefers-reduced-motion", "prefers-contrast", "prefers-reduced-transparency", "forced-colors", "scripting", "update", "monochrome", "grid", "color-index", "overflow-inline", "scan")]
+        yes += ["(prefers-color-scheme:light)", "(forced-colors:none)", "(hover:none)", "(Orientation:PORTRAIT)", "(overflow-block:paged)", "(-webkit-min-device-pixel-ratio:1.5)", "(min-color:8)", "not (aspect-ratio:0/0)", "(not (forced-colors))", "print and (not (hover))", "not print and (hover)", "not screen and (nonsense)"]
+        # what is not known is not false: it decides nothing where the rest does
+        yes += ["(nonsense) or (width)", "((nonsense) or (width))", "not ((hover) and (nonsense))", "(min-width) or (width)"]
+        no = ["(hover)", "(forced-colors)", "(scripting)", "(grid)", "not (orientation)", "not (color-gamut)", "not print and (orientation)", "(nonsense)", "not (nonsense)", "not print and (nonsense)", "(min-width)", "not (min-width)", "(orientation:bogus)", "not (orientation:bogus)", "not (hover:bogus)",
+              "(prefers-color-scheme:no-preference)", "not (prefers-color-scheme:no-preference)", "(width) and (nonsense)", "(hover) or (nonsense)", "not ((width) or (nonsense))", "(dynamic-range)", "not (dynamic-range)", "(orientation:landscape)", "(width) and (height) or (color)", "(grid = 0)"]
+        rules = "".join(f"@media {query}{{.q{k}{{display:block}}}}" for k, query in enumerate(yes + no))
+        rows = "".join(f"<p class='q q{k}'>q{k}" for k in range(len(yes + no)))
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<!DOCTYPE html><title>t</title><style>.q{{display:none;margin:0}}{rules}</style>{rows}<p>end".encode())
+        held = {int(word[1:]) for word in run(args.binary, "text", folder / "o.pdf").stdout.decode().split() if word != "end"}
+        check("features of the medium", done.returncode == 0 and held == set(range(len(yes))), [q for k, q in enumerate(yes + no) if (k in held) != (k < len(yes))])
+        places = {"alone": "~", "fieldset": "<fieldset disabled>~</fieldset>", "div-in-it": "<fieldset disabled><div>~</div></fieldset>", "legend": "<fieldset disabled><legend>~</legend></fieldset>", "late-legend": "<fieldset disabled><p>a</p><legend>~</legend></fieldset>",
+                  "second-legend": "<fieldset disabled><legend>a</legend><legend>~</legend></fieldset>", "deep-legend": "<fieldset disabled><div><legend>~</legend></div></fieldset>", "inner-legend": "<fieldset disabled><legend>a</legend><fieldset><legend>~</legend></fieldset></fieldset>",
+                  "in-legend": "<fieldset disabled><legend><fieldset>~</fieldset></legend></fieldset>", "both": "<fieldset disabled><legend><fieldset disabled>~</fieldset></legend></fieldset>", "open": "<fieldset>~</fieldset>"}
+        for field in ("<input ~>", "<button ~></button>", "<textarea ~></textarea>", "<select ~></select>", "<select><option ~>o</select>", "<fieldset ~></fieldset>"):
+            cases = {name: around.replace("~", field) for name, around in places.items()}
+            found = fitting("disabled", cases), fitting("enabled", cases)
+            check(f":disabled and :enabled, {field}", found == ("fieldset div-in-it second-legend deep-legend inner-legend both", "alone legend late-legend in-legend open"), found)
+        cases = {"own": "<select><option ~ disabled>o</select>", "list": "<select disabled><option ~>o</select>", "group": "<select><optgroup label=g disabled><option ~>o</optgroup></select>", "the-group": "<select disabled><optgroup label=g ~></optgroup></select>",
+                 "open": "<select><optgroup label=g><option ~>o</optgroup></select>", "div": "<fieldset disabled><div ~></div></fieldset>", "output": "<output disabled ~></output>"}
+        found = fitting("disabled", cases), fitting("enabled", cases)
+        check(":disabled and :enabled, options", found == ("own list group the-group", "open"), found)
+        # many fields in one fieldset take no longer than they should
+        start = time.time()
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<fieldset disabled><legend>" + b"<input type=hidden><i></i>" * 20000 + b"</legend>" + b"<p></p>" * 20000 + b"<legend><input></legend></fieldset>x")
+        check("a fieldset with very many fields", done.returncode == 0 and time.time() - start < 20, (done.returncode, time.time() - start))
+        kinds = {name: f"<input ~ required type={name}>" for name in ("text", "date", "checkbox", "file", "hidden", "range", "color", "submit", "image", "button")}
+        kinds |= {"select": "<select ~ required></select>", "area": "<textarea ~ required></textarea>", "push": "<button ~ required></button>", "div": "<div ~ required></div>", "free": "<input ~>"}
+        found = fitting("required", kinds), fitting("optional", kinds)
+        check(":required and :optional", found == ("text date checkbox file select area", "hidden range color submit image button push free"), found)
+        kinds = {"text": "<input ~>", "date": "<input ~ type=date>", "locked": "<input ~ readonly>", "off": "<input ~ disabled>", "off-around": "<fieldset disabled><input ~></fieldset>", "box": "<input ~ type=checkbox>", "area": "<textarea ~></textarea>", "select": "<select ~></select>",
+                 "div": "<div ~></div>", "editable": "<div ~ contenteditable></div>", "in-it": "<div contenteditable=true><p ~></p></div>", "not-it": "<div contenteditable><p ~ contenteditable=false></p></div>", "drawing": "<svg ~></svg>"}
+        found = fitting("read-write", kinds), fitting("read-only", kinds)
+        check(":read-write and :read-only", found == ("text date area editable in-it", "locked off off-around box select div not-it"), found)
+        found = fitting("default", {"box": "<input ~ type=checkbox checked>", "text": "<input ~ checked>", "option": "<select><option ~ selected>a</select>", "shown": "<select><option ~>a</select>", "send": "<form><input><button type=button></button><button ~></button></form>", "send-2": "<form><button></button><button ~></button></form>",
+                                    "send-off": "<form><button ~ disabled></button><button></button></form>", "named": "<form id=f></form><button ~ form=f></button>", "alone": "<button ~></button>", "image": "<form><input type=image ~></form>", "nowhere": "<form><button ~ form=none></button></form>"})
+        check(":default", found == "box option send send-off named image", found)
+        found = fitting("indeterminate", {"bar": "<progress ~></progress>", "bar-value": "<progress ~ value=.3></progress>", "box": "<input ~ type=checkbox>", "radio": "<form><input ~ type=radio name=a><input type=radio name=b checked></form>", "radio-chosen": "<form><input ~ type=radio name=a><input type=radio name=a checked></form>",
+                                          "nameless": "<form><input ~ type=radio><input type=radio checked></form>", "other-form": "<form><input ~ type=radio name=c></form><form><input type=radio name=c checked></form>"})
+        check(":indeterminate", found == "bar radio nameless other-form", found)
+        found = fitting("placeholder-shown", {"empty": "<input ~ placeholder=p>", "value": "<input ~ placeholder=p value=v>", "blank": "<input ~ placeholder=p value=' '>", "number": "<input ~ type=number placeholder=p value=v>", "number-3": "<input ~ type=number placeholder=p value=-3.5e1>", "mail": "<input ~ type=email placeholder=p value=' '>", "date": "<input ~ type=date placeholder=p>", "area": "<textarea ~ placeholder=p>\n</textarea>"})
+        check(":placeholder-shown", found == "empty number mail area", found)
         for page, status in ((b"<p>x<input>", 0), (b"<p>x<input value=y>", 0), (b"<p>x<iframe src=a.html></iframe>", 6), (b"<p>x<canvas></canvas><script>1</script>", 0),
                              (b"<p>x<math><mfrac><mn>1</mn><mn>2</mn></mfrac></math>", 6)):
             done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page)
@@ -693,6 +768,17 @@ def main():
             check(f"letters over a gradient, {name}", text.split() == ["Big", "title"], text)
             content = b"".join(unpacked((folder / "o.pdf").read_bytes()))
             check(f"the gradient in the letters, {name}", (b" sh" in content) == (name != "covered") and (b"3 Tr" in content) == name.startswith("clear"), name)
+        # also inside of a box that cuts off what looks out: its content is painted in two goes, the backgrounds and then the letters, each in a clip of its own
+        inside = f"<h1 style='{title}color:transparent;margin:0'>Big title</h1>"
+        for name, page in (
+            ("hidden", f"<div style='overflow:hidden'>{inside}</div>"), ("auto, with round corners", f"<div style='overflow:auto;border-radius:9px'>{inside}</div>"), ("two of them", f"<div style='overflow:hidden'><div style='overflow:clip'>{inside}</div></div>"),
+            ("turned", f"<div style='overflow:hidden;transform:rotate(3deg)'>{inside}</div>"), ("in something turned", f"<div style='transform:rotate(3deg)'><div style='overflow:hidden'>{inside}</div></div>"), ("faded", f"<div style='overflow:hidden;opacity:.5'>{inside}</div>"),
+            ("a cell", f"<table><td style='overflow:hidden'>{inside}</table>"), ("a part of a line", f"<div style='overflow:hidden'><p>x <span style='{title}color:transparent'>Big title</span></div>"), ("over the end of a page", f"<style>@page{{size:200px 100px;margin:0}}h1{{width:90px}}</style><div style='overflow:hidden'><div style='height:60px'></div>{inside}</div>"),
+        ):
+            r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"{page}<p>x".encode())
+            text = run(args.binary, "text", folder / "o.pdf").stdout.decode()
+            content = b"".join(unpacked((folder / "o.pdf").read_bytes()))
+            check(f"letters over a gradient in a box with overflow: {name}", r.returncode == 0 and [w for w in text.split() if w != "x"] == ["Big", "title"] and b" sh" in content and b"3 Tr" in content, (r.returncode, r.stderr, text))
         # lines after the last one that is asked for are not there, and an ellipsis says so
         some = " ".join(f"w{n}" for n in range(40))
         cut = places(f"<div style='width:120px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden'>{some}</div>after")

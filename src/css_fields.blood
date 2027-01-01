@@ -42,6 +42,46 @@ priv fn rows_shown(doc: Doc, n: u32) -> i64 {
     if many && size == 0 { 4 } else if size > 1 || many { size } else { 0 }
 }
 
+/// Whether a field cannot be used: it says so, or the fieldset, the list or the group of options that it stands in.
+pub fn is_off(doc: Doc, n: u32) -> bool {
+    if doc.has_attr(n, ATTR_DISABLED) {
+        return true
+    }
+    let tag = doc.nodes[n.to_u64()].tag
+    if tag is TAG_OPTION | TAG_OPTGROUP {
+        let list = select_of(doc, n)
+        return tag == TAG_OPTION && in_group_off(doc, n) || list != 0 && is_off(doc, list)
+    }
+    let inner = n
+    let at = parent_in_page(doc, n)
+    while at != 0 {
+        if doc.nodes[at.to_u64()].tag == TAG_FIELDSET && doc.has_attr(at, ATTR_DISABLED) && !is_usable_legend(doc, inner) {
+            return true
+        }
+        inner = at
+        at = parent_in_page(doc, at)
+    }
+    false
+}
+
+/// Whether an element is the first `<legend>` of its parent: what stands in that can be used also when the fieldset cannot.
+priv fn is_usable_legend(doc: Doc, n: u32) -> bool {
+    if doc.nodes[n.to_u64()].tag != TAG_LEGEND {
+        return false
+    }
+    let at = element_before(doc, n)
+    let looked: u64 = 0
+    // it is among the first, as people write it
+    while at != 0 && looked < 1000 {
+        if doc.nodes[at.to_u64()].tag == TAG_LEGEND {
+            return false
+        }
+        looked += 1
+        at = element_before(doc, at)
+    }
+    true
+}
+
 /// Whether a field shows its `placeholder`: it has one, and no text.
 pub fn is_vacant(doc: Doc, n: u32) -> bool {
     let node = doc.nodes[n.to_u64()]
@@ -51,7 +91,97 @@ pub fn is_vacant(doc: Doc, n: u32) -> bool {
     if node.tag == TAG_TEXTAREA {
         return node.first == 0 || doc.text_of(node.first).len() == 0
     }
-    node.tag == TAG_INPUT && field_of(doc, n) == .Text && doc.attr(n, ATTR_VALUE).len() == 0
+    node.tag == TAG_INPUT && field_of(doc, n) == .Text && field_value(doc, n).len() == 0
+}
+
+/// The value of a field for one line as browsers take it: a number that is none is nothing, and an address has no blanks around it.
+priv fn field_value(doc: Doc, n: u32) -> [u8] from { doc } {
+    let v = doc.attr(n, ATTR_VALUE)
+    let kind = doc.attr(n, ATTR_TYPE)
+    if same_letters(kind, "number") {
+        return if is_number(v) { v } else { v[0..0] }
+    }
+    if same_letters(kind, "email") || same_letters(kind, "url") {
+        let from: u64 = 0
+        let to = v.len()
+        while from < to && is_blank(v[from]) {
+            from += 1
+        }
+        while to > from && is_blank(v[to - 1]) {
+            to -= 1
+        }
+        return v[from..to]
+    }
+    v
+}
+
+/// The colour that a field for one has: in digits, or by its name.
+priv fn given_color(doc: Doc, n: u32) -> Option<u32> {
+    let v = doc.attr(n, ATTR_VALUE)
+    let from: u64 = 0
+    let to = v.len()
+    while from < to && is_blank(v[from]) {
+        from += 1
+    }
+    while to > from && is_blank(v[to - 1]) {
+        to -= 1
+    }
+    if from < to && v[from] == '#' {
+        return hex_color(v[from + 1..to])
+    }
+    let small: Vec<u8> = []
+    for c in v[from..to] {
+        small.push(lower(c))
+    }
+    named_color(doc.atoms.find(small))
+}
+
+/// Says that a value which a field cannot hold is not on the page: browsers leave it out without a word, and an amount must not vanish that way.
+priv fn say_dropped(doc: Doc, n: u32, field: Field, mut notes: Notes) {
+    let v = doc.attr(n, ATTR_VALUE)
+    let some = for b in v { if !is_blank(b) { break true } } else { false }
+    let number = same_letters(doc.attr(n, ATTR_TYPE), "number")
+    let held = if field == .Color { given_color(doc, n) is .Some(_) } else if number || field == .Range { is_number(v) } else { true }
+    if !some || held {
+        return
+    }
+    let name = doc.attr(n, ATTR_NAME)
+    if name.len() == 0 {
+        name = doc.attr(n, ATTR_ID)
+    }
+    let which: str = if name.len() > 0 { " ${pdfblood.quoted_words(std.text.from_utf8_lossy(name))}" } else { "" }
+    let what: str = if field == .Color { "colour field" } else if field == .Range { "slider" } else { "number field" }
+    notes.add(.Unsupported, "the value ${pdfblood.quoted_words(std.text.from_utf8_lossy(v))} of the $what$which is no ${if field == .Color { "colour" } else { "number" }} and is not printed", "", doc.nodes[n.to_u64()].line)
+}
+
+/// `-1.5e3`, as HTML writes numbers: no sign but a minus, no point at the end, and nothing beyond what a computer counts with.
+priv fn is_number(v: [u8]) -> bool {
+    let i: u64 = if v.len() > 0 && v[0] == '-' { 1 } else { 0 }
+    let whole = i
+    while i < v.len() && v[i] >= '0' && v[i] <= '9' {
+        i += 1
+    }
+    let some = i > whole
+    if i < v.len() && v[i] == '.' {
+        let part = i + 1
+        i = part
+        while i < v.len() && v[i] >= '0' && v[i] <= '9' {
+            i += 1
+        }
+        some = i > part
+    }
+    if some && i < v.len() && (v[i] == 'e' || v[i] == 'E') {
+        i += 1
+        if i < v.len() && (v[i] == '-' || v[i] == '+') {
+            i += 1
+        }
+        let power = i
+        while i < v.len() && v[i] >= '0' && v[i] <= '9' {
+            i += 1
+        }
+        some = i > power
+    }
+    some && i == v.len() && std.f64.is_finite(std.num.parse_f64(std.text.from_utf8_lossy(v)) ?? std.f64.INFINITY)
 }
 
 priv fn as_color(c: u32) -> str {
@@ -67,7 +197,7 @@ pub fn Cascade.field_look(mut c: Cascade, mut doc: Doc, n: u32, field: Field, pa
     if dress.0 || dress.1 && !round {
         return Span {}
     }
-    let off = doc.has_attr(n, ATTR_DISABLED)
+    let off = is_off(doc, n)
     let given = c.styles.text(c.styles.list[parent.to_u64()]).accent
     let accent: str = if off { "rgb(118 118 118/.35)" } else if given != 0 { as_color(given) } else { "#0075ff" }
     let edge: str = if off { "rgb(118 118 118/.3)" } else { "#767676" }
@@ -78,7 +208,7 @@ pub fn Cascade.field_look(mut c: Cascade, mut doc: Doc, n: u32, field: Field, pa
         .Area => "border-radius:2px"
         .Menu => "border-radius:2px;background:$ground"
         .Check | .Radio => {
-            let on = doc.has_attr(n, ATTR_CHECKED)
+            let on = c.facts.is_checked(doc, n)
             if !on {
                 return c.own_style("border:1px solid $edge;background:$ground;border-radius:${if field == .Check { "2px" } else { "50%" }}", line, mut css, mut doc.atoms)
             }
@@ -92,14 +222,13 @@ pub fn Cascade.field_look(mut c: Cascade, mut doc: Doc, n: u32, field: Field, pa
         .Range => {
             let least = number_attr(doc, n, W_MIN) ?? 0.0
             let most = std.f32.max(number_attr(doc, n, W_MAX) ?? 100.0, least)
-            let value = std.f32.clamp(number_attr(doc, n, ATTR_VALUE) ?? (least + (most - least) / 2.0), least, most)
+            let middle = least + (most - least) / 2.0
+            let value = std.f32.clamp(if is_number(doc.attr(n, ATTR_VALUE)) { number_attr(doc, n, ATTR_VALUE) ?? middle } else { middle }, least, most)
             let part = if most > least { 100.0 * (value - least) / (most - least) } else { 0.0 }
             "background:radial-gradient(circle closest-side,$accent 96%,transparent) $part%/16px 16px no-repeat,linear-gradient(90deg,$accent $part%,#efefef 0) 50%/100% 6px no-repeat;border:0"
         }
         .Color => {
-            let given_color = doc.attr(n, ATTR_VALUE)
-            let hue: Option<u32> = if given_color.len() == 7 && given_color[0] == '#' { hex_color(given_color[1..]) } else { .None }
-            "border-color:$edge;border-radius:3px;background:linear-gradient(${as_color(hue ?? 255)} 0 0) content-box,#efefef"
+            "border-color:$edge;border-radius:3px;background:linear-gradient(${as_color((given_color(doc, n) ?? 0) | 255)} 0 0) content-box,#efefef"
         }
         _ => ""
     }
@@ -136,7 +265,7 @@ priv fn option_text(doc: Doc, n: u32) -> Vec<u8> {
     out
 }
 
-/// All options of a `<select>` and the one it shows: the last that is selected, or the first that can be.
+/// All options of a `<select>` and the one it shows: the last that is selected, or the first that can be; 0 when there is none.
 priv fn options_of(doc: Doc, n: u32) -> (Vec<u32>, u32) {
     let all: Vec<u32> = []
     let shown: u32 = 0
@@ -150,16 +279,34 @@ priv fn options_of(doc: Doc, n: u32) -> (Vec<u32>, u32) {
             if doc.has_attr(at, ATTR_SELECTED) {
                 shown = at
             }
-            if first == 0 && !doc.has_attr(at, ATTR_DISABLED) {
+            if first == 0 && !doc.has_attr(at, ATTR_DISABLED) && !in_group_off(doc, at) {
                 first = at
             }
         }
         at = if node.kind == .Element && node.first != 0 && !option { node.first } else { doc.after(at, n) }
     }
-    if shown == 0 {
-        shown = if first == 0 && all.len() > 0 { all[0] } else { first }
+    (all, if shown == 0 { first } else { shown })
+}
+
+/// Whether an option stands in a group that nobody can choose from.
+priv fn in_group_off(doc: Doc, option: u32) -> bool {
+    let at = parent_in_page(doc, option)
+    doc.nodes[at.to_u64()].tag == TAG_OPTGROUP && doc.has_attr(at, ATTR_DISABLED)
+}
+
+/// The option that a `<select>` for one choice has chosen, 0 for none. One that is a list chooses none by itself.
+pub fn chosen_option(doc: Doc, n: u32) -> u32 {
+    let shown = options_of(doc, n).1
+    if shown != 0 && rows_shown(doc, n) > 0 && !doc.has_attr(shown, ATTR_SELECTED) { 0 } else { shown }
+}
+
+/// The `<select>` that an option or a group of them belongs to, 0 for none.
+pub fn select_of(doc: Doc, n: u32) -> u32 {
+    let at = parent_in_page(doc, n)
+    while at != 0 && !(doc.nodes[at.to_u64()].tag is TAG_SELECT | TAG_DATALIST) {
+        at = parent_in_page(doc, at)
     }
-    (all, shown)
+    if doc.nodes[at.to_u64()].tag == TAG_SELECT { at } else { 0 }
 }
 
 /// What fills a field and how large it is. `style` is that of the element, which gets another one when that is needed.
@@ -170,6 +317,7 @@ pub fn Cascade.make_field(mut c: Cascade, mut doc: Doc, n: u32, style: u32, fiel
     match field {
         .None => return
         .Check | .Radio | .Range | .Color => {
+            say_dropped(doc, n, field, mut notes)
             if c.dress_of(mut doc, n, mut css).0 || node.first != 0 {
                 return
             }
@@ -205,8 +353,9 @@ pub fn Cascade.make_field(mut c: Cascade, mut doc: Doc, n: u32, style: u32, fiel
         }
         .Text | .Date => {
             let m = fonts.metrics(c.styles, s.text)
+            say_dropped(doc, n, field, mut notes)
             let vacant = is_vacant(doc, n)
-            let words = doc.attr(n, if vacant { ATTR_PLACEHOLDER } else { ATTR_VALUE }).to_vec()
+            let words = if vacant { doc.attr(n, ATTR_PLACEHOLDER).to_vec() } else if field == .Text { field_value(doc, n).to_vec() } else { doc.attr(n, ATTR_VALUE).to_vec() }
             let kind = doc.attr(n, ATTR_TYPE)
             if same_letters(kind, "password") && !vacant {
                 // one mark for each character
