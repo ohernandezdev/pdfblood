@@ -247,3 +247,43 @@ test "a file is taken once and whole, and whatever is written or changed afterwa
     open.add(last, b"<</Type/Catalog>>")
     assert (try open.take_all()) is .Err(_)
 }
+
+/// Whether a file with a share of the memory has to be read again for its one page: outlines that fall, until there is no room for one point more, and
+/// `last` behind them.
+priv fn read_again(last: str, outlines: u8) -> bool {
+    let content: Vec<u8> = []
+    for _ in 0u64..10_500 {
+        put(mut content, "0 0 m ")
+        for i in 0u64..19 {
+            put(mut content, if i % 2 == 0 { "90 80 l " } else { "10 20 l " })
+        }
+        put(mut content, "S ")
+    }
+    put(mut content, last)
+    let file: Vec<u8> = []
+    put(mut file, "%PDF-1.7\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj 2 0 obj <</Type/Pages/Count 1/Kids[3 0 R]>> endobj 3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R>> endobj 4 0 obj <</Length ${content.len()}>>\nstream\n")
+    file.push_bytes(content.view_of())
+    put(mut file, "\nendstream endobj trailer <</Root 1 0 R>>\n%%EOF")
+    let doc = Document.empty()
+    doc.limits = Limits.share(8)
+    let _ = open_document(move file, .None, Rules.better(), mut doc) catch { _ => return true }
+    let tree = doc.page_tree()
+    if doc.wants_more() || tree.pages.len() != 1 {
+        return true
+    }
+    doc.outlines = outlines
+    let store = FontStore.new()
+    let page = read_page(mut doc, mut store, tree.pages[0])
+    assert page.shapes.len() == 10_501
+    doc.wants_more()
+}
+
+test "a file read with a share of the memory is read again only for outlines that can be lines of a table" {
+    // it falls, and is closed where it began
+    let falls: str = "10 10 m 50 60 l 90 20 l 10 10 l h S"
+    let level: str = "10 10 m 50 10 l 90 10 l 90 50 l S"
+    assert !read_again(falls, OUTLINES_TABLES)
+    assert !read_again(level, OUTLINES_NONE)
+    assert read_again(level, OUTLINES_TABLES)
+    assert read_again(falls, OUTLINES_ALL)
+}
