@@ -50,7 +50,8 @@ format, or codes that count up. When something is found the status is 4 and ther
 `tools/redact_fuzz.py` damages files that say a name in every known place. It fails on a crash, on a
 file that is not whole, when the name is still in it, and when a message says it. With `--far` it makes whole files whose
 letters, boxes, pictures, patterns, fields, matrices and pages stand immensely far out, are immensely large or next to nothing,
-and gives them to `pii` too: a sum that no number holds, or a walk that never ends, fails.
+and gives them to `pii` too: a sum that no number holds, or a walk that never ends, fails. Some get an area that reaches far beyond
+the page, over a pattern with the name in it.
 
 ## Making files smaller, and passwords
 

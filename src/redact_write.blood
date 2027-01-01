@@ -53,6 +53,8 @@ pub struct Redactor {
     /// Tables of scans that hold drawings of letters of a page that lost some.
     lost_tables: Map<u32, bool> = []
     patterns: Map<u32, u32> = []
+    /// Those of which areas took something, by what was taken where.
+    cut_patterns: Map<u64, u32> = []
     /// The pictures that a pattern paints, each as the matrix of its unit square; and where such a one is seen on the page.
     pattern_pictures: Map<u32, Vec<Matrix>> = []
     painted_pictures: Vec<Box4> = []
@@ -301,6 +303,7 @@ pub fn Redactor.begin_writing(mut r: Redactor) {
     r.forms.clear()
     r.pictures.clear()
     r.patterns.clear()
+    r.cut_patterns.clear()
     r.states.clear()
     r.clean_masks.clear()
     r.layers.clear()
@@ -627,7 +630,8 @@ priv fn tiles_of(back: Matrix, g: PageGeometry, cell: Box4, wide: f64, high: f64
 }
 
 /// The areas of a page as they lie on the first cell of a pattern; none when it is drawn more than some times, for then what
-/// is in it stands beside the area as well. `place` leads from the pattern to the page.
+/// is in it stands beside the area as well. An area can reach far beyond the page: only the tiles that the page shows count.
+/// `place` leads from the pattern to the page.
 @inline(never)
 pub fn areas_in_cell(mut doc: Document, object: u32, place: Matrix, g: PageGeometry, areas: Vec<Box4>) -> Option<Vec<Box4>> {
     let out: Vec<Box4> = []
@@ -642,19 +646,24 @@ pub fn areas_in_cell(mut doc: Document, object: u32, place: Matrix, g: PageGeome
         return .None
     }
     let all = tiles_of(back, g, cell, wide, high, Box4 { x0: 0.0, y0: 0.0, x1: g.width, y1: g.height })
-    if (all.1 - all.0 + 1.0) * (all.3 - all.2 + 1.0) > MOST_TILES {
+    let shown = all.1 >= all.0 && all.3 >= all.2
+    if shown && !((all.1 - all.0 + 1.0) * (all.3 - all.2 + 1.0) <= MOST_TILES) || !(std.f64.abs(all.0) + std.f64.abs(all.1) + std.f64.abs(all.2) + std.f64.abs(all.3) < MOST_TILE_PLACE) {
         return .None
     }
     for a in areas {
         let c = tiles_of(back, g, cell, wide, high, a)
-        // one that reaches immensely far beyond the page would meet tiles without end
-        if !((c.1 - c.0 + 1.0) * (c.3 - c.2 + 1.0) <= MOST_TILES_BESIDE) && c.1 >= c.0 && c.3 >= c.2 || !(std.f64.abs(c.0) + std.f64.abs(c.1) + std.f64.abs(c.2) + std.f64.abs(c.3) < 1000000000000.0) {
-            return .None
+        if !shown {
+            // nobody sees any of it: where an area beside the page meets it, all of it goes
+            if !(c.1 < c.0 || c.3 < c.2) {
+                out.push(Box4 { x0: -WHOLE_CELL, y0: -WHOLE_CELL, x1: WHOLE_CELL, y1: WHOLE_CELL })
+            }
+            continue
         }
-        let i = c.0
-        while i <= c.1 {
-            let j = c.2
-            while j <= c.3 {
+        let (right, top) = (if c.1 < all.1 { c.1 } else { all.1 }, if c.3 < all.3 { c.3 } else { all.3 })
+        let i = if c.0 > all.0 { c.0 } else { all.0 }
+        while i <= right {
+            let j = if c.2 > all.2 { c.2 } else { all.2 }
+            while j <= top {
                 let dx = i * wide * place.a + j * high * place.c
                 let dy = i * wide * place.b + j * high * place.d
                 out.push(Box4 { x0: a.x0 - dx, y0: a.y0 + dy, x1: a.x1 - dx, y1: a.y1 + dy })
@@ -668,8 +677,10 @@ pub fn areas_in_cell(mut doc: Document, object: u32, place: Matrix, g: PageGeome
 
 /// A pattern that a page shows so often or less can be a picture of its own; one that it shows more often is a ground.
 const MOST_TILES: f64 = 4.0
-/// And so many, seen or not, are looked at for one area.
-const MOST_TILES_BESIDE: f64 = 400.0
+/// Further out tiles are not told from each other.
+const MOST_TILE_PLACE: f64 = 1000000000000.0
+/// Sides that hold all of a pattern.
+const WHOLE_CELL: f64 = 1000000000.0
 
 /// A pattern: a shading, or a drawing that repeats, on content that begins with the matrix `base`. `drawn` tells that what an area covers
 /// of it could not be taken out: then what is painted with it goes.
@@ -694,7 +705,26 @@ pub fn Redactor.pattern_name(mut r: Redactor, mut doc: Document, mut store: Font
             drawn = true
         }
     }
+    // one page can use the same pattern under the same areas thousands of times
+    let key: u64 = 0
+    if areas.len() > 0 {
+        let parts: Vec<u8> = []
+        for one in [object, resources, r.page.to_u32()] {
+            put_ref(mut parts, one)
+        }
+        for v in [place.a, place.b, place.c, place.d, place.e, place.f] {
+            put_number(mut parts, v)
+        }
+        for a in areas {
+            for v in [a.x0, a.y0, a.x1, a.y1] {
+                put_number(mut parts, fine(v))
+            }
+        }
+        key = std.hash.xxh64(parts.view_of(), 9)
+    }
     if areas.len() == 0 && r.patterns.lookup(object) is .Some(known) {
+        number = known
+    } else if areas.len() > 0 && r.cut_patterns.lookup(key) is .Some(known) {
         number = known
     } else {
         if areas.len() == 0 {
@@ -731,6 +761,8 @@ pub fn Redactor.pattern_name(mut r: Redactor, mut doc: Document, mut store: Font
         }
         if areas.len() == 0 {
             r.patterns.insert(object, number)
+        } else {
+            r.cut_patterns.insert(key, number)
         }
     }
     if number == 0 {

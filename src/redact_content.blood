@@ -250,8 +250,9 @@ priv struct PenLevel {
     /// A line in which something goes was set with the spacing in force; `Tw` and `Tc` begin anew.
     words_used: bool = false
     letters_used: bool = false
-    /// Fills with a drawing that repeats.
+    /// Fills with a drawing that repeats, and strokes with one.
     pattern_drawn: bool = false
+    stroke_drawn: bool = false
     /// What was set last, by operator: setting it once more says nothing.
     set: Vec<(u64, Vec<u8>)> = []
 }
@@ -788,6 +789,9 @@ priv fn Scribe.paint(mut p: Scribe, mut r: Redactor, s: Scene, name: str, op: u3
         kept = path
     } else {
         let fills = name != "S" && name != "s"
+        // what a pattern that cannot be cut is painted with goes where it reaches into an area: a stroke is wider than its path
+        let broad: Option<f64> = if p.levels[t].stroke_drawn && !name.starts_with("f") && !name.starts_with("F") { .Some(s.stroke_width(p.visit, op) * 0.5) } else { .None }
+        let patterned = fills && p.levels[t].pattern_drawn || broad is .Some(_)
         // a sign that is drawn in parts moves as one
         let all: Option<Box4> = .None
         for sub in subs {
@@ -805,9 +809,21 @@ priv fn Scribe.paint(mut p: Scribe, mut r: Redactor, s: Scene, name: str, op: u3
                 kept.push_bytes(path.view_of()[sub.from..sub.to])
                 continue
             }
+            let seen = if broad is .Some(by) { grown_box(sub.box, by) } else { sub.box }
+            if broad is .Some(_) && (for a in s.plan.areas {
+                if overlaps(seen, a) {
+                    break true
+                }
+            } else {
+                false
+            }) {
+                r.reached += 1
+                r.shapes_gone += 1
+                continue
+            }
             // under something opaque that is painted later
-            let hidden = s.hidden_share(p.visit, op, sub.box, mut r.covering)
-            if hidden > 0.99 || hidden >= COVERED_SHARE && !sub.simple || hidden > 0.5 && fills && p.levels[t].pattern_drawn {
+            let hidden = s.hidden_share(p.visit, op, seen, mut r.covering)
+            if hidden > 0.99 || hidden >= COVERED_SHARE && !sub.simple || hidden > 0.5 && patterned {
                 r.shapes_gone += 1
                 continue
             }
@@ -1536,7 +1552,7 @@ priv fn Scribe.operator(mut p: Scribe, mut r: Redactor, mut doc: Document, mut s
         // q
         0x71 => if p.levels.len() < MAX_SAVED_STATES {
             let l = p.levels[top]
-            let next = PenLevel { open: false, moves: l.moves.clone(), want: l.want, done: l.done, style: l.style, sent: l.sent, leading: l.leading, words_used: l.words_used, letters_used: l.letters_used, pattern_drawn: l.pattern_drawn, set: l.set.clone() }
+            let next = PenLevel { open: false, moves: l.moves.clone(), want: l.want, done: l.done, style: l.style, sent: l.sent, leading: l.leading, words_used: l.words_used, letters_used: l.letters_used, pattern_drawn: l.pattern_drawn, stroke_drawn: l.stroke_drawn, set: l.set.clone() }
             p.levels.push(next)
         }
         0x51 => if p.levels.len() > 1 {
@@ -1596,6 +1612,8 @@ priv fn Scribe.operator(mut p: Scribe, mut r: Redactor, mut doc: Document, mut s
                 p.state(line.view_of(), if key == 0x67 { "g" } else if key == 0x47 { "G" } else if key == 0x7267 { "rg" } else if key == 0x5247 { "RG" } else if key == 0x6b { "k" } else { "K" })
                 if word[0] >= 'a' {
                     p.levels[top].pattern_drawn = false
+                } else {
+                    p.levels[top].stroke_drawn = false
                 }
             }
             if have >= n {
@@ -1630,6 +1648,8 @@ priv fn Scribe.operator(mut p: Scribe, mut r: Redactor, mut doc: Document, mut s
                 p.state(line.view_of(), if word[0] == 's' { "scn" } else { "SCN" })
                 if word[0] == 's' {
                     p.levels[top].pattern_drawn = drawn
+                } else {
+                    p.levels[top].stroke_drawn = drawn
                 }
             }
             t.clear_stack(0)

@@ -36,10 +36,14 @@ NEAR = [1e-3, 1e-5, 1e-7, 1e-9, 1e-15, 1e-30]
 FAR_WAYS = [["--text", made.A[0], "--text", made.A[1]]] * 4 + [["--text", "the"]] * 2 + [
     ["--text", made.A[0], "--text", made.A[1], "--under-boxes"], ["--text", made.A[0], "--text", made.A[1], "--keep-places"], ["--under-boxes"],
     ["--profile", "all", "--sure", "low"], ["--profile", "all", "--sure", "low", "--under-boxes", "--mark", "label"]]
+# the page and far beyond it, and from its middle on
+WHOLE_AREAS = [["--area", "1:0,0,99999,99999"], ["--area", "1:-999999,-9999,9999,999999"]]
+FAR_AREAS = WHOLE_AREAS + [["--area", "1:0,300,9999,9999"], ["--area", "1:0,300,99999,99999"], ["--area", "1:-999999,300,999999,999999"], ["--area", "1:0,300,612,99999"]]
 
 
-def far_file(rng, path):
-    """A whole file with things at places where nothing can be; about one number in `rare` is such a one."""
+def far_file(rng, path, area=False, turned=True):
+    """A whole file with things at places where nothing can be; about one number in `rare` is such a one. With `area` the name stands only in a
+    pattern on the page, where the areas of FAR_AREAS cover it, and with `turned` the page can be a turned one."""
     rare = rng.choice([4, 10, 30])
 
     def n(low, high):
@@ -60,6 +64,8 @@ def far_file(rng, path):
         return " ".join([n(-2, 2), n(-2, 2), n(-2, 2), n(-2, 2), n(0, 560), n(0, 740)])
 
     def words():
+        if area:
+            return rng.choice(["the", "the  end  of  it", "No.  441", ". . . . . . 12", "Name:", "Date of birth: 03/04/1962"])
         return rng.choice([made.A[0], made.A[1], made.A[0], "Patient " + made.A[0] + " of the clinic", "the", "the  end  of  it", "No.  441  Roe,  Jane  9", made.A[0][:5], made.A[0][5:], ". . . . . . 12", "Name:", "Date of birth: 03/04/1962"])
 
     def text():
@@ -88,7 +94,7 @@ def far_file(rng, path):
         # letters that are immensely high, wide or slanted and whose middle lies on a scan
         k = rng.choice([1e3, 1e5, 1e7, 1e9, 1e12])
         a, b, d = rng.choice([(1, 0, k), (k, 0, 1), (k, k / 3, 1), (k, 0, k)])
-        return f"q 612 0 0 792 0 0 cm /I Do Q BT 3 Tr /H 10 Tf {a:.0f} {b:.0f} 0 {d:.0f} {300 - 2.5 * a:.3f} {396 - 2.5 * b - 2.93 * d:.3f} Tm ({rng.choice([made.A[0], 'J', 'the'])}) Tj ET "
+        return f"q 612 0 0 792 0 0 cm /I Do Q BT 3 Tr /H 10 Tf {a:.0f} {b:.0f} 0 {d:.0f} {300 - 2.5 * a:.3f} {396 - 2.5 * b - 2.93 * d:.3f} Tm ({rng.choice(['of', 'J', 'the'] if area else [made.A[0], 'J', 'the'])}) Tj ET "
 
     def other():
         return rng.choice([f"{matrix()} cm /F Do ", f"{matrix()} cm /I Do ", f"/Pattern cs /P scn {box()} re f ", f"{box()} re W n /S sh ", f"{matrix()} cm {text()}", f"{matrix()} cm {matrix()} cm {drawing()}", steep() + text(), steep() + copies(), steep() + drawing()])
@@ -100,8 +106,13 @@ def far_file(rng, path):
     def content(k):
         return "".join("q " + rng.choice([text, text, copies, drawing, drawing, scan, large, other, other])() + "Q " for _ in range(k))
 
+    def patterned():
+        # the same pattern for what is filled, stroked or written with it
+        way = rng.choice(["/Pattern cs /N scn 0 0 612 792 re f ", "/Pattern CS /N SCN 900 w 0 396 m 612 396 l S ", "/Pattern cs /N scn BT /H 2400 Tf -60 -400 Td (I) Tj ET ", "/Pattern CS /N SCN 300 w BT 1 Tr /H 900 Tf 60 60 Td (M) Tj ET ", "/Pattern cs /N scn BT /H 90 Tf 20 700 Td (Word) Tj ET ", "/Pattern CS /N SCN 9 w BT 1 Tr /H 90 Tf 20 700 Td (Word) Tj ET "])
+        return f"q {way}Q "
+
     m = made.Maker()
-    sides = f"[{n(0, 1)} {n(0, 1)} {n(500, 700)} {n(700, 900)}]" if rng.random() < 0.2 else "[0 0 612 792]"
+    sides = f"[{n(0, 1)} {n(0, 1)} {n(500, 700)} {n(700, 900)}]" if not area and rng.random() < 0.2 else "[0 0 612 792]"
     kinds = ["/Subtype/Widget/FT/Tx/T(a)/V(%s)/DA(/H 10 Tf 0 g)/AP<</N{F}>>", "/Subtype/FreeText/Contents(%s)/DA(/H 10 Tf 0 g)/AP<</N{F}>>", "/Subtype/Square/Contents(%s)/IC[0 0 0]/AP<</N{F}>>", "/Subtype/Link/A<</S/URI/URI(http://e.org/%s)>>", "/Subtype/Redact/Contents(%s)", "/Subtype/Highlight/Contents(%s)/QuadPoints[Q]"]
     notes = []
     for k in range(rng.choice([0, 0, 1, 3])):
@@ -113,16 +124,18 @@ def far_file(rng, path):
     m.add("root", f"<</Type/Catalog/Pages{{pages}}/AcroForm<</Fields[{fields}]/DR<</Font<</H{{H}}>>>>/DA(/H 10 Tf 0 g)>>>>")
     m.add("pages", "<</Type/Pages/Kids[{page}]/Count 1>>")
     res = "<</Font<</H{H}>>/XObject<</I{I}>>>>"
-    extra = f"/CropBox[{n(0, 50)} {n(0, 50)} {n(300, 612)} {n(300, 792)}]" if rng.random() < 0.15 else ""
-    m.add("page", f"<</Type/Page/Parent{{pages}}/MediaBox{sides}{extra}/Rotate {rng.choice([0, 0, 0, 90, 180, 270])}/Annots[{fields}]/Contents{{C}}/Resources<</Font<</H{{H}}>>/XObject<</I{{I}}/F{{F}}>>/Pattern<</P{{P}}>>/Shading<</S{{S}}>>>>>>")
+    extra = f"/CropBox[{n(0, 50)} {n(0, 50)} {n(300, 612)} {n(300, 792)}]" if not area and rng.random() < 0.15 else ""
+    m.add("page", f"<</Type/Page/Parent{{pages}}/MediaBox{sides}{extra}/Rotate {rng.choice([0, 0, 0, 90, 180, 270]) if turned else 0}/Annots[{fields}]/Contents{{C}}/Resources<</Font<</H{{H}}>>/XObject<</I{{I}}/F{{F}}>>/Pattern<</P{{P}}/N{{N}}>>/Shading<</S{{S}}>>>>>>")
     m.add("H", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>")
     ink = bytes(0 if 8 <= y < 24 and (x // 3) % 2 else 255 for y in range(64) for x in range(64))
     m.add("I", "<</Type/XObject/Subtype/Image/Width 64/Height 64/ColorSpace/DeviceGray/BitsPerComponent 8>>", ink)
     m.add("F", f"<</Type/XObject/Subtype/Form/BBox[{n(0, 5)} {n(0, 5)} {n(50, 600)} {n(10, 700)}]/Matrix[{matrix() if rng.random() < 0.3 else '1 0 0 1 0 0'}]/Resources{res}>>", content(2).replace("/F Do", "/I Do").replace("/P scn", "").replace("/Pattern cs", "").replace("/S sh", "n").encode("latin1"))
     m.add("P", f"<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[{n(0, 5)} {n(0, 5)} {n(50, 600)} {n(10, 700)}]/XStep {n(50, 600)}/YStep {n(50, 700)}/Matrix[{matrix()}]/Resources{res}>>", f"{text()}".encode("latin1"))
+    wide, high = rng.choice([612, 612, 400, 306]), rng.choice([792, 792, 500, 396])
+    m.add("N", f"<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 {wide} {high}]/XStep {wide}/YStep {high}/Resources{res}>>", f"BT /H 12 Tf {rng.uniform(10, 200):.2f} {rng.uniform(10, 380):.2f} Td ({made.A[0]}) Tj ET".encode("latin1"))
     m.add("S", f"<</ShadingType 2/ColorSpace/DeviceGray/Coords[{n(0, 100)} {n(0, 100)} {n(100, 600)} {n(100, 700)}]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>>>")
     plain = f"BT /H 12 Tf 72 720 Td (Patient {made.A[0]} was seen by the clinic, {made.A[1]}.) Tj ET " if rng.random() < 0.7 else ""
-    m.add("C", "<<>>", (plain + content(rng.choice([1, 2, 4, 8]))).encode("latin1"))
+    m.add("C", "<<>>", (patterned() + content(rng.choice([0, 1, 2, 4])) if area else plain + content(rng.choice([1, 2, 4, 8]))).encode("latin1"))
     m.write(path)
 
 
@@ -132,10 +145,11 @@ def one(job):
     far = seed_path == "far"
     folder = pathlib.Path(tempfile.mkdtemp(prefix="pdfblood-fuzz-"))
     trouble, status = None, None
-    way = rng.choice(FAR_WAYS if far else WAYS)
+    way = rng.choice(FAR_WAYS + FAR_AREAS if far else WAYS)
+    area = far and way[0] == "--area"
     try:
         if far:
-            far_file(rng, folder / "in.pdf")
+            far_file(rng, folder / "in.pdf", area, not area or way in WHOLE_AREAS)
             r = subprocess.run([binary, "pii", folder / "in.pdf", "--sure", "low", "--max-memory", "400M"], capture_output=True, timeout=LIMIT)
             if r.returncode not in (0, 1, 3, 4, 5, 6):
                 trouble = f"pii: status {r.returncode}: {r.stderr[-200:]}"
@@ -163,7 +177,7 @@ def one(job):
                     parts.append(value.data())
             whole = b"\n".join(parts).lower()
             # of a far file what is held back may stay, when it is told
-            if "--text" in way and made.A[1] in way and not (far and status == 6) and any(re.search(rb"(?<![a-z0-9])" + re.escape(w.lower().encode()) + rb"(?![a-z0-9])", whole) for w in made.A):
+            if ("--text" in way and made.A[1] in way or area) and not (far and status == 6) and any(re.search(rb"(?<![a-z0-9])" + re.escape(w.lower().encode()) + rb"(?![a-z0-9])", whole) for w in made.A):
                 trouble = "the value is still there"
             again = subprocess.run([binary, "text", out, "--max-memory", "400M"], capture_output=True, timeout=LIMIT)
             if again.returncode not in (0, 6):
