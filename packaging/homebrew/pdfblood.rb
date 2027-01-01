@@ -4,6 +4,13 @@ class Pdfblood < Formula
   version "@VERSION@"
   license "MIT"
 
+  # The same program, packed as Homebrew packs its own, for macOS 15 and later. Without it Homebrew takes this
+  # formula for something to build, and asks for the newest Command Line Tools first.
+  bottle do
+    root_url "https://github.com/ohernandezdev/pdfblood/releases/download/v@VERSION@"
+    sha256 cellar: :any_skip_relocation, arm64_sequoia: "@SHA256:pdfblood-@VERSION@.arm64_sequoia.bottle.tar.gz@"
+  end
+
   on_macos do
     depends_on arch: :arm64
     depends_on macos: :sequoia
