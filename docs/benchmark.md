@@ -29,7 +29,7 @@ pdfblood measured on 1 January 2027 at `e3afb929`. The others, with default sett
 - **Table by table** Granite Docling is ahead: F1 0.95, against 0.87 of pdfblood, 0.86 of OCRia-nano and 0.84 of PyMuPDF4LLM. Both it and OCRia-nano are models, which
   read scans too. pdfblood reads no scans.
 
-- **A public benchmark**, [opendataloader-bench](https://github.com/opendataloader-project/opendataloader-bench), compares tables with a score for their structure and text, from 0 to 1. pdfblood gets 0.67 on the 102 pages that we did not
+- **A public benchmark**, opendataloader-bench, compares tables with a score for their structure and text, from 0 to 1. pdfblood gets 0.67 on the 102 pages that we did not
   develop with, 24 of which have a table, and 0.73 on all 200. pdf-inspector is ahead there, with 0.79 and 0.80.
 
 pdfplumber has no Markdown output, so it is compared by its tables alone, with the `tables` command.
