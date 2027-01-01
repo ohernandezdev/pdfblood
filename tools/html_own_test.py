@@ -1136,8 +1136,8 @@ def main():
         for name, deep, sets in (("three", 3, list(itertools.product(nine, repeat=3))), ("four", 4, [tuple(lot.choices(list(nine), k=4)) for _ in range(150)])):
             for where in ("a drawing", "boxes"):
                 faults = []
-                for first in range(0, len(sets), 81):
-                    part = sets[first : first + 81]
+                for first in range(0, len(sets), 27):
+                    part = sets[first : first + 27]
                     body = ""
                     for k, filters in enumerate(part, first):
                         if where == "boxes":
