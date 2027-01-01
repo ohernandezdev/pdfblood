@@ -302,6 +302,63 @@ pub fn make_picture(r: Recipe, mut left: u64) -> Made fails { PdfError } {
             return made
         }
     }
+    let raster = raster_of(r, move alpha, mut made, mut left)?
+    made.width = raster.width
+    made.height = raster.height
+    made.grey = raster.kind == PNG_GREY || raster.kind == PNG_GREY_ALPHA
+    if !take_work(mut left, raster.data.len()) {
+        fail out_of_looks()
+    }
+    made.data = png_file(raster)
+    made
+}
+
+/// Red, green, blue and opacity of every dot of a picture, 8 bits each, with its width and height.
+pub fn picture_dots(mut doc: Document, dict: u32, mut left: u64) -> Option<(u64, u64, Vec<u8>)> {
+    let .Ok(r) = (try read_recipe(mut doc, Gallery {}, Found { dict, inline: 0, resources: 0, paint: [0u8; 3], guessed: false })) else { return .None }
+    let made = Made {}
+    let alpha: Option<Alpha> = .None
+    if r.mask.len() > 0 {
+        let .Ok(a) = (try alpha_of(r.mask[0], mut made, mut left)) else { return .None }
+        alpha = move a
+    }
+    let .Ok(s) = (try raster_of(r, move alpha, mut made, mut left)) else { return .None }
+    let parts = png_parts(s.kind)
+    let stride = s.stride()
+    if s.data.len() < stride * s.height {
+        return .None
+    }
+    let most = (1u64 << s.bits) - 1
+    let out: Vec<u8> = Vec.with_capacity(4 * s.width * s.height)
+    for y in 0..s.height {
+        for x in 0..s.width {
+            let v: [u8; 4] = [0, 0, 0, 0]
+            let index: u64 = 0
+            for k in 0..parts {
+                let at = (x * parts + k) * s.bits
+                let b = s.data[y * stride + at / 8].to_u64()
+                // of 16 bits the upper 8 are enough
+                index = if s.bits >= 8 { b } else { b >> (8 - s.bits - at % 8) & most }
+                v[k] = if s.bits >= 8 { b.to_u8() } else { (index * 255 / most).to_u8() }
+            }
+            if s.kind == PNG_PALETTE {
+                for k in 0u64..3 {
+                    out.push(if 3 * index + k < s.palette.len() { s.palette[3 * index + k] } else { 0 })
+                }
+                out.push(if index < s.clear.len() { s.clear[index] } else { 255 })
+            } else if s.kind == PNG_GREY || s.kind == PNG_GREY_ALPHA {
+                out.push_bytes([v[0], v[0], v[0], if parts == 2 { v[1] } else { 255 }])
+            } else {
+                out.push_bytes([v[0], v[1], v[2], if parts == 4 { v[3] } else { 255 }])
+            }
+        }
+    }
+    .Some((s.width, s.height, out))
+}
+
+/// The samples of a picture with their colours worked out and with its mask in them.
+priv fn raster_of(r: Recipe, move given: Option<Alpha>, mut made: Made, mut left: u64) -> Raster fails { PdfError } {
+    let alpha = move given
     let s = samples_of(r, mut left)?
     if s.cut && made.trouble.len() == 0 {
         made.trouble = "part of its data is missing or damaged"
@@ -320,14 +377,7 @@ pub fn make_picture(r: Recipe, mut left: u64) -> Made fails { PdfError } {
     if alpha is .Some(a) {
         raster = joined_with(raster, a, r, mut left)?
     }
-    made.width = raster.width
-    made.height = raster.height
-    made.grey = raster.kind == PNG_GREY || raster.kind == PNG_GREY_ALPHA
-    if !take_work(mut left, raster.data.len()) {
-        fail out_of_looks()
-    }
-    made.data = png_file(raster)
-    made
+    raster
 }
 
 /// Nothing where all is opaque: then the picture needs no mask.

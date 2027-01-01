@@ -1,0 +1,1122 @@
+// A `<filter>` of an SVG, for drawings and for boxes that name one, and `blur()`.
+//
+// Most filters are a drawing with shadows under it, as programs for drawing write them: then the drawing stays as it is, its text too, and each shadow is
+// a picture. To find that out each step is looked at for the pieces that it makes: the drawing itself, or one colour where the drawing is, moved, softened and
+// more or less clear. Any other filter is worked out on dots, step by step as browsers do it, and the result is one picture. What is blurred is no text then.
+namespace pdfblood.html
+
+/// One piece of what a step has made.
+@derive(Copy)
+pub struct EffectPiece {
+    /// The drawing in its own colours, else `color` where it is.
+    own: bool = false
+    /// `color` everywhere.
+    flood: bool = false
+    x: f32 = 0.0
+    y: f32 = 0.0
+    sigma: f32 = 0.0
+    color: [f32; 3] = [0.0, 0.0, 0.0]
+    alpha: f32 = 1.0
+    /// So many of the changes of colour are for it.
+    tones: u64 = 0
+}
+
+priv struct EffectStep {
+    name: Vec<u8> = []
+    pieces: Vec<EffectPiece> = []
+}
+
+/// What a `<filter>` comes to that only adds shadows.
+pub struct Effect {
+    /// Shadows of what is filtered, the first one on top: how far each is moved, how soft it is, and its colour.
+    shades: Vec<(f32, f32, f32, u32)> = []
+    /// Changes of the colours of the drawing itself, and how much of it is left.
+    tones: Vec<Tone> = []
+    alpha: f32 = 1.0
+    /// How far it is moved.
+    shift: [f32; 2] = [0.0, 0.0]
+    /// Nothing shows outside of it.
+    area: Rect = ALL_OVER
+}
+
+pub const MOST_STEPS: u64 = 200
+pub const MOST_PIECES: u64 = 64
+
+priv struct Steps {
+    steps: Vec<EffectStep> = []
+    tones: Vec<Tone> = []
+    /// It has to be worked out on dots.
+    unknown: bool = false
+    /// `primitiveUnits`: what one across and one down is.
+    unit_x: f32 = 1.0
+    unit_y: f32 = 1.0
+}
+
+/// What a filter counts from: the box of what it is put on, and the corner and the size that lengths of `userSpaceOnUse` go by, which for a box of the page are its own.
+@derive(Copy)
+pub struct EffectBox {
+    box: Rect = Rect {}
+    x: f32 = 0.0
+    y: f32 = 0.0
+    w: f32 = 0.0
+    h: f32 = 0.0
+    /// It was too much to find out.
+    unknown: bool = false
+}
+
+/// That of a box of the page.
+pub fn EffectBox.of(r: Rect) -> EffectBox {
+    EffectBox { box: r, x: r.x, y: r.y, w: r.w, h: r.h }
+}
+
+/// The area in which the filter `node` is seen.
+pub fn area_of(doc: Doc, node: u32, b: EffectBox) -> Rect {
+    let box = b.box
+    if b.unknown {
+        return ALL_OVER
+    }
+    if !std.bytes.eq(named_attr(doc, node, "filterUnits"), b"userSpaceOnUse") {
+        // a tenth more on each side when nothing is said
+        Rect { x: box.x + box.w * number_of(doc, node, "x", -0.1), y: box.y + box.h * number_of(doc, node, "y", -0.1), w: box.w * number_of(doc, node, "width", 1.2), h: box.h * number_of(doc, node, "height", 1.2) }
+    } else {
+        Rect {
+            x: if length_in(doc, node, "x", b.w) is .Some(v) { b.x + v } else { box.x - 0.1 * box.w }, y: if length_in(doc, node, "y", b.h) is .Some(v) { b.y + v } else { box.y - 0.1 * box.h },
+            w: length_in(doc, node, "width", b.w) ?? 1.2 * box.w, h: length_in(doc, node, "height", b.h) ?? 1.2 * box.h,
+        }
+    }
+}
+
+/// A length of `userSpaceOnUse`, percentages of `whole`.
+priv fn length_in(doc: Doc, n: u32, name: str, whole: f32) -> Option<f32> {
+    svg_length(named_attr(doc, n, name), whole, 16.0)
+}
+
+/// The filter `node` when it is the drawing, in its colours or in others, with shadows under it; none for one that has to be worked out on dots.
+pub fn read_effect(doc: Doc, styles: Styles, node: u32, b: EffectBox) -> Option<Effect> {
+    let e = Steps {}
+    if std.bytes.eq(named_attr(doc, node, "primitiveUnits"), b"objectBoundingBox") {
+        e.unit_x = b.box.w
+        e.unit_y = b.box.h
+    }
+    let linear = !std.bytes.eq(named_attr(doc, node, "color-interpolation-filters"), b"sRGB")
+    let k = doc.node(node).first
+    while k != 0 && e.steps.len() < MOST_STEPS {
+        if doc.node(k).kind == .Element {
+            let pieces = e.step(doc, styles, k, linear)
+            if pieces.len() > MOST_PIECES || has_own_area(doc, k) {
+                return .None
+            }
+            e.steps.push(EffectStep { name: named_attr(doc, k, "result").to_vec(), pieces })
+        }
+        k = doc.node(k).next
+    }
+    if e.steps.len() == 0 || e.unknown {
+        return .None
+    }
+    let last = e.steps[e.steps.len() - 1].pieces.clone()
+    if last.len() == 0 {
+        return .None
+    }
+    // the drawing lies on top of all, where it was, in its own colours or all in one
+    let own = last[last.len() - 1]
+    if own.flood || own.sigma > 0.0 || own.own && own.tones != e.tones.len() || own.alpha <= LEAST_SEEN {
+        return .None
+    }
+    let out = Effect { area: area_of(doc, node, b), tones: if own.own { e.tones.clone() } else { [one_tone(own.color[0], own.color[1], own.color[2])] }, alpha: own.alpha, shift: [own.x, own.y] }
+    for i in 1..last.len() {
+        let q = last[last.len() - 1 - i]
+        // they fall from what is left of the drawing
+        let alpha = q.alpha / own.alpha
+        if q.own || q.flood || alpha > 1.0 {
+            return .None
+        }
+        out.shades.push((q.x, q.y, q.sigma, pack_color(q.color[0].to_f64(), q.color[1].to_f64(), q.color[2].to_f64(), alpha.to_f64())))
+    }
+    .Some(out)
+}
+
+/// Whether a step is seen in a part of the filter only.
+pub fn has_own_area(doc: Doc, n: u32) -> bool {
+    for name in ["x", "y", "width", "height"] {
+        if named_attr(doc, n, name).len() > 0 {
+            return true
+        }
+    }
+    false
+}
+
+pub fn named_attr(doc: Doc, n: u32, name: str) -> [u8] from { doc } {
+    doc.attr(n, doc.atoms.find(std.bytes.of_str(name)))
+}
+
+/// A number, or a percentage as its part.
+pub fn number_of(doc: Doc, n: u32, name: str, usual: f32) -> f32 {
+    svg_length(named_attr(doc, n, name), 1.0, 16.0) ?? usual
+}
+
+pub fn numbers_of(doc: Doc, n: u32, name: str) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let r = SvgReader { d: named_attr(doc, n, name), at: 0 }
+    while out.len() < 32 {
+        let .Some(v) = r.number() else { break }
+        out.push(v)
+    }
+    out
+}
+
+/// What the attribute `name` of a step names; without it, what the step before has made.
+priv fn Steps.input(e: Steps, doc: Doc, n: u32, name: str) -> Vec<EffectPiece> {
+    let want = named_attr(doc, n, name)
+    let k = e.steps.len()
+    if std.bytes.eq(want, b"SourceGraphic") || want.len() == 0 && k == 0 {
+        return [EffectPiece { own: true }]
+    }
+    if std.bytes.eq(want, b"SourceAlpha") {
+        return [EffectPiece {}]
+    }
+    if want.len() == 0 {
+        return e.steps[k - 1].pieces.clone()
+    }
+    while k > 0 {
+        k -= 1
+        if std.bytes.eq(e.steps[k].name.view_of(), want) {
+            return e.steps[k].pieces.clone()
+        }
+    }
+    // a name that nothing has is as if none were there
+    if e.steps.len() > 0 { e.steps[e.steps.len() - 1].pieces.clone() } else { [EffectPiece { own: true }] }
+}
+
+priv fn Steps.step(mut e: Steps, doc: Doc, styles: Styles, n: u32, given: bool) -> Vec<EffectPiece> {
+    let name = doc.atoms.name(doc.node(n).tag)
+    let how = named_attr(doc, n, "color-interpolation-filters")
+    let linear = if how.len() > 0 { !std.bytes.eq(how, b"sRGB") } else { given }
+    if std.bytes.eq(name, b"feFlood") {
+        return [flood_of(doc, styles, n)]
+    }
+    if std.bytes.eq(name, b"feMerge") {
+        let out: Vec<EffectPiece> = []
+        let k = doc.node(n).first
+        while k != 0 && out.len() < MOST_PIECES {
+            if doc.node(k).kind == .Element {
+                for q in e.input(doc, k, "in") {
+                    out.push(q)
+                }
+            }
+            k = doc.node(k).next
+        }
+        return out
+    }
+    let now = e.input(doc, n, "in")
+    if std.bytes.eq(name, b"feOffset") {
+        let x = number_of(doc, n, "dx", 0.0) * e.unit_x
+        let y = number_of(doc, n, "dy", 0.0) * e.unit_y
+        for i in 0..now.len() {
+            now[i].x += x
+            now[i].y += y
+        }
+    } else if std.bytes.eq(name, b"feGaussianBlur") {
+        let sigma = e.softness(doc, n, 0.0)
+        for i in 0..now.len() {
+            now[i].sigma = std.f32.hypot(now[i].sigma, sigma)
+        }
+    } else if std.bytes.eq(name, b"feDropShadow") {
+        let paint = flood_of(doc, styles, n)
+        let sigma = e.softness(doc, n, 2.0)
+        let out: Vec<EffectPiece> = []
+        for q in now {
+            out.push(EffectPiece { x: q.x + number_of(doc, n, "dx", 2.0) * e.unit_x, y: q.y + number_of(doc, n, "dy", 2.0) * e.unit_y, sigma: std.f32.hypot(q.sigma, sigma), color: paint.color, alpha: q.alpha * paint.alpha })
+        }
+        for q in now {
+            out.push(q)
+        }
+        return out
+    } else if std.bytes.eq(name, b"feColorMatrix") {
+        let m = color_matrix(doc, n)
+        if m.len() == 20 {
+            return e.recolored(now, m, linear)
+        }
+        e.unknown = true
+    } else if std.bytes.eq(name, b"feComponentTransfer") {
+        let m: Vec<f32> = [1.0f32, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+        let bend = Tone { linear }
+        let k = doc.node(n).first
+        while k != 0 {
+            let row = transfer_row(doc, k)
+            if row < 4 {
+                let c = curve_of(doc, k)
+                if c is .None {
+                    e.unknown = true
+                } else if c is .Some((curve, slope, more)) {
+                    m[row * 6] = slope
+                    m[row * 5 + 4] = more
+                    if row < 3 {
+                        bend.curves[row] = curve
+                        bend.bent = bend.bent || curve.kind != .Straight
+                    } else {
+                        e.unknown = e.unknown || curve.kind != .Straight
+                    }
+                }
+            }
+            k = doc.node(k).next
+        }
+        let out = e.recolored(now, m, linear)
+        if bend.bent {
+            for i in 0..out.len() {
+                if out[i].own {
+                    e.unknown = e.unknown || out[i].tones != e.tones.len()
+                    e.tones.push(bend)
+                    out[i].tones = e.tones.len()
+                } else {
+                    let c = tone_color([bend], pack_color(out[i].color[0].to_f64(), out[i].color[1].to_f64(), out[i].color[2].to_f64(), 1.0))
+                    out[i].color = parts_of(c)
+                }
+            }
+        }
+        return out
+    } else if std.bytes.eq(name, b"feBlend") || std.bytes.eq(name, b"feComposite") {
+        let other = e.input(doc, n, "in2")
+        let how = named_attr(doc, n, if name.len() == 7 { "mode" } else { "operator" })
+        if how.len() == 0 || std.bytes.eq(how, b"normal") || std.bytes.eq(how, b"over") {
+            for q in now {
+                other.push(q)
+            }
+            return other
+        }
+        let out: Vec<EffectPiece> = []
+        if std.bytes.eq(how, b"in") && now.len() == 1 && now[0].flood {
+            // the colour, where the other one is
+            for q in other {
+                out.push(EffectPiece { x: q.x, y: q.y, sigma: q.sigma, color: now[0].color, alpha: q.alpha * now[0].alpha, flood: q.flood })
+            }
+            return out
+        }
+        e.unknown = true
+        return out
+    } else if name.len() > 2 && name[0] == 'f' && name[1] == 'e' {
+        e.unknown = true
+        return []
+    } else {
+        // a title, say
+        return if e.steps.len() > 0 { e.steps[e.steps.len() - 1].pieces.clone() } else { [EffectPiece { own: true }] }
+    }
+    now
+}
+
+/// Which of the four numbers a `feFunc...` is for; 4 for no such element.
+pub fn transfer_row(doc: Doc, k: u32) -> u64 {
+    let part = doc.atoms.name(doc.node(k).tag)
+    if std.bytes.eq(part, b"feFuncR") { 0 } else if std.bytes.eq(part, b"feFuncG") { 1 } else if std.bytes.eq(part, b"feFuncB") { 2 } else if std.bytes.eq(part, b"feFuncA") { 3 } else { 4 }
+}
+
+/// The curve of a `feFunc...`, and for a straight one its slope and what is added; none for a table that is too long.
+pub fn curve_of(doc: Doc, k: u32) -> Option<(ToneCurve, f32, f32)> {
+    let kind = named_attr(doc, k, "type")
+    let v = numbers_of(doc, k, "tableValues")
+    if std.bytes.eq(kind, b"linear") {
+        return .Some((ToneCurve {}, number_of(doc, k, "slope", 1.0), number_of(doc, k, "intercept", 0.0)))
+    }
+    if std.bytes.eq(kind, b"gamma") {
+        return .Some((ToneCurve { kind: .Power, a: number_of(doc, k, "amplitude", 1.0), e: number_of(doc, k, "exponent", 1.0), o: number_of(doc, k, "offset", 0.0) }, 1.0, 0.0))
+    }
+    let table = std.bytes.eq(kind, b"table")
+    if !table && !std.bytes.eq(kind, b"discrete") || v.len() == 0 {
+        return .Some((ToneCurve {}, 1.0, 0.0))
+    }
+    if table && v.len() == 2 {
+        return .Some((ToneCurve {}, v[1] - v[0], v[0]))
+    }
+    if v.len() > 16 {
+        return .None
+    }
+    let c = ToneCurve { kind: if table && v.len() > 1 { CurveKind.Table } else { CurveKind.Steps }, count: v.len().to_u32() }
+    for i in 0..v.len() {
+        c.v[i] = v[i]
+    }
+    .Some((c, 1.0, 0.0))
+}
+
+/// The standard deviation.
+priv fn Steps.softness(mut e: Steps, doc: Doc, n: u32, usual: f32) -> f32 {
+    let v = numbers_of(doc, n, "stdDeviation")
+    let x = std.f32.max(if v.len() > 0 { v[0] } else { usual }, 0.0) * e.unit_x
+    let y = std.f32.max(if v.len() > 1 { v[1] } else if v.len() > 0 { v[0] } else { usual }, 0.0) * e.unit_y
+    e.unknown = e.unknown || x != y
+    x
+}
+
+pub fn flood_of(doc: Doc, styles: Styles, n: u32) -> EffectPiece {
+    let out = EffectPiece { flood: true }
+    if styles.of_node[n.to_u64()] != 0 {
+        // the properties of a flood are kept as those of the stop of a gradient
+        let paint = styles.svgs[styles.of(n).svg.to_u64()]
+        out.color = parts_of(paint.stop_color)
+        out.alpha = (paint.stop_color & 255).to_f32() / 255.0 * paint.stop_opacity
+    }
+    out
+}
+
+priv fn parts_of(color: u32) -> [f32; 3] {
+    [(color >> 24).to_f32() / 255.0, ((color >> 16) & 255).to_f32() / 255.0, ((color >> 8) & 255).to_f32() / 255.0]
+}
+
+/// The four rows of a change of colours; empty for a kind that is none of these.
+pub fn color_matrix(doc: Doc, n: u32) -> Vec<f32> {
+    let kind = named_attr(doc, n, "type")
+    let v = numbers_of(doc, n, "values")
+    let rows: [f32; 12] = if kind.len() == 0 || std.bytes.eq(kind, b"matrix") {
+        return if v.len() == 20 { v } else { [] }
+    } else if std.bytes.eq(kind, b"saturate") {
+        saturated(if v.len() > 0 { v[0] } else { 1.0 }, false)
+    } else if std.bytes.eq(kind, b"hueRotate") {
+        turned_hue(if v.len() > 0 { v[0] } else { 0.0 })
+    } else {
+        return []
+    }
+    let out: Vec<f32> = []
+    for i in 0u64..3 {
+        for k in [rows[4 * i], rows[4 * i + 1], rows[4 * i + 2], 0.0, rows[4 * i + 3]] {
+            out.push(k)
+        }
+    }
+    for k in [0.0f32, 0.0, 0.0, 1.0, 0.0] {
+        out.push(k)
+    }
+    out
+}
+
+/// Pieces after a change of colours. With `linear` the numbers count in light and not in the steps of sRGB.
+priv fn Steps.recolored(mut e: Steps, now: Vec<EffectPiece>, m: Vec<f32>, linear: bool) -> Vec<EffectPiece> {
+    let out: Vec<EffectPiece> = []
+    let kept = m[0] == 1.0 && m[1] == 0.0 && m[2] == 0.0 && m[3] == 0.0 && m[4] == 0.0 && m[5] == 0.0 && m[6] == 1.0 && m[7] == 0.0 && m[8] == 0.0 && m[9] == 0.0 && m[10] == 0.0 && m[11] == 0.0 && m[12] == 1.0 && m[13] == 0.0 && m[14] == 0.0
+    // the same colour whatever was there
+    let fixed = m[0] == 0.0 && m[1] == 0.0 && m[2] == 0.0 && m[5] == 0.0 && m[6] == 0.0 && m[7] == 0.0 && m[10] == 0.0 && m[11] == 0.0 && m[12] == 0.0
+    for old in now {
+        let q = old
+        if q.own && !fixed {
+            if m[15] != 0.0 || m[16] != 0.0 || m[17] != 0.0 || m[18] > 1.0 || m[19] != 0.0 || !kept && q.tones != e.tones.len() {
+                e.unknown = true
+            } else if !kept {
+                e.tones.push(Tone { m: [m[0], m[1], m[2], m[3] + m[4], m[5], m[6], m[7], m[8] + m[9], m[10], m[11], m[12], m[13] + m[14]], linear })
+                q.tones = e.tones.len()
+            }
+            q.alpha = std.f32.clamp(q.alpha * m[18], 0.0, 1.0)
+            out.push(q)
+            continue
+        }
+        let c = q.color
+        if linear {
+            for i in 0u64..3 {
+                c[i] = to_linear(c[i].to_f64()).to_f32()
+            }
+        }
+        let color: [f32; 3] = [0.0, 0.0, 0.0]
+        for i in 0u64..3 {
+            let v = std.f32.clamp(m[5 * i] * c[0] + m[5 * i + 1] * c[1] + m[5 * i + 2] * c[2] + m[5 * i + 3] * q.alpha + m[5 * i + 4], 0.0, 1.0)
+            color[i] = if linear { from_linear(v.to_f64()).to_f32() } else { v }
+        }
+        if !q.flood && (m[19] != 0.0 || q.own && (m[15] != 0.0 || m[16] != 0.0 || m[17] != 0.0)) {
+            e.unknown = true
+        }
+        // where all colours are one, their part of the opacity is as fixed as they are
+        let more = if q.own { 0.0 } else { m[15] * c[0] + m[16] * c[1] + m[17] * c[2] }
+        out.push(EffectPiece { own: false, color, alpha: std.f32.clamp(q.alpha * m[18] + if q.flood { more + m[19] } else { more * q.alpha }, 0.0, 1.0), ..q })
+    }
+    out
+}
+
+// ---------------------------------------------------------------- on dots
+
+/// Red, green, blue and opacity of `nx` by `ny` dots that are `dot` apart, from the corner at x, y on; the colours are multiplied with the opacity.
+pub struct Dots {
+    nx: u64
+    ny: u64
+    dot: f32
+    x: f32
+    y: f32
+    v: Vec<Vec<f32>>
+}
+
+priv fn Dots.empty(d: Dots) -> Vec<Vec<f32>> {
+    let out: Vec<Vec<f32>> = []
+    for _ in 0..4 {
+        out.push(Vec.filled(d.nx * d.ny, 0.0f32))
+    }
+    out
+}
+
+/// How much is to be worked out for a list of filters, and how far what it makes may go beyond what is painted.
+pub struct Plan {
+    /// Steps, each of which goes over all dots.
+    count: u64 = 0
+    far: f32 = 0.0
+    /// The smallest and the last softness: nothing in the result is sharper than `soft`.
+    least: f32 = 1000.0
+    soft: f32 = 0.0
+    /// Steps that fill their area fill this one.
+    fills: Option<Rect> = .None
+    /// The result is cut off at the edges of this.
+    clip: Option<Rect> = .None
+    /// It has a step that is not drawn.
+    undrawn: bool = false
+    /// How far its blur and what makes things wider reach, without what it moves.
+    spread: f32 = 0.0
+    /// It moves something.
+    moves: bool = false
+}
+
+pub fn Painter.plan_of(mut p: Painter, doc: Doc, steps: Vec<Filter>, box: EffectBox) -> Plan {
+    let out = Plan {}
+    for f in steps {
+        // what comes later goes over the edge
+        out.clip = .None
+        match f {
+            .Blur { by } => {
+                let s = std.f32.min(by, MOST_SIGMA)
+                out.far += 3.0 * s + 1.0
+                out.least = std.f32.min(out.least, std.f32.max(s, 0.3))
+                out.soft = std.f32.hypot(out.soft, s)
+                out.count += 2
+            }
+            .Shadow { x, y, blur, .. } => {
+                let s = std.f32.min(blur, MOST_SIGMA)
+                out.far += std.f32.max(std.f32.abs(x), std.f32.abs(y)) + 3.0 * s + 1.0
+                out.count += 2
+            }
+            .Named { name } => {
+                let node = p.filter_named(doc, name)
+                if node != 0 {
+                    out.add_graph(doc, node, box)
+                    out.clip = .Some(area_of(doc, node, box))
+                }
+            }
+            _ => out.count += 1
+        }
+    }
+    out
+}
+
+priv fn Plan.add_graph(mut out: Plan, doc: Doc, node: u32, box: EffectBox) {
+    let begun = out.soft
+    let units = if std.bytes.eq(named_attr(doc, node, "primitiveUnits"), b"objectBoundingBox") { std.f32.max(box.box.w, box.box.h) } else { 1.0 }
+    // how soft the result of each step is at the least
+    let made: Vec<(Vec<u8>, f32)> = []
+    let k = doc.node(node).first
+    while k != 0 && made.len() < MOST_STEPS {
+        if doc.node(k).kind == .Element {
+            let name = doc.atoms.name(doc.node(k).tag)
+            let soft = softness_of(doc, k, "in", made, begun)
+            if std.bytes.eq(name, b"feGaussianBlur") || std.bytes.eq(name, b"feDropShadow") {
+                let drops = name.len() == 12
+                let v = numbers_of(doc, k, "stdDeviation")
+                let a = if v.len() > 0 { v[0] } else if drops { 2.0 } else { 0.0 }
+                let b = if v.len() > 1 { v[1] } else { a }
+                let most = std.f32.clamp(std.f32.max(a, b) * units, 0.0, MOST_SIGMA)
+                let least = std.f32.clamp(std.f32.min(a, b) * units, 0.0, MOST_SIGMA)
+                out.far += 3.0 * most + 1.0
+                out.spread += 3.0 * most + 1.0
+                if drops {
+                    out.far += std.f32.max(std.f32.abs(number_of(doc, k, "dx", 2.0)), std.f32.abs(number_of(doc, k, "dy", 2.0))) * units
+                } else {
+                    soft = std.f32.hypot(soft, least)
+                }
+                if least > 0.0 {
+                    out.least = std.f32.min(out.least, std.f32.max(least, 0.3))
+                }
+            } else if std.bytes.eq(name, b"feOffset") {
+                out.moves = out.moves || number_of(doc, k, "dx", 0.0) != 0.0 || number_of(doc, k, "dy", 0.0) != 0.0
+                out.far += std.f32.max(std.f32.abs(number_of(doc, k, "dx", 0.0)), std.f32.abs(number_of(doc, k, "dy", 0.0))) * units
+            } else if std.bytes.eq(name, b"feMorphology") {
+                let v = numbers_of(doc, k, "radius")
+                out.far += std.f32.clamp(if v.len() > 0 { v[0] } else { 0.0 }, 0.0, 1000.0) * units
+                out.spread += std.f32.clamp(if v.len() > 0 { v[0] } else { 0.0 }, 0.0, 1000.0) * units
+            } else if std.bytes.eq(name, b"feMerge") {
+                soft = FLOOD_SOFT
+                let c = doc.node(k).first
+                while c != 0 {
+                    if doc.node(c).kind == .Element {
+                        soft = std.f32.min(soft, softness_of(doc, c, "in", made, begun))
+                    }
+                    c = doc.node(c).next
+                }
+            } else if std.bytes.eq(name, b"feComposite") || std.bytes.eq(name, b"feBlend") {
+                soft = std.f32.min(soft, softness_of(doc, k, "in2", made, begun))
+            } else if std.bytes.eq(name, b"feFlood") {
+                // one colour up to the edges, which are cut off as lines
+                soft = FLOOD_SOFT
+                out.fills = .Some(area_of(doc, node, box))
+            } else if std.bytes.eq(name, b"feColorMatrix") {
+                let m = color_matrix(doc, k)
+                if m.len() == 20 {
+                    if m[19] > 0.0 {
+                        // it makes something of nothing
+                        out.fills = .Some(area_of(doc, node, box))
+                    }
+                    soft /= std.f32.max(std.f32.abs(m[18]), 1.0)
+                }
+            } else if std.bytes.eq(name, b"feComponentTransfer") {
+                out.fills = .Some(area_of(doc, node, box))
+                soft /= 4.0
+            } else if name.len() > 2 && name[0] == 'f' && name[1] == 'e' {
+                out.undrawn = true
+            }
+            if has_own_area(doc, k) {
+                soft = 0.0
+            }
+            made.push((named_attr(doc, k, "result").to_vec(), soft))
+        }
+        k = doc.node(k).next
+    }
+    out.count += 2 * made.len() + 1
+    if made.len() > 0 {
+        out.soft = made[made.len() - 1].1
+    }
+}
+
+/// A flood is as good as soft, in dots of two pixels.
+priv const FLOOD_SOFT: f32 = 4.0
+
+priv fn softness_of(doc: Doc, n: u32, name: str, made: Vec<(Vec<u8>, f32)>, begun: f32) -> f32 {
+    let want = named_attr(doc, n, name)
+    let k = made.len()
+    if k == 0 || std.bytes.eq(want, b"SourceGraphic") || std.bytes.eq(want, b"SourceAlpha") {
+        return begun
+    }
+    while want.len() > 0 && k > 0 {
+        k -= 1
+        if std.bytes.eq(made[k].0.view_of(), want) {
+            return made[k].1
+        }
+    }
+    made[made.len() - 1].1
+}
+
+/// The `<filter>` of this page with a name, 0 for none.
+pub fn Painter.filter_named(mut p: Painter, doc: Doc, name: u32) -> u32 {
+    let node = p.with_id(doc, doc.atoms.name(name))
+    if node == 0 || doc.node(node).tag != W_FILTER { 0 } else { node }
+}
+
+/// Goes through a list of filters with what has been painted.
+pub fn Painter.filter_dots(mut p: Painter, doc: Doc, styles: Styles, steps: Vec<Filter>, box: EffectBox, mut d: Dots, lost: bool, mut notes: Notes) {
+    for i in 0..steps.len() {
+        let f = steps[i]
+        match f {
+            .Tone { m } => tone_dots(mut d.v, [m[0], m[1], m[2], 0.0, m[3], m[4], m[5], m[6], 0.0, m[7], m[8], m[9], m[10], 0.0, m[11], 0.0, 0.0, 0.0, 1.0, 0.0])
+            .Fade { by } => {
+                for c in 0u64..4 {
+                    for k in 0..d.v[c].len() {
+                        d.v[c][k] *= by
+                    }
+                }
+            }
+            .Blur { by } => blur_dots(mut d, by, by)
+            .Shadow { x, y, blur, color } => {
+                let under = shadow_dots(d, d.v[3], x, y, blur, blur, parts_of(color), (color & 255).to_f32() / 255.0)
+                d.v = over(d.v, under)
+            }
+            .Named { name } => {
+                let node = p.filter_named(doc, name)
+                if node != 0 {
+                    p.run_graph(doc, styles, node, box, mut d, i + 1 == steps.len(), lost, mut notes)
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+priv fn blur_dots(mut d: Dots, sx: f32, sy: f32) {
+    for c in 0u64..4 {
+        d.v[c] = softened(d.v[c], d.nx, d.ny, 0.0, 0.0, sigma_in(sx, d.dot), sigma_in(sy, d.dot))
+    }
+}
+
+priv fn sigma_in(sigma: f32, dot: f32) -> f32 {
+    let s = std.f32.clamp(sigma, 0.0, MOST_SIGMA) / dot
+    if s < 0.1 { 0.0 } else { s }
+}
+
+/// One colour where `cover` is, moved and softened.
+priv fn shadow_dots(d: Dots, cover: Vec<f32>, x: f32, y: f32, sx: f32, sy: f32, color: [f32; 3], alpha: f32) -> Vec<Vec<f32>> {
+    let a = softened(cover, d.nx, d.ny, x / d.dot, y / d.dot, sigma_in(sx, d.dot), sigma_in(sy, d.dot))
+    let out: Vec<Vec<f32>> = []
+    for c in 0u64..3 {
+        let plane: Vec<f32> = Vec.with_capacity(a.len())
+        for v in a {
+            plane.push(v * alpha * color[c])
+        }
+        out.push(plane)
+    }
+    for i in 0..a.len() {
+        a[i] *= alpha
+    }
+    out.push(a)
+    out
+}
+
+/// `a` lies on `b`.
+priv fn over(a: Vec<Vec<f32>>, b: Vec<Vec<f32>>) -> Vec<Vec<f32>> {
+    let out: Vec<Vec<f32>> = []
+    for c in 0u64..4 {
+        let plane: Vec<f32> = Vec.with_capacity(a[c].len())
+        for i in 0..a[c].len() {
+            plane.push(a[c][i] + b[c][i] * (1.0 - a[3][i]))
+        }
+        out.push(plane)
+    }
+    out
+}
+
+/// Changes colours and opacity by four rows of five numbers.
+priv fn tone_dots(mut v: Vec<Vec<f32>>, m: [f32; 20]) {
+    for i in 0..v[3].len() {
+        let a = v[3][i]
+        let c: [f32; 4] = if a > 0.0 { [v[0][i] / a, v[1][i] / a, v[2][i] / a, a] } else { [0.0, 0.0, 0.0, 0.0] }
+        let new = std.f32.clamp(m[15] * c[0] + m[16] * c[1] + m[17] * c[2] + m[18] * c[3] + m[19], 0.0, 1.0)
+        for k in 0u64..3 {
+            v[k][i] = new * std.f32.clamp(m[5 * k] * c[0] + m[5 * k + 1] * c[1] + m[5 * k + 2] * c[2] + m[5 * k + 3] * c[3] + m[5 * k + 4], 0.0, 1.0)
+        }
+        v[3][i] = new
+    }
+}
+
+/// The numbers of sRGB as amounts of light, or the way back.
+priv fn to_light(mut v: Vec<Vec<f32>>, back: bool) {
+    let table: Vec<f32> = Vec.with_capacity(1025)
+    for i in 0u64..1025 {
+        let x = i.to_f64() / 1024.0
+        table.push((if back { from_linear(x) } else { to_linear(x) }).to_f32())
+    }
+    for c in 0u64..3 {
+        for i in 0..v[c].len() {
+            let a = v[3][i]
+            if a <= 0.0 || v[c][i] <= 0.0 {
+                continue
+            }
+            let at = std.f32.clamp(v[c][i] / a, 0.0, 1.0) * 1024.0
+            let k = std.num.min(at.to_u64(), 1023)
+            v[c][i] = a * (table[k] + (table[k + 1] - table[k]) * (at - k.to_f32()))
+        }
+    }
+}
+
+/// Runs the steps of a `<filter>` and leaves what the last one makes. When nothing comes after it, `last`, its edges are left to a line that cuts them off. With `lost` what
+/// it does not draw is a loss.
+priv fn Painter.run_graph(mut p: Painter, doc: Doc, styles: Styles, node: u32, space: EffectBox, mut d: Dots, last: bool, lost: bool, mut notes: Notes) {
+    let area = area_of(doc, node, space)
+    let box = space.box
+    let usual = !std.bytes.eq(named_attr(doc, node, "color-interpolation-filters"), b"sRGB")
+    let by_box = std.bytes.eq(named_attr(doc, node, "primitiveUnits"), b"objectBoundingBox")
+    let (ux, uy) = if by_box { (box.w, box.h) } else { (1.0f32, 1.0f32) }
+    // what is one colour up to the edge has it in all of the dots there, so that it is not pale
+    let wide = grown(area, 2.0 * d.dot)
+    let source = d.v.clone()
+    d.keep_in(mut source, wide)
+    let made: Vec<(Vec<u8>, Vec<Vec<f32>>)> = []
+    let k = doc.node(node).first
+    while k != 0 && made.len() < MOST_STEPS {
+        let name = doc.atoms.name(doc.node(k).tag)
+        if doc.node(k).kind != .Element || name.len() < 3 || name[0] != 'f' || name[1] != 'e' {
+            k = doc.node(k).next
+            continue
+        }
+        let how = named_attr(doc, k, "color-interpolation-filters")
+        let linear = if how.len() > 0 { !std.bytes.eq(how, b"sRGB") } else { usual }
+        let out = p.run_step(doc, styles, k, name, d, source, made, linear, ux, uy, area, lost, mut notes)
+        let part = wide
+        if has_own_area(doc, k) {
+            let x = if by_box { box.x + box.w * number_of(doc, k, "x", -0.1) } else if length_in(doc, k, "x", space.w) is .Some(v) { space.x + v } else { area.x }
+            let y = if by_box { box.y + box.h * number_of(doc, k, "y", -0.1) } else if length_in(doc, k, "y", space.h) is .Some(v) { space.y + v } else { area.y }
+            let w = if by_box { number_of(doc, k, "width", area.w / ux) * ux } else { length_in(doc, k, "width", space.w) ?? area.w }
+            let h = if by_box { number_of(doc, k, "height", area.h / uy) * uy } else { length_in(doc, k, "height", space.h) ?? area.h }
+            part = met(area, Rect { x, y, w, h })
+        }
+        d.keep_in(mut out, part)
+        made.push((named_attr(doc, k, "result").to_vec(), out))
+        k = doc.node(k).next
+    }
+    // a filter without a step shows nothing
+    d.v = if made.len() > 0 { std.mem.take(mut made[made.len() - 1].1) } else { d.empty() }
+    if !last {
+        let now = std.mem.take(mut d.v)
+        d.keep_in(mut now, area)
+        d.v = now
+    }
+}
+
+pub fn met(a: Rect, b: Rect) -> Rect {
+    let x = std.f32.max(a.x, b.x)
+    let y = std.f32.max(a.y, b.y)
+    Rect { x, y, w: std.f32.max(std.f32.min(a.x + a.w, b.x + b.w) - x, 0.0), h: std.f32.max(std.f32.min(a.y + a.h, b.y + b.h) - y, 0.0) }
+}
+
+/// Clears what lies outside of `r`, and a part of the dots on its edge.
+priv fn Dots.keep_in(d: Dots, mut v: Vec<Vec<f32>>, r: Rect) {
+    for y in 0..d.ny {
+        let top = d.y + y.to_f32() * d.dot
+        let down = std.f32.clamp((std.f32.min(top + d.dot, r.y + r.h) - std.f32.max(top, r.y)) / d.dot, 0.0, 1.0)
+        for x in 0..d.nx {
+            let left = d.x + x.to_f32() * d.dot
+            let share = down * std.f32.clamp((std.f32.min(left + d.dot, r.x + r.w) - std.f32.max(left, r.x)) / d.dot, 0.0, 1.0)
+            if share < 0.999 {
+                for c in 0u64..4 {
+                    v[c][y * d.nx + x] *= share
+                }
+            }
+        }
+    }
+}
+
+priv fn given_dots(doc: Doc, n: u32, name: str, d: Dots, source: Vec<Vec<f32>>, made: Vec<(Vec<u8>, Vec<Vec<f32>>)>) -> Vec<Vec<f32>> {
+    let want = named_attr(doc, n, name)
+    if std.bytes.eq(want, b"SourceGraphic") || want.len() == 0 && made.len() == 0 {
+        return source.clone()
+    }
+    if std.bytes.eq(want, b"SourceAlpha") {
+        let out = d.empty()
+        out[3] = source[3].clone()
+        return out
+    }
+    let k = made.len()
+    while want.len() > 0 && k > 0 {
+        k -= 1
+        if std.bytes.eq(made[k].0.view_of(), want) {
+            return made[k].1.clone()
+        }
+    }
+    if made.len() > 0 { made[made.len() - 1].1.clone() } else { source.clone() }
+}
+
+priv fn Painter.run_step(mut p: Painter, doc: Doc, styles: Styles, n: u32, name: [u8], d: Dots, source: Vec<Vec<f32>>, made: Vec<(Vec<u8>, Vec<Vec<f32>>)>, linear: bool, ux: f32, uy: f32, area: Rect, lost: bool, mut notes: Notes) -> Vec<Vec<f32>> {
+    if std.bytes.eq(name, b"feFlood") {
+        let q = flood_of(doc, styles, n)
+        let out: Vec<Vec<f32>> = []
+        for c in 0u64..4 {
+            out.push(Vec.filled(d.nx * d.ny, if c == 3 { q.alpha } else { q.alpha * q.color[c] }))
+        }
+        return out
+    }
+    if std.bytes.eq(name, b"feMerge") {
+        let out = d.empty()
+        let k = doc.node(n).first
+        let count: u64 = 0
+        while k != 0 && count < MOST_PIECES {
+            if doc.node(k).kind == .Element {
+                let one = given_dots(doc, k, "in", d, source, made)
+                if linear {
+                    to_light(mut one, false)
+                }
+                out = over(one, out)
+                count += 1
+            }
+            k = doc.node(k).next
+        }
+        if linear {
+            to_light(mut out, true)
+        }
+        return out
+    }
+    let now = given_dots(doc, n, "in", d, source, made)
+    if std.bytes.eq(name, b"feOffset") {
+        let x = number_of(doc, n, "dx", 0.0) * ux
+        let y = number_of(doc, n, "dy", 0.0) * uy
+        for c in 0u64..4 {
+            now[c] = softened(now[c], d.nx, d.ny, x / d.dot, y / d.dot, 0.0, 0.0)
+        }
+        return now
+    }
+    let other: Vec<Vec<f32>> = if std.bytes.eq(name, b"feBlend") || std.bytes.eq(name, b"feComposite") { given_dots(doc, n, "in2", d, source, made) } else { [] }
+    if linear {
+        to_light(mut now, false)
+        if other.len() > 0 {
+            to_light(mut other, false)
+        }
+    }
+    let out: Vec<Vec<f32>> = []
+    if std.bytes.eq(name, b"feGaussianBlur") || std.bytes.eq(name, b"feDropShadow") {
+        // what is softened ends at the edge
+        d.keep_in(mut now, area)
+        let drops = name.len() == 12
+        let v = numbers_of(doc, n, "stdDeviation")
+        let sx = if v.len() > 0 { v[0] } else if drops { 2.0 } else { 0.0 }
+        let sy = (if v.len() > 1 { v[1] } else { sx }) * uy
+        sx *= ux
+        if drops {
+            let q = flood_of(doc, styles, n)
+            let color = q.color
+            if linear {
+                for c in 0u64..3 {
+                    color[c] = to_linear(color[c].to_f64()).to_f32()
+                }
+            }
+            out = over(now, shadow_dots(d, now[3], number_of(doc, n, "dx", 2.0) * ux, number_of(doc, n, "dy", 2.0) * uy, sx, sy, color, q.alpha))
+        } else {
+            for c in 0u64..4 {
+                out.push(if sx < 0.0 || sy < 0.0 { now[c].clone() } else { softened(now[c], d.nx, d.ny, 0.0, 0.0, sigma_in(sx, d.dot), sigma_in(sy, d.dot)) })
+            }
+        }
+    } else if std.bytes.eq(name, b"feColorMatrix") {
+        let m: Vec<f32> = if std.bytes.eq(named_attr(doc, n, "type"), b"luminanceToAlpha") {
+            [0.0f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.2125, 0.7154, 0.0721, 0.0, 0.0]
+        } else {
+            color_matrix(doc, n)
+        }
+        if m.len() == 20 {
+            let rows: [f32; 20] = [0.0f32; 20]
+            for i in 0u64..20 {
+                rows[i] = m[i]
+            }
+            tone_dots(mut now, rows)
+        }
+        out = now
+    } else if std.bytes.eq(name, b"feComponentTransfer") {
+        transfer_dots(doc, n, mut now)
+        out = now
+    } else if std.bytes.eq(name, b"feComposite") {
+        out = composite_dots(doc, n, now, other)
+    } else if std.bytes.eq(name, b"feBlend") {
+        let mode = named_attr(doc, n, "mode")
+        out = blend_dots(mode, now, other)
+    } else if std.bytes.eq(name, b"feMorphology") {
+        let v = numbers_of(doc, n, "radius")
+        let rx = if v.len() > 0 { v[0] * ux } else { 0.0 }
+        let ry = if v.len() > 1 { v[1] * uy } else if v.len() > 0 { v[0] * uy } else { 0.0 }
+        let wide = std.bytes.eq(named_attr(doc, n, "operator"), b"dilate")
+        for c in 0u64..4 {
+            out.push(if rx > 0.0 || ry > 0.0 { grown_dots(now[c], d.nx, d.ny, (std.f32.clamp(rx, 0.0, 1000.0) / d.dot + 0.5).to_u64(), (std.f32.clamp(ry, 0.0, 1000.0) / d.dot + 0.5).to_u64(), wide) } else { now[c].clone() })
+        }
+    } else {
+        let text = "a filter of an SVG has a step that is not drawn: ${pdfblood.quoted(std.text.from_utf8_lossy(name))}"
+        if lost {
+            p.say_lost(mut notes, text)
+        } else {
+            p.say(mut notes, text)
+        }
+        // one that bends the drawing leaves it as it is, but for words that it may hide; one that makes noise, light or a picture makes nothing
+        out = if !lost && (std.bytes.eq(name, b"feDisplacementMap") || std.bytes.eq(name, b"feConvolveMatrix") || std.bytes.eq(name, b"feTile")) { now } else { d.empty() }
+    }
+    if linear {
+        to_light(mut out, true)
+    }
+    out
+}
+
+/// `feComponentTransfer`: each of the four by its own curve.
+priv fn transfer_dots(doc: Doc, n: u32, mut v: Vec<Vec<f32>>) {
+    let curves: Vec<Vec<f32>> = [[], [], [], []]
+    let k = doc.node(n).first
+    while k != 0 {
+        let row = transfer_row(doc, k)
+        if row < 4 {
+            let t = numbers_of(doc, k, "tableValues")
+            let found = curve_of(doc, k)
+            let curve: Vec<f32> = []
+            for i in 0u64..1025 {
+                let x = i.to_f32() / 1024.0
+                let y = x
+                if found is .Some((c, slope, more)) {
+                    y = c.at(std.f32.clamp(x * slope + more, 0.0, 1.0))
+                } else if std.bytes.eq(named_attr(doc, k, "type"), b"discrete") {
+                    y = t[std.num.min((x * t.len().to_f32()).to_u64(), t.len() - 1)]
+                } else {
+                    let at = x * (t.len() - 1).to_f32()
+                    let j = std.num.min(at.to_u64(), t.len() - 2)
+                    y = t[j] + (t[j + 1] - t[j]) * (at - j.to_f32())
+                }
+                curve.push(std.f32.clamp(y, 0.0, 1.0))
+            }
+            curves[row] = curve
+        }
+        k = doc.node(k).next
+    }
+    for i in 0..v[3].len() {
+        let a = v[3][i]
+        let new = curved(curves[3], a)
+        for c in 0u64..3 {
+            v[c][i] = new * curved(curves[c], if a > 0.0 { v[c][i] / a } else { 0.0 })
+        }
+        v[3][i] = new
+    }
+}
+
+priv fn curved(curve: Vec<f32>, v: f32) -> f32 {
+    if curve.len() == 0 { v } else { curve[(std.f32.clamp(v, 0.0, 1.0) * 1024.0 + 0.5).to_u64()] }
+}
+
+priv fn composite_dots(doc: Doc, n: u32, a: Vec<Vec<f32>>, b: Vec<Vec<f32>>) -> Vec<Vec<f32>> {
+    let how = named_attr(doc, n, "operator")
+    let out: Vec<Vec<f32>> = []
+    if std.bytes.eq(how, b"arithmetic") {
+        let (k1, k2, k3, k4) = (number_of(doc, n, "k1", 0.0), number_of(doc, n, "k2", 0.0), number_of(doc, n, "k3", 0.0), number_of(doc, n, "k4", 0.0))
+        let alpha: Vec<f32> = Vec.with_capacity(a[3].len())
+        for i in 0..a[3].len() {
+            alpha.push(std.f32.clamp(k1 * a[3][i] * b[3][i] + k2 * a[3][i] + k3 * b[3][i] + k4, 0.0, 1.0))
+        }
+        for c in 0u64..3 {
+            let plane: Vec<f32> = Vec.with_capacity(alpha.len())
+            for i in 0..alpha.len() {
+                plane.push(std.f32.clamp(k1 * a[c][i] * b[c][i] + k2 * a[c][i] + k3 * b[c][i] + k4, 0.0, alpha[i]))
+            }
+            out.push(plane)
+        }
+        out.push(alpha)
+        return out
+    }
+    for c in 0u64..4 {
+        let plane: Vec<f32> = Vec.with_capacity(a[3].len())
+        for i in 0..a[3].len() {
+            let x = a[3][i]
+            let y = b[3][i]
+            plane.push(if std.bytes.eq(how, b"in") {
+                a[c][i] * y
+            } else if std.bytes.eq(how, b"out") {
+                a[c][i] * (1.0 - y)
+            } else if std.bytes.eq(how, b"atop") {
+                a[c][i] * y + b[c][i] * (1.0 - x)
+            } else if std.bytes.eq(how, b"xor") {
+                a[c][i] * (1.0 - y) + b[c][i] * (1.0 - x)
+            } else if std.bytes.eq(how, b"lighter") {
+                std.f32.min(a[c][i] + b[c][i], 1.0)
+            } else {
+                a[c][i] + b[c][i] * (1.0 - x)
+            })
+        }
+        out.push(plane)
+    }
+    out
+}
+
+/// `a` mixed with `b` under it.
+priv fn blend_dots(mode: [u8], a: Vec<Vec<f32>>, b: Vec<Vec<f32>>) -> Vec<Vec<f32>> {
+    if mode.len() == 0 || std.bytes.eq(mode, b"normal") {
+        return over(a, b)
+    }
+    let modes: [str; 11] = ["multiply", "screen", "darken", "lighten", "overlay", "color-dodge", "color-burn", "hard-light", "soft-light", "difference", "exclusion"]
+    let which: u64 = 11
+    for k in 0u64..11 {
+        if std.bytes.eq(mode, std.bytes.of_str(modes[k]).view_of()) {
+            which = k
+        }
+    }
+    let out = over(a, b)
+    if which == 11 {
+        return out
+    }
+    for c in 0u64..3 {
+        for i in 0..a[3].len() {
+            let x = a[3][i]
+            let y = b[3][i]
+            if x <= 0.0 || y <= 0.0 {
+                continue
+            }
+            out[c][i] = a[c][i] * (1.0 - y) + b[c][i] * (1.0 - x) + x * y * blended(which, std.f32.min(b[c][i] / y, 1.0), std.f32.min(a[c][i] / x, 1.0))
+        }
+    }
+    out
+}
+
+/// The formulas of Compositing and Blending Level 1: `b` is what is below, `s` what comes on it.
+priv fn blended(which: u64, b: f32, s: f32) -> f32 {
+    match which {
+        0 => b * s
+        1 => b + s - b * s
+        2 => std.f32.min(b, s)
+        3 => std.f32.max(b, s)
+        4 => if b <= 0.5 { 2.0 * b * s } else { 1.0 - 2.0 * (1.0 - b) * (1.0 - s) }
+        5 => if b <= 0.0 { 0.0 } else if s >= 1.0 { 1.0 } else { std.f32.min(b / (1.0 - s), 1.0) }
+        6 => if b >= 1.0 { 1.0 } else if s <= 0.0 { 0.0 } else { 1.0 - std.f32.min((1.0 - b) / s, 1.0) }
+        7 => if s <= 0.5 { 2.0 * b * s } else { 1.0 - 2.0 * (1.0 - b) * (1.0 - s) }
+        8 => {
+            let d = if b <= 0.25 { ((16.0 * b - 12.0) * b + 4.0) * b } else { std.f32.sqrt(b) }
+            if s <= 0.5 { b - (1.0 - 2.0 * s) * b * (1.0 - b) } else { b + (2.0 * s - 1.0) * (d - b) }
+        }
+        9 => std.f32.abs(b - s)
+        _ => b + s - 2.0 * b * s
+    }
+}
+
+/// The largest or the smallest of the dots around each, `rx` and `ry` to both sides.
+priv fn grown_dots(v: Vec<f32>, nx: u64, ny: u64, rx: u64, ry: u64, wide: bool) -> Vec<f32> {
+    let out = v.clone()
+    let most = std.num.max(nx, ny)
+    let row: Vec<f32> = Vec.filled(most, 0.0f32)
+    let (g, h) = (Vec.filled(most + 2, 0.0f32), Vec.filled(most + 2, 0.0f32))
+    for y in 0..if rx > 0 { ny } else { 0 } {
+        for x in 0..nx {
+            row[x] = out[y * nx + x]
+        }
+        widen_row(mut row, nx, rx, wide, mut g, mut h)
+        for x in 0..nx {
+            out[y * nx + x] = row[x]
+        }
+    }
+    for x in 0..if ry > 0 { nx } else { 0 } {
+        for y in 0..ny {
+            row[y] = out[y * nx + x]
+        }
+        widen_row(mut row, ny, ry, wide, mut g, mut h)
+        for y in 0..ny {
+            out[y * nx + x] = row[y]
+        }
+    }
+    out
+}
+
+/// The same for one row, in a time that does not grow with `r`: in blocks as long as the window, the best from the left and from the right.
+priv fn widen_row(mut row: Vec<f32>, n: u64, r: u64, wide: bool, mut g: Vec<f32>, mut h: Vec<f32>) {
+    let w = 2 * r + 1
+    for i in 0..n {
+        g[i] = if i % w == 0 { row[i] } else if wide { std.f32.max(g[i - 1], row[i]) } else { std.f32.min(g[i - 1], row[i]) }
+    }
+    let i = n
+    while i > 0 {
+        i -= 1
+        h[i] = if i == n - 1 || i % w == w - 1 { row[i] } else if wide { std.f32.max(h[i + 1], row[i]) } else { std.f32.min(h[i + 1], row[i]) }
+    }
+    for i in 0..n {
+        // what lies outside is clear
+        let low = i >= r
+        let high = i + r < n
+        let best: f32 = if wide { 0.0 } else if low && high { 1.0e9 } else { 0.0 }
+        let (a, b) = (if low { i - r } else { 0 }, if high { i + r } else { n - 1 })
+        // a window over two blocks at the most; one that is cut off at an end, or lies in one block, has only the half that is its own
+        if wide {
+            best = if !low { g[b] } else if a / w == b / w { h[a] } else { std.f32.max(h[a], g[b]) }
+        } else if low && high {
+            best = std.f32.min(h[a], g[b])
+        }
+        row[i] = best
+    }
+}
+
+test "the largest dot around" {
+    let row: Vec<f32> = [0.0f32, 0.0, 1.0, 0.0, 0.0, 0.0, 0.5, 0.0]
+    let (g, h) = (Vec.filled(10, 0.0f32), Vec.filled(10, 0.0f32))
+    widen_row(mut row, 8, 1, true, mut g, mut h)
+    assert row.view_of() == [0.0f32, 1.0, 1.0, 1.0, 0.0, 0.5, 0.5, 0.5]
+    // the same as looking at each dot around, for rows and windows of any length
+    for n in 1u64..24 {
+        for r in 1u64..9 {
+            let given: Vec<f32> = []
+            for i in 0..n {
+                given.push(((i * 7 + n * 3 + r) % 11).to_f32())
+            }
+            let fast = given.clone()
+            let (p, q) = (Vec.filled(n, 0.0f32), Vec.filled(n, 0.0f32))
+            widen_row(mut fast, n, r, true, mut p, mut q)
+            for i in 0..n {
+                let best: f32 = 0.0
+                for k in 0..n {
+                    if k + r >= i && k <= i + r {
+                        best = std.f32.max(best, given[k])
+                    }
+                }
+                assert fast[i] == best
+            }
+        }
+    }
+    let all: Vec<f32> = [1.0f32, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0]
+    widen_row(mut all, 8, 1, false, mut g, mut h)
+    assert all.view_of() == [0.0f32, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]
+}

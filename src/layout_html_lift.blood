@@ -29,9 +29,9 @@ pub struct Covering {
 const STRIPE: f64 = 200.0
 const MOST_STRIPES: f64 = 64.0
 
-/// Whether an inline element of this style is a layer. Its opacity is in its colours, and nothing turns it.
+/// Whether an inline element of this style is a layer. Nothing turns it, and its opacity is in its colours: it is not painted as one.
 pub fn is_lifted(styles: Styles, st: Style) -> bool {
-    st.position != .Static || styles.ground(st).is_apart()
+    st.position != .Static || styles.ground(st).is_apart() || styles.ground(st).opacity < 1.0
 }
 
 /// Finds them in the whole document: of each inline, and of each box in a line, the innermost one around it.
@@ -52,7 +52,7 @@ pub fn Layout.find_lifts(l: Layout, mut p: PagePainter, s: Styles) {
             let st = s.list[i.style.to_u64()]
             if is_lifted(s, st) {
                 let z = if st.position != .Static { s.box(st).z } else { Option<i32>.None }
-                p.lifts.push(Lift { outer: now, after: i.box, z: z ?? 0, context: z is .Some(_) || st.position == .Sticky || s.ground(st).is_apart(), apart: s.ground(st).is_apart() })
+                p.lifts.push(Lift { outer: now, after: i.box, z: z ?? 0, context: z is .Some(_) || st.position == .Sticky || s.ground(st).is_apart() || s.ground(st).opacity < 1.0, apart: s.ground(st).is_apart() })
                 now = (p.lifts.len() - 1).to_u32()
             }
         }
@@ -81,79 +81,97 @@ pub fn PagePainter.lift_around(p: PagePainter, c: Frag) -> u32 {
 
 /// A number for the contexts around something in `lift`, whatever is around that being in `base`.
 pub fn PagePainter.nest_in(mut p: PagePainter, lift: u32, base: u32) -> u32 {
+    // those further out are known already when something in them was asked for
     let path: Vec<u32> = []
     let n = lift
+    let nest = base
     while n != 0 {
-        if p.lifts[n.to_u64()].context {
-            path.push(n)
+        let known = p.nest_at.lookup(n.to_u64() << 32 | base.to_u64()) ?? 0xffff_ffff
+        if known != 0xffff_ffff {
+            nest = known
+            break
         }
+        path.push(n)
         n = p.lifts[n.to_u64()].outer
     }
-    let nest = base
     while path.len() > 0 {
         let k = path[path.len() - 1]
         path.truncate(path.len() - 1)
-        let key = k.to_u64() << 32 | nest.to_u64()
-        let known = p.nest_at.lookup(key) ?? 0
-        if known == 0 {
+        if p.lifts[k.to_u64()].context {
             p.nests.push((k, nest))
-            known = p.nests.len().to_u32()
-            p.nest_at.insert(key, known)
+            nest = p.nests.len().to_u32()
         }
-        nest = known
+        p.nest_at.insert(k.to_u64() << 32 | base.to_u64(), nest)
     }
     nest
 }
 
 /// Puts what stands in contexts of inline elements together there. `given` is in the order of `z-index` and of the document, and `place` says where each stands in the document alone.
 pub fn PagePainter.nested(p: PagePainter, given: Vec<Later>, place: Vec<u32>) -> Vec<Later> {
-    let first: Map<u32, u32> = Map.new()
+    // where the first thing in each begins; what is around a context has a smaller number than that
+    let first: Vec<u32> = Vec.filled(p.nests.len() + 1, 0xffff_ffffu32)
     for i in 0..given.len() {
-        let n = given[i].nest
-        while n != 0 {
-            let old = first.lookup(n) ?? 0xffff_ffff
-            first.insert(n, std.num.min(old, place[i]))
-            n = p.nests[(n - 1).to_u64()].1
-        }
+        let n = given[i].nest.to_u64()
+        first[n] = std.num.min(first[n], place[i])
     }
-    // from the outermost context to the thing itself: twice its `z-index`, and its place; the words of a context come after what is below them
-    let keys: Vec<Vec<(i64, u32)>> = []
+    let n = p.nests.len()
+    while n > 0 {
+        let up = p.nests[n - 1].1.to_u64()
+        first[up] = std.num.min(first[up], first[n])
+        n -= 1
+    }
+    // what stands directly in each context, of things and of other contexts: twice its `z-index`, and its place; the words of a context come after what is below them
+    let parts: Vec<NestPart> = []
     for i in 0..given.len() {
         let x = given[i]
-        let way: Vec<(i64, u32)> = []
         let own = x.words != 0 && p.lifts[x.words.to_u64()].context
-        way.push((if own { -1 } else { 2 * x.z.to_i64() }, place[i]))
-        let n = x.nest
-        while n != 0 {
-            let (k, up) = p.nests[(n - 1).to_u64()]
-            way.push((2 * p.lifts[k.to_u64()].z.to_i64(), first.lookup(n) ?? 0))
-            n = up
+        parts.push(NestPart { around: x.nest, z: if own { -1 } else { 2 * x.z.to_i64() }, place: place[i], thing: true, at: i.to_u32() })
+    }
+    for n in 1..first.len() {
+        if first[n] != 0xffff_ffff {
+            let (k, up) = p.nests[n - 1]
+            parts.push(NestPart { around: up, z: 2 * p.lifts[k.to_u64()].z.to_i64(), place: first[n], thing: false, at: n.to_u32() })
         }
-        way.reverse()
-        keys.push(way)
     }
-    let list: Vec<u64> = []
-    for i in 0..given.len() {
-        list.push(i)
+    parts.sort_by { a, b => if a.around != b.around { a.around.cmp(b.around) } else if a.z != b.z { a.z.cmp(b.z) } else if a.place != b.place { a.place.cmp(b.place) } else { a.at.cmp(b.at) } }
+    let begins: Vec<u64> = Vec.filled(first.len() + 1, parts.len())
+    for i in 0..parts.len() {
+        let n = parts[parts.len() - 1 - i].around.to_u64()
+        begins[n] = parts.len() - 1 - i
     }
-    list.sort_by { a, b => by_steps(keys[a], keys[b], a, b) }
-    let out: Vec<Later> = Vec.with_capacity(list.len())
-    for i in list {
-        out.push(Later { z: if given[i].nest != 0 { (keys[i][0].0 / 2).to_i32() } else { given[i].z }, ..given[i] })
+    // from the outermost context on, each with all that is in it
+    let out: Vec<Later> = Vec.with_capacity(given.len())
+    let open: Vec<(u32, u64)> = [(0, begins[0])]
+    let z: i32 = 0
+    while open.len() > 0 {
+        let (n, at) = open[open.len() - 1]
+        if at >= parts.len() || parts[at].around != n {
+            open.truncate(open.len() - 1)
+            continue
+        }
+        open[open.len() - 1] = (n, at + 1)
+        let x = parts[at]
+        if n == 0 {
+            z = (x.z / 2).to_i32()
+        }
+        if x.thing {
+            let one = given[x.at.to_u64()]
+            out.push(Later { z: if n != 0 { z } else { one.z }, above: x.z == -1 && parts[begins[n.to_u64()]].z < -1, ..one })
+        } else {
+            open.push((x.at, begins[x.at.to_u64()]))
+        }
     }
     out
 }
 
-priv fn by_steps(a: Vec<(i64, u32)>, b: Vec<(i64, u32)>, i: u64, k: u64) -> std.Ordering {
-    for n in 0..std.num.min(a.len(), b.len()) {
-        if a[n].0 != b[n].0 {
-            return a[n].0.cmp(b[n].0)
-        }
-        if a[n].1 != b[n].1 {
-            return a[n].1.cmp(b[n].1)
-        }
-    }
-    if a.len() != b.len() { a.len().cmp(b.len()) } else { i.cmp(k) }
+/// Something in a context: a thing that waits, or another context.
+@derive(Copy)
+priv struct NestPart {
+    around: u32
+    z: i64
+    place: u32
+    thing: bool
+    at: u32
 }
 
 /// Of what is in the order of painting, leaves out the words that may as well be painted with the text around them, and notes the others for `paint_kids`. `from` is the number
@@ -178,11 +196,16 @@ pub fn Layout.only_lifted(l: Layout, mut p: PagePainter, given: Vec<Later>, from
     }
     // the elements that are painted as one and have more in them than words
     let full: Map<u32, bool> = Map.new()
+    let seen: Vec<bool> = Vec.filled(p.nests.len() + 1, false)
     for x in given {
         let n = x.nest
-        while n != 0 {
+        if n != 0 && p.nests[(n - 1).to_u64()].0 == x.words {
+            n = p.nests[(n - 1).to_u64()].1
+        }
+        while n != 0 && !seen[n.to_u64()] {
+            seen[n.to_u64()] = true
             let (k, up) = p.nests[(n - 1).to_u64()]
-            if k != x.words && p.lifts[k.to_u64()].apart {
+            if p.lifts[k.to_u64()].apart {
                 full.insert(k, true)
             }
             n = up
@@ -197,7 +220,7 @@ pub fn Layout.only_lifted(l: Layout, mut p: PagePainter, given: Vec<Later>, from
         let area = x.area
         if x.words != 0 {
             let home = if x.home == 0 { flow } else { turn[(x.home.to_u64() - from) - 1] }
-            let below = p.lifts[x.words.to_u64()].z < 0 || (full.lookup(x.words) ?? false)
+            let below = x.above || p.lifts[x.words.to_u64()].z < 0 || (full.lookup(x.words) ?? false)
             if !(below || i + 1 < home || fixed > home || x.home == 0 && i < flow || covering.is_over(area, home)) {
                 continue
             }

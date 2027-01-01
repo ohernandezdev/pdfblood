@@ -29,6 +29,8 @@ pub struct Wrap {
     layer: bool
     area: Area
     style: u32
+    /// The element whose layer it is.
+    node: u32 = 0
     /// The box whose overflow it cuts off, if it is that.
     of: u32 = 0
     /// This one or one around it could be scrolled on a screen.
@@ -105,6 +107,8 @@ pub struct Later {
     number: u32 = 0
     home: u32 = 0
     area: Area = Area {}
+    /// Words of a context that has something below them: they come after that, whatever it covers.
+    above: bool = false
 }
 
 /// Where the content area of a sheet lies on its page.
@@ -331,7 +335,7 @@ priv fn moved(item: Item, x: f32, y: f32) -> Item {
         .Image { rect, image, style, node } => Item.Image { rect: Rect { x: rect.x + x, y: rect.y + y, ..rect }, image, style, node }
         .Svg { rect, node } => Item.Svg { rect: Rect { x: rect.x + x, y: rect.y + y, ..rect }, node }
         .Clip { rect, style } => Item.Clip { rect: Rect { x: rect.x + x, y: rect.y + y, ..rect }, style }
-        .Layer { rect, style, words } => Item.Layer { rect: Rect { x: rect.x + x, y: rect.y + y, ..rect }, style, words }
+        .Layer { rect, style, words, node } => Item.Layer { rect: Rect { x: rect.x + x, y: rect.y + y, ..rect }, style, words, node }
         _ => item
     }
 }
@@ -358,7 +362,7 @@ pub fn PagePainter.turn(mut p: PagePainter, page: u64, wrap: u32) {
         if w.turner == k && k != 0 {
             p.openings.push((p.puts.len().to_u32(), k))
         }
-        p.puts.push(Put { page: page.to_u32(), item: if w.layer { Item.Layer { rect, style: w.style, words: w.words } } else { Item.Clip { rect, style: w.style } }, order: p.order })
+        p.puts.push(Put { page: page.to_u32(), item: if w.layer { Item.Layer { rect, style: w.style, words: w.words, node: w.node } } else { Item.Clip { rect, style: w.style } }, order: p.order })
     }
     p.open[page] = wrap
 }
@@ -462,7 +466,7 @@ priv fn Layout.share_turned(mut l: Layout, mut p: PagePainter, s: Styles, start:
         let from: u32 = 0
         let to: u32 = 0xffff_ffff
         match x.item {
-            .Layer { rect, style, words } => {
+            .Layer { rect, style, words, .. } => {
                 let ground = s.ground(s.list[style.to_u64()])
                 groups[g].around.push(if words || ground.transform_count == 0 { m } else { s.transform_matrix(ground, rect).then(m) })
             }
@@ -633,8 +637,8 @@ priv fn Layout.pages_of(mut l: Layout, mut p: PagePainter, s: Styles, page: u64,
     (a.to_u32(), std.num.max(a, b).to_u32())
 }
 
-pub fn PagePainter.wrap(mut p: PagePainter, outer: u32, layer: bool, area: Area, style: u32) -> u32 {
-    p.wraps.push(Wrap { outer, layer, area, style, of: 0, words: false, ..p.wraps[outer.to_u64()] })
+pub fn PagePainter.wrap(mut p: PagePainter, outer: u32, layer: bool, area: Area, style: u32, node: u32) -> u32 {
+    p.wraps.push(Wrap { outer, layer, area, style, node, of: 0, words: false, ..p.wraps[outer.to_u64()] })
     p.wraps[p.wraps.len() - 1].depth += 1
     (p.wraps.len() - 1).to_u32()
 }
@@ -716,7 +720,7 @@ priv fn Layout.wrap_of_words(l: Layout, mut p: PagePainter, s: Styles, c: Frag, 
         let k = path[path.len() - 1]
         path.truncate(path.len() - 1)
         let w = p.words[k.to_u64()]
-        wrap = p.wrap(wrap, true, w.area, w.style)
+        wrap = p.wrap(wrap, true, w.area, w.style, l.inlines[w.first.to_u64()].node)
         p.wraps[wrap.to_u64()].words = true
         if s.shows_nothing(s.list[w.style.to_u64()], Rect { x: 0.0, y: 0.0, w: w.area.w.to_f32(), h: w.area.h.to_f32() }, true) {
             p.wraps[wrap.to_u64()].dark = true
@@ -1085,7 +1089,7 @@ pub fn Layout.inside(mut l: Layout, mut p: PagePainter, s: Styles, frag: Frag, a
             if frag.flags & FRAG_OPEN_BOTTOM != 0 {
                 area.h += OPEN_REACH
             }
-            out.wrap = p.wrap(at.wrap, false, area, box.style)
+            out.wrap = p.wrap(at.wrap, false, area, box.style, 0)
             let st = s.list[box.style.to_u64()]
             p.wraps[out.wrap.to_u64()].of = frag.of
             let page = if p.page >= 0 { 0 } else { l.sheet_at(s, std.f64.max(area.y, 0.0)) }
@@ -1146,7 +1150,7 @@ pub fn Layout.paint_context(mut l: Layout, mut p: PagePainter, s: Styles, f: u32
         if box.style != 0 && st.ground != 0 {
             let g = s.ground(st)
             if g.is_layer() {
-                at.wrap = p.wrap(at.wrap, true, Area { x: at.x, y: at.y, w: frag.w.to_f64(), h: frag.h }, box.style)
+                at.wrap = p.wrap(at.wrap, true, Area { x: at.x, y: at.y, w: frag.w.to_f64(), h: frag.h }, box.style, box.node)
                 let w = p.wraps[at.wrap.to_u64()]
                 w.dark = w.dark || s.shows_nothing(st, Rect { x: 0.0, y: 0.0, w: frag.w, h: frag.h.to_f32() }, false)
                 if g.transform_count > 0 {
@@ -1320,7 +1324,7 @@ pub fn Layout.put_fieldset(mut l: Layout, mut p: PagePainter, s: Styles, frag: F
     let top = box_area.y - around
     let under = std.f64.round(box_area.y + line)
     for piece in [Area { x: area.x - around, y: top, w: x0 - area.x + around, h: end - top }, Area { x: x0, y: under, w: x1 - x0, h: end - under }, Area { x: x1, y: top, w: std.f64.max(area.x + area.w + around - x1, 0.0), h: end - top }] {
-        let wrap = p.wrap(at.wrap, false, piece, 0)
+        let wrap = p.wrap(at.wrap, false, piece, 0, 0)
         l.put_box(mut p, s, Where { wrap, ..at }, box_area, box.style, box.node, open)
     }
     true
@@ -1478,7 +1482,7 @@ pub fn Layout.put_picture(mut l: Layout, mut p: PagePainter, s: Styles, frag: Fr
         let cut = !fixed && !turned && (more || y < o.top - CLOSE)
         let rect = Rect { x: (x + o.x).to_f32(), y: (y - base + o.y).to_f32(), w: w.to_f32(), h: h.to_f32() }
         // too high for a page: each shows its part
-        let wrap = if cut { p.wrap(at.wrap, false, Area { x: 0.0 - o.x, y: o.top, w: l.sheets[page].width + 2.0 * o.x, h: o.end - o.top }, 0) } else { at.wrap }
+        let wrap = if cut { p.wrap(at.wrap, false, Area { x: 0.0 - o.x, y: o.top, w: l.sheets[page].width + 2.0 * o.x, h: o.end - o.top }, 0, 0) } else { at.wrap }
         p.put(page, wrap, if pic.svg { Item.Svg { rect, node: box.node } } else { Item.Image { rect, image: pic.image, style: box.style, node: box.node } })
         l.put_link(mut p, s, page, box.node, rect, at.wrap)
         if !more || p.full || l.is_last_page(page) {
@@ -2412,7 +2416,7 @@ priv fn Layout.keep_inside(mut l: Layout, p: PagePainter, s: Styles, mut out: Ve
         }
         let view_now = views[k][views[k].len() - 1]
         match x.item {
-            .Layer { rect, style, words } => {
+            .Layer { rect, style, words, .. } => {
                 views[k].push(if s.shows_nothing(s.list[style.to_u64()], rect, words) { Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } } else { view_now })
                 if turned[k] > 0 || s.ground(s.list[style.to_u64()]).transform_count > 0 {
                     turned[k] += 1
@@ -2619,6 +2623,8 @@ priv fn TagMaker.mark_of(m: TagMaker, x: Put) -> u32 {
         .Image { node, .. } => m.content[node.to_u64()]
         .Svg { node, .. } => m.content[node.to_u64()]
         .Bullet { node, .. } => m.content[node.to_u64()]
+        // a picture of what cannot be read in it
+        .Layer { node, .. } => if node.to_u64() < m.veils.len() && m.veils[node.to_u64()] != 0 { m.content[node.to_u64()] } else { MARK_DECORATION }
         // whether a field is ticked, and how far a slider is, stands in its background
         .Box { node, .. } => {
             let tag = m.content[node.to_u64()]

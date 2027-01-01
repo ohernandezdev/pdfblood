@@ -40,6 +40,9 @@ def picture(channels: int, kind: int) -> str:
     return "data:image/png;base64," + base64.b64encode(png).decode()
 
 
+# a filter that only dots can show, and one that changes colours alone
+OUTLINE = "<svg aria-hidden=true width=0 height=0><filter id=o><feMorphology in=SourceAlpha operator=dilate radius=2 /><feMerge><feMergeNode /><feMergeNode in=SourceGraphic /></feMerge></filter><filter id=g><feColorMatrix type=saturate values=0 /></filter></svg>"
+
 PAGES = {
     "text": "<h1>One</h1><p>Text, <b>bold</b>, <a href='https://example.org/ñ'>a link</a>, <a href='#x'>and inside</a></p><h2 id=x>Two</h2><ul><li>a<li>b</ul>",
     "pictures": f"<img alt=a src='{picture(3, 2)}'><img alt=b src='{picture(4, 6)}'><img alt=c src='{picture(1, 0)}'>",
@@ -463,7 +466,11 @@ def main() -> None:
 
         # a shadow is no content, soft or hard, of a box or of letters, in one thing or in another one
         for name, body in (("card", "<div style='background:#fff;filter:drop-shadow(0 2px 3px #000)'><p>card</p></div>"), ("letters", "<p style='filter:drop-shadow(1px 1px red) drop-shadow(0 0 4px #000)'>words <b style='filter:drop-shadow(0 0 2px red)'>more</b>"),
-                           ("faded", "<div style='opacity:.5;filter:drop-shadow(1px 1px 2px red)'><p>half</div>"), ("inline", "<p>a <a href='https://e.org/' style='filter:invert(1)'>link</a>")):
+                           ("faded", "<div style='opacity:.5;filter:drop-shadow(1px 1px 2px red)'><p>half</div>"), ("inline", "<p>a <a href='https://e.org/' style='filter:invert(1)'>link</a>"),
+                           # a picture of words that can be read, with these over it, and pictures of some that cannot
+                           ("outlined", OUTLINE + f"<div style='filter:url(#o)'><h2>two</h2><p>words <a href='https://e.org/'>link</a><ul><li>item</ul><table border=1><tr><th>a<th>b<tr><td>1<td>2</table><img alt=c src='{picture(3, 2)}'></div>"),
+                           ("blurred", "<h2 style='filter:blur(3px)'>two <a href='https://e.org/'>link</a></h2><p>a <span style='filter:blur(2px)'>b</span> c<ul style='filter:blur(2px)'><li>d</ul><ul><li>e<li style='filter:blur(2px)'>f</ul><table border=1><tr><th>a<th style='filter:blur(2px)'>b<tr style='filter:blur(2px)'><td>1<td>2</table><svg width=90 height=30><text y=20 style='filter:blur(2px)'>g</text></svg>"),
+                           ("grey", OUTLINE + "<p style='filter:url(#g)'>words</p>")):
             done = run("from-html", "-", "-o", folder / f"shadow-{name}.pdf", "--pdf-ua", data=page("<h1>1</h1>" + body))
             check(f"PDF/UA with filters: {name}", done.returncode == 0, done.stderr)
             claims.append(("ua1", folder / f"shadow-{name}.pdf"))

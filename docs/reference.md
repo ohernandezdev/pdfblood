@@ -1484,10 +1484,18 @@ transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
   the hues, `contrast-color()`. They end up in sRGB; what it cannot show is cut off, channel by channel, as browsers do on such a screen. A gradient that names a space (`in oklab`)
   is mixed in sRGB all the same, as browsers do on paper; only a hint for the middle (`red, 30%, blue`) is worked out in that space.
   The functions `round()`, `mod()`, `rem()`, `abs()`, `sign()`, `pow()`, `sqrt()`, `hypot()`, `exp()`, `log()` and those of angles count in lengths as well.
-- `filter` with `grayscale()`, `sepia()`, `saturate()`, `hue-rotate()`, `invert()`, `brightness()`, `contrast()`, `opacity()` and `drop-shadow()`. Text under it stays text, and pictures keep their data. A shadow
-  has the shape of all that is painted, letters and clear parts of pictures too, and is a picture of its own in which no text is found. A page made of hundreds of large shadows gets coarser ones, and in the end some are left out, which is said. Those of letters are never coarse:
-  a page of text in a shadow takes some 0.3 MB and 50 ms, and after some 50 such pages the rest of the text has none, which is said too. `blur()` and filters of an SVG
-  (`url(#...)`) are not drawn: such a value counts for nothing, which is said. Pictures in CMYK keep their colours, which is said as well.
+- `filter` with `grayscale()`, `sepia()`, `saturate()`, `hue-rotate()`, `invert()`, `brightness()`, `contrast()`, `opacity()`, `drop-shadow()` and `blur()`, and a `<filter>` of an SVG in the page (`url(#...)`), on boxes and in
+  drawings. Text under changes of colour and shadows stays text, and pictures keep their data, also where a `<filter>` does no more than that: `feColorMatrix`, `feComponentTransfer`, a flood in the shape of the drawing. A shadow has the
+  shape of all that is painted, letters and clear parts of pictures too, and is a picture of its own in which no text is found.
+  What goes through any other `<filter>` becomes a picture of 150 dots to the inch or more, which is said. Words that can still be read in it are its text: they can be found and copied, and a tagged file has them in its structure.
+  Words are as good as not blurred up to a fiftieth of the size of their letters, whatever makes them larger on the page; `blur()` always counts. What lies outside of the area of a `<filter>` is cut off, as in browsers, and words there stand
+  nowhere, which is said. Words that are blurred, covered or made clear stand nowhere: not in the text, the bookmarks, the structure or the words of a link. A tagged file has a figure there that says "Content that is blurred or covered", and a note says so. Where a
+  filter covers a part only, nobody can say what is still to be read: then the words are left out as well, with a warning and status 6.
+  Where words cannot be seen in such a picture although no filter blurs, covers, moves or cuts them off, that is said with status 6. Words in an SVG picture (`<img>`) that are cut off by an area, `overflow` or `object-fit` are not to be
+  seen, but are still in the text.
+  A page made of hundreds of large shadows gets coarser ones, and in the end some are left out, which is said. Shadows of letters are never coarse: a page of text in a shadow takes some 0.3 MB and 50 ms, and after some 50 such pages the rest
+  of the text has none, which is said too. When there is too much of it, what is blurred or covered gets coarser and is then left out, with a warning and status 6, and is never shown as it is; what can be read is shown without the filter, with
+  a note. Steps of a `<filter>` that make noise, light and distortions are not drawn, which is said, with status 6 when words may be lost by that. Pictures in CMYK keep their colours, which is said as well.
 - `mask` and its parts, also with the prefix `-webkit-`: icons that are a colour seen through a picture, texts that fade out, borders with a gradient, and a `<mask>` of the page. With `mask-composite: exclude` a layer
   is cut out of the one below, as browsers show it and not as Chromium prints it.
 - Not supported: scripts, frames, `backdrop-filter`, `background-blend-mode`, pictures as borders. The readings of
