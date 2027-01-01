@@ -3806,6 +3806,16 @@ def test_cut_by_lines():
         for way in (["--profile", "hipaa"], ["--text", "11/27/1968"]):
             redact(f"cut by lines: a foot of {name} {way[0]}", "cut.pdf", "cut.out.pdf", *way, status=6)
             check(f"cut by lines: a foot of {name} {way[0]}: the number of the page stays", stays(("68",)) == ["68"], run("text", "cut.out.pdf").stdout)
+    # a day that is cut in another writing than the list has, or than the one that was found, is told
+    for given in ("7/18/1968", "1968-07-18", "July 18, 1968", "18.07.1968"):
+        for parts in (("07/18/19", "68"), ("07/1", "8/1968"), ("7/18/19", "68"), ("1968-07-1", "8"), ("July 18, 19", "68"), ("Ju", "ly 18, 1968"), ("18 Jul 19", "68")):
+            for name, rows in (("in a cell", [(60, 607, parts[0]), (60, 594, parts[1]), (60, 581, "by the nurse")]), ("at the end of a row", [(60, 607, "room"), (200, 607, "visit"), (300, 607, parts[0]), (60, 594, parts[1]), (200, 594, "visit"), (300, 594, "none")])):
+                head = "Seen on the ward" if given != "7/18/1968" else f"Date of birth: {given}"
+                page_doc(lines_of([(60, 760, f"Patient name: {A[0]}"), (60, 740, head), *rows])).write("cut.pdf")
+                for way in (["--text", given],) if given != "7/18/1968" else (["--text", given], ["--profile", "hipaa"]):
+                    r = run("redact", "cut.pdf", "-o", "cut.out.pdf", "--force", *way)
+                    left = run("text", "cut.out.pdf").stdout.decode()
+                    check(f"cut by lines: {given} as {' / '.join(parts)} {name} {way[0]}: told or gone", r.returncode == 6 or r.returncode == 0 and not any(re.search(rf"(?<!\w){re.escape(p)}(?!\w)", left) for p in parts), (r.returncode, left[-90:], r.stderr[-200:]))
     # the name of a month is no number of a row, wherever the line ends in it
     for parts in (("Novem", "ber 27, 1968"), ("No", "ve", "mber 27, 1968"), ("November 2", "7, 1968")):
         page("Date of birth", "November 27, 1968", parts).write("cut.pdf")

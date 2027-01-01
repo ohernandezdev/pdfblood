@@ -12,6 +12,8 @@ pub struct CutNumber {
     sure: bool
     /// Only a bracket is left of it, on the line before.
     bracket: bool = false
+    /// It is a day in another writing than that of its text, which nothing else tells.
+    other: bool = false
 }
 
 /// The fewest figures of a number that is told when two lines make it.
@@ -111,6 +113,87 @@ pub fn Wanted.numbers_cut_by_lines(w: Wanted, page: PageContent, orders: PageOrd
         }
     }
     out
+}
+
+/// The days of the texts that the end of a line cuts within a number or a word, in any writing: `07/18/19` over `68` for 7/18/1968. `known` are those that were
+/// found in the writing of their text.
+@inline(never)
+pub fn Wanted.days_cut_by_lines(w: Wanted, page: PageContent, orders: PageOrders, known: Vec<CutNumber>) -> Vec<CutNumber> {
+    let out: Vec<CutNumber> = []
+    if w.dates.len() + w.found_days.len() == 0 {
+        return out
+    }
+    let l = TextLetters {}
+    for which in 0..std.num.min(orders.lists.len(), 3) {
+        orders.letters_of(page, which, mut l)
+        let list = orders.lists[which]
+        for k in 1..l.codes.len() {
+            let m = l.signs_at(k)
+            if m & SIGN_LINE == 0 || m & NUMBER_SIGNS != 0 || l.codes[k] == 0 || l.codes[k - 1] == 0 || is_figure(l.codes[k]) != is_figure(l.codes[k - 1]) {
+                continue
+            }
+            // the end of the line above and the beginning of this one, as one text
+            let chars: Vec<u32> = []
+            let o = l.owners[k - 1].to_u64() + 1
+            while o > 0 && chars.len() < CUT_REACH && list[o - 1] < MARK_PIECE && is_on_line_of(page, list[o - 1], list[l.owners[k - 1].to_u64()]) {
+                o -= 1
+                chars.push(list[o])
+            }
+            chars.reverse()
+            let above = chars.len()
+            o = l.owners[k].to_u64()
+            while o < list.len() && chars.len() < above + CUT_REACH && list[o] < MARK_PIECE && is_on_line_of(page, list[o], list[l.owners[k].to_u64()]) {
+                chars.push(list[o])
+                o += 1
+            }
+            let figures: u64 = 0
+            let one = TextLetters {}
+            for n in 0..chars.len() {
+                let text = char_text(page, chars[n].to_u64())
+                figures += if text.len() == 1 && text[0] >= '0' && text[0] <= '9' { 1 } else { 0 }
+                if n > 0 && n != above {
+                    // the next cell of a row
+                    let (p, q) = (page.chars[chars[n - 1].to_u64()], page.chars[chars[n].to_u64()])
+                    if line_place(q).0 - line_place(p).1 > em_of(q) / 6.0 {
+                        one.add(b" ", n.to_u32())
+                    }
+                }
+                one.add(text, n.to_u32())
+            }
+            if figures < 3 {
+                continue
+            }
+            for i in 0..one.codes.len() {
+                if one.owners[i].to_u64() >= above {
+                    break
+                }
+                let .Some(d) = one.date_at(i) else { continue }
+                if one.owners[d.to - 1].to_u64() < above {
+                    continue
+                }
+                let .Some(text) = w.text_of_day(d) else { continue }
+                let own: Vec<u32> = []
+                for n in one.owners[i].to_u64()..one.owners[d.to - 1].to_u64() + 1 {
+                    if !is_blank(char_text(page, chars[n].to_u64())) {
+                        own.push(chars[n])
+                    }
+                }
+                if !(for c in known { if c.chars == own { break true } } else { false }) && !(for c in out { if c.chars == own { break true } } else { false }) && out.len() < 1000 {
+                    out.push(CutNumber { text, chars: own, sure: false, other: true })
+                }
+                break
+            }
+        }
+    }
+    out
+}
+
+/// So many characters of a line can be of a day: `Wednesday, September 27th, 1968`.
+const CUT_REACH: u64 = 32
+
+priv fn is_on_line_of(page: PageContent, i: u32, k: u32) -> bool {
+    let (a, b) = (page.chars[i.to_u64()], page.chars[k.to_u64()])
+    a.direction == b.direction && std.f64.abs(line_place(a).2 - line_place(b).2) <= 0.4 * em_of(b)
 }
 
 /// Whether the first lines of some, or the last ones, are a day by themselves.
