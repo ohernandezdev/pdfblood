@@ -238,6 +238,26 @@ def main() -> None:
         code, out, err = run(command, stamped)
         check(f"{command} names a scan with a stamp", code == 0 and err == f"pdfblood: note: page 1: {said}, look at the page itself\n", err)
         check(f"{command} looks at the part that is asked for", said in run(command, stamped, "--crop", "0,0,600,300")[2] and run(command, stamped, "--crop", "0,345,600,400")[2] == "", (run(command, stamped, "--crop", "0,0,600,300"), run(command, stamped, "--crop", "0,345,600,400")))
+    # a long file, of which some pages are looked at before the others, and which several threads read: the same lines in the same order
+    words = b"BT /F1 9 Tf 20 20 Td (%s) Tj ET"
+    kinds = [b"q 600 0 0 400 0 0 cm /I Do Q", b"q 600 0 0 340 0 60 cm /I Do Q " + words % b"Fax of 12 May, page 7", words % (b"A page with enough words of its own to be read. " * 6), b"",
+             b"q 600 0 0 340 0 60 cm /I Do Q 1 1 1 rg " + words % (b"white words on white, more than a stamp has " * 8), words % b"Few words and no picture", b"q 60 0 0 40 500 340 cm /I Do Q " + words % b"A small picture"]
+    count, first = 61, 5 + len(kinds)
+    for start in (0, 4):
+        # the second time the first page has two notes: `markdown` leaves out its words, which nobody can see, and `text` prints them
+        shown = [(n + start) % len(kinds) for n in range(count)]
+        long_scan = write("read-long-scan.pdf", pdf([
+            b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [%s] /Count %d /MediaBox [0 0 600 400] >>" % (b" ".join(b"%d 0 R" % (first + n) for n in range(count)), count),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>", image, *map(stream, kinds),
+            *(b"<< /Type /Page /Parent 2 0 R /Contents %d 0 R /Resources << /XObject << /I 4 0 R >> /Font << /F1 3 0 R >> >> >>" % (5 + kind) for kind in shown)]))
+        pictures = {n + 1 for n, kind in enumerate(shown) if kind in (0, 1)}
+        unseen = {n + 1 for n, kind in enumerate(shown) if kind == 4}
+        for command in (["text"], ["markdown"], ["text", "--jsonl"], ["markdown", "--jsonl"]):
+            one, *more = (run(*command, long_scan, "--jobs", jobs) for jobs in ("1", "2", "4"))
+            check(f"{command} from {start}: the same notes in the same order with more threads", one[0] == 0 and all(m == one for m in more), (one[2], [m[2] for m in more]))
+            named = re.search(rf"note: (?:\d+ )?pages ([\d,-]+): {said}", one[2])
+            pages = {n for part in (named[1].split(",") if named else []) for n in range(int(part.split("-")[0]), int(part.split("-")[-1]) + 1)}
+            check(f"{command} from {start}: each picture is named, in the sample or not, and nothing else", pages == (pictures | unseen if command[0] == "markdown" else pictures) and one[2].count(said) == 1, (pages ^ pictures, one[2]))
     for command in ("info", "inspect", "links", "chars"):
         check(f"{command} is as before", said not in run(command, scan)[2], run(command, scan))
 

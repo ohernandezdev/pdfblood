@@ -1445,6 +1445,8 @@ pub fn sample_page(mut doc: Document, mut store: FontStore, tree: PageTree, mut 
     if page.failed is .Some(_) || page.chars.len() > 60_000 {
         return .None
     }
+    // asked now, as the page itself is not kept, and without the letters that nobody can see, as for a page that is no part of the sample
+    let picture = picture_note(mut doc, page, tree.pages[index].dict, page.geometry.box) is .Some(_)
     // a page about which there is something to say is read again when its turn comes
     let clean = !page.damaged && !page.limit && !page.unknown_cmap && page.missing_font.len() == 0 && page_notes(page).len() == 0 && hidden_in(page.text.view_of()) == 0 && doc.warnings.len() == said
     let box = page.geometry.box
@@ -1452,6 +1454,7 @@ pub fn sample_page(mut doc: Document, mut store: FontStore, tree: PageTree, mut 
     match move begun {
         .Ok(draft) => {
             draft.whole = clean && o.crop is .None
+            draft.picture = picture
             .Some(move draft)
         }
         .Err(_) => .None
@@ -1511,6 +1514,8 @@ pub struct PageDraft {
     links: Vec<PageLink> = []
     /// Some of its text is bold or italic, which gets stars.
     styled: bool = false
+    /// It is a picture with no text or a few words over it.
+    picture: bool = false
 }
 
 priv fn begin_draft(mut page: PageContent, fonts: FontStore, o: Options, box: Box4, index: u64) -> PageDraft fails { PdfError } {
@@ -1721,14 +1726,15 @@ pub fn Profile.has_page(profile: Profile, index: u64) -> bool {
     profile.drafts.any { d => d.index == index && d.whole }
 }
 
-/// Writes the page if the sample has all of it, and lets it go. Returns what was written in another way.
-pub fn write_sampled(mut profile: Profile, index: u64, format: u8, mut out: std.bytes.Bytes) -> Option<Changes> {
+/// Writes the page if the sample has all of it, and lets it go. Returns what was written in another way, and whether the page is a picture.
+pub fn write_sampled(mut profile: Profile, index: u64, format: u8, mut out: std.bytes.Bytes) -> Option<(Changes, bool)> {
     for k in 0..profile.drafts.len() {
         if profile.drafts[k].index == index && profile.drafts[k].whole {
             let draft = PageDraft { index, layers: [] }
             std.mem.swap(mut draft, mut profile.drafts[k])
             mark_draft(mut draft, profile)
-            return .Some(write_draft(draft, true, format, mut out))
+            let changes = write_draft(draft, true, format, mut out)
+            return .Some((changes, draft.picture))
         }
     }
     .None
