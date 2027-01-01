@@ -1,5 +1,5 @@
 class Pdfblood < Formula
-  desc "Read, edit and make PDFs: text, tables, Markdown, forms, HTML to PDF"
+  desc "Read, edit and redact PDFs: tables, Markdown, HTML to PDF without a browser"
   homepage "https://pdfblood.com"
   version "@VERSION@"
   license "MIT"
