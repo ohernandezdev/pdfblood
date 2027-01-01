@@ -52,7 +52,8 @@ file that is not whole, when the name is still in it, and when a message says it
 letters, boxes, pictures, patterns, fields, matrices and pages stand immensely far out, are immensely large or next to nothing,
 and gives them to `pii` too: a sum that no number holds, or a walk that never ends, fails. Some get an area that reaches far beyond
 the page, over a pattern with the name in it. With `--nested` the name stands in patterns within patterns and in forms, and the tool works out by itself
-where a tile shows it: under an area it may not be left, and a word that no tile has under the area may not go without a note.
+where a tile shows it: under an area it may not be left, and a word that no tile has under the area may not go without a note. With `--rows` it makes registers, invoices, statements and price
+lists, in which the end of one row and the number of the next make somebody's birth day: a number that belongs to nobody may not go.
 
 ## Making files smaller, and passwords
 

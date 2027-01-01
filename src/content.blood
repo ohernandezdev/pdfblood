@@ -299,6 +299,8 @@ pub struct AsideUse {
 pub struct Brushed {
     aside: u32
     box: Box4
+    /// What is painted can reach further than the box: the ink of a letter, and the points of a stroke with corners.
+    wider: bool = false
 }
 
 /// An outline: its corners in output coordinates, curves as short lines, and where each part begins.
@@ -1006,7 +1008,7 @@ priv fn Interpreter.glyphs(mut it: Interpreter, font: Font, m: Matrix, data: [u8
                 page.char_times.push(page.time() - 1)
                 page.add_ink(it.letter_ink(s))
                 if s.fill_aside + s.stroke_aside != 0 {
-                    it.brush(box, filled, s.render == 1 || s.render == 2 || s.render == 5 || s.render == 6, mut page)
+                    it.brush(box, filled, s.render == 1 || s.render == 2 || s.render == 5 || s.render == 6, true, mut page)
                 }
             }
             if it.says && s.mask + s.outer != 0 {
@@ -1256,10 +1258,12 @@ priv fn Interpreter.paint(mut it: Interpreter, mode: u8, mut page: PageContent, 
         if it.says && it.state.fill_aside + it.state.stroke_aside != 0 {
             for i in first..page.shapes.len() {
                 let s = page.shapes[i]
-                it.brush(Box4 { x0: s.x0, y0: s.top, x1: s.x1, y1: s.bottom }, mode & PAINT_FILL != 0, mode & PAINT_STROKE != 0, mut page)
+                let box = Box4 { x0: s.x0, y0: s.top, x1: s.x1, y1: s.bottom }
+                it.brush(box, mode & PAINT_FILL != 0, false, false, mut page)
+                it.brush(box, false, mode & PAINT_STROKE != 0, s.kind == SHAPE_CURVE, mut page)
             }
             for i in bulge..page.bulges.len() {
-                it.brush(page.bulges[i], mode & PAINT_FILL != 0, mode & PAINT_STROKE != 0, mut page)
+                it.brush(page.bulges[i], mode & PAINT_FILL != 0, mode & PAINT_STROKE != 0, false, mut page)
             }
         }
         if mode & PAINT_FILL != 0 && it.state.patterned && paint & PAINT_FILL_CLEAR == 0 {
@@ -1585,15 +1589,15 @@ const MOST_BRUSHED: u64 = 100_000
 
 /// Notes a box that is painted with patterns: with that of fills, with that of strokes, which reach out of it by half their width, or with both.
 @inline(never)
-priv fn Interpreter.brush(it: Interpreter, box: Box4, fills: bool, strokes: bool, mut page: PageContent) {
+priv fn Interpreter.brush(it: Interpreter, box: Box4, fills: bool, strokes: bool, wider: bool, mut page: PageContent) {
     if fills && it.state.fill_aside != 0 {
-        page.brushed.push(Brushed { aside: it.state.fill_aside, box })
+        page.brushed.push(Brushed { aside: it.state.fill_aside, box, wider })
     }
     if strokes && it.state.stroke_aside != 0 {
         let m = it.state.ctm
         let half = std.f64.max(it.state.line_width, 0.0) * 0.5
         let (x, y) = (half * (std.f64.abs(m.a) + std.f64.abs(m.c)), half * (std.f64.abs(m.b) + std.f64.abs(m.d)))
-        page.brushed.push(Brushed { aside: it.state.stroke_aside, box: Box4 { x0: box.x0 - x, y0: box.y0 - y, x1: box.x1 + x, y1: box.y1 + y } })
+        page.brushed.push(Brushed { aside: it.state.stroke_aside, box: Box4 { x0: box.x0 - x, y0: box.y0 - y, x1: box.x1 + x, y1: box.y1 + y }, wider })
     }
     if page.brushed.len() > MOST_BRUSHED {
         page.brushed.truncate(MOST_BRUSHED)
@@ -1605,7 +1609,7 @@ priv fn Interpreter.brush(it: Interpreter, box: Box4, fills: bool, strokes: bool
 @inline(never)
 priv fn Interpreter.brush_stencil(it: Interpreter, mut page: PageContent) {
     let m = it.state.ctm
-    it.brush(page.geometry.output(min4(m.e, m.e + m.a, m.e + m.c, m.e + m.a + m.c), min4(m.f, m.f + m.b, m.f + m.d, m.f + m.b + m.d), max4(m.e, m.e + m.a, m.e + m.c, m.e + m.a + m.c), max4(m.f, m.f + m.b, m.f + m.d, m.f + m.b + m.d)), true, false, mut page)
+    it.brush(page.geometry.output(min4(m.e, m.e + m.a, m.e + m.c, m.e + m.a + m.c), min4(m.f, m.f + m.b, m.f + m.d, m.f + m.b + m.d), max4(m.e, m.e + m.a, m.e + m.c, m.e + m.a + m.c), max4(m.f, m.f + m.b, m.f + m.d, m.f + m.b + m.d)), true, false, false, mut page)
 }
 
 /// `sh`: paints all that clipping leaves.

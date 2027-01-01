@@ -508,6 +508,32 @@ priv fn compare_dates(given: WrittenDate, there: WrittenDate) -> u8 {
     if same || (!given.certain || !there.certain) && given.first == there.second && given.second == there.first { DATE_MAYBE } else { DATE_NOT }
 }
 
+/// The text of which a day is, in whatever writing it stands there: one of the list, or one that a rule found elsewhere.
+@inline(never)
+pub fn Wanted.text_of_day(w: Wanted, there: WrittenDate) -> Option<u64> {
+    for at in w.days.lookup(day_key(there)) ?? [] {
+        let one = w.dates[at.to_u64()]
+        if compare_dates(one.day, there) != DATE_NOT && (!there.short || one.day.short) {
+            return .Some(one.text.to_u64())
+        }
+    }
+    for one in w.found_days {
+        if compare_dates(one.0, there) != DATE_NOT && (!there.short || one.0.short) {
+            return .Some(one.1)
+        }
+    }
+    .None
+}
+
+/// Notes a day that a rule found, for the text `text`.
+pub fn Wanted.note_found_day(mut w: Wanted, value: str, text: u64) {
+    let l = TextLetters {}
+    l.add(std.bytes.of_str(value).view_of(), 0)
+    if l.codes.len() > 0 && l.date_at(0) is .Some(d) && d.to == l.codes.len() && w.found_days.len() < 1000 {
+        w.found_days.push((d, text))
+    }
+}
+
 /// Calls `each` with every date in some letters that is a day of the list, or can be one: from, to, which, and whether it surely is.
 @inline(never)
 pub fn Wanted.each_date(w: Wanted, l: TextLetters, each: (u64, u64, ListedDate, bool) -> ()) {
@@ -748,8 +774,9 @@ priv fn TextLetters.how_groups_stand(l: TextLetters, from: u64, to: u64, way: Ve
         // a narrow blank, or the hyphen at the end of a line
         return if hyphens == 0 && l.has_wide_gap(from, to, way) { DAY_IN_DOUBT } else { DAY_STANDS }
     }
-    if lines == 1 && gaps + hyphens + signs + others == 0 {
-        // the end of a line within the year, and all else as the list has it
+    if lines > 0 && gaps + hyphens + signs + others == 0 && !(for k in from + 1..to { if l.signs_at(k) & SIGN_LINE != 0 && is_figure(l.codes[k]) && is_figure(l.codes[k - 1]) { break true } } else { false }) {
+        // the end of a line within the name of the month, and all else as the list has it. Within a number it can be the end of a row and the number of the next:
+        // `is_in_one_cell` looks where the two stand
         return DAY_STANDS
     }
     DAY_IN_DOUBT

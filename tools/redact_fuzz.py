@@ -4,12 +4,15 @@
     python3 -I tools/redact_fuzz.py [--binary ./pdfblood] [--cases 1500] [--seed 1] [--jobs 4] [--qpdf PATH] [--keep DIR] [FILE...]
     python3 -I tools/redact_fuzz.py --far [--cases 1500] [...]
     python3 -I tools/redact_fuzz.py --nested [--cases 1500] [...]
+    python3 -I tools/redact_fuzz.py --rows [--cases 1500] [...]
 
 With --far the files are whole, but letters, boxes, pictures, patterns, fields, matrices and pages have places and sizes that are
 immensely large, or next to nothing: every sum and every walk over them has to end. `pii` reads each of them too.
 With --nested a name stands in a pattern within others and in forms, each with a matrix of its own, and areas lie on the page. Where a tile
 with the name is seen is worked out here, by trying the tiles one by one; where an area covers it, the name may not be in the new file. And every word that
 is seen and has no tile under the area has to stay, or a note has to say that something went.
+With --rows it makes registers, invoices, statements and price lists, with rows that end and begin with numbers, and takes persons and numbers
+out of them: a number that belongs to nobody may not go without a word, the number of a row least of all.
 Else every FILE is a seed; without any, the documents of redact_test.py are taken. A case changes a seed in one to six ways and
 removes a name and a number, a box or all personal data from it. What is written is read with the strict reader of
 pdf_reader.py, by pdfblood, and by qpdf when it is there."""
@@ -239,10 +242,13 @@ def tiled(levels, spots, deep, inside=0, beyond=0, whole=0):
         x0, y0, x1, y1 = levels[k - 1]["cell"] if k else (-beyond, -beyond, 612 + beyond, 792 + beyond)
         if inside:
             x0, y0, x1, y1 = max(x0, v["paint"][0]) + inside, max(y0, v["paint"][1]) + inside, min(x1, v["paint"][2]) - inside, min(y1, v["paint"][3]) - inside
+        # of a letter at the edge of a cell a part is seen though its middle is not
+        slack = 0 if inside else 9
+        x0, y0, x1, y1 = x0 - slack, y0 - slack, x1 + slack, y1 + slack
         corners = [back(m1, *p) for p in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
         found = []
         for px, py, *tiles in spots:
-            if not (v["cell"][0] <= px <= v["cell"][2] and v["cell"][1] <= py <= v["cell"][3]):
+            if not (v["cell"][0] - slack <= px <= v["cell"][2] + slack and v["cell"][1] - slack <= py <= v["cell"][3] + slack):
                 continue
             (w, h) = v["step"]
             for i in range(int((min(c[0] for c in corners) - px) // w), int((max(c[0] for c in corners) - px) // w) + 2):
@@ -273,10 +279,125 @@ def nested_way(rng, words):
         word.lower().encode() for word, (shown, laid, lines) in words.items() if word != made.A[0] and shown and not any(box[0] - 9 < x < box[2] + 9 and box[1] - 9 < y < box[3] + 9 for x, y in laid + lines)]
 
 
+FIRST = "Ada Bruno Carla Dario Elsa Fabio Greta Hugo Irene Jonas Klara Lorenz Marta Nils Olga Pavel Rita Sven Tilda Ugo Vera Wanda Yves Zita".split()
+LAST = "Abbot Brackwater Calloway Dunmore Elsworth Fenwick Garlock Hathersage Inglewood Jarrow Kettering Lindqvar Merriden Northcote Ollerton Pemberley Quillon Ravensworth Seldrake Thornbury Underhill Vexmoor Winslade Yarborough".split()
+
+
+def wide_of(text, size):
+    """How wide Helvetica sets some words, near enough for a blank between them."""
+    return sum({" ": 278, "/": 278, "i": 222, "l": 222, "j": 222, "t": 278, "f": 278, "r": 333, "m": 833, "w": 722, "s": 500, "c": 500, "k": 500, "v": 500, "y": 500, "z": 500}.get(c, 667 if c.isupper() else 556) for c in text) * size / 1000
+
+
+def rows_file(rng, path):
+    """Pages with a table of persons or things. Gives back what is to go, as texts, and the words that are nobody's: the numbers of rows, counts, amounts and measures."""
+    kind = rng.choice(["register", "register", "invoice", "statement", "prices", "measures", "lines"])
+    nobody, lines, rules = [], [], []
+    size, step = rng.choice([8, 9, 10]), rng.choice([11, 12.5, 14, 18])
+    people = []
+    for k in range(rng.randint(20, 99)):
+        born = f"{rng.randint(1, 12)}/{rng.randint(1, 28)}/{rng.randint(1930, 2008)}"
+        people.append((f"{rng.choice(FIRST)} {rng.choice(LAST)}", born, str(rng.randint(10**6, 10**8 - 1))))
+    year = rng.choice([19, 20, 24])
+    first = rng.choice([1, 1, rng.randint(2, 90)])
+    day = lambda: f"{rng.randint(1, 12)}/{rng.randint(1, 28)}/{year}"  # noqa: E731
+    money = lambda: f"{rng.randint(1, 4000)}.{rng.randint(0, 99):02}"  # noqa: E731
+    table = []
+    for k, (name, born, number) in enumerate(people):
+        n = str(first + k)
+        count = str(rng.randint(1, 99))
+        if kind == "register":
+            row = [(n, 1), (name, 0), (born, 0), (number, 0), (day(), 0)]
+        elif kind == "invoice":
+            row = [(n, 1), (rng.choice(["Bandage", "Syringe", "Gauze", "Gloves"]), 0), (count, 1), (money(), 1), (day(), 0)]
+        elif kind == "statement":
+            row = [(day(), 0), (rng.choice(["Transfer", "Card", "Cash", "Fee"]), 0), (number if rng.random() < 0.3 else "", 0), (money(), 1), (count, 1)]
+        elif kind == "prices":
+            row = [(n, 1), (str(rng.randint(100, 9999)), 1), (money(), 1), (str(rng.randint(1000, 9999)), 1)]
+        elif kind == "lines":
+            # no columns: words with blanks between, and the number of the line before them
+            row = [(n, 1), (rng.choice([f"{name} came on", f"{name} was seen and went home on", "came on", f"Visit of {name} on"]), 0), (day(), 0)]
+        else:
+            row = [(name, 0), (str(rng.randint(40, 180)), 1), (str(rng.randint(35, 41)), 1), (count, 1), (day(), 0)]
+        if rng.random() < 0.2 and kind not in ("prices", "lines"):
+            row = row[::-1]
+        table.append(row)
+    if kind in ("register", "lines") and rng.random() < 0.7:
+        # the day at the end of one row and the number of the next make the birth day of somebody: `3/6/19` and `63`
+        for k in range(1, len(table)):
+            for j in range(len(people)):
+                if people[j][1][-4:] == f"19{first + k}" and rng.random() < 0.5:
+                    born = people[j][1]
+                    at = [i for i, (text, _) in enumerate(table[k - 1]) if re.fullmatch(r"\d+/\d+/\d\d", text)][0]
+                    table[k - 1][at] = (born[:-2], 0)
+                    break
+    gap = rng.choice([14, 20, 30])
+    wide = [max(len(row[c][0]) for row in table if c < len(row)) * 0.56 * size + gap for c in range(max(map(len, table)))]
+    if kind == "measures" and rng.random() < 0.7:
+        # and so do a day and the count beside it in the same row
+        for row in table:
+            at, count = [next(i for i, (text, _) in enumerate(row) if re.fullmatch(p, text)) for p in (r"\d+/\d+/\d\d", r"[1-9]\d?")] if any(re.fullmatch(r"[1-9]\d?", text) for text, _ in row) else (0, 0)
+            born = [b for _, b, _ in people if b[-4:] == f"19{row[count][0]}"]
+            if count and born and abs(at - count) == 1:
+                row[at] = (born[0][:-2], 0)
+    lined = rng.random() < 0.4
+    pages, y = [[]], 700
+    drawn = [""]
+    for row in table:
+        if y < 90:
+            pages.append([])
+            drawn.append("")
+            y = 700
+        x = 40
+        for (text, own), w in zip(row, wide):
+            if kind == "lines":
+                w = wide_of(text, size) + 0.278 * size
+            if text:
+                pages[-1].append((x, y, text))
+            if own:
+                nobody.append(text)
+            x += w
+        if lined:
+            drawn[-1] += f"0.5 w 36 {y - 3.5} m {x} {y - 3.5} l S "
+        y -= step
+    if rng.random() < 0.5:
+        # a report goes on for many pages, each with the day and its number at the foot or at the head, over each other
+        here, y = rng.choice([(280, 62), (500, 62), (40, 62), (480, 776)])
+        head = [rng.choice(["Ward sheet", "Report", "Printed on"])] * rng.randint(0, 1)
+        tail = [rng.choice(["Ward sheet", "of the clinic"])] * rng.randint(0, 1)
+        when = day()
+        late = [b for _, b, _ in people if b[-4:-2] == "19" and int(b[-2:]) >= 30]
+        if late and rng.random() < 0.7:
+            when = rng.choice(late)[:-2]
+        while len(pages) < rng.choice([40, 80, 99]):
+            pages.append([(40, 700, "Nothing of note.")])
+            drawn.append("")
+        for k, page in enumerate(pages):
+            for n, text in enumerate([*head, when, str(k + 1), *tail]):
+                page.append((here, y - n * 1.2 * size, text))
+            nobody.append(str(k + 1))
+    # who is looked for, whole, at the head of the first page
+    some = rng.sample(people, min(len(people), rng.choice([1, 5, 20, 99])))
+    pages[0][:0] = [(40, 770, f"Patient name: {people[0][0]}"), (40, 755, f"Date of birth: {people[0][1]}"), (300, 755, f"Account number: {people[0][2]}")]
+    m = made.Maker()
+    m.add("root", "<</Type/Catalog/Pages{pages}>>").add("pages", f"<</Type/Pages/Count {len(pages)}/Kids[{''.join('{q%d}' % k for k in range(len(pages)))}]>>")
+    m.add("H", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>")
+    for k, page in enumerate(pages):
+        m.add(f"q{k}", f"<</Type/Page/Parent{{pages}}/MediaBox[0 0 612 792]/Contents{{t{k}}}/Resources<</Font<</H{{H}}>>>>>>")
+        m.add(f"t{k}", "<<>>", (drawn[k] + "".join(f"BT /H {size} Tf 1 0 0 1 {x} {y} Tm ({text}) Tj ET " for x, y, text in page)).encode("latin1"))
+    m.write(path)
+    given = [v for name, born, number in some for v in (name, born, number)]
+    way = rng.choice([["--profile", "hipaa"], ["--profile", "all"], ["--profile", "hipaa", "--strict"], ["--text-file", path.parent / "list.txt"]])
+    if kind == "prices" and "--strict" in way:
+        # a row of bare numbers can be anybody's, and --strict takes such
+        way = way[:2]
+    (path.parent / "list.txt").write_text("\n".join(given))
+    return way, nobody
+
+
 def one(job):
     binary, qpdf, seed_path, number, keep = job
     rng = random.Random(number)
-    far, nested = seed_path == "far", seed_path == "nested"
+    far, nested, rows = seed_path == "far", seed_path == "nested", seed_path == "rows"
     folder = pathlib.Path(tempfile.mkdtemp(prefix="pdfblood-fuzz-"))
     trouble, status = None, None
     way = rng.choice(FAR_WAYS + FAR_AREAS if far else WAYS)
@@ -294,6 +415,8 @@ def one(job):
                 if words[made.A[0]][0]:
                     break
             way, covered, stay = nested_way(rng, words)
+        elif rows:
+            way, nobody = rows_file(rng, folder / "in.pdf")
         else:
             (folder / "in.pdf").write_bytes(damage(pathlib.Path(seed_path).read_bytes(), rng))
         out = folder / "out.pdf"
@@ -320,6 +443,11 @@ def one(job):
             # of a far file what is held back may stay, when it is told
             if ("--text" in way and made.A[1] in way or area) and not (far and status == 6) and any(re.search(rb"(?<![a-z0-9])" + re.escape(w.lower().encode()) + rb"(?![a-z0-9])", whole) for w in made.A):
                 trouble = "the value is still there"
+            if rows:
+                words = lambda f: collections.Counter(re.findall(r"\d+(?:[./]\d+)*", subprocess.run([binary, "text", f], capture_output=True, timeout=LIMIT).stdout.decode()))  # noqa: E731
+                lost = collections.Counter(nobody) & (words(folder / "in.pdf") - words(out))
+                if lost:
+                    trouble = f"numbers of nobody are gone, status {status}: {dict(list(lost.items())[:5])}"
             if nested and covered and status == 0 and made.A[0].lower().encode() in whole:
                 trouble = "the name is still there, and an area covers it"
             if nested and status == 0 and b"went whole" not in r.stderr and any(w not in whole for w in stay):
@@ -342,7 +470,7 @@ def one(job):
     if trouble and keep:
         shutil.copy(folder / "in.pdf", pathlib.Path(keep) / f"{number}.pdf")
     shutil.rmtree(folder, ignore_errors=True)
-    return number, seed_path, " ".join(way), status, trouble
+    return number, seed_path, " ".join(map(str, way)), status, trouble
 
 
 def main():
@@ -355,12 +483,15 @@ def main():
     p.add_argument("--keep")
     p.add_argument("--far", action="store_true")
     p.add_argument("--nested", action="store_true")
+    p.add_argument("--rows", action="store_true")
     p.add_argument("files", nargs="*")
     o = p.parse_args()
     if o.far:
         o.files = ["far"]
     elif o.nested:
         o.files = ["nested"]
+    elif o.rows:
+        o.files = ["rows"]
     elif not o.files:
         folder = made.MADE / "redact-fuzz"
         folder.mkdir(parents=True, exist_ok=True)
@@ -380,7 +511,7 @@ def main():
                 bad += 1
                 if bad <= 20:
                     print(f"{number} {os.path.basename(seed)} {way}: {trouble}")
-    print(f"redact on {o.cases} {'files with far places' if o.far else 'files with patterns in patterns' if o.nested else 'damaged files'}: {bad} in trouble; by status {dict(sorted(states.items(), key=str))}")
+    print(f"redact on {o.cases} {'files with far places' if o.far else 'files with patterns in patterns' if o.nested else 'tables' if o.rows else 'damaged files'}: {bad} in trouble; by status {dict(sorted(states.items(), key=str))}")
     return bool(bad)
 
 

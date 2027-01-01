@@ -543,6 +543,8 @@ pub struct Wanted {
     /// Given texts of ordinary words, which go as they were given also beside other words with a capital.
     common: Map<u32, bool> = []
     texts: Vec<WantedText> = []
+    /// So many of them, the first ones, were given; the others were found.
+    given_texts: u64 = 0
     /// By the first letters, three where there are so many.
     starts: Map<u64, Vec<u32>> = []
     /// Those with fewer than eight letters by the first three, and the others by the first eight.
@@ -576,6 +578,8 @@ pub struct Wanted {
     street_keys: Map<u64, u64> = []
     /// How the list writes each of them.
     day_ways: Vec<Vec<u16>> = []
+    /// Birth days that a rule found, and their texts.
+    found_days: Vec<(WrittenDate, u64)> = []
     days: Map<u32, Vec<u32>> = []
     month_letters: u32 = 0
     /// Texts that are a name with one half of its surname, and whose.
@@ -1531,7 +1535,7 @@ priv fn same_figures(codes: Vec<u32>, i: u64, letters: Vec<u32>) -> bool {
 }
 
 /// Whether something stands right before the letter at `i`, without a sign.
-priv fn TextLetters.is_touched(l: TextLetters, i: u64) -> bool {
+pub fn TextLetters.is_touched(l: TextLetters, i: u64) -> bool {
     i > 0 && i < l.codes.len() && l.signs_at(i) & ~LETTER_IS_LARGE == 0
 }
 
@@ -1684,6 +1688,10 @@ priv fn Wanted.each_given(w: Wanted, l: TextLetters, inside: bool, each: (u64, u
                 if same && !plain && !t.strict && t.ways.len() > 0 && t.letters.len() < WHOLE_NUMBER && !w.is_day_text(index.to_u64()) && !(t.anywhere && l.is_as_written(i, t.given)) && l.is_joined_of_others(i, to, t.ways) {
                     continue
                 }
+                if same && !inside && t.ways.len() > 0 && t.letters.len() < WHOLE_NUMBER && !w.is_day_text(index.to_u64()) && l.is_of_two_cells(i, to, t.ways) {
+                    // it is told: `numbers_cut_by_lines`
+                    continue
+                }
                 if same && !inside && t.ways.len() > 0 && l.holds_back(i, to, t, w.is_day_text(index.to_u64())) {
                     continue
                 }
@@ -1784,7 +1792,7 @@ priv fn Wanted.each_over(w: Wanted, l: TextLetters, taken: Map<u64, bool>, each:
 }
 
 /// Whether nothing but a box that reaches over another parts a letter from the one before it, or nothing at all.
-priv fn TextLetters.is_linked(l: TextLetters, i: u64) -> bool {
+pub fn TextLetters.is_linked(l: TextLetters, i: u64) -> bool {
     if l.is_near(i) {
         return true
     }
@@ -2437,7 +2445,18 @@ priv fn PageOrders.join_unknown(o: PageOrders, which: u64, mut l: TextLetters) {
 priv fn PageOrders.part_at_rules(o: PageOrders, page: PageContent, list: Vec<u32>, mut l: TextLetters) {
     let n = l.codes.len()
     for k in 1..(if o.uprights.len() > 0 { n } else { 0 }) {
-        if l.marks[k] & (SIGN_WIDE | SIGN_APART) != SIGN_APART || is_figure(l.codes[k]) || is_figure(l.codes[k - 1]) {
+        if l.marks[k] & (SIGN_WIDE | SIGN_APART) != SIGN_APART {
+            continue
+        }
+        if is_figure(l.codes[k]) || is_figure(l.codes[k - 1]) {
+            // `4/20/19 | 37`, but not the boxes of a form with one figure in each
+            let (a, b) = (list[l.owners[k - 1].to_u64()], list[l.owners[k].to_u64()])
+            if is_figure(l.codes[k]) && is_figure(l.codes[k - 1]) && l.marks[k] & NUMBER_SIGNS == 0 && (k > 1 && l.is_near(k - 1) || l.is_near(k + 1)) && a < MARK_PIECE && b < MARK_PIECE {
+                let (c, d) = (page.chars[a.to_u64()], page.chars[b.to_u64()])
+                if c.direction == 0 && d.direction == 0 && o.has_rule_between(c.x1, d.x0, (d.top + d.bottom) * 0.5) {
+                    l.marks[k] |= SIGN_WIDE
+                }
+            }
             continue
         }
         // `Vexmoor | M` and `M | Vexmoor`, but not the boxes of a form with one letter in each

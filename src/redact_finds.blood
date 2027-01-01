@@ -279,6 +279,17 @@ priv fn names_with_more(list: Vec<Finding>) -> Map<u64, bool> {
     out
 }
 
+/// Whether a day stands in more than one line: boxes below each other, or one that is too high for its width. What is called so and is none, as on a turned page,
+/// is found by its letters all the same.
+priv fn is_over_lines(boxes: Vec<Box4>) -> bool {
+    for b in boxes {
+        if b.y0 >= (boxes[0].y0 + boxes[0].y1) * 0.5 || b.y1 <= (boxes[0].y0 + boxes[0].y1) * 0.5 || b.x1 - b.x0 < 2.5 * (b.y1 - b.y0) {
+            return true
+        }
+    }
+    false
+}
+
 /// Adds the finds to what is removed. `word` stands in every mark, when the user gave one. `removed` gets the values that the
 /// proof looks for.
 /// `doubtful` are places that stay: a value that stands in one of them goes only where a find says. `all` is false for finds
@@ -304,6 +315,10 @@ pub fn take_finds(mut doc: Document, tree: PageTree, list: Vec<Finding>, doubtfu
             fail PdfError.new(.Usage, "the list of finds names page ${f.page + 1}; the document has ${tree.pages.len()}")
         }
         let (value, text) = reader.value_of(mut doc, tree, f)
+        if all && f.repeats && f.place == IN_PAGE && is_over_lines(f.boxes) && is_whole_date(value.replace(" ", "").replace("\n", "")) {
+            // `4/28/19` over `48` is a day and the number of the page as well: where the two stand decides, as for a day of a list
+            continue
+        }
         if f.place == IN_PAGE {
             for b in f.cut {
                 what.spots.push(PageSpot { page: f.page, box: b, label: label.clone(), always: initials, given: true })
@@ -325,6 +340,9 @@ pub fn take_finds(mut doc: Document, tree: PageTree, list: Vec<Finding>, doubtfu
             }
             let before = wanted.texts.len()
             let _ = wanted.add(std.bytes.of_str(value).view_of(), label, keep)
+            if f.kind == PII_BIRTH && wanted.texts.len() > 0 {
+                wanted.note_found_day(value, std.num.min(before, wanted.texts.len() - 1))
+            }
             if wanted.texts.len() > before {
                 if f.kind == PII_NAME && keep == 0 {
                     // the same way as a name of a list
