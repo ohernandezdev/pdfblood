@@ -79,11 +79,26 @@ pub const PAINT_DARKEN: u8 = 64
 /// Drawn by an annotation: the border of a field is no rule of a table.
 pub const PAINT_NOTE: u8 = 128
 
+/// What stays known of an outline whose points found no more room: that they are missing, that it bends or has a slanted part, that its
+/// points, few of them, lie on the sides of its box, and that it had eight or twelve points or more.
+pub const SPARED: u8 = 1
+pub const SPARED_BENDS: u8 = 2
+pub const SPARED_AROUND: u8 = 4
+pub const SPARED_EIGHT: u8 = 8
+pub const SPARED_TWELVE: u8 = 16
+
+/// Whose points a command goes by: those of all outlines, only those that can be lines of tables, or none. Plain text goes by tables too,
+/// for the order in which it is read.
+pub const OUTLINES_ALL: u8 = 0
+pub const OUTLINES_TABLES: u8 = 1
+pub const OUTLINES_NONE: u8 = 2
+
 /// A painted subpath. `first` and `count` locate a curve's points.
 @derive(Copy)
 pub struct Shape {
     kind: u8
     paint: u8
+    spared: u8 = 0
     /// A line that runs down to the right.
     falls: bool
     /// How wide its outline is drawn, when it is.
@@ -615,6 +630,8 @@ pub struct Interpreter {
     /// Of the annotations only form fields are looked at.
     fields_only: bool = false
     segments: u64 = 0
+    /// Whose points count: `Document.outlines`.
+    outlines: u8 = 0
     limits: pdfblood.limits.Limits
     /// Operands were left out because there were too many.
     crowded: bool = false
@@ -1607,6 +1624,33 @@ pub fn Interpreter.clear_path(mut it: Interpreter) {
     it.segments = 0
 }
 
+/// What is kept of an outline for whose points there is no room. A part along the page may be the line of a table: a command that looks
+/// for tables needs it, and then the limit counts. With a share of the memory the file is read again with all of it. A point that comes
+/// twice, as where an outline is closed, is a line of no length to the search for tables: that one is kept.
+priv fn Interpreter.spare(it: Interpreter, points: Vec<Point>, box: Box4, mut page: PageContent) -> u8 {
+    let n = points.len()
+    let bends = false
+    let level = false
+    let twice = false
+    for k in 1..n {
+        let (a, b) = (points[k - 1], points[k])
+        if a.x == b.x && a.y == b.y && !twice {
+            twice = true
+            page.points.push(a)
+            page.points.push(b)
+            continue
+        }
+        // a page that is turned upright is rounded
+        level = level || std.f64.abs(a.x - b.x) < 0.000001 || std.f64.abs(a.y - b.y) < 0.000001
+        bends = bends || std.f64.abs(a.x - b.x) > 0.5 && std.f64.abs(a.y - b.y) > 0.5
+    }
+    let around = n <= 40 && points.all { p => std.f64.min(std.f64.min(std.f64.abs(p.x - box.x0), std.f64.abs(p.x - box.x1)), std.f64.min(std.f64.abs(p.y - box.y0), std.f64.abs(p.y - box.y1))) <= 0.5 }
+    if it.outlines == OUTLINES_ALL || it.outlines == OUTLINES_TABLES && level {
+        page.limit = true
+    }
+    SPARED | (if bends { SPARED_BENDS } else { 0 }) | (if around { SPARED_AROUND } else { 0 }) | (if n >= 8 { SPARED_EIGHT } else { 0 }) | (if n >= 12 { SPARED_TWELVE } else { 0 })
+}
+
 priv fn Interpreter.subpath(it: Interpreter, from: u64, to: u64, m: Matrix, paint: u8, mut page: PageContent) {
     let g = page.geometry
     // `h` returns to the subpath's first point
@@ -1668,11 +1712,16 @@ priv fn Interpreter.subpath(it: Interpreter, from: u64, to: u64, m: Matrix, pain
     }
     let at = page.points.len()
     let kept: u64 = 0
-    if kind == SHAPE_CURVE && it.limits.segments.fits(at + n, mut page.limit) {
+    let spared: u8 = 0
+    let full = false
+    if kind == SHAPE_CURVE && it.limits.segments.fits(at + n, mut full) {
         for p in points {
             page.points.push(p)
         }
         kept = n
+    } else if full {
+        spared = it.spare(points, Box4 { x0, y0: top, x1, y1: bottom }, mut page)
+        kept = page.points.len() - at
     }
     // device y grows upwards: the top of the box is its highest point
     let height = (g.height + g.y_shift - top) - (g.height + g.y_shift - bottom)
@@ -1690,7 +1739,7 @@ priv fn Interpreter.subpath(it: Interpreter, from: u64, to: u64, m: Matrix, pain
         height = high - low
     }
     let width = (it.state.line_width * std.f64.sqrt(std.f64.abs(m.a * m.d - m.b * m.c))).to_f32()
-    page.shapes.push(Shape { kind, paint, falls: kind == SHAPE_LINE && (points[1].x - points[0].x) * (points[1].y - points[0].y) > 0.0, width, x0, top, x1, bottom, height, first: at.to_u32(), count: kept.to_u32() })
+    page.shapes.push(Shape { kind, paint, spared, falls: kind == SHAPE_LINE && (points[1].x - points[0].x) * (points[1].y - points[0].y) > 0.0, width, x0, top, x1, bottom, height, first: at.to_u32(), count: kept.to_u32() })
     if it.says {
         page.painted.push(Painted { after: page.chars.len().to_u32(), tinted: it.state.tinted, visit: it.visit, op: it.op, clip: it.state.clip, time: page.time() - 1 })
     }
@@ -2589,6 +2638,7 @@ pub fn read_page_with(mut doc: Document, mut store: FontStore, info: PageRef, tr
     let broken = doc.broken_hits
     let limited = doc.limits_met()
     let it = new_interpreter(geometry.matrix, doc.limits)
+    it.outlines = doc.outlines
     it.traces = traces
     if traces {
         it.visits.push(Visit { parent: 0, op: 0, form: 0, resources: info.resources })

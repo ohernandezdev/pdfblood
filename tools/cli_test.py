@@ -857,6 +857,17 @@ def drawn_cells() -> None:
             for jobs in ("2", "4", "16"):
                 got = run(*command, "--jobs", jobs, path, other)
                 check(f"a table beside {points} points, {command[0]} with {jobs} jobs", got == alone, (got[0], got[1][:300], got[2]))
+    # beside so many points a table of plain lines with curves in its cells is a figure or none, as it is without them
+    grid = b"".join(b"20 %d m 170 %d l S " % (y, y) for y in (100, 120, 140, 160)) + b"".join(b"%d 100 m %d 160 l S " % (x, x) for x in (20, 70, 120, 170))
+    curves = b"".join(b"%d %d m %d %d %d %d %d %d c S " % (x + 5, y + 3, x + 15, y + 17, x + 30, y + 2, x + 45, y + 16) for x in (20, 70, 120) for y in (100, 120, 140))
+    full = b"20 20 m " + b"21 22 l 23 20 l " * 2500 + b"S "
+    for name, drawn in (("curves", grid + curves + words), ("no curves", grid + words)):
+        path = write("cells.pdf", document([stream(zlib.compress(full * 42 + drawn), b"/Filter /FlateDecode "), stream(drawn)]))
+        for command in (("tables", "--jsonl"), ("markdown",), ("text",)):
+            alone = run(*command, "--jobs", "1", path, other)
+            check(f"a grid with {name}: {command[0]}", alone[0] == 0 and "Bergen" in alone[1] if command[0] != "tables" else alone[0] == 0, alone)
+            for jobs in ("2", "4"):
+                check(f"a grid with {name}, {command[0]} with {jobs} jobs", run(*command, "--jobs", jobs, path, other) == alone, alone)
     code, out, err = run("tables", "--jsonl", write("cells.pdf", made(2_000_000)))
     check("more points than are kept", code == 6 and "limit_exceeded" in err and "Bergen" in out.splitlines()[1], (code, out[:300], err))
 
