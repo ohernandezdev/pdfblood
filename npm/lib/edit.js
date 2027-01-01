@@ -1,7 +1,7 @@
-// New files from old ones: merge, split, rotate, select pages, take out images, read and fill forms, compress, encrypt, decrypt; from HTML; and `read`.
+// New files from old ones: merge, split, rotate, select pages, take out images, read and fill forms, compress, encrypt, decrypt, redact, tag; from HTML; and `read`.
 // Each function is one run of the program. A source is never changed.
 'use strict'
-const { PdfbloodError, UsageError, NeedsReviewError, errorOfAll, messagesOf, fromJson, snaked, inOurWords } = require('./messages.js')
+const { PdfbloodError, UsageError, NeedsReviewError, UNSAID, errorOfAll, messagesOf, fromJson, snaked, inOurWords, pagesIn } = require('./messages.js')
 const { alone, checked, noticing } = require('./options.js')
 const { waitsForScripts } = require('./scripts.js')
 
@@ -159,7 +159,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
   /** @param {unknown} value */
   const isPath = (value) => typeof value === 'string' || value instanceof URL
 
-  /** @template T @param {RunOptions} options @param {unknown[]} sources @param {(call: Call) => Promise<{ value: T, messages: import('./index').Message[], loud?: string[] }>} work */
+  /** @template T @param {RunOptions} options @param {unknown[]} sources @param {(call: Call) => Promise<{ value: T, messages: import('./index').Message[], loud?: string[], command?: string }>} work */
   async function calling (options, sources, work) {
     const { signal } = options
     signal?.throwIfAborted()
@@ -174,7 +174,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
       await call.over()
     }
     signal?.throwIfAborted()
-    tell(done.messages, done.messages, options, done.loud)
+    tell(done.messages, done.messages, options, done.loud, done.command)
     return done.value
   }
 
@@ -348,7 +348,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
         // a PDF takes standard output for itself, and what the program tells is a line beside its messages
         const data = out[0] === 123 ? null : out
         report ??= fromJson(data === null ? textOf(out) : errors.split('\n').findLast((line) => line.startsWith('{')) ?? '')
-        return { messages, .../** @type {{ value: any, loud?: string[] }} */ (await judge({ data, report, status, messages })) }
+        return { messages, command, .../** @type {{ value: any, loud?: string[], messages?: import('./index').Message[] }} */ (await judge({ data, report, status, messages })) }
       })
     } catch (error) {
       const made = report?.draft ? aside : full
@@ -496,6 +496,77 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
     if (linesOf === null) throw new PdfbloodError(`${what} is not part of the WebAssembly version: it takes the pdfblood program, in Node.js, Bun or Deno`, 'unsupported_feature')
   }
 
+  /** The answers for `tag`, as the program reads them. Nobody else sees them on the way. @param {any} options @returns {Lists} */
+  function answersOf ({ lang, title, alt, accept, inputSum }) {
+    if ([lang, title, alt, accept].every((one) => one === undefined)) return []
+    /** @type {Record<string, string>} */
+    const words = {}
+    for (const [number, text] of alt instanceof Map ? alt : Object.entries(alt ?? {})) {
+      if (!/^[1-9][0-9]{0,8}$/.test(String(number))) throw new UsageError('alt has its texts by the numbers of the questions, from 1', 'usage')
+      if (typeof text !== 'string') throw new TypeError(`alt[${number}] is a string; an empty one says that it is only decoration`)
+      words[number] = text
+    }
+    const kinds = [...accept ?? []]
+    if (!kinds.every((one) => typeof one === 'string')) throw new TypeError('accept is an array of strings')
+    // half a letter would become another one on the way
+    if ([lang, title, inputSum, ...Object.values(words), ...kinds].some((one) => one !== undefined && /\p{Surrogate}/u.test(one))) throw new UsageError('an answer has half a letter', 'usage')
+    const all = JSON.stringify({ input_sum: inputSum ?? null, ...(lang !== undefined && { lang }), ...(title !== undefined && { title }), alt: words, accept: kinds })
+    return [['--answers', bytesFrom(all), 'answers.json']]
+  }
+
+  /** @param {Source} source @param {any} [options] @param {unknown[]} more @returns {Promise<any>} */
+  async function tag (source, options = {}, ...more) {
+    alone('tag', more)
+    checked('tag', options)
+    const { lang, title, alt, accept, inputSum, replace, breakSignatures, dryRun, draft, draftOutput, ...rest } = options
+    // a file that is locked stays so, which takes random numbers of the system
+    if (rest.password !== undefined && rest.password !== '') needsLocks('tag with a password')
+    if (dryRun && (rest.output !== undefined || draftOutput !== undefined || draft)) throw new UsageError('dryRun writes nothing: leave out output, draft and draftOutput', 'usage')
+    if (draft && draftOutput !== undefined) throw new UsageError('draft gives the bytes back, and draftOutput writes them: take one of them', 'usage')
+    const lists = answersOf({ lang, title, alt, accept, inputSum })
+    /** @type {string[]} */
+    const args = []
+    if (replace) args.push('--replace')
+    if (breakSignatures) args.push('--break-signatures')
+    if (dryRun) args.push('--dry-run')
+    const file = rest.output === undefined ? null : pathOf(rest.output, 'output')
+    const aside = draftOutput === undefined ? null : pathOf(draftOutput, 'draftOutput')
+    return await anew('tag', source, rest, [], args, {
+      lists,
+      draft: dryRun ? null : aside !== null && !rest.strict ? aside : '-',
+      async judge ({ data, report: made, messages: said }) {
+        // that a checker refuses it is told by the status too, and is no reason for a person to look
+        const messages = said.filter((m) => m.text !== UNSAID)
+        const missing = messages.filter((m) => m.partial)
+        const copied = made.tagged === true
+        const { pages, inputSum: sum = null, title, titleFrom = null, lang, langFrom = null, tags, look, taken = [], refused = [], leftOut = [], checker = null, borders = { inLine: 0, lineEnd: 0, pages: [] }, doubts = [], accepted = [], textsLost = 0, descriptionsKept = 0, descriptionsLost = 0, notes } = made
+        for (const { code, text } of missing) if (!look.some((/** @type {any} */ one) => one.text === text)) look.push({ why: 'other', kind: 'error', code, page: null, in: 'file', text })
+        /** @type {any} */
+        const report = { needsReview: look.some((/** @type {any} */ one) => one.kind === 'error'), checker, refused, look, pages, inputSum: sum, title, titleFrom, lang, langFrom, tags, copied, taken, leftOut, borders, doubts, accepted, textsLost, descriptionsKept, descriptionsLost, notes: notes.map(inOurWords) }
+        if (made.encrypted) report.encrypted = true
+        if (report.needsReview && !dryRun && (rest.strict || !(draft || aside !== null))) {
+          throw new NeedsReviewError(report, file !== null && await fs.promises.lstat(path.resolve(file)).then(() => true, () => false), 'tag')
+        }
+        if (dryRun) return { value: report, messages }
+        report.bytes = made.bytes
+        if (report.needsReview) Object.assign(report, aside === null ? { draft: data } : { draftPath: aside })
+        else Object.assign(report, file === null ? { data } : { path: file })
+        // the file is there, so whoever does not look at the result has to hear of it
+        const loud = refused.length === 0 ? [] : [refusalOf(refused)]
+        return { value: report, messages: [...messages, ...loud.map((text) => ({ partial: false, code: null, text }))], loud }
+      }
+    }).catch((/** @type {any} */ error) => {
+      if (error.code === 'encrypted') needsLocks('the file needs a password, and tag with a password')
+      throw error
+    })
+  }
+
+  /** That a new file does not pass, why and where. @param {{ reason: string, pages: number[] }[]} refused */
+  function refusalOf (refused) {
+    const reasons = refused.slice(0, 3).map(({ reason, pages }) => `${reason}${pages.length === 0 ? '' : ` (page${pages.length === 1 ? '' : 's'} ${pagesIn(pages)})`}`)
+    return `the new file does not pass PDF/UA: ${reasons.join('; ')}${refused.length > 3 ? `; and ${refused.length - 3} more in \`refused\`` : ''}`
+  }
+
   /** @param {Source} source @param {any} [options] @param {unknown[]} more @returns {Promise<any>} */
   async function compress (source, options = {}, ...more) {
     alone('compress', more)
@@ -630,7 +701,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
   }
 
   return {
-    compress, encrypt, pii, redact,
+    compress, encrypt, pii, redact, tag,
     merge: noticing('merge', 1, merge, tell),
     rotate: noticing('rotate', 2, rotate, tell),
     selectPages: noticing('selectPages', 1, selectPages, tell),

@@ -1,0 +1,235 @@
+// What is drawn in a line of text and not written: a cross in a box, a minus, a decimal point, an arrow, a line through words. No reader says it, and
+// "5 mg" for "-5 mg" can hurt somebody. So each is listed with its place.
+namespace pdfblood
+
+/// More on one page are parts of drawings, and are not looked at.
+const MOST_SIGNS: u64 = 3000
+/// So many of a page are listed.
+const MOST_SIGNS_LISTED: u64 = 200
+
+/// A small drawing, or several that touch.
+@derive(Copy)
+priv struct Sign {
+    box: Box4
+    paths: u32
+    curves: u32
+    /// Only its outline is drawn.
+    hollow: bool
+    picture: bool
+}
+
+/// How high the letters are around a character, and where it is.
+@derive(Copy)
+priv struct SignSpot {
+    x: f64
+    y: f64
+    high: f64
+}
+
+/// The characters whose middle is less than `reach` from `y`: the first and the last but one, in a list by height on the page.
+priv fn spots_near(spots: Vec<SignSpot>, y: f64, reach: f64) -> (u64, u64) {
+    let low: u64 = 0
+    let high = spots.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if spots[mid].y < y - reach {
+            low = mid + 1
+        } else {
+            high = mid
+        }
+    }
+    let end = low
+    while end < spots.len() && spots[end].y <= y + reach {
+        end += 1
+    }
+    (low, end)
+}
+
+priv fn touch(a: Box4, b: Box4) -> bool {
+    a.x0 <= b.x1 + 0.6 && b.x0 <= a.x1 + 0.6 && a.y0 <= b.y1 + 0.6 && b.y0 <= a.y1 + 0.6
+}
+
+/// The signs of a page. `taken` are the boxes of its fields and of letters that are drawn as shapes, which are told by themselves.
+@inline(never)
+pub fn find_signs(mut doc: Document, t: PageTrace, owner: Vec<u32>, taken: Vec<Box4>) -> Vec<Box4> {
+    let out: Vec<Box4> = []
+    let spots: Vec<SignSpot> = []
+    if t.turn != 0 {
+        return out
+    }
+    let tallest: f64 = 0.0
+    for s in t.spots {
+        let l = t.looks[(s.step - 1).to_u64()]
+        let high = l.box.y1 - l.box.y0
+        if !l.turned && high > 0.0 && high < 100.0 {
+            spots.push(SignSpot { x: s.x.to_f64(), y: s.y.to_f64(), high })
+            tallest = std.f64.max(tallest, high)
+        }
+    }
+    if spots.len() == 0 {
+        return out
+    }
+    let order = sorted_order(spots.len(), { x, y => spots[x].y > spots[y].y })
+    let sorted: Vec<SignSpot> = []
+    for i in order {
+        sorted.push(spots[i])
+    }
+    let signs: Vec<Sign> = []
+    // rules and grounds: what touches one is a corner of a table or the tick of an axis
+    let large: Vec<Box4> = []
+    for i in 0..t.steps.len() {
+        let s = t.steps[i]
+        if owner[i] != OWNER_NONE || s.aside || s.off || !(s.kind == STEP_IMAGE || s.kind == STEP_PATH && shows(s.paint)) {
+            continue
+        }
+        let (wide, high) = (s.box.x1 - s.box.x0, s.box.y1 - s.box.y0)
+        if high > 2.0 * tallest && large.len() < MOST_SIGNS {
+            large.push(s.box)
+        }
+        if wide <= 0.0 && high <= 0.0 || high > 2.0 * tallest || taken.any({ b => holds_point(b, (s.box.x0 + s.box.x1) * 0.5, (s.box.y0 + s.box.y1) * 0.5) }) {
+            continue
+        }
+        let y = (s.box.y0 + s.box.y1) * 0.5
+        // a line through words: it runs over the middle of the letters, where that under them is lower
+        if high <= 0.2 * tallest && wide > 3.0 {
+            let (from, to) = spots_near(sorted, y, 0.2 * tallest)
+            let under: u64 = 0
+            let row: f64 = 0.0
+            for k in from..to {
+                let p = sorted[k]
+                if p.x > s.box.x0 && p.x < s.box.x1 && std.f64.abs(p.y - y) < 0.2 * p.high && high < 0.2 * p.high {
+                    under += 1
+                    row = std.f64.max(row, p.high)
+                }
+            }
+            if !doc.spend((to - from) / 8 + 1) {
+                return out
+            }
+            if under >= 2 && under.to_f64() * row > 0.6 * wide {
+                if out.len() < MOST_SIGNS_LISTED {
+                    out.push(s.box)
+                }
+                continue
+            }
+        }
+        if wide > 3.0 * tallest || signs.len() >= MOST_SIGNS {
+            if large.len() < MOST_SIGNS {
+                large.push(s.box)
+            }
+            continue
+        }
+        signs.push(Sign { box: s.box, paths: 1, curves: s.curves, hollow: s.paint & PAINT_FILL == 0, picture: s.kind == STEP_IMAGE })
+    }
+    if signs.len() == 0 || signs.len() >= MOST_SIGNS || !doc.spend(signs.len() * (signs.len() + large.len()) / 16 + 1) {
+        return out
+    }
+    // what touches is one: the shaft and the head of an arrow, a box and the cross in it
+    let k: u64 = 0
+    while k < signs.len() {
+        let grown = true
+        while grown {
+            grown = false
+            let i = k + 1
+            while i < signs.len() {
+                if touch(signs[k].box, signs[i].box) {
+                    let o = signs[i]
+                    signs[k] = Sign { box: union_of(signs[k].box, o.box), paths: signs[k].paths + o.paths, curves: signs[k].curves + o.curves, hollow: signs[k].hollow && o.hollow, picture: signs[k].picture || o.picture }
+                    let last = signs.pop() ?? o
+                    if i < signs.len() {
+                        signs[i] = last
+                    }
+                    grown = true
+                } else {
+                    i += 1
+                }
+            }
+        }
+        k += 1
+    }
+    let beside: Vec<Sign> = []
+    for s in signs {
+        let (wide, high) = (s.box.x1 - s.box.x0, s.box.y1 - s.box.y0)
+        let y = (s.box.y0 + s.box.y1) * 0.5
+        let (from, to) = spots_near(sorted, y, 0.8 * tallest)
+        if !doc.spend((to - from) / 8 + 1) {
+            break
+        }
+        let left: f64 = 1000000000.0
+        let right: f64 = 1000000000.0
+        let inside: u64 = 0
+        // figures over and under it: the bar of a fraction
+        let over = false
+        let under = false
+        let small: f64 = 0.0
+        let row: f64 = 0.0
+        let line: f64 = 0.0
+        for i in from..to {
+            let p = sorted[i]
+            let within = p.x > s.box.x0 && p.x < s.box.x1
+            if std.f64.abs(p.y - y) > (if within { 0.8 } else { 0.6 }) * p.high {
+                continue
+            }
+            if within {
+                if high < 0.2 * p.high && std.f64.abs(p.y - y) > 0.25 * p.high {
+                    over = over || p.y < y
+                    under = under || p.y > y
+                    small = std.f64.max(small, p.high)
+                } else {
+                    inside += 1
+                }
+                continue
+            }
+            let gap = if p.x <= s.box.x0 { s.box.x0 - p.x } else { p.x - s.box.x1 }
+            if gap < std.f64.min(left, right) {
+                row = p.high
+                line = p.y
+            }
+            if p.x <= s.box.x0 {
+                left = std.f64.min(left, gap)
+            } else {
+                right = std.f64.min(right, gap)
+            }
+        }
+        if large.any({ b => touch(s.box, b) }) {
+            continue
+        }
+        if inside > 0 || row == 0.0 || std.f64.min(left, right) > 2.0 * row || wide > 2.5 * row || high > 1.8 * row {
+            continue
+        }
+        if (over || under) && !(over && under && small < 0.9 * row && wide < 1.5 * row) {
+            continue
+        }
+        let thin = high < 0.2 * row
+        let point = wide < 0.35 * row && high < 0.35 * row
+        // a rule on the left or the right of words, and one under or over them
+        if wide < 0.12 * row && high > 0.4 * row || thin && !point && std.f64.abs(y - line) > 0.3 * row {
+            continue
+        }
+        // a point between two figures; else dots are ornament
+        if point && !(left < row && right < row) {
+            continue
+        }
+        beside.push(s)
+    }
+    // discs and filled squares one under the other are the marks of a list
+    for i in 0..beside.len() {
+        let s = beside[i]
+        let same: u64 = 0
+        let other = false
+        let level: u64 = 0
+        for o in beside {
+            if std.f64.abs(o.box.x0 - s.box.x0) < 1.0 {
+                let alike = o.paths == s.paths && o.curves == s.curves && o.hollow == s.hollow && std.f64.abs(o.box.x1 - s.box.x1) < 1.0
+                same += if alike { 1 } else { 0 }
+                other = other || !alike
+            }
+            level += if std.f64.abs(o.box.y0 - s.box.y0) < 1.0 && std.f64.abs(o.box.y1 - s.box.y1) < 1.0 { 1 } else { 0 }
+        }
+        let bullet = same >= 2 && !other && s.paths == 1 && !(s.hollow && s.curves == 0)
+        // leaders and rows of ticks
+        if !bullet && level < 6 && out.len() < MOST_SIGNS_LISTED {
+            out.push(s.box)
+        }
+    }
+    out
+}

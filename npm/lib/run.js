@@ -604,15 +604,15 @@ module.exports = (node) => {
 
   /** Passes messages on; what is missing is never passed over in silence.
    * @param {Message[]} fresh those that were not said yet @param {Message[]} all @param {Pick<RunOptions, 'strict' | 'onWarning'>} options
-   * @param {string[]} [loud] what is said without a listener too, though nothing is missing */
-  function tell (fresh, all, { strict, onWarning }, loud = []) {
+   * @param {string[]} [loud] what is said without a listener too, though nothing is missing @param {string} [command] by which function */
+  function tell (fresh, all, { strict, onWarning }, loud = [], command = 'redact') {
     for (const message of fresh) {
       if (onWarning) onWarning(message)
       else if (message.partial && !strict) process.emitWarning(message.text, { type: 'PdfbloodWarning', code: message.code ?? 'partial' })
     }
     // one for each call
     const quiet = onWarning ? [] : fresh.filter((m) => !m.partial && loud.includes(m.text)).map((m) => m.text)
-    if (quiet.length > 0) process.emitWarning(quiet.join('; '), { type: 'PdfbloodWarning', code: 'redact' })
+    if (quiet.length > 0) process.emitWarning(quiet.join('; '), { type: 'PdfbloodWarning', code: command })
     const missing = all.filter((m) => m.partial)
     if (strict && missing.length > 0) throw new PartialError(missing)
   }

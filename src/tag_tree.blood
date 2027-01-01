@@ -1,0 +1,286 @@
+// A structure that is in a file already: what there is of it, and what is wrong with it. It is looked at as a program that reads aloud
+// would, and nothing is changed.
+namespace pdfblood
+
+/// Elements that are walked, and how deep they may lie in one another.
+const MOST_TREE_ELEMENTS: u64 = 2_000_000
+const DEEPEST_IN_TREE: u64 = 200
+
+/// What was counted in a structure.
+pub struct TreeCount {
+    headings: u64 = 0
+    paragraphs: u64 = 0
+    lists: u64 = 0
+    tables: u64 = 0
+    figures: u64 = 0
+    links: u64 = 0
+    fields: u64 = 0
+    notes: u64 = 0
+    elements: u64 = 0
+    /// Figures without words, tables without a head cell, and headings that leave out a level.
+    silent: u64 = 0
+    headless: u64 = 0
+    jumps: u64 = 0
+    /// Elements that lead to something on a page.
+    filled: u64 = 0
+    /// Not all of it was looked at.
+    cut: bool = false
+}
+
+@derive(Copy)
+priv struct TreeStep {
+    node: u32
+    depth: u64
+    /// The table around it, from 1.
+    table: u64
+}
+
+/// The standard type that a type of the file stands for (§14.8.4).
+@inline(never)
+priv fn standard_type(mut doc: Document, roles: u32, given: u32) -> str {
+    let name = std.text.from_utf8_lossy(doc.objs.bytes(given))
+    for _ in 0..8 {
+        let next = doc.get(roles, name)
+        if doc.objs.kind(next) != .Name {
+            break
+        }
+        let other = std.text.from_utf8_lossy(doc.objs.bytes(next))
+        if other == name {
+            break
+        }
+        name = other
+    }
+    name
+}
+
+@inline(never)
+pub fn Document.count_tree(mut doc: Document) -> TreeCount {
+    let t = TreeCount {}
+    let root = doc.get(doc.catalog(), "StructTreeRoot")
+    let roles = doc.get(root, "RoleMap")
+    let seen: Map<u32, bool> = []
+    let heads: Vec<bool> = []
+    let level: u64 = 0
+    let stack: Vec<TreeStep> = [TreeStep { node: doc.objs.lookup(root, "K"), depth: 0, table: 0 }]
+    while stack.try_pop() is .Some(at) {
+        let node = doc.objs.node(at.node)
+        if node.kind == .Ref {
+            if seen.contains(node.a) {
+                continue
+            }
+            seen.insert(node.a, true)
+        }
+        let one = doc.resolve(at.node)
+        if doc.objs.kind(one) == .Int {
+            t.filled += 1
+            continue
+        }
+        if doc.objs.kind(one) == .Array {
+            let k = doc.objs.array_len(one)
+            while k > 0 {
+                k -= 1
+                stack.push(TreeStep { node: doc.objs.item(one, k), ..at })
+            }
+            continue
+        }
+        if doc.objs.dict_of(one) == 0 {
+            continue
+        }
+        let given = doc.get(one, "S")
+        if doc.objs.kind(given) != .Name {
+            // marked content or an annotation
+            t.filled += 1
+            continue
+        }
+        t.elements += 1
+        if t.elements > MOST_TREE_ELEMENTS || at.depth > DEEPEST_IN_TREE || !doc.spend(FIELD_WORK) {
+            t.cut = true
+            break
+        }
+        let name = standard_type(mut doc, roles, given)
+        let table = at.table
+        match name {
+            "H1" | "H2" | "H3" | "H4" | "H5" | "H6" => {
+                let own = (name.byte(1) - '0').to_u64()
+                t.headings += 1
+                t.jumps += if own > level + 1 { 1 } else { 0 }
+                level = own
+            }
+            "H" => t.headings += 1
+            "P" => t.paragraphs += 1
+            "L" => t.lists += 1
+            "Table" => {
+                t.tables += 1
+                heads.push(false)
+                table = heads.len()
+            }
+            "TH" => if table > 0 {
+                heads[table - 1] = true
+            }
+            "Figure" => {
+                t.figures += 1
+                let alt = doc.get(one, "Alt")
+                let actual = doc.get(one, "ActualText")
+                t.silent += if doc.objs.bytes(alt).len() == 0 && doc.objs.bytes(actual).len() == 0 { 1 } else { 0 }
+            }
+            "Link" => t.links += 1
+            "Form" => t.fields += 1
+            "Annot" => t.notes += 1
+            _ => {}
+        }
+        let kids = doc.objs.lookup(one, "K")
+        if kids != 0 {
+            stack.push(TreeStep { node: kids, depth: at.depth + 1, table })
+        }
+    }
+    for h in heads {
+        t.headless += if h { 0 } else { 1 }
+    }
+    t
+}
+
+/// What is wrong with the tags of a file, in words. `pages` is how many pages it has, `unmarked` those with text that no tag holds.
+@inline(never)
+pub fn tree_faults(t: TreeCount, pages: u64, unmarked: Vec<u64>) -> Vec<str> {
+    let out: Vec<str> = []
+    if t.filled == 0 {
+        out.push("the structure is empty: no tag holds anything of a page")
+        return out
+    }
+    if unmarked.len() > 0 {
+        out.push("${page_words(unmarked)}: text that no tag holds, so nobody hears it")
+    }
+    if t.silent > 0 {
+        out.push("${counted(t.silent, "picture has", "pictures have")} no words that stand for ${if t.silent == 1 { "it" } else { "them" }}")
+    }
+    if t.headings == 0 && pages >= 4 {
+        out.push("there are no headings, so there is no way to jump from part to part")
+    }
+    if t.jumps > 0 {
+        out.push("${counted(t.jumps, "heading leaves", "headings leave")} out a level")
+    }
+    if t.headless > 0 {
+        out.push("${counted(t.headless, "table has", "tables have")} no head cells, so its cells are read without their column")
+    }
+    if t.elements > 0 && t.headings + t.paragraphs + t.lists + t.tables == 0 {
+        out.push("no tag says what it is: there are no headings, paragraphs, lists or tables")
+    }
+    if t.cut {
+        out.push("the structure is too large or too deep to be looked at whole")
+    }
+    out
+}
+
+/// An element of the old structure on the way down: itself, the page or form that its marks are in, and what holds for all in it: its description
+/// from 1, and what it says instead of its text, in what language, as places in `texts` from 1.
+@derive(Copy)
+priv struct OldPlace {
+    node: u32
+    on: u64
+    alt: u64 = 0
+    actual: u64 = 0
+    long: u64 = 0
+    lang: u64 = 0
+}
+
+/// What the maker of a file wrote for its elements: the descriptions of figures, by the page and the number of the marks under them; and what is said
+/// in the place of text, the long form of a short one, and the language of a part, which go on in the content (`Document.old_sayings`).
+@inline(never)
+pub fn Tagger.keep_words(mut g: Tagger, mut doc: Document) {
+    let root = doc.get(doc.catalog(), "StructTreeRoot")
+    let seen: Map<u32, bool> = []
+    let texts: Vec<Vec<u8>> = []
+    let nothing: Vec<u8> = []
+    // by text: whether it has a mark already, as it is said only once
+    let placed: Vec<bool> = []
+    let stack: Vec<OldPlace> = [OldPlace { node: doc.objs.lookup(root, "K"), on: 0 }]
+    let count: u64 = 0
+    while stack.try_pop() is .Some(at) {
+        let node = doc.objs.node(at.node)
+        if node.kind == .Ref {
+            if seen.contains(node.a) {
+                continue
+            }
+            seen.insert(node.a, true)
+        }
+        let one = doc.resolve(at.node)
+        if doc.objs.kind(one) == .Int {
+            let id = doc.objs.int(one) ?? -1
+            if id < 0 {
+                continue
+            }
+            let key = at.on << 32 | id.to_u64()
+            if at.alt != 0 {
+                g.old_words.insert(key, at.alt - 1)
+            }
+            let said: Vec<u8> = []
+            for part in [("ActualText", at.actual), ("E", at.long), ("Lang", at.lang)] {
+                if part.1 == 0 {
+                    continue
+                }
+                let k = part.1 - 1
+                put_key(mut said, part.0)
+                // with the first mark; those that follow say nothing more
+                put_string(mut said, if part.0 == "Lang" || !placed[k] { texts[k].view_of() } else { nothing.view_of() })
+                placed[k] = true
+            }
+            if said.len() > 0 {
+                doc.old_sayings.insert(key, said)
+            }
+            continue
+        }
+        if doc.objs.kind(one) == .Array {
+            let n = doc.objs.array_len(one)
+            for k in 0..n {
+                stack.push(OldPlace { node: doc.objs.item(one, n - 1 - k), ..at })
+            }
+            continue
+        }
+        count += 1
+        if doc.objs.dict_of(one) == 0 || count > MOST_TREE_ELEMENTS || !doc.spend(FIELD_WORK) {
+            continue
+        }
+        let below = at
+        for key in ["Pg", "Stm"] {
+            let page = doc.objs.node(doc.objs.lookup(one, key))
+            if page.kind == .Ref {
+                below.on = page.a.to_u64()
+            }
+        }
+        let mark = doc.objs.lookup(one, "MCID")
+        if mark != 0 {
+            below.node = mark
+            stack.push(below)
+            continue
+        }
+        let said = text_up_to(doc.objs.bytes(doc.get(one, "Alt")), 10_000).trim()
+        if said.len() > 0 {
+            g.old_list.push((said, false))
+            below.alt = g.old_list.len()
+        }
+        for key in ["ActualText", "E", "Lang"] {
+            let value = doc.get(one, key)
+            let bytes = doc.objs.bytes(value).to_vec()
+            if doc.objs.kind(value) != .Text || bytes.len() == 0 || bytes.len() > 100_000 || key == "Lang" && std.bytes.eq(bytes, doc.whole_lang) {
+                continue
+            }
+            texts.push(bytes)
+            placed.push(key == "Lang")
+            if key == "ActualText" {
+                below.actual = texts.len()
+            } else if key == "E" {
+                below.long = texts.len()
+            } else {
+                below.lang = texts.len()
+            }
+        }
+        let kids = doc.objs.lookup(one, "K")
+        if kids != 0 {
+            below.node = kids
+            stack.push(below)
+        }
+    }
+    for one in placed {
+        g.old_mute += if one { 0 } else { 1 }
+    }
+}

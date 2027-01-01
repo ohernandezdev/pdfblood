@@ -1,0 +1,781 @@
+// Marks in the content of a page: which bytes belong to which element of the structure (ISO 32000-1, §14.6 and §14.7.4). No operator that
+// draws is moved or left out; marks are put between them, and those that are there already go when they mean nothing any more.
+//
+// A reader takes a mark as it comes, so what is in one has to be in the order of reading: where the next piece is not the next to be read, another
+// mark begins. An array of strings that belongs to several elements, such as a row of a table, or whose strings are not in order, is ended
+// between two of them and begun anew, which draws the same by the definition of `TJ`. What cannot be parted, a string that holds both, goes to
+// the element that has most of it.
+//
+// A mark has to begin and end on the same side of `BT` and `ET`, and of other marks. So the content is taken as units: a step, or a whole
+// text object or marked part of which all belongs to the same element. Units side by side of one element are one mark.
+//
+// A form is marked from outside, as one thing, when all in it belongs to one element. Else the marks stand in a copy of its stream: the
+// same form can be drawn on other pages, where it needs others.
+namespace pdfblood
+
+/// In `PageMarks.owner`: decoration of some kind, and blanks, which go with what stands beside them. Other numbers are elements.
+pub const OWNER_NONE: u32 = 0
+pub const OWNER_HEADER: u32 = 0xffff_fff0
+pub const OWNER_FOOTER: u32 = 0xffff_fff1
+pub const OWNER_BLANK: u32 = 0xffff_fff2
+const OWNER_FORM: u32 = 0xffff_fff3
+
+pub fn is_element(owner: u32) -> bool {
+    owner != OWNER_NONE && owner < OWNER_HEADER
+}
+
+@derive(Copy)
+priv struct MarkUnit {
+    from: u32
+    to: u32
+    owner: u32
+    /// The first and the last step in it.
+    step: u32
+    end: u32
+    /// The places in the order of reading of its first and last piece of text; 0 when there is none.
+    first: u32 = 0
+    last: u32 = 0
+    /// Nothing joins it any more.
+    closed: bool = false
+}
+
+/// Something that marks may not reach out of or into: a text object, or marked content that stays.
+@derive(Copy)
+priv struct MarkFrame {
+    /// The units in it start here.
+    first: u64
+    from: u32
+    text: bool
+    /// Its other end is lost, or crosses that of another one.
+    broken: bool = false
+}
+
+/// A change of the content: `from..to` goes, and `text` takes its place. At one place the lower `order` comes first.
+priv struct MarkEdit {
+    from: u32
+    to: u32
+    order: u8
+    text: Vec<u8> = []
+}
+
+/// One marked part: of which element, where, and its number there.
+@derive(Copy)
+pub struct MarkedPart {
+    owner: u32
+    end: u32
+    step: u32
+    visit: u32
+    id: u32
+}
+
+/// How a form is marked.
+const FORM_WHOLE: u8 = 0
+const FORM_INSIDE: u8 = 1
+
+pub struct PageMarks {
+    /// By step, what it belongs to.
+    owner: Vec<u32>
+    /// By step: its place among all text of the page in the order of reading, from 1; 0 for what is no text.
+    places: Vec<u32>
+    /// Something was drawn in one go that belongs to several elements, and cannot be parted: a form that is drawn twice in one stream.
+    joined: bool = false
+    parts: Vec<MarkedPart> = []
+    /// By step: a word ends with it, and only distance parts it from the next. A blank is put there; `blanks` is, by `PageTrace.sets`, what
+    /// the page calls the font of it.
+    ends: Vec<bool>
+    rooms: Vec<f32>
+    adjoins: Vec<bool>
+    blanks: Vec<str>
+    /// By step: it ends with the hyphen of a word that is broken there, which is said to be no part of the word. By `PageTrace.sets`: codes have two bytes.
+    breaks: Vec<bool>
+    wide: Vec<bool>
+    /// By visit: whether blanks were put into it.
+    parted: Vec<bool> = []
+    /// By visit: how it is marked, and whether its stream is written again.
+    modes: Vec<u8> = []
+    copied: Vec<bool> = []
+    /// By step, when they were put in another order: which one it was, from 1; 0 for one that is new.
+    old: Vec<u32> = []
+}
+
+/// Settles which forms are marked from outside, and gives the steps that draw those their owner.
+@inline(never)
+pub fn PageMarks.settle_forms(mut m: PageMarks, page: PageTrace) {
+    let n = page.visits.len()
+    // by visit: the owner of all in it, `OWNER_BLANK` for nothing yet; whether there are several; and whether old marks have to go
+    let sole: Vec<u32> = Vec.filled(n, OWNER_BLANK)
+    let mixed: Vec<bool> = Vec.filled(n, false)
+    let dirty: Vec<bool> = Vec.filled(n, false)
+    let k = page.steps.len()
+    // a form comes before what is in it, so from the end all of that is known when the form is met
+    while k > 0 {
+        k -= 1
+        let s = page.steps[k]
+        let v = s.visit.to_u64()
+        let one = m.owner[k]
+        if s.kind == STEP_FORM {
+            let w = s.inner.to_u64()
+            one = sole[w]
+            mixed[v] = mixed[v] || mixed[w]
+            dirty[v] = dirty[v] || dirty[w]
+        } else if s.kind == STEP_OPEN {
+            dirty[v] = dirty[v] || s.inner != MARK_STAYS
+            continue
+        } else if s.kind > STEP_FORM {
+            continue
+        }
+        if one == OWNER_BLANK {
+            continue
+        }
+        if sole[v] == OWNER_BLANK {
+            sole[v] = one
+        } else if sole[v] != one {
+            mixed[v] = true
+        }
+    }
+    // what is not drawn in the order of reading needs marks inside
+    let latest: Vec<u32> = Vec.filled(n, 0u32)
+    for i in 0..page.steps.len() {
+        let v = page.steps[i].visit.to_u64()
+        if m.places[i] != 0 {
+            mixed[v] = mixed[v] || latest[v] != 0 && m.places[i] != latest[v] + 1
+            latest[v] = m.places[i]
+        }
+    }
+    m.parted = Vec.filled(n, false)
+    for i in 0..page.steps.len() {
+        let s = page.steps[i]
+        if m.ends[i] && s.kind == STEP_TEXT && s.set != 0 && !page.looped {
+            m.parted[s.visit.to_u64()] = true
+        }
+    }
+    // the form around has to name the copy
+    for v in 1..n {
+        let k = n - v
+        dirty[k] = dirty[k] || m.parted[k]
+        let up = page.visits[k].parent.to_u64()
+        dirty[up] = dirty[up] || dirty[k]
+    }
+    m.modes = Vec.filled(n, FORM_WHOLE)
+    m.copied = Vec.filled(n, false)
+    if n > 0 {
+        m.modes[0] = FORM_INSIDE
+        m.copied[0] = true
+    }
+    // a name can stand for one form only: one that is drawn twice in the same stream is taken as a whole each time
+    let drawn: Map<u64, u32> = []
+    for v in 1..n {
+        let key = page.visits[v].parent.to_u64() << 32 | page.visits[v].form.to_u64()
+        drawn.insert(key, (drawn.lookup(key) ?? 0) + 1)
+    }
+    for v in 1..n {
+        let up = page.visits[v].parent.to_u64()
+        let key = page.visits[v].parent.to_u64() << 32 | page.visits[v].form.to_u64()
+        let inside = !page.looped && m.modes[up] == FORM_INSIDE && mixed[v] && (drawn.lookup(key) ?? 0) == 1
+        m.joined = m.joined || mixed[v] && !inside
+        m.modes[v] = if inside { FORM_INSIDE } else { FORM_WHOLE }
+        // of drawings that call each other a copy would call the old ones, and so come out twice
+        m.copied[v] = inside || dirty[v] && !page.looped
+        let step = page.visits[v].step.to_u64()
+        m.owner[step] = if inside { OWNER_FORM } else if mixed[v] { m.most_of(page, v) } else { sole[v] }
+    }
+    // whoever draws a copy has to name it
+    let v = n
+    while v > 1 {
+        v -= 1
+        if m.copied[v] {
+            m.copied[page.visits[v].parent.to_u64()] = true
+        }
+    }
+}
+
+/// Whether a stream is written with marks in it.
+pub fn PageMarks.is_parted(m: PageMarks, visit: u64) -> bool {
+    m.modes[visit] == FORM_INSIDE
+}
+
+/// Takes over the new order of a stream: what is known by step is told by the new steps.
+@inline(never)
+pub fn PageMarks.follow(mut m: PageMarks, mut t: PageTrace, visit: u64, new: Moved) {
+    // all steps of the stream and of the forms in it stand together
+    let from = if visit == 0 { 0u64 } else { t.visits[visit].step.to_u64() + 1 }
+    let to = from
+    while to < t.steps.len() && t.steps[to].visit.to_u64() >= visit {
+        to += 1
+    }
+    let old: Vec<u32> = []
+    for i in 0..from {
+        old.push(i.to_u32() + 1)
+    }
+    for k in new.from {
+        old.push(k)
+    }
+    for i in to..t.steps.len() {
+        old.push(i.to_u32() + 1)
+    }
+    let steps: Vec<ContentStep> = []
+    let looks: Vec<StepLook> = []
+    let owner: Vec<u32> = []
+    let places: Vec<u32> = []
+    let ends: Vec<bool> = []
+    let rooms: Vec<f32> = []
+    let adjoins: Vec<bool> = []
+    let breaks: Vec<bool> = []
+    let ranks: Vec<u32> = []
+    for i in 0..old.len() {
+        let k = old[i]
+        steps.push(if i >= from && i < from + new.steps.len() { new.steps[i - from] } else { t.steps[(k - 1).to_u64()] })
+        if k == 0 {
+            looks.push(StepLook {})
+            owner.push(OWNER_BLANK)
+            places.push(0)
+            ends.push(false)
+            rooms.push(1.0)
+            adjoins.push(false)
+            breaks.push(false)
+            ranks.push(0)
+            continue
+        }
+        let j = (k - 1).to_u64()
+        looks.push(t.looks[j])
+        owner.push(m.owner[j])
+        places.push(m.places[j])
+        ends.push(m.ends[j])
+        rooms.push(m.rooms[j])
+        adjoins.push(m.adjoins[j])
+        breaks.push(m.breaks[j])
+        ranks.push(if m.old.len() > 0 { m.old[j] } else { k })
+        if steps[i].kind == STEP_FORM && steps[i].inner != 0 {
+            t.visits[steps[i].inner.to_u64()].step = i.to_u32()
+        }
+    }
+    // the operators of the other streams name their steps by number: they are taken apart after this one
+    let now: Vec<u32> = Vec.filled(t.steps.len() + 1, 0u32)
+    for i in 0..old.len() {
+        if old[i] != 0 {
+            now[old[i].to_u64()] = i.to_u32() + 1
+        }
+    }
+    for i in 0..t.ops.len() {
+        let o = t.ops[i]
+        if o.step != 0 {
+            o.step = now[o.step.to_u64()]
+            t.ops[i] = o
+        }
+    }
+    t.steps = steps
+    t.looks = looks
+    m.owner = owner
+    m.places = places
+    m.ends = ends
+    m.rooms = rooms
+    m.adjoins = adjoins
+    m.breaks = breaks
+    m.old = ranks
+}
+
+/// The owner of most steps in a form that is marked as a whole though it holds several things.
+@inline(never)
+priv fn PageMarks.most_of(m: PageMarks, page: PageTrace, visit: u64) -> u32 {
+    let counts: Map<u32, u32> = []
+    let best: (u32, u32) = (OWNER_NONE, 0)
+    let inner: Vec<bool> = Vec.filled(page.visits.len(), false)
+    inner[visit] = true
+    for v in visit + 1..page.visits.len() {
+        inner[v] = inner[page.visits[v].parent.to_u64()]
+    }
+    for k in page.visits[visit].step.to_u64()..page.steps.len() {
+        let one = m.owner[k]
+        if !inner[page.steps[k].visit.to_u64()] || page.steps[k].kind > STEP_SHADE || !is_element(one) {
+            continue
+        }
+        let n = (counts.lookup(one) ?? 0) + 1
+        counts.insert(one, n)
+        if n > best.1 {
+            best = (one, n)
+        }
+    }
+    best.0
+}
+
+@inline(never)
+priv fn put_marked(mut units: Vec<MarkUnit>, first: u64, u: MarkUnit) {
+    let n = units.len()
+    if n > first && !units[n - 1].closed && !u.closed {
+        let last = units[n - 1]
+        // the next to be read, or something with no place of its own
+        let next = last.last == 0 || u.first == 0 || u.first == last.last + 1
+        let same = last.owner == u.owner && u.owner != OWNER_FORM && next
+        if same || u.owner == OWNER_BLANK && last.owner != OWNER_FORM {
+            units[n - 1].to = u.to
+            units[n - 1].end = u.end
+            if u.first != 0 {
+                units[n - 1].first = if last.first == 0 { u.first } else { last.first }
+                units[n - 1].last = u.last
+            }
+            return
+        }
+        if last.owner == OWNER_BLANK && u.owner != OWNER_FORM {
+            // blanks before it are part of it
+            units[n - 1] = MarkUnit { from: last.from, ..u }
+            return
+        }
+    }
+    units.push(u)
+}
+
+/// Ends a frame: all in it is one unit with its two ends when it belongs to one element.
+@inline(never)
+priv fn end_frame(mut units: Vec<MarkUnit>, mut frames: Vec<MarkFrame>, to: u32) {
+    let f = frames[frames.len() - 1]
+    frames.truncate(frames.len() - 1)
+    let outer = if frames.len() > 0 { frames[frames.len() - 1].first } else { 0 }
+    let n = units.len()
+    if n == f.first {
+        return
+    }
+    if n == f.first + 1 && !f.broken && !units[n - 1].closed && units[n - 1].owner != OWNER_FORM {
+        let u = MarkUnit { from: f.from, to, ..units[n - 1] }
+        units.truncate(n - 1)
+        put_marked(mut units, outer, u)
+        return
+    }
+    for i in f.first..n {
+        units[i].closed = true
+    }
+}
+
+/// Finds the marks of one stream of the page. Returns it with them; `ids` tells how many of them have numbers.
+@inline(never)
+pub fn PageMarks.mark_stream(mut m: PageMarks, page: PageTrace, visit: u64, roles: (u32) -> str, mut ids: u32) -> Vec<u8> {
+    let d: [u8] = page.streams[page.visits[visit].data.to_u64()].view_of()
+    let whole = m.modes[visit] == FORM_WHOLE
+    let units: Vec<MarkUnit> = []
+    let frames: Vec<MarkFrame> = []
+    let edits: Vec<MarkEdit> = []
+    // of the marks that are open, which ones stay
+    let open: Vec<bool> = []
+    let k = if visit == 0 { 0 } else { page.visits[visit].step.to_u64() + 1 }
+    while k < page.steps.len() {
+        let s = page.steps[k]
+        if s.visit.to_u64() != visit {
+            k += 1
+            // what follows a form belongs to others, once those that drew it go on
+            if s.visit.to_u64() < visit {
+                break
+            }
+            continue
+        }
+        let first = if frames.len() > 0 { frames[frames.len() - 1].first } else { 0 }
+        match s.kind {
+            STEP_BEGIN => frames.push(MarkFrame { first: units.len(), from: s.from, text: true })
+            STEP_END => {
+                if frames.len() > 0 && frames[frames.len() - 1].text {
+                    end_frame(mut units, mut frames, s.to)
+                } else {
+                    cross(mut units, mut frames, true)
+                }
+            }
+            STEP_OPEN => {
+                open.push(s.inner != MARK_GOES)
+                if s.inner == MARK_GOES {
+                    edits.push(MarkEdit { from: s.from, to: s.to, order: 0 })
+                } else {
+                    frames.push(MarkFrame { first: units.len(), from: s.from, text: false })
+                    if s.inner != MARK_STAYS {
+                        let text: Vec<u8> = []
+                        put(mut text, "/Span<<")
+                        text.push_bytes(page.sayings[(s.inner - 2).to_u64()].view_of())
+                        put(mut text, ">>BDC")
+                        // behind a mark of ours at the same place
+                        edits.push(MarkEdit { from: s.from, to: s.to, order: 5, text })
+                    }
+                }
+            }
+            STEP_CLOSE => {
+                let stays = open.try_pop() ?? false
+                if !stays {
+                    edits.push(MarkEdit { from: s.from, to: s.to, order: 0 })
+                } else if frames.len() > 0 && !frames[frames.len() - 1].text {
+                    end_frame(mut units, mut frames, s.to)
+                } else {
+                    cross(mut units, mut frames, false)
+                }
+            }
+            _ => {
+                // the strings of one array
+                let end = k + 1
+                while end < page.steps.len() && s.kind == STEP_TEXT && page.steps[end].kind == STEP_TEXT && page.steps[end].visit == s.visit && page.steps[end].from == s.from {
+                    end += 1
+                }
+                if m.parted[visit] {
+                    m.put_blanks(page, d, k, end, mut edits)
+                }
+                // the parts of it that are one piece each, for one element and in order
+                let i = k
+                let from = s.from
+                while i < end {
+                    let j = i + 1
+                    let one = m.owner[i]
+                    let (low, high) = (m.places[i], m.places[i])
+                    while j < end {
+                        let other = m.owner[j]
+                        let place = m.places[j]
+                        if !(one == OWNER_BLANK || other == OWNER_BLANK || other == one && (high == 0 || place == 0 || place == high + 1)) {
+                            break
+                        }
+                        one = if one == OWNER_BLANK { other } else { one }
+                        low = if low == 0 { place } else { low }
+                        high = if place == 0 { high } else { place }
+                        j += 1
+                    }
+                    let to = s.to
+                    if j < end && !whole {
+                        let cut = string_at(d, s.from.to_u64(), s.to.to_u64(), page.steps[j].inner).at
+                        if cut != 0 {
+                            edits.push(MarkEdit { from: cut, to: cut, order: 0, text: b"]TJ".to_vec() })
+                            edits.push(MarkEdit { from: cut, to: cut, order: 5, text: b"[".to_vec() })
+                            to = cut
+                        } else {
+                            m.joined = true
+                            one = m.commonest(k, end)
+                            j = end
+                        }
+                    } else if j < end {
+                        one = m.commonest(k, end)
+                        j = end
+                    }
+                    let hyphen = if j == end && m.breaks[end - 1] && s.set != 0 && !whole && is_element(one) { last_code(d, from.to_u64(), s.to.to_u64(), m.wide[(s.set - 1).to_u64()]) } else { LastCode { place: 0, open: 0, array: false } }
+                    if hyphen.place != 0 {
+                        // a mark of its own in the mark of the element says that this hyphen is there for the line only (14.8.2.2.3)
+                        let text: Vec<u8> = []
+                        if !hyphen.alone {
+                            text.push(if hyphen.open == '<' { '>' } else { ')' })
+                        }
+                        if hyphen.array {
+                            put(mut text, "]TJ")
+                        } else if !hyphen.alone {
+                            put(mut text, "Tj")
+                        }
+                        put(mut text, "/Span<</ActualText<FEFF00AD>>>BDC")
+                        put(mut text, if hyphen.array { "[" } else { " " })
+                        if !hyphen.alone {
+                            text.push(hyphen.open)
+                        }
+                        edits.push(MarkEdit { from: hyphen.place, to: hyphen.place, order: 0, text })
+                        edits.push(MarkEdit { from: s.to, to: s.to, order: 0, text: b" EMC".to_vec() })
+                    }
+                    let u = MarkUnit { from, to, owner: one, step: i.to_u32(), end: j.to_u32() - 1, first: low, last: high }
+                    if i > k {
+                        // it begins in the middle of an operator
+                        units[units.len() - 1].closed = true
+                    }
+                    put_marked(mut units, first, u)
+                    from = to
+                    i = j
+                }
+                k = end
+                continue
+            }
+        }
+        k += 1
+    }
+    if !whole {
+        for u in units {
+            if u.owner == OWNER_FORM {
+                continue
+            }
+            let text: Vec<u8> = []
+            if is_element(u.owner) {
+                put(mut text, "/${roles(u.owner)}<</MCID $ids>>BDC\n")
+                m.parts.push(MarkedPart { owner: u.owner, step: u.step, end: u.end, visit: visit.to_u32(), id: ids })
+                ids += 1
+            } else if u.owner == OWNER_HEADER || u.owner == OWNER_FOOTER {
+                put(mut text, "/Artifact<</Type/Pagination/Subtype/${if u.owner == OWNER_HEADER { "Header" } else { "Footer" }}>>BDC\n")
+            } else {
+                put(mut text, "/Artifact BMC\n")
+            }
+            edits.push(MarkEdit { from: u.from, to: u.from, order: 4, text })
+            edits.push(MarkEdit { from: u.to, to: u.to, order: 1, text: b"\nEMC".to_vec() })
+        }
+    }
+    apply_edits(d, edits)
+}
+
+/// Where the last code begins in the strings of an operator, 0 when that cannot be told; what opens its string, and whether it is in an array.
+@derive(Copy)
+priv struct LastCode {
+    place: u32
+    open: u8
+    array: bool
+    /// It has a string of its own, which begins at `place`.
+    alone: bool = false
+}
+
+/// Finds it in `Tj` and `TJ`. Strings with anything escaped at their end are left alone.
+@inline(never)
+priv fn last_code(d: [u8], from: u64, to: u64, wide: bool) -> LastCode {
+    let none = LastCode { place: 0, open: 0, array: false }
+    if to < from + 5 || d[to - 2] != 'T' || d[to - 1] != 'j' && d[to - 1] != 'J' {
+        return none
+    }
+    let i = to - 2
+    while i > from && d[i - 1] != ')' && d[i - 1] != '>' {
+        i -= 1
+    }
+    if i < from + 4 {
+        return none
+    }
+    let shut = i - 1
+    let array = d[to - 1] == 'J'
+    let size: u64 = (if wide { 2 } else { 1 }) * (if d[shut] == '>' { 2 } else { 1 })
+    let place = shut - size
+    if place <= from {
+        return none
+    }
+    // an array with nothing before it is an empty one then, which is allowed
+    if d[shut] == '>' {
+        for k in place..shut {
+            if hex_value(d[k]) is .None {
+                return none
+            }
+        }
+        // the figures before it have to come in whole codes
+        let k = place
+        while k > from && hex_value(d[k - 1]) is .Some(_) {
+            k -= 1
+        }
+        if d[k - 1] == '<' && place == k {
+            return LastCode { place: (k - 1).to_u32(), open: '<', array, alone: true }
+        }
+        return if d[k - 1] == '<' && (place - k) % size == 0 { LastCode { place: place.to_u32(), open: '<', array } } else { none }
+    }
+    for k in (if place >= from + 3 { place - 3 } else { from })..shut {
+        if d[k] == '\\' || d[k] == '(' && k >= place {
+            return none
+        }
+    }
+    if d[place - 1] == '(' { LastCode { place: (place - 1).to_u32(), open: '(', array, alone: true } } else { LastCode { place: place.to_u32(), open: '(', array } }
+}
+
+/// How wide the blank is that is put between words, in thousandths of the size. A whole number, as some viewers round it.
+pub const BLANK_WIDTH: u64 = 250
+
+/// Puts blanks behind the words that end in the strings `k..end` of one operator without one. An array is ended before the string that comes
+/// next and begun anew with it, as another font cannot come into it.
+///
+/// Nothing may move, not by the last bit: a viewer rounds each letter to a pixel, and counts in numbers of 32 bits. So the blank is set in a
+/// size of few bits, and its width goes back as it came, which comes out at the same number.
+@inline(never)
+priv fn PageMarks.put_blanks(m: PageMarks, page: PageTrace, d: [u8], k: u64, end: u64, mut edits: Vec<MarkEdit>) {
+    let s = page.steps[k]
+    if s.set == 0 {
+        return
+    }
+    let set = page.sets[(s.set - 1).to_u64()]
+    let high = std.f64.abs(set.size)
+    if high == 0.0 || !std.f64.is_finite(high) || high > 1000000.0 {
+        return
+    }
+    for i in k..end {
+        if !m.ends[i] {
+            continue
+        }
+        // before the next string of the array where that is what comes next; else right behind the word
+        let inside = i + 1 < end && m.adjoins[i]
+        let place = if i + 1 < end { string_at(d, s.from.to_u64(), s.to.to_u64(), page.steps[i + 1].inner) } else { StringPlace { at: tail_of(d, s.from.to_u64(), s.to.to_u64()).to_u32(), after: 0, moved: 0.0 } }
+        if place.at != 0 && i + 1 < end && !inside {
+            place.at = place.after
+        }
+        // in the middle of an array, or behind the operator
+        let cut = place.at != s.to
+        if place.at == 0 {
+            continue
+        }
+        let gap = if inside && place.moved < 0.0 { 0.0 - place.moved * 0.001 * high } else { m.rooms[i].to_f64() * high }
+        // as high as the letters, so that it is of their line, and no wider than the gap: some readers drop a blank that begins over a letter
+        let size = short_size(high)
+        let narrow = gap < 0.249 * size
+        let own = BLANK_WIDTH.to_f64() * if narrow { 0.5 } else { 1.0 }
+        // the spacing between characters counts behind it as well, and is there already behind the last letter; where it is wide, the blank goes
+        // back over it to the letter
+        let spaced = set.spacing * 1000.0 / (if set.size < 0.0 { 0.0 - size } else { size })
+        let width = own + spaced
+        let far = std.f64.abs(spaced) > 50.0
+        let over = if inside { if far { own } else { width } } else { std.f64.min(std.f64.max(std.f64.ceil((own * 0.001 - gap / size) * 32.0), 0.0) * 31.25, own) + if far { spaced } else { 0.0 } }
+        if set.size < 0.0 {
+            size = 0.0 - size
+        }
+        let text: Vec<u8> = []
+        put(mut text, if cut { "]TJ" } else { " " })
+        if set.render != 255 {
+            put(mut text, " 3 Tr")
+        }
+        text.push('/')
+        put(mut text, m.blanks[(s.set - 1).to_u64()])
+        text.push(' ')
+        put_number(mut text, size)
+        put(mut text, " Tf[")
+        if over != 0.0 {
+            put_number(mut text, over)
+        }
+        put(mut text, if narrow { "<02>" } else { "<01>" })
+        if width != over {
+            put_number(mut text, width - over)
+        }
+        put(mut text, "]TJ")
+        if set.render != 255 {
+            put(mut text, " ${set.render} Tr")
+        }
+        text.push('/')
+        text.push_bytes(page.names[(set.font - 1).to_u64()])
+        text.push(' ')
+        put_number(mut text, set.size)
+        put(mut text, if cut { " Tf[" } else { " Tf " })
+        edits.push(MarkEdit { from: place.at, to: place.at, order: 0, text })
+    }
+}
+
+/// The next lower size of six bits: parts of it are numbers without a rest for any program.
+priv fn short_size(v: f64) -> f64 {
+    let unit: f64 = 1.0
+    while unit * 64.0 <= v {
+        unit *= 2.0
+    }
+    while unit * 32.0 > v && unit > 0.00001 {
+        unit *= 0.5
+    }
+    std.f64.max(std.f64.floor(v / unit), 1.0) * unit
+}
+
+/// Where a string of an array begins, where the one before it ends, and how far the number between them moves, in thousandths.
+@derive(Copy)
+priv struct StringPlace {
+    at: u32
+    after: u32
+    moved: f64
+}
+
+/// Where the text of an operator ends: behind it, but for an array with a number after its last string, which goes to where the next text
+/// begins. There it is behind that string.
+@inline(never)
+priv fn tail_of(d: [u8], from: u64, to: u64) -> u64 {
+    if to < from + 4 || d[to - 1] != 'J' || d[to - 2] != 'T' {
+        return to
+    }
+    let i = to - 2
+    let moves = false
+    while i > from && d[i - 1] != ')' && d[i - 1] != '>' {
+        i -= 1
+        if d[i] >= '1' && d[i] <= '9' {
+            moves = true
+        } else if !(is_space(d[i]) || d[i] == ']' || d[i] == '0' || d[i] == '.' || d[i] == '-' || d[i] == '+') {
+            return to
+        }
+    }
+    if moves && i > from { i } else { to }
+}
+
+/// String number `k`, from 0, of the array in `d[from..to]`; its place is 0 when there is none.
+@inline(never)
+priv fn string_at(d: [u8], from: u64, to: u64, k: u32) -> StringPlace {
+    let i = std.bytes.find_byte(d, from, to, '[') + 1
+    let seen: u32 = 0
+    let moved: f64 = 0.0
+    let after: u64 = 0
+    let waste: Vec<u8> = []
+    while i < to && d[i] != ']' {
+        if d[i] == '(' || d[i] == '<' {
+            if seen == k {
+                return StringPlace { at: i.to_u32(), after: after.to_u32(), moved }
+            }
+            waste.clear()
+            let end = if d[i] == '(' { read_literal(d, i + 1, StringRules { keep_escaped: true, normalise_eol: false }, mut waste).end } else { read_hex(d, i + 1, false, mut waste).end }
+            seen += 1
+            moved = 0.0
+            i = std.num.max(end, i + 1)
+            after = i
+            continue
+        }
+        if is_space(d[i]) {
+            i += 1
+            continue
+        }
+        let n = read_number(d, i)
+        if n.ok && n.end > i {
+            moved += n.value_of()
+            i = n.end
+        } else {
+            i += 1
+        }
+    }
+    StringPlace { at: 0, after: 0, moved: 0.0 }
+}
+
+/// An end that crosses other frames, or has no beginning: what stands around it is not joined.
+@inline(never)
+priv fn cross(mut units: Vec<MarkUnit>, mut frames: Vec<MarkFrame>, text: bool) {
+    for i in 0..units.len() {
+        units[i].closed = true
+    }
+    let i = frames.len()
+    let found = false
+    while i > 0 {
+        i -= 1
+        frames[i].broken = true
+        if !found && frames[i].text == text {
+            found = true
+            // it ends here; those that were begun in it go on
+            for j in i + 1..frames.len() {
+                frames[j - 1] = MarkFrame { first: units.len(), ..frames[j] }
+                frames[j - 1].broken = true
+            }
+            frames.truncate(frames.len() - 1)
+        }
+    }
+}
+
+/// Of the strings of one array, the owner that most of them have.
+@inline(never)
+priv fn PageMarks.commonest(m: PageMarks, from: u64, to: u64) -> u32 {
+    let best = OWNER_NONE
+    let most: u64 = 0
+    for i in from..to {
+        let one = m.owner[i]
+        if one == OWNER_BLANK || one == best {
+            continue
+        }
+        let n: u64 = 0
+        for k in i..std.num.min(to, i + 200) {
+            n += if m.owner[k] == one { 1 } else { 0 }
+        }
+        if n > most {
+            most = n
+            best = one
+        }
+    }
+    best
+}
+
+/// The content with all changes made.
+@inline(never)
+priv fn apply_edits(d: [u8], edits: Vec<MarkEdit>) -> Vec<u8> {
+    let order = sorted_order(edits.len()) { a, b => edits[a].from > edits[b].from || edits[a].from == edits[b].from && edits[a].order > edits[b].order }
+    let more: u64 = 0
+    for e in edits {
+        more += e.text.len()
+    }
+    let out: Vec<u8> = Vec.with_capacity(d.len() + more + 1)
+    let at: u64 = 0
+    for i in order {
+        let from = edits[i].from.to_u64()
+        if from > at {
+            out.push_bytes(d[at..from])
+            at = from
+        }
+        out.push_bytes(edits[i].text.view_of())
+        at = std.num.max(at, edits[i].to.to_u64())
+    }
+    out.push_bytes(d[std.num.min(at, d.len())..])
+    out
+}

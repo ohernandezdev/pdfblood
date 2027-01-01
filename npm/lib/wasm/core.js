@@ -6,9 +6,9 @@ const { PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialErro
 module.exports = (place) => {
   const { runs, node } = require('./run.js')(place)
   const { open, pagesOf } = require('../document.js')(/** @type {any} */ (runs))
-  const { merge, rotate, selectPages, split, extractImages, compress, encrypt, decrypt, pii, redact, readForm, fillForm, fromHtml, read } = require('../edit.js')(/** @type {any} */ (node), /** @type {any} */ (runs), pagesOf)
+  const { merge, rotate, selectPages, split, extractImages, compress, encrypt, decrypt, pii, redact, tag, readForm, fillForm, fromHtml, read } = require('../edit.js')(/** @type {any} */ (node), /** @type {any} */ (runs), pagesOf)
   return {
-    open, read, merge, rotate, selectPages, split, extractImages, compress, encrypt, decrypt, pii, redact, readForm, fillForm, fromHtml, findProgram: runs.findProgram, setConcurrency: runs.setConcurrency,
+    open, read, merge, rotate, selectPages, split, extractImages, compress, encrypt, decrypt, pii, redact, tag, readForm, fillForm, fromHtml, findProgram: runs.findProgram, setConcurrency: runs.setConcurrency,
     PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError, NeedsReviewError
   }
 }

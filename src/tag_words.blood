@@ -1,0 +1,173 @@
+// What `tag` tells from words: the language of a text, and whether a title is one.
+namespace pdfblood
+
+/// The commonest small words of a language, those first that few others have. A word that several have counts for each, so that what sets
+/// them apart decides.
+const COMMON_WORDS: [(str, str); 20] = [
+    ("en", "the and of to in is that for with are this which be from by not it was or have"),
+    ("es", "el los las del y una por con para se que su al lo como m\u{e1}s es de la en"),
+    ("fr", "le les des et une du dans est pour qui par sur au ne pas avec ce cette de la"),
+    ("de", "der die und das den von zu mit ist des auf f\u{fc}r im dem nicht ein eine als auch sich"),
+    ("pt", "o os as do da dos e uma para com n\u{e3}o em no na que ao pelo s\u{e3}o de se"),
+    ("it", "il di che gli della e per un del con non sono nel alla le una dei delle si la"),
+    ("nl", "de het een van en is dat op te zijn voor met niet aan er door ook bij worden in"),
+    ("ca", "els les i amb del per que una dels al s\u{f3}n aquest m\u{e9}s no \u{e9}s el la de en es"),
+    ("gl", "o os as do da e unha para con non na no que ao s\u{fa}a m\u{e1}is \u{e9} de se"),
+    ("sv", "och att det som en \u{e4}r av f\u{f6}r p\u{e5} med den till inte har ett om de var kan i"),
+    ("da", "og at det er en af for p\u{e5} til den med ikke der har som et de var kan i"),
+    ("nb", "og \u{e5} det er en av for p\u{e5} til den med ikke som har et de var kan i ble"),
+    ("fi", "ja on ett\u{e4} ei se oli ovat my\u{f6}s joka sen kun tai h\u{e4}n mutta sek\u{e4} n\u{e4}in olla kuin voi niin"),
+    ("pl", "i w na z do nie si\u{119} jest to \u{17c}e o przez dla od po jak oraz lub kt\u{f3}re s\u{105}"),
+    ("cs", "a se na v je \u{17e}e to s z do pro o jako nebo by jsou k ve ale podle"),
+    ("ro", "\u{ee}n \u{219}i de la a cu din pentru este pe nu sau prin care sunt un o se mai al"),
+    ("hu", "a az \u{e9}s hogy nem egy is volt vagy meg van csak ez de kell mint \u{e1}ltal szerint sz\u{e1}m\u{e1}ra ha"),
+    ("tr", "ve bir bu i\u{e7}in ile olarak da de olan daha gibi en \u{e7}ok kadar ne veya her sonra olan taraf\u{131}ndan"),
+    ("id", "yang dan di dengan untuk dari dalam pada ini adalah tidak oleh itu atau akan juga ke sebagai telah dapat"),
+    ("eu", "eta da ez dira bat du izan ere bere zuen baina hau dute egin beste dela edo den horrek duen"),
+]
+
+/// Words of a text that have to be seen before its language is told, and how many of them have to be small words of it. A page of prose has
+/// a third of them; a list of names has none.
+const FEWEST_WORDS: u64 = 40
+const LEAST_OF_WORDS: f64 = 0.12
+/// How far the best language has to be before the next one.
+const LEAST_LEAD: f64 = 1.25
+
+/// The language of a text, and whether that is sure; empty when nothing speaks for any.
+@inline(never)
+pub fn language_of(text: [u8]) -> (str, bool) {
+    // letters by script, by their first bytes in UTF-8
+    let latin: u64 = 0
+    let counts: [u64; 9] = [0u64; 9]
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text[i]
+        if is_letter(c) {
+            latin += 1
+        } else if c >= 0xc3 && c <= 0xc8 {
+            latin += 1
+        } else if c == 0xce || c == 0xcf {
+            counts[0] += 1
+        } else if c >= 0xd0 && c <= 0xd3 {
+            counts[1] += 1
+        } else if c == 0xd7 {
+            counts[2] += 1
+        } else if c >= 0xd8 && c <= 0xdb {
+            counts[3] += 1
+        } else if c == 0xe3 && i + 1 < text.len() && text[i + 1] >= 0x81 && text[i + 1] <= 0x83 {
+            // kana
+            counts[4] += 1
+        } else if c >= 0xe4 && c <= 0xe9 {
+            counts[5] += 1
+        } else if c >= 0xea && c <= 0xed {
+            counts[6] += 1
+        } else if c == 0xe0 && i + 1 < text.len() && text[i + 1] >= 0xb8 && text[i + 1] <= 0xb9 {
+            counts[7] += 1
+        } else if c == 0xe0 && i + 1 < text.len() && text[i + 1] >= 0xa4 && text[i + 1] <= 0xa5 {
+            counts[8] += 1
+        }
+        i += if c < 0x80 { 1 } else if c < 0xe0 { 2 } else if c < 0xf0 { 3 } else { 4 }
+    }
+    let all = latin
+    let most: u64 = 0
+    for k in 0u64..9 {
+        all += counts[k]
+        most = if counts[k] > counts[most] { k } else { most }
+    }
+    if all == 0 {
+        return ("", false)
+    }
+    // ideographs with kana among them are Japanese
+    if (counts[4] + counts[5]) * 2 > all {
+        let japanese = counts[4] * 10 > counts[5]
+        // Chinese is written in two ways, which its name does not have to say
+        return (if japanese { "ja" } else { "zh" }, all >= FEWEST_WORDS)
+    }
+    if counts[most] * 2 > all {
+        // Cyrillic and Arabic letters write many languages, Hebrew and Devanagari a few
+        let names: [str; 9] = ["el", "ru", "he", "ar", "", "", "ko", "th", "hi"]
+        return (names[most].clone(), (most == 0 || most == 2 || most == 6 || most == 7) && all >= FEWEST_WORDS)
+    }
+    let places: Map<str, u32> = []
+    for l in 0u64..20 {
+        for w in COMMON_WORDS[l].1.split(" ") {
+            places.insert(w.clone(), (places.lookup(w) ?? 0) | 1u32 << l.to_u32())
+        }
+    }
+    let words: u64 = 0
+    let found: [u64; 20] = [0u64; 20]
+    let word: Vec<u8> = []
+    for i in 0..text.len() + 1 {
+        let c = if i < text.len() { text[i] } else { ' ' }
+        if is_letter(c) || c >= 0x80 {
+            word.push(c)
+            continue
+        }
+        if word.len() > 0 {
+            words += 1
+            if word.len() <= 12 && places.lookup(std.text.lower(std.text.from_utf8_lossy(word))) is .Some(bits) {
+                for l in 0u64..20 {
+                    found[l] += if bits >> l.to_u32() & 1 != 0 { 1 } else { 0 }
+                }
+            }
+            word.clear()
+        }
+    }
+    let best: u64 = 0
+    for l in 1u64..20 {
+        best = if found[l] > found[best] { l } else { best }
+    }
+    let second: u64 = 0
+    for l in 0u64..20 {
+        second = if l != best { std.num.max(second, found[l]) } else { second }
+    }
+    if found[best] == 0 {
+        return ("", false)
+    }
+    let sure = words >= FEWEST_WORDS && found[best].to_f64() >= LEAST_OF_WORDS * words.to_f64() && found[best].to_f64() >= LEAST_LEAD * second.to_f64()
+    (COMMON_WORDS[best].0.clone(), sure)
+}
+
+/// How the names begin that programs give to what has no title yet.
+const NO_TITLES: [str; 30] = ["microsoft word", "microsoft powerpoint", "microsoft excel", "untitled", "sin t\u{ed}tulo", "sans titre", "unbenannt", "ohne titel", "document", "documento", "slide ", "diapositiva ", "powerpoint presentation", "presentaci\u{f3}n de powerpoint", "pr\u{e9}sentation powerpoint", "powerpoint-pr\u{e4}sentation", "layout ", "print ", "(anonymous)", "unknown", "unspecified", "title", "template", "blank", "scan", "file:", "http:", "https:", "c:\\", "\\\\"]
+const OFFICE_ENDINGS: [str; 38] = [".doc", ".docx", ".dot", ".dotx", ".rtf", ".odt", ".pdf", ".ps", ".eps", ".tex", ".dvi", ".txt", ".xls", ".xlsx", ".xlsm", ".ppt", ".pptx", ".indd", ".qxd", ".qxp", ".pmd", ".p65", ".fm", ".ai", ".cdr", ".pub", ".vsd", ".wpd", ".html", ".htm", ".tif", ".jpg", ".png", ".dwg", ".exe", ".tmp", ".xml", ".csv"]
+
+/// Whether the title of a file is one, and not what a program put there: the name of a file, or of a document that has none yet.
+@inline(never)
+pub fn is_real_title(title: str) -> bool {
+    let t = std.text.lower(title.trim())
+    if t.starts_with("(") && t.ends_with(")") || t.len() < 2 || letters_and_figures(std.bytes.of_str(t).view_of()).0 < 2 {
+        return false
+    }
+    for start in NO_TITLES {
+        if !t.starts_with(start) {
+            continue
+        }
+        // `Document Management in Hospitals` is a title, `Document1` is not
+        let rest = std.bytes.of_str(t[start.len()..])
+        let long = start == "document" || start == "documento" || start == "title" || start == "template" || start == "blank" || start == "scan" || start == "unknown" || start == "layout " || start == "print " || start == "slide " || start == "diapositiva "
+        if !long || letters_and_figures(rest.view_of()).0 < 3 {
+            return false
+        }
+    }
+    for end in OFFICE_ENDINGS {
+        if t.ends_with(end) {
+            return false
+        }
+    }
+    true
+}
+
+test "a language is told from its small words, and only when there are enough" {
+    assert language_of(b"The house that is by the river was built in the year of the flood, and it is not to be sold. The owner has said that this is for the people which are from the town, and with that the matter is closed for now.").0 == "en"
+    assert language_of(b"The house that is by the river was built in the year of the flood, and it is not to be sold. The owner has said that this is for the people which are from the town, and with that the matter is closed for now.").1
+    let spanish = std.bytes.of_str("La casa que est\u{e1} junto al r\u{ed}o se construy\u{f3} en el a\u{f1}o de la inundaci\u{f3}n y no se vende. El due\u{f1}o ha dicho que es para la gente del pueblo, y con eso el asunto queda cerrado por ahora, seg\u{fa}n los vecinos y las autoridades de la zona.")
+    assert language_of(spanish.view_of()) == ("es", true)
+    assert !language_of(b"Invoice 2026-001 Total 1,200.00").1
+    assert !language_of(b"12 34 56").1
+}
+
+test "what programs write is no title" {
+    assert is_real_title("Annual Report 2026") && is_real_title("Document Management in Hospitals")
+    assert !is_real_title("Microsoft Word - draft3.doc") && !is_real_title("report_final.pdf") && !is_real_title("Document1") && !is_real_title(" ") && !is_real_title("2026") && !is_real_title("Untitled-1")
+}

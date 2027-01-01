@@ -115,6 +115,19 @@ export const CALLS = {
     }
     return out
   },
+  async tags (lib, files, said) {
+    const options = { onWarning: (m) => { said.push([m.partial, m.code, m.text]) } }
+    const out = []
+    for (const [name, data] of Object.entries(files).filter(([name]) => name.endsWith('.pdf') && !/^locked|password/.test(name))) {
+      const calls = [() => lib.tag(data, { dryRun: true, ...options }), () => lib.tag(data, { lang: 'en', title: 'A title', accept: ['order', 'heads'], draft: true, replace: true, ...options })]
+      for (const call of calls) out.push([name, await call().catch((error) => [error.name, error.code, error.message])])
+    }
+    const a = files['A3-invoice.pdf']
+    for (const wrong of [{}, { lang: 'xx1' }, { alt: { 99: 'x' } }, { alt: { 0: 'x' } }, { alt: { 1: 5 } }, { alt: ['x'] }, { accept: ['nope'] }, { accept: 'order' }, { title: 'x\ud800' }, { language: 'en' }, { draft: true, draftOutput: 'x.pdf' }, { dryRun: true, draft: true }, { lang: 'en', title: 'x', strict: true, draft: true }, { replace: 'no' }]) {
+      out.push(await lib.tag(a, { ...options, ...wrong }).then((made) => ['no error', made.checker], (error) => [error.name, error.code, error.message, error.command, error.look, error.marks, error.notFound, 'draft' in error, 'data' in error]))
+    }
+    return out
+  },
   async forms (lib, files) {
     const form = files['N1-filled-form.pdf']
     const filled = await lib.fillForm(form, { t: 'Grace' })
@@ -178,7 +191,8 @@ export async function faults (lib, files) {
   if (await text() !== want) problems.push('the file after a page that is too deep is not read as before')
   // passwords have no place here, and nothing is done with them
   const refused = { 'encrypt is': () => lib.encrypt(a, { password: 'geheim' }), 'decrypt is': () => lib.decrypt(files['locked.pdf'], { password: 'pass€' }), 'compress with a password is': () => lib.compress(files['locked.pdf'], { password: 'pass€' }),
-    'the file needs a password, and compress with a password is': () => lib.compress(files['locked.pdf']) }
+    'the file needs a password, and compress with a password is': () => lib.compress(files['locked.pdf']),
+    'tag with a password is': () => lib.tag(files['locked.pdf'], { password: 'pass€' }), 'the file needs a password, and tag with a password is': () => lib.tag(files['locked.pdf']) }
   for (const [what, call] of Object.entries(refused)) {
     const e = await call().then(() => null, (e) => e)
     if (e?.code !== 'unsupported_feature' || !(e instanceof lib.PdfbloodError) || !e.message.startsWith(`${what} not part of the WebAssembly version`)) problems.push(`${what} refused: ${e?.code} ${e?.message}`)

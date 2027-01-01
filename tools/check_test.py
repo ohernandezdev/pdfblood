@@ -296,7 +296,7 @@ def with_the_real_table() -> None:
     expect("a build that is kept is known by every source", tracked and not loose, loose)
     # a change of the tables alone asks for the steps that are new or others, and for all when anything else differs or a file asks for less
     text = pathlib.Path(check.__file__).read_text(encoding="utf-8")
-    row, forms = '    Step("read", "tools/read_test.py", "reading", 2),\n', '    ("src/forms*.blood", "forms edit pii redact images links"),\n'
+    row, forms = '    Step("read", "tools/read_test.py", "reading", 2),\n', '    ("src/forms*.blood", "forms edit pii redact images links tag"),\n'
     alter = lambda a, b: check.of_tables(text, text.replace(a, b, 1), tracked) if text.count(a) else "not in the table"  # noqa: E731
     tracked = subprocess.run(["git", "ls-files"], cwd=check.ROOT, capture_output=True, text=True).stdout.split("\n")
     for name, got, wanted in (

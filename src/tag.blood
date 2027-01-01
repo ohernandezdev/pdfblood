@@ -1,0 +1,313 @@
+// `pdfblood tag`: puts a structure into a PDF that has none, so that screen readers know its headings, lists and tables. What it needs
+// from the command line, and what it asks back.
+//
+//   tag.blood            the options, the answers and the questions
+//   tag_run.blood        a run over one file: what is there already, the pages, the new file
+//   tag_page.blood       the elements of a page, from the blocks that `markdown` finds
+//   tag_place.blood      pictures, drawings, fields and notes: what they are, and where they are read
+//   tag_marks.blood      marks around the operators of a content stream
+//   tag_fonts.blood      what a checker says about the fonts, and what can be mended in them
+//   tag_glyphs.blood     the programs of fonts: which glyphs they have, and how wide
+//   tag_mend.blood       layers, attached files and forms, as a checker looks at them
+//   tag_words.blood      which language a text is in, and whether a title is one
+//   tag_tree.blood       a structure that is there: what is wrong with it
+//   tag_about.blood      the title and the claim in the metadata
+//   tag_tell.blood       what is said of it
+//   tag_write.blood      the structure and the metadata as objects, also for `from-html`
+//   steps.blood          what a page is made of, operator by operator, kept while it is read
+//
+// What a program cannot know it does not make up: it is a question with a number, and the answer comes back in as an option or a file.
+namespace pdfblood
+
+pub const TAG_FORM: str = "pdfblood tag FILE -o out.pdf"
+
+pub struct TagOptions {
+    /// What was answered on the command line: a number and its words.
+    alts: Vec<(u64, str)> = []
+    /// A file with answers, or `-`.
+    answers: std.path.OsPath = std.path.OsPath.new()
+    lang: str = ""
+    title: str = ""
+    /// Tags that are there already are taken out, and new ones are made.
+    replaces: bool = false
+    /// For answers from standard input.
+    due: Due = Due.Open
+}
+
+/// What a question is about.
+@derive(Copy, Eq)
+pub enum AskKind {
+    Title, Language,
+    /// A picture, and a drawing made of lines and areas.
+    Picture, Drawing,
+    /// A field of a form, and a note, a stamp or another annotation.
+    Field, Note,
+}
+
+@inline(never)
+pub fn AskKind.name(k: AskKind) -> str {
+    match k {
+        .Title => "title"
+        .Language => "lang"
+        .Picture => "picture"
+        .Drawing => "drawing"
+        .Field => "field"
+        .Note => "note"
+    }
+}
+
+/// Something that only a person, or a program that sees the page, can say.
+pub struct Ask {
+    kind: AskKind
+    /// By which it is answered, counted through the document; 0 for the title and the language. It is the same whatever was answered.
+    number: u64 = 0
+    /// From 1; 0 for the whole document.
+    page: u64 = 0
+    /// In the coordinates of the output, as all boxes of pdfblood.
+    box: Box4 = Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+    /// What could be the answer, from the file itself. It is not taken for one.
+    suggestion: str = ""
+    /// The name of a field, or the kind of a note.
+    name: str = ""
+    /// It is a picture of text, or letters that are drawn as shapes.
+    writing: bool = false
+    /// What it is about, for the answer to know it again.
+    sum: u64 = 0
+}
+
+/// An answer. One that comes from what `tag --json` printed knows what it was asked for, and is taken for that alone: when the file has changed,
+/// its number may be that of something else.
+pub struct TagAnswer {
+    number: u64
+    words: str
+    /// 0 when only the number is known.
+    page: u64 = 0
+    box: Box4 = Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+    /// What was asked about, by `Document.sum_of_figure` or `sum_of_note`; 0 when that is not known.
+    sum: u64 = 0
+    /// It is from the command line, for the number that was seen a moment ago.
+    typed: bool = false
+    used: bool = false
+    /// The next one with the same sum, from 1.
+    next: u64 = 0
+}
+
+/// The answers of a run.
+pub struct Answers {
+    lang: str = ""
+    title: str = ""
+    /// An empty one says that a picture is only decoration.
+    list: Vec<TagAnswer> = []
+    /// By number, and by sum: a place in `list`, from 1.
+    numbers: Map<u64, u64> = []
+    sums: Map<u64, u64> = []
+    /// Which file the answers say they are for, as `input_sum`; and whether that is another one.
+    made_for: str = ""
+    other: bool = false
+    /// Whoever gives them says that they are for this file, as on the command line: `"input_sum": null`.
+    vouched: bool = false
+    /// The kinds of doubt that a person has looked at and takes as they are.
+    accepted: Vec<str> = []
+    /// The title and the language that such answers had.
+    refused: Vec<(str, str)> = []
+}
+
+/// Whether the answer was asked for with this very thing.
+priv fn TagAnswer.fits(a: TagAnswer, page: u64, box: Box4, sum: u64) -> bool {
+    a.sum == sum && a.page == page && std.f64.abs(a.box.x0 - box.x0) < 1.0 && std.f64.abs(a.box.y0 - box.y0) < 1.0 && std.f64.abs(a.box.x1 - box.x1) < 1.0 && std.f64.abs(a.box.y1 - box.y1) < 1.0
+}
+
+/// The answer to a question: that for its number, when it is for this file and this thing, else one that was given for the same thing where it
+/// is still in its place.
+@inline(never)
+pub fn Answers.find(mut a: Answers, number: u64, page: u64, box: Box4, sum: u64) -> Option<str> {
+    let at = a.numbers.lookup(number) ?? 0
+    let good = at > 0 && (a.list[at - 1].typed || a.list[at - 1].page == 0 && !a.other || a.list[at - 1].fits(page, box, sum))
+    if !good {
+        at = a.sums.lookup(sum) ?? 0
+        // the same thing can be at many places
+        for _ in 0..1000 {
+            if at == 0 || !a.list[at - 1].used && a.list[at - 1].fits(page, box, sum) {
+                break
+            }
+            at = a.list[at - 1].next
+        }
+        if at == 0 || a.list[at - 1].used || !a.list[at - 1].fits(page, box, sum) {
+            return .None
+        }
+    }
+    a.list[at - 1].used = true
+    .Some(a.list[at - 1].words.clone())
+}
+
+/// Puts one answer in; a later one for the same number counts, but for answers to another file, where the number was that of something else.
+@inline(never)
+pub fn Answers.put(mut a: Answers, move one: TagAnswer) {
+    let known = a.numbers.lookup(one.number) ?? 0
+    if known > 0 && !a.other {
+        a.list[known - 1] = one
+        return
+    }
+    a.numbers.insert(one.number, a.list.len() + 1)
+    a.list.push(one)
+}
+
+/// Holds the answers against the file with the sum `own`. What they say of the document as a whole is not taken when they are for another one.
+@inline(never)
+pub fn Answers.settle(mut a: Answers, own: str) {
+    a.other = a.made_for.len() > 0 && a.made_for != own
+    if a.other {
+        if a.title.len() > 0 {
+            a.refused.push(("title", a.title.clone()))
+            a.title = ""
+        }
+        if a.lang.len() > 0 {
+            a.refused.push(("lang", a.lang.clone()))
+            a.lang = ""
+        }
+        if a.accepted.len() > 0 {
+            a.refused.push(("accept", std.text.join(a.accepted, ", ")))
+            a.accepted = []
+        }
+    }
+    for i in 0..a.list.len() {
+        if a.list[i].sum != 0 {
+            a.list[i].next = a.sums.lookup(a.list[i].sum) ?? 0
+            a.sums.insert(a.list[i].sum, i + 1)
+        }
+    }
+}
+
+/// An answer to a number that no question has.
+@inline(never)
+pub fn Answers.stray(a: Answers) -> Option<u64> {
+    for one in a.list {
+        if !one.used && (one.typed || one.page == 0 && !a.other) {
+            return .Some(one.number)
+        }
+    }
+    .None
+}
+
+/// Why an answer was not taken.
+@inline(never)
+pub fn Answers.why(a: Answers, one: TagAnswer) -> str {
+    if one.page == 0 {
+        "it is for another file, and does not say for what in it"
+    } else if a.other {
+        "it is for another file, and what it describes is not on page ${one.page} of this one"
+    } else {
+        "what it describes is not on page ${one.page}"
+    }
+}
+
+/// A number and its words, as `--alt 3='A chart ...'` has them.
+@inline(never)
+pub fn parse_alt(text: str) -> Option<(u64, str)> {
+    let raw = std.bytes.of_str(text)
+    let end = std.bytes.find_byte(raw.view_of(), 0, raw.len(), '=')
+    if end == raw.len() || end == 0 || end > 9 {
+        return .None
+    }
+    let number = parse_count(text[0..end]) ?? 0
+    if number == 0 { .None } else { .Some((number, text[end + 1..].trim())) }
+}
+
+/// Takes what a file with answers holds: `{"title": "...", "lang": "en", "alt": {"3": "..."}}`, or what `tag --json` printed with an
+/// `answer` in each entry of `open`. False when it is neither.
+@inline(never)
+pub fn Answers.take(mut a: Answers, given: Json) -> bool {
+    let .Object(list) = given else { return false }
+    for one in list {
+        let (key, value) = one
+        if key == "title" || key == "lang" {
+            // `tag --json` names both as they are in the file, or null
+            if value is .Text(text) {
+                if key == "title" {
+                    a.title = text.trim()
+                } else {
+                    a.lang = text.trim()
+                }
+            } else if !(value is .Null) {
+                return false
+            }
+        } else if key == "alt" {
+            let .Object(words) = value else { return false }
+            for w in words {
+                let number = parse_count(w.0) ?? 0
+                let .Text(text) = w.1 else { return false }
+                if number == 0 {
+                    return false
+                }
+                a.put(TagAnswer { number, words: text.trim() })
+            }
+        } else if key == "accept" {
+            let .List(kinds) = value else { return false }
+            for one in kinds {
+                let .Text(text) = one else { return false }
+                a.accepted.push(text.trim())
+            }
+        } else if key == "input_sum" && value is .Text(text) {
+            a.made_for = text.trim()
+        } else if key == "input_sum" && value is .Null {
+            a.vouched = true
+        } else if key == "open" {
+            let .List(asks) = value else { return false }
+            for ask in asks {
+                if !a.take_ask(ask) {
+                    return false
+                }
+            }
+        }
+    }
+    if a.vouched {
+        for i in 0..a.list.len() {
+            a.list[i].typed = a.list[i].page == 0
+        }
+    }
+    true
+}
+
+/// One entry of `open`. Without an answer it stays open.
+@inline(never)
+priv fn Answers.take_ask(mut a: Answers, given: Json) -> bool {
+    let .Object(list) = given else { return false }
+    let kind: str = ""
+    let number: u64 = 0
+    let answer: Option<str> = .None
+    let place = TagAnswer { number: 0, words: "" }
+    for one in list {
+        if one.0 == "kind" && one.1 is .Text(text) {
+            kind = text.clone()
+        } else if one.0 == "number" && one.1 is .Number(text) {
+            number = parse_count(text) ?? 0
+        } else if one.0 == "page" && one.1 is .Number(text) {
+            place.page = parse_count(text) ?? 0
+        } else if one.0 == "sum" && one.1 is .Text(text) {
+            place.sum = sum_of_words(text) ?? 0
+        } else if one.0 == "box" && one.1 is .List(sides) && sides.len() == 4 {
+            let v: [f64; 4] = [0.0f64; 4]
+            for k in 0u64..4 {
+                if sides[k] is .Number(text) {
+                    v[k] = std.num.parse_f64(text) ?? 0.0
+                }
+            }
+            place.box = Box4 { x0: v[0], y0: v[1], x1: v[2], y1: v[3] }
+        } else if one.0 == "answer" && one.1 is .Text(text) {
+            answer = .Some(text.trim())
+        }
+    }
+    let .Some(words) = answer else { return true }
+    if kind == "title" {
+        a.title = words
+    } else if kind == "lang" {
+        a.lang = words
+    } else if number > 0 {
+        place.number = number
+        place.words = words
+        a.put(place)
+    } else {
+        return false
+    }
+    true
+}

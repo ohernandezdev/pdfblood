@@ -1,0 +1,484 @@
+// Blocks of text side by side: two addresses, the foot of an invoice, cards. Laid out line by line they are read across, a line of the one and a
+// line of the other. Where the file draws one after the other, it knows better, and its order is kept.
+namespace pdfblood
+
+/// What was found on a page.
+pub struct Sides {
+    /// Rows are in another order now, so that the blocks have to be made anew.
+    changed: bool = false
+    /// Where that is: what stands there was put in order.
+    places: Vec<Box4> = []
+    /// Lines of theirs stand level, one beside the other: so do the rows of a table that is drawn by columns, and those are lost then.
+    level: bool = false
+    /// Lines are read across that the file draws side by side, or it draws them in no order that could be told.
+    unsure: bool = false
+}
+
+/// Words of a row without a wide gap.
+@derive(Copy)
+priv struct SidePart {
+    row: u64
+    /// Its place among the pieces of the reading.
+    from: u64
+    count: u64
+    x0: f64
+    x1: f64
+    /// The first step that shows any of it, and in which of the sides it is.
+    step: u32
+    side: u64
+}
+
+/// No more rows are looked at together.
+const MOST_BESIDE: u64 = 400
+
+/// A gap of so many sizes of the letters parts what stands side by side; between two words of a line there is less.
+const SIDE_GAP: f64 = 1.5
+/// Between two sides stays at least that much free over all their lines.
+const SIDE_ROOM: f64 = 0.8
+
+/// The parts of a row.
+@inline(never)
+priv fn parts_of_row(sheet: Sheet, reading: Reading, i: u64, mut out: Vec<SidePart>) {
+    let row = reading.rows[i]
+    let start = out.len()
+    for k in row.first..row.first + row.count {
+        let p = sheet.pieces[reading.order[k].to_u64()]
+        let step = std.u32.MAX
+        let s = first_step(sheet.steps, p.at)
+        while s < sheet.steps.len() && sheet.steps[s].at == p.at {
+            if sheet.steps[s].step & NOTE_STEP == 0 {
+                step = std.num.min(step, sheet.steps[s].step)
+            }
+            s += 1
+        }
+        let n = out.len()
+        if n > start && p.x0 - out[n - 1].x1 <= SIDE_GAP * row.size {
+            out[n - 1].count += 1
+            out[n - 1].x1 = std.f64.max(out[n - 1].x1, p.x1)
+            out[n - 1].step = std.num.min(out[n - 1].step, step)
+        } else {
+            out.push(SidePart { row: i, from: k, count: 1, x0: p.x0, x1: p.x1, step, side: 0 })
+        }
+    }
+}
+
+/// Finds for each part from `from` on which side it is in. False when one lies across two, or too near to another.
+@inline(never)
+priv fn place_parts(mut parts: Vec<SidePart>, from: u64, room: f64, mut sides: Vec<(f64, f64)>) -> bool {
+    let next = sides.clone()
+    for i in from..parts.len() {
+        let p = parts[i]
+        let mine: Option<u64> = .None
+        for k in 0..next.len() {
+            if p.x0 < next[k].1 + room && p.x1 > next[k].0 - room {
+                if mine is .Some(_) {
+                    return false
+                }
+                mine = .Some(k)
+            }
+        }
+        if mine is .Some(k) {
+            next[k] = (std.f64.min(next[k].0, p.x0), std.f64.max(next[k].1, p.x1))
+            parts[i].side = k
+        } else {
+            parts[i].side = next.len()
+            next.push((p.x0, p.x1))
+        }
+    }
+    // one that has grown can have come near to another
+    for i in 0..next.len() {
+        for k in 0..i {
+            if next[i].0 < next[k].1 + room && next[i].1 > next[k].0 - room {
+                return false
+            }
+        }
+    }
+    sides = move next
+    true
+}
+
+/// Whether the lines have to be read across: labels and their values, the numbers of lines, a table of figures or of signs.
+@inline(never)
+priv fn are_pairs(sheet: Sheet, reading: Reading, parts: Vec<SidePart>, sides: Vec<(f64, f64)>) -> bool {
+    let left: u64 = 0
+    for k in 1..sides.len() {
+        if sides[k].0 < sides[left].0 {
+            left = k
+        }
+    }
+    for k in 0..sides.len() {
+        let all: u64 = 0
+        let ends: u64 = 0
+        let good: u64 = 0
+        let words: u64 = 0
+        for p in parts {
+            if p.side != k {
+                continue
+            }
+            all += 1
+            let letters: u64 = 0
+            let figures: u64 = 0
+            let last: u8 = 0
+            for i in p.from..p.from + p.count {
+                let piece = sheet.pieces[reading.order[i].to_u64()]
+                let text: [u8] = sheet.text.view_of()[piece.at..piece.at + piece.len]
+                // a sign that nobody can tell stands as (cid:169)
+                let known = !text.starts_with(b"(cid:")
+                letters += if known { count_letters(text) } else { 1 + text.len() / 10 }
+                figures += if known { count_digits(text) } else { 0 }
+                last = if text.len() > 0 { text[text.len() - 1] } else { last }
+            }
+            words += letters
+            ends += if k == left && last == ':' { 1 } else { 0 }
+            // on the left only bare numbers, as an address has some too
+            good += if figures > 0 && (if k == left { figures * 5 >= letters * 4 } else { figures * 2 >= letters }) { 1 } else { 0 }
+        }
+        if all >= 2 && (good * 2 > all || ends * 2 > all || words < 3 * all) {
+            return true
+        }
+    }
+    false
+}
+
+/// The places in `parts` as the file draws them, one block after the other. None when it draws them line by line; `unsure` is set when it does
+/// neither.
+@inline(never)
+priv fn drawn_blocks(parts: Vec<SidePart>, mut unsure: bool) -> Option<Vec<u64>> {
+    let across: u64 = 1
+    for i in 1..parts.len() {
+        across += if parts[i].side != parts[i - 1].side { 1 } else { 0 }
+    }
+    let order = sorted_order(parts.len(), { x, y => parts[x].step > parts[y].step })
+    let runs: u64 = 1
+    let down = true
+    let up = true
+    for i in 1..order.len() {
+        let (a, b) = (parts[order[i - 1]], parts[order[i]])
+        if a.side != b.side {
+            runs += 1
+            continue
+        }
+        down = down && (a.row < b.row || a.row == b.row && a.x0 < b.x0)
+        up = up && (a.row > b.row || a.row == b.row && a.x0 > b.x0)
+    }
+    if runs * 2 > across {
+        return .None
+    }
+    if !down && !up {
+        unsure = true
+        return .None
+    }
+    if down {
+        return .Some(order)
+    }
+    // written from the foot of the page: all turned round
+    let back: Vec<u64> = []
+    for i in 0..order.len() {
+        back.push(order[order.len() - 1 - i])
+    }
+    .Some(back)
+}
+
+/// Puts blocks that stand side by side one after the other where the file draws them so.
+@inline(never)
+pub fn part_sides(sheet: Sheet, mut reading: Reading) -> Sides {
+    let found = Sides {}
+    let out = Reading { cuts: reading.cuts }
+    let n = reading.rows.len()
+    let broken: Vec<bool> = Vec.filled(n + 1, false)
+    for b in reading.breaks {
+        if b <= n {
+            broken[b] = true
+        }
+    }
+    let i: u64 = 0
+    while i < n {
+        let end = i + 1
+        let parts: Vec<SidePart> = []
+        let taken: Option<Vec<u64>> = .None
+        if reading.rows[i].stands == STANDS_WORD {
+            parts_of_row(sheet, reading, i, mut parts)
+        }
+        if parts.len() >= 2 && !sheet.vertical {
+            let sides: Vec<(f64, f64)> = []
+            let room = SIDE_ROOM * reading.rows[i].size
+            if place_parts(mut parts, 0, room, mut sides) {
+                // how far down each has come
+                let low: Vec<f64> = []
+                // the step of its last line, and whether the file goes down or up in it
+                let latest_step: Vec<u32> = []
+                let ways: Vec<u8> = []
+                for p in parts {
+                    low.push(reading.rows[p.row].bottom)
+                    latest_step.push(p.step)
+                    ways.push(0u8)
+                }
+                while end < n && end - i < MOST_BESIDE && reading.rows[end].stands == STANDS_WORD {
+                    let r = reading.rows[end]
+                    let before = parts.len()
+                    let known = sides.len()
+                    let old = sides.clone()
+                    parts_of_row(sheet, reading, end, mut parts)
+                    let good = place_parts(mut parts, before, room, mut sides)
+                    for k in before..parts.len() {
+                        let side = parts[k].side
+                        if !good {
+                            break
+                        }
+                        if side >= known {
+                            // another one begins beside those that are there
+                            good = !broken[end] && r.top < low[0] + 1.6 * r.size
+                            low.push(r.bottom)
+                            latest_step.push(parts[k].step)
+                            ways.push(0u8)
+                            continue
+                        }
+                        let way: u8 = if parts[k].step >= latest_step[side] { 1 } else { 2 }
+                        if parts.len() - before == 1 && ways[side] != 0 && ways[side] != way {
+                            // a line alone that the file draws at another time is no more of it
+                            good = false
+                            break
+                        }
+                        ways[side] = way
+                        latest_step[side] = parts[k].step
+                        // under the last line of its side, whatever was read between: signatures leave room to write
+                        good = r.top - low[side] < (if broken[end] { 1.6 } else { 4.0 }) * r.size && r.top > low[side] - 1.2 * r.size
+                        low[side] = r.bottom
+                    }
+                    if !good {
+                        parts.truncate(before)
+                        sides = old
+                        break
+                    }
+                    end += 1
+                }
+                // how many sides have two lines or more
+                let lines: Vec<u64> = Vec.filled(sides.len(), 0u64)
+                let latest: Vec<u64> = Vec.filled(sides.len(), n)
+                let known = true
+                for p in parts {
+                    known = known && p.step != std.u32.MAX
+                    if latest[p.side] != p.row {
+                        latest[p.side] = p.row
+                        lines[p.side] += 1
+                    }
+                }
+                let high: u64 = 0
+                for l in lines {
+                    high += if l >= 2 { 1 } else { 0 }
+                }
+                if high >= 2 && known {
+                    taken = drawn_blocks(parts, mut found.unsure)
+                    if taken is .Some(_) && (sheet.rtl || are_pairs(sheet, reading, parts, sides)) {
+                        found.unsure = true
+                        taken = .None
+                    }
+                } else {
+                    end = i + 1
+                }
+            }
+        }
+        if taken is .Some(order) {
+            found.changed = true
+            let place = Box4 { x0: parts[0].x0, y0: reading.rows[i].top, x1: parts[0].x1, y1: reading.rows[i].bottom }
+            for p in parts {
+                place = Box4 { x0: std.f64.min(place.x0, p.x0), y0: std.f64.min(place.y0, reading.rows[p.row].top), x1: std.f64.max(place.x1, p.x1), y1: std.f64.max(place.y1, reading.rows[p.row].bottom) }
+            }
+            found.places.push(place)
+            let rows: u64 = 0
+            for m in 1..parts.len() {
+                // the first two of a row say that it has parts of two sides
+                rows += if parts[m].row == parts[m - 1].row && (m < 2 || parts[m - 2].row != parts[m].row) { 1 } else { 0 }
+            }
+            found.level = found.level || rows >= 2
+            let k: u64 = 0
+            while k < order.len() {
+                let p = parts[order[k]]
+                if k == 0 || parts[order[k - 1]].side != p.side {
+                    out.breaks.push(out.rows.len())
+                }
+                // all of one line of it
+                let line: Vec<u32> = []
+                while k < order.len() && parts[order[k]].row == p.row && parts[order[k]].side == p.side {
+                    let q = parts[order[k]]
+                    for m in q.from..q.from + q.count {
+                        line.push(reading.order[m])
+                    }
+                    k += 1
+                }
+                out.rows.push(make_row(sheet, line.view_of(), mut out.order))
+            }
+            if end < n {
+                broken[end] = true
+            }
+            i = end
+            continue
+        }
+        while i < end {
+            let row = reading.rows[i]
+            if broken[i] {
+                out.breaks.push(out.rows.len())
+            }
+            let first = out.order.len()
+            for m in row.first..row.first + row.count {
+                out.order.push(reading.order[m])
+            }
+            row.first = first
+            out.rows.push(row)
+            i += 1
+        }
+    }
+    if found.changed {
+        reading = move out
+    }
+    found
+}
+
+/// Lines under a table that stand in its columns.
+pub struct RowsBelow {
+    /// By line and by column of the table: the pieces.
+    lines: Vec<Vec<Vec<u32>>> = []
+    /// The blocks that they are made of.
+    blocks: Vec<u64> = []
+    /// There are such lines, but they hold together with other text or were read before.
+    apart: bool = false
+}
+
+/// The rows of a table that were not found with it, as its grid ends before them: the lines right under it, as far apart as its rows, of which
+/// each has the first column and at least half of the others. `from` is the first block that has not been read yet.
+@inline(never)
+pub fn rows_below(sheet: Sheet, reading: Reading, blocks: Blocks, table: Table, from: u64) -> RowsBelow {
+    let out = RowsBelow {}
+    let cols: Vec<u64> = []
+    for c in 0..table.cols {
+        for r in 0..table.rows {
+            if table.cells[r * table.cols + c].present && table.cells[r * table.cols + c].len > 0 {
+                cols.push(c)
+                break
+            }
+        }
+    }
+    if cols.len() < 3 || table.rows < 2 {
+        return out
+    }
+    let pitch = (table.box.y1 - table.box.y0) / table.rows.to_f64()
+    let near: Vec<u64> = []
+    for i in 0..reading.rows.len() {
+        let r = reading.rows[i]
+        if r.stands == STANDS_WORD && (r.top + r.bottom) * 0.5 > table.box.y1 && r.x0 > table.box.x0 - r.size && r.x1 < table.box.x1 + r.size {
+            near.push(i)
+        }
+    }
+    let order = sorted_order(near.len(), { x, y => reading.rows[near[x]].top + reading.rows[near[x]].bottom > reading.rows[near[y]].top + reading.rows[near[y]].bottom })
+    let end = table.box.y1
+    let used: Vec<bool> = Vec.filled(reading.rows.len(), false)
+    // the middle of the last line that was taken
+    let latest = end
+    let far: f64 = 1.6
+    let stopped = false
+    let more = false
+    let k: u64 = 0
+    while k < order.len() {
+        let head = reading.rows[near[order[k]]]
+        let middle = (head.top + head.bottom) * 0.5
+        if middle - end > far * pitch || middle - end > 6.0 * head.size {
+            break
+        }
+        let line: Vec<Vec<u32>> = []
+        for _ in 0..table.cols {
+            line.push([])
+        }
+        let parts: Vec<SidePart> = []
+        let first = k
+        let low = head.bottom
+        while k < order.len() {
+            let r = reading.rows[near[order[k]]]
+            if (r.top + r.bottom) * 0.5 - middle > 0.4 * head.size {
+                break
+            }
+            low = std.f64.max(low, r.bottom)
+            parts_of_row(sheet, reading, near[order[k]], mut parts)
+            k += 1
+        }
+        let good = true
+        let filled: u64 = 0
+        for p in parts {
+            let mine: Option<u64> = .None
+            for j in 0..cols.len() {
+                let x0 = if j == 0 { table.box.x0 } else { table.lefts[cols[j]] }
+                let x1 = if j + 1 < cols.len() { table.lefts[cols[j + 1]] } else { table.box.x1 }
+                if p.x0 > x0 - 0.3 * head.size && p.x1 < x1 + 0.3 * head.size {
+                    mine = .Some(cols[j])
+                    break
+                }
+            }
+            if mine is .Some(c) && line[c].len() == 0 {
+                filled += 1
+                for m in p.from..p.from + p.count {
+                    line[c].push(reading.order[m])
+                }
+            } else {
+                good = false
+                break
+            }
+        }
+        let whole = good && line[cols[0]].len() > 0 && filled * 2 >= cols.len() + 1 && filled >= 2
+        // a line close under a row, in one column, is more of its cell
+        if good && !whole && filled == 1 && out.lines.len() > 0 && middle - latest < 1.5 * head.size {
+            let n = out.lines.len() - 1
+            for c in 0..line.len() {
+                for m in line[c] {
+                    out.lines[n][c].push(m)
+                }
+            }
+            for i in first..k {
+                used[near[order[i]]] = true
+            }
+            end = low
+            latest = middle
+            continue
+        }
+        if !whole {
+            // more rows can follow behind what stands between
+            stopped = true
+            far = 6.0
+            continue
+        }
+        if stopped {
+            more = true
+            break
+        }
+        for i in first..k {
+            used[near[order[i]]] = true
+        }
+        out.lines.push(line)
+        end = low
+        latest = middle
+    }
+    if out.lines.len() == 0 {
+        out.apart = more
+        return out
+    }
+    // whole blocks only, which come behind the table
+    for i in 0..blocks.list.len() {
+        let t = blocks.list[i]
+        let some = false
+        let all = true
+        for r in t.first..t.first + t.count {
+            some = some || used[r]
+            all = all && used[r]
+        }
+        if some && (!all || i < from) {
+            out.apart = true
+        }
+        if some {
+            out.blocks.push(i)
+        }
+    }
+    if out.apart {
+        out.lines = []
+        out.blocks = []
+    }
+    out.apart = out.apart || more
+    out
+}

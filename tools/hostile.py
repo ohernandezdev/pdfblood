@@ -67,7 +67,8 @@ COMMANDS = [
     ["redact", "--text", "word line", "--area", "1:0,0,300,300", "--dry-run", "--json"],
 ]
 # what is packed anew is all in memory, and worked on by every processor at once
-SMALLER_COMMANDS = [["compress", "--dry-run"], ["compress", "--dry-run", "--for", "screen"], ["compress", "--dry-run", "--max-size", "20KB"]]
+SMALLER_COMMANDS = [["compress", "--dry-run"], ["compress", "--dry-run", "--for", "screen"], ["compress", "--dry-run", "--max-size", "20KB"],
+                    ["tag", "--replace"]]
 SMALLER_RSS_KB = 1536 << 10
 # damage has to be said by each way of reading a file
 SAY_COMMANDS = [["text"], ["words", "--json"], ["markdown"], ["inspect"], ["read"]]

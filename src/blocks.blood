@@ -63,6 +63,8 @@ priv struct Mark {
     exact: u64
     /// The number it shows, if any.
     number: u64
+    /// Its text without the number that it begins or ends with, and that number.
+    outer: OuterNumber
     y: f64
     size: f64
     clear: bool
@@ -191,19 +193,25 @@ priv fn cjk_end(t: [u8]) -> bool {
     n >= 3 && is_cjk_lead(t[n - 3..n])
 }
 
+/// Whether a line that follows one with a hyphen at its end begins with the rest of a word. `to-German` after `English-` shows that the
+/// hyphen belongs to a compound.
+priv fn goes_on_from_break(line: [u8]) -> bool {
+    let word = std.bytes.find_byte(line, 0, line.len(), ' ')
+    let compound = std.bytes.find_byte(line, 0, word, '-') < word
+    let small = line.len() > 0 && (line[0] >= 'a' && line[0] <= 'z' || line[0] == 0xc3 && line.len() > 1 && line[1] >= 0xa0)
+    small && !compound
+}
+
 /// Appends a line to the block that starts at `from`, undoing a hyphenated word break.
 priv fn add_line(mut out: Vec<u8>, from: u64, line: [u8]) {
     let n = out.len()
     if n > from && line.len() > 0 {
-        // `to-German` after `English-` shows that the hyphen belongs to a compound
-        let word = std.bytes.find_byte(line, 0, line.len(), ' ')
-        let compound = std.bytes.find_byte(line, 0, word, '-') < word
-        let small = line[0] >= 'a' && line[0] <= 'z' || line[0] == 0xc3 && line.len() > 1 && line[1] >= 0xa0
+        let broken = goes_on_from_break(line)
         if n >= from + 3 && out[n - 2] == 0xc2 && out[n - 1] == 0xad {
             // a soft hyphen shows only where a word is broken
             out.truncate(n - 2)
         } else if n >= from + 2 && out[n - 1] == '-' && (is_letter(out[n - 2]) || out[n - 2] >= 0x80) {
-            if small && !compound {
+            if broken {
                 out.truncate(n - 1)
             }
         } else if !(cjk_end(out.view_of()[from..n]) && cjk_start(line)) {
@@ -1137,6 +1145,90 @@ priv fn number_in(t: [u8]) -> u64 {
     n
 }
 
+/// A number at the beginning or the end of a line, as a running head has that of its page.
+@derive(Copy)
+pub struct OuterNumber {
+    /// 0 when there is none.
+    number: u64
+    /// All the rest, as `exact_key` has it.
+    rest: u64
+}
+
+@inline(never)
+pub fn outer_number(t: [u8]) -> OuterNumber {
+    let from: u64 = 0
+    let to = t.len()
+    while from < to && t[from] == ' ' {
+        from += 1
+    }
+    while to > from && t[to - 1] == ' ' {
+        to -= 1
+    }
+    let i = from
+    while i < to && is_digit(t[i]) {
+        i += 1
+    }
+    if i > from && i - from <= 5 && i < to && t[i] == ' ' {
+        return OuterNumber { number: number_in(t[from..i]), rest: exact_key(t[i..to]) }
+    }
+    i = to
+    while i > from && is_digit(t[i - 1]) {
+        i -= 1
+    }
+    if i < to && to - i <= 5 && i > from && t[i - 1] == ' ' {
+        return OuterNumber { number: number_in(t[i..to]), rest: exact_key(t[from..i]) }
+    }
+    OuterNumber { number: 0, rest: 0 }
+}
+
+/// Words that stand beside the number of a page and say nothing else.
+const PAGE_NAMES: [str; 26] = ["page", "p", "pg", "pag", "p\u{e1}g", "pagina", "p\u{e1}gina", "pages", "seite", "s", "sida", "side", "strana", "strona", "str", "sayfa", "\u{441}\u{442}\u{440}", "\u{441}\u{442}\u{440}\u{430}\u{43d}\u{438}\u{446}\u{430}", "of", "de", "von", "van", "sur", "di", "av", "/"]
+
+/// What stands around the number of a page: `- 12 -`, `p. 3`.
+priv fn is_page_sign(c: u8) -> bool {
+    c == '.' || c == '-' || c == '|' || c == '(' || c == ')' || c == ',' || c == ':'
+}
+
+/// Whether a line is the number of its page and nothing more: `12`, `- 12 -`, `xii`, `Page 3 of 10`, `Seite 3`.
+@inline(never)
+pub fn names_page(t: [u8]) -> bool {
+    let (letters, figures) = letters_and_figures(t)
+    if figures == 0 {
+        return is_page_number(t)
+    }
+    if letters == 0 {
+        return figures <= 8 && t.len() <= 14
+    }
+    let numbers: u64 = 0
+    for word in std.text.ascii_lower_str(std.text.from_utf8_lossy(t)).split(" ") {
+        let whole = std.bytes.of_str(word)
+        let from: u64 = 0
+        let to = whole.len()
+        while from < to && is_page_sign(whole[from]) {
+            from += 1
+        }
+        while to > from && is_page_sign(whole[to - 1]) {
+            to -= 1
+        }
+        if from == to {
+            continue
+        }
+        let bytes = whole.view_of()[from..to]
+        if count_digits(bytes) > 0 {
+            numbers += 1
+            // `3/10`
+            for c in bytes {
+                if !is_digit(c) && c != '/' {
+                    return false
+                }
+            }
+        } else if !PAGE_NAMES.any({ n => std.bytes.eq(std.bytes.of_str(n), bytes) }) {
+            return false
+        }
+    }
+    numbers == 1 || numbers == 2
+}
+
 /// `12`, `- 12 -`, `xii`, `Page 3 of 10`.
 priv fn is_page_number(t: [u8]) -> bool {
     let (letters, figures) = letters_and_figures(t)
@@ -1321,7 +1413,7 @@ pub fn Profile.survey(mut profile: Profile, sheet: Sheet, members: Vec<u32>, hei
         line.clear()
         linked.clear()
         row_text(sheet, order.view_of(), rows[i], mut line, mut linked)
-        profile.marks.push(Mark { page, text: text_key(line.view_of()), exact: exact_key(line.view_of()), number: number_in(line.view_of()), y: rows[i].top, size: rows[i].size, clear: is_clear(rows, i, height, sheet.body_size), vertical: sheet.vertical })
+        profile.marks.push(Mark { page, text: text_key(line.view_of()), exact: exact_key(line.view_of()), number: number_in(line.view_of()), outer: outer_number(line.view_of()), y: rows[i].top, size: rows[i].size, clear: is_clear(rows, i, height, sheet.body_size), vertical: sheet.vertical })
     }
 }
 

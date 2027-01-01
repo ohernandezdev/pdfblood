@@ -41,20 +41,22 @@ class OutputExistsError(PdfbloodError, FileExistsError):
 
 
 class NeedsReviewError(PdfbloodError):
-    """`redact` has made no file, since something may be left in it and a person has to look first. `code` is `needs_review`.
+    """`redact` or `tag` has made no file, since a person has to look first: `command` says which. `code` is `needs_review`.
 
-    `look` says at what, on which page and where; `marks`, `notes` and `not_found` are those of the result that there is not. Nothing of the paper is
-    in it. `draft=True` or `draft_output` give the file to whoever looks."""
+    `look` says at what, on which page and where; `marks`, `notes` and `not_found` are those of the result that there is not, and for `tag` 0, what there is to
+    say, and empty. Of `redact` nothing of the paper is in it. Of `tag` the message has nothing of it either, but `look` can: in `name`, `suggestion` and `quotes`.
+    `draft=True` or `draft_output` give the file to whoever looks."""
 
-    def __init__(self, message: str, look: Sequence[Any] = (), marks: int = 0, notes: Sequence[str] = (), not_found: Sequence[int] = ()) -> None:
+    def __init__(self, message: str, look: Sequence[Any] = (), marks: int = 0, notes: Sequence[str] = (), not_found: Sequence[int] = (), command: str = "redact") -> None:
         super().__init__(message, "needs_review")
         self.look = list(look)
         self.marks = marks
         self.notes = list(notes)
         self.not_found = list(not_found)
+        self.command = command
 
     def __reduce__(self) -> Any:
-        return type(self), (self.message, self.look, self.marks, self.notes, self.not_found)
+        return type(self), (self.message, self.look, self.marks, self.notes, self.not_found, self.command)
 
 
 def needs_review(result: Mapping[str, Any], older: bool) -> NeedsReviewError:
@@ -62,10 +64,9 @@ def needs_review(result: Mapping[str, Any], older: bool) -> NeedsReviewError:
     left = [one for one in result["look"] if one["kind"] == "error"]
     places = sum(one.get("count") or len(one.get("boxes", ())) or 1 for one in left)
     pages = sorted({one["page"] for one in left if one["page"] is not None})
-    shown = [str(page) for page in pages[:9]] if len(pages) < 10 else [*map(str, pages[:8]), f"{len(pages) - 8} more"]
     where = ""
-    if shown:
-        where = f" on page{'' if len(pages) == 1 else 's'} " + (", ".join(shown[:-1]) + " and " + shown[-1] if len(shown) > 1 else shown[0])
+    if pages:
+        where = f" on {_on_pages(pages)}"
         where += " and beside the pages" if any(one["page"] is None for one in left) else ""
     there = " The file that is at the output is an older one, and not of this call." if older else ""
     reasons = "; ".join(list(dict.fromkeys(one["text"] for one in left))[:3])
@@ -74,6 +75,43 @@ def needs_review(result: Mapping[str, Any], older: bool) -> NeedsReviewError:
         f"{reasons}. `look` of this exception has the places.{there} A draft (`draft`, `draft_output`) is only for a person who looks at it, and is not to be sent",
         result["look"], result["marks"], result["notes"], result["not_found"],
     )  # fmt: skip
+
+
+# what `tag` asks, as `why` has it
+QUESTIONS = ("title", "language", "picture", "drawing", "field", "note")
+UNSAID = "something is missing, and pdfblood did not say what"
+
+
+def needs_answers(result: Mapping[str, Any], older: bool) -> NeedsReviewError:
+    """The same for `tag`: what is open, and what is in doubt. No word of the message is from the file."""
+    left = [one for one in result["look"] if one["kind"] == "error"]
+    asked = sum(one["why"] in QUESTIONS for one in left)
+    others = list(dict.fromkeys(one["why"] for one in left if one["why"] not in QUESTIONS))
+    reasons = "; ".join(list(dict.fromkeys(one["text"] for one in left))[:3])
+    if "wrong" in others:
+        why = f"the file has tags already, and they are not right, so there is no new file: {reasons}. `replace=True` makes new ones"
+    else:
+        said = [f"{asked} question{' is' if asked == 1 else 's are'} open"] if asked else []
+        said += [f"a person has to look at this first: {', '.join(others)}"] if others else []
+        why = f"{', and '.join(said)}; so there is no new file. Answer with `alt`, `title` and `lang`, and name in `accept` the doubts that somebody has looked at: {reasons}"
+    there = " The file that is at the output is an older one, and not of this call." if older else ""
+    return NeedsReviewError(
+        f"{why}. `look` of this exception has the places.{there} A draft (`draft`, `draft_output`) is only for a person who looks at it, and is not to be sent",
+        result["look"], 0, result["notes"], (), "tag",
+    )  # fmt: skip
+
+
+def _on_pages(pages: Sequence[int]) -> str:
+    """`page 1`, `pages 1 and 2`, `pages 1, 2, 5 and 7 more`"""
+    shown = [str(page) for page in pages] if len(pages) < 10 else [*map(str, pages[:8]), f"{len(pages) - 8} more"]
+    return f"page{'' if len(pages) == 1 else 's'} " + (", ".join(shown[:-1]) + " and " + shown[-1] if len(shown) > 1 else shown[0])
+
+
+def refusal_of(refused: Sequence[Mapping[str, Any]]) -> str:
+    """That a new file does not pass, why and where."""
+    reasons = "; ".join(one["reason"] + (f" ({_on_pages(one['pages'])})" if one["pages"] else "") for one in refused[:3])
+    more = f"; and {len(refused) - 3} more in `refused`" if len(refused) > 3 else ""
+    return f"the new file does not pass PDF/UA: {reasons}{more}"
 
 
 class PdfbloodWarning(UserWarning):
@@ -116,6 +154,8 @@ OUR_WORDS = {
     "--allow takes none, all, or": "allow takes none, all, or",
     "--text, --text-file": "--text",
     "--area takes PAGE:X0,TOP,X1,BOTTOM in points from the upper left corner, such as 1:72,90,300,110": "an area takes a page and a box, (x0, top, x1, bottom), in points from the upper left corner",
+    "the file with answers accepts": "`accept` has",
+    "the language in the file with answers is none": "`lang` is no language",
     "--draft and -o go to two places, and these are one": "draft_output and the output are one place, and have to be two",
     "--draft takes": "draft_output takes",
     "--max-memory": "max_memory",
@@ -154,7 +194,7 @@ def parse(errors: bytes, status: int, lost: str = "error") -> List[Message]:
         if match:
             found.append(Message(match[1], match[2] or "", in_our_words(match[3])))
     if status == 6 and not any(m.kind in ("error", lost) for m in found):
-        found.append(Message("error", "", "something is missing, and pdfblood did not say what"))
+        found.append(Message("error", "", UNSAID))
     return found
 
 

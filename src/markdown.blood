@@ -486,7 +486,7 @@ priv fn climbing_line(page: PageContent, words: WordList, first: u64) -> Option<
 }
 
 /// The words of the page as pieces, leaving out those inside the kept tables.
-priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, stars: bool, found: Tables, kept: Vec<u64>, missing: Vec<bool>, mut sheet: Sheet, mut turned: Vec<u8>, mut turned_links: Vec<LinkSpan>) {
+priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, stars: bool, found: Tables, kept: Vec<u64>, missing: Vec<bool>, mut sheet: Sheet, mut turned: Vec<u8>, mut turned_links: Vec<LinkSpan>, mut turned_steps: Vec<WordStep>) {
     let bold_fonts = bold_faces(fonts)
     let mono_fonts: Vec<bool> = []
     let italic_fonts: Vec<bool> = []
@@ -497,6 +497,10 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, sta
         faces.push(face_key(f.name))
     }
     let gridded = gridded_fonts(page, words, mono_fonts)
+    if page.stepped {
+        page.bare_ends(words, mut sheet.ends, mut sheet.odd)
+        page.odd_words(words, mut sheet.odd)
+    }
     // where glyphs are drawn a second time to look bold
     let aside: Vec<u64> = []
     let skip: Vec<bool> = Vec.filled(page.chars.len(), false)
@@ -564,8 +568,20 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, sta
         let face: u64 = 0
         let twice: u64 = 0
         let base: f64 = 0.0
+        if w.rtl {
+            // the members go from the left to the right, and it is read from the right
+            for k in 0..w.count {
+                let c = page.chars[words.members[w.first + w.count - 1 - k].to_u64()]
+                if c.step != 0 {
+                    count_step(mut sheet.steps, at, c.step)
+                }
+            }
+        }
         for m in w.first..w.first + w.count {
             let c = page.chars[words.members[m].to_u64()]
+            if c.step != 0 && !w.rtl {
+                count_step(mut sheet.steps, at, c.step)
+            }
             if c.size >= size {
                 base = c.base
             }
@@ -641,6 +657,12 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, sta
     let single = false
     for number in aside {
         let w = words.words[number]
+        for m in w.first..w.first + w.count {
+            let c = page.chars[words.members[m].to_u64()]
+            if c.step != 0 {
+                count_step(mut turned_steps, 0, c.step)
+            }
+        }
         if last is .Some(p) {
             let c = page.chars[words.members[w.first].to_u64()]
             let across = (c.x0 + c.x1 - p.x0 - p.x1) * 0.5
@@ -796,6 +818,9 @@ priv fn part_from_prose(page: PageContent, o: Options, words: WordList, mut foun
         let again = try find_tables(part, .None, o.tables, area, o.rules)
         if again is .Ok(more) {
             let base = found.text.len()
+            for s in more.steps {
+                found.steps.push(WordStep { at: base + s.at, ..s })
+            }
             for b in more.text {
                 found.text.push(b)
             }
@@ -1097,8 +1122,14 @@ priv fn collect_down(page: PageContent, fonts: FontStore, beside: Vec<bool>, mut
                 p.bottom = std.f64.max(p.bottom, c.bottom)
                 p.len += t.len()
                 sheet.pieces[n - 1] = p
+                if c.step != 0 {
+                    count_step(mut sheet.steps, p.at, c.step)
+                }
                 continue
             }
+        }
+        if c.step != 0 {
+            count_step(mut sheet.steps, at, c.step)
         }
         sheet.pieces.push(Fragment { x0: c.x0, x1: c.x1, top: c.top, bottom: c.bottom, size: c.bottom - c.top, bold, mono: false, tinted: c.shade & CHAR_TINTED != 0, at, len: t.len(), rtl: false })
     }
@@ -1114,6 +1145,7 @@ pub struct PageLayer {
     /// Text that runs up or down the page.
     turned: Vec<u8> = []
     turned_links: Vec<LinkSpan> = []
+    turned_steps: Vec<WordStep> = []
 }
 
 /// Takes the text that runs down the page out of `page`, unless it stands in a table: there it is a
@@ -1206,6 +1238,7 @@ priv fn across_layer(mut page: PageContent, known: Option<WordList>, fonts: Font
     sheet.height = page.geometry.height
     let turned: Vec<u8> = []
     let turned_links: Vec<LinkSpan> = []
+    let turned_steps: Vec<WordStep> = []
     let missing: Vec<bool> = Vec.filled(words.words.len(), false)
     let edges: Vec<Edge> = []
     long_edges(page, sheet.body_size, 3.5 * sheet.body_size, mut edges)
@@ -1229,8 +1262,8 @@ priv fn across_layer(mut page: PageContent, known: Option<WordList>, fonts: Font
             whole.push(k)
         }
     }
-    collect_pieces(page, words, fonts, o.emphasis, found, whole, missing, mut sheet, mut turned, mut turned_links)
-    let layer = PageLayer { page: PageContent { geometry: page.geometry, visible: page.visible }, found: Tables {}, sheet: move sheet, members: [], turned: move turned, turned_links: move turned_links }
+    collect_pieces(page, words, fonts, o.emphasis, found, whole, missing, mut sheet, mut turned, mut turned_links, mut turned_steps)
+    let layer = PageLayer { page: PageContent { geometry: page.geometry, visible: page.visible }, found: Tables {}, sheet: move sheet, members: [], turned: move turned, turned_links: move turned_links, turned_steps: move turned_steps }
     // what went wrong with the page stays with it
     std.mem.swap(mut layer.page.shapes, mut page.shapes)
     std.mem.swap(mut layer.page.points, mut page.points)
@@ -1394,6 +1427,12 @@ priv fn held_by(draft: PageDraft) -> u64 {
             sum += 24 * t.cells.len()
         }
     }
+    if draft.trace is .Some(t) {
+        sum += 80 * t.steps.len() + 56 * t.looks.len() + 12 * t.spots.len()
+        for s in t.streams {
+            sum += s.len()
+        }
+    }
     sum
 }
 
@@ -1508,7 +1547,11 @@ pub struct PageDraft {
     whole: bool = false
     /// Characters that nobody can see, which were taken out before.
     unseen: u64 = 0
+    /// With `Document.keeps_steps`: what they say.
+    unseen_text: str = ""
     links: Vec<PageLink> = []
+    /// With `Document.keeps_steps`: what the page is made of.
+    trace: Option<PageTrace> = Option.None
     /// Some of its text is bold or italic, which gets stars.
     styled: bool = false
 }
@@ -1518,18 +1561,21 @@ priv fn begin_draft(mut page: PageContent, fonts: FontStore, o: Options, box: Bo
     let links = std.mem.take(mut page.links)
     let styled = page.keep_faces()
     let turn = main_turn(page)
+    let (width, height) = (page.geometry.width, page.geometry.height)
     let area = box
     if turn != 0 {
         turn_page(mut page, turn)
         area = Box4 { x0: 0.0, y0: 0.0, x1: page.geometry.width, y1: page.geometry.height }
     }
+    let trace: Option<PageTrace> = if page.visits.len() > 0 { .Some(page.take_trace(fonts, turn, width, height)) } else { .None }
     let unseen = count_shown(page.left_out.view_of())
     let layers = take_apart(mut page, fonts, o, area)?
     for l in layers {
         // letters that are drawn twice are found with the words
         styled = styled || o.emphasis && l.sheet.links.any({ s => s.face != 0 })
     }
-    PageDraft { index, layers, unseen, links, styled }
+    let unseen_text: str = if unseen > 0 && trace is .Some(_) { std.text.from_utf8_lossy(page.left_out.view_of()).trim() } else { "" }
+    PageDraft { index, layers, unseen, unseen_text, links, styled, trace: move trace }
 }
 
 pub fn finish_draft(mut d: PageDraft, profile: Profile) {

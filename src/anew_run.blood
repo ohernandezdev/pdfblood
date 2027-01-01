@@ -1,4 +1,4 @@
-// A run of compress, encrypt or decrypt: each file is read, written anew and told about, one after another.
+// A run of compress, encrypt, decrypt or tag: each file is read, written anew and told about, one after another.
 namespace pdfblood
 
 /// A password is not longer than this in the standard, in bytes of UTF-8 (ISO 32000-2, algorithm 2.A).
@@ -17,6 +17,8 @@ pub struct Renewed {
     /// More fields for the JSON, each with a comma before it, and more lines for people.
     fields: std.bytes.Bytes = std.bytes.Bytes.new()
     lines: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// A person has to look at it first, and it went to where `--draft` says.
+    drafted: bool = false
 }
 
 /// The passwords of a run. They are wiped when it is over.
@@ -26,6 +28,8 @@ pub struct Secrets {
     owner: Option<Vec<u8>> = Option.None
     /// It has been asked for, or cannot be.
     asked: bool = false
+    /// `tag`: the file with answers. It is here because it can be read only once.
+    answers: Option<Vec<u8>> = Option.None
     /// The file that came through standard input behind the passwords.
     file: Option<Vec<u8>> = Option.None
 }
@@ -280,6 +284,9 @@ priv fn Plan.secrets(p: Plan, o: EditOptions, move given: Option<Vec<u8>>) -> Se
     if o.anew.owner_file.len() > 0 && !(together && owner_first) {
         s.owner = .Some(password_in(o.anew.owner_file, o.command)?)
     }
+    if o.anew.tag.answers.len() > 0 {
+        s.answers = .Some(read_answers(o)?)
+    }
     if o.command != EDIT_ENCRYPT {
         return s
     }
@@ -417,12 +424,18 @@ priv fn Plan.renew_all(p: Plan, o: EditOptions, mut secrets: Secrets) -> u8 need
             r.status = exit_status(e.code)
         }
         write_errors(r.err.view_of())
-        if place.stdout && o.json {
+        let output = outputs[i]
+        let piped = place.stdout
+        if made is .Some(m) && m.drafted && p.draft is .Some(d) {
+            output = o.redact.draft
+            piped = d.stdout
+        }
+        if piped && o.json {
             // the PDF has the other way out for itself
-            r.renewed(o, p.inputs[i], outputs[i], made, problem, false, true)
+            r.renewed(o, p.inputs[i], output, made, problem, false, true)
             write_errors(r.out.view_of())
-        } else if !place.stdout {
-            r.renewed(o, p.inputs[i], outputs[i], made, problem, several, first)
+        } else if !piped {
+            r.renewed(o, p.inputs[i], output, made, problem, several, first)
             if p.tell(r.out.view_of()) == WRITE_FAILED {
                 std.sys.Stdio.eprintln("pdfblood: error[io_error]: cannot write the output")
                 return 1
@@ -450,6 +463,8 @@ priv fn Plan.renew_all(p: Plan, o: EditOptions, mut secrets: Secrets) -> u8 need
 
 /// Says what became of one file.
 pub fn Outcome.renewed(mut r: Outcome, o: EditOptions, input: Input, output: std.path.OsPath, made: Option<Renewed>, problem: Option<PdfError>, several: bool, first: bool) {
+    // what `tag` says without an output has no size
+    let silent = o.command == EDIT_TAG && o.anew.dry_run
     if o.json {
         if !several && made is .None {
             return
@@ -462,9 +477,14 @@ pub fn Outcome.renewed(mut r: Outcome, o: EditOptions, input: Input, output: std
                 r.out.push_str(",")
                 json_path(mut r.out, output)
             }
+            if m.drafted {
+                r.out.push_str(",\"draft\":true")
+            }
             count_field(mut r.out, "pages", m.pages)
             count_field(mut r.out, "bytes_before", m.before)
-            count_field(mut r.out, "bytes", m.bytes)
+            if !silent {
+                count_field(mut r.out, "bytes", m.bytes)
+            }
             r.out.push_bytes(m.fields.view_of())
             r.notes_value()
         } else if problem is .Some(e) {
@@ -479,8 +499,8 @@ pub fn Outcome.renewed(mut r: Outcome, o: EditOptions, input: Input, output: std
     }
     if made is .Some(m) {
         let name: str = if output.len() > 0 { shown_path(output) } else { input.name.clone() }
-        r.out.push_str("$name: ${m.pages} ${if m.pages == 1 { "page" } else { "pages" }}, ")
-        r.out.push_str(if o.command == EDIT_COMPRESS { "${m.before} -> ${m.bytes} bytes${change_of(m.before, m.bytes)}\n" } else { "${m.bytes} bytes\n" })
+        r.out.push_str("$name: ${m.pages} ${if m.pages == 1 { "page" } else { "pages" }}${if silent { "\n" } else { ", " }}")
+        r.out.push_str(if silent { "" } else if o.command == EDIT_COMPRESS { "${m.before} -> ${m.bytes} bytes${change_of(m.before, m.bytes)}\n" } else { "${m.bytes} bytes${if m.drafted { ", a draft for a person to look at" } else { "" }}\n" })
         r.out.push_bytes(m.lines.view_of())
     }
 }
@@ -647,13 +667,19 @@ priv fn Plan.renew_once(p: Plan, o: EditOptions, input: Input, place: Destinatio
     if s.doc.objs.lookup(rights, "UR3") != 0 || s.doc.objs.lookup(rights, "UR") != 0 {
         r.note(job, "the file has usage rights that Adobe's Reader looks for; they are signed for its bytes, and do not hold for the output")
     }
-    if s.signed {
+    if s.signed && !(o.command == EDIT_TAG && o.anew.dry_run) {
         if !o.anew.break_signatures {
             fail PdfError { code: .Usage, message: "the file is signed, and its signatures would not hold for the output; nothing was written. --break-signatures goes on all the same", step: .Some(Step.Try { command: "${EDIT_FORMS[o.command.to_u64()]} --break-signatures" }) }
         }
         r.note(job, "the file is signed; its signatures do not hold for the output")
     }
-    let made = if o.command == EDIT_COMPRESS { p.write_smaller(o, mut s, place, job, secrets, mut r)? } else { p.write_whole(o, mut s, place, job, mut secrets, mut r)? }
+    let made = if o.command == EDIT_COMPRESS {
+        p.write_smaller(o, mut s, place, job, secrets, mut r)?
+    } else if o.command != EDIT_TAG {
+        p.write_whole(o, mut s, place, job, mut secrets, mut r)?
+    } else {
+        p.write_tagged(o, mut s, place, job, secrets, mut r)?
+    }
     if s.wants() is .Some(way) {
         s.give_back(input, mut piped)
         return .Again(way)

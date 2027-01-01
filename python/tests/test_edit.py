@@ -453,6 +453,79 @@ class Test(unittest.TestCase):
                     self.assertEqual(new["draft"] if new["needs_review"] else new["data"], whole)
         self.assertGreater(found, 5)
 
+    def test_tag(self) -> None:
+        doubts = "signs cut raised right_to_left table fields heads merged rows joined place order words borders numbers unread shapes lost".split()
+        picture = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAAAAABX3VL4AAAADklEQVR4nGNgaGA48B8ABIUCQKUi1hUAAAAASUVORK5CYII="
+        text = "The harbour of the old town was built in the year in which the river changed its course, and boats lay on the open beach before that time."
+
+        def make(more: str) -> bytes:
+            return pdfblood.from_html(f'<!DOCTYPE html><html lang="en"><title>The harbour</title><h1>The harbour</h1><p>{text}</p>{more}</html>'.encode())
+
+        plain, asks = make(""), make(f'<p><img src="{picture}" width="90" height="90"></p><p>{text}</p>')
+        output, aside = self.folder / "tagged.pdf", self.folder / "look.pdf"
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            done = pdfblood.tag(plain)
+            self.assertEqual((done["needs_review"], done["checker"], done["refused"], done["copied"], done["bytes"]), (False, "passes", [], False, len(done["data"])))
+            self.assertTrue(not {"draft", "output", "open", "look_at", "input"} & set(done))
+            again = pdfblood.tag(done["data"])
+            self.assertEqual((again["copied"], again["checker"], again["data"]), (True, None, done["data"]))
+            for to, options in ((None, {}), (output, {}), (None, {"draft": False})):
+                with self.assertRaises(pdfblood.NeedsReviewError) as raised:
+                    pdfblood.tag(asks, to, **options)  # type: ignore[call-overload]
+                error = raised.exception
+                self.assertEqual((error.code, error.command, error.marks, error.not_found), ("needs_review", "tag", 0, []))
+                for word in ("1 question is open", "no new file", "`alt`", "`accept`", "draft", "not to be sent"):
+                    self.assertIn(word, str(error))
+                self.assertNotRegex(str(error), r"harbour|\.pdf|removed")
+                first = error.look[0]
+                self.assertEqual((first["why"], first["number"], first["page"], first["kind"], len(first["boxes"])), ("picture", 1, 1, "error", 1))
+                other = pickle.loads(pickle.dumps(error))
+                self.assertEqual((other.command, other.look, str(other)), ("tag", error.look, str(error)))
+                self.assertFalse(output.exists())
+        output.write_bytes(b"older")
+        with self.assertRaisesRegex(pdfblood.NeedsReviewError, "is an older one"):
+            pdfblood.tag(asks, output, overwrite=True)
+        dry = pdfblood.tag(asks, dry_run=True)
+        self.assertTrue(dry["needs_review"] and dry["look"][0]["number"] == 1 and not {"data", "draft", "bytes"} & set(dry))
+        kept = pdfblood.tag(pdfblood.tag(asks, alt={1: "A square"}, input_sum=dry["input_sum"])["data"], replace=True, dry_run=True)
+        self.assertEqual(kept["descriptions_kept"], 1)
+        with self.assertRaises(pdfblood.NeedsReviewError) as raised:
+            pdfblood.tag(plain, alt={1: "A square"}, input_sum=dry["input_sum"])
+        self.assertTrue(any(one["why"] == "unused" for one in raised.exception.look) and "A square" not in repr(raised.exception.look))
+        self.assertFalse(pdfblood.tag(asks, alt={1: ""})["needs_review"])
+        for words in ('Ein \\ud800 "Haus" \U0001f3e0 港\\', "a\nb"):
+            self.assertEqual(" ".join((pdfblood.tag(plain, title=words)["title"] or "").split()), " ".join(words.split()))
+        got = pdfblood.tag(asks, output, overwrite=True, draft=True)
+        self.assertTrue(got["needs_review"] and "output" not in got and got["bytes"] == len(got["draft"]) and output.read_bytes() == b"older")  # type: ignore[typeddict-item]
+        put = pdfblood.tag(asks, output, overwrite=True, draft_output=aside)
+        self.assertTrue(put["draft_output"] == aside and aside.read_bytes() == got["draft"] and output.read_bytes() == b"older")  # type: ignore[typeddict-item]
+        with self.assertRaises(pdfblood.OutputExistsError):
+            pdfblood.tag(asks, draft_output=aside)
+        # a font that is not in the file: nobody can answer that, so there is a file, and it cannot be overlooked
+        paper = case("A3-invoice.pdf")
+        for _ in range(2):
+            with self.assertWarnsRegex(pdfblood.PdfbloodWarning, r"does not pass PDF/UA: .*is not in the file \(page 1\)"):
+                done = pdfblood.tag(paper, lang="en", title="T", accept=doubts)
+            self.assertEqual((done["needs_review"], done["checker"]), (False, "refused"))
+            self.assertTrue(any(one["pages"] == [1] and one["reason"] for one in done["refused"]))
+        gone = self.folder / "gone.pdf"
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            with self.assertRaises(pdfblood.PdfbloodWarning):
+                pdfblood.tag(paper, gone, lang="en", title="T", accept=doubts)
+        self.assertFalse(gone.exists())
+        for wrong, kind in (({"alt": {1: 5}}, TypeError), ({"alt": {"1": "x"}}, pdfblood.UsageError), ({"alt": {9: "x"}}, pdfblood.UsageError), ({"lang": "no such"}, pdfblood.UsageError), ({"lang": 5}, TypeError), ({"accept": ["nope"]}, pdfblood.UsageError),
+                            ({"accept": "order"}, TypeError), ({"title": "x\ud800"}, pdfblood.UsageError), ({"replace": "no"}, TypeError), ({"dry_run": True, "draft": True}, pdfblood.UsageError), ({"draft": True, "draft_output": aside}, pdfblood.UsageError),
+                            ({"output": output, "dry_run": True}, pdfblood.UsageError), ({"output": output, "draft_output": output, "overwrite": True}, pdfblood.UsageError)):  # fmt: skip
+            with self.subTest(wrong=wrong), self.assertRaises(kind) as failed:
+                pdfblood.tag(asks, **wrong)  # type: ignore[call-overload]
+            self.assertNotRegex(str(failed.exception), "--|file with answers")
+        locked = pdfblood.encrypt(plain, password=SECRET)
+        with self.assertRaises(pdfblood.PasswordError):
+            pdfblood.tag(locked)
+        self.assertTrue(pdfblood.tag(locked, password=SECRET)["encrypted"])
+
     def test_redact(self) -> None:
         file, out = case("A3-invoice.pdf"), self.folder / "out.pdf"
 

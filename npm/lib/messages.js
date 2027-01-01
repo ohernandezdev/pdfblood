@@ -31,22 +31,44 @@ function pagesIn (pages) {
   return shown.length > 1 ? `${shown.slice(0, -1).join(', ')} and ${shown.at(-1)}` : `${shown[0]}`
 }
 
+/** Why there is no file with something taken out. @param {any} result */
+function whyNotRedacted (result) {
+  const left = result.look.filter((/** @type {any} */ one) => one.kind === 'error')
+  const places = left.reduce((/** @type {number} */ sum, /** @type {any} */ one) => sum + (one.count || one.boxes?.length || 1), 0)
+  const pages = /** @type {number[]} */ ([...new Set(left.map((/** @type {any} */ one) => one.page).filter((/** @type {any} */ page) => page !== null))].sort((a, b) => a - b))
+  const outside = left.some((/** @type {any} */ one) => one.page === null)
+  const where = pages.length === 0 ? '' : ` on page${pages.length === 1 ? '' : 's'} ${pagesIn(pages)}${outside ? ' and beside the pages' : ''}`
+  const reasons = [...new Set(left.map((/** @type {any} */ one) => one.text))].slice(0, 3).join('; ')
+  return `${counted(places, 'place', 'places')}${where} may still have what was to go, so there is no new file. Look at them, and add what has to go to \`texts\`: ${reasons}`
+}
+
+/** Why there is no file with tags: what is open, and what is in doubt. No word of it is from the file. @param {any} result */
+function whyNotTagged (result) {
+  const left = result.look.filter((/** @type {any} */ one) => one.kind === 'error')
+  const open = left.filter((/** @type {any} */ one) => QUESTIONS.includes(one.why))
+  const others = [...new Set(left.filter((/** @type {any} */ one) => !QUESTIONS.includes(one.why)).map((/** @type {any} */ one) => one.why))]
+  const reasons = [...new Set(left.map((/** @type {any} */ one) => one.text))].slice(0, 3).join('; ')
+  if (others.includes('wrong')) return `the file has tags already, and they are not right, so there is no new file: ${reasons}. \`replace: true\` makes new ones`
+  const said = [open.length > 0 ? `${counted(open.length, 'question is', 'questions are')} open` : '', others.length > 0 ? `a person has to look at this first: ${others.join(', ')}` : ''].filter(Boolean).join(', and ')
+  return `${said}; so there is no new file. Answer with \`alt\`, \`title\` and \`lang\`, and name in \`accept\` the doubts that somebody has looked at: ${reasons}`
+}
+
+/** What `tag` asks, as `why` has it. */
+const QUESTIONS = ['title', 'language', 'picture', 'drawing', 'field', 'note']
+
 class NeedsReviewError extends PdfbloodError {
-  /** `older`: a file is at the output that this call has not made. @param {any} result @param {boolean} [older] */
-  constructor (result, older = false) {
-    const left = result.look.filter((/** @type {any} */ one) => one.kind === 'error')
-    const places = left.reduce((/** @type {number} */ sum, /** @type {any} */ one) => sum + (one.count || one.boxes?.length || 1), 0)
-    const pages = /** @type {number[]} */ ([...new Set(left.map((/** @type {any} */ one) => one.page).filter((/** @type {any} */ page) => page !== null))].sort((a, b) => a - b))
-    const outside = left.some((/** @type {any} */ one) => one.page === null)
-    const where = pages.length === 0 ? '' : ` on page${pages.length === 1 ? '' : 's'} ${pagesIn(pages)}${outside ? ' and beside the pages' : ''}`
-    const reasons = [...new Set(left.map((/** @type {any} */ one) => one.text))].slice(0, 3).join('; ')
-    super(`${counted(places, 'place', 'places')}${where} may still have what was to go, so there is no new file. Look at them, and add what has to go to \`texts\`: ${reasons}. \`look\` of this error has the places.${
+  /** `older`: a file is at the output that this call has not made. @param {any} result @param {boolean} [older] @param {'redact' | 'tag'} [command] */
+  constructor (result, older = false, command = 'redact') {
+    super(`${command === 'tag' ? whyNotTagged(result) : whyNotRedacted(result)}. \`look\` of this error has the places.${
       older ? ' The file that is at `output` is an older one, and not of this call.' : ''} A draft (\`draft\`, \`draftOutput\`) is only for a person who looks at it, and is not to be sent`, 'needs_review')
-    const { look, marks, notes, notFound } = result
+    // `tag` takes nothing out, and has no texts to miss
+    const { look, marks = 0, notes, notFound = [] } = result
     // all of it, for of an error that is sent to another thread nothing else is kept
-    Object.defineProperty(this, 'cause', { value: { code: 'needs_review', look, marks, notes, notFound }, enumerable: false, configurable: true, writable: true })
+    Object.defineProperty(this, 'cause', { value: { code: 'needs_review', command, look, marks, notes, notFound }, enumerable: false, configurable: true, writable: true })
   }
 
+  /** Which function it is of. */
+  get command () { return this.#told.command }
   get look () { return this.#told.look }
   get marks () { return this.#told.marks }
   get notes () { return this.#told.notes }
@@ -79,7 +101,7 @@ const PLACE = /(?<![^ ])--area (\d+):([\d.,-]+)/g
 const SWITCHES = { draft: 'draftOutput', force: 'overwrite: true', strict: 'unexplained', 'text-file': 'texts', text: 'texts', from: 'finds', area: 'areas', decrypt: 'decrypt: true', 'break-signatures': 'breakSignatures: true' }
 
 /** @param {string} text */
-const inOurWords = (text) => text.replace('--draft and -o go to two places, and these are one', 'draftOutput and output are one place, and have to be two').replace('--text, --text-file', '--text-file').replace('pdfblood form FILE lists them', 'readForm lists them').replace('--allow DIR lets', '`allow` lets')
+const inOurWords = (text) => text.replace('the file with answers accepts', '`accept` has').replace('the language in the file with answers is none', '`lang` is no language').replace('--draft and -o go to two places, and these are one', 'draftOutput and output are one place, and have to be two').replace('--text, --text-file', '--text-file').replace('pdfblood form FILE lists them', 'readForm lists them').replace('--allow DIR lets', '`allow` lets')
   .replace('add it to the list', 'add it to the texts').replace('add what has to go to the list', 'add what has to go to the texts').replace('make it anew with pii --json', 'make it anew with `pii`')
   .replace('pdfblood pii --sure low shows them, and redact --sure low removes', '`pii` with sure: \'low\' shows them, and `redact` with sure: \'low\' removes').replace('; --sure low ', '; sure: \'low\' ')
   .replace('which --json lists', 'which `covers` lists').replace('look_few in --json says', '`lookFew` says').replace('pdfblood pii --strict says what, and with --json where', '`pii` with unexplained says what and where')
@@ -166,13 +188,15 @@ function sizeOf (text) {
   return size === 0 ? null : size
 }
 
+const UNSAID = 'something is missing, and pdfblood did not say what'
+
 /** Each thing once. `lost` is the kind of line that says that something is missing; and when the status says so and no line does, that is said.
  * @param {Said[]} said @param {number | null} status @param {string} [lost] @returns {import('./index').Message[]} */
 function messagesOf (said, status, lost = 'error') {
   const seen = new Map()
   for (const { kind, code, text } of said) seen.set(`${kind} ${text}`, { partial: kind === 'error' || kind === lost, code, text })
   const all = [...seen.values()]
-  if (status === 6 && !all.some((m) => m.partial)) all.push({ partial: true, code: null, text: 'something is missing, and pdfblood did not say what' })
+  if (status === 6 && !all.some((m) => m.partial)) all.push({ partial: true, code: null, text: UNSAID })
   return all
 }
 
@@ -197,4 +221,4 @@ function takenOver (view) {
   }
 }
 
-module.exports = { takenOver, snaked, inOurWords, PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError, NeedsReviewError, parse, isAboutPages, errorOf, errorOfAll, messagesOf, jsonOf, camelled, fromJson, sizeOf, viewOf }
+module.exports = { UNSAID, pagesIn, takenOver, snaked, inOurWords, PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError, NeedsReviewError, parse, isAboutPages, errorOf, errorOfAll, messagesOf, jsonOf, camelled, fromJson, sizeOf, viewOf }

@@ -1,0 +1,304 @@
+// The program of a font as a checker for PDF/UA-1 looks at it: whether it has the glyphs that are shown, whether they are as wide as the PDF
+// says, and whether their names tell what they are (ISO 14289-1, §7.21.4 to §7.21.8). Nothing here is needed to read or draw a page.
+namespace pdfblood
+
+/// Programs larger than this are not looked into.
+const MOST_PROGRAM_BYTES: u64 = 67_108_864
+
+@derive(Copy, Eq)
+enum ProgramKind { None, TrueType, Compact, Type1 }
+
+/// The program of a font.
+pub struct FontProgram {
+    kind: ProgramKind = ProgramKind.None
+    /// It has the marks of a font file on a disk (PFB), so that no reader of PDF has to take it.
+    wrapped: bool = false
+    data: Vec<u8> = []
+    // TrueType
+    widths: fonts.Table = fonts.Table {}
+    post: fonts.Table = fonts.Table {}
+    counted: u32 = 0
+    units: u32 = 1000
+    glyphs: u32 = 0
+    /// Its maps from characters.
+    maps: Vec<fonts.OldMap> = []
+    // compact
+    cff: Option<fonts.Cff> = Option.None
+    names: Option<fonts.CffNames> = Option.None
+    by_cid: Map<u32, u32> = []
+    /// Type 1: the width of each glyph by its name.
+    type1: Map<Vec<u8>, f64> = []
+    /// What the program's own encoding calls each code; empty for a TrueType font.
+    codes: Vec<Vec<u8>> = []
+}
+
+/// Reads the program of a font from its descriptor. One of no known kind is left out.
+@inline(never)
+pub fn font_program(mut doc: Document, descriptor: u32) -> FontProgram {
+    let p = FontProgram {}
+    for key in ["FontFile2", "FontFile3", "FontFile"] {
+        let file = doc.get(descriptor, key)
+        if doc.objs.kind(file) != .Stream {
+            continue
+        }
+        let decoded = doc.decode_stream(file, MOST_PROGRAM_BYTES)
+        if decoded.status != 0 || decoded.data.len() < 8 || !doc.spend(decoded.data.len()) {
+            return p
+        }
+        p.data = std.mem.take(mut decoded.data)
+        let d: [u8] = p.data.view_of()
+        let head = fonts.u32_at(d, 0)
+        if head == 0x10000 || head == 0x74727565 || head == 0x4f54544f {
+            p.read_tables()
+        } else if d[0] == 1 && d[1] == 0 && key == "FontFile3" {
+            p.read_compact(fonts.Table { at: 0, len: p.data.len() })
+        } else if d[0] == 0x80 {
+            p.wrapped = true
+        } else if d[0] == '%' {
+            p.read_type1()
+        }
+        break
+    }
+    p
+}
+
+@inline(never)
+pub fn FontProgram.read_tables(mut p: FontProgram) {
+    let d: [u8] = p.data.view_of()
+    let cff = fonts.table_of(d, fonts.tag("CFF "))
+    if cff.len > 0 {
+        p.read_compact(cff)
+        return
+    }
+    let head = fonts.table_of(d, fonts.tag("head"))
+    let hhea = fonts.table_of(d, fonts.tag("hhea"))
+    let widths = fonts.table_of(d, fonts.tag("hmtx"))
+    if head.len < 20 || hhea.len < 36 || widths.len == 0 || fonts.table_of(d, fonts.tag("maxp")).len < 6 {
+        return
+    }
+    let post = fonts.table_of(d, fonts.tag("post"))
+    let units = std.num.max(fonts.u16_at(d, head.at + 18), 1)
+    let counted = fonts.u16_at(d, hhea.at + 34)
+    let glyphs = fonts.glyph_count(d)
+    let maps = fonts.read_maps(d, fonts.table_of(d, fonts.tag("cmap")))
+    p.kind = .TrueType
+    p.widths = widths
+    p.post = post
+    p.units = units
+    p.counted = counted
+    p.glyphs = glyphs
+    p.maps = maps
+}
+
+/// The map of this kind.
+@inline(never)
+pub fn FontProgram.map_for(p: FontProgram, platform: u32, encoding: u32) -> Option<fonts.OldMap> {
+    for m in p.maps {
+        if m.platform == platform && m.encoding == encoding {
+            return .Some(m)
+        }
+    }
+    .None
+}
+
+@inline(never)
+pub fn FontProgram.read_compact(mut p: FontProgram, t: fonts.Table) {
+    let d = p.data.clone()
+    let .Some(c) = fonts.Cff.read(d, t) else { return }
+    let names = fonts.CffNames.read(d, t, c)
+    p.kind = .Compact
+    p.glyphs = c.glyphs.count
+    if names.numbered {
+        for g in 0..names.list.len() {
+            p.by_cid.insert(names.list[g], g.to_u32())
+        }
+    } else if names.codes(d) is .Some(pairs) {
+        p.codes = Vec.filled(256, [])
+        for pair in pairs {
+            if pair.0 < 256 {
+                p.codes[pair.0.to_u64()] = names.name_of(d, pair.1)
+            }
+        }
+    } else {
+        p.codes = table_names(0)
+    }
+    p.names = .Some(names)
+    p.cff = .Some(c)
+}
+
+@inline(never)
+pub fn FontProgram.read_type1(mut p: FontProgram) {
+    let d = p.data.clone()
+    let glyphs = fonts.type1_programs(d)
+    if glyphs.len() == 0 {
+        return
+    }
+    let clear = std.bytes.find(d, 0, d.len(), b"eexec")
+    let matrix = std.bytes.find(d, 0, clear, b"/FontMatrix") + 11
+    while matrix < clear && (is_space(d[matrix]) || d[matrix] == '[' || d[matrix] == '{') {
+        matrix += 1
+    }
+    let scale = 1.0
+    if matrix < clear {
+        let n = read_number(d, matrix)
+        scale = if n.ok { n.value_of() * 1000.0 } else { 1.0 }
+    }
+    let entries = type1_encoding(d.view_of()[..clear])
+    p.codes = if entries.len() > 0 { Vec.filled(256, []) } else { table_names(0) }
+    for e in entries {
+        p.codes[e.code] = d.view_of()[e.from..e.to].to_vec()
+    }
+    for g in glyphs {
+        if type1_width(g.1) is .Some(v) {
+            p.type1.insert(g.0.clone(), v * scale)
+        }
+    }
+    p.kind = .Type1
+}
+
+/// What `hsbw` or `sbw` at the beginning of a glyph says.
+@inline(never)
+priv fn type1_width(d: [u8]) -> Option<f64> {
+    let stack: Vec<f64> = []
+    let i: u64 = 0
+    while i < d.len() {
+        let b = d[i].to_u32()
+        i += 1
+        if b == 255 {
+            stack.push(fonts.u32_at(d, i).to_i32().to_f64())
+            i += 4
+        } else if b >= 251 {
+            stack.push(0.0 - ((b - 251) * 256 + fonts.u8_at(d, i) + 108).to_f64())
+            i += 1
+        } else if b >= 247 {
+            stack.push(((b - 247) * 256 + fonts.u8_at(d, i) + 108).to_f64())
+            i += 1
+        } else if b >= 32 {
+            stack.push(b.to_f64() - 139.0)
+        } else if b == 13 && stack.len() >= 2 {
+            return .Some(stack[1])
+        } else if b == 12 && i < d.len() && d[i] == 12 && stack.len() >= 2 {
+            let by = stack.try_pop() ?? 1.0
+            let v = stack.try_pop() ?? 0.0
+            stack.push(if by != 0.0 { v / by } else { v })
+            i += 1
+        } else if b == 12 && i < d.len() && d[i] == 7 && stack.len() >= 4 {
+            return .Some(stack[2])
+        } else {
+            return .None
+        }
+    }
+    .None
+}
+
+/// A glyph as the program has it.
+pub enum FoundGlyph {
+    /// Its width in thousandths of the size.
+    Wide(f64),
+    /// The program has none for this code, or the one that stands for a missing one.
+    Missing,
+    /// It cannot be told.
+    Unknown,
+}
+
+@inline(never)
+priv fn FontProgram.by_number(p: FontProgram, glyph: u32) -> FoundGlyph {
+    if glyph == 0 || glyph >= p.glyphs {
+        return .Missing
+    }
+    if p.kind == .TrueType {
+        if p.counted == 0 {
+            return .Unknown
+        }
+        let at = 4 * std.num.min(glyph, p.counted - 1).to_u64()
+        return if at + 2 > p.widths.len { .Unknown } else { .Wide(fonts.u16_at(p.data, p.widths.at + at).to_f64() * 1000.0 / p.units.to_f64()) }
+    }
+    if p.cff is .Some(c) {
+        if c.width(p.data, glyph) is .Some(v) {
+            return .Wide(v)
+        }
+    }
+    .Unknown
+}
+
+/// The glyph for a CID. `map` is what `CIDToGIDMap` holds; empty when the numbers are the same.
+@inline(never)
+pub fn FontProgram.of_cid(p: FontProgram, cid: u32, map: [u8]) -> FoundGlyph {
+    if p.kind == .Compact {
+        if p.by_cid.len() == 0 {
+            return p.by_number(cid)
+        }
+        return if p.by_cid.lookup(cid) is .Some(g) { p.by_number(g) } else { .Missing }
+    }
+    if p.kind != .TrueType {
+        return .Unknown
+    }
+    p.by_number(if map.len() > 0 { fonts.u16_at(map, 2 * cid.to_u64()) } else { cid })
+}
+
+/// The glyph for a code of a font with one byte for each. `name` is what the encoding of the PDF calls it; empty for none.
+@inline(never)
+pub fn FontProgram.of_code(p: FontProgram, code: u32, name: [u8], symbolic: bool) -> FoundGlyph {
+    if p.kind == .Type1 {
+        let own = if name.len() > 0 { name.to_vec() } else { p.codes[code.to_u64()].clone() }
+        if own.len() == 0 || std.bytes.eq(own, b".notdef") {
+            return .Missing
+        }
+        return if p.type1.lookup(own) is .Some(v) { .Wide(v) } else { .Missing }
+    }
+    if p.kind == .Compact {
+        let .Some(names) = p.names else { return .Unknown }
+        if names.numbered {
+            return .Unknown
+        }
+        let own = if name.len() > 0 { name.to_vec() } else { p.codes[code.to_u64()].clone() }
+        return p.by_number(if own.len() > 0 { names.glyph_of(p.data, own, fonts.standard_string(own)) } else { 0 })
+    }
+    if p.kind != .TrueType {
+        return .Unknown
+    }
+    if !symbolic && name.len() > 0 {
+        let text: Vec<u8> = []
+        let known = glyph_text(name, false, mut text)
+        if p.map_for(3, 1) is .Some(at) && known {
+            let c: u32 = 0
+            for v in std.text.from_utf8_lossy(text).chars() {
+                let one: u32 = v
+                c = one
+                break
+            }
+            let g = at.glyph(p.data, c)
+            if g != 0 {
+                return p.by_number(g)
+            }
+        }
+        let mac = table_names(2)
+        let roman: u32 = 0
+        for k in 0u64..256 {
+            if std.bytes.eq(mac[k], name) {
+                roman = k.to_u32()
+                break
+            }
+        }
+        if roman > 0 && p.map_for(1, 0) is .Some(at) {
+            let g = at.glyph(p.data, roman)
+            if g != 0 {
+                return p.by_number(g)
+            }
+        }
+        let g = fonts.glyph_by_name(p.data, p.post, name, roman)
+        return if g != 0 { p.by_number(g) } else if p.maps.len() == 0 { .Unknown } else { .Missing }
+    }
+    if p.map_for(3, 0) is .Some(at) {
+        for base in [0u32, 0xf000, 0xf100, 0xf200] {
+            let g = at.glyph(p.data, base + code)
+            if g != 0 {
+                return p.by_number(g)
+            }
+        }
+    }
+    if p.map_for(1, 0) is .Some(at) {
+        return p.by_number(at.glyph(p.data, code))
+    }
+    .Unknown
+}

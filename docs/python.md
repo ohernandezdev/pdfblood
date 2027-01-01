@@ -27,6 +27,7 @@ with pdfblood.open("warn-report.pdf") as pdf:
 - [New files: merge, split, rotate, select pages](#new-files)
 - [Smaller files](#smaller-files), [files with a password](#files-with-a-password)
 - [Personal data](#personal-data): find it, and take it out
+- [Tags for screen readers](#tags-for-screen-readers)
 - [Images](#images)
 - [Forms](#forms)
 - [HTML to PDF](#html-to-pdf)
@@ -456,6 +457,52 @@ goes to `redact` as `finds`.
 this package: what is said of one gives its number in your list, from 1. The paper itself, when you give it as bytes, and `mark` are in these frames; `mark` is
 an argument too, which other users of the computer can see: put no initials into it.
 
+## Tags for screen readers
+
+`tag` puts a structure into a PDF that has none, so that a screen reader finds headings, lists, tables and the order. **It does not make a PDF accessible.** Listen to the new file, and compare it with the original, before you give it to
+somebody: a file can be heard worse than before. What it finds, and what it does not, is in the [reference](reference.md#tag).
+
+What a program cannot know it asks, and what it is not certain of it says. While a question is open or a doubt not accepted, **the call fails**, with a `NeedsReviewError`, and nothing is written:
+
+```python
+import pdfblood
+
+try:
+    pdfblood.tag("server-energy.pdf", "tagged.pdf")
+except pdfblood.NeedsReviewError as error:
+    for one in error.look:
+        if one["kind"] == "error":
+            print(one["why"], "on page", one["page"])
+```
+
+```text
+title on page None
+merged on page 1
+```
+
+Here the file has no title, and a table has cells over several columns, of which a person has to see whether they are read with the right heads. Answer, name what you have looked at, and call again:
+
+```python
+import pdfblood
+
+done = pdfblood.tag("server-energy.pdf", "tagged.pdf", title="Projected energy use of servers", accept=["merged"])
+print(done["output"], done["checker"], done["tags"]["tables"])
+```
+
+```text
+tagged.pdf passes 2
+```
+
+- **A question about a picture, a field or a note has a `number`**, a page and `boxes` in `look`. `alt={1: "The harbour in 1911", 2: ""}` answers by it; an empty text says that a picture is only decoration. The numbers stay the same as long as the file does. When time passes between
+  the question and the answer, take the questions with `dry_run=True`, which writes nothing and does not fail, and give its `input_sum` back with the answers: then none is taken for another file.
+- **`accept` is for doubts that somebody has looked at in this file.** A program that accepts all of them for all files throws away what they are for.
+- **A file that a checker refuses comes back all the same**, when that is all: a font is not in the file, for example, and nobody can answer that. **It does not pass PDF/UA.** Then `checker` is `"refused"`, `refused` says what and on which pages, and there is a warning. Where PDF/UA has to hold,
+  look at `checker`: only `"passes"` is good, and a checker has the last word.
+- `draft=True` and `draft_output` give the file to whoever looks or listens, as with [`redact`](#personal-data): `needs_review` is then `True` in the result. An older file at the output stays when the call fails.
+- **A file that has tags** is copied, and `copied` says so; when something is wrong with them the call fails. `replace=True` takes them out and makes new ones.
+- The message of the error has no word of the file and can go into a log. `look` can have some: in `name`, `suggestion` and `quotes`. `command` of the error is `"tag"` here and `"redact"` there; `marks` and `not_found` are for `redact`, and 0 and empty here.
+- The command `pdfblood tag` differs on purpose: it writes the file with its questions and doubts to `-o`, unless `--draft` names another place, and ends with the status 6, also when only a checker refuses the file.
+
 ## Images
 
 `extract_images(source, directory)` writes the pictures that the pages draw, each once, and tells where they stand. Without a directory
@@ -557,7 +604,7 @@ A file or a page that cannot be read raises an exception.
 | `pdfblood.PasswordError` | it is encrypted, and the password is missing or wrong |
 | `pdfblood.UsageError` | a setting, a page number, a crop box or the value of a field does not fit; it is a `ValueError` too |
 | `pdfblood.OutputExistsError` | there is a file already where the output is to go; it is a `FileExistsError` too |
-| `pdfblood.NeedsReviewError` | `redact` made no file: something may be left in it, and a person has to look first |
+| `pdfblood.NeedsReviewError` | `redact` or `tag` made no file: something may be left in it, or is open or in doubt, and a person has to look first. `command` says which of them |
 | `FileNotFoundError`, `PermissionError`, ... | as for any file |
 
 All but the last are `PdfbloodError`. What can be read of a damaged file is given, and what is missing is said with a Python

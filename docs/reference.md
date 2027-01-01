@@ -21,6 +21,7 @@ Every command, its output, and how pdfblood decides. The [README](../README.md) 
 - [merge, split, rotate, pages](#merge-split-rotate-pages)
 - [compress](#compress)
 - [encrypt, decrypt](#encrypt-decrypt)
+- [tag](#tag)
 - [from-html](#from-html)
 
 What pdfblood does with damaged and hostile files is in [robustness.md](robustness.md).
@@ -104,6 +105,8 @@ pdfblood pages    FILE --keep SPEC|--drop SPEC -o OUT [--force] [--json]
 pdfblood compress FILE... -o OUT|DIR [--for screen|print|archive] [--max-size SIZE] [--dry-run] [--decrypt] [--break-signatures] [--password-file FILE] [--force] [--json]
 pdfblood encrypt  FILE... -o OUT|DIR [--password-file FILE] [--owner-password-file FILE] [--allow LIST] [--break-signatures] [--force] [--json]
 pdfblood decrypt  FILE... -o OUT|DIR [--password-file FILE] [--break-signatures] [--force] [--json]
+pdfblood tag      FILE [--json]
+pdfblood tag      FILE... -o OUT|DIR [--alt N=TEXT]... [--answers DATA.json] [--title TEXT] [--lang LANGUAGE] [--draft FILE] [--replace] [--break-signatures] [--password-file FILE] [--force] [--json]
 pdfblood from-html FILE.html -o OUT.pdf [--paper SIZE] [--landscape] [--margin LENGTHS] [--scale N] [--header FILE] [--footer FILE] [--base DIR] [--allow DIR]... [--tagged] [--pdf-ua] [--pdf-a 2b|2u|2a|3b|3u|3a] [--invoice FILE.xml] [--attach FILE [--attach-name NAME] [--attach-type TYPE] [--attach-relation WORD]]... [--force] [--json]
 pdfblood completions bash|zsh|fish|powershell
 pdfblood --licenses | --version | --help
@@ -133,7 +136,7 @@ pdfblood --licenses | --version | --help
 - With `PDFBLOOD_ATTENDED=1` in the environment pdfblood ends as soon as nobody reads its standard output any more, also when it writes to a file, and takes away what is not complete. A program that starts it and
   waits for it sets this, as the libraries do; without it a file is made whoever listens.
 - A password is read from the environment variable `PDFBLOOD_PASSWORD`. All commands but `from-html` take `--password-file FILE` too, the first
-  line of a file; `compress`, `encrypt` and `decrypt` can also ask for it on a terminal. No command takes one as an argument, which other programs can see.
+  line of a file; `compress`, `encrypt`, `decrypt` and `tag` can also ask for it on a terminal. No command takes one as an argument, which other programs can see.
 
 ## On Windows
 
@@ -1273,6 +1276,131 @@ Both write the file anew as `rotate` does, take several files and directories, a
 that the new file is there, there is none. A new file that has taken the place of an older one by then (`--force`) stays, for a whole file is better than none, and so do those of several files that were
 complete. Whoever ends the working process by force in the very instant in which the new file gets its name may find it there whole, and then the message says so. `--json` gives `input`, `output`, `pages`, `bytes_before`, `bytes` and `notes`, `replaced` as below, and `output_mark`. A file that is encrypted already and needs a password has to be decrypted first:
 `pdfblood decrypt a.pdf -o - | pdfblood encrypt - -o b.pdf --password-file new.txt`.
+
+## tag
+
+```sh
+pdfblood tag report.pdf                                        # what is open: pictures without words, a missing title
+pdfblood tag report.pdf -o tagged.pdf                          # puts the tags in; status 6 while something is open
+pdfblood tag report.pdf -o tagged.pdf --title 'Report 2026' --lang en --alt 1='Sales by month, rising from 3 to 9 million' --alt 2=
+pdfblood tag report.pdf --json > open.json                     # fill in an "answer" for each entry of "open", then
+pdfblood tag report.pdf -o tagged.pdf --answers open.json
+pdfblood tag report.pdf -o tagged.pdf --draft look.pdf         # to look.pdf while a person has to look at it first
+```
+
+**What it is not.** It puts in a structure, so that a screen reader finds headings, lists, tables and the order. It does not make a PDF accessible, and status 0 does not say so.
+
+- **Listen to the result before you give it to somebody, and compare it with the original.** A file can be heard worse than before: tables that are drawn in pieces, tables of words without lines that the file draws by columns, blocks side by side, pages that `Print to PDF` made.
+- Leave files whose maker wrote tags.
+- Edge can join two words where the output names `borders`, and counts columns wrong where cells are empty.
+- Signs that are drawn and not written, such as a cross in a box, are not read. They are listed with their places.
+- Arabic, Hebrew and Persian are not ready. A file that is written from right to left by a twentieth or more is refused: with the letters in their order Edge reads Arabic right and Acrobat parts its words, with them as they were drawn it is
+  the other way round, and nobody has listened to Hebrew. Where there is less of it, that is told.
+
+**The libraries** for [Node.js](node.md#tags-for-screen-readers) and [Python](python.md#tags-for-screen-readers) have it as `tag`, in browsers and Workers too. They differ on purpose: the command writes the file with an open question or a doubt and gives 6, and they give no file then, but
+a `NeedsReviewError`. **A file that only a checker refuses they give back**, where the command gives 6: it does not pass PDF/UA, and `checker` is `refused`.
+
+Puts a structure into a PDF that has none, for screen readers and other programs: headings with their levels, paragraphs, lists, tables with their head cells, links,
+figures, fields of forms, and the order in which all of it is read. The numbers of the pages, lines and grounds are marked as decoration, and a running head from the second time on. It finds
+what [markdown](#markdown) finds. Marks are put between the operators of a page. An array of strings that holds text of several cells or paragraphs is ended between them, which draws the same. What one string holds stays together: a table of which each row is one string becomes a paragraph for each row, which is said with the page.
+Cells are heads where they are bold over plain ones or words over figures; those of the first column where they are bold, or where nothing stands over them.
+
+**All that is seen is read.** A line at the edge of a page is left out only when it is the number of the page, which goes up with the pages, or when at least two other pages have the same line at the same height, which is
+then read once. A line that differs in any other figure is another line. Words with the number of the page beside them (`Annual report 12`) are read once when at least three other pages count on in the same way; that is told as a doubt. A date, an
+amount, `Chapter 2` over the second chapter and a note at the foot are read. What is left out is listed with its pages, and what was taken for the number of a page with its text. Text that has no place in the order is read at the end of its page, and that
+is said. Two pictures or drawings are the same, and are told once, only when what they draw is.
+
+**It is read in the order that was found, not in that of the drawing.** A screen reader takes a mark as it comes. So the pieces of a paragraph, a cell or a heading are brought together in the order in which they are read, with the font, the
+colour and the place that each had, and the rules between them go behind them. That is done only where the page stays the same: nothing passes over or under something else of another colour, nor anything that is transparent there, nor a pattern, letters with thick outlines, or a layer that is switched off. Elsewhere a mark ends where the next piece of text is not the next to be read, and some programs, such as Edge, read the last word before that border and the first after it as one; that is told as a doubt, with how many such places there are and on which pages. Should the tags of a file still give a worse order
+than its content does, because much of it is drawn in one go and cannot be parted, or should so many of these places be left that it would be heard worse in some programs, no file is written and the reason is said.
+
+**Blocks side by side**, such as two addresses, cards or the foot of an invoice, are read one after the other where the file draws them so. A table of words without lines looks the same when the file draws it column by column, and loses its rows
+then; so the doubt `order` is told wherever lines of the sides stand level. Labels that end in a colon stay with the values in their line, and so do figures. Where the file draws those one side after the other, the lines are read across, which is told too.
+
+**Words are parted by blanks.** Many programs, LaTeX among them, write no blanks and leave a gap instead. A screen reader that finds tags takes the characters as they come, and reads such a line as one word. So a blank is
+put behind each word that has none. It draws nothing and takes no room, so all letters stay where they are; where that ends an array of strings, a viewer that rounds each letter to whole pixels can
+draw a letter one pixel beside where it was. No blank is put into a word, beside another blank, or between Chinese or Japanese characters. The hyphen of a word that is broken at the end of a line is marked as one
+that is there for the line only, with a soft hyphen as `ActualText`; one that belongs to the word stays.
+
+**What a program cannot know it does not make up.** It is listed with a number, the page and the box, and stays open until it is answered:
+
+| `kind` | open when |
+|---|---|
+| `title` | the file has no title, or one that a program put there, such as `Microsoft Word - draft3.doc`. The first heading is suggested |
+| `lang` | the file does not say its language and the text is too short, or too mixed, to tell |
+| `picture`, `drawing` | always, as nothing in the file says what a picture shows. An empty answer says that it is only decoration |
+| `field` | a field of a form has no description, and no words beside it that end with a colon, such as `Your name:`, and are those of no other field. The boxes of one group need words for each. What stands beside it is suggested. A clear label is taken, and listed under `taken` |
+| `note` | a note, a stamp or another annotation has no words. One that is hidden is not asked for; one that only paper shows is |
+
+`--alt N=TEXT` answers number N. `--answers` takes what `--json` printed, with an `answer` in the entries of `open`, or a shorter file with the `input_sum` of it:
+`{"input_sum": "...", "title": "...", "lang": "en", "alt": {"1": "...", "2": ""}}`. The numbers of a file stay the same whatever is answered. `"input_sum": null` says that you know which file they are for, as with `--alt`. `-` is standard input, also beside a
+file that comes from there: then `--stdin-bytes` has the length of the answers and that of the file. An option goes before the file.
+
+**Doubts can be accepted.** A person who has looked at them, or listened, adds `"accept": ["borders"]` to the file with answers, with the kinds of `doubts` that are fine as they are: these no longer make the status 6. They are still told.
+
+**Answers are for one file.** `input_sum` says which one, and each entry of `open` has the page, the box and the sum of what it asks about. When the PDF has changed, an answer is taken only for the same thing at the same place;
+the others are listed under `unused` with the reason, and so are the title and the language. A number that the file does not have is a mistake, and so are answers by number that do not say for which file they are: nothing is written then.
+
+**Output.** What was put in, what is still open, what a checker for PDF/UA-1 refuses, and what a person has to look at: no program can tell whether the words of a picture are right, or whether a
+line in bold is a heading. `--json` gives one object, or with several files `{"files":[...]}`:
+
+| Field | |
+|---|---|
+| `input`, `output`, `pages`, `bytes_before`, `bytes`, `replaced`, `output_mark`, `notes` | as for [compress](#compress); without `-o` only `input`, `pages`, `bytes_before` and `notes` |
+| `input_sum` | the file that was read, as one number, for `--answers` |
+| `title`, `lang` | what the file says now; `null` when it is open |
+| `title_from`, `lang_from` | `file`, `answer`, or for the language `text`: it was told from the words |
+| `tags` | how many of each kind: `headings`, `paragraphs`, `lists`, `tables`, `figures`, `links`, `fields`, `notes` |
+| `open` | what has to be answered: `kind`, `page`, `box`, `question`, and where there are any `number`, `sum`, `name` and `suggestion` |
+| `taken` | fields that are described by the words beside them: `number`, `page`, `box`, `sum`, `name`, `words`. `--alt` with the number says something else |
+| `refused` | what no answer mends: `reason`, `pages`, and `rule`, the clause of ISO 14289-1 by which a checker refuses the file; `null` when a checker lets it pass and a person would not |
+| `left_out` | what is not read: `kind` and `pages`. `page_number` with its `texts`, one for each of the pages; `again` for a line, or the heads of a table that goes on, that was read on an earlier page, with its `text`; `picture_again`; `shape` for a few plain shapes that are taken for decoration; `artifact` for text that the file itself marks as decoration; `unseen` with its `texts` for text that nobody can see, such as white on white; `layer` for text on a layer that is switched off; `twice` for text that is drawn a second time where it stands, and is read once; `sign` with its `places`, a `page` and a `box` each, for what is drawn in a line of text and not written: a cross in a box, a minus, a decimal point, an arrow, a line through words |
+| `unused` | answers that were not taken: `number` or `kind`, `answer`, `reason` |
+| `borders` | how often a paragraph, a cell or a heading goes on in another mark behind a blank, `in_line` or at the `line_end`, and the `pages` of the first. Some programs, such as Edge, drop the blank there and read two words as one |
+| `texts_lost` | with `--replace`: how many texts that the file said in the place of others have no place any more |
+| `descriptions_kept`, `descriptions_lost` | with `--replace`: how many of the descriptions that the file had are at their pictures again, and how many have none any more |
+| `checker` | `passes`, `open` (it passes once the questions are answered), `refused`, or `unread`: a checker may let it pass, but some of its text cannot be read out |
+| `look_at` | what a person has to look at, as sentences |
+| `needs_review` | `true` while a question is open, a doubt is not accepted, an answer was not taken, or something is missing. What only a checker refuses is no reason: nobody can answer that |
+| `look` | all this once more for programs, one entry for each place, those with the `kind` `error` first: they make `needs_review`. See below |
+| `accepted` | those of the `doubts` that the answers accept |
+| `doubts` | where pdfblood is not certain, one word for each kind: `signs` (drawn in a line of text and not written), `cut` (a clip shows a part of some text or nothing, and all of it is heard), `raised` (figures that stand high or low behind others, so that 10² is heard as 102), `right_to_left`, `table` (lines in the columns of a table are not in it), `fields` (described by the words beside them), `heads` (a table without), `merged` (cells), `rows` (a table read row by row), `joined` (text that cannot be parted from other), `place` (text read last, or behind a table that goes on over pages and not before it), `order`, `words` (the file itself has blanks inside words, none between two in one string, or their letters from the end), `borders`, `numbers` (a line left out with the number of the page), `unread` (letters that nobody can tell), `shapes`, `lost` (descriptions of old tags that belong to nothing any more) |
+
+The exit status is 6 while something is open or refused, and also when pdfblood is not certain: a field took the words beside it, a table has no heads or has merged cells, plain shapes or words with the number of a page were left out, the order of a page can be wrong, words can be heard in another way than they are read or run together, some text had
+no place, an answer was not taken, or a description was lost. The file is written all the same, to `-o`.
+
+**`--draft FILE`** is where the new file goes while `needs_review` is `true`; then nothing is made at `-o`, and an older file there stays. `-` is standard output, with the report of `--json` on standard error. The report has `"draft": true`,
+and its `output` is that place. A file that only a checker refuses goes to `-o` all the same, with the status 6: look at `checker`.
+
+**Each entry of `look`** has `why`, `kind` (`error`, or `warning` for what is good to know), `page` (`null` for the whole file), `in` (`page`, `field`, `note` or `file`) and `text`. Some have `number`, by which it is answered, `boxes` and `count`.
+`name`, `suggestion` and `quotes` are the only ones with words of the file. `why` is one of these:
+
+| `why` | What `tag` asks or is not certain of |
+|---|---|
+| `title`, `language`, `picture`, `drawing`, `field`, `note` | an open question, as in `open`, where the language is `lang` |
+| `signs`, `cut`, `raised`, `right_to_left`, `table`, `fields`, `heads`, `merged`, `rows`, `joined`, `place`, `order`, `words`, `borders`, `numbers`, `unread`, `shapes`, `lost` | a doubt, for each of its pages. Those that the answers accept are warnings |
+| `unused` | an answer that was not taken |
+| `untagged` | a page without tags, as not all of it could be read |
+| `wrong` | what is wrong with the tags that the file has already, without `--replace` |
+| `other` | something is missing, as a message says: only in the libraries |
+| `headings`, `reading`, `descriptions`, `kept`, `decoration`, `told_language` | warnings: whether the headings are headings, the order of reading, the words for pictures, descriptions that were kept, pictures that are only decoration, and the language that was told from the words |
+
+**Status 0 does not say that the file is accessible**, nor that the order, the headings, the tables and the words for the pictures are right: no program can tell. It says that nothing is open and that pdfblood has no doubt
+of its own. Pages whose numbers were left out, and running heads that are read once, do not change it. Have somebody listen to the file.
+
+The file says that it follows PDF/UA-1 only when `checker` is `passes`. That is what pdfblood expects of a checker, and it was wrong for 3 files in 100. A checker says little about what is heard: files with a bad order of reading
+pass it too. Where it has to hold, ask the checker itself.
+
+**Files that have tags** are left as they are: what is wrong with the tags is said, and with `-o` the file is copied. `--replace` takes them out and makes new ones: for
+files whose tags are wrong, not for sound ones, which a person may have made with care. The descriptions of pictures stay with their pictures, and it is said how many there were.
+What the file says in the place of its text (`ActualText`), the long forms of short ones (`E`) and the language of its parts stay where they were; what has no place any more is told.
+
+**Fonts** decide often what a checker says. One that is not in the file, that lacks a glyph or whose widths are not those of the PDF is named with its pages; fonts are never replaced. Mended is what changes nothing
+that is seen: a missing map from codes to letters where pdfblood can tell the letters, lists of glyphs that nobody needs, the second name of attached files, and metadata that is no XML.
+The states of a field that are not shown now count too, such as the tick of an empty box. A PDF 2.0 is refused, as PDF/UA-1 ends with PDF 1.7.
+
+**What cannot be tagged.** Pages without text, such as scans, need OCR first. Letters that are drawn as shapes, and fonts that do not say which letters they have, are named, and their pages get no tags that claim more
+than there is. A page of a damaged file that could be read only in part gets no tags at all, which is said with its number. When that is so for all pages with text, no file is written. Signed files are refused, because their signatures would not hold: `--break-signatures` goes on all the same. A file with a password needs it, and keeps it.
 
 ## from-html
 
