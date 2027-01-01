@@ -277,6 +277,22 @@ def main():
         start = time.time()
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<fieldset disabled><legend>" + b"<input type=hidden><i></i>" * 20000 + b"</legend>" + b"<p></p>" * 20000 + b"<legend><input></legend></fieldset>x")
         check("a fieldset with very many fields", done.returncode == 0 and time.time() - start < 20, (done.returncode, time.time() - start))
+        kinds = {name: f"<input ~ required type={name}>" for name in ("text", "date", "checkbox", "file", "hidden", "range", "color", "submit", "image", "button")}
+        kinds |= {"select": "<select ~ required></select>", "area": "<textarea ~ required></textarea>", "push": "<button ~ required></button>", "div": "<div ~ required></div>", "free": "<input ~>"}
+        found = fitting("required", kinds), fitting("optional", kinds)
+        check(":required and :optional", found == ("text date checkbox file select area", "hidden range color submit image button push free"), found)
+        kinds = {"text": "<input ~>", "date": "<input ~ type=date>", "locked": "<input ~ readonly>", "off": "<input ~ disabled>", "off-around": "<fieldset disabled><input ~></fieldset>", "box": "<input ~ type=checkbox>", "area": "<textarea ~></textarea>", "select": "<select ~></select>",
+                 "div": "<div ~></div>", "editable": "<div ~ contenteditable></div>", "in-it": "<div contenteditable=true><p ~></p></div>", "not-it": "<div contenteditable><p ~ contenteditable=false></p></div>", "drawing": "<svg ~></svg>"}
+        found = fitting("read-write", kinds), fitting("read-only", kinds)
+        check(":read-write and :read-only", found == ("text date area editable in-it", "locked off off-around box select div not-it"), found)
+        found = fitting("default", {"box": "<input ~ type=checkbox checked>", "text": "<input ~ checked>", "option": "<select><option ~ selected>a</select>", "shown": "<select><option ~>a</select>", "send": "<form><input><button type=button></button><button ~></button></form>", "send-2": "<form><button></button><button ~></button></form>",
+                                    "send-off": "<form><button ~ disabled></button><button></button></form>", "named": "<form id=f></form><button ~ form=f></button>", "alone": "<button ~></button>", "image": "<form><input type=image ~></form>", "nowhere": "<form><button ~ form=none></button></form>"})
+        check(":default", found == "box option send send-off named image", found)
+        found = fitting("indeterminate", {"bar": "<progress ~></progress>", "bar-value": "<progress ~ value=.3></progress>", "box": "<input ~ type=checkbox>", "radio": "<form><input ~ type=radio name=a><input type=radio name=b checked></form>", "radio-chosen": "<form><input ~ type=radio name=a><input type=radio name=a checked></form>",
+                                          "nameless": "<form><input ~ type=radio><input type=radio checked></form>", "other-form": "<form><input ~ type=radio name=c></form><form><input type=radio name=c checked></form>"})
+        check(":indeterminate", found == "bar radio nameless other-form", found)
+        found = fitting("placeholder-shown", {"empty": "<input ~ placeholder=p>", "value": "<input ~ placeholder=p value=v>", "blank": "<input ~ placeholder=p value=' '>", "number": "<input ~ type=number placeholder=p value=v>", "number-3": "<input ~ type=number placeholder=p value=-3.5e1>", "mail": "<input ~ type=email placeholder=p value=' '>", "date": "<input ~ type=date placeholder=p>", "area": "<textarea ~ placeholder=p>\n</textarea>"})
+        check(":placeholder-shown", found == "empty number mail area", found)
         for page, status in ((b"<p>x<input>", 0), (b"<p>x<input value=y>", 0), (b"<p>x<iframe src=a.html></iframe>", 6), (b"<p>x<canvas></canvas><script>1</script>", 0),
                              (b"<p>x<math><mfrac><mn>1</mn><mn>2</mn></mfrac></math>", 6)):
             done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page)

@@ -91,7 +91,58 @@ pub fn is_vacant(doc: Doc, n: u32) -> bool {
     if node.tag == TAG_TEXTAREA {
         return node.first == 0 || doc.text_of(node.first).len() == 0
     }
-    node.tag == TAG_INPUT && field_of(doc, n) == .Text && doc.attr(n, ATTR_VALUE).len() == 0
+    node.tag == TAG_INPUT && field_of(doc, n) == .Text && field_value(doc, n).len() == 0
+}
+
+/// The value of a field for one line as browsers take it: a number that is none is nothing, and an address has no blanks around it.
+priv fn field_value(doc: Doc, n: u32) -> [u8] from { doc } {
+    let v = doc.attr(n, ATTR_VALUE)
+    let kind = doc.attr(n, ATTR_TYPE)
+    if same_letters(kind, "number") {
+        return if is_number(v) { v } else { v[0..0] }
+    }
+    if same_letters(kind, "email") || same_letters(kind, "url") {
+        let from: u64 = 0
+        let to = v.len()
+        while from < to && is_blank(v[from]) {
+            from += 1
+        }
+        while to > from && is_blank(v[to - 1]) {
+            to -= 1
+        }
+        return v[from..to]
+    }
+    v
+}
+
+/// `-1.5e3`, as HTML writes numbers: no sign but a minus, and no point at the end.
+priv fn is_number(v: [u8]) -> bool {
+    let i: u64 = if v.len() > 0 && v[0] == '-' { 1 } else { 0 }
+    let whole = i
+    while i < v.len() && v[i] >= '0' && v[i] <= '9' {
+        i += 1
+    }
+    let some = i > whole
+    if i < v.len() && v[i] == '.' {
+        let part = i + 1
+        i = part
+        while i < v.len() && v[i] >= '0' && v[i] <= '9' {
+            i += 1
+        }
+        some = i > part
+    }
+    if some && i < v.len() && (v[i] == 'e' || v[i] == 'E') {
+        i += 1
+        if i < v.len() && (v[i] == '-' || v[i] == '+') {
+            i += 1
+        }
+        let power = i
+        while i < v.len() && v[i] >= '0' && v[i] <= '9' {
+            i += 1
+        }
+        some = i > power
+    }
+    some && i == v.len()
 }
 
 priv fn as_color(c: u32) -> str {
@@ -264,7 +315,7 @@ pub fn Cascade.make_field(mut c: Cascade, mut doc: Doc, n: u32, style: u32, fiel
         .Text | .Date => {
             let m = fonts.metrics(c.styles, s.text)
             let vacant = is_vacant(doc, n)
-            let words = doc.attr(n, if vacant { ATTR_PLACEHOLDER } else { ATTR_VALUE }).to_vec()
+            let words = if vacant { doc.attr(n, ATTR_PLACEHOLDER).to_vec() } else if field == .Text { field_value(doc, n).to_vec() } else { doc.attr(n, ATTR_VALUE).to_vec() }
             let kind = doc.attr(n, ATTR_TYPE)
             if same_letters(kind, "password") && !vacant {
                 // one mark for each character
