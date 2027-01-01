@@ -249,6 +249,19 @@ def main():
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<style>input:checked+p{display:none}</style><input checked><p>stays")
         text = run(args.binary, "text", folder / "o.pdf").stdout.decode().split()
         check("text behind a text field with 'checked'", text == ["stays"], text)
+        # features of the medium: with nothing behind the name, behind `not`, and with a word that there is not. The answers are those of Chromium when it prints
+        yes = ["(orientation)", "(color-gamut)", "(prefers-color-scheme)", "(display-mode)", "(width)", "(aspect-ratio)", "(resolution)", "(color)", "(overflow-block)", "(-webkit-device-pixel-ratio)", "print and (orientation)", "(orientation) and (width)", "screen, (orientation)"]
+        yes += [f"not ({name})" for name in ("hover", "any-hover", "pointer", "any-pointer", "prefers-reduced-motion", "prefers-contrast", "prefers-reduced-transparency", "forced-colors", "scripting", "update", "monochrome", "grid", "color-index", "overflow-inline", "scan")]
+        yes += ["(prefers-color-scheme:light)", "(forced-colors:none)", "(hover:none)", "(Orientation:PORTRAIT)", "(overflow-block:paged)", "(-webkit-min-device-pixel-ratio:1.5)", "(min-color:8)", "not (aspect-ratio:0/0)", "(not (forced-colors))", "print and (not (hover))", "not print and (hover)", "not screen and (nonsense)"]
+        # what is not known is not false: it decides nothing where the rest does
+        yes += ["(nonsense) or (width)", "((nonsense) or (width))", "not ((hover) and (nonsense))", "(min-width) or (width)"]
+        no = ["(hover)", "(forced-colors)", "(scripting)", "(grid)", "not (orientation)", "not (color-gamut)", "not print and (orientation)", "(nonsense)", "not (nonsense)", "not print and (nonsense)", "(min-width)", "not (min-width)", "(orientation:bogus)", "not (orientation:bogus)", "not (hover:bogus)",
+              "(prefers-color-scheme:no-preference)", "not (prefers-color-scheme:no-preference)", "(width) and (nonsense)", "(hover) or (nonsense)", "not ((width) or (nonsense))", "(dynamic-range)", "not (dynamic-range)", "(orientation:landscape)", "(width) and (height) or (color)", "(grid = 0)"]
+        rules = "".join(f"@media {query}{{.q{k}{{display:block}}}}" for k, query in enumerate(yes + no))
+        rows = "".join(f"<p class='q q{k}'>q{k}" for k in range(len(yes + no)))
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<!DOCTYPE html><title>t</title><style>.q{{display:none;margin:0}}{rules}</style>{rows}<p>end".encode())
+        held = {int(word[1:]) for word in run(args.binary, "text", folder / "o.pdf").stdout.decode().split() if word != "end"}
+        check("features of the medium", done.returncode == 0 and held == set(range(len(yes))), [q for k, q in enumerate(yes + no) if (k in held) != (k < len(yes))])
         for page, status in ((b"<p>x<input>", 0), (b"<p>x<input value=y>", 0), (b"<p>x<iframe src=a.html></iframe>", 6), (b"<p>x<canvas></canvas><script>1</script>", 0),
                              (b"<p>x<math><mfrac><mn>1</mn><mn>2</mn></mfrac></math>", 6)):
             done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page)
