@@ -78,7 +78,7 @@ pub fn Cascade.field_look(mut c: Cascade, mut doc: Doc, n: u32, field: Field, pa
         .Area => "border-radius:2px"
         .Menu => "border-radius:2px;background:$ground"
         .Check | .Radio => {
-            let on = doc.has_attr(n, ATTR_CHECKED)
+            let on = c.facts.is_checked(doc, n)
             if !on {
                 return c.own_style("border:1px solid $edge;background:$ground;border-radius:${if field == .Check { "2px" } else { "50%" }}", line, mut css, mut doc.atoms)
             }
@@ -136,7 +136,7 @@ priv fn option_text(doc: Doc, n: u32) -> Vec<u8> {
     out
 }
 
-/// All options of a `<select>` and the one it shows: the last that is selected, or the first that can be.
+/// All options of a `<select>` and the one it shows: the last that is selected, or the first that can be; 0 when there is none.
 priv fn options_of(doc: Doc, n: u32) -> (Vec<u32>, u32) {
     let all: Vec<u32> = []
     let shown: u32 = 0
@@ -150,16 +150,34 @@ priv fn options_of(doc: Doc, n: u32) -> (Vec<u32>, u32) {
             if doc.has_attr(at, ATTR_SELECTED) {
                 shown = at
             }
-            if first == 0 && !doc.has_attr(at, ATTR_DISABLED) {
+            if first == 0 && !doc.has_attr(at, ATTR_DISABLED) && !in_group_off(doc, at) {
                 first = at
             }
         }
         at = if node.kind == .Element && node.first != 0 && !option { node.first } else { doc.after(at, n) }
     }
-    if shown == 0 {
-        shown = if first == 0 && all.len() > 0 { all[0] } else { first }
+    (all, if shown == 0 { first } else { shown })
+}
+
+/// Whether an option stands in a group that nobody can choose from.
+priv fn in_group_off(doc: Doc, option: u32) -> bool {
+    let at = parent_in_page(doc, option)
+    doc.nodes[at.to_u64()].tag == TAG_OPTGROUP && doc.has_attr(at, ATTR_DISABLED)
+}
+
+/// The option that a `<select>` for one choice has chosen, 0 for none. One that is a list chooses none by itself.
+pub fn chosen_option(doc: Doc, n: u32) -> u32 {
+    let shown = options_of(doc, n).1
+    if shown != 0 && rows_shown(doc, n) > 0 && !doc.has_attr(shown, ATTR_SELECTED) { 0 } else { shown }
+}
+
+/// The `<select>` that an option or a group of them belongs to, 0 for none.
+pub fn select_of(doc: Doc, n: u32) -> u32 {
+    let at = parent_in_page(doc, n)
+    while at != 0 && !(doc.nodes[at.to_u64()].tag is TAG_SELECT | TAG_DATALIST) {
+        at = parent_in_page(doc, at)
     }
-    (all, shown)
+    if doc.nodes[at.to_u64()].tag == TAG_SELECT { at } else { 0 }
 }
 
 /// What fills a field and how large it is. `style` is that of the element, which gets another one when that is needed.

@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -229,6 +230,25 @@ def main():
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page)
         text = run(args.binary, "text", folder / "o.pdf").stdout.decode().replace("\u2022", "").split()
         check("fields of forms", done.returncode == 0 and sorted(text) == ["five", "four", "one", "seven", "six", "three", "two"], (text, done.stderr.decode()))
+        # which fields a pseudo-class is about: the words behind those that it fits, which are the same in the print of Chromium
+        def fitting(kind, cases):
+            rows = "".join(f"<div class=w><div class=c>{field.replace('~', 'class=t')}</div><b>{name}</b></div>" for name, field in cases.items())
+            style = f"<style>.c,b{{display:none}}.w:has(.t:{kind})>b{{display:block}}</style>"
+            done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<!DOCTYPE html><title>t</title>{style}{rows}<p>end".encode())
+            return " ".join(run(args.binary, "text", folder / "o.pdf").stdout.decode().split()[:-1])
+
+        found = fitting("checked", {
+            "box": "<input ~ type=CHECKBOX checked>", "radio": "<input ~ type=radio checked>", "text": "<input ~ checked>", "number": "<input ~ type=number checked>", "div": "<div ~ checked></div>", "open": "<input ~ type=checkbox>",
+            "first": "<select><option ~>a<option>b</select>", "second": "<select><option>a<option ~>b</select>", "chosen": "<select><option>a<option ~ selected>b</select>", "beaten": "<select><option ~ selected>a<option selected>b</select>",
+            "many": "<select multiple><option ~ selected>a<option selected>b</select>", "none": "<select multiple><option ~>a</select>", "list": "<select size=3><option ~>a</select>", "after-disabled": "<select><option disabled>a<option ~>b</select>",
+            "after-group": "<select><optgroup disabled label=g><option>a</optgroup><option ~>b</select>", "all-disabled": "<select><option ~ disabled>a</select>",
+            "radio-before": "<form><input type=radio name=a ~ checked><input type=radio name=a checked></form>", "radio-last": "<form><input type=radio name=a checked><input type=radio name=a ~ checked></form>", "radio-other-form": "<form><input type=radio name=a ~ checked></form><form><input type=radio name=a checked></form>",
+        })
+        check(":checked", found == "box radio first chosen many after-disabled after-group radio-last radio-other-form", found)
+        # the whole of a page that hides what goes with a field that is not ticked
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<style>input:checked+p{display:none}</style><input checked><p>stays")
+        text = run(args.binary, "text", folder / "o.pdf").stdout.decode().split()
+        check("text behind a text field with 'checked'", text == ["stays"], text)
         for page, status in ((b"<p>x<input>", 0), (b"<p>x<input value=y>", 0), (b"<p>x<iframe src=a.html></iframe>", 6), (b"<p>x<canvas></canvas><script>1</script>", 0),
                              (b"<p>x<math><mfrac><mn>1</mn><mn>2</mn></mfrac></math>", 6)):
             done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page)

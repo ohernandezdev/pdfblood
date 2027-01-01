@@ -580,6 +580,10 @@ pub struct Facts {
     counted: Map<u64, u32>
     /// The answers of `:has(...)`, by group and node: many selectors ask for the same ancestors again and again.
     held: Map<u64, bool>
+    /// The option that a `<select>` shows, by the node of that; and the last radio button of each group that is checked. Asked for once.
+    choices: Map<u32, u32>
+    ticked: Map<u64, u32>
+    forms_known: bool = false
     /// What an element's place decides counts as fitting: a selector that fails even so fits none of its kin.
     hopeful: bool = false
 }
@@ -600,7 +604,7 @@ priv fn known_name(name: [u8], atoms: Atoms, any_case: bool) -> u32 {
 }
 
 pub fn Facts.of(doc: Doc, counting: bool) -> Facts {
-    let f = Facts { counted: Map.new(), held: Map.new() }
+    let f = Facts { counted: Map.new(), held: Map.new(), choices: Map.new(), ticked: Map.new() }
     let n = doc.nodes.len()
     f.class_at.reserve(n + 1)
     f.ids.reserve(n)
@@ -805,7 +809,7 @@ priv fn is_empty(doc: Doc, n: u32) -> bool {
     true
 }
 
-priv fn parent_in_page(doc: Doc, n: u32) -> u32 {
+pub fn parent_in_page(doc: Doc, n: u32) -> u32 {
     let at = doc.nodes[n.to_u64()].parent
     while at != 0 && is_ours(doc.nodes[at.to_u64()]) {
         at = doc.nodes[at.to_u64()].parent
@@ -836,6 +840,10 @@ priv fn Facts.simple(mut f: Facts, doc: Doc, css: Css, s: Selectors, p: Part, n:
     let node = doc.nodes[n.to_u64()]
     if f.hopeful && p.kind is .Nth | .Empty | .Has | .Not | .Anchor {
         return true
+    }
+    if f.hopeful && p.kind == .Checked {
+        // which option is shown is decided by those around it
+        return node.tag == TAG_OPTION || node.tag == TAG_INPUT
     }
     match p.kind {
         .Tag => if node.space == .Html { node.tag == p.a } else { node.tag == p.b }
@@ -886,7 +894,7 @@ priv fn Facts.simple(mut f: Facts, doc: Doc, css: Css, s: Selectors, p: Part, n:
         .Root => node.parent == 0
         .Empty => is_empty(doc, n)
         .Link => (node.tag == TAG_A || node.tag == TAG_AREA) && (doc.has_attr(n, ATTR_HREF) || node.space == .Svg && doc.has_attr(n, ATTR_XLINK_HREF))
-        .Checked => doc.has_attr(n, ATTR_CHECKED) || node.tag == TAG_OPTION && doc.has_attr(n, ATTR_SELECTED)
+        .Checked => f.is_checked(doc, n)
         .Disabled => is_control(node.tag) && doc.has_attr(n, ATTR_DISABLED)
         .Enabled => is_control(node.tag) && !doc.has_attr(n, ATTR_DISABLED)
         .Required => (node.tag == TAG_INPUT || node.tag == TAG_SELECT || node.tag == TAG_TEXTAREA) && doc.has_attr(n, ATTR_REQUIRED)
@@ -895,6 +903,69 @@ priv fn Facts.simple(mut f: Facts, doc: Doc, css: Css, s: Selectors, p: Part, n:
         .Anchor => n == anchor
         _ => false
     }
+}
+
+/// Whether an option is chosen, or a box ticked. Of radio buttons with one name in one form only the last that says so is.
+pub fn Facts.is_checked(mut f: Facts, doc: Doc, n: u32) -> bool {
+    let node = doc.nodes[n.to_u64()]
+    if node.space != .Html {
+        return false
+    }
+    if node.tag == TAG_OPTION {
+        let list = select_of(doc, n)
+        if list == 0 || doc.has_attr(list, ATTR_MULTIPLE) {
+            return doc.has_attr(n, ATTR_SELECTED)
+        }
+        let known = f.choices.lookup(list) ?? 0xffffffff
+        if known == 0xffffffff {
+            known = chosen_option(doc, list)
+            f.choices.insert(list, known)
+        }
+        return known == n
+    }
+    if node.tag != TAG_INPUT || !doc.has_attr(n, ATTR_CHECKED) {
+        return false
+    }
+    let field = field_of(doc, n)
+    if field != .Radio || doc.attr(n, ATTR_NAME).len() == 0 {
+        return field is .Check | .Radio
+    }
+    f.look_at_forms(doc)
+    (f.ticked.lookup(radio_group(doc, n)) ?? 0) == n
+}
+
+/// Goes once through the fields of the page.
+priv fn Facts.look_at_forms(mut f: Facts, doc: Doc) {
+    if f.forms_known {
+        return
+    }
+    f.forms_known = true
+    for i in 1..doc.nodes.len() {
+        let node = doc.nodes[i]
+        let n = i.to_u32()
+        if node.kind == .Element && node.tag == TAG_INPUT && node.space == .Html && doc.has_attr(n, ATTR_CHECKED) && field_of(doc, n) == .Radio {
+            f.ticked.insert(radio_group(doc, n), n)
+        }
+    }
+}
+
+/// A number for the name of a radio button and what it belongs to: the form that it names, or the one around it.
+priv fn radio_group(doc: Doc, n: u32) -> u64 {
+    let form = doc.attr(n, TAG_FORM)
+    let owner: u64 = 0
+    if doc.has_attr(n, TAG_FORM) {
+        owner = std.hash.xxh64(form, 1) | 1
+    } else {
+        let at = parent_in_page(doc, n)
+        while at != 0 && doc.nodes[at.to_u64()].tag != TAG_FORM {
+            at = parent_in_page(doc, at)
+        }
+        if at != 0 {
+            let id = doc.attr(at, ATTR_ID)
+            owner = if id.len() > 0 { std.hash.xxh64(id, 1) | 1 } else { at.to_u64() << 1 }
+        }
+    }
+    std.hash.xxh64(doc.attr(n, ATTR_NAME), std.hash.mix64(owner))
 }
 
 /// The place of an element among the siblings that fit the list of an `:nth-child(... of ...)`.
