@@ -3,7 +3,7 @@
 // of the wrong kind ends the call. The other functions go on with a warning, which is to be an error in 0.8. No value stands in a message.
 'use strict'
 
-/** @typedef {'string' | 'text or number' | 'number' | 'boolean' | 'function' | 'signal' | 'path' | 'words' | 'texts' | 'pages' | 'finds' | 'areas' | 'answers'} Kind */
+/** @typedef {'string' | 'text or number' | 'number' | 'boolean' | 'function' | 'signal' | 'path' | 'words' | 'texts' | 'pages' | 'finds' | 'areas' | 'answers' | 'sum'} Kind */
 
 const isObject = (/** @type {any} */ value) => typeof value === 'object' && value !== null
 const isList = (/** @type {any} */ value) => typeof value !== 'string' && typeof value?.[Symbol.iterator] === 'function'
@@ -23,7 +23,9 @@ const KINDS = {
   pages: ['a page, a list of pages, or such as \'1-3,8\'', (value) => typeof value === 'string' || typeof value === 'number' || isList(value)],
   finds: ['what `pii` gave', (value) => isObject(value) && Array.isArray(value.findings)],
   areas: ['an array of { page, box }', isList],
-  answers: ['an object with a text for each number, such as { 1: \'The harbour\' }', (value) => isObject(value) && (value instanceof Map || !isList(value))]
+  answers: ['an object with a text for each number, such as { 1: \'The harbour\' }', (value) => isObject(value) && (value instanceof Map || !isList(value))],
+  // that of a result can be null
+  sum: ['a string', (value) => typeof value === 'string' || value === null]
 }
 
 /** @type {Record<string, Kind>} */
@@ -42,7 +44,7 @@ const OPTIONS = {
   'an area': { page: 'pages', box: 'texts' },
   compress: { ...RUN, ...FILE, for: 'string', maxSize: 'text or number', decrypt: 'boolean', breakSignatures: 'boolean', dryRun: 'boolean' },
   tag: {
-    ...RUN, ...FILE, lang: 'string', title: 'string', alt: 'answers', accept: 'texts', inputSum: 'string', replace: 'boolean', breakSignatures: 'boolean', dryRun: 'boolean',
+    ...RUN, ...FILE, lang: 'string', title: 'string', alt: 'answers', accept: 'texts', inputSum: 'sum', replace: 'boolean', breakSignatures: 'boolean', dryRun: 'boolean',
     draft: 'boolean', draftOutput: 'path'
   },
   encrypt: { ...RUN, ...FILE, ownerPassword: 'string', allow: 'words', breakSignatures: 'boolean' }

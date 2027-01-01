@@ -45,18 +45,19 @@ class NeedsReviewError(PdfbloodError):
 
     `look` says at what, on which page and where; `marks`, `notes` and `not_found` are those of the result that there is not, and for `tag` 0, what there is to
     say, and empty. Of `redact` nothing of the paper is in it. Of `tag` the message has nothing of it either, but `look` can: in `name`, `suggestion` and `quotes`.
-    `draft=True` or `draft_output` give the file to whoever looks."""
+    `input_sum` is by what the file of `tag` is known again: give it back with the answers. `draft=True` or `draft_output` give the file to whoever looks."""
 
-    def __init__(self, message: str, look: Sequence[Any] = (), marks: int = 0, notes: Sequence[str] = (), not_found: Sequence[int] = (), command: str = "redact") -> None:
+    def __init__(self, message: str, look: Sequence[Any] = (), marks: int = 0, notes: Sequence[str] = (), not_found: Sequence[int] = (), command: str = "redact", input_sum: Optional[str] = None) -> None:
         super().__init__(message, "needs_review")
         self.look = list(look)
         self.marks = marks
         self.notes = list(notes)
         self.not_found = list(not_found)
         self.command = command
+        self.input_sum = input_sum
 
     def __reduce__(self) -> Any:
-        return type(self), (self.message, self.look, self.marks, self.notes, self.not_found, self.command)
+        return type(self), (self.message, self.look, self.marks, self.notes, self.not_found, self.command, self.input_sum)
 
 
 def needs_review(result: Mapping[str, Any], older: bool) -> NeedsReviewError:
@@ -78,6 +79,7 @@ def needs_review(result: Mapping[str, Any], older: bool) -> NeedsReviewError:
 
 
 # what `tag` asks, as `why` has it
+MISSING = ("other", "untagged")
 QUESTIONS = ("title", "language", "picture", "drawing", "field", "note")
 UNSAID = "something is missing, and pdfblood did not say what"
 
@@ -88,16 +90,21 @@ def needs_answers(result: Mapping[str, Any], older: bool) -> NeedsReviewError:
     asked = sum(one["why"] in QUESTIONS for one in left)
     others = list(dict.fromkeys(one["why"] for one in left if one["why"] not in QUESTIONS))
     reasons = "; ".join(list(dict.fromkeys(one["text"] for one in left))[:3])
-    if "wrong" in others:
-        why = f"the file has tags already, and they are not right, so there is no new file: {reasons}. `replace=True` makes new ones"
+    if result["copied"]:
+        why = f"the file has tags already, and a person has to look at this first, so there is no new file: {reasons}. `replace=True` makes new tags"
     else:
         said = [f"{asked} question{' is' if asked == 1 else 's are'} open"] if asked else []
         said += [f"a person has to look at this first: {', '.join(others)}"] if others else []
-        why = f"{', and '.join(said)}; so there is no new file. Answer with `alt`, `title` and `lang`, and name in `accept` the doubts that somebody has looked at: {reasons}"
+        ways = ["answer with `alt`, `title` and `lang`"] if asked else []
+        ways += ["name in `accept` the doubts that somebody has looked at"] if any(one not in (*MISSING, "unused") for one in others) else []
+        ways += ["leave out the answers that were not taken"] if "unused" in others else []
+        ways += ["no answer brings back what is missing or damaged, so only a draft has the rest"] if any(one in MISSING for one in others) else []
+        way = "; ".join(ways)
+        why = f"{', and '.join(said)}; so there is no new file. {way[:1].upper()}{way[1:]}: {reasons}"
     there = " The file that is at the output is an older one, and not of this call." if older else ""
     return NeedsReviewError(
         f"{why}. `look` of this exception has the places.{there} A draft (`draft`, `draft_output`) is only for a person who looks at it, and is not to be sent",
-        result["look"], 0, result["notes"], (), "tag",
+        result["look"], 0, result["notes"], (), "tag", result["input_sum"],
     )  # fmt: skip
 
 

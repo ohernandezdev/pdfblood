@@ -134,7 +134,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
       }
       if (this.explain !== null) for (const one of done.said) one.text = this.explain(one.text)
       // 6: something is missing, and the messages say what
-      if ((done.status !== 0 && done.status !== 6) || done.out.length === 0) throw errorOfAll(this.reasons ? withReasons(done.said) : args[0] === 'redact' ? lastReason(done.said) : done.said, done.status, done.signal)
+      if ((done.status !== 0 && done.status !== 6) || done.out.length === 0) throw errorOfAll(this.reasons ? withReasons(done.said) : args[0] === 'redact' || args[0] === 'tag' ? lastReason(done.said) : done.said, done.status, done.signal)
       return { out: done.out, errors: done.errors, status: done.status, messages: messagesOf(done.said, done.status, lost) }
     }
   }
@@ -153,7 +153,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
     throw new TypeError(`${what} is given as bytes, or as text`)
   }
 
-  /** Why `redact` made no file is said last; before that stands what it had found by then. @param {import('./messages').Said[]} said */
+  /** Why `redact` or `tag` made no file is said last; before that stands what it had found by then. @param {import('./messages').Said[]} said */
   const lastReason = (said) => said.filter((m) => m.kind === 'error').slice(-1)
 
   /** @param {unknown} value */
@@ -509,7 +509,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
     const kinds = [...accept ?? []]
     if (!kinds.every((one) => typeof one === 'string')) throw new TypeError('accept is an array of strings')
     // half a letter would become another one on the way
-    if ([lang, title, inputSum, ...Object.values(words), ...kinds].some((one) => one !== undefined && /\p{Surrogate}/u.test(one))) throw new UsageError('an answer has half a letter', 'usage')
+    if ([lang, title, inputSum, ...Object.values(words), ...kinds].some((one) => one != null && /\p{Surrogate}/u.test(one))) throw new UsageError('an answer has half a letter', 'usage')
     const all = JSON.stringify({ input_sum: inputSum ?? null, ...(lang !== undefined && { lang }), ...(title !== undefined && { title }), alt: words, accept: kinds })
     return [['--answers', bytesFrom(all), 'answers.json']]
   }
@@ -535,14 +535,13 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
       lists,
       draft: dryRun ? null : aside !== null && !rest.strict ? aside : '-',
       async judge ({ data, report: made, messages: said }) {
-        // that a checker refuses it is told by the status too, and is no reason for a person to look
+        // That a checker refuses it is told by the status too, and is no reason for a person to look. Whether there is one only the program says, for it
+        // has put the file to its place by that.
         const messages = said.filter((m) => m.text !== UNSAID)
-        const missing = messages.filter((m) => m.partial)
         const copied = made.tagged === true
-        const { pages, inputSum: sum = null, title, titleFrom = null, lang, langFrom = null, tags, look, taken = [], refused = [], leftOut = [], checker = null, borders = { inLine: 0, lineEnd: 0, pages: [] }, doubts = [], accepted = [], textsLost = 0, descriptionsKept = 0, descriptionsLost = 0, notes } = made
-        for (const { code, text } of missing) if (!look.some((/** @type {any} */ one) => one.text === text)) look.push({ why: 'other', kind: 'error', code, page: null, in: 'file', text })
+        const { needsReview, pages, inputSum: sum = null, title, titleFrom = null, lang, langFrom = null, tags, look, taken = [], refused = [], leftOut = [], checker = null, borders = { inLine: 0, lineEnd: 0, pages: [] }, doubts = [], accepted = [], textsLost = 0, descriptionsKept = 0, descriptionsLost = 0, notes } = made
         /** @type {any} */
-        const report = { needsReview: look.some((/** @type {any} */ one) => one.kind === 'error'), checker, refused, look, pages, inputSum: sum, title, titleFrom, lang, langFrom, tags, copied, taken, leftOut, borders, doubts, accepted, textsLost, descriptionsKept, descriptionsLost, notes: notes.map(inOurWords) }
+        const report = { needsReview, checker, refused, look, pages, inputSum: sum, title, titleFrom, lang, langFrom, tags, copied, taken, leftOut, borders, doubts, accepted, textsLost, descriptionsKept, descriptionsLost, notes: notes.map(inOurWords) }
         if (made.encrypted) report.encrypted = true
         if (report.needsReview && !dryRun && (rest.strict || !(draft || aside !== null))) {
           throw new NeedsReviewError(report, file !== null && await fs.promises.lstat(path.resolve(file)).then(() => true, () => false), 'tag')

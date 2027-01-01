@@ -475,13 +475,16 @@ class Test(unittest.TestCase):
                     pdfblood.tag(asks, to, **options)  # type: ignore[call-overload]
                 error = raised.exception
                 self.assertEqual((error.code, error.command, error.marks, error.not_found), ("needs_review", "tag", 0, []))
-                for word in ("1 question is open", "no new file", "`alt`", "`accept`", "draft", "not to be sent"):
+                for word in ("1 question is open", "no new file", "`alt`", "draft", "not to be sent"):
                     self.assertIn(word, str(error))
                 self.assertNotRegex(str(error), r"harbour|\.pdf|removed")
                 first = error.look[0]
                 self.assertEqual((first["why"], first["number"], first["page"], first["kind"], len(first["boxes"])), ("picture", 1, 1, "error", 1))
                 other = pickle.loads(pickle.dumps(error))
-                self.assertEqual((other.command, other.look, str(other)), ("tag", error.look, str(error)))
+                self.assertEqual((other.command, other.look, other.input_sum, str(other)), ("tag", error.look, error.input_sum, str(error)))
+                self.assertRegex(error.input_sum or "", "^[0-9a-f]{16}$")
+                # and the way from the error to the answers is as safe as that from a result
+                self.assertFalse(pdfblood.tag(asks, alt={1: "A square"}, input_sum=error.input_sum)["needs_review"])
                 self.assertFalse(output.exists())
         output.write_bytes(b"older")
         with self.assertRaisesRegex(pdfblood.NeedsReviewError, "is an older one"):
@@ -502,6 +505,31 @@ class Test(unittest.TestCase):
         self.assertTrue(put["draft_output"] == aside and aside.read_bytes() == got["draft"] and output.read_bytes() == b"older")  # type: ignore[typeddict-item]
         with self.assertRaises(pdfblood.OutputExistsError):
             pdfblood.tag(asks, draft_output=aside)
+        # a file that is cut at its end, and has nothing else to look at: only the program knows that, and the older file stays all the same
+        cut, second = plain[:-60], self.folder / "look2.pdf"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with self.assertRaisesRegex(pdfblood.NeedsReviewError, "only a draft.* is an older one") as raised:
+                pdfblood.tag(cut, output, overwrite=True)
+            first = raised.exception.look[0]
+            self.assertTrue((first["why"], first["kind"]) == ("other", "error") and isinstance(first["code"], str))
+            self.assertNotRegex(str(raised.exception), "`(alt|accept)`")
+            part = pdfblood.tag(cut, output, overwrite=True, draft=True)
+            put = pdfblood.tag(cut, output, overwrite=True, draft_output=second)
+            self.assertTrue(part["needs_review"] and put["needs_review"] and "output" not in part and "output" not in put)
+            self.assertEqual(part["draft"], second.read_bytes())  # type: ignore[typeddict-item]
+            # why nothing was made is said by itself, whatever is damaged
+            with self.assertRaises(pdfblood.OutputExistsError):
+                pdfblood.tag(cut, draft_output=second)
+        # answers for a file that has tags are not passed over, and its sum can be given back
+        sound = pdfblood.tag(plain)["data"]
+        with self.assertRaisesRegex(pdfblood.NeedsReviewError, "has tags already.*`replace=True`") as raised:
+            pdfblood.tag(sound, output, overwrite=True, title="Another", alt={7: "x"})
+        self.assertEqual([one["why"] for one in raised.exception.look], ["unused", "unused"])
+        self.assertEqual(output.read_bytes(), b"older")
+        known = pdfblood.tag(sound, dry_run=True)["input_sum"]
+        self.assertRegex(known or "", "^[0-9a-f]{16}$")
+        self.assertTrue(pdfblood.tag(sound, input_sum=known, accept=None)["copied"])
         # a font that is not in the file: nobody can answer that, so there is a file, and it cannot be overlooked
         paper = case("A3-invoice.pdf")
         for _ in range(2):
@@ -515,7 +543,7 @@ class Test(unittest.TestCase):
             with self.assertRaises(pdfblood.PdfbloodWarning):
                 pdfblood.tag(paper, gone, lang="en", title="T", accept=doubts)
         self.assertFalse(gone.exists())
-        for wrong, kind in (({"alt": {1: 5}}, TypeError), ({"alt": {"1": "x"}}, pdfblood.UsageError), ({"alt": {9: "x"}}, pdfblood.UsageError), ({"lang": "no such"}, pdfblood.UsageError), ({"lang": 5}, TypeError), ({"accept": ["nope"]}, pdfblood.UsageError),
+        for wrong, kind in (({"alt": {1: 5}}, TypeError), ({"alt": ["x"]}, TypeError), ({"accept": 5}, TypeError), ({"alt": {"1": "x"}}, pdfblood.UsageError), ({"alt": {9: "x"}}, pdfblood.UsageError), ({"lang": "no such"}, pdfblood.UsageError), ({"lang": 5}, TypeError), ({"accept": ["nope"]}, pdfblood.UsageError),
                             ({"accept": "order"}, TypeError), ({"title": "x\ud800"}, pdfblood.UsageError), ({"replace": "no"}, TypeError), ({"dry_run": True, "draft": True}, pdfblood.UsageError), ({"draft": True, "draft_output": aside}, pdfblood.UsageError),
                             ({"output": output, "dry_run": True}, pdfblood.UsageError), ({"output": output, "draft_output": output, "overwrite": True}, pdfblood.UsageError)):  # fmt: skip
             with self.subTest(wrong=wrong), self.assertRaises(kind) as failed:

@@ -106,7 +106,7 @@ class _Run:
             messages = [m._replace(text=m.text.replace(inside, "")) for m in messages]
         # 6: something is missing, and the messages say what
         if status not in (0, 6) or not out:
-            if arguments[0] == "redact":
+            if arguments[0] in ("redact", "tag"):
                 # why it made no file is said last; before that stands what it had found by then
                 messages = [m for m in messages if m.kind == "error"][-1:]
             raise error_of_all(_with_reasons(messages) if self.reasons else messages, status)
@@ -332,7 +332,7 @@ def _anew(
         if command == "tag":
             # that a checker refuses it is told by the status too, and is no reason for a person to look
             messages = [m for m in messages if m.text != UNSAID]
-            report = _tagging(report, messages)
+            report = _tagging(report)
             if report["needs_review"] and "--dry-run" not in words and not draft and aside is None:
                 problem = needs_answers(report, path is not None and os.path.lexists(path))
                 del data, out, report
@@ -792,7 +792,7 @@ def redact(
 
 @overload
 def tag(
-    source: Source, output: None = None, *, lang: Optional[str] = None, title: Optional[str] = None, alt: Optional[Mapping[int, str]] = None, accept: Iterable[str] = (),
+    source: Source, output: None = None, *, lang: Optional[str] = None, title: Optional[str] = None, alt: Optional[Mapping[int, str]] = None, accept: Optional[Iterable[str]] = (),
     input_sum: Optional[str] = None, replace: bool = False, break_signatures: bool = False,
     dry_run: Literal[True], draft: Literal[False] = False, draft_output: None = None, password: Optional[str] = None, max_memory: Union[int, str, None] = None, overwrite: bool = False,
 ) -> Tagging: ...  # fmt: skip
@@ -800,7 +800,7 @@ def tag(
 
 @overload
 def tag(
-    source: Source, output: None = None, *, lang: Optional[str] = None, title: Optional[str] = None, alt: Optional[Mapping[int, str]] = None, accept: Iterable[str] = (),
+    source: Source, output: None = None, *, lang: Optional[str] = None, title: Optional[str] = None, alt: Optional[Mapping[int, str]] = None, accept: Optional[Iterable[str]] = (),
     input_sum: Optional[str] = None, replace: bool = False, break_signatures: bool = False,
     dry_run: Literal[False] = False, draft: Literal[False] = False, draft_output: None = None, password: Optional[str] = None, max_memory: Union[int, str, None] = None, overwrite: bool = False,
 ) -> TaggedData: ...  # fmt: skip
@@ -808,7 +808,7 @@ def tag(
 
 @overload
 def tag(
-    source: Source, output: StrPath, *, lang: Optional[str] = None, title: Optional[str] = None, alt: Optional[Mapping[int, str]] = None, accept: Iterable[str] = (),
+    source: Source, output: StrPath, *, lang: Optional[str] = None, title: Optional[str] = None, alt: Optional[Mapping[int, str]] = None, accept: Optional[Iterable[str]] = (),
     input_sum: Optional[str] = None, replace: bool = False, break_signatures: bool = False,
     dry_run: Literal[False] = False, draft: Literal[False] = False, draft_output: None = None, password: Optional[str] = None, max_memory: Union[int, str, None] = None, overwrite: bool = False,
 ) -> TaggedFile: ...  # fmt: skip
@@ -816,7 +816,7 @@ def tag(
 
 @overload
 def tag(
-    source: Source, output: None = None, *, lang: Optional[str] = None, title: Optional[str] = None, alt: Optional[Mapping[int, str]] = None, accept: Iterable[str] = (),
+    source: Source, output: None = None, *, lang: Optional[str] = None, title: Optional[str] = None, alt: Optional[Mapping[int, str]] = None, accept: Optional[Iterable[str]] = (),
     input_sum: Optional[str] = None, replace: bool = False, break_signatures: bool = False,
     dry_run: Literal[False] = False, draft: bool, draft_output: None = None, password: Optional[str] = None, max_memory: Union[int, str, None] = None, overwrite: bool = False,
 ) -> Union[TaggedData, TaggedDraftData]: ...  # fmt: skip
@@ -824,7 +824,7 @@ def tag(
 
 @overload
 def tag(
-    source: Source, output: StrPath, *, lang: Optional[str] = None, title: Optional[str] = None, alt: Optional[Mapping[int, str]] = None, accept: Iterable[str] = (),
+    source: Source, output: StrPath, *, lang: Optional[str] = None, title: Optional[str] = None, alt: Optional[Mapping[int, str]] = None, accept: Optional[Iterable[str]] = (),
     input_sum: Optional[str] = None, replace: bool = False, break_signatures: bool = False,
     dry_run: Literal[False] = False, draft: bool, draft_output: None = None, password: Optional[str] = None, max_memory: Union[int, str, None] = None, overwrite: bool = False,
 ) -> Union[TaggedFile, TaggedDraftData]: ...  # fmt: skip
@@ -832,7 +832,7 @@ def tag(
 
 @overload
 def tag(
-    source: Source, output: None = None, *, lang: Optional[str] = None, title: Optional[str] = None, alt: Optional[Mapping[int, str]] = None, accept: Iterable[str] = (),
+    source: Source, output: None = None, *, lang: Optional[str] = None, title: Optional[str] = None, alt: Optional[Mapping[int, str]] = None, accept: Optional[Iterable[str]] = (),
     input_sum: Optional[str] = None, replace: bool = False, break_signatures: bool = False,
     dry_run: Literal[False] = False, draft: Literal[False] = False, draft_output: StrPath, password: Optional[str] = None, max_memory: Union[int, str, None] = None, overwrite: bool = False,
 ) -> Union[TaggedData, TaggedDraftFile]: ...  # fmt: skip
@@ -840,7 +840,7 @@ def tag(
 
 @overload
 def tag(
-    source: Source, output: StrPath, *, lang: Optional[str] = None, title: Optional[str] = None, alt: Optional[Mapping[int, str]] = None, accept: Iterable[str] = (),
+    source: Source, output: StrPath, *, lang: Optional[str] = None, title: Optional[str] = None, alt: Optional[Mapping[int, str]] = None, accept: Optional[Iterable[str]] = (),
     input_sum: Optional[str] = None, replace: bool = False, break_signatures: bool = False,
     dry_run: Literal[False] = False, draft: Literal[False] = False, draft_output: StrPath, password: Optional[str] = None, max_memory: Union[int, str, None] = None, overwrite: bool = False,
 ) -> Union[TaggedFile, TaggedDraftFile]: ...  # fmt: skip
@@ -853,7 +853,7 @@ def tag(
     lang: Optional[str] = None,
     title: Optional[str] = None,
     alt: Optional[Mapping[int, str]] = None,
-    accept: Iterable[str] = (),
+    accept: Optional[Iterable[str]] = (),
     input_sum: Optional[str] = None,
     replace: bool = False,
     break_signatures: bool = False,
@@ -883,9 +883,11 @@ def tag(
         secret.problem = UsageError("dry_run writes nothing: leave out the output, draft and draft_output", "usage")
     if draft and draft_output is not None:
         secret.problem = UsageError("draft gives the bytes back, and draft_output writes them: take one of them", "usage")
-    kinds = None if isinstance(accept, str) else [*accept]
-    if kinds is None or not all(isinstance(one, str) for one in kinds):
+    kinds = [] if accept is None or isinstance(accept, str) or not isinstance(accept, Iterable) else [*accept]
+    if accept is not None and (isinstance(accept, str) or not isinstance(accept, Iterable)) or not all(isinstance(one, str) for one in kinds):
         secret.problem = TypeError("accept is a list of strings")
+    if alt is not None and not isinstance(alt, Mapping):
+        alt, secret.problem = None, TypeError("alt is a dict with a text for each number, such as {1: 'The harbour'}")
     answers: Dict[str, Any] = {"input_sum": input_sum, "alt": {}, "accept": kinds}
     for name, value in (("lang", lang), ("title", title), ("input_sum", input_sum)):
         if value is not None and not isinstance(value, str):
@@ -914,14 +916,11 @@ def tag(
     return result
 
 
-def _tagging(made: Dict[str, Any], messages: Sequence[Message]) -> Dict[str, Any]:
+def _tagging(made: Dict[str, Any]) -> Dict[str, Any]:
     """What `tag` tells, with all its keys in any case."""
-    look = made["look"]
-    named = {one["text"] for one in look}
-    # what the program said and has no entry for: no review without its reason
-    look += [{"why": "other", "kind": "error", "code": m.code or None, "page": None, "in": "file", "text": m.text} for m in messages if m.kind == "error" and m.text not in named]
+    # whether a person has to look only the program says, for it has put the file to its place by that
     report = {
-        "needs_review": any(one["kind"] == "error" for one in look), "checker": made.get("checker"), "refused": made.get("refused", []), "look": look,
+        "needs_review": made["needs_review"], "checker": made.get("checker"), "refused": made.get("refused", []), "look": made["look"],
         "pages": made["pages"], "input_sum": made.get("input_sum"), "title": made["title"], "title_from": made.get("title_from"), "lang": made["lang"],
         "lang_from": made.get("lang_from"), "tags": made["tags"], "copied": made.get("tagged", False), "taken": made.get("taken", []), "left_out": made.get("left_out", []),
         "borders": made.get("borders", {"in_line": 0, "line_end": 0, "pages": []}), "doubts": made.get("doubts", []), "accepted": made.get("accepted", []),

@@ -1314,6 +1314,10 @@ is said. Two pictures or drawings are the same, and are told once, only when wha
 colour and the place that each had, and the rules between them go behind them. That is done only where the page stays the same: nothing passes over or under something else of another colour, nor anything that is transparent there, nor a pattern, letters with thick outlines, or a layer that is switched off. Elsewhere a mark ends where the next piece of text is not the next to be read, and some programs, such as Edge, read the last word before that border and the first after it as one; that is told as a doubt, with how many such places there are and on which pages. Should the tags of a file still give a worse order
 than its content does, because much of it is drawn in one go and cannot be parted, or should so many of these places be left that it would be heard worse in some programs, no file is written and the reason is said.
 
+**What [text](#output) gives of the new file** was the same to the last sign for 1,144 of 1,192 public files. Where signs stand close together or at different heights, `text` goes by the order in which they are drawn, and that is the order of reading now. So in the
+other files a blank or the end of a line can be elsewhere (`dv .` becomes `dv.`), a sign such as a root can get a line of its own, and an accent that is drawn by itself can stand beside its letter and not on it. No letter is lost. In two of them a text that is drawn
+twice is given twice.
+
 **Blocks side by side**, such as two addresses, cards or the foot of an invoice, are read one after the other where the file draws them so. A table of words without lines looks the same when the file draws it column by column, and loses its rows
 then; so the doubt `order` is told wherever lines of the sides stand level. Labels that end in a colon stay with the values in their line, and so do figures. Where the file draws those one side after the other, the lines are read across, which is told too.
 
@@ -1355,24 +1359,24 @@ line in bold is a heading. `--json` gives one object, or with several files `{"f
 | `taken` | fields that are described by the words beside them: `number`, `page`, `box`, `sum`, `name`, `words`. `--alt` with the number says something else |
 | `refused` | what no answer mends: `reason`, `pages`, and `rule`, the clause of ISO 14289-1 by which a checker refuses the file; `null` when a checker lets it pass and a person would not |
 | `left_out` | what is not read: `kind` and `pages`. `page_number` with its `texts`, one for each of the pages; `again` for a line, or the heads of a table that goes on, that was read on an earlier page, with its `text`; `picture_again`; `shape` for a few plain shapes that are taken for decoration; `artifact` for text that the file itself marks as decoration; `unseen` with its `texts` for text that nobody can see, such as white on white; `layer` for text on a layer that is switched off; `twice` for text that is drawn a second time where it stands, and is read once; `sign` with its `places`, a `page` and a `box` each, for what is drawn in a line of text and not written: a cross in a box, a minus, a decimal point, an arrow, a line through words |
-| `unused` | answers that were not taken: `number` or `kind`, `answer`, `reason` |
+| `unused` | answers that were not taken: `number` or `kind`, `answer`, `reason`. Of a file that has tags all are, without `--replace`, but for a title and a language that say what is there |
 | `borders` | how often a paragraph, a cell or a heading goes on in another mark behind a blank, `in_line` or at the `line_end`, and the `pages` of the first. Some programs, such as Edge, drop the blank there and read two words as one |
 | `texts_lost` | with `--replace`: how many texts that the file said in the place of others have no place any more |
 | `descriptions_kept`, `descriptions_lost` | with `--replace`: how many of the descriptions that the file had are at their pictures again, and how many have none any more |
 | `checker` | `passes`, `open` (it passes once the questions are answered), `refused`, or `unread`: a checker may let it pass, but some of its text cannot be read out |
 | `look_at` | what a person has to look at, as sentences |
-| `needs_review` | `true` while a question is open, a doubt is not accepted, an answer was not taken, or something is missing. What only a checker refuses is no reason: nobody can answer that |
+| `needs_review` | `true` while a question is open, a doubt is not accepted, an answer was not taken, or something is damaged or missing. It is all known before the new file gets its place. What only a checker refuses is no reason: nobody can answer that |
 | `look` | all this once more for programs, one entry for each place, those with the `kind` `error` first: they make `needs_review`. See below |
 | `accepted` | those of the `doubts` that the answers accept |
 | `doubts` | where pdfblood is not certain, one word for each kind: `signs` (drawn in a line of text and not written), `cut` (a clip shows a part of some text or nothing, and all of it is heard), `raised` (figures that stand high or low behind others, so that 10² is heard as 102), `right_to_left`, `table` (lines in the columns of a table are not in it), `fields` (described by the words beside them), `heads` (a table without), `merged` (cells), `rows` (a table read row by row), `joined` (text that cannot be parted from other), `place` (text read last, or behind a table that goes on over pages and not before it), `order`, `words` (the file itself has blanks inside words, none between two in one string, or their letters from the end), `borders`, `numbers` (a line left out with the number of the page), `unread` (letters that nobody can tell), `shapes`, `lost` (descriptions of old tags that belong to nothing any more) |
 
 The exit status is 6 while something is open or refused, and also when pdfblood is not certain: a field took the words beside it, a table has no heads or has merged cells, plain shapes or words with the number of a page were left out, the order of a page can be wrong, words can be heard in another way than they are read or run together, some text had
-no place, an answer was not taken, or a description was lost. The file is written all the same, to `-o`.
+no place, an answer was not taken, a description was lost, or something is damaged or missing. The file is written all the same, to `-o`.
 
 **`--draft FILE`** is where the new file goes while `needs_review` is `true`; then nothing is made at `-o`, and an older file there stays. `-` is standard output, with the report of `--json` on standard error. The report has `"draft": true`,
 and its `output` is that place. A file that only a checker refuses goes to `-o` all the same, with the status 6: look at `checker`.
 
-**Each entry of `look`** has `why`, `kind` (`error`, or `warning` for what is good to know), `page` (`null` for the whole file), `in` (`page`, `field`, `note` or `file`) and `text`. Some have `number`, by which it is answered, `boxes` and `count`.
+**Each entry of `look`** has `why`, `kind` (`error`, or `warning` for what is good to know), `code` (that of the message, for `other`, else `null`), `page` (`null` for the whole file), `in` (`page`, `field`, `note` or `file`) and `text`. Some have `number`, by which it is answered, `boxes` and `count`.
 `name`, `suggestion` and `quotes` are the only ones with words of the file. `why` is one of these:
 
 | `why` | What `tag` asks or is not certain of |
@@ -1382,7 +1386,7 @@ and its `output` is that place. A file that only a checker refuses goes to `-o` 
 | `unused` | an answer that was not taken |
 | `untagged` | a page without tags, as not all of it could be read |
 | `wrong` | what is wrong with the tags that the file has already, without `--replace` |
-| `other` | something is missing, as a message says: only in the libraries |
+| `other` | something is damaged or missing, as a message says too: no answer mends that |
 | `headings`, `reading`, `descriptions`, `kept`, `decoration`, `told_language` | warnings: whether the headings are headings, the order of reading, the words for pictures, descriptions that were kept, pictures that are only decoration, and the language that was told from the words |
 
 **Status 0 does not say that the file is accessible**, nor that the order, the headings, the tables and the words for the pictures are right: no program can tell. It says that nothing is open and that pdfblood has no doubt

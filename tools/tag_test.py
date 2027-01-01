@@ -4,9 +4,12 @@ comes out is read with the strict reader of the tests for editing."""
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from xml.etree import ElementTree
 
 sys.path.insert(0, str(Path(__file__).parent))
 import edit_test  # noqa: E402
@@ -213,8 +216,8 @@ def looks_right(name, j):
         found = {one["kind"] for one in j["look"] if one["why"] == doubt}
         check(f"{name}: look has the doubt {doubt}", found == {"warning" if doubt in j["accepted"] else "error"}, (found, j["look"]))
     others = {one["why"] for one in first} - kinds - set(j["doubts"])
-    check(f"{name}: and nothing else that needs a look but what is said", others <= {"unused", "untagged"} and ("unused" in others) == bool(j["unused"]), (others, j["look"]))
-    check(f"{name}: needs_review has a reason, and order is kept", (j["needs_review"] or not first) and (not j["needs_review"] or first or "damaged" in name or "broken" in name) and [one["kind"] for one in j["look"]] == sorted(one["kind"] for one in j["look"]), (j["needs_review"], j["look"]))
+    check(f"{name}: and nothing else that needs a look but what is said", others <= {"unused", "untagged", "wrong", "other"} and ("unused" in others) == bool(j["unused"]), (others, j["look"]))
+    check(f"{name}: needs_review has a reason, and order is kept", j["needs_review"] == bool(first) and [one["kind"] for one in j["look"]] == sorted(one["kind"] for one in j["look"]), (j["needs_review"], j["look"]))
     check(f"{name}: what is from the file stands by itself", all(not ("\"" in one["text"]) for one in j["look"]), j["look"])
 
 
@@ -273,6 +276,9 @@ def without_blanks(rows):
 
 # ---- Files ----
 
+# each that was made, for some names are used again
+MADE = []
+
 def file(name, *contents, page="", root="", more=None, resources="", info=None, box=(0, 0, 612, 792), fonts=""):
     """A PDF with these contents, each a page, set in Helvetica and its bold face."""
     edit_test.WORK = WORK
@@ -290,6 +296,7 @@ def file(name, *contents, page="", root="", more=None, resources="", info=None, 
     if info:
         m.add("info", info)
     m.write(name, trailer="/Info{info}" if info else "")
+    MADE.append((name, (WORK / name).read_bytes()))
     return m
 
 
@@ -331,6 +338,11 @@ def plain_text():
     check("the language is told from the words", j["lang"] == "en" and j["lang_from"] == "text" and t.pdf.root["Lang"] == b"en", j)
     check("the title is that of the file", j["title"] == "The House" and j["title_from"] == "file" and j["open"] == [], j)
     check("fonts that are not in the file are named", [f["rule"] for f in j["refused"]] == ["7.21.4.1"] * 2 and j["checker"] == "refused", j["refused"])
+    odd = json.dumps({"input_sum": None, "title": "No \ufffe\uffff sign <&"}).encode()
+    done = Pdf(run("tag", "article.pdf", "-o", "-", "--answers", "-", stdin=odd).stdout)
+    told = done[done.root["Metadata"]].data()
+    ElementTree.fromstring(told)
+    check("what XML does not allow is not in it", b"No  sign &lt;&amp;" in told, told)
     about = t.pdf[t.pdf.root["Metadata"]].data()
     check("no claim while something is refused", b"pdfuaid" not in about and b">The House<" in about, about)
     check("the title is shown", t.pdf.get(t.pdf.trailer["Root"], "ViewerPreferences", "DisplayDocTitle") is True)
@@ -424,6 +436,100 @@ def drafts():
         r = run("tag", "draft.pdf", *args)
         check(f"not possible: {args}", r.returncode == 2 and not (WORK / "a.pdf").exists() and not (WORK / "b.pdf").exists(), r)
     check("--dry-run is the same as no output", run("tag", "draft.pdf", "--dry-run", "--json").stdout == run("tag", "draft.pdf", "--json").stdout)
+
+
+# What `tag` can ask a person for, by `why`. Those of DOUBTS in src/tag_run.blood, the questions, and what stands by itself.
+QUESTIONS = {"title", "language", "picture", "drawing", "field", "note"}
+DOUBTS = set(re.findall(r'"(\w+)"', re.search(r"const DOUBTS: \[str; \d+\] = \[(.*?)\]", (ROOT / "src" / "tag_run.blood").read_text())[1]))
+REASONS = QUESTIONS | DOUBTS | {"unused", "untagged", "wrong", "other"}
+
+
+def older_file_stays():
+    """Whatever it is that a person has to look at, the file goes to where --draft says and an older one at the output stays. Over every file that the tests
+    made, whole and with its end cut off."""
+    # some that no other test here gives: a row that is one string, a row apart from its table, and letters from right to left
+    row = "".join(line(76, 686 - 20 * i, "".join(f"{t:<20}" for t in r), 10, "C") for i, r in enumerate(ROWS))
+    file("strings.pdf", ruled(72, 700, [120, 120, 120], [[""] * 3] * 4) + row + prose(560)[0], info="<</Title(Sales)>>")
+    later = lambda y, *r: "".join(line(x, y, t, 10) for x, t in zip((76, 196, 276), r))
+    below = later(606, "East", "12", "15") + line(72, 586, "These came in the second week:", 10) + later(560, "Centre", "17", "18")
+    file("later.pdf", prose(780)[0] + ruled(72, 700, [120, 80, 80], ROWS) + below + prose(400)[0], info="<</Title(Sales)>>", box=(0, 0, 612, 850))
+    file("hebrew.pdf", prose(700)[0] + line(72, 600, "abc cba abc", font="T"), fonts="/T{t}", more={"t": ("<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Differences[97/afii57664/afii57665/afii57666]>>>>",)}, info="<</Title(Letters)>>")
+    (WORK / "numbered.json").write_text(json.dumps({"input_sum": None, "title": "Another title", "lang": "fr"}))
+    papers = []
+    for name, data in dict.fromkeys(MADE + [(f.name, f.read_bytes()) for f in [*sorted(WORK.glob("*.pdf")), *sorted((ROOT / "tests" / "cases").glob("*.pdf"))]]):
+        papers += [(f"{name} {part}% {given}", data[:len(data) * part // 100], given) for part in (100, 97, 60) for given in ((), ("--replace", "--answers", "numbered.json"))]
+        papers.append((f"{name} answered", data, ("--answers", "numbered.json")))
+    def one(at):
+        name, data, given = papers[at]
+        paper, out, aside, answers = (WORK / f"older-{at}{end}" for end in (".in", ".out", ".aside", ".json"))
+        paper.write_bytes(data)
+
+        def goes(given):
+            out.write_bytes(b"older")
+            aside.unlink(missing_ok=True)
+            r = run("tag", paper.name, "-o", out.name, "--draft", aside.name, "--force", "--json", *given)
+            if r.returncode not in (0, 6):
+                return out.read_bytes() == b"older" and not aside.exists() and not r.stdout, set(), r
+            j = json.loads(r.stdout)
+            errors = {x["why"] for x in j["look"] if x["kind"] == "error"}
+            stays = (j["needs_review"], out.read_bytes() == b"older", aside.exists(), j.get("draft", False))
+            # every message of an error is a reason, but for that of a checker, which nobody can answer
+            named = {x["text"] for x in j["look"]}
+            said = re.findall(r"(?m)^pdfblood: (?:.*: )?error(?:\[\w+\])?: (.*)$", r.stderr.decode())
+            return stays == (bool(errors),) * 4 and all(any(x.endswith(n) for n in named) or "PDF/UA" in x for x in said), errors, r
+
+        found = [(given, *goes(given))]
+        if "--replace" in given and found[0][3].stdout:
+            # and each reason by itself, with all else answered, and with all of it answered
+            r = run("tag", paper.name, "--replace", "--json")
+            j = json.loads(r.stdout)
+            for left in ["nothing", *sorted(found[0][2] - {"unused"})]:
+                said = {"input_sum": j["input_sum"], "accept": sorted(DOUBTS - {left}), "alt": {}}
+                for a in j["open"]:
+                    if left != {"lang": "language"}.get(a["kind"], a["kind"]):
+                        said.update({a["kind"]: "en"} if a["kind"] in ("lang", "title") else {})
+                        if "number" in a:
+                            said["alt"][str(a["number"])] = "words"
+                answers.write_text(json.dumps(said))
+                found.append((left, *goes(["--replace", "--answers", answers.name])))
+        for f in (paper, out, aside, answers):
+            f.unlink(missing_ok=True)
+        return name, found
+
+    seen, alone = set(), set()
+    with ThreadPoolExecutor(4) as pool:
+        for name, found in pool.map(one, range(len(papers))):
+            for how, good, whys, r in found:
+                check(f"an older file stays when a person has to look, and only then: {name}, {how}", good, (sorted(whys), r))
+                seen |= whys
+                # a page is only without tags when something of it is missing
+                alone |= whys if len(whys) == 1 or whys == {"untagged", "other"} else set()
+    check("every reason for a look was there", seen == REASONS, (sorted(REASONS - seen), sorted(seen - REASONS)))
+    check("and each was the only one", alone == REASONS, sorted(REASONS - alone))
+
+
+def proposals():
+    """What is proposed can be pasted into a shell, and is then what the file says; what cannot be written so is not given in other signs without a word."""
+    def titled(name, text):
+        file(f"{name}.pdf", line(72, 720, text, 22, "B") + prose(680)[0])
+        listed = run("tag", f"{name}.pdf").stdout.decode()
+        return next(one for one in listed.split("\n") if "needs a title" in one), json.loads(run("tag", f"{name}.pdf", "--json").stdout)["open"][0]["suggestion"]
+
+    for name, text in (("plain", "Harbour: A Toolkit"), ("signs", "It's 100 % \x93new\x94 \x96 what? $HOME `x`; A & B * !"), ("foreign", "Caf\xe9 \xbfQu\xe9?"), ("one", "Harbour")):
+        said, want = titled(name, text)
+        if sys.platform == "win32" and name == "signs":
+            continue
+        words_ = shlex.split(said)
+        check(f"the title that is proposed: {name}", words_[-3:-1] == ["perhaps", "--title"] and words_[-1] == want and "?" not in want.replace("what?", "").replace("Qu\xe9?", ""), (said, want))
+        j = json.loads(run("tag", f"{name}.pdf", "--title", words_[-1], "--json").stdout)
+        check(f"and it is taken: {name}", j["title"] == want, j["title"])
+    said, want = titled("slash", "Of C:\\\\ and <b>")
+    check("what a shell or a reader could take for something else is in --json", "--title '...', perhaps '" in said and "--json" in said and "<b>" in want and "<" not in said, (said, want))
+    field = "<</Type/Annot/Subtype/Widget/FT/Tx/T(a)/Rect[140 595 300 612]/P{p0}>>"
+    file("propose.pdf", prose(700)[0] + line(72, 600, "Owner's name"), page="/Annots[{w}]", root="/AcroForm<</Fields[{w}]>>", more={"w": (field,)}, info="<</Title(Form)>>")
+    asks = [one for one in json.loads(run("tag", "propose.pdf", "--json").stdout)["open"] if one.get("suggestion")]
+    said = [shlex.split(one) for one in run("tag", "propose.pdf").stdout.decode().split("\n") if "--alt" in one and "perhaps" in one]
+    check("for a field too", asks and [one[-2:] for one in said] == [["--alt", f"{a['number']}={a['suggestion']}"] for a in asks], (said, asks))
 
 
 def answers_for_one_file():
@@ -1020,6 +1126,15 @@ def tags_there():
     check("a sound file is copied", r.returncode == 0 and (WORK / "same.pdf").read_bytes() == (WORK / "page.pdf").read_bytes() and j["tagged"] and j["wrong"] == [] and j["tags"]["tables"] == 1, (r, j))
     t, j = tagged("page.pdf", "--replace")
     check("--replace makes new ones", j["checker"] == "passes" and [j["tags"][k] for k in ("headings", "paragraphs", "lists", "tables")] == [1, 2, 1, 1], (t.line, j))
+    # no answer is dropped without a word
+    (WORK / "same.pdf").write_bytes(b"older")
+    r = run("tag", "page.pdf", "-o", "same.pdf", "--draft", "aside.pdf", "--force", "--json", "--title", "Another", "--lang", "en", "--alt", "7=x")
+    j = json.loads(r.stdout)
+    check("answers for a file that has tags are told", r.returncode == 6 and [(a.get("kind"), a.get("number"), a["answer"]) for a in j["unused"]] == [("title", None, "Another"), (None, 7, "x")] and [x["why"] for x in j["look"]] == ["unused"] * 2 and j["needs_review"] and j["draft"] and (WORK / "same.pdf").read_bytes() == b"older", r)
+    r = run("tag", "page.pdf", "--json", "--title", "Page", "--lang", "en")
+    check("but those that say what is there", r.returncode == 0 and json.loads(r.stdout)["unused"] == [], r)
+    r = run("tag", "page.pdf", "--json", "--answers", "-", stdin=json.dumps({"input_sum": "0" * len(j["input_sum"]), "title": "Another"}).encode())
+    check("and so are those of another file", r.returncode == 6 and [a["reason"] for a in json.loads(r.stdout)["unused"]] == ["it is for another file"], r)
     # what the maker said of the pictures stays with them
     (WORK / "alt.html").write_text("<!DOCTYPE html><html lang=en><title>Pictures</title><h1>Two of them</h1><p>Some text for the page, which is as long as a line of it or longer, so that it is taken for a paragraph.</p><img alt='A red boat' width=200 height=100 src='data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"100\"><path d=\"M0 0C50 90 90 10 200 100L0 100Z\" fill=\"red\"/></svg>'><p>And some more of the text, which is as long as a line of it or longer, so that it is taken for a paragraph.</p>")
     check("from-html with a picture", run("from-html", "alt.html", "-o", "alt.pdf", "--pdf-ua").returncode == 0)
@@ -1097,7 +1212,7 @@ def main():
     WORK.mkdir(parents=True, exist_ok=True)
     for f in WORK.iterdir():
         f.unlink()
-    for test in (plain_text, blanks, questions, drafts, answers_for_one_file, in_order, together, beside, drawn_signs, moved_with_forms, words_of_the_maker, all_is_read, tables, links, heads_and_feet, forms, marks_there, tags_there, archives, refused):
+    for test in (plain_text, blanks, questions, proposals, drafts, answers_for_one_file, in_order, together, beside, drawn_signs, moved_with_forms, words_of_the_maker, all_is_read, tables, links, heads_and_feet, forms, marks_there, tags_there, archives, refused, older_file_stays):
         try:
             test()
         except Exception as e:  # noqa: BLE001
