@@ -982,11 +982,16 @@ def main():
             ("words in a layer of another", f"<i class=a style='{red}'></i><b class=r>w<span class=r style='{lime}'>w</span></b>", "lime"), ("a box in words in a layer", f"<i class=a style='{red}'></i><span class=r style='z-index:1'>w<i style='{lime};display:inline-block'></i></span>", "lime"),
             ("a box out of the flow in words with z-index 1", f"<span class=r style='{red};z-index:1'>w<i class=a style='{lime}'></i></span>", "lime"), ("a box below in them", f"<span class=r style='{lime};z-index:1'>w<i class=a style='{red};z-index:-1'></i></span>", "lime"),
             ("a box in words with a filter", f"<div class=r style='{red};width:40px;height:40px'><span style='filter:sepia(0)'>w<i style='{lime};position:absolute;left:0;top:0'></i></span></div>", "lime"),
+            ("words over what stands out of a box below them", f"<span style='{lime};position:relative;z-index:0'>wwww<b class=a style='z-index:-1;left:200px'><span style='{red};position:relative;left:-200px'>w</span></b></span>", "lime"),
+            ("words with opacity", f"<i class=a style='{red}'></i><span style='{lime};opacity:.999'>w</span>", "lime"), ("words with opacity before the box", f"<span style='{lime};opacity:.999'>w</span><i class=a style='{red}'></i>", "red"),
             ("words with a blend mode", f"<i class=a style='{red}'></i><span style='{lime};mix-blend-mode:multiply'>w</span>", "lime"), ("words in order, when nothing covers them", f"<span class=r style='{lime}'>w</span><span style='{red}'>w</span>", "red"),
             ("will-change", f"<div style='will-change:transform;{red}'><i style='position:absolute;inset:0;z-index:-1;{lime}'></i></div>", "lime"), ("contain", f"<div style='contain:layout;{red}'><i style='position:absolute;inset:0;z-index:-1;{lime}'></i></div>", "lime"), ("neither", f"<div style='{red}'><i style='position:absolute;inset:0;z-index:-1;{lime}'></i><i></i></div>", "red"),
         ):
             seen = painted(body)
             check(f"on top: {name}", seen and seen[-1] == top, seen)
+        # thousands of contexts, one in the other, take no more room than as many beside each other
+        r = subprocess.run(["sh", "-c", 'ulimit -v 400000; exec "$0" "$@"', str(args.binary), "from-html", "-", "-o", str(folder / "o.pdf"), "--force"], input=("<title>T</title><i style='position:absolute;inset:0'></i>" + "<span style='position:relative;z-index:1'>x " * 12000).encode(), capture_output=True)
+        check("on top: 12,000 contexts, one in the other", r.returncode in (0, 6) and (folder / "o.pdf").stat().st_size > 1000, (r.returncode, r.stderr[-200:]))
         # a box out of the flow in an inline element: cut off by what is around that, and placed from where the element begins, also when that goes on in the next line
         for name, body, clips in (
             ("cut off", "<section style='overflow:hidden;width:90px'>a <span style='position:relative'>b <i style='position:absolute;left:0;top:0;width:200px;height:9px;background:#0f0'></i></span></section>", True),
