@@ -972,22 +972,34 @@ priv fn Rules.media_query(r: Rules, css: Css, query: Span) -> bool {
     if q.len() == 0 {
         return false
     }
-    let holds = true
-    if t.kind == .Ident && t.word != W_NOT {
-        holds = t.word == W_ALL || t.word == W_PRINT
-        q.from = css.solid(q.from + 1, q.to)
-        if q.len() > 0 {
-            if !read_word_if(css, mut q, W_AND) {
-                return false
-            }
-            holds = holds && (condition_holds(Seen { width: r.media_width, height: r.media_height }, css, q, 0) ?? false)
-        }
-        return holds != not
+    let seen = Seen { width: r.media_width, height: r.media_height }
+    if t.kind != .Ident || t.word == W_NOT {
+        return condition_holds(seen, css, q, 0) ?? false
     }
-    condition_holds(Seen { width: r.media_width, height: r.media_height }, css, q, 0) ?? false
+    let holds: Option<bool> = .Some(t.word == W_ALL || t.word == W_PRINT)
+    q.from = css.solid(q.from + 1, q.to)
+    if q.len() > 0 {
+        if !read_word_if(css, mut q, W_AND) {
+            return false
+        }
+        holds = both(holds, condition_holds(seen, css, q, 0), true)
+    }
+    // what is not known does not become true behind a `not`
+    if holds is .Some(known) { known != not } else { false }
 }
 
-/// `(...) and (...)`, `(...) or (...)`, `not (...)`. None for what is not understood, which holds in no case.
+/// Two conditions with `and`, or with `or`, where either may be unknown: the other one can still decide.
+priv fn both(a: Option<bool>, b: Option<bool>, all: bool) -> Option<bool> {
+    if a is .Some(x) && x != all {
+        return .Some(x)
+    }
+    if b is .Some(y) && y != all {
+        return .Some(y)
+    }
+    if a.is_none() || b.is_none() { .None } else { .Some(all) }
+}
+
+/// `(...) and (...)`, `(...) or (...)`, `not (...)`. None for what is not known: it holds in no case, and neither does its opposite.
 pub fn condition_holds(r: Seen, css: Css, range: Span, depth: u64) -> Option<bool> {
     let q = range
     if depth > DEEPEST_RULE {
@@ -996,18 +1008,20 @@ pub fn condition_holds(r: Seen, css: Css, range: Span, depth: u64) -> Option<boo
     if read_word_if(css, mut q, W_NOT) {
         return .Some(!in_parens(r, css, mut q, depth)?)
     }
-    let out = in_parens(r, css, mut q, depth)?
+    if css.token(q.from).kind != .OpenParen {
+        return .None
+    }
+    let out = in_parens(r, css, mut q, depth)
     let join: u32 = 0
     while q.len() > 0 {
         let word = read_word(css, mut q)
-        if word != W_AND && word != W_OR || join != 0 && word != join {
+        if word != W_AND && word != W_OR || join != 0 && word != join || css.token(q.from).kind != .OpenParen || q.len() == 0 {
             return .None
         }
         join = word
-        let next = in_parens(r, css, mut q, depth)?
-        out = if word == W_AND { out && next } else { out || next }
+        out = both(out, in_parens(r, css, mut q, depth), word == W_AND)
     }
-    .Some(out)
+    out
 }
 
 priv fn in_parens(r: Seen, css: Css, mut q: Span, depth: u64) -> Option<bool> {
@@ -1036,7 +1050,7 @@ priv fn Seen.feature_value(r: Seen, word: u32) -> Option<f32> {
         W_WIDTH | W_DEVICE_WIDTH => .Some(r.width)
         W_HEIGHT | W_DEVICE_HEIGHT => .Some(r.height)
         W_ASPECT_RATIO | W_DEVICE_ASPECT_RATIO => .Some(r.width / r.height)
-        W_RESOLUTION | W_DEVICE_PIXEL_RATIO => .Some(PAPER_RESOLUTION)
+        W_RESOLUTION => .Some(PAPER_RESOLUTION)
         ATTR_COLOR => .Some(8.0)
         W_MONOCHROME | W_COLOR_INDEX | W_GRID => .Some(0.0)
         _ => .None
@@ -1053,7 +1067,8 @@ priv fn Seen.read_value(r: Seen, css: Css, mut v: Span) -> Option<f32> {
     let a = read_amount(css, mut v, Sizing { font: r.font, root: r.root })?
     if a.kind == .Number && read_sign(css, mut v, '/') {
         let b = read_number_value(css, mut v, Sizing {})?
-        return if b == 0.0 { .None } else { .Some(a.px / b) }
+        // `1/0` is wider than anything, and `0/0` like nothing
+        return .Some(a.px / b)
     }
     if a.percent || a.steps.len() > 0 { .None } else { .Some(a.px) }
 }
@@ -1094,17 +1109,21 @@ priv fn Seen.feature(r: Seen, css: Css, range: Span) -> Option<bool> {
         }
         return .Some(holds)
     }
+    let given = css.name(t)
     let name = read_word(css, mut q)
     if q.len() == 0 {
-        // the feature by itself: whether it is there at all
-        return match name {
-            // nobody points at paper
-            W_HOVER | W_ANY_HOVER | W_POINTER | W_ANY_POINTER | W_PREFERS_REDUCED_MOTION | W_PREFERS_CONTRAST | W_SCRIPTING | W_UPDATE => .Some(false)
-            _ => .Some(r.feature_value(name)? != 0.0)
+        // the feature by itself: whether it is something else than `none` or 0
+        if name == W_ORIENTATION {
+            return .Some(true)
         }
+        if !r.box && word_feature(given) is .Some(f) {
+            return f.there
+        }
+        return .Some(r.number_feature(name, given)? != 0.0)
     }
     if css.token(q.from).kind != .Colon {
-        let have = r.feature_value(name)?
+        // what is there or not is no range
+        let have = if name == W_GRID { return .None } else { r.feature_value(name)? }
         let how = read_comparison(css, mut q)?
         return .Some(compared(have, how, r.read_value(css, mut q)?))
     }
@@ -1113,23 +1132,106 @@ priv fn Seen.feature(r: Seen, css: Css, range: Span) -> Option<bool> {
     if r.box && !(name is W_ORIENTATION | W_WIDTH | W_HEIGHT | W_INLINE_SIZE | W_BLOCK_SIZE | W_ASPECT_RATIO | W_MIN_WIDTH | W_MAX_WIDTH | W_MIN_HEIGHT | W_MAX_HEIGHT | W_MIN_INLINE_SIZE | W_MAX_INLINE_SIZE | W_MIN_BLOCK_SIZE | W_MAX_BLOCK_SIZE | W_MIN_ASPECT_RATIO | W_MAX_ASPECT_RATIO) {
         return .None
     }
+    if !r.box && word_feature(given) is .Some(f) {
+        let value = css.token(q.from)
+        return if value.kind == .Ident && is_one_of(css.name(value), f.words) { .Some(same_letters(css.name(value), f.have)) } else { .None }
+    }
     match name {
-        W_ORIENTATION => .Some(word == if r.width > r.height { W_LANDSCAPE } else { W_PORTRAIT })
-        W_PREFERS_COLOR_SCHEME => .Some(word == W_LIGHT)
-        W_PREFERS_REDUCED_MOTION | W_PREFERS_CONTRAST | W_PREFERS_REDUCED_TRANSPARENCY | W_PREFERS_REDUCED_DATA => .Some(word == W_NO_PREFERENCE)
-        W_HOVER | W_ANY_HOVER | W_POINTER | W_ANY_POINTER | W_SCRIPTING | W_UPDATE | W_FORCED_COLORS | W_INVERTED_COLORS => .Some(word == W_NONE)
-        W_COLOR_GAMUT => .Some(word == W_SRGB)
-        W_DISPLAY_MODE => .Some(word == W_BROWSER)
+        W_ORIENTATION => if word is W_LANDSCAPE | W_PORTRAIT { .Some(word == if r.width > r.height { W_LANDSCAPE } else { W_PORTRAIT }) } else { .None }
         W_MIN_WIDTH | W_MIN_DEVICE_WIDTH | W_MIN_INLINE_SIZE => .Some(r.width >= r.read_value(css, mut q)?)
         W_MAX_WIDTH | W_MAX_DEVICE_WIDTH | W_MAX_INLINE_SIZE => .Some(r.width <= r.read_value(css, mut q)?)
         W_MIN_HEIGHT | W_MIN_DEVICE_HEIGHT | W_MIN_BLOCK_SIZE => .Some(r.height >= r.read_value(css, mut q)?)
         W_MAX_HEIGHT | W_MAX_DEVICE_HEIGHT | W_MAX_BLOCK_SIZE => .Some(r.height <= r.read_value(css, mut q)?)
         W_MIN_ASPECT_RATIO => .Some(r.width / r.height >= r.read_value(css, mut q)?)
         W_MAX_ASPECT_RATIO => .Some(r.width / r.height <= r.read_value(css, mut q)?)
-        W_MIN_RESOLUTION | W_MIN_DEVICE_PIXEL_RATIO => .Some(PAPER_RESOLUTION >= r.read_value(css, mut q)?)
-        W_MAX_RESOLUTION | W_MAX_DEVICE_PIXEL_RATIO => .Some(PAPER_RESOLUTION <= r.read_value(css, mut q)?)
-        _ => .Some(r.feature_value(name)? == r.read_value(css, mut q)?)
+        W_MIN_RESOLUTION => .Some(PAPER_RESOLUTION >= r.read_value(css, mut q)?)
+        W_MAX_RESOLUTION => .Some(PAPER_RESOLUTION <= r.read_value(css, mut q)?)
+        _ => {
+            if same_letters(given, "-webkit-min-device-pixel-ratio") {
+                return .Some(PAPER_RESOLUTION >= r.read_value(css, mut q)?)
+            }
+            if same_letters(given, "-webkit-max-device-pixel-ratio") {
+                return .Some(PAPER_RESOLUTION <= r.read_value(css, mut q)?)
+            }
+            if same_letters(given, "min-color") {
+                return .Some(r.feature_value(ATTR_COLOR)? >= r.read_value(css, mut q)?)
+            }
+            if same_letters(given, "max-color") {
+                return .Some(r.feature_value(ATTR_COLOR)? <= r.read_value(css, mut q)?)
+            }
+            .Some(r.number_feature(name, given)? == r.read_value(css, mut q)?)
+        }
     }
+}
+
+/// The same as `feature_value`, with those that are numbers and have no range.
+priv fn Seen.number_feature(r: Seen, word: u32, name: [u8]) -> Option<f32> {
+    if r.feature_value(word) is .Some(v) {
+        return .Some(v)
+    }
+    if r.box {
+        return .None
+    }
+    if same_letters(name, "-webkit-device-pixel-ratio") {
+        return .Some(PAPER_RESOLUTION)
+    }
+    if is_one_of(name, "-webkit-transform-3d horizontal-viewport-segments vertical-viewport-segments") { .Some(1.0) } else { .None }
+}
+
+/// A feature whose values are words.
+priv struct WordFeature {
+    name: str
+    /// The value that a page on paper has, and all that there are. Another one is unknown.
+    have: str
+    words: str
+    /// Whether the feature without a value holds: for some value other than `none` it does.
+    there: Option<bool>
+}
+
+/// These answer what browsers answer when they print.
+priv fn word_feature(name: [u8]) -> Option<WordFeature> {
+    let known: [WordFeature; 17] = [
+        WordFeature { name: "prefers-color-scheme", have: "light", words: "light dark", there: .Some(true) },
+        WordFeature { name: "prefers-reduced-motion", have: "no-preference", words: "no-preference reduce", there: .Some(false) },
+        WordFeature { name: "prefers-contrast", have: "no-preference", words: "no-preference more less custom", there: .Some(false) },
+        WordFeature { name: "prefers-reduced-transparency", have: "no-preference", words: "no-preference reduce", there: .Some(false) },
+        WordFeature { name: "forced-colors", have: "none", words: "none active", there: .Some(false) },
+        WordFeature { name: "color-gamut", have: "srgb", words: "srgb p3 rec2020", there: .Some(true) },
+        WordFeature { name: "display-mode", have: "browser", words: "browser standalone fullscreen minimal-ui picture-in-picture window-controls-overlay", there: .Some(true) },
+        // nobody points at paper
+        WordFeature { name: "hover", have: "none", words: "none hover", there: .Some(false) },
+        WordFeature { name: "any-hover", have: "none", words: "none hover", there: .Some(false) },
+        WordFeature { name: "pointer", have: "none", words: "none coarse fine", there: .Some(false) },
+        WordFeature { name: "any-pointer", have: "none", words: "none coarse fine", there: .Some(false) },
+        WordFeature { name: "scripting", have: "none", words: "none initial-only enabled", there: .Some(false) },
+        WordFeature { name: "update", have: "none", words: "none slow fast", there: .Some(false) },
+        WordFeature { name: "overflow-block", have: "paged", words: "none scroll paged", there: .Some(true) },
+        WordFeature { name: "overflow-inline", have: "none", words: "none scroll", there: .Some(false) },
+        WordFeature { name: "scan", have: "", words: "interlace progressive", there: .Some(false) },
+        WordFeature { name: "device-posture", have: "continuous", words: "continuous folded", there: .Some(true) },
+    ]
+    for f in known {
+        if same_letters(name, f.name) {
+            return .Some(f.clone())
+        }
+    }
+    if same_letters(name, "dynamic-range") { .Some(WordFeature { name: "dynamic-range", have: "standard", words: "standard high", there: .None }) } else { .None }
+}
+
+/// Whether `word` is one of some words with blanks between them.
+priv fn is_one_of(word: [u8], words: [u8]) -> bool {
+    let from: u64 = 0
+    while from < words.len() {
+        let to = from
+        while to < words.len() && words[to] != ' ' {
+            to += 1
+        }
+        if same_letters(word, words[from..to]) {
+            return true
+        }
+        from = to + 1
+    }
+    false
 }
 
 priv fn Rules.supports(mut r: Rules, mut css: Css, range: Span, mut atoms: Atoms, depth: u64) -> bool {
