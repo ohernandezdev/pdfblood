@@ -6,21 +6,24 @@
 
 [![npm version](https://img.shields.io/npm/v/pdfblood?style=for-the-badge&labelColor=1a1a1a&color=8a0303&logo=npm&logoColor=white)](https://www.npmjs.com/package/pdfblood)
 [![Written in Blood](https://img.shields.io/badge/written_in-Blood-8a0303?style=for-the-badge&labelColor=1a1a1a&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iI2U1MzgzYiI%2BPHBhdGggZD0iTTEyIDEuNVM0LjUgMTAgNC41IDE1LjJhNy41IDcuNSAwIDAgMCAxNSAwQzE5LjUwMCAxMCAxMiAxLjUwMCAxMiAxLjUwMHoiLz48L3N2Zz4%3D)](https://github.com/anomalyco/blood)
-[![1750 pages a second to Markdown](https://img.shields.io/badge/speed-1750_pages%2Fs-c1121f?style=for-the-badge&labelColor=1a1a1a)](docs/benchmark.md)
-[![One 13 MB binary](https://img.shields.io/badge/binary-13_MB-c1121f?style=for-the-badge&labelColor=1a1a1a)](docs/benchmark.md#speed-memory-and-size)
 [![Linux, macOS and Windows](https://img.shields.io/badge/runs_on-Linux_%7C_macOS_%7C_Windows-444?style=for-the-badge&labelColor=1a1a1a)](#limits)
 [![Agent skill](https://img.shields.io/badge/AI_agents-skill_included-444?style=for-the-badge&labelColor=1a1a1a)](skills/pdfblood/SKILL.md)
 [![MIT licence](https://img.shields.io/badge/licence-MIT-444?style=for-the-badge&labelColor=1a1a1a)](LICENSE)
+[![1750 pages a second to Markdown](https://img.shields.io/badge/speed-1750_pages%2Fs-c1121f?style=for-the-badge&labelColor=1a1a1a)](docs/benchmark.md)
+[![One 13 MB binary](https://img.shields.io/badge/binary-13_MB-c1121f?style=for-the-badge&labelColor=1a1a1a)](docs/benchmark.md#speed-memory-and-size)
 
-**Read, edit and make PDFs: one small program instead of several packages.**
+**PDFs that come out right.**
+
+Read, edit and make PDFs with one program.
 
 Tables and clean Markdown come out of a PDF. HTML goes in, and a PDF comes out, without a browser. Merge, split, turn and fill them, make them smaller, put a password on them, and take names and numbers out of them.
 For people, pipelines and AI agents. Written in [Blood](https://github.com/anomalyco/blood), our own code, MIT.
 
 <!-- numbers: top -->
-- **Better.** Every table is exact on 61 % of the business pages; the best other tool that we measured gets 48 %.
-- **Faster.** 364 pages to Markdown in 0.21 s, 37 times as fast as the next one. It reads a long file with up to three threads, which takes more memory; `--jobs 1` keeps it to one. Merges, splits and turns pages 2 to 4 times as fast.
-- **Lighter.** One binary of 13 MB: no Python, no Java, no models. That Markdown takes 35 MB of memory; the next lightest takes 189 MB.
+- **Right.** 268 of 268 edits and 48 of 48 forms came out right in our tests. The next best tools: 240 and 22.
+- **Honest.** When something is missing or damaged, it tells you. It does not guess.
+- **Fast.** 364 pages to Markdown in 0.21 s.
+- **One program.** 13 MB. No Python, no Java, no browser.
 <!-- end -->
 
 ## Install
@@ -393,6 +396,7 @@ Everything happens on your computer. [What is found, what goes, and what cannot 
 
 **Speed and memory** you can measure yourself: `python3 benchmark/run.py`. For the native programs (pdfblood, pdftotext, qpdf,
 pdfimages) the start is counted; for the tools in Python, Java and JavaScript it is not.
+pdfblood reads the text and the Markdown of a long file with up to three threads, which takes more memory; `--jobs 1` keeps it to one.
 
 <!-- numbers: chart -->
 ![Time and peak memory to turn 364 pages into Markdown: pdfblood 0.21 s and 35 MB; opendataloader 7.8 s and 715 MB; MarkItDown 15 s and 189 MB; PyMuPDF4LLM 51 s and 431 MB](https://raw.githubusercontent.com/ohernandezdev/pdfblood/main/docs/speed.svg)

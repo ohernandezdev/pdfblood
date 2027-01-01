@@ -66,37 +66,25 @@ def share(value: float, unit: str) -> str:
     return f"{value} {unit}" if unit else f"{value:.2f}"
 
 
-def times(ratio: float) -> str:
-    """A ratio in words, always rounded down."""
-    whole = int(ratio)
-    return "more than twice" if whole == 2 else f"{whole} times"
-
-
 def others(task: str) -> list[dict]:
     return [r for r in rows(task) if r["engine"] != "pdfblood" and not r["failed"]]
 
 
-def edit_lead() -> str:
-    """How many times faster than the next tool the three edits are, from the least to the most, rounded down."""
-    ratios = sorted(others(t)[0]["seconds"] / one("pdfblood", t)["seconds"] for t in EDIT)
-    least, most = (int(r) if r >= 2 else int(r * 10) / 10 for r in (ratios[0], ratios[-1]))
-    return f"{least} times" if least == most else f"{least} to {most} times"
+def made(name: str) -> tuple[str, int]:
+    """Of a measure of new files: how many came out right, of how many, and how many of the next best tool."""
+    found = next(m for m in QUALITY["making"]["shown"] if m["name"] == name)
+    return f"{found['values']['pdfblood']} of {found['of']}", max(v for engine, v in found["values"].items() if engine != "pdfblood")
 
 
 def top() -> str:
-    """The three points at the top. Time and memory are each held against the best of the others, whichever tool that is."""
+    """The points at the top: what comes out right first, speed and size after it."""
     ours = one("pdfblood", "markdown")
-    fast, light = others("markdown")[0], min(others("markdown"), key=lambda r: r["peak_mb"])
-    tables = QUALITY["measures"][1]["values"]
-    best = [v[0] for name, v in tables.items() if name != "pdfblood"]
-    next_best = share(None if None in best else max(best), "%")
-    took = "about half a second" if 0.45 <= ours["seconds"] <= 0.55 else seconds(ours["seconds"])
+    (edits, next_edits), (forms, next_forms) = made("Edits that came out right"), made("Forms filled and flattened without a fault")
     return "\n".join([
-        f"- **Better.** Every table is exact on {share(tables['pdfblood'][0], '%')} of the business pages; the best other tool that we measured gets {next_best}.",
-        f"- **Faster.** {ours['pages']} pages to Markdown in {took}, {times(fast['seconds'] / ours['seconds'])} as fast as the next one. It reads a long file with up to three threads, which takes more memory; `--jobs 1` keeps it to one. Merges, splits and turns "
-        f"pages {edit_lead()} as fast.",
-        f"- **Lighter.** One binary of {number(program_size())} MB: no Python, no Java, no models. That Markdown takes {number(ours['peak_mb'])} MB of memory; "
-        f"the next lightest takes {number(light['peak_mb'])} MB.",
+        f"- **Right.** {edits} edits and {forms} forms came out right in our tests. The next best tools: {next_edits} and {next_forms}.",
+        "- **Honest.** When something is missing or damaged, it tells you. It does not guess.",
+        f"- **Fast.** {ours['pages']} pages to Markdown in {seconds(ours['seconds'])}.",
+        f"- **One program.** {number(program_size())} MB. No Python, no Java, no browser.",
     ])
 
 
