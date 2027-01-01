@@ -190,6 +190,9 @@ pub struct Redactor {
     cut_on: Vec<u64> = []
     /// Pages on which a word of a text that went stays beside it, drawn more than once.
     doubled_on: Vec<u64> = []
+    /// The numbers of the page at hand that the ends of lines cut, and where a part of one is left: the page, and the boxes of its letters.
+    cut_numbers: Vec<CutNumber> = []
+    broken: Vec<(u64, Vec<Box4>)> = []
     /// Pages with letters so far out that their places are no longer told from each other.
     endless_on: Vec<u64> = []
     /// The same for amounts.
@@ -887,7 +890,7 @@ const MOST_LAID: u64 = 2000
 /// So many patterns in patterns are cut on one page.
 const MOST_INNER_CUTS: u64 = 1000
 /// So many pieces of areas are laid on one pattern; where there are more it is not cut.
-const MOST_AREAS: u64 = 20_000
+const MOST_AREAS: u64 = 100_000
 /// Further out tiles are not told from each other.
 const MOST_TILE_PLACE: f64 = 1000000000000.0
 
@@ -915,6 +918,10 @@ pub fn Redactor.pattern_name(mut r: Redactor, mut doc: Document, mut store: Font
         } else if r.seen.len() == 0 || meets_any(given, r.parts_seen(object, s.page.geometry)) {
             r.gave_up = true
             drawn = true
+            if given.len() > MOST_AREAS / 8 {
+                // what is painted with it goes whole, for no other reason than that there are so many
+                note_page(mut r.crowded_on, r.page)
+            }
         }
     }
     // one page can use the same pattern under the same areas thousands of times
@@ -1637,6 +1644,16 @@ pub fn Redactor.search(mut r: Redactor, mut s: Scene, mut doc: Document, store: 
     let told: Vec<u32> = []
     let out = r.wanted.on_readings(s.page, orders, spans, readings, mut told)
     take_hanging(s.page, orders, mut out)
+    if place != 0 {
+        r.cut_numbers = r.wanted.numbers_cut_by_lines(s.page, orders)
+        for one in r.cut_numbers {
+            if one.sure && is_in_one_cell(s.page, one.chars) {
+                for i in one.chars {
+                    out[i.to_u64()] = if out[i.to_u64()] == 0 { one.text.to_u32() + 1 } else { out[i.to_u64()] }
+                }
+            }
+        }
+    }
     let amount = false
     let named = false
     if r.dry && r.wanted.short_cuts(s.page, orders, out, mut amount, mut named) > 0 {

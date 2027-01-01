@@ -1,0 +1,218 @@
+// Numbers and days that the end of a line cuts, as in a narrow cell: `11/27/19` and `68` below it. Letter by letter the end of one row of a table and the beginning of
+// the next read the same, so where the parts stand decides: in one cell it goes, and anywhere else it stays and is told.
+namespace pdfblood
+
+/// How many figures a number has to have so that hardly one of so many texts is met by chance in two rows of a table.
+pub fn figures_for(texts: u64) -> u64 {
+    if texts <= 100 { 7 } else if texts <= 1000 { 8 } else { 9 }
+}
+
+/// A number of the texts that the ends of lines cut, as `is_cut_by_lines` tells it with the fewest figures: which text, its characters on the page, and whether
+/// it has enough figures among so many texts.
+pub struct CutNumber {
+    text: u64
+    chars: Vec<u32>
+    sure: bool
+}
+
+/// The fewest figures of a number that is told when two lines make it.
+const TOLD_CUT: u64 = 6
+
+/// The numbers of the texts that the ends of lines cut on a page, whether they were taken or not.
+@inline(never)
+pub fn Wanted.numbers_cut_by_lines(w: Wanted, page: PageContent, orders: PageOrders) -> Vec<CutNumber> {
+    let out: Vec<CutNumber> = []
+    if !(for t in w.texts { if t.ways.len() > 0 && t.letters.len() >= TOLD_CUT { break true } } else { false }) {
+        return out
+    }
+    let l = TextLetters {}
+    for which in 0..std.num.min(orders.lists.len(), 3) {
+        orders.letters_of(page, which, mut l)
+        let n = l.codes.len()
+        for k in 1..n {
+            if l.signs_at(k) & SIGN_LINE == 0 || !is_figure(l.codes[k]) || !is_figure(l.codes[k - 1]) {
+                continue
+            }
+            let from = k - 1
+            // `November 27, 19` is before the end of the line too
+            while from > 0 && k - from < 24 && l.signs_at(from) & SIGN_LINE == 0 {
+                from -= 1
+            }
+            for i in from..k {
+                if i + 3 > n {
+                    break
+                }
+                let .Some(list) = w.starts.get_view(beginning(l.codes.view_of(), i, 3)) else { continue }
+                for index in list {
+                    let t = w.texts[index.to_u64()]
+                    let to = i + t.letters.len()
+                    if t.ways.len() == 0 || to <= k || to > n || !same_figures(l.codes, i, t.letters) || !l.is_cut_by_lines(i, to, t.ways, TOLD_CUT) {
+                        continue
+                    }
+                    if t.code > 0 && l.signs_at(i + t.code) & SIGN_LINE != 0 {
+                        // the code of a country on a line by itself can be the number of a row, and the telephone goes without it
+                        continue
+                    }
+                    // with the signs between its figures
+                    let chars: Vec<u32> = []
+                    for o in l.owners[i].to_u64()..l.owners[to - 1].to_u64() + 1 {
+                        let c = orders.lists[which][o]
+                        if c < MARK_PIECE && !is_blank(char_text(page, c.to_u64())) {
+                            chars.push(c)
+                        }
+                    }
+                    if !(for c in out { if c.text == index.to_u64() && c.chars == chars { break true } } else { false }) && out.len() < 1000 {
+                        out.push(CutNumber { text: index.to_u64(), chars, sure: l.is_cut_by_lines(i, to, t.ways, figures_for(w.texts.len())) })
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether the ends of lines cut a number that stands there else sign for sign as in one of its writings, as in a narrow cell: `11/27/19` and `68` below it. Two
+/// numbers in the rows of a table can make one by chance: it has to have two signs of its own or at least so many figures.
+@inline(never)
+pub fn TextLetters.is_cut_by_lines(l: TextLetters, i: u64, to: u64, ways: Vec<Vec<u16>>, least: u64) -> bool {
+    if !l.is_clean_at(i) || !l.is_clean_at(to) || l.is_touched(i) || l.is_touched(to) {
+        return false
+    }
+    for way in ways {
+        if way.len() != to - i {
+            continue
+        }
+        let cuts: u64 = 0
+        let signs: u64 = 0
+        let same = for k in 1..way.len() {
+            let m = l.signs_at(i + k)
+            let own = way[k] & NUMBER_SIGNS
+            signs += if own != 0 { 1 } else { 0 }
+            if m & NUMBER_SIGNS != own {
+                break false
+            }
+            if m & SIGN_LINE != 0 {
+                cuts += if own == 0 && way[k] & SIGN_APART == 0 { 1 } else { 0 }
+            } else if (way[k] & SIGN_APART == 0) != l.is_near(i + k) {
+                break false
+            }
+        } else {
+            true
+        }
+        if same && cuts > 0 && (signs >= 2 || to - i >= least) {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether the parts of a number lie over each other in one narrow cell: each alone in its line there, no rule between them, not both with other cells beside them,
+/// and no column of numbers around.
+@inline(never)
+pub fn is_in_one_cell(page: PageContent, chars: Vec<u32>) -> bool {
+    let parts: Vec<Box4> = []
+    let bases: Vec<f64> = []
+    let size: f64 = 0.0
+    for i in chars {
+        let c = page.chars[i.to_u64()]
+        if c.direction != 0 || c.size <= 0.0 || size > 0.0 && std.f64.abs(c.size - size) > 0.2 * size {
+            return false
+        }
+        size = std.f64.max(size, c.size)
+        let box = Box4 { x0: c.x0, y0: c.top, x1: c.x1, y1: c.bottom }
+        let n = parts.len()
+        if n > 0 && std.f64.abs(c.base - bases[n - 1]) <= 0.4 * size {
+            parts[n - 1] = union_of(parts[n - 1], box)
+        } else {
+            parts.push(box)
+            bases.push(c.base)
+        }
+    }
+    let n = parts.len()
+    if n < 2 {
+        return false
+    }
+    // the cell, as far as the parts tell it
+    let cell = parts[0]
+    for p in parts {
+        cell = union_of(cell, p)
+    }
+    for k in 1..n {
+        let (a, b) = (parts[k - 1], parts[k])
+        let down = bases[k] - bases[k - 1]
+        let both = std.f64.min(a.x1, b.x1) - std.f64.max(a.x0, b.x0)
+        if !(down > 0.6 * size && down < 2.2 * size) || both < 0.6 * std.f64.min(a.x1 - a.x0, b.x1 - b.x0) {
+            return false
+        }
+        // they begin, end or have their middle at one place
+        if std.f64.abs(a.x0 - b.x0) > 0.5 * size && std.f64.abs(a.x1 - b.x1) > 0.5 * size && std.f64.abs(a.x0 + a.x1 - b.x0 - b.x1) > size {
+            return false
+        }
+        if has_level_edge(page, std.f64.max(a.x0, b.x0), std.f64.min(a.x1, b.x1), (a.y0 + a.y1) * 0.5, (b.y0 + b.y1) * 0.5) {
+            return false
+        }
+    }
+    // what stands in the same lines: close by it is of the same text, and further away in another cell
+    let beside: Vec<bool> = Vec.filled(n, false)
+    // and the nearest lines above and below
+    let (above, below) = (0.0 - 2.2 * size, 2.2 * size)
+    for i in 0..page.chars.len() {
+        let c = page.chars[i]
+        if is_blank(char_text(page, i)) || chars.contains(i.to_u32()) {
+            continue
+        }
+        for k in 0..n {
+            if std.f64.abs(c.base - bases[k]) <= 0.4 * size {
+                if c.x1 > parts[k].x0 - 1.5 * size && c.x0 < parts[k].x1 + 1.5 * size {
+                    return false
+                }
+                beside[k] = true
+            }
+        }
+        if c.x1 > cell.x0 && c.x0 < cell.x1 {
+            let up = c.base - bases[0]
+            let down = c.base - bases[n - 1]
+            above = if up < -0.4 * size && up > above { up } else { above }
+            below = if down > 0.4 * size && down < below { down } else { below }
+        }
+    }
+    let rows: u64 = 0
+    for b in beside {
+        rows += if b { 1 } else { 0 }
+    }
+    // the first line of a row with other cells, and alone below it what found no room there
+    if rows > 1 || rows == 1 && !beside[0] {
+        return false
+    }
+    !is_line_of_figures(page, cell, bases[0] + above, 0.3 * size) && !is_line_of_figures(page, cell, bases[n - 1] + below, 0.3 * size)
+}
+
+/// Whether what stands in a line over the width of a cell has figures and no letter: a column of numbers. Nothing is none.
+priv fn is_line_of_figures(page: PageContent, cell: Box4, base: f64, slack: f64) -> bool {
+    let figures = false
+    for i in 0..page.chars.len() {
+        let c = page.chars[i]
+        if std.f64.abs(c.base - base) > slack || c.x1 <= cell.x0 || c.x0 >= cell.x1 {
+            continue
+        }
+        let text = char_text(page, i)
+        if text.len() > 0 && (text[0] >= 128 || is_letter(text[0])) {
+            return false
+        }
+        figures = figures || text.len() == 1 && text[0] >= '0' && text[0] <= '9'
+    }
+    figures
+}
+
+/// Whether a rule, or the side of a box, is drawn between two heights over most of a width.
+priv fn has_level_edge(page: PageContent, x0: f64, x1: f64, from: f64, to: f64) -> bool {
+    for s in page.shapes {
+        if std.f64.min(s.x1, x1) - std.f64.max(s.x0, x0) < 0.6 * (x1 - x0) || s.kind == SHAPE_CURVE && s.bottom - s.top > 3.0 {
+            continue
+        }
+        if s.top > from && s.top < to || s.bottom > from && s.bottom < to {
+            return true
+        }
+    }
+    false
+}

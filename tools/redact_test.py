@@ -1911,7 +1911,10 @@ def test_boxes():
             r = run("redact", "box.pdf", "-o", "box.out.pdf", "--force", "--text", given)
             left = re.sub(r"\D", "", run("text", "box.out.pdf").stdout.decode())
             check(f"boxes: {given}, {how}", r.returncode == 6 or r.returncode == 0 and not left, (r.returncode, left, r.stderr[-200:]))
-            if given not in ("219-09-9999", "555-010-0142", "44172209", "4-15-13"):
+            if how == "a year cut by a line" and given.endswith("1961"):
+                # the end of a row and the number of the next read the same
+                check(f"boxes: {given}, {how}, it is told and stays", r.returncode == 6 and left, (r.returncode, left, r.stderr[-200:]))
+            elif given not in ("219-09-9999", "555-010-0142", "44172209", "4-15-13"):
                 check(f"boxes: {given}, {how}, it goes", r.returncode == 0 and not left, (r.returncode, left, r.stderr[-200:]))
     for given, shown in (("03/14/1961", "031461"), ("03/14/1961", "14031961"), ("March 14, 1961", "03141961")):
         page_doc(at("Date of birth", 72, 740) + draw["boxes"](shown)).write("box.pdf")
@@ -3775,30 +3778,68 @@ def test_ink_of_a_scan():
 
 
 def test_cut_by_lines():
-    """A value that stands whole in one place and is cut by the ends of lines in another, in a narrow cell, goes there too; the numbers of two rows do not make one by chance."""
-    page = lambda head, value, parts, beside=(): page_doc(lines_of([(60, 760, f"{head}: {value}"), (60, 740, f"Patient name: {A[0]}"), (60, 620, "Seen on the ward"), *((60, 607 - 13 * k, p) for k, p in enumerate(parts)), (60, 607 - 13 * len(parts), "by the nurse"), *((200, 620 - 13 * k, p) for k, p in enumerate(beside))]))  # noqa: E731
+    """A number that stands whole in one place and is cut by the ends of lines in another goes there too where its parts lie over each other in one cell; anywhere else they can be two rows: they stay and are told."""
+    def page(head, value, parts, more=(), shapes="", at=60, step=13, last="by the nurse"):
+        rows = [(at, 607 - step * k, p) for k, p in enumerate(parts)]
+        return page_doc(shapes + lines_of([(60, 760, f"{head}: {value}"), (60, 740, f"Patient name: {A[0]}"), (60, 620, "Seen on the ward"), *rows, (60, 607 - step * len(parts), last), *more]))
+
+    def stays(parts):
+        left = run("text", "cut.out.pdf").stdout.decode().split()
+        return [w for p in parts for w in p.split() if w in left]
+
     cases = [("Date of birth", "11/27/1968", ("11/27/19", "68")), ("Date of birth", "11/27/1968", ("11/2", "7/1968")), ("Date of birth", "11/27/1968", ("11/2", "7/1", "968")), ("Date of birth", "3/4/1961", ("3/4/19", "61")), ("Date of birth", "1968-11-27", ("1968-1", "1-27")),
-             ("Date of birth", "November 27, 1968", ("Novembe", "r 2", "7, 1968")), ("SSN", A[1], (A[1][:8], A[1][8:])), ("Account number", "44171234", ("4417", "1234")), ("Account number", "44171234", ("44", "171", "234")), ("MRN", "00482913", ("004", "82913")), ("Medical record number", "4829137", ("48", "29137")),
-             ("Account number", "4417 1234 5678 9113", ("4417 12", "34 5678", "9113"))]
+             ("SSN", A[1], (A[1][:8], A[1][8:])), ("Account number", "44171234", ("4417", "1234")), ("Account number", "44171234", ("44", "171", "234")), ("MRN", "00482913", ("004", "82913")), ("Medical record number", "4829137", ("48", "29137")),
+             ("Account number", "44171234", ("4", "4171234")), ("SSN", A[1], (A[1][:1], A[1][1:])), ("Date of birth", "11/27/1968", ("1", "1/27/1968")), ("Date of birth", "1968-11-27", ("1", "968-11-27"))]
     for head, value, parts in cases:
-        for beside in ((), ("the other ward", "opens late", "and closes", "on holidays", "at noon")):
-            page(head, value, parts, beside).write("cut.pdf")
-            for way in (["--profile", "hipaa"], ["--text", value]):
-                title = f"cut by lines: {' / '.join(parts)}{' beside a column' if beside else ''} {way[0]}"
-                redact(title, "cut.pdf", "cut.out.pdf", *way)
-                left = run("text", "cut.out.pdf").stdout.decode().split()
-                check(f"{title}: no part of it left", not any(w in left for p in parts for w in p.split()), left)
+        for way in (["--profile", "hipaa"], ["--text", value]):
+            title = f"cut by lines: {' / '.join(parts)} {way[0]}"
+            page(head, value, parts).write("cut.pdf")
+            redact(title, "cut.pdf", "cut.out.pdf", *way)
+            check(f"{title}: no part of it left", not stays(parts), stays(parts))
+            # the first line of a row with other cells, and below it what found no room
+            page(head, value, parts, [(300, 607, "the other ward")]).write("cut.pdf")
+            redact(f"{title}, the first line of a row", "cut.pdf", "cut.out.pdf", *way)
+            check(f"{title}, the first line of a row: no part of it left", not stays(parts), stays(parts))
+    # the name of a month is no number of a row, wherever the line ends in it
+    for parts in (("Novem", "ber 27, 1968"), ("No", "ve", "mber 27, 1968"), ("November 27, 19", "68")):
+        page("Date of birth", "November 27, 1968", parts).write("cut.pdf")
+        for way in (["--profile", "hipaa"], ["--text", "November 27, 1968"]):
+            # between two figures it can be one, and with the name of a month nobody looks where the parts stand
+            told = parts[1] == "68" and way[0] == "--text"
+            redact(f"cut by lines: {' / '.join(parts)} {way[0]}", "cut.pdf", "cut.out.pdf", *way, status=6 if told else 0)
+            check(f"cut by lines: {' / '.join(parts)} {way[0]}: no part of it left", told or not stays(parts), stays(parts))
+    # two rows, or what can be: cells beside both, a rule between them, a column of figures, the end of one line and the beginning of the next, and words beside the lower one
+    rows = {"cells beside both": dict(more=[(300, 607, "North"), (300, 594, "South")]), "a rule between": dict(shapes="0.5 w 50 604 m 400 604 l S "), "boxes around them": dict(shapes="0.5 w 50 604 100 14 re 50 590 100 14 re S "),
+            "a column of figures": dict(last="22.5", more=[(60, 568, "31")]), "far apart": dict(step=40), "words behind": dict(more=[(90, 594, "beats a minute")])}
+    for value, parts, head in (("11/27/1968", ("11/27/19", "68"), "Date of birth"), ("44171234", ("4417", "1234"), "Account number")):
+        for name, how in rows.items():
+            # `pii` itself calls the two halves of an account a value that it found elsewhere
+            for way in (["--profile", "hipaa"], ["--text", value])[head[0] == "A":]:
+                title = f"cut by lines: {' / '.join(parts)} {way[0]}, {name}"
+                page(head, value, parts, **how).write("cut.pdf")
+                redact(title, "cut.pdf", "cut.out.pdf", *way, status=6)
+                check(f"{title}: the lower part stays", parts[1] in stays(parts), run("text", "cut.out.pdf").stdout)
+        page_doc(lines_of([(60, 760, f"{head}: {value}"), (60, 740, f"Patient name: {A[0]}"), (60, 620, "62"), (120, 620, "came to the ward on"), (440, 620, parts[0]), (60, 607, parts[1]), (120, 607, "came to the ward on"), (440, 607, "2/3/20")])).write("cut.pdf")
+        for way in (["--profile", "hipaa"], ["--text", value])[head[0] == "A":]:
+            redact(f"cut by lines: the number of the next row {parts[1]} {way[0]}", "cut.pdf", "cut.out.pdf", *way, status=6)
+            check(f"cut by lines: the number of the next row {parts[1]} {way[0]} stays", parts[1] in stays(parts), run("text", "cut.out.pdf").stdout)
     # rows of others: another sign, a part of a longer number, the sign of the list missing, and a number that is too short
     for value, parts in (("11/27/1968", ("11-27-19", "68")), ("44171234", ("94417", "1234")), ("44171234", ("4417", "12345")), ("44-17-22", ("44", "17", "22")), ("441712", ("441", "712"))):
         page("Number", "none", parts).write("cut.pdf")
         r = run("redact", "cut.pdf", "-o", "cut.out.pdf", "--force", "--text", value)
-        left = run("text", "cut.out.pdf").stdout.decode().split()
-        check(f"cut by lines: {value} is not {' / '.join(parts)}", all(p in left for p in parts), (r.returncode, left))
+        check(f"cut by lines: {value} is not {' / '.join(parts)}", len(stays(parts)) == len(parts), (r.returncode, stays(parts)))
+    page("Account number", "441712", ("441", "712")).write("cut.pdf")
+    r = redact("cut by lines: six figures that were found", "cut.pdf", "cut.out.pdf", "--profile", "hipaa", status=6)
+    places = [e for e in json.loads(r.stdout)["look"] if e["why"] == "cut"]
+    check("cut by lines: six figures that were found: told with the place", len(places) == 1 and places[0]["page"] == 1 and len(places[0]["boxes"]) == 6, places)
+    # the number of a row over a telephone is not its code
+    page("Phone", "+1 212 555 0142", ("1", "212 555 0142")).write("cut.pdf")
+    redact("cut by lines: the number of a row over a telephone", "cut.pdf", "cut.out.pdf", "--text", "+1 212 555 0142")
     # in a long list two rows make one of its numbers by chance
     page("Number", "none", ("4417", "1234")).write("cut.pdf")
     (WORK / "cut.txt").write_text("44171234\n" + "".join(f"{70000000 + 7919 * k}\n" for k in range(1200)))
     r = run("redact", "cut.pdf", "-o", "cut.out.pdf", "--force", "--text-file", WORK / "cut.txt")
-    check("cut by lines: in a long list a short number is told and stays", r.returncode == 6 and "4417" in run("text", "cut.out.pdf").stdout.decode().split(), (r.returncode, r.stderr[-300:]))
+    check("cut by lines: in a long list a short number is told and stays", r.returncode == 6 and "4417" in stays(("4417",)), (r.returncode, r.stderr[-300:]))
 
 
 def test_far_places():
@@ -3937,6 +3978,11 @@ def test_far_places():
     m.add("pat", "<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 612 792]/XStep 612/YStep 792/Resources<</Font<</H {helv}>>>>>>", words.encode()).write("far.pdf")
     redact("far places: 900 areas", "far.pdf", "far.out.pdf", *(w for k in range(900) for w in ("--area", f"1:{300 + k % 30 * 9},{k // 30 * 12 + 14},{307 + k % 30 * 9},{k // 30 * 12 + 17}")))
     check("far places: 900 areas: the words beside them stay", bytes_of("far.out.pdf").count(b"nobody asked for") >= 120)
+    # letters that are painted with such a pattern, all over the page
+    m = page_doc("/Pattern cs /P scn " + "".join(f"BT /H 20 Tf {30 + k % 22 * 26} {760 - k // 22 * 46} Td (X) Tj ET " for k in range(352)), resources="/Pattern<</P {pat}>>")
+    m.add("pat", "<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 612 792]/XStep 612/YStep 792/Resources<</Font<</H {helv}>>>>>>", words.encode()).write("far.pdf")
+    redact("far places: letters with a pattern under 100 areas", "far.pdf", "far.out.pdf", *(w for k in range(100) for w in ("--area", f"1:{300 + k % 10 * 20},{k // 10 * 24 + 14},{307 + k % 10 * 20},{k // 10 * 24 + 17}")))
+    check("far places: letters with a pattern under 100 areas: the words beside them stay", bytes_of("far.out.pdf").count(b"nobody asked for") >= 120)
     many = 1100
     m = page_doc("/Pattern cs /P scn 0 0 612 792 re f ", resources="/Pattern<</P {outer}>>")
     m.add("outer", "<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 612 792]/XStep 612/YStep 792/Resources<</Pattern<<" + "".join(f"/I{k} {{i{k}}}" for k in range(many)) + ">>>>>>", ("/Pattern cs " + "".join(f"/I{k} scn {k % 40 * 15} {k // 40 * 28} 14 27 re f " for k in range(many))).encode())
@@ -4606,7 +4652,8 @@ def test_numbers_of_others_at_the_end():
         redact(f"numbers of others: {given!r}, five figures", "one.pdf", "one.out.pdf", "--text", given, status=6)
         check(f"numbers of others: {given!r}, five figures: text", "63481" in run("text", "one.out.pdf").stdout.decode())
         paper([(72, 700, 11, "Number 63481"), (72, 686, 11, "23 more")])
-        redact(f"numbers of others: {given!r}, the rest below", "one.pdf", "one.out.pdf", "--text", given)
+        # the beginning goes as a number that is cut, and what may be its end stays and is told
+        redact(f"numbers of others: {given!r}, the rest below", "one.pdf", "one.out.pdf", "--text", given, status=6)
         check(f"numbers of others: {given!r}, the rest below: text", "63481" not in run("text", "one.out.pdf").stdout.decode())
     page_doc("q 71 697 32 14 re W n BT /H 11 Tf 72 700 Td (6348123) Tj ET Q").write("one.pdf")
     redact("numbers of others: cut by a clip", "one.pdf", "one.out.pdf", "--text", "6348123")

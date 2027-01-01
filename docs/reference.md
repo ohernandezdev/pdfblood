@@ -1046,7 +1046,7 @@ So a warning that a width stands in the file can be trusted, and that there is n
 | `file`, `unlocked` | the file is damaged, or was encrypted; the new one has no password |
 | `file_name` | the name of the new file says what was removed |
 | `other` | what has no word of its own yet: the sentence says it |
-| `cut`, `cut_amount` | a removed text stands cut off, or an amount or a number can go on |
+| `cut`, `cut_amount` | a removed text stands cut off, or an amount or a number can go on; a part of a number is left that the end of a line cuts |
 | `letters_unknown`, `signs_unknown` | letters or signs of which the file does not say what they are |
 | `unread`, `limit` | content that could not be read; a search that reached its limit |
 | `picture`, `picture_kept`, `picture_unseen` | a page that is only a picture; a picture that stayed whole; pictures from which hidden parts could not be taken |
