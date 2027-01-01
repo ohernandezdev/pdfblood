@@ -992,7 +992,9 @@ def main():
             seen = painted(body)
             check(f"on top: {name}", seen and seen[-1] == top, seen)
         # thousands of contexts, one in the other, take no more room than as many beside each other
-        r = subprocess.run(["sh", "-c", 'ulimit -v 400000; exec "$0" "$@"', str(args.binary), "from-html", "-", "-o", str(folder / "o.pdf"), "--force"], input=("<title>T</title><i style='position:absolute;inset:0'></i>" + "<span style='position:relative;z-index:1'>x " * 12000).encode(), capture_output=True)
+        # Windows has neither sh nor such a limit: there it only has to end well
+        limited = [] if sys.platform == "win32" else ["sh", "-c", 'ulimit -v 400000; exec "$0" "$@"']
+        r = subprocess.run([*limited, str(args.binary), "from-html", "-", "-o", str(folder / "o.pdf"), "--force"], input=("<title>T</title><i style='position:absolute;inset:0'></i>" + "<span style='position:relative;z-index:1'>x " * 12000).encode(), capture_output=True)
         check("on top: 12,000 contexts, one in the other", r.returncode in (0, 6) and (folder / "o.pdf").stat().st_size > 1000, (r.returncode, r.stderr[-200:]))
         # a box out of the flow in an inline element: cut off by what is around that, and placed from where the element begins, also when that goes on in the next line
         for name, body, clips in (
