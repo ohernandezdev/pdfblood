@@ -441,8 +441,9 @@ Everything else is in the [reference](docs/reference.md), and what happens with 
 
 ## Build it yourself
 
-You need git, curl and Clang 16 or later (`sudo apt install git curl clang`, or `xcode-select --install` on macOS). The rest
-is the [Blood](https://github.com/anomalyco/blood) compiler, which goes in `~/.blood`:
+You need git, curl and Clang 16 or later (`sudo apt install git curl clang`, or `xcode-select --install` on macOS); on Linux
+arm64 Clang 18 or later, on macOS Apple Clang 17 or later. The rest is the [Blood](https://github.com/anomalyco/blood)
+compiler, which goes in `~/.blood`:
 
 ```sh
 git clone https://github.com/ohernandezdev/pdfblood
