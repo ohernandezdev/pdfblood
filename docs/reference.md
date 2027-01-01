@@ -106,7 +106,7 @@ pdfblood compress FILE... -o OUT|DIR [--for screen|print|archive] [--max-size SI
 pdfblood encrypt  FILE... -o OUT|DIR [--password-file FILE] [--owner-password-file FILE] [--allow LIST] [--break-signatures] [--force] [--json]
 pdfblood decrypt  FILE... -o OUT|DIR [--password-file FILE] [--break-signatures] [--force] [--json]
 pdfblood tag      FILE [--json]
-pdfblood tag      FILE... -o OUT|DIR [--alt N=TEXT]... [--answers DATA.json] [--title TEXT] [--lang LANGUAGE] [--replace] [--break-signatures] [--password-file FILE] [--force] [--json]
+pdfblood tag      FILE... -o OUT|DIR [--alt N=TEXT]... [--answers DATA.json] [--title TEXT] [--lang LANGUAGE] [--draft FILE] [--replace] [--break-signatures] [--password-file FILE] [--force] [--json]
 pdfblood from-html FILE.html -o OUT.pdf [--paper SIZE] [--landscape] [--margin LENGTHS] [--scale N] [--header FILE] [--footer FILE] [--base DIR] [--allow DIR]... [--tagged] [--pdf-ua] [--pdf-a 2b|2u|2a|3b|3u|3a] [--invoice FILE.xml] [--attach FILE [--attach-name NAME] [--attach-type TYPE] [--attach-relation WORD]]... [--force] [--json]
 pdfblood completions bash|zsh|fish|powershell
 pdfblood --licenses | --version | --help
@@ -1274,6 +1274,7 @@ pdfblood tag report.pdf -o tagged.pdf                          # puts the tags i
 pdfblood tag report.pdf -o tagged.pdf --title 'Report 2026' --lang en --alt 1='Sales by month, rising from 3 to 9 million' --alt 2=
 pdfblood tag report.pdf --json > open.json                     # fill in an "answer" for each entry of "open", then
 pdfblood tag report.pdf -o tagged.pdf --answers open.json
+pdfblood tag report.pdf -o tagged.pdf --draft look.pdf         # to look.pdf while a person has to look at it first
 ```
 
 **What it is not.** It puts in a structure, so that a screen reader finds headings, lists, tables and the order. It does not make a PDF accessible, and status 0 does not say so.
@@ -1285,7 +1286,8 @@ pdfblood tag report.pdf -o tagged.pdf --answers open.json
 - Arabic, Hebrew and Persian are not ready. A file that is written from right to left by a twentieth or more is refused: with the letters in their order Edge reads Arabic right and Acrobat parts its words, with them as they were drawn it is
   the other way round, and nobody has listened to Hebrew. Where there is less of it, that is told.
 
-The libraries for Python and Node.js have no function for it yet; the program and the module that they bring along know the command.
+**The libraries** for [Node.js](node.md#tags-for-screen-readers) and [Python](python.md#tags-for-screen-readers) have it as `tag`, in browsers and Workers too. They differ on purpose: the command writes the file with an open question or a doubt and gives 6, and they give no file then, but
+a `NeedsReviewError`. **A file that only a checker refuses they give back**, where the command gives 6: it does not pass PDF/UA, and `checker` is `refused`.
 
 Puts a structure into a PDF that has none, for screen readers and other programs: headings with their levels, paragraphs, lists, tables with their head cells, links,
 figures, fields of forms, and the order in which all of it is read. The numbers of the pages, lines and grounds are marked as decoration, and a running head from the second time on. It finds
@@ -1320,7 +1322,8 @@ that is there for the line only, with a soft hyphen as `ActualText`; one that be
 | `note` | a note, a stamp or another annotation has no words. One that is hidden is not asked for; one that only paper shows is |
 
 `--alt N=TEXT` answers number N. `--answers` takes what `--json` printed, with an `answer` in the entries of `open`, or a shorter file with the `input_sum` of it:
-`{"input_sum": "...", "title": "...", "lang": "en", "alt": {"1": "...", "2": ""}}`. The numbers of a file stay the same whatever is answered. An option goes before the file.
+`{"input_sum": "...", "title": "...", "lang": "en", "alt": {"1": "...", "2": ""}}`. The numbers of a file stay the same whatever is answered. `"input_sum": null` says that you know which file they are for, as with `--alt`. `-` is standard input, also beside a
+file that comes from there: then `--stdin-bytes` has the length of the answers and that of the file. An option goes before the file.
 
 **Doubts can be accepted.** A person who has looked at them, or listened, adds `"accept": ["borders"]` to the file with answers, with the kinds of `doubts` that are fine as they are: these no longer make the status 6. They are still told.
 
@@ -1346,12 +1349,30 @@ line in bold is a heading. `--json` gives one object, or with several files `{"f
 | `texts_lost` | with `--replace`: how many texts that the file said in the place of others have no place any more |
 | `descriptions_kept`, `descriptions_lost` | with `--replace`: how many of the descriptions that the file had are at their pictures again, and how many have none any more |
 | `checker` | `passes`, `open` (it passes once the questions are answered), `refused`, or `unread`: a checker may let it pass, but some of its text cannot be read out |
-| `look_at` | what a person has to look at |
+| `look_at` | what a person has to look at, as sentences |
+| `needs_review` | `true` while a question is open, a doubt is not accepted, an answer was not taken, or something is missing. What only a checker refuses is no reason: nobody can answer that |
+| `look` | all this once more for programs, one entry for each place, those with the `kind` `error` first: they make `needs_review`. See below |
 | `accepted` | those of the `doubts` that the answers accept |
-| `doubts` | where pdfblood is not certain, one word for each kind: `signs` (drawn in a line of text and not written), `cut` (a clip shows a part of some text or nothing, and all of it is heard), `raised` (figures that stand high or low behind others, so that 10² is heard as 102), `right_to_left`, `table` (lines in the columns of a table are not in it), `fields` (described by the words beside them), `heads` (a table without), `merged` (cells), `rows` (a table read row by row), `joined` (text that cannot be parted from other), `place` (text read last, or behind a table that goes on over pages and not before it), `order`, `words` (the file itself has blanks inside words, none between two in one string, or their letters from the end), `borders`, `numbers` (a line left out with the number of the page), `unread` (letters that nobody can tell), `shapes` |
+| `doubts` | where pdfblood is not certain, one word for each kind: `signs` (drawn in a line of text and not written), `cut` (a clip shows a part of some text or nothing, and all of it is heard), `raised` (figures that stand high or low behind others, so that 10² is heard as 102), `right_to_left`, `table` (lines in the columns of a table are not in it), `fields` (described by the words beside them), `heads` (a table without), `merged` (cells), `rows` (a table read row by row), `joined` (text that cannot be parted from other), `place` (text read last, or behind a table that goes on over pages and not before it), `order`, `words` (the file itself has blanks inside words, none between two in one string, or their letters from the end), `borders`, `numbers` (a line left out with the number of the page), `unread` (letters that nobody can tell), `shapes`, `lost` (descriptions of old tags that belong to nothing any more) |
 
 The exit status is 6 while something is open or refused, and also when pdfblood is not certain: a field took the words beside it, a table has no heads or has merged cells, plain shapes or words with the number of a page were left out, the order of a page can be wrong, words can be heard in another way than they are read or run together, some text had
-no place, an answer was not taken, or a description was lost. The file is written all the same.
+no place, an answer was not taken, or a description was lost. The file is written all the same, to `-o`.
+
+**`--draft FILE`** is where the new file goes while `needs_review` is `true`; then nothing is made at `-o`, and an older file there stays. `-` is standard output, with the report of `--json` on standard error. The report has `"draft": true`,
+and its `output` is that place. A file that only a checker refuses goes to `-o` all the same, with the status 6: look at `checker`.
+
+**Each entry of `look`** has `why`, `kind` (`error`, or `warning` for what is good to know), `page` (`null` for the whole file), `in` (`page`, `field`, `note` or `file`) and `text`. Some have `number`, by which it is answered, `boxes` and `count`.
+`name`, `suggestion` and `quotes` are the only ones with words of the file. `why` is one of these:
+
+| `why` | What `tag` asks or is not certain of |
+|---|---|
+| `title`, `language`, `picture`, `drawing`, `field`, `note` | an open question, as in `open`, where the language is `lang` |
+| `signs`, `cut`, `raised`, `right_to_left`, `table`, `fields`, `heads`, `merged`, `rows`, `joined`, `place`, `order`, `words`, `borders`, `numbers`, `unread`, `shapes`, `lost` | a doubt, for each of its pages. Those that the answers accept are warnings |
+| `unused` | an answer that was not taken |
+| `untagged` | a page without tags, as not all of it could be read |
+| `wrong` | what is wrong with the tags that the file has already, without `--replace` |
+| `other` | something is missing, as a message says: only in the libraries |
+| `headings`, `reading`, `descriptions`, `kept`, `decoration`, `told_language` | warnings: whether the headings are headings, the order of reading, the words for pictures, descriptions that were kept, pictures that are only decoration, and the language that was told from the words |
 
 **Status 0 does not say that the file is accessible**, nor that the order, the headings, the tables and the words for the pictures are right: no program can tell. It says that nothing is open and that pdfblood has no doubt
 of its own. Pages whose numbers were left out, and running heads that are read once, do not change it. Have somebody listen to the file.

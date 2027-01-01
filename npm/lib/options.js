@@ -1,9 +1,9 @@
 // Whether options are those of a function. A name that nobody knows would otherwise be passed over: with `redact` what it was to take out would go
-// out into the world, and with `encrypt` everybody would have the rights of the owner. So there, and for `compress` and `pii`, a wrong name or a value
+// out into the world, and with `encrypt` everybody would have the rights of the owner. So there, and for `compress`, `pii` and `tag`, a wrong name or a value
 // of the wrong kind ends the call. The other functions go on with a warning, which is to be an error in 0.8. No value stands in a message.
 'use strict'
 
-/** @typedef {'string' | 'text or number' | 'number' | 'boolean' | 'function' | 'signal' | 'path' | 'words' | 'texts' | 'pages' | 'finds' | 'areas'} Kind */
+/** @typedef {'string' | 'text or number' | 'number' | 'boolean' | 'function' | 'signal' | 'path' | 'words' | 'texts' | 'pages' | 'finds' | 'areas' | 'answers'} Kind */
 
 const isObject = (/** @type {any} */ value) => typeof value === 'object' && value !== null
 const isList = (/** @type {any} */ value) => typeof value !== 'string' && typeof value?.[Symbol.iterator] === 'function'
@@ -22,7 +22,8 @@ const KINDS = {
   texts: ['an array of strings', isList],
   pages: ['a page, a list of pages, or such as \'1-3,8\'', (value) => typeof value === 'string' || typeof value === 'number' || isList(value)],
   finds: ['what `pii` gave', (value) => isObject(value) && Array.isArray(value.findings)],
-  areas: ['an array of { page, box }', isList]
+  areas: ['an array of { page, box }', isList],
+  answers: ['an object with a text for each number, such as { 1: \'The harbour\' }', (value) => isObject(value) && (value instanceof Map || !isList(value))]
 }
 
 /** @type {Record<string, Kind>} */
@@ -40,6 +41,10 @@ const OPTIONS = {
   },
   'an area': { page: 'pages', box: 'texts' },
   compress: { ...RUN, ...FILE, for: 'string', maxSize: 'text or number', decrypt: 'boolean', breakSignatures: 'boolean', dryRun: 'boolean' },
+  tag: {
+    ...RUN, ...FILE, lang: 'string', title: 'string', alt: 'answers', accept: 'texts', inputSum: 'string', replace: 'boolean', breakSignatures: 'boolean', dryRun: 'boolean',
+    draft: 'boolean', draftOutput: 'path'
+  },
   encrypt: { ...RUN, ...FILE, ownerPassword: 'string', allow: 'words', breakSignatures: 'boolean' }
 }
 const names = (/** @type {string} */ own, /** @type {Record<string, Kind>[]} */ ...more) => [...Object.keys(Object.assign({}, RUN, ...more)), ...own.split(' ').filter(Boolean)]
@@ -59,7 +64,7 @@ const NAMES = {
   fromHtml: names('paper landscape margin scale header footer tagged pdfUa base allow files fonts', FILE)
 }
 /** What people write who have the command or another library in mind. */
-const MEANT = { list: 'texts', names: 'texts', from: 'finds', force: 'overwrite', path: 'output', file: 'output', out: 'output', review: 'draft' }
+const MEANT = { list: 'texts', names: 'texts', from: 'finds', force: 'overwrite', path: 'output', file: 'output', out: 'output', review: 'draft', language: 'lang', alts: 'alt', descriptions: 'alt', accepted: 'accept', input_sum: 'inputSum' }
 
 const plain = (/** @type {string} */ name) => name.toLowerCase().replace(/[_-]/g, '')
 

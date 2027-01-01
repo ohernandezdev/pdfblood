@@ -137,9 +137,107 @@ priv fn put_line(mut lines: std.bytes.Bytes, text: str) {
     lines.push_str("\n")
 }
 
+/// An entry of `look`: a question, a doubt, or what is good to know. Its text holds nothing from the file: that stands in `name`, `suggestion`
+/// and `quotes`, so that a program can keep it out of its log.
+pub struct TagLook {
+    why: str
+    /// The file is not to be used before a person has looked.
+    first: bool
+    /// From 1; 0 for none.
+    page: u64 = 0
+    inside: str = "file"
+    text: str
+    /// By which it is answered.
+    number: u64 = 0
+    name: str = ""
+    suggestion: str = ""
+    quotes: Vec<str> = []
+    boxes: Vec<Box4> = []
+    count: u64 = 0
+}
+
+/// Notes a doubt for each of its pages, and gives the sentence for people. One that was accepted is only good to know.
+@inline(never)
+priv fn Tagger.doubt(mut g: Tagger, kind: str, pages: Vec<u64>, text: str, quotes: Vec<str>) -> str {
+    let first = !g.answers.accepted.contains(kind)
+    let some: Vec<str> = []
+    for i in 0..std.num.min(quotes.len(), 6) {
+        some.push(quotes[i].clone())
+    }
+    for page in pages {
+        let boxes: Vec<Box4> = []
+        if kind == "signs" {
+            for one in g.signs {
+                if one.0 == page {
+                    boxes.push(one.1)
+                }
+            }
+        }
+        g.looks.push(TagLook { why: kind.clone(), first, page, inside: "page", text: text.clone(), quotes: some.clone(), boxes })
+    }
+    if pages.len() == 0 {
+        g.looks.push(TagLook { why: kind.clone(), first, text: text.clone(), quotes: some })
+    }
+    let where: str = if pages.len() > 0 { "${page_words(pages)}: " } else { "" }
+    if quotes.len() > 0 { "$where$text: ${some_of(quotes)}" } else { "$where$text" }
+}
+
+/// What is good to know in any case.
+@inline(never)
+priv fn Tagger.good_to_know(mut g: Tagger, why: str, text: str) -> str {
+    g.looks.push(TagLook { why: why.clone(), first: false, text: text.clone() })
+    text.clone()
+}
+
+/// Writes them, those that a person has to look at before all else, and whether there are any. `harmed`: what was written lacks something, which is said
+/// beside it.
+@inline(never)
+pub fn put_looks(mut fields: std.bytes.Bytes, looks: Vec<TagLook>, harmed: bool) {
+    fields.push_str(if harmed || looks.any({ one => one.first }) { ",\"needs_review\":true,\"look\":[" } else { ",\"needs_review\":false,\"look\":[" })
+    let sign: str = ""
+    for first in [true, false] {
+        for one in looks {
+            if one.first != first {
+                continue
+            }
+            fields.push_str("$sign{\"why\":\"${one.why}\",\"kind\":\"${if first { "error" } else { "warning" }}\",\"code\":null,\"page\":")
+            sign = ","
+            fields.push_str(if one.page > 0 { "${one.page}" } else { "null" })
+            fields.push_str(",\"in\":\"${one.inside}\"")
+            if one.number > 0 {
+                count_field(mut fields, "number", one.number)
+            }
+            if one.name.len() > 0 {
+                put_text_field(mut fields, ",\"name\":", one.name)
+            }
+            if one.suggestion.len() > 0 {
+                put_text_field(mut fields, ",\"suggestion\":", one.suggestion)
+            }
+            if one.quotes.len() > 0 {
+                put_words(mut fields, "quotes", one.quotes)
+            }
+            if one.boxes.len() > 0 {
+                fields.push_str(",\"boxes\":[")
+                for i in 0..std.num.min(one.boxes.len(), 200) {
+                    fields.push_str(if i > 0 { "," } else { "" })
+                    json_box(mut fields, one.boxes[i])
+                }
+                fields.push_str("]")
+            }
+            let count = std.num.max(one.count, one.boxes.len())
+            if count > 0 {
+                count_field(mut fields, "count", count)
+            }
+            put_text_field(mut fields, ",\"text\":", one.text)
+            fields.push_str("}")
+        }
+    }
+    fields.push_str("]")
+}
+
 /// Fills in what is said about a file that was tagged.
 @inline(never)
-pub fn Tagger.tell(g: Tagger, mut made: Renewed, title: str, title_from: str, lang: str, lang_from: str, passes: bool) {
+pub fn Tagger.tell(mut g: Tagger, mut made: Renewed, title: str, title_from: str, lang: str, lang_from: str, passes: bool) {
     let counts = g.count_tags()
     made.fields.push_str(",\"input_sum\":\"${g.sum}\"")
     put_known(mut made.fields, "title", title, title_from)
@@ -172,6 +270,8 @@ pub fn Tagger.tell(g: Tagger, mut made: Renewed, title: str, title_from: str, la
         }
         made.fields.push_str("}")
         put_line(mut made.lines, "open $where_it_is${a.question()}$more: ${a.option()}")
+        let inside: str = match a.kind { .Title => "file", .Language => "file", .Field => "field", .Note => "note", _ => "page" }
+        g.looks.push(TagLook { why: if a.kind == .Language { "language" } else { a.kind.name() }, first: true, page: a.page, inside, text: a.question(), number: a.number, name: a.name.clone(), suggestion: a.suggestion.clone(), boxes: if a.number > 0 { [a.box] } else { [] } })
     }
     made.fields.push_str("],\"taken\":[")
     for i in 0..g.taken.len() {
@@ -186,6 +286,7 @@ pub fn Tagger.tell(g: Tagger, mut made: Renewed, title: str, title_from: str, la
         put_text_field(mut made.fields, ",\"words\":", a.suggestion)
         made.fields.push_str("}")
         put_line(mut made.lines, "taken ${a.number}, page ${a.page}: the field ${quoted_words(a.name)} is described by the words beside it, ${quoted_words(a.suggestion)}; --alt ${a.number}='...' says something else")
+        g.looks.push(TagLook { why: "fields", first: !g.answers.accepted.contains("fields"), page: a.page, inside: "field", text: "this field is described by the words beside it: whether they are the right ones", number: a.number, name: a.name.clone(), quotes: [a.suggestion.clone()], boxes: [a.box] })
     }
     made.fields.push_str("],\"refused\":[")
     let refused = g.refused.clone()
@@ -260,6 +361,7 @@ pub fn Tagger.tell(g: Tagger, mut made: Renewed, title: str, title_from: str, la
         put_text_field(mut made.fields, ",\"reason\":", "it is for another file")
         made.fields.push_str("}")
         put_line(mut made.lines, "not taken: the ${if one.0 == "lang" { "language" } else if one.0 == "accept" { "doubts accepted" } else { "title" }} ${quoted_words(one.1)}: the answers are for another file")
+        g.looks.push(TagLook { why: "unused", first: true, text: "${if one.0 == "lang" { "the language" } else if one.0 == "accept" { "what is accepted" } else { "the title" }} was not taken: the answers are for another file" })
     }
     for one in g.answers.list {
         if one.used {
@@ -273,25 +375,26 @@ pub fn Tagger.tell(g: Tagger, mut made: Renewed, title: str, title_from: str, la
         put_text_field(mut made.fields, ",\"reason\":", why)
         made.fields.push_str("}")
         put_line(mut made.lines, "not taken: the answer ${one.number}, ${quoted_words(one.words)}: $why")
+        g.looks.push(TagLook { why: "unused", first: true, text: "the answer ${one.number} was not taken: $why", number: one.number })
     }
     let checker: str = if passes { "passes" } else if g.refused.len() > 0 { "refused" } else if g.unread.len() > 0 { "unread" } else { "open" }
     made.fields.push_str("],\"checker\":\"$checker\"")
     let look: Vec<str> = []
     if counts.headings > 0 {
-        look.push("whether each heading is one, and its level")
+        look.push(g.good_to_know("headings", "whether each heading is one, and its level"))
     }
-    look.push("whether the parts of each page are read in a good order")
+    look.push(g.good_to_know("reading", "whether the parts of each page are read in a good order"))
     if counts.figures > 0 && g.asks.len() == 0 {
-        look.push("whether the words of each picture say what it is there for")
+        look.push(g.good_to_know("descriptions", "whether the words of each picture say what it is there for"))
     }
     if g.headless.len() > 0 {
-        look.push("${page_words(g.headless)}: a table has no head cells that could be told")
+        look.push(g.doubt("heads", g.headless.clone(), "a table has no head cells that could be told", []))
     }
     if g.rowed.len() > 0 {
-        look.push("${page_words(g.rowed)}: a table was drawn row by row, each in one go, so its cells cannot be told apart by tags; each row is a paragraph")
+        look.push(g.doubt("rows", g.rowed.clone(), "a table was drawn row by row, each in one go, so its cells cannot be told apart by tags; each row is a paragraph", []))
     }
     if g.joined.len() > 0 {
-        look.push("${page_words(g.joined)}: some text was drawn in one go with text of another part and cannot be parted from it; all of it is where most of it belongs")
+        look.push(g.doubt("joined", g.joined.clone(), "some text was drawn in one go with text of another part and cannot be parted from it; all of it is where most of it belongs", []))
     }
     let kept: u64 = 0
     for one in g.old_list {
@@ -307,50 +410,51 @@ pub fn Tagger.tell(g: Tagger, mut made: Renewed, title: str, title_from: str, la
     count_field(mut made.fields, "descriptions_kept", kept)
     count_field(mut made.fields, "descriptions_lost", g.old_list.len() - kept)
     if kept > 0 {
-        look.push("whether the ${counted(kept, "description", "descriptions")} that the file had ${if kept == 1 { "stands" } else { "stand" }} at the right pictures")
+        look.push(g.good_to_know("kept", "whether the ${counted(kept, "description", "descriptions")} that the file had ${if kept == 1 { "stands" } else { "stand" }} at the right pictures"))
     }
     if g.loose.len() > 0 {
-        look.push("${page_words(g.loose)}: some text was found at no place in the order of reading, or stands over a table that goes on from the page before, and is read behind the rest")
+        look.push(g.doubt("place", g.loose.clone(), "some text was found at no place in the order of reading, or stands over a table that goes on from the page before, and is read behind the rest", []))
     }
     if g.worded.len() > 0 {
-        look.push("${page_words(g.worded)}: a line with the number of the page was read on an earlier page only: whether it says anything new")
+        look.push(g.doubt("numbers", g.worded.clone(), "a line with the number of the page was read on an earlier page only: whether it says anything new", []))
     }
     if g.signs.len() > 0 {
-        look.push("${page_words(g.signed)}: signs are drawn there in lines of text, and nobody hears them: whether the text says the same without them")
+        look.push(g.doubt("signs", g.signed.clone(), "signs are drawn there in lines of text, and nobody hears them: whether the text says the same without them", []))
     }
     if g.cut.len() > 0 {
-        look.push("${page_words(g.cut)}: only a part of some text can be seen, or nothing, and all of it is heard: ${some_of(g.cuts)}")
+        look.push(g.doubt("cut", g.cut.clone(), "only a part of some text can be seen, or nothing, and all of it is heard", g.cuts.clone()))
     }
     if g.raised.len() > 0 {
-        look.push("${page_words(g.raised)}: figures stand high or low right behind others, and all are heard as one number: ${some_of(g.figures)}")
+        look.push(g.doubt("raised", g.raised.clone(), "figures stand high or low right behind others, and all are heard as one number", g.figures.clone()))
     }
     if g.right.len() > 0 {
-        look.push("${page_words(g.right)}: some text is written from right to left, and screen readers can part or turn its words")
+        look.push(g.doubt("right_to_left", g.right.clone(), "some text is written from right to left, and screen readers can part or turn its words", []))
     }
     if g.parted.len() > 0 {
-        look.push("${page_words(g.parted)}: lines under a table stand in its columns, but are read by themselves")
+        look.push(g.doubt("table", g.parted.clone(), "lines under a table stand in its columns, but are read by themselves", []))
     }
     if g.odd.len() > 0 {
-        look.push("${page_words(g.odd)}: the file has blanks inside words there, two words in one string without a blank, or letters from the end of a word to its beginning, and they can be heard so: ${some_of(g.odd_words)}")
+        look.push(g.doubt("words", g.odd.clone(), "the file has blanks inside words there, two words in one string without a blank, or letters from the end of a word to its beginning, and they can be heard so", g.odd_words.clone()))
     }
     if g.borders + g.borders_below > 0 {
-        let where: str = if g.borders > 0 { "${page_words(g.bordered)}: " } else { "" }
-        look.push("${where}some programs, such as Edge, can read two words as one where a paragraph goes on in another mark: at ${counted(g.borders, "place", "places")} in a line and ${g.borders_below} at the end of one")
+        let text = "some programs, such as Edge, can read two words as one where a paragraph goes on in another mark: at ${counted(g.borders, "place", "places")} in a line and ${g.borders_below} at the end of one"
+        // at the end of a line it is no doubt
+        look.push(if g.borders > 0 { g.doubt("borders", g.bordered.clone(), text, []) } else { g.good_to_know("borders", text) })
     }
     if g.sided.len() > 0 {
-        look.push("${page_words(g.sided)}: blocks side by side are read one after the other, as the file draws them: that is right for two addresses, and wrong for a table, of which the rows are lost then")
+        look.push(g.doubt("order", g.sided.clone(), "blocks side by side are read one after the other, as the file draws them: that is right for two addresses, and wrong for a table, of which the rows are lost then", []))
     }
     if g.doubtful.len() > 0 {
-        look.push("${page_words(g.doubtful)}: the order of reading can be wrong there: some of it goes back up the page, or to and fro between two sides")
+        look.push(g.doubt("order", g.doubtful.clone(), "the order of reading can be wrong there: some of it goes back up the page, or to and fro between two sides", []))
     }
     if g.merged.len() > 0 {
-        look.push("${page_words(g.merged)}: a table has cells over several columns or rows: whether each value has the right heads")
+        look.push(g.doubt("merged", g.merged.clone(), "a table has cells over several columns or rows: whether each value has the right heads", []))
     }
     if g.decorated > 0 {
-        look.push("whether the ${counted(g.decorated, "picture that was answered with nothing is", "pictures that were answered with nothing are")} only decoration")
+        look.push(g.good_to_know("decoration", "whether the ${counted(g.decorated, "picture that was answered with nothing is", "pictures that were answered with nothing are")} only decoration"))
     }
     if lang_from == "text" {
-        look.push("whether the language is $lang: it was told from the words")
+        look.push(g.good_to_know("told_language", "whether the language is $lang: it was told from the words"))
     }
     if g.taken.len() > 0 {
         look.push("${counted(g.taken.len(), "field is", "fields are")} described by the words beside ${if g.taken.len() == 1 { "it" } else { "them" }}: whether these are the right ones")
@@ -359,6 +463,29 @@ pub fn Tagger.tell(g: Tagger, mut made: Renewed, title: str, title_from: str, la
     made.fields.push_str(",\"borders\":{\"in_line\":${g.borders},\"line_end\":${g.borders_below},\"pages\":")
     put_pages(mut made.fields, g.bordered)
     made.fields.push_str("}")
+    // these two are said above, and not once more for people
+    if g.unread.len() > 0 {
+        let _ = g.doubt("unread", g.unread.clone(), "there is text that nobody can read out: its letters are not what the page shows. OCR has to read it first", [])
+    }
+    for i in 0..g.left.len() {
+        if g.left[i].kind == LEFT_SHAPE {
+            let _ = g.doubt("shapes", g.left[i].pages.clone(), "simple shapes were taken for decoration", [])
+        }
+    }
+    if g.old_mute + g.old_list.len() - kept > 0 {
+        let gone: Vec<str> = []
+        for one in g.old_list {
+            if !one.1 {
+                gone.push(one.0.clone())
+            }
+        }
+        let _ = g.doubt("lost", [], "descriptions or texts that the old tags had belong to nothing any more, and are gone", gone)
+    }
+    if g.untagged.len() > 0 {
+        for page in g.untagged.clone() {
+            g.looks.push(TagLook { why: "untagged", first: true, page, inside: "page", text: "the page has no tags, as not all of it could be read: a screen reader finds nothing there" })
+        }
+    }
     // the same for programs, one word for each kind of doubt
     let doubts = g.doubts()
     put_words(mut made.fields, "doubts", doubts)
@@ -423,6 +550,11 @@ pub fn Plan.leave_tags(p: Plan, o: EditOptions, mut s: Source, place: Destinatio
     put_known(mut made.fields, "lang", lang, "file")
     put_counts(counts, mut made.fields)
     put_words(mut made.fields, "wrong", faults)
+    let looks: Vec<TagLook> = []
+    for text in faults {
+        looks.push(TagLook { why: "wrong", first: true, text: text.clone() })
+    }
+    put_looks(mut made.fields, looks, false)
     put_line(mut made.lines, "it has tags already: ${count_words(counts)}")
     for text in faults {
         put_line(mut made.lines, "wrong: $text")
@@ -440,8 +572,22 @@ pub fn Plan.leave_tags(p: Plan, o: EditOptions, mut s: Source, place: Destinatio
     if !o.anew.dry_run {
         let copy = PdfWriter.new(PdfWriterOptions {})
         copy.out = s.doc.data.clone()
-        let file = p.begin_file(place)?
+        made.drafted = faults.len() > 0 && p.draft is .Some(_)
+        let file = p.begin_file(p.final_place(place, made.drafted))?
         let _ = p.commit_file(file, mut copy, [])?
     }
     made
+}
+
+/// Where the finished file goes: to its place, or to that for drafts.
+pub fn Plan.final_place(p: Plan, place: Destination, drafted: bool) -> Destination {
+    if drafted && p.draft is .Some(d) {
+        let own = d.clone()
+        if !own.exact {
+            // one that others may not read is no more open as a draft
+            own.mode &= place.mode
+        }
+        return own
+    }
+    place.clone()
 }

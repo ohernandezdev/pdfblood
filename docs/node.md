@@ -36,6 +36,7 @@ console.log(JSON.stringify(items.slice(0, 2), null, 1))
 - [New files](#new-files): merge, split, rotate, select pages, images
 - [Smaller files](#smaller-files), [files with a password](#files-with-a-password)
 - [Personal data](#personal-data): find it, and take it out
+- [Tags for screen readers](#tags-for-screen-readers)
 - [Forms](#forms)
 - [HTML to PDF](#html-to-pdf), [pages that need JavaScript](#pages-that-need-javascript), [coming from Puppeteer](#coming-from-puppeteer)
 - [Errors and warnings](#errors-and-warnings)
@@ -402,7 +403,7 @@ warning missing on page null 1
 | `keepLast`, `keepPlaces`, `dryRun` | 1 to 4 letters at the end stay; nothing else on the page moves; nothing is written and you only hear what would go. Whether something would be left is not known then, for that takes the finished file |
 | `draftOutput`, `draft` | where a file goes that a person has to look at first; see above |
 
-An option that `redact` or `pii` does not know, and a value of the wrong kind, is a `TypeError`, and nothing is done; so it is with `encrypt` and `compress`. All other functions go on, with a warning that names the
+An option that `redact` or `pii` does not know, and a value of the wrong kind, is a `TypeError`, and nothing is done; so it is with `tag`, `encrypt` and `compress`. All other functions go on, with a warning that names the
 option; in 0.8 that will be an error too.
 
 **To find what there is** in a paper, take `pii`:
@@ -424,6 +425,52 @@ It lists what it takes for personal data, for a person who checks it. It misses 
 goes to `redact` as `finds`.
 
 **Where the texts go.** They are handed to the program through its standard input, and stand in no argument, no environment, no message and no error: what is said of one gives its number in your list, from 1. `mark` is an argument, which other users of the computer can see: put no initials into it.
+
+## Tags for screen readers
+
+`tag` puts a structure into a PDF that has none, so that a screen reader finds headings, lists, tables and the order. **It does not make a PDF accessible.** Listen to the new file, and compare it with the original, before you give it to
+somebody: a file can be heard worse than before. What it finds, and what it does not, is in the [reference](reference.md#tag).
+
+What a program cannot know it asks, and what it is not certain of it says. While a question is open or a doubt not accepted, **the call fails**, with a `NeedsReviewError`, and nothing is written:
+
+```ts
+import { NeedsReviewError, tag } from 'pdfblood'
+
+try {
+  await tag('server-energy.pdf', { output: 'tagged.pdf' })
+} catch (error) {
+  if (!(error instanceof NeedsReviewError)) throw error
+  for (const one of error.look) if (one.kind === 'error') console.log(one.why, 'on page', one.page)
+}
+```
+
+```text
+title on page null
+merged on page 1
+```
+
+Here the file has no title, and a table has cells over several columns, of which a person has to see whether they are read with the right heads. Answer, name what you have looked at, and call again:
+
+```ts
+import { tag } from 'pdfblood'
+
+const done = await tag('server-energy.pdf', { title: 'Projected energy use of servers', accept: ['merged'], output: 'tagged.pdf' })
+console.log(done.path, done.checker, done.tags.tables)
+```
+
+```text
+tagged.pdf passes 2
+```
+
+- **A question about a picture, a field or a note has a `number`**, a page and `boxes` in `look`. `alt: { 1: 'The harbour in 1911', 2: '' }` answers by it; an empty text says that a picture is only decoration. The numbers stay the same as long as the file does. When time passes between
+  the question and the answer, take the questions with `dryRun: true`, which writes nothing and does not fail, and give its `inputSum` back with the answers: then none is taken for another file.
+- **`accept` is for doubts that somebody has looked at in this file.** A program that accepts all of them for all files throws away what they are for.
+- **A file that a checker refuses comes back all the same**, when that is all: a font is not in the file, for example, and nobody can answer that. **It does not pass PDF/UA.** Then `checker` is `'refused'`, `refused` says what and on which pages, and there is a warning, or a call of `onWarning`. Where PDF/UA has to hold,
+  look at `checker`: only `'passes'` is good, and a checker has the last word.
+- `draft: true` and `draftOutput` give the file to whoever looks or listens, as with [`redact`](#personal-data): `needsReview` is then `true` in the result. An older file at `output` stays when the call fails.
+- **A file that has tags** is copied, and `copied` says so; when something is wrong with them the call fails. `replace: true` takes them out and makes new ones.
+- The message of the error has no word of the file and can go into a log. `look` can have some: in `name`, `suggestion` and `quotes`. `command` of the error is `'tag'` here and `'redact'` there; `marks` and `notFound` are for `redact`, and 0 and empty here.
+- The command `pdfblood tag` differs on purpose: it writes the file with its questions and doubts to `-o`, unless `--draft` names another place, and ends with the status 6, also when only a checker refuses the file.
 
 ## Forms
 
@@ -648,7 +695,7 @@ There is no browser to start, no page to open and nothing to close: `setContent`
 | `UsageError` | a setting, a page number, a box or the value of a field does not fit |
 | `OutputExistsError` | there is a file already where the output is to go |
 | `PartialError` | something is missing, and you asked for `strict` |
-| `NeedsReviewError` | `redact` made no file: something may be left in it, and a person has to look first |
+| `NeedsReviewError` | `redact` or `tag` made no file: something may be left in it, or is open or in doubt, and a person has to look first. `command` says which of them |
 
 All are `PdfbloodError`. A file that is not there gives the error of Node.js, with the code `ENOENT`; one that goes away after `open` is `io_error`.
 
@@ -861,7 +908,7 @@ What is different there:
 
 - **Bytes in, bytes out.** There are no files: sources, pictures and fonts are given as bytes, results come back as a `Uint8Array`, and a path is a `UsageError`.
   `split` and `extractImages` give the `data` of each part.
-- **No `encrypt` and `decrypt`**, and no `compress` with a `password`: they are refused with a `PdfbloodError` with the code `unsupported_feature`. `open` and the others take a `password` as everywhere.
+- **No `encrypt` and `decrypt`**, and no `compress` or `tag` with a `password`: they are refused with a `PdfbloodError` with the code `unsupported_feature`. `open` and the others take a `password` as everywhere.
 - **No PDF/A, no electronic invoices and no list of the files inside a PDF.** Only the command `pdfblood` has these.
 - **Fonts are yours to give.** The one that is built in has Latin, Greek and Cyrillic letters. For others, or for the look of your page, give `fonts` to
   `fromHtml`: `fonts: [await (await fetch('/fonts/inter.ttf')).arrayBuffer()]`. Letters that no font has are said to `onWarning`.

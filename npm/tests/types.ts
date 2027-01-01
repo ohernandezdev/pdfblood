@@ -1,5 +1,5 @@
 // What the types promise and what they refuse. Only compiled, never run.
-import { compress, decrypt, encrypt, extractImages, fillForm, fromHtml, merge, NeedsReviewError, open, PartialError, PasswordError, PdfbloodError, pii, readForm, redact, rotate, selectPages, split } from 'pdfblood'
+import { compress, decrypt, encrypt, extractImages, fillForm, fromHtml, merge, NeedsReviewError, open, PartialError, PasswordError, PdfbloodError, pii, readForm, redact, rotate, selectPages, split, tag } from 'pdfblood'
 import type { Bytes, Message, PDF, Table } from 'pdfblood'
 
 type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false
@@ -102,6 +102,31 @@ export async function anew (): Promise<void> {
   const open: Bytes = await decrypt(locked, { password: 'x' })
   const same: string = await decrypt('a.pdf', { output: 'b.pdf' })
   void [path, file, open, same, await decrypt('a.pdf')]
+}
+
+export async function tags (): Promise<void> {
+  const done = await tag('a.pdf')
+  void [done.data.length, done.needsReview === false, done.checker === 'refused' && done.refused[0]?.pages[0]?.toFixed(), done.refused[0]?.rule?.trim(), done.tags.headings.toFixed()]
+  const asked = await tag('a.pdf', { dryRun: true })
+  if (asked.needsReview) for (const one of asked.look) if (one.why === 'picture' && one.number !== undefined) void [one.number.toFixed(), one.suggestion?.trim(), one.quotes?.[0]]
+  // @ts-expect-error nothing was made
+  void asked.data
+  const path: string = (await tag('a.pdf', { lang: 'en', title: 'A', alt: { 1: 'A harbour', 2: '' }, accept: ['order'], inputSum: asked.inputSum ?? undefined, output: 'b.pdf', overwrite: true })).path
+  const draft = await tag('a.pdf', { alt: new Map([[1, 'A harbour']]), draft: true })
+  // @ts-expect-error it may be a draft
+  void draft.data.length
+  void (draft.needsReview ? draft.draft.length : draft.data.length)
+  const aside = await tag('a.pdf', { output: 'b.pdf', draftOutput: 'drafts/b.pdf' })
+  void [path, aside.needsReview ? aside.draftPath : aside.path]
+  // @ts-expect-error one of them
+  await tag('a.pdf', { draft: true, draftOutput: 'b.pdf' })
+  // @ts-expect-error no such doubt
+  await tag('a.pdf', { accept: ['everything'] })
+  // @ts-expect-error a text for each number
+  await tag('a.pdf', { alt: { 1: 5 } })
+  await tag('a.pdf').catch((error: unknown) => {
+    if (error instanceof NeedsReviewError) void [error.command === 'tag', error.marks.toFixed(), error.notFound.length, error.cause.command]
+  })
 }
 
 export async function personal (): Promise<void> {

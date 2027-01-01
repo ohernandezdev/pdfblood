@@ -343,6 +343,11 @@ class Look(_Look, _Where, total=False):
     places: List[int]
     boxes: List[List[float]]
     count: int
+    # of `tag`: by which `alt` answers it; and from the file itself what a field or a note is called, what could be the answer, and the words that it is about
+    number: int
+    name: str
+    suggestion: str
+    quotes: List[str]
 
 
 class Redaction(TypedDict):
@@ -387,6 +392,76 @@ class DraftFile(Redaction):
     """The same, at the path that `draft_output` gave."""
 
     needs_review: bool
+    bytes: int
+    draft_output: Path
+
+
+class Refusal(TypedDict):
+    """What a checker for PDF/UA refuses. `rule` is the clause of ISO 14289-1, or None when a checker lets it pass and a listener would not. `pages` is empty when
+    it is about the whole file."""
+
+    rule: Optional[str]
+    reason: str
+    pages: List[int]
+
+
+class _Tagging(TypedDict):
+    needs_review: bool
+    checker: Optional[str]
+    refused: List[Refusal]
+    look: List[Look]
+    pages: int
+    input_sum: Optional[str]
+    title: Optional[str]
+    title_from: Optional[str]
+    lang: Optional[str]
+    lang_from: Optional[str]
+    tags: Dict[str, int]
+    copied: bool
+    taken: List[Dict[str, Any]]
+    left_out: List[Dict[str, Any]]
+    borders: Dict[str, Any]
+    doubts: List[str]
+    accepted: List[str]
+    texts_lost: int
+    descriptions_kept: int
+    descriptions_lost: int
+    notes: List[str]
+
+
+class Tagging(_Tagging, total=False):
+    """What `tag` tells. `checker` is what a checker for PDF/UA will say: `"passes"`, `"open"` (once the questions are answered), `"unread"`, or `"refused"`: then the
+    file does not pass, and `refused` says what and on which pages. It is None for a file that had tags and was copied, which `copied` says too. `tags` counts
+    what there is now, `taken` has the fields that are described by the words beside them, and `left_out` what is not read out. `input_sum` is by what the file is
+    known again."""
+
+    encrypted: bool
+
+
+class TaggedData(Tagging):
+    """The new file is in `data`, and `bytes` is its size."""
+
+    bytes: int
+    data: "builtins.bytes"
+
+
+class TaggedFile(Tagging):
+    """The new file is at `output`, and `bytes` is its size."""
+
+    bytes: int
+    output: Path
+
+
+class TaggedDraftData(Tagging):
+    """A file with open questions or doubts, as `draft=True` asks for it: `needs_review` is true."""
+
+    bytes: int
+    draft: "builtins.bytes"
+
+
+class TaggedDraftFile(Tagging):
+    """The same, at the path that `draft_output` gave."""
+
     bytes: int
     draft_output: Path
 

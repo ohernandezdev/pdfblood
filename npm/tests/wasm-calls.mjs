@@ -115,6 +115,21 @@ export const CALLS = {
     }
     return out
   },
+  async tags (lib, files, said) {
+    const options = { onWarning: (m) => { said.push([m.partial, m.code, m.text]) } }
+    const out = []
+    for (const [name, data] of Object.entries(files).filter(([name]) => name.endsWith('.pdf'))) {
+      const calls = [() => lib.tag(data, { dryRun: true, ...options }), () => lib.tag(data, { lang: 'en', title: 'A title', accept: ['order', 'heads'], draft: true, replace: true, ...options })]
+      for (const call of calls) out.push([name, await call().catch((error) => [error.name, error.code, error.message])])
+    }
+    const a = files['A3-invoice.pdf']
+    for (const wrong of [{}, { lang: 'xx1' }, { alt: { 99: 'x' } }, { alt: { 0: 'x' } }, { alt: { 1: 5 } }, { alt: ['x'] }, { accept: ['nope'] }, { accept: 'order' }, { title: 'x\ud800' }, { language: 'en' }, { draft: true, draftOutput: 'x.pdf' }, { dryRun: true, draft: true }, { lang: 'en', title: 'x', strict: true, draft: true }, { password: 'x' }, { replace: 'no' }]) {
+      // a password is for the program alone
+      if ('password' in wrong && lib.findProgram() !== null) continue
+      out.push(await lib.tag(a, wrong).then((made) => ['no error', made.checker], (error) => [error.name, error.code, error.message, error.command, error.look, error.marks, error.notFound, 'draft' in error, 'data' in error]))
+    }
+    return out
+  },
   async forms (lib, files) {
     const form = files['N1-filled-form.pdf']
     const filled = await lib.fillForm(form, { t: 'Grace' })

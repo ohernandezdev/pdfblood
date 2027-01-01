@@ -945,6 +945,9 @@ test('a password is seen by nobody', async () => {
 
 const ACCOUNTS = 'A26-accounts.pdf'
 const INVOICE = 'A3-invoice.pdf'
+/** One whose font is not in the file. */
+const REFUSED = 'A3-invoice.pdf'
+const DOUBTS = ['signs', 'cut', 'raised', 'right_to_left', 'table', 'fields', 'heads', 'merged', 'rows', 'joined', 'place', 'order', 'words', 'borders', 'numbers', 'unread', 'shapes', 'lost']
 /** A list as the command takes it. */
 function listed (name, words) {
   const file = path.join(folder, name)
@@ -1101,6 +1104,82 @@ test('a file that a person has to look at first is no result', async () => {
   const dry = await pdfblood.redact(file, { texts, dryRun: true, ...quiet })
   // whether something is left is known only of a finished file
   assert(!('needsReview' in dry) && !('data' in dry) && !('draft' in dry) && !('bytes' in dry) && dry.look.length > 0)
+})
+
+test('tag: questions and doubts are an error, and what only a checker refuses is a file', async () => {
+  const picture = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAAAAABX3VL4AAAADklEQVR4nGNgaGA48B8ABIUCQKUi1hUAAAAASUVORK5CYII='
+  const text = 'The harbour of the old town was built in the year in which the river changed its course, and boats lay on the open beach before that time.'
+  const make = async (more) => Buffer.from(await pdfblood.fromHtml(`<!DOCTYPE html><html lang="en"><title>The harbour</title><h1>The harbour</h1><p>${text}</p>${more}</html>`))
+  const plain = await make('')
+  const asks = await make(`<p><img src="${picture}" width="90" height="90"></p><p>${text}</p>`)
+  // nothing to ask, and a checker lets it pass
+  assert.deepEqual(await warned(async () => {
+    const { data, ...told } = await pdfblood.tag(plain)
+    assert(told.needsReview === false && told.checker === 'passes' && told.refused.length === 0 && told.tags.headings === 1 && !told.copied && told.bytes === data.length, inspect(told))
+    assert(!('draft' in told) && !('path' in told) && !('open' in told) && !('lookAt' in told))
+    const again = await pdfblood.tag(data)
+    assert(again.copied && again.needsReview === false && again.checker === null && again.data.equals(data) && again.refused.length === 0)
+  }), [])
+  // a picture without words
+  const output = path.join(folder, 'tagged.pdf')
+  const aside = path.join(folder, 'look.pdf')
+  assert.deepEqual(await warned(async () => {
+    for (const more of [{}, quiet, { strict: true }, { strict: true, draft: true }, { output }, { draft: false }]) {
+      const error = await pdfblood.tag(asks, more).then(() => assert.fail('no error'), (e) => e)
+      assert(error instanceof pdfblood.NeedsReviewError && error.code === 'needs_review' && error.command === 'tag' && error.marks === 0 && error.notFound.length === 0, inspect(error))
+      for (const word of ['1 question is open', 'no new file', '`alt`', '`accept`', 'draft', 'not to be sent']) assert(error.message.includes(word), `${word}: ${error.message}`)
+      assert(!/removed|texts|harbour|\.pdf/.test(error.message), error.message)
+      const [first] = error.look
+      assert(first.why === 'picture' && first.number === 1 && first.page === 1 && first.kind === 'error' && first.boxes.length === 1)
+      if (!globalThis.Bun) assert.deepEqual([structuredClone(error).cause.command, structuredClone(error).cause.look], ['tag', error.look])
+      assert(JSON.parse(JSON.stringify(error)).command === 'tag' && !fs.existsSync(output))
+    }
+  }), [])
+  fs.writeFileSync(output, 'older')
+  await assert.rejects(pdfblood.tag(asks, { output, overwrite: true }), /is an older one/)
+  assert.equal(fs.readFileSync(output, 'latin1'), 'older')
+  // the questions alone, and the answers for this file and no other
+  const dry = await pdfblood.tag(asks, { dryRun: true })
+  assert(dry.needsReview === true && !('data' in dry) && !('draft' in dry) && !('bytes' in dry) && dry.look[0].number === 1)
+  for (const alt of [{ 1: 'A square' }, new Map([[1, 'A square']])]) {
+    const done = await pdfblood.tag(asks, { alt, inputSum: dry.inputSum })
+    assert(done.checker === 'passes' && (await pdfblood.tag(done.data, { replace: true, dryRun: true })).descriptionsKept === 1, inspect({ ...done, data: 0 }))
+  }
+  await assert.rejects(pdfblood.tag(plain, { alt: { 1: 'A square' }, inputSum: dry.inputSum }), (e) => e.look.some((one) => one.why === 'unused' && one.number === 1) && !/A square/.test(inspect(e, { depth: null })))
+  assert((await pdfblood.tag(asks, { alt: { 1: '' } })).needsReview === false)
+  for (const title of ['Ein \\ud800 "Haus" \u{1f3e0} 港\\', 'a\nb']) assert.equal((await pdfblood.tag(plain, { title })).title.replace(/\s+/g, ' '), title.replace(/\s+/g, ' '))
+  // drafts
+  const got = await pdfblood.tag(asks, { output, overwrite: true, draft: true })
+  assert(got.needsReview === true && !('data' in got) && !('path' in got) && got.bytes === got.draft.length && fs.readFileSync(output, 'latin1') === 'older')
+  const set = await pdfblood.tag(asks, { output, overwrite: true, draftOutput: pathToFileURL(aside) })
+  assert(set.needsReview === true && set.draftPath === aside && got.draft.equals(fs.readFileSync(aside)))
+  await assert.rejects(pdfblood.tag(asks, { draftOutput: aside }), OutputExistsError)
+  const boom = new Error('boom')
+  const gone = path.join(folder, 'gone.pdf')
+  await assert.rejects(pdfblood.tag(one(REFUSED), { lang: 'en', title: 'T', accept: DOUBTS, output: gone, onWarning () { throw boom } }), (error) => error === boom)
+  assert(!fs.existsSync(gone))
+  // a font that is not in the file: nobody can answer that, so there is a file, and it cannot be overlooked
+  const seen = await warned(async () => {
+    const done = await pdfblood.tag(one(REFUSED), { lang: 'en', title: 'T', accept: DOUBTS, output, overwrite: true })
+    assert(done.needsReview === false && done.checker === 'refused' && done.path === output && done.refused.every((one) => one.reason && Array.isArray(one.pages)) && done.refused.some((one) => one.pages[0] === 1), inspect(done, { depth: null }))
+  })
+  assert(seen.length === 1 && seen[0].code === 'tag' && /does not pass PDF\/UA: .*is not in the file \(page 1\)/.test(seen[0].text), JSON.stringify(seen))
+  const told = []
+  await pdfblood.tag(one(REFUSED), { lang: 'en', title: 'T', accept: DOUBTS, strict: true, onWarning: (m) => told.push(m) })
+  assert(told.length === 1 && told[0].partial === false && /PDF\/UA/.test(told[0].text), JSON.stringify(told))
+  // what is no option, no answer or no place
+  for (const [wrong, type] of [[{ language: 'en' }, TypeError], [{ alt: ['x'] }, TypeError], [{ alt: { 1: 5 } }, TypeError], [{ alt: { one: 'x' } }, UsageError], [{ alt: { 9: 'x' } }, UsageError], [{ lang: 'no such' }, UsageError], [{ accept: ['nope'] }, UsageError], [{ accept: 'order' }, TypeError],
+    [{ title: 'x\ud800' }, UsageError], [{ replace: 'no' }, TypeError], [{ dryRun: true, output }, UsageError], [{ dryRun: true, draft: true }, UsageError], [{ draft: true, draftOutput: aside }, UsageError], [{ output, draftOutput: output, overwrite: true }, UsageError]]) {
+    await assert.rejects(pdfblood.tag(asks, wrong), (e) => e instanceof type && !/--|file with answers/.test(e.message), inspect(wrong))
+  }
+  await assert.rejects(pdfblood.tag(asks, { language: 'en' }), { message: "tag has no option 'language': did you mean 'lang'?" })
+  await assert.rejects(pdfblood.tag(asks, {}, { output }), TypeError)
+  // a file with a password keeps it
+  const locked = await pdfblood.encrypt(plain, { password: SECRET })
+  await assert.rejects(pdfblood.tag(locked), PasswordError)
+  const still = await pdfblood.tag(locked, { password: SECRET })
+  assert(still.encrypted === true && still.needsReview === false)
+  await assert.rejects(pdfblood.tag(still.data, { dryRun: true }), PasswordError)
 })
 
 test('a program that was ended says so, whatever it had said before', async () => {

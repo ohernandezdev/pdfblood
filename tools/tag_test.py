@@ -203,11 +203,27 @@ class Tagged:
         return name + (f"({' '.join(out)})" if out else "")
 
 
+def looks_right(name, j):
+    """`look` says once more, an entry for each place, what `open`, `doubts` and `unused` say; and who asks for a review has a reason."""
+    first = [one for one in j["look"] if one["kind"] == "error"]
+    asked = [("language" if one["kind"] == "lang" else one["kind"], one.get("number"), one.get("page")) for one in j["open"]]
+    kinds = {"title", "language", "picture", "drawing", "field", "note"}
+    check(f"{name}: look has each question", [(one["why"], one.get("number"), one["page"]) for one in j["look"] if one["why"] in kinds] == asked and all(one["kind"] == "error" for one in j["look"] if one["why"] in kinds), (j["look"], j["open"]))
+    for doubt in j["doubts"]:
+        found = {one["kind"] for one in j["look"] if one["why"] == doubt}
+        check(f"{name}: look has the doubt {doubt}", found == {"warning" if doubt in j["accepted"] else "error"}, (found, j["look"]))
+    others = {one["why"] for one in first} - kinds - set(j["doubts"])
+    check(f"{name}: and nothing else that needs a look but what is said", others <= {"unused", "untagged"} and ("unused" in others) == bool(j["unused"]), (others, j["look"]))
+    check(f"{name}: needs_review has a reason, and order is kept", (j["needs_review"] or not first) and (not j["needs_review"] or first or "damaged" in name or "broken" in name) and [one["kind"] for one in j["look"]] == sorted(one["kind"] for one in j["look"]), (j["needs_review"], j["look"]))
+    check(f"{name}: what is from the file stands by itself", all(not ("\"" in one["text"]) for one in j["look"]), j["look"])
+
+
 def tagged(name, *args, status=0, same_lines=True):
     """The file with tags, its structure, and what the program said. The operators that draw have to be the same as before."""
     r = run("tag", name, "-o", "out.pdf", "--force", "--json", *args)
     check(f"{name} {args}: status {status}", r.returncode == status, r)
     j = json.loads(r.stdout)
+    looks_right(name, j)
     t = Tagged((WORK / "out.pdf").read_bytes())
     for command in ("text", "chars", "words"):
         a, b = run(command, name), run(command, "out.pdf")
@@ -359,6 +375,55 @@ def questions():
     for bad in (b"[]", b"{", b'{"alt": {"x": "y"}}', b'{"lang": "not a language"}'):
         r = run("tag", "pictures.pdf", "-o", "bad.pdf", "--answers", "-", stdin=bad)
         check(f"answers {bad} are refused", r.returncode == 2 and not (WORK / "bad.pdf").exists(), r)
+
+
+def drafts():
+    """A file with a question or a doubt goes to where --draft says, one that only a checker refuses to where it was to go; and answers come beside the file."""
+    picture = ("<</Type/XObject/Subtype/Image/Width 2/Height 2/BitsPerComponent 8/ColorSpace/DeviceGray>>", b"\0\x80\xc0\xff")
+    file("draft.pdf", prose(700)[0] + "q 100 0 0 80 72 500 cm /I Do Q\n", resources="/XObject<</I{i}>>", more={"i": picture}, info="<</Title(Draft)>>")
+    paper, out, aside = (WORK / "draft.pdf").read_bytes(), WORK / "to.pdf", WORK / "aside.pdf"
+    whole = run("tag", "draft.pdf", "-o", "-", "--lang", "en").stdout
+    out.write_bytes(b"older")
+    r = run("tag", "draft.pdf", "-o", "to.pdf", "--draft", "aside.pdf", "--lang", "en", "--json", "--force")
+    j = json.loads(r.stdout)
+    check("a file with a question is a draft", r.returncode == 6 and j["draft"] is True and j["output"] == "aside.pdf" and j["needs_review"] and j["bytes"] == len(whole) and aside.read_bytes() == whole and out.read_bytes() == b"older", r)
+    r = run("tag", "draft.pdf", "-o", "to.pdf", "--draft", "aside.pdf", "--lang", "en")
+    check("an older draft stays without --force", r.returncode != 0 and b"output_exists" in r.stderr and aside.read_bytes() == whole, r)
+    r = run("tag", "draft.pdf", "-o", "to.pdf", "--draft", "-", "--lang", "en", "--json", "--force")
+    check("a draft goes to standard output, and the report beside it", r.returncode == 6 and r.stdout == whole and b'"draft":true' in r.stderr and out.read_bytes() == b"older", r.stderr)
+    r = run("tag", "draft.pdf", "-o", "-", "--draft", "aside.pdf", "--lang", "en", "--json", "--force")
+    check("and the other way round", r.returncode == 6 and json.loads(r.stdout)["draft"] and aside.read_bytes() == whole, r)
+    aside.unlink()
+    # the font is not in the file, which nobody can answer
+    done = run("tag", "draft.pdf", "-o", "-", "--lang", "en", "--alt", "1=A grey square").stdout
+    r = run("tag", "draft.pdf", "-o", "to.pdf", "--draft", "aside.pdf", "--lang", "en", "--alt", "1=A grey square", "--json", "--force")
+    j = json.loads(r.stdout)
+    check("what only a checker refuses goes to its place, and says so", r.returncode == 6 and not j["needs_review"] and "draft" not in j and j["checker"] == "refused" and j["refused"][0]["pages"] == [1] and out.read_bytes() == done and not aside.exists(), r)
+    # beside the file, through one pipe
+    given = json.dumps({"input_sum": None, "lang": "en", "alt": {"1": "A grey square"}}).encode()
+    both = f"{len(given)},{len(paper)}"
+    r = run("--stdin-bytes", both, "tag", "-", "--answers", "-", "-o", "-", stdin=given + paper)
+    check("answers and the file through standard input", r.returncode == 6 and r.stdout == done, r.stderr)
+    for sizes, sent in ((both, given + paper[:-9]), (both, given + paper + b"x"), (f"{len(given) + len(paper)}", given + paper), (f"1,2,{len(paper)}", given + paper)):
+        r = run("--stdin-bytes", sizes, "tag", "-", "--answers", "-", "-o", "bad.pdf", stdin=sent)
+        check(f"not when they are not as long as was said: {sizes}", r.returncode not in (0, 6) and not (WORK / "bad.pdf").exists(), r)
+    r = run("tag", "-", "--answers", "-", "-o", "bad.pdf", stdin=given + paper)
+    check("nor without their lengths", r.returncode == 2 and b"--stdin-bytes" in r.stderr, r)
+    r = run("tag", "draft.pdf", "-o", "bad.pdf", "--answers", "-", stdin=json.dumps({"input_sum": None, "alt": {"7": "x"}}).encode())
+    check("a number that there is not is a mistake, whoever vouches", r.returncode == 2 and not (WORK / "bad.pdf").exists(), r)
+    r = run("tag", "draft.pdf", "--answers", "-", "--json", stdin=json.dumps({"input_sum": None, "lang": "en", "alt": {"1": "x"}, "accept": ["order"]}).encode())
+    check("and doubts are accepted so", r.returncode == 6 and not json.loads(r.stdout)["needs_review"], r)
+    # tags that are there and are wrong
+    r = run("tag", "to.pdf", "-o", "again.pdf", "--draft", "aside.pdf", "--json")
+    check("a sound file is copied to its place", json.loads(r.stdout)["wrong"] == [] and (WORK / "again.pdf").exists() and not aside.exists() and json.loads(r.stdout)["look"] == [], r)
+    run("tag", "draft.pdf", "-o", "wrong.pdf", "--force")
+    r = run("tag", "wrong.pdf", "-o", "again.pdf", "--draft", "aside.pdf", "--json", "--force")
+    j = json.loads(r.stdout)
+    check("one with wrong tags is a draft", (not j["wrong"]) or r.returncode == 6 and j["draft"] and j["needs_review"] and aside.exists() and {one["why"] for one in j["look"]} == {"wrong"}, r)
+    for args in (["-o", "a.pdf", "--draft", "a.pdf"], ["-o", "-", "--draft", "-"], ["--draft", "a.pdf"], ["--dry-run", "-o", "a.pdf"], ["-o", ".", "--draft", "a.pdf"], ["draft.pdf", "-o", ".", "--draft", "a.pdf"], ["-o", "b.pdf", "--draft", "a.pdf", "--draft", "c.pdf"]):
+        r = run("tag", "draft.pdf", *args)
+        check(f"not possible: {args}", r.returncode == 2 and not (WORK / "a.pdf").exists() and not (WORK / "b.pdf").exists(), r)
+    check("--dry-run is the same as no output", run("tag", "draft.pdf", "--dry-run", "--json").stdout == run("tag", "draft.pdf", "--json").stdout)
 
 
 def answers_for_one_file():
@@ -1032,7 +1097,7 @@ def main():
     WORK.mkdir(parents=True, exist_ok=True)
     for f in WORK.iterdir():
         f.unlink()
-    for test in (plain_text, blanks, questions, answers_for_one_file, in_order, together, beside, drawn_signs, moved_with_forms, words_of_the_maker, all_is_read, tables, links, heads_and_feet, forms, marks_there, tags_there, archives, refused):
+    for test in (plain_text, blanks, questions, drafts, answers_for_one_file, in_order, together, beside, drawn_signs, moved_with_forms, words_of_the_maker, all_is_read, tables, links, heads_and_feet, forms, marks_there, tags_there, archives, refused):
         try:
             test()
         except Exception as e:  # noqa: BLE001

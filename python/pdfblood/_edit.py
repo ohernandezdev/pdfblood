@@ -18,9 +18,9 @@ import weakref
 from typing import Any, Dict, Iterable, List, Literal, Mapping, Optional, Sequence, Tuple, Union, cast, overload
 
 from ._document import MOST_RANGES, Source, read_source, spec_of
-from ._messages import Message, UsageError, error_of_all, in_our_words, json_of, needs_review, parse, warn
+from ._messages import UNSAID, Message, UsageError, error_of_all, in_our_words, json_of, needs_answers, needs_review, refusal_of, parse, warn
 from ._program import Hidden, Running, Secret, Told
-from ._types import Compressed, CompressedData, CompressedFile, Form, ImageData, ImageFile, PartData, PartFile, PersonalData, RedactedData, RedactedFile, Redaction, DraftData, DraftFile
+from ._types import Compressed, CompressedData, CompressedFile, Form, ImageData, ImageFile, PartData, PartFile, PersonalData, RedactedData, RedactedFile, Redaction, DraftData, DraftFile, TaggedData, TaggedDraftData, TaggedDraftFile, TaggedFile, Tagging
 
 StrPath = Union[str, "os.PathLike[str]"]
 PageSpec = Union[int, str, Iterable[int]]
@@ -314,7 +314,7 @@ def _anew(
                 words += ["-o", "-" if path is None else path]
                 if aside is not None:
                     words += ["--draft", aside]
-                elif command == "redact" and path is not None:
+                elif command in ("redact", "tag") and path is not None:
                     # what a person has to look at first never comes to where the finished file was to be
                     words += ["--draft", "-"]
             run.told = told if path is not None or aside is not None else None
@@ -329,13 +329,27 @@ def _anew(
                 del data, out, report
                 report = {}
                 raise problem
-        _tell(messages, each_time=command == "redact")
+        if command == "tag":
+            # that a checker refuses it is told by the status too, and is no reason for a person to look
+            messages = [m for m in messages if m.text != UNSAID]
+            report = _tagging(report, messages)
+            if report["needs_review"] and "--dry-run" not in words and not draft and aside is None:
+                problem = needs_answers(report, path is not None and os.path.lexists(path))
+                del data, out, report
+                report = {}
+                raise problem
+            if report["refused"] and "--dry-run" not in words:
+                # the file is there, so whoever does not look at the result has to hear of it
+                messages.append(Message("warning", "", refusal_of(report["refused"])))
+        _tell(messages, each_time=command in ("redact", "tag"))
         result: Any = data if output is None else pathlib.Path(output)
         if reports:
             drafted = report.get("needs_review", False)
             for name in ("input", "output", "output_mark", "replaced", "draft"):
                 report.pop(name, None)
-            if "--dry-run" in words:
+            if "--dry-run" in words and command == "tag":
+                pass
+            elif "--dry-run" in words:
                 # only the finished file is searched, so without one nobody knows whether something would be left
                 report.pop("needs_review", None)
             elif drafted:
@@ -774,6 +788,149 @@ def redact(
         "redact", source, output, overwrite, secret, arguments, reports=True, lists=lists, password=password, draft=draft, draft_output=draft_output
     )
     return result
+
+
+@overload
+def tag(
+    source: Source, output: None = None, *, lang: Optional[str] = None, title: Optional[str] = None, alt: Optional[Mapping[int, str]] = None, accept: Iterable[str] = (),
+    input_sum: Optional[str] = None, replace: bool = False, break_signatures: bool = False,
+    dry_run: Literal[True], draft: Literal[False] = False, draft_output: None = None, password: Optional[str] = None, max_memory: Union[int, str, None] = None, overwrite: bool = False,
+) -> Tagging: ...  # fmt: skip
+
+
+@overload
+def tag(
+    source: Source, output: None = None, *, lang: Optional[str] = None, title: Optional[str] = None, alt: Optional[Mapping[int, str]] = None, accept: Iterable[str] = (),
+    input_sum: Optional[str] = None, replace: bool = False, break_signatures: bool = False,
+    dry_run: Literal[False] = False, draft: Literal[False] = False, draft_output: None = None, password: Optional[str] = None, max_memory: Union[int, str, None] = None, overwrite: bool = False,
+) -> TaggedData: ...  # fmt: skip
+
+
+@overload
+def tag(
+    source: Source, output: StrPath, *, lang: Optional[str] = None, title: Optional[str] = None, alt: Optional[Mapping[int, str]] = None, accept: Iterable[str] = (),
+    input_sum: Optional[str] = None, replace: bool = False, break_signatures: bool = False,
+    dry_run: Literal[False] = False, draft: Literal[False] = False, draft_output: None = None, password: Optional[str] = None, max_memory: Union[int, str, None] = None, overwrite: bool = False,
+) -> TaggedFile: ...  # fmt: skip
+
+
+@overload
+def tag(
+    source: Source, output: None = None, *, lang: Optional[str] = None, title: Optional[str] = None, alt: Optional[Mapping[int, str]] = None, accept: Iterable[str] = (),
+    input_sum: Optional[str] = None, replace: bool = False, break_signatures: bool = False,
+    dry_run: Literal[False] = False, draft: bool, draft_output: None = None, password: Optional[str] = None, max_memory: Union[int, str, None] = None, overwrite: bool = False,
+) -> Union[TaggedData, TaggedDraftData]: ...  # fmt: skip
+
+
+@overload
+def tag(
+    source: Source, output: StrPath, *, lang: Optional[str] = None, title: Optional[str] = None, alt: Optional[Mapping[int, str]] = None, accept: Iterable[str] = (),
+    input_sum: Optional[str] = None, replace: bool = False, break_signatures: bool = False,
+    dry_run: Literal[False] = False, draft: bool, draft_output: None = None, password: Optional[str] = None, max_memory: Union[int, str, None] = None, overwrite: bool = False,
+) -> Union[TaggedFile, TaggedDraftData]: ...  # fmt: skip
+
+
+@overload
+def tag(
+    source: Source, output: None = None, *, lang: Optional[str] = None, title: Optional[str] = None, alt: Optional[Mapping[int, str]] = None, accept: Iterable[str] = (),
+    input_sum: Optional[str] = None, replace: bool = False, break_signatures: bool = False,
+    dry_run: Literal[False] = False, draft: Literal[False] = False, draft_output: StrPath, password: Optional[str] = None, max_memory: Union[int, str, None] = None, overwrite: bool = False,
+) -> Union[TaggedData, TaggedDraftFile]: ...  # fmt: skip
+
+
+@overload
+def tag(
+    source: Source, output: StrPath, *, lang: Optional[str] = None, title: Optional[str] = None, alt: Optional[Mapping[int, str]] = None, accept: Iterable[str] = (),
+    input_sum: Optional[str] = None, replace: bool = False, break_signatures: bool = False,
+    dry_run: Literal[False] = False, draft: Literal[False] = False, draft_output: StrPath, password: Optional[str] = None, max_memory: Union[int, str, None] = None, overwrite: bool = False,
+) -> Union[TaggedFile, TaggedDraftFile]: ...  # fmt: skip
+
+
+def tag(
+    source: Source,
+    output: Optional[StrPath] = None,
+    *,
+    lang: Optional[str] = None,
+    title: Optional[str] = None,
+    alt: Optional[Mapping[int, str]] = None,
+    accept: Iterable[str] = (),
+    input_sum: Optional[str] = None,
+    replace: bool = False,
+    break_signatures: bool = False,
+    dry_run: bool = False,
+    draft: bool = False,
+    draft_output: Optional[StrPath] = None,
+    password: Optional[str] = None,
+    max_memory: Union[int, str, None] = None,
+    overwrite: bool = False,
+) -> Union[Tagging, TaggedData, TaggedFile, TaggedDraftData, TaggedDraftFile]:
+    """Puts tags into a PDF that has none, so that a screen reader finds headings, lists, tables and the order. It does not make a PDF accessible: listen to it,
+    and compare it with the original.
+
+    While a question is open or a doubt not accepted there is no file: a `NeedsReviewError` says so, and its `look` has what it is. `draft=True` or `draft_output`
+    give the file all the same, as with `redact`. `dry_run` writes nothing, does not fail, and gives the questions.
+
+    A file that only a checker for PDF/UA refuses is given back, since no answer mends that: then `checker` is `"refused"`, `refused` says what and on which pages,
+    and there is a warning.
+
+    `lang` is such as `"en"` or `"pt-BR"`. `alt` has what is read out for a picture, a field or a note, by the numbers in `look`; an empty text says that a picture is
+    only decoration. `accept` names the doubts that somebody has looked at in this file. With `input_sum`, that of the result with the questions, no answer is
+    taken for another file. `replace` takes out tags that are there already and makes new ones; else such a file is copied, or the exception says what is wrong
+    with them."""
+    secret = Secret()
+    secret.problem = _wrong(replace=replace, break_signatures=break_signatures, dry_run=dry_run, draft=draft, overwrite=overwrite)
+    if dry_run and (output is not None or draft or draft_output is not None):
+        secret.problem = UsageError("dry_run writes nothing: leave out the output, draft and draft_output", "usage")
+    if draft and draft_output is not None:
+        secret.problem = UsageError("draft gives the bytes back, and draft_output writes them: take one of them", "usage")
+    kinds = None if isinstance(accept, str) else [*accept]
+    if kinds is None or not all(isinstance(one, str) for one in kinds):
+        secret.problem = TypeError("accept is a list of strings")
+    answers: Dict[str, Any] = {"input_sum": input_sum, "alt": {}, "accept": kinds}
+    for name, value in (("lang", lang), ("title", title), ("input_sum", input_sum)):
+        if value is not None and not isinstance(value, str):
+            secret.problem = TypeError(f"{name} is a string")
+        elif value is not None:
+            answers[name] = value
+    for number, words in (alt or {}).items():
+        if isinstance(number, bool) or not isinstance(number, int) or not 0 < number < 1_000_000_000:
+            secret.problem = UsageError("alt has its texts by the numbers of the questions, from 1", "usage")
+        elif not isinstance(words, str):
+            secret.problem = TypeError(f"alt[{number}] is a string; an empty one says that it is only decoration")
+        else:
+            answers["alt"][str(number)] = words
+    lists: List[Tuple[str, Hidden]] = []
+    if kinds or alt or lang is not None or title is not None:
+        try:
+            lists.append(("--answers", Hidden(json.dumps(answers, ensure_ascii=False, default=str).encode())))
+        except UnicodeEncodeError:
+            secret.problem = secret.problem or UsageError("an answer has half a letter", "usage")
+    arguments = [option for option, wanted in (("--replace", replace), ("--break-signatures", break_signatures), ("--dry-run", dry_run)) if wanted]
+    if max_memory is not None:
+        arguments += ["--max-memory", str(max_memory)]
+    result: Union[Tagging, TaggedData, TaggedFile, TaggedDraftData, TaggedDraftFile] = _anew(
+        "tag", source, output, overwrite, secret, arguments, reports=True, lists=lists, password=password, draft=draft, draft_output=draft_output
+    )
+    return result
+
+
+def _tagging(made: Dict[str, Any], messages: Sequence[Message]) -> Dict[str, Any]:
+    """What `tag` tells, with all its keys in any case."""
+    look = made["look"]
+    named = {one["text"] for one in look}
+    # what the program said and has no entry for: no review without its reason
+    look += [{"why": "other", "kind": "error", "code": m.code or None, "page": None, "in": "file", "text": m.text} for m in messages if m.kind == "error" and m.text not in named]
+    report = {
+        "needs_review": any(one["kind"] == "error" for one in look), "checker": made.get("checker"), "refused": made.get("refused", []), "look": look,
+        "pages": made["pages"], "input_sum": made.get("input_sum"), "title": made["title"], "title_from": made.get("title_from"), "lang": made["lang"],
+        "lang_from": made.get("lang_from"), "tags": made["tags"], "copied": made.get("tagged", False), "taken": made.get("taken", []), "left_out": made.get("left_out", []),
+        "borders": made.get("borders", {"in_line": 0, "line_end": 0, "pages": []}), "doubts": made.get("doubts", []), "accepted": made.get("accepted", []),
+        "texts_lost": made.get("texts_lost", 0), "descriptions_kept": made.get("descriptions_kept", 0), "descriptions_lost": made.get("descriptions_lost", 0),
+        "notes": [in_our_words(one) for one in made["notes"]],
+    }  # fmt: skip
+    # those of the file that was made
+    report.update({name: made[name] for name in ("bytes", "encrypted", "input", "output", "output_mark", "replaced", "draft") if name in made})
+    return report
 
 
 def _results(found: List[Dict[str, Any]], key: str, into: str, directory: Optional[StrPath]) -> None:

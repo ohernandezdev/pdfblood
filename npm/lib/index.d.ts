@@ -739,7 +739,8 @@ export interface Look {
     'guessed' | 'line' | 'amount' | 'form' | 'further' | 'spelling' | 'words' | 'longer_words' | 'names_of_parts' | 'drawing' | 'missing' | 'few_found' | 'heading' |
     'other_parts' | 'beyond_rules' | 'no_finds' | 'finds' | 'search' | 'no_letter' | 'no_cover' | 'file' | 'unlocked' | 'file_name' | 'other' | 'cut' | 'cut_amount' |
     'letters_unknown' | 'signs_unknown' | 'unread' | 'limit' | 'picture' | 'picture_kept' | 'picture_unseen' | 'shapes' | 'thin_text' | 'covered' | 'covered_picture' |
-    'partly_hidden' | 'mixture' | 'ground_colour' | 'paper_colour' | 'pattern' | 'proposed' | 'addresses' | 'width' | 'repeated' | 'same_page'
+    'partly_hidden' | 'mixture' | 'ground_colour' | 'paper_colour' | 'pattern' | 'proposed' | 'addresses' | 'width' | 'repeated' | 'same_page' |
+    TagQuestion | TagDoubt | 'unused' | 'wrong' | 'untagged' | 'headings' | 'reading' | 'descriptions' | 'kept' | 'decoration' | 'told_language'
   /** With an `error` the file needs a review; a `warning` is good to know. */
   kind: 'error' | 'warning'
   code: ErrorCode | null
@@ -759,6 +760,12 @@ export interface Look {
   boxes?: Box[]
   /** How many places there are. */
   count?: number
+  /** Of `tag`: by which `alt` answers it. */
+  number?: number
+  /** Of `tag`, from the file itself: what a field or a note is called, what could be the answer, and the words that it is about. */
+  name?: string
+  suggestion?: string
+  quotes?: string[]
   /** The sentence, the same for all the pages that it names. */
   text: string
 }
@@ -820,6 +827,90 @@ export function redact(source: Source, options: RedactOptions & ToFile & DraftAs
 export function redact(source: Source, options: RedactOptions & ToBytes & NoDraft & { dryRun?: false | undefined }): Promise<RedactedData>
 export function redact(source: Source, options: RedactOptions & ToBytes & DraftBack & { dryRun?: false | undefined }): Promise<RedactedData | DraftData>
 export function redact(source: Source, options: RedactOptions & DraftAside & { output?: undefined, overwrite?: boolean | undefined, dryRun?: false | undefined }): Promise<RedactedData | DraftFile>
+
+/** What only somebody who knows the file can say. */
+export type TagQuestion = 'title' | 'language' | 'picture' | 'drawing' | 'field' | 'note'
+/** What pdfblood is not certain of; the reference says what each of them means. */
+export type TagDoubt = 'signs' | 'cut' | 'raised' | 'right_to_left' | 'table' | 'fields' | 'heads' | 'merged' | 'rows' | 'joined' | 'place' | 'order' | 'words' | 'borders' |
+  'numbers' | 'unread' | 'shapes' | 'lost'
+
+export interface TagOptions extends RunOptions {
+  /** Such as `'en'`, `'es'` or `'pt-BR'`. */
+  lang?: string | undefined
+  title?: string | undefined
+  /** What is read out for a picture, a field or a note, by the numbers in `look`. An empty text says that a picture is only decoration. */
+  alt?: Readonly<Record<number, string>> | ReadonlyMap<number, string> | undefined
+  /** The doubts that somebody has looked at in this file and takes as they are. */
+  accept?: Iterable<TagDoubt> | undefined
+  /** That of the result with the questions. Then no answer is taken for another file, whose numbers would be those of something else. */
+  inputSum?: string | undefined
+  /** Takes out tags that are there already, and makes new ones. Else such a file is copied, or a `NeedsReviewError` says what is wrong with them. */
+  replace?: boolean | undefined
+  /** Goes on with a signed file, whose signatures do not hold afterwards. */
+  breakSignatures?: boolean | undefined
+}
+
+/** What a checker for PDF/UA refuses. */
+export interface Refusal {
+  /** The clause of ISO 14289-1; `null` when a checker lets it pass and a listener would not. */
+  rule: string | null
+  reason: string
+  /** Empty when it is about the whole file. */
+  pages: number[]
+}
+
+export interface Tagging {
+  /** What a checker for PDF/UA will say. With `'refused'` the file does not pass, and `refused` has what and where; no answer mends that. `'open'`: it passes once
+   * the questions are answered. `'unread'`: it may pass, but some of its text cannot be read out. `null` for a file that had tags and was copied. */
+  checker: 'passes' | 'refused' | 'open' | 'unread' | null
+  refused: Refusal[]
+  look: Look[]
+  pages: number
+  /** By what the file is known again. */
+  inputSum: string | null
+  title: string | null
+  titleFrom: 'answer' | 'file' | null
+  lang: string | null
+  langFrom: 'answer' | 'file' | 'text' | null
+  /** How many of each there are now. */
+  tags: { headings: number, paragraphs: number, lists: number, tables: number, figures: number, links: number, fields: number, notes: number }
+  /** The file had tags, and is given back as it was. */
+  copied: boolean
+  /** Fields that are described by the words beside them. */
+  taken: { number: number, page: number, box: Box, sum: string, name: string, words: string }[]
+  /** What is not read out, such as the numbers of the pages. */
+  leftOut: { kind: 'page_number' | 'again' | 'picture_again' | 'shape' | 'artifact' | 'unseen' | 'layer' | 'twice' | 'sign', pages: number[], text?: string, texts?: string[], places?: { page: number, box: Box }[] }[]
+  /** Where some programs can read two words as one. */
+  borders: { inLine: number, lineEnd: number, pages: number[] }
+  doubts: TagDoubt[]
+  accepted: TagDoubt[]
+  textsLost: number
+  descriptionsKept: number
+  descriptionsLost: number
+  /** The new file needs the password, as the old one does. */
+  encrypted?: true
+  notes: string[]
+}
+
+/** Nothing is open or in doubt. Whether a checker lets it pass is another question: see `checker`. */
+export type Tagged = Tagging & { needsReview: false, bytes: number }
+export type TaggedDraft = Tagging & { needsReview: true, look: [Look, ...Look[]], bytes: number }
+export type TaggedData = Tagged & { data: Bytes, draft?: undefined, draftPath?: undefined }
+export type TaggedFile = Tagged & { path: string, draft?: undefined, draftPath?: undefined }
+export type TaggedDraftData = TaggedDraft & { draft: Bytes, data?: undefined, path?: undefined }
+export type TaggedDraftFile = TaggedDraft & { draftPath: string, data?: undefined, path?: undefined }
+
+/** Puts tags into a PDF that has none, so that a screen reader finds headings, lists, tables and the order. It does not make a PDF accessible: listen to it, and compare
+ * it with the original. While a question is open or a doubt not accepted, the call is rejected with a `NeedsReviewError`, nothing is written, and `look` of the error
+ * has what it is; `draft` or `draftOutput` ask for the file all the same. A file that only a checker refuses is given back, with `checker: 'refused'` and a warning.
+ * `dryRun` writes nothing, does not fail, and gives the questions. */
+export function tag(source: Source, options: TagOptions & ToBytes & { dryRun: true, draft?: false | undefined, draftOutput?: undefined }): Promise<Tagging & { needsReview: boolean }>
+export function tag(source: Source, options: TagOptions & ToFile & NoDraft & { dryRun?: false | undefined }): Promise<TaggedFile>
+export function tag(source: Source, options: TagOptions & ToFile & DraftBack & { dryRun?: false | undefined }): Promise<TaggedFile | TaggedDraftData>
+export function tag(source: Source, options: TagOptions & ToFile & DraftAside & { dryRun?: false | undefined }): Promise<TaggedFile | TaggedDraftFile>
+export function tag(source: Source, options?: TagOptions & ToBytes & NoDraft & { dryRun?: false | undefined }): Promise<TaggedData>
+export function tag(source: Source, options: TagOptions & ToBytes & DraftBack & { dryRun?: false | undefined }): Promise<TaggedData | TaggedDraftData>
+export function tag(source: Source, options: TagOptions & DraftAside & { output?: undefined, overwrite?: boolean | undefined, dryRun?: false | undefined }): Promise<TaggedData | TaggedDraftFile>
 
 /** The fields of a form with their values and what they take. */
 export function readForm(source: Source, options?: RunOptions): Promise<Form>
@@ -925,15 +1016,17 @@ export class UsageError extends PdfbloodError {}
 /** There is a file already where the output is to go; `overwrite: true` replaces it. */
 export class OutputExistsError extends PdfbloodError {}
 
-/** `redact` has made no file, since something may be left in it and a person has to look first. It holds nothing of the paper. Of what is sent to another
- * thread or cloned, `cause` keeps all this in Node.js. */
+/** `redact` or `tag` has made no file, since a person has to look first: `command` says which. Of `redact` it holds nothing of the paper. Of `tag` the message
+ * does not either, but `look` can: in `name`, `suggestion` and `quotes`. Of what is sent to another thread or cloned, `cause` keeps all this in Node.js. */
 export class NeedsReviewError extends PdfbloodError {
+  readonly command: 'redact' | 'tag'
   readonly look: [Look, ...Look[]]
+  /** 0 for `tag`, which takes nothing out. */
   readonly marks: number
   readonly notes: string[]
-  /** The numbers of the texts that were found nowhere, from 1. */
+  /** The numbers of the texts that were found nowhere, from 1; empty for `tag`. */
   readonly notFound: number[]
-  readonly cause: { code: 'needs_review', look: [Look, ...Look[]], marks: number, notes: string[], notFound: number[] }
+  readonly cause: { code: 'needs_review', command: 'redact' | 'tag', look: [Look, ...Look[]], marks: number, notes: string[], notFound: number[] }
 }
 
 /** Something is missing, and `strict` was asked for. */

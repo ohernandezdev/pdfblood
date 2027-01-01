@@ -94,6 +94,10 @@ pub struct Tagger {
     rowed: Vec<u64> = []
     unread: Vec<u64> = []
     decorated: u64 = 0
+    /// Pages without tags, as they could not be read whole.
+    untagged: Vec<u64> = []
+    /// What is said of all this, for programs.
+    looks: Vec<TagLook> = []
 }
 
 /// Reads the file with answers.
@@ -135,8 +139,8 @@ priv fn answers_of(o: EditOptions, given: Option<Vec<u8>>, own: str) -> Answers 
                 fail PdfError.new(.Usage, "the file with answers accepts ${quoted_words(one)}, which is no kind of doubt: ${std.text.join(DOUBTS.to_vec(), ", ")}")
             }
         }
-        if a.list.len() + a.accepted.len() > 0 && a.made_for.len() == 0 {
-            fail PdfError { code: .Usage, message: "the file with answers does not say which PDF it is for, so its numbers and what it accepts could be those of another. What tag --json prints says it, as \"input_sum\"", step: .Some(Step.Try { command: "pdfblood tag FILE --json > open.json" }) }
+        if a.list.len() + a.accepted.len() > 0 && a.made_for.len() == 0 && !a.vouched {
+            fail PdfError { code: .Usage, message: "the file with answers does not say which PDF it is for, so its numbers and what it accepts could be those of another. What tag --json prints says it, as \"input_sum\"; null there says that you know", step: .Some(Step.Try { command: "pdfblood tag FILE --json > open.json" }) }
         }
         a.settle(own)
     }
@@ -167,6 +171,8 @@ pub fn Plan.write_tagged(p: Plan, o: EditOptions, mut s: Source, place: Destinat
         return p.leave_tags(o, mut s, place, job, mut r)?
     }
     let writes = !o.anew.dry_run
+    // where the file goes is known when all of it is: until then it is kept in memory
+    let apart = writes && p.draft is .Some(_)
     let locked = s.doc.is_encrypted() && !s.doc.opens_freely()
     let opened = s.claims.part == 1 && !locked
     let version = s.version(if locked { 7 } else if opened { 4 } else { 5 })
@@ -190,7 +196,7 @@ pub fn Plan.write_tagged(p: Plan, o: EditOptions, mut s: Source, place: Destinat
     }
     // what nobody asked for goes nowhere
     let where_to = place.clone()
-    where_to.stdout = where_to.stdout || !writes
+    where_to.stdout = where_to.stdout || !writes || apart
     let file = p.begin_file(where_to)?
     let g = Tagger { m: html.TagMaker.new(0), next_key: s.tree.pages.len().to_u32(), answers, form: read_form(mut s.doc, s.tree), writes, replaces: o.anew.tag.replaces, sum }
     if g.replaces {
@@ -229,6 +235,7 @@ pub fn Plan.write_tagged(p: Plan, o: EditOptions, mut s: Source, place: Destinat
         done.insert(info.num, true)
         if info.num == 0 {
             add_refusal(mut g.refused, "7.1", "the page is no object of its own, so it cannot be tagged", i + 1)
+            g.untagged.push(i + 1)
             continue
         }
         if draft_of(mut s.doc, mut store, info, i, mut profile, read, mut said) is .Some(draft) {
@@ -237,11 +244,12 @@ pub fn Plan.write_tagged(p: Plan, o: EditOptions, mut s: Source, place: Destinat
         } else {
             g.lost += 1
             add_refusal(mut g.refused, "7.1", "part of the page could not be read, so it has no tags", i + 1)
+            g.untagged.push(i + 1)
         }
         if s.wants() is .Some(_) {
             break
         }
-        if writes {
+        if writes && !apart {
             file.take(mut w, s.doc.data.view_of())
         }
     }
@@ -284,10 +292,11 @@ pub fn Plan.write_tagged(p: Plan, o: EditOptions, mut s: Source, place: Destinat
     check_fonts(mut s.doc, mut s.c, mut w, store, g.uses, s.claims.part == 1, mut g.refused)
     mend_document(mut s, mut w, g.form, version, mut g.refused)
     let made = g.close(mut s, mut w, mut r, job)
+    let harmed = said.texts(false).len() > 0 || s.doc.limit_hits > 0
     if writes {
         s.c.queue_document(mut w, mut s.doc)
         while s.c.step(mut w, mut s.doc) {
-            if !file.take(mut w, s.doc.data.view_of()) {
+            if !apart && !file.take(mut w, s.doc.data.view_of()) {
                 break
             }
         }
@@ -298,7 +307,15 @@ pub fn Plan.write_tagged(p: Plan, o: EditOptions, mut s: Source, place: Destinat
         }
         s.c.finish(mut w, s.doc)
         w.lock.forget()
-        made.bytes = p.commit_file(file, mut w, s.doc.data.view_of())?
+        harmed = harmed || s.doc.limit_hits > 0 || s.c.doubtful + s.c.cut + s.c.lost + s.c.missed.len() > 0
+        made.drafted = apart && (harmed || g.looks.any({ one => one.first }))
+        if apart {
+            file.abandon()
+            let last = p.begin_file(p.final_place(place, made.drafted))?
+            made.bytes = p.commit_file(last, mut w, s.doc.data.view_of())?
+        } else {
+            made.bytes = p.commit_file(file, mut w, s.doc.data.view_of())?
+        }
         r.damaged(job, s.c.doubtful, s.c.cut)
         let n = s.c.lost + s.c.missed.len()
         if n > 0 {
@@ -314,6 +331,7 @@ pub fn Plan.write_tagged(p: Plan, o: EditOptions, mut s: Source, place: Destinat
         file.abandon()
         w.lock.forget()
     }
+    put_looks(mut made.fields, g.looks, harmed)
     for text in said.texts(false) {
         r.status = 6
         r.notes.push(text.clone())
@@ -1191,14 +1209,14 @@ priv fn seam_of(one: MarkedPart, next: MarkedPart, steps: Vec<ContentStep>, look
 }
 
 /// The kinds of doubt that there are, as `accept` in a file with answers names them.
-pub const DOUBTS: [str; 17] = ["signs", "cut", "raised", "right_to_left", "table", "fields", "heads", "merged", "rows", "joined", "place", "order", "words", "borders", "numbers", "unread", "shapes"]
+pub const DOUBTS: [str; 18] = ["signs", "cut", "raised", "right_to_left", "table", "fields", "heads", "merged", "rows", "joined", "place", "order", "words", "borders", "numbers", "unread", "shapes", "lost"]
 
 /// What pdfblood is not certain of, one word for each kind.
 @inline(never)
 pub fn Tagger.doubts(g: Tagger) -> Vec<str> {
-    let counts: [u64; 17] = [g.signs.len(), g.cut.len(), g.raised.len(), g.right.len(), g.parted.len(), g.taken.len(), g.headless.len(), g.merged.len(), g.rowed.len(), g.joined.len(), g.loose.len(), g.doubtful.len() + g.sided.len(), g.odd.len(), g.borders, g.worded.len(), g.unread.len(), if g.left.any({ x => x.kind == LEFT_SHAPE }) { 1u64 } else { 0u64 }]
+    let counts: [u64; 18] = [g.signs.len(), g.cut.len(), g.raised.len(), g.right.len(), g.parted.len(), g.taken.len(), g.headless.len(), g.merged.len(), g.rowed.len(), g.joined.len(), g.loose.len(), g.doubtful.len() + g.sided.len(), g.odd.len(), g.borders, g.worded.len(), g.unread.len(), if g.left.any({ x => x.kind == LEFT_SHAPE }) { 1u64 } else { 0u64 }, if g.old_mute > 0 || g.old_list.any({ d => !d.1 }) { 1u64 } else { 0u64 }]
     let out: Vec<str> = []
-    for i in 0..17 {
+    for i in 0..18 {
         if counts[i] > 0 {
             out.push(DOUBTS[i].clone())
         }
@@ -1539,7 +1557,7 @@ pub fn Tagger.close(mut g: Tagger, mut s: Source, mut w: PdfWriter, mut r: Outco
     } else {
         false
     }
-    if !passes || unsure || g.answers.list.any({ a => !a.used }) || g.answers.refused.len() > 0 || g.old_list.any({ d => !d.1 }) || g.old_mute > 0 {
+    if !passes || unsure || g.answers.list.any({ a => !a.used }) || g.answers.refused.len() > 0 {
         r.status = 6
     }
     made
