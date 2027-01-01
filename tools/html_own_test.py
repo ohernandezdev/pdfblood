@@ -6,9 +6,11 @@ expected pages and texts, and that broken arguments and refused files are told.
 """
 import argparse
 import base64
+import itertools
 import json
 import os
 import pathlib
+import random
 import re
 import shutil
 import signal
@@ -1120,6 +1122,41 @@ def main():
         for name, body, kept in (("inside", "<svg width=200 height=60><g style='filter:blur(5px)'><title>Zanzibar</title><text y=30>Zanzibar</text></g></svg>", 0), ("inside, without words", "<svg width=200 height=60><g style='filter:blur(5px)'><title>Zanzibar</title><rect width=9 height=9 /></g></svg>", 0), ("outside", "<svg width=200 height=60><title>Chart</title><g style='filter:blur(5px)'><text y=30>Zanzibar</text></g></svg>", 1)):
             r, data, content = filtered("", body, "--tagged")
             check(f"a title {name}", r.returncode == 0 and b"Zanzibar" not in content and (b"/Alt(Chart)" in content) == bool(kept) and (kept or b"/Alt(Content that is blurred or covered)" in content), (r.returncode, r.stderr))
+        # filters one in the other leave the words where they are: all threes of nine, and some fours by lot, in a drawing and on boxes, all over the page
+        nine = {
+            "soft": "<feGaussianBlur stdDeviation='.1'/>", "grey": "<feColorMatrix type=saturate values=0 />", "label": "<feFlood flood-color=yellow /><feComposite in=SourceGraphic />",
+            "outline": "<feMorphology in=SourceAlpha operator=dilate radius=1 result=d /><feFlood flood-color=red /><feComposite in2=d operator=in /><feMerge><feMergeNode /><feMergeNode in=SourceGraphic /></feMerge>",
+            "drop": "<feDropShadow dx=2 dy=2 stdDeviation=1 />", "shift": "<feOffset dx=3 dy=1 />", "gamma": "<feComponentTransfer><feFuncR type=gamma exponent='.5'/></feComponentTransfer>",
+            "tint": "<feFlood flood-color='#06c'/><feComposite in2=SourceGraphic operator=in />", "times": "<feFlood flood-color='#fec'/><feBlend in=SourceGraphic mode=multiply />",
+        }
+        pictured = {"soft", "label", "outline", "times"}
+        # one colour over a ground and the letters on it: nobody can read these, in a browser neither
+        plain = lambda filters: any(f == "tint" and {"label", "times"} & set(filters[k + 1 :]) for k, f in enumerate(filters))
+        lot = random.Random(4)
+        for name, deep, sets in (("three", 3, list(itertools.product(nine, repeat=3))), ("four", 4, [tuple(lot.choices(list(nine), k=4)) for _ in range(150)])):
+            for where in ("a drawing", "boxes"):
+                faults = []
+                for first in range(0, len(sets), 81):
+                    part = sets[first : first + 81]
+                    body = ""
+                    for k, filters in enumerate(part, first):
+                        if where == "boxes":
+                            body += "".join(f"<div style='display:inline-block;filter:url(#{f})'>" for f in filters) + f"Words{k}" + "</div>" * deep + " "
+                        else:
+                            body += "<svg width=160 height=40>" + "".join(f"<g filter='url(#{f})'>" for f in filters) + f"<text x=5 y=25>Words{k}</text>" + "</g>" * deep + "</svg>"
+                    r, data, content = filtered("font-size:20px", defs % "".join(f"<filter id={f}>{kind}</filter>" for f, kind in nine.items()) + body)
+                    text = run(args.binary, "text", folder / "o.pdf").stdout.decode() if r.returncode == 0 else ""
+                    faults += [(filters, r.returncode) for k, filters in enumerate(part, first) if not plain(filters) and len(re.findall(rf"Words{k}(?!\d)", text)) != 1]
+                    # letters need more bytes than a plain box, in the colours or in the opacity
+                    masks = {num: len(samples) for num, samples in re.findall(rb"(\d+) 0 obj\s*<<[^>]*/ColorSpace/DeviceGray[^\n]*?>>\s*stream\r?\n(.*?)\r?\nendstream", data, re.S)}
+                    sizes = [len(samples) + masks.get(mask, 0) for w, mask, samples in re.findall(rb"/Width (\d+)/Height \d+/ColorSpace/DeviceRGB[^>]*?/SMask (\d+) 0 R[^\n]*?>>\s*stream\r?\n(.*?)\r?\nendstream", data, re.S) if w != b"1"]
+                    want = sum(bool(pictured & set(filters)) and not plain(filters) for filters in part)
+                    if r.returncode != 0 or sum(size >= 300 for size in sizes) < want:
+                        faults.append((first, want, sorted(sizes)[:12], r.returncode, r.stderr[-200:]))
+                check(f"{name} filters one in the other, in {where}", not faults, faults[:4])
+        # a picture without the words that it should have is told: here the difference of a drawing and itself
+        r, data, content = filtered("", defs % "<filter id=f><feOffset dx=0 result=a /><feComposite in=SourceGraphic in2=a operator=arithmetic k2=1 k3=-1 /></filter>" + "<h1 style='filter:url(#f)'>Zanzibar</h1><h2>Open</h2>")
+        check("words that vanish for no reason", r.returncode == 6 and b"words cannot be seen" in r.stderr and b"Zanzibar" not in run(args.binary, "text", folder / "o.pdf").stdout, (r.returncode, r.stderr))
         # the same when there is no work left for it: nothing is shown as it is with status 0
         r, data, content = filtered("", hides + "".join(large % k for k in range(120)) + "".join(f"<div style='filter:url(#{f});height:900px'>Zanzibar {k}</div>" for k in range(12) for f in ("side", "none", "bar")) + "<p>end")
         text = run(args.binary, "text", folder / "o.pdf").stdout

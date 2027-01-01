@@ -1487,6 +1487,8 @@ transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
   Words are as good as not blurred up to a fiftieth of the size of their letters, whatever makes them larger on the page; `blur()` always counts. What lies outside of the area of a `<filter>` is cut off, as in browsers, and words there stand
   nowhere, which is said. Words that are blurred, covered or made clear stand nowhere: not in the text, the bookmarks, the structure or the words of a link. A tagged file has a figure there that says "Content that is blurred or covered", and a note says so. Where a
   filter covers a part only, nobody can say what is still to be read: then the words are left out as well, with a warning and status 6.
+  Where words cannot be seen in such a picture although no filter blurs, covers, moves or cuts them off, that is said with status 6. Words in an SVG picture (`<img>`) that are cut off by an area, `overflow` or `object-fit` are not to be
+  seen, but are still in the text.
   A page made of hundreds of large shadows gets coarser ones, and in the end some are left out, which is said. Shadows of letters are never coarse: a page of text in a shadow takes some 0.3 MB and 50 ms, and after some 50 such pages the rest
   of the text has none, which is said too. When there is too much of it, what is blurred or covered gets coarser and is then left out, with a warning and status 6, and is never shown as it is; what can be read is shown without the filter, with
   a note. Steps of a `<filter>` that make noise, light and distortions are not drawn, which is said, with status 6 when words may be lost by that. Pictures in CMYK keep their colours, which is said as well.

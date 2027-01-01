@@ -290,6 +290,64 @@ priv fn sight_of_composite(doc: Doc, n: u32, a: StepSight, b: StepSight) -> Step
     on_top(a, b)
 }
 
+/// Whether some filter on `n` or in it makes one colour of all that it is put on: on a ground of its own no letter is seen then.
+pub fn makes_plain(mut p: Painter, doc: Doc, styles: Styles, n: u32) -> bool {
+    let at = n
+    while at != 0 {
+        let node = doc.node(at)
+        if node.kind == .Element && styles.of_node[at.to_u64()] != 0 {
+            let g = styles.ground(styles.of(at))
+            for i in g.filters.to_u64()..(g.filters + g.filter_count).to_u64() {
+                let plain = match styles.filters[i] {
+                    .Tone { m } => m[0] == 0.0 && m[1] == 0.0 && m[2] == 0.0 && m[4] == 0.0 && m[5] == 0.0 && m[6] == 0.0 && m[8] == 0.0 && m[9] == 0.0 && m[10] == 0.0
+                    .Named { name } => {
+                        let f = p.filter_named(doc, name)
+                        f != 0 && has_plain_step(doc, styles, f)
+                    }
+                    _ => false
+                }
+                if plain {
+                    return true
+                }
+            }
+        }
+        at = if node.first != 0 { node.first } else if at == n { 0 } else { doc.after(at, n) }
+    }
+    false
+}
+
+/// Whether a step of a `<filter>` gives one colour in the shape of something, or takes its shape alone.
+priv fn has_plain_step(doc: Doc, styles: Styles, node: u32) -> bool {
+    let k = doc.node(node).first
+    while k != 0 {
+        let name = doc.atoms.name(doc.node(k).tag)
+        if std.bytes.eq(name, b"feComposite") && std.bytes.eq(named_attr(doc, k, "operator"), b"in") || std.bytes.eq(named_attr(doc, k, "in"), b"SourceAlpha") {
+            return true
+        }
+        if std.bytes.eq(name, b"feColorMatrix") {
+            let m = color_matrix(doc, k)
+            if m.len() == 20 && m[0] == 0.0 && m[1] == 0.0 && m[2] == 0.0 && m[5] == 0.0 && m[6] == 0.0 && m[7] == 0.0 && m[10] == 0.0 && m[11] == 0.0 && m[12] == 0.0 {
+                return true
+            }
+        }
+        if std.bytes.eq(name, b"feComponentTransfer") {
+            let flat: u64 = 0
+            let c = doc.node(k).first
+            while c != 0 {
+                if transfer_row(doc, c) < 3 && curve_of(doc, c) is .Some((curve, slope, _)) && (slope == 0.0 || curve.kind == .Power && curve.a == 0.0) {
+                    flat += 1
+                }
+                c = doc.node(c).next
+            }
+            if flat >= 3 {
+                return true
+            }
+        }
+        k = doc.node(k).next
+    }
+    false
+}
+
 /// For each node whether the filters on it or around it leave its words readable: 0 when they do, or 1 blurred, 2 gone, 3 not sure. Empty when that is so for all.
 ///
 /// Blur is measured beside the smallest letters in an element, both in one unit: so it is the same whatever makes a drawing larger, and some blurs one in the other count

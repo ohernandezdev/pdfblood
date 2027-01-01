@@ -72,6 +72,8 @@ pub struct Shaded {
     tall: u32 = 1
     /// What can be read of the words in something that became a picture.
     sight: Sight = Sight.Clear
+    /// They are not to be seen in it, and nothing says why.
+    vanished: bool = false
 }
 
 /// What all shadows of a document may ask for: samples that are drawn, and samples of pictures in the file. Each page gives some back, as much as it takes about as
@@ -182,6 +184,13 @@ pub fn Painter.shadows_of(mut p: Painter, doc: Doc, styles: Styles, images: Imag
         // what is blurred or covered may be meant not to be read, and is never shown as it is
         p.say_lost(mut notes, "things that are blurred or covered by a filter need too much work or room; some are left out")
         made.stages.push(Stage {})
+    } else if made.vanished && makes_plain(mut p, doc, styles, match what { .Items { from, .. } => if pages.items[from] is .Layer { node, .. } { node } else { 0 }, .Element { n, .. } => n }) {
+        // letters and ground have one colour
+        p.say_hidden(mut notes, .Gone)
+        p.forget_words(pages, what)
+    } else if made.vanished {
+        p.say_lost(mut notes, "words cannot be seen under a filter of an SVG that neither blurs nor covers them, and stand in no text or bookmark")
+        p.forget_words(pages, what)
     } else if words {
         match made.sight {
             .Clear => p.say(mut notes, "words under a filter of an SVG are in a picture; they can be found and read as text")
@@ -215,6 +224,108 @@ pub fn Painter.say_hidden(mut p: Painter, mut notes: Notes, sight: Sight) {
         .Gone => p.say(mut notes, "words are covered or made clear by a filter: they stand in no text, bookmark or tag")
         .Unsure => p.say_lost(mut notes, "words that a filter of an SVG may cover are in a picture, and in no text, bookmark or tag")
     }
+}
+
+/// Bookmarks are not to tell words that are not seen.
+priv fn Painter.forget_words(mut p: Painter, pages: Pages, what: Subject) {
+    if what is .Items { from, end } {
+        for k in from + 1..end {
+            if pages.items[k] is .Text { node, .. } {
+                p.unshown.insert(node, true)
+            }
+        }
+    }
+}
+
+/// Whether there are so many letters and digits in something that a picture of it cannot be plain.
+priv fn holds_letters(doc: Doc, pages: Pages, what: Subject) -> bool {
+    let count: u64 = 0
+    match what {
+        .Items { from, end } => for k in from + 1..end {
+            if pages.items[k] is .Text { node, .. } {
+                count += letters_of_node(doc, node)
+            }
+            if count >= FEW_LETTERS {
+                return true
+            }
+        }
+        .Element { n, .. } => {
+            let at = n
+            while at != 0 && count < FEW_LETTERS {
+                let node = doc.node(at)
+                let named = node.kind == .Element && node.tag is TAG_TITLE | TAG_DESC | TAG_STYLE | TAG_DEFS | TAG_SCRIPT
+                count += if node.kind == .Text { letters_of_node(doc, at) } else { 0 }
+                at = if node.first != 0 && !named { node.first } else if at == n { 0 } else { doc.after(at, n) }
+            }
+        }
+    }
+    count >= FEW_LETTERS
+}
+
+const FEW_LETTERS: u64 = 4
+
+priv fn letters_of_node(doc: Doc, n: u32) -> u64 {
+    let count: u64 = 0
+    for c in doc.text_of(n) {
+        if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c >= 0x80 {
+            count += 1
+            if count >= FEW_LETTERS {
+                break
+            }
+        }
+    }
+    count
+}
+
+/// Whether anything in a picture looks like letters: some rows in which the opacity or a colour goes up and down more than once.
+priv fn shows_letters(alpha: Vec<u8>, colors: Vec<u8>, nx: u64, ny: u64) -> bool {
+    // how much each goes up and down in all, so that faint letters count beside what there is
+    let (low, high): ([i32; 4], [i32; 4]) = ([1000, 1000, 1000, 1000], [-1000, -1000, -1000, -1000])
+    for i in 0..alpha.len() {
+        for c in 0u64..4 {
+            let v = seen_value(alpha, colors, i, c)
+            low[c] = std.num.min(low[c], v)
+            high[c] = std.num.max(high[c], v)
+        }
+    }
+    let rows: u64 = 0
+    for y in 0..ny {
+        let most: u64 = 0
+        for c in 0u64..4 {
+            let step = std.num.max((high[c] - low[c]) / 8, 6)
+            let turns: u64 = 0
+            // the last end that was reached, and the way from there: 0 while it is not known
+            let end = seen_value(alpha, colors, y * nx, c)
+            let way: i32 = 0
+            for x in 1..nx {
+                let v = seen_value(alpha, colors, y * nx + x, c)
+                if way >= 0 && v > end || way <= 0 && v < end {
+                    if way == 0 && std.num.max(v - end, end - v) < step {
+                        continue
+                    }
+                    way = if v > end { 1 } else { -1 }
+                    end = v
+                } else if way != 0 && std.num.max(v - end, end - v) >= step {
+                    turns += 1
+                    way = 0 - way
+                    end = v
+                }
+            }
+            most = std.num.max(most, turns)
+        }
+        if most >= 3 {
+            rows += 1
+            if rows >= 3 {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// The opacity of a dot, or one of its colours as far as it is there.
+priv fn seen_value(alpha: Vec<u8>, colors: Vec<u8>, i: u64, c: u64) -> i32 {
+    if c == 3 { alpha[i].to_i32() } else { alpha[i].to_i32() * colors[3 * i + c].to_i32() / 255 }
 }
 
 /// Whether there are words in the items of a layer.
@@ -261,7 +372,8 @@ priv struct Sketch {
 pub fn Painter.painted_box(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, n: u32, z: SvgSpace) -> Option<Rect> needs { std.sys.Fs } {
     let none: Option<SvgPath> = .None
     let cells = std.mem.replace(mut p.cells, true)
-    let sketch = p.sketch(doc, styles, images, loader, mut fonts, Pages {}, Subject.Element { n, shape: none, z }, false)
+    let quiet = Notes {}
+    let sketch = p.sketch(doc, styles, images, loader, mut fonts, Pages {}, Subject.Element { n, shape: none, z }, false, mut quiet)
     p.cells = cells
     let Sketch { w, names, content, .. } = sketch?
     let (file, resources) = opened_again(move w, names)?
@@ -270,8 +382,21 @@ pub fn Painter.painted_box(mut p: Painter, doc: Doc, styles: Styles, images: Ima
     .Some(Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
 }
 
+priv fn Painter.paint_subject(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, pages: Pages, what: Subject, mut notes: Notes) needs { std.sys.Fs } {
+    match what {
+        .Items { from, end } => {
+            let nowhere: Vec<u8> = []
+            p.paint_items(doc, styles, images, loader, mut fonts, pages, (from + 1).to_u32(), end.to_u32(), [], mut nowhere, mut notes)
+        }
+        .Element { n, shape, z } => {
+            p.svg_inside(doc, styles, images, loader, mut fonts, n, shape, z, mut notes)
+            p.end_text()
+        }
+    }
+}
+
 /// Draws something once more into a file of its own, in white unless `colours` count. None when it is too much.
-priv fn Painter.sketch(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, pages: Pages, what: Subject, colours: bool) -> Option<Sketch> needs { std.sys.Fs } {
+priv fn Painter.sketch(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, pages: Pages, what: Subject, colours: bool, mut notes: Notes) -> Option<Sketch> needs { std.sys.Fs } {
     let cost = if what is .Items { from, end } { end - from } else { 1 }
     if cost > p.bare_steps {
         return .None
@@ -285,14 +410,17 @@ priv fn Painter.sketch(mut p: Painter, doc: Doc, styles: Styles, images: Images,
         ids: std.mem.take(mut p.ids), ids_ready: p.ids_ready, veils: std.mem.take(mut p.veils), veils_ready: p.veils_ready, shaded: std.mem.take(mut p.shaded), shaded_at: std.mem.take(mut p.shaded_at), covers: std.mem.take(mut p.covers), cover_at: std.mem.take(mut p.cover_at),
     }
     let quiet = Notes {}
-    let nowhere: Vec<u8> = []
-    match what {
-        .Items { from, end } => s.paint_items(doc, styles, images, loader, mut fonts, pages, (from + 1).to_u32(), end.to_u32(), [], mut nowhere, mut quiet)
-        .Element { n, shape, z } => {
-            s.whole = z.out.then(p.whole)
-            s.svg_inside(doc, styles, images, loader, mut fonts, n, shape, z, mut quiet)
-            s.end_text()
-        }
+    if colours {
+        // a picture is all that there will be of it, so that what there is to say is said now
+        s.said = std.mem.take(mut p.said)
+        s.paint_subject(doc, styles, images, loader, mut fonts, pages, what, mut notes)
+        p.said = std.mem.take(mut s.said)
+    } else {
+        s.paint_subject(doc, styles, images, loader, mut fonts, pages, what, mut quiet)
+    }
+    // `z.out` leads from an element of a drawing to the drawing itself, whatever is around it: so it counts once, and not for each filter that it stands in
+    if what is .Element { z, .. } {
+        s.whole = z.out.then(p.whole)
     }
     let size = std.f32.clamp(std.f64.sqrt(std.f64.abs(s.whole.a * s.whole.d - s.whole.b * s.whole.c)).to_f32(), 0.02, 50.0)
     let near = s.seen_part(p.shade_room)
@@ -369,7 +497,7 @@ priv fn Painter.draw_shadows(mut p: Painter, doc: Doc, styles: Styles, images: I
             return false
         }
     }
-    let Sketch { w, names, content, size, near, tall, lettered } = p.sketch(doc, styles, images, loader, mut fonts, pages, what, f.soft) ?? return false
+    let Sketch { w, names, content, size, near, tall, lettered } = p.sketch(doc, styles, images, loader, mut fonts, pages, what, f.soft, mut notes) ?? return false
     made.tall = tall
     // pages that are alike have alike shadows
     let mark = std.hash.xxh64(content.view_of(), std.hash.xxh64(w.out.view_of(), std.hash.xxh64(names.view_of(), 0)))
@@ -391,7 +519,7 @@ priv fn Painter.draw_shadows(mut p: Painter, doc: Doc, styles: Styles, images: I
         }
     }
     if f.soft {
-        return p.blur_all(doc, styles, mut file, content, resources, (x0, y0, x1, y1), f, size, near, words, mut made, mut notes)
+        return p.blur_all(doc, styles, mut file, content, resources, (x0, y0, x1, y1), f, size, near, words, words && holds_letters(doc, pages, what), mut made, mut notes)
     }
     if !p.cast_all(mut file, content, resources, (x0, y0, x1, y1), (0.0, 0.0), steps, size, lettered, mut made) {
         if text > 0.0 {
@@ -404,7 +532,7 @@ priv fn Painter.draw_shadows(mut p: Painter, doc: Doc, styles: Styles, images: I
 }
 
 /// Draws `content`, which paints between the corners `b`, in its colours and takes it through the filters: one picture stands for all of it. False when it is too much.
-priv fn Painter.blur_all(mut p: Painter, doc: Doc, styles: Styles, mut file: pdfblood.Document, content: Vec<u8>, resources: u32, b: (f32, f32, f32, f32), f: Filtered, size: f32, near: Rect, words: bool, mut made: Shaded, mut notes: Notes) -> bool {
+priv fn Painter.blur_all(mut p: Painter, doc: Doc, styles: Styles, mut file: pdfblood.Document, content: Vec<u8>, resources: u32, b: (f32, f32, f32, f32), f: Filtered, size: f32, near: Rect, words: bool, letters: bool, mut made: Shaded, mut notes: Notes) -> bool {
     let far = f.far
     let rect = Rect { x: b.0 - far, y: b.1 - far, w: b.2 - b.0 + 2.0 * far, h: b.3 - b.1 + 2.0 * far }
     let plan = p.plan_of(doc, f.steps, f.box)
@@ -446,7 +574,13 @@ priv fn Painter.blur_all(mut p: Painter, doc: Doc, styles: Styles, mut file: pdf
         let patch = sharp_patch(alpha, colors, rect, dot, nx, ny)
         patch.clip = plan.clip
         patch.words = words
-        if patch.cover.nx == 0 {
+        // whether the area of the filter cuts something off, or something is moved out of it
+        let cut = plan.moves || if plan.clip is .Some(area) { b.0 < area.x - 1.0 || b.1 < area.y - 1.0 || b.2 > area.x + area.w + 1.0 || b.3 > area.y + area.h + 1.0 } else { false }
+        if letters && !cut && !shows_letters(alpha, colors, nx, ny) {
+            made.vanished = true
+            made.sight = .Gone
+            patch.words = false
+        } else if patch.cover.nx == 0 {
             // nothing of it is seen in the end
             made.sight = .Gone
         }
