@@ -37,6 +37,8 @@ pub struct Painter {
     /// Things are drawn for a shadow, in memory, or for a mask: without text, tags and links.
     bare: bool = false
     bare_steps: u64 = MOST_BARE
+    /// And letters are bars.
+    rough: bool = false
     /// What the shadows of the document may still ask for, in samples.
     draw_left: u64 = MOST_DRAWN_SAMPLES
     shade_left: u64 = MOST_SHADE_SAMPLES
@@ -46,11 +48,16 @@ pub struct Painter {
     /// The shadows inside of the layers that are open, and the place of each by a number for its first item.
     shaded: Vec<Shaded> = []
     shaded_at: Map<u64, u32> = Map.new()
+    /// Shadows that are in the file already, by a number for what throws them.
+    alike: Vec<Vec<Stage>> = []
+    alike_at: Map<u64, u32> = Map.new()
     /// The most layers with shadows one in the other that were seen, and an item up to which nothing is painted: a picture stands for it.
     tallest: u32 = 0
     skip_to: u64 = 0
     /// A number for the piece of HTML inside of a drawing whose items are painted.
     part_key: u64 = 0
+    /// The masks of boxes, by a number for their style and size.
+    box_masks: Map<u64, u32> = Map.new()
     /// Pictures by their opacity, for shadows.
     covers: Vec<Cover> = []
     cover_at: Map<u64, u32> = Map.new()
@@ -217,7 +224,7 @@ pub fn Painter.paint_page(mut p: Painter, doc: Doc, styles: Styles, images: Imag
     p.begin_page(page.height)
     p.area = page.area
     p.paper = Rect { x: 0.0, y: 0.0, w: page.width, h: page.height }
-    p.refill_shade()
+    p.refill_shade((page.to - page.from).to_u64())
     p.paint_items(doc, styles, images, loader, mut fonts, pages, page.from, page.to, numbers, mut links, mut notes)
 }
 
@@ -380,8 +387,7 @@ pub struct LayerKept {
     filtered: Filtered = Filtered {}
     /// The item that it begins with.
     from: u64 = 0
-    /// The state that lets through what the mask of the box does, 0 for none.
-    mask: u32 = 0
+    mask: BoxMask = BoxMask {}
     /// The border box of one with a mask: outside of it nothing is seen.
     box: Rect = ALL_OVER
 }
@@ -480,7 +486,7 @@ pub fn Painter.item(mut p: Painter, doc: Doc, styles: Styles, images: Images, lo
                 layers[n - 1].from = k
                 if styles.ground(styles.list[style.to_u64()]).is_masked() {
                     layers[n - 1].box = grown(rect, 1.0)
-                    layers[n - 1].mask = p.box_mask(doc, styles, images, loader, mut fonts, rect, styles.list[style.to_u64()], mut notes)
+                    layers[n - 1].mask = p.box_mask(doc, styles, images, loader, mut fonts, rect, style, mut notes)
                 }
                 if p.bare && layers[n - 1].filtered.far > 0.0 && p.kept_whole(k) {
                     layers[n - 1].filtered.steps.clear()
@@ -618,7 +624,7 @@ pub fn Painter.end_layer(mut p: Painter, doc: Doc, styles: Styles, images: Image
     let .Ok(layer) = (try layers.pop()) else { return }
     if layer.group && p.waiting.len() > 0 {
         p.form_key = if p.mark_id > 0 { .Some(p.mark_key) } else { .None }
-        let form = p.form_in(std.mem.take(mut p.ink.out), true, if layer.mask != 0 && layer.filtered.far == 0.0 { layer.box } else { ALL_OVER })
+        let form = p.form_in(std.mem.take(mut p.ink.out), true, if layer.mask.state != 0 && layer.filtered.far == 0.0 { layer.box } else { ALL_OVER })
         let outside = p.marks_outside.len()
         if outside > 0 {
             let (id, key, count) = p.marks_outside[outside - 1]

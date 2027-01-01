@@ -4,25 +4,42 @@
 // than by lying on top, is painted through a mask made of them.
 namespace pdfblood.html
 
-/// The state that lets through what the mask of a box does; `given` is its border box.
-pub fn Painter.box_mask(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, given: Rect, s: Style, mut notes: Notes) -> u32 needs { std.sys.Fs } {
+/// The mask of a box: the state that lets through what it does, 0 for none, and where the corner of the box lies, from which it counts.
+@derive(Copy)
+pub struct BoxMask {
+    state: u32 = 0
+    x: f32 = 0.0
+    y: f32 = 0.0
+}
+
+/// The mask of the box `given` with the style of number `style`. Boxes of one size and one style share it.
+pub fn Painter.box_mask(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, given: Rect, style: u32, mut notes: Notes) -> BoxMask needs { std.sys.Fs } {
+    let s = styles.list[style.to_u64()]
     let ground = styles.ground(s)
     // on whole pixels, as the box itself is painted
-    let rect = whole_rect(given.x.to_f64(), given.y.to_f64(), given.w.to_f64(), given.h.to_f64())
+    let at = whole_rect(given.x.to_f64(), given.y.to_f64(), given.w.to_f64(), given.h.to_f64())
+    let rect = Rect { x: 0.0, y: 0.0, w: at.w, h: at.h }
+    // numbers of styles are those of one document: drawings and headers have their own
+    let key = std.hash.mix64(p.part_key ^ style.to_u64() ^ (doc.nodes.len() << 32) ^ if p.running { 1u64 << 63 } else { 0 })
+    key = std.hash.mix64(key ^ at.w.to_bits().to_u64() << 32 ^ at.h.to_bits().to_u64() ^ styles.list.len() << 12)
+    let known = p.box_masks.get(key) ?? 0xffffffff
+    if known != 0xffffffff {
+        return BoxMask { state: known, x: at.x, y: at.y }
+    }
     // the filters are for the box and not for its mask, which is no text either
     let tones = std.mem.take(mut p.tones)
     let bare = std.mem.replace(mut p.bare, true)
     let on = std.mem.replace(mut p.hits_on, false)
     let state = if ground.mask_node != 0 {
-        let to = pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: rect.x.to_f64(), f: rect.y.to_f64() }
-        p.svg_mask_state(doc, styles, images, loader, mut fonts, ground.mask_node, Rect { x: 0.0, y: 0.0, w: rect.w, h: rect.h }, SvgSpace { w: rect.w, h: rect.h }, to, mut notes)
+        p.svg_mask_state(doc, styles, images, loader, mut fonts, ground.mask_node, Rect { x: 0.0, y: 0.0, w: rect.w, h: rect.h }, SvgSpace { w: rect.w, h: rect.h }, pdfblood.Matrix.identity(), ground.mask_by, mut notes)
     } else {
         p.mask_of_layers(styles, images, loader, mut fonts, rect, s, mut notes)
     }
     p.bare = bare
     p.tones = tones
     p.hits_on = on
-    state
+    p.box_masks.insert(key, state)
+    BoxMask { state, x: at.x, y: at.y }
 }
 
 priv fn Painter.mask_of_layers(mut p: Painter, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, rect: Rect, s: Style, mut notes: Notes) -> u32 needs { std.sys.Fs } {

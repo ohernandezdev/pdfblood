@@ -12,17 +12,31 @@ pub struct Cover {
     mask: Vec<u8> = []
     /// Samples are parts of something soft, and not dots.
     smooth: bool = false
+    /// The picture that has been written for it, 0 for none; then `mask` is empty.
+    picture: u32 = 0
 }
 
 /// A shadow, or some of one colour that lie on each other.
+@derive(std.Default)
 pub struct Cast {
     cover: Cover
     color: u32
 }
 
+/// The thing itself once more, all of it in the colour of the shadow, letters as shapes: what a shadow without any softness is.
+pub struct SharpShadow {
+    /// 0 for none.
+    form: u32 = 0
+    /// Where it is painted, and how clear all of it is.
+    places: Vec<(f32, f32)> = []
+    alpha: f32 = 1.0
+}
+
 /// Shadows under what is there so far, the first one on top, and how much is left of all of it afterwards.
 pub struct Stage {
     casts: Vec<Cast> = []
+    /// Or a shadow with sharp edges.
+    flat: SharpShadow = SharpShadow {}
     fade: f32 = 1.0
 }
 
@@ -38,14 +52,17 @@ pub struct Shaded {
     end: u64 = 0
 }
 
-/// Numbers for all shadows of a document, some of which every page gives back: samples that are drawn, and samples of pictures in the file.
-/// Far more than pages need; a page made to be slow gets coarser shadows, and in the end none.
-pub const MOST_DRAWN_SAMPLES: u64 = 240_000_000
-const PAGE_DRAWN_SAMPLES: u64 = 8_000_000
+/// What all shadows of a document may ask for: samples that are drawn, and samples of pictures in the file. Each page gives some back, as much as it takes about as
+/// long to draw as the page takes to paint: so a long document needs at most about twice the time. Far more than pages need that people write; beyond it shadows are
+/// coarser, and in the end left out.
+pub const MOST_DRAWN_SAMPLES: u64 = 24_000_000
+const ITEM_DRAWN_SAMPLES: u64 = 1_000
+/// With less than this letters are bars in what is drawn: at that size nobody tells them apart.
+const FEW_DRAWN_SAMPLES: u64 = 8_000_000
 pub const MOST_SHADE_SAMPLES: u64 = 24_000_000
-const PAGE_SHADE_SAMPLES: u64 = 1_000_000
+const PAGE_SHADE_SAMPLES: u64 = 250_000
 /// And for one picture: an A4 page in dots, twice each way.
-const MOST_SAMPLES: u64 = 1_600_000
+const MOST_SAMPLES: u64 = 1_000_000
 /// With fewer a shadow is a spot.
 const FEWEST_SAMPLES: u64 = 600
 /// Samples of a layer that is kept for a shadow around it.
@@ -58,9 +75,9 @@ pub const MOST_SIGMA: f32 = 532.0
 const HARD: f32 = 3.0
 const TOO_MUCH_SHADE: str = "the shadows of `filter` need too much work or room; some are left out"
 
-/// Gives a page its share.
-pub fn Painter.refill_shade(mut p: Painter) {
-    p.draw_left = std.num.min(p.draw_left + PAGE_DRAWN_SAMPLES, MOST_DRAWN_SAMPLES)
+/// Gives a page of so many items its share.
+pub fn Painter.refill_shade(mut p: Painter, items: u64) {
+    p.draw_left = std.num.min(p.draw_left + items * ITEM_DRAWN_SAMPLES, MOST_DRAWN_SAMPLES)
     p.shade_left = std.num.min(p.shade_left + PAGE_SHADE_SAMPLES, MOST_SHADE_SAMPLES)
 }
 
@@ -115,8 +132,8 @@ pub fn Painter.shadows_of(mut p: Painter, doc: Doc, styles: Styles, images: Imag
         }
         made.stages.push(Stage { fade })
     }
-    // what stands in it is in its picture now
-    if made.whole.mask.len() > 0 || made.tall < 2 {
+    // what stands in it is in its picture now, or there is nothing
+    if made.whole.mask.len() > 0 {
         p.drop_shaded(mark)
     }
     p.shaded_at.insert(key, p.shaded.len().to_u32())
@@ -138,15 +155,37 @@ priv fn Painter.draw_shadows(mut p: Painter, doc: Doc, styles: Styles, images: I
     if far <= 0.0 {
         return true
     }
+    let size = std.f32.clamp(std.f64.sqrt(std.f64.abs(p.whole.a * p.whole.d - p.whole.b * p.whole.c)).to_f32(), 0.1, 10.0)
+    if p.shape_of(styles, pages, from, end) is .Some(shape) {
+        // a box that covers all of itself and that nothing looks out of: what stands in it need not be drawn
+        let r = shape.rect
+        let ink = Ink {}
+        ink.rounded(Rounded { rect: Rect { x: 0.0, y: 0.0, ..r }, ..shape })
+        ink.word("f")
+        let file = pdfblood.Document.empty()
+        return p.cast_all(mut file, ink.out, 0, (0.0, 0.0, r.w, r.h), (r.x, r.y), steps, size, mut made)
+    }
     if end - from > p.bare_steps {
         return false
     }
     p.bare_steps -= end - from
+    if !p.bare && p.shading == 1 && flat_places(steps) is .Some((color, places)) && !has_filters(styles, pages, from, end) {
+        // sharp edges are best as lines, and cost next to nothing
+        let fade: f32 = 1.0
+        for f in steps {
+            if f is .Fade { by } {
+                fade *= by
+            }
+        }
+        let form = p.flat_form(doc, styles, images, loader, mut fonts, pages, from, end, color)
+        made.stages.push(Stage { flat: SharpShadow { form, places, alpha: (color & 255).to_f32() / 255.0 }, fade })
+        return true
+    }
     // all of it once more into a file of its own: in white, letters as shapes, nothing to click and no tags; what there is to say is said when it is painted itself
     let s = Painter {
         w: pdfblood.PdfWriter.new(pdfblood.PdfWriterOptions { packed: false, level: 0 }), bare: true, tones: [WHITEN], area: p.area, area_matrix: p.area_matrix, whole: p.whole, paper: p.paper,
         svg_all: p.svg_all, svg_left: p.svg_left, parts: p.parts, drawings: p.drawings, part_key: p.part_key, running: p.running, sheet: p.sheet, archive: Archive {},
-        shading: p.shading, shade_room: p.shade_room, draw_left: p.draw_left, shade_left: p.shade_left, bare_steps: p.bare_steps, cut_letters: p.cut_letters, cut_steps: p.cut_steps,
+        shading: p.shading, shade_room: p.shade_room, draw_left: p.draw_left, shade_left: p.shade_left, bare_steps: p.bare_steps, rough: p.draw_left < FEW_DRAWN_SAMPLES, cut_letters: p.cut_letters, cut_steps: p.cut_steps,
         ids: std.mem.take(mut p.ids), ids_ready: p.ids_ready, shaded: std.mem.take(mut p.shaded), shaded_at: std.mem.take(mut p.shaded_at), covers: std.mem.take(mut p.covers), cover_at: std.mem.take(mut p.cover_at),
     }
     let quiet = Notes {}
@@ -169,6 +208,11 @@ priv fn Painter.draw_shadows(mut p: Painter, doc: Doc, styles: Styles, images: I
     let names: Vec<u8> = []
     s.ink.resources(mut names)
     let Painter { w, .. } = move s
+    // pages that are alike have alike shadows
+    let mark = std.hash.xxh64(content.view_of(), std.hash.xxh64(w.out.view_of(), std.hash.xxh64(names.view_of(), 0)))
+    if p.shared_stages(mark, (0.0, 0.0), steps, size, mut made) {
+        return true
+    }
     let (file, resources) = opened_again(move w, names) ?? return false
     // where anything is, on the paper or so near to it that its shadow falls there
     let near = p.seen_part(far + p.shade_room)
@@ -176,21 +220,156 @@ priv fn Painter.draw_shadows(mut p: Painter, doc: Doc, styles: Styles, images: I
         .Some(b) => b
         .None => return p.draw_left > 0
     }
-    let rect = Rect { x: x0 - far, y: y0 - far, w: x1 - x0 + 2.0 * far, h: y1 - y0 + 2.0 * far }
+    if !p.cast_all(mut file, content, resources, (x0, y0, x1, y1), (0.0, 0.0), steps, size, mut made) {
+        return false
+    }
+    p.share_stages(mark, (0.0, 0.0), steps, size, mut made)
+    true
+}
+
+/// The colour and the places of shadows that have sharp edges and come to one colour; none for others.
+priv fn flat_places(steps: Vec<Filter>) -> Option<(u32, Vec<(f32, f32)>)> {
+    let places: Vec<(f32, f32)> = []
+    let found: u32 = 0
+    let faded = false
+    for f in steps {
+        match f {
+            .Fade { .. } => faded = true
+            .Shadow { x, y, blur, color } => {
+                if color & 255 == 0 {
+                    continue
+                }
+                // the next one falls from those before it too: that is the same colour once more only where nothing of it is clear
+                if blur >= 0.25 || faded || places.len() > 0 && (color != found || color & 255 != 255 || places.len() > 7) {
+                    return .None
+                }
+                found = color
+                let n = places.len()
+                places.push((x, y))
+                for i in 0..n {
+                    places.push((places[i].0 + x, places[i].1 + y))
+                }
+            }
+            _ => return .None
+        }
+    }
+    if places.len() > 0 { .Some((found, places)) } else { .None }
+}
+
+/// Whether something in the layer from item `from` on has filters of its own.
+priv fn has_filters(styles: Styles, pages: Pages, from: u64, end: u64) -> bool {
+    for k in from + 1..end {
+        if pages.items[k] is .Layer { style, .. } && styles.ground(styles.list[style.to_u64()]).filter_count > 0 {
+            return true
+        }
+    }
+    false
+}
+
+/// What a layer paints, all in one colour, as a form of the file.
+priv fn Painter.flat_form(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, pages: Pages, from: u64, end: u64, color: u32) -> u32 needs { std.sys.Fs } {
+    let outer = std.mem.replace(mut p.ink, Ink {})
+    let kept = (p.page_matrix, p.whole, p.items_end, p.mark_id, p.svg_all, p.skip_to)
+    let c = tone_color(p.tones.view_of(), color)
+    let one: [f32; 12] = [0.0, 0.0, 0.0, (c >> 24).to_f32() / 255.0, 0.0, 0.0, 0.0, (c >> 16 & 255).to_f32() / 255.0, 0.0, 0.0, 0.0, (c >> 8 & 255).to_f32() / 255.0]
+    let tones = std.mem.replace(mut p.tones, [one])
+    let hits = std.mem.replace(mut p.hits_on, false)
+    let tagged = p.tagged
+    let said = p.said.clone()
+    let quiet = Notes {}
+    let nowhere: Vec<u8> = []
+    p.page_matrix = pdfblood.Matrix.identity()
+    p.bare = true
+    p.paint_items(doc, styles, images, loader, mut fonts, pages, (from + 1).to_u32(), end.to_u32(), [], mut nowhere, mut quiet)
+    p.bare = false
+    let content = std.mem.take(mut p.ink.out)
+    let form = p.form(content, true)
+    p.ink = outer
+    p.page_matrix = kept.0
+    p.whole = kept.1
+    p.items_end = kept.2
+    p.mark_id = kept.3
+    p.svg_all = kept.4
+    p.skip_to = kept.5
+    p.tones = tones
+    p.tagged = tagged
+    p.hits_on = hits
+    p.said = said
+    form
+}
+
+/// A number for the shadows `steps` of something that has the number `mark`, where the same filters are in force around.
+priv fn Painter.stages_key(p: Painter, mark: u64, steps: Vec<Filter>, size: f32) -> u64 {
+    let key = std.hash.mix64(mark ^ p.tone_key() ^ size.to_bits().to_u64())
+    for f in steps {
+        let v: [u32; 4] = if f is .Shadow { x, y, blur, color } { [x.to_bits(), y.to_bits(), blur.to_bits(), color] } else if f is .Fade { by } { [by.to_bits(), 1, 2, 3] } else { [0, 0, 0, 0] }
+        for n in v {
+            key = std.hash.mix64(key ^ n.to_u64())
+        }
+    }
+    key
+}
+
+/// Takes the shadows of something alike that was drawn before, whose corner lies at `at`.
+priv fn Painter.shared_stages(mut p: Painter, mark: u64, at: (f32, f32), steps: Vec<Filter>, size: f32, mut made: Shaded) -> bool {
+    if p.bare || p.shading > 1 {
+        return false
+    }
+    let i = p.alike_at.get(p.stages_key(mark, steps, size)) ?? return false
+    for s in p.alike[i.to_u64()] {
+        let casts: Vec<Cast> = []
+        for c in s.casts {
+            casts.push(Cast { cover: Cover { rect: Rect { x: c.cover.rect.x + at.0, y: c.cover.rect.y + at.1, ..c.cover.rect }, mask: [], ..c.cover }, color: c.color })
+        }
+        made.stages.push(Stage { casts, fade: s.fade })
+    }
+    true
+}
+
+/// Keeps them for what comes, as the numbers of their pictures in the file.
+priv fn Painter.share_stages(mut p: Painter, mark: u64, at: (f32, f32), steps: Vec<Filter>, size: f32, mut made: Shaded) {
+    if p.bare || p.shading > 1 {
+        return
+    }
+    let kept: Vec<Stage> = []
+    for i in 0..made.stages.len() {
+        let casts: Vec<Cast> = []
+        for k in 0..made.stages[i].casts.len() {
+            let c = std.mem.take(mut made.stages[i].casts[k])
+            c.cover.picture = p.picture_of(c.cover, c.color)
+            c.cover.mask.clear()
+            casts.push(Cast { cover: Cover { rect: Rect { x: c.cover.rect.x - at.0, y: c.cover.rect.y - at.1, ..c.cover.rect }, mask: [], ..c.cover }, color: c.color })
+            made.stages[i].casts[k] = c
+        }
+        kept.push(Stage { casts, fade: made.stages[i].fade })
+    }
+    p.alike_at.insert(p.stages_key(mark, steps, size), p.alike.len().to_u32())
+    p.alike.push(kept)
+}
+
+/// Draws `content`, which paints between the corners `b`, softens it and makes its shadows, for something whose corner lies at `at`. False when it is too much.
+priv fn Painter.cast_all(mut p: Painter, mut file: pdfblood.Document, content: Vec<u8>, resources: u32, b: (f32, f32, f32, f32), at: (f32, f32), steps: Vec<Filter>, size: f32, mut made: Shaded) -> bool {
+    let mark = std.hash.xxh64(content.view_of(), 1)
+    let alone = resources == 0
+    if alone && p.shared_stages(mark, at, steps, size, mut made) {
+        return true
+    }
+    let far = reach_of(steps)
+    let rect = Rect { x: b.0 - far, y: b.1 - far, w: b.2 - b.0 + 2.0 * far, h: b.3 - b.1 + 2.0 * far }
     // a sample for each dot or finer, so that the softest of the shadows decides
-    let size = std.f32.clamp(std.f64.sqrt(std.f64.abs(p.whole.a * p.whole.d - p.whole.b * p.whole.c)).to_f32(), 0.1, 10.0)
     let dot: f32 = 1.0 / size
     for f in steps {
         if f is .Shadow { blur, color, .. } && color & 255 != 0 {
             let step = p.shade_step(blur, size)
-            dot = std.f32.min(dot, step / std.f32.max(std.f32.ceil(step * size), 1.0))
+            // two dots wide at the most
+            dot = std.f32.min(if step * size > 1.0 { std.f32.max(dot, 2.0 / size) } else { dot }, step / std.f32.max(std.f32.ceil(step * size / 2.0), 1.0))
         }
     }
     // a part of what is left at the most, so that there is always some for what comes
-    let most = std.num.min(p.draw_left / 24, MOST_SAMPLES)
-    if most < FEWEST_SAMPLES {
+    if p.draw_left < 8 * FEWEST_SAMPLES {
         return false
     }
+    let most = std.num.clamp(p.draw_left / 24, FEWEST_SAMPLES, MOST_SAMPLES)
     dot = std.f32.max(dot, std.f32.sqrt(rect.w * rect.h / most.to_f32()))
     let tries: u64 = 0
     while tries < 4 {
@@ -199,23 +378,126 @@ priv fn Painter.draw_shadows(mut p: Painter, doc: Doc, styles: Styles, images: I
         let ny = std.f32.ceil(rect.h / dot).to_u64() + 1
         let by = 1.0 / dot.to_f64()
         let m = pdfblood.Matrix { a: by, b: 0.0, c: 0.0, d: by, e: 0.0 - rect.x.to_f64() * by, f: 0.0 - rect.y.to_f64() * by }
-        let share = std.num.min(p.draw_left, 2_000_000 + 24 * nx * ny)
+        let share = std.num.min(p.draw_left, std.num.max(24 * nx * ny, p.draw_left / 4))
         let work = share
-        let drawn = pdfblood.draw_content(mut file, content.view_of(), resources, m, nx, ny, mut work)
+        let drawn = pdfblood.draw_content(mut file, content.view_of(), resources, m, nx, ny, true, mut work)
         p.draw_left -= share - work
         if drawn is .Some(d) {
-            let ink: Vec<f32> = Vec.with_capacity(nx * ny)
-            for i in 0..nx * ny {
-                ink.push(std.f32.min(d.rgba[4 * i + 3], 1.0))
+            p.draw_left -= std.num.min(p.draw_left, 2 * nx * ny * steps.len())
+            let pdfblood.DrawnCopy { rgba: ink, .. } = move d
+            p.throw(move ink, Rect { x: rect.x + at.0, y: rect.y + at.1, w: nx.to_f32() * dot, h: ny.to_f32() * dot }, dot, nx, ny, steps, size, mut made)
+            if alone {
+                p.share_stages(mark, at, steps, size, mut made)
             }
-            p.draw_left -= std.num.min(p.draw_left, 3 * nx * ny * steps.len())
-            p.throw(move ink, Rect { w: nx.to_f32() * dot, h: ny.to_f32() * dot, ..rect }, dot, nx, ny, steps, size, mut made)
             return true
         }
         // so much lies on each other that it has to be coarser
         dot *= 2.0
     }
     false
+}
+
+/// The box that everything in a layer lies in and that covers all of itself; none when there is no such box, or something may look out of it: then it is drawn.
+priv fn Painter.shape_of(p: Painter, styles: Styles, pages: Pages, at: u64, end: u64) -> Option<Rounded> {
+    if at + 1 >= end {
+        return .None
+    }
+    let .Box { rect: own, style, open, .. } = pages.items[at + 1] else { return .None }
+    let st = styles.list[style.to_u64()]
+    let g = styles.ground(st)
+    if g.color & 255 != 255 || g.color_clip != .Border || styles.text(st).hidden || around_box(styles, st) > 0.0 {
+        return .None
+    }
+    let r = own
+    // for each clip and layer that is open: whether nothing in it can look out, and how far the shadows of what is in it may go
+    let around: Vec<(bool, f32)> = [(false, 0.0f32)]
+    for k in at + 2..end {
+        let (safe, by) = around[around.len() - 1]
+        let seen = match pages.items[k] {
+            .End => {
+                if around.len() > 1 {
+                    around.truncate(around.len() - 1)
+                }
+                continue
+            }
+            .Clip { rect, .. } => {
+                around.push((safe || r.holds(grown(rect, by)), by))
+                continue
+            }
+            .Layer { style, .. } => {
+                let inner = styles.ground(styles.list[style.to_u64()])
+                if !safe && inner.transform_count > 0 {
+                    return .None
+                }
+                around.push((safe, by + reach_of(styles.filters.view_of()[inner.filters.to_u64()..(inner.filters + inner.filter_count).to_u64()].to_vec())))
+                continue
+            }
+            .Scale { .. } => {
+                if !safe {
+                    return .None
+                }
+                around.push((true, by))
+                continue
+            }
+            .Link { .. } => continue
+            .Box { rect, style, .. } => grown(rect, around_box(styles, styles.list[style.to_u64()]))
+            .Ground { rect, .. } => rect
+            .Image { rect, .. } => rect
+            .Bullet { rect, .. } => rect
+            .Svg { rect, node } => {
+                let of = styles.of(node)
+                if !safe && (of.overflow_x == .Visible || of.overflow_y == .Visible) {
+                    return .None
+                }
+                rect
+            }
+            // a wavy line is wider than it says
+            .Line { x0, y0, x1, y1, width, .. } => grown(Rect { x: std.f32.min(x0, x1), y: std.f32.min(y0, y1), w: std.f32.abs(x1 - x0), h: std.f32.abs(y1 - y0) }, 2.0 * width)
+            .Text { x, y, run, from, to, .. } => {
+                if safe {
+                    continue
+                }
+                let of = pages.runs[run.to_u64()]
+                let t = styles.texts[of.text.to_u64()]
+                let w: f32 = 0.0
+                for i in from.to_u64()..to.to_u64() {
+                    w += pages.glyphs[i].advance
+                }
+                let far = t.stroke
+                for i in t.shadows.to_u64()..(t.shadows + t.shadow_count).to_u64() {
+                    far = std.f32.max(far, far_of(styles.shadows[i]))
+                }
+                // blanks at the end of a line may hang out
+                grown(Rect { x, y: y - 0.85 * of.size, w: std.f32.max(w - 0.3 * of.size, 0.0), h: 1.05 * of.size }, far)
+            }
+        }
+        if !safe && !r.holds(grown(seen, by)) {
+            return .None
+        }
+    }
+    .Some(corners(styles, own, styles.edge(st), open))
+}
+
+/// Whether `r` lies in it, but for the part of a pixel that rounding takes.
+priv fn Rect.holds(a: Rect, r: Rect) -> bool {
+    r.x >= a.x - 0.75 && r.y >= a.y - 0.75 && r.x + r.w <= a.x + a.w + 0.75 && r.y + r.h <= a.y + a.h + 0.75
+}
+
+priv fn far_of(s: Shadow) -> f32 {
+    std.f32.max(std.f32.abs(s.x), std.f32.abs(s.y)) + std.f32.max(s.spread, 0.0) + 1.5 * s.blur
+}
+
+/// How far outside of a box its shadows and its outline are.
+priv fn around_box(styles: Styles, st: Style) -> f32 {
+    let e = styles.edge(st)
+    let g = styles.ground(st)
+    let far: f32 = if e.outline_width > 0.0 { std.f32.max(e.outline_width + e.outline_offset, 0.0) } else { 0.0 }
+    for i in g.shadows.to_u64()..(g.shadows + g.shadow_count).to_u64() {
+        if !styles.shadows[i].inset {
+            far = std.f32.max(far, far_of(styles.shadows[i]))
+        }
+    }
+    far
 }
 
 /// Closes a file that was made in memory and reads it: the file, and the names in it that stand in `names`.
@@ -397,62 +679,12 @@ priv fn cover_of(v: Vec<f32>, rect: Rect, dot: f32, nx: u64, ny: u64, by: u64) -
 
 /// `v` moved and softened, all in samples.
 priv fn softened(v: Vec<f32>, nx: u64, ny: u64, dx: f32, dy: f32, sigma: f32) -> Vec<f32> {
-    // first along the rows, then along the columns; between two samples it is a part of each
-    let out: Vec<f32> = Vec.filled(nx * ny, 0.0f32)
-    let left = std.f32.floor(dx)
-    let part = dx - left
-    for y in 0..ny {
-        let line = y * nx
-        for x in 0..nx {
-            let from = x.to_i64() - left.to_i64()
-            let a = if from >= 0 && from < nx.to_i64() { v[line + from.to_u64()] } else { 0.0 }
-            let b = if part > 0.001 && from >= 1 && from <= nx.to_i64() { v[line + (from - 1).to_u64()] } else { 0.0 }
-            out[line + x] = if part > 0.001 { a * (1.0 - part) + b * part } else { a }
-        }
+    let out = moved_samples(v, nx, ny, dx, dy)
+    if sigma <= 0.0 {
+        return out
     }
-    if sigma > 0.0 {
-        let row: Vec<f32> = Vec.filled(nx, 0.0f32)
-        for y in 0..ny {
-            soften_row(mut out, y * nx, nx, sigma, mut row)
-        }
-    }
-    // the same down; eight columns at a time, for those lie together in the memory
-    let up = std.f32.floor(dy)
-    let rest = dy - up
-    let columns: Vec<f32> = Vec.filled(8 * ny, 0.0f32)
-    let row: Vec<f32> = Vec.filled(ny, 0.0f32)
-    let x: u64 = 0
-    while x < nx {
-        let some = std.num.min(nx - x, 8)
-        let any = false
-        for y in 0..ny {
-            let from = y.to_i64() - up.to_i64()
-            for k in 0..some {
-                let a = if from >= 0 && from < ny.to_i64() { out[from.to_u64() * nx + x + k] } else { 0.0 }
-                let b = if rest > 0.001 && from >= 1 && from <= ny.to_i64() { out[(from - 1).to_u64() * nx + x + k] } else { 0.0 }
-                let v = if rest > 0.001 { a * (1.0 - rest) + b * rest } else { a }
-                columns[k * ny + y] = v
-                any = any || v != 0.0
-            }
-        }
-        if any && sigma > 0.0 {
-            for k in 0..some {
-                soften_row(mut columns, k * ny, ny, sigma, mut row)
-            }
-        }
-        for y in 0..ny {
-            for k in 0..some {
-                out[y * nx + x + k] = columns[k * ny + y]
-            }
-        }
-        x += 8
-    }
-    out
-}
-
-/// Softens `n` numbers from `at` on. Three means over a window come so near to the bell curve that browsers take them for it.
-priv fn soften_row(mut v: Vec<f32>, at: u64, n: u64, sigma: f32, mut other: Vec<f32>) {
     if sigma < 2.0 {
+        // the bell curve itself
         let weights: [f32; 8] = [0.0f32; 8]
         let reach = std.num.min(std.f32.ceil(3.0 * sigma).to_u64(), 7)
         let sum: f32 = 0.0
@@ -460,60 +692,161 @@ priv fn soften_row(mut v: Vec<f32>, at: u64, n: u64, sigma: f32, mut other: Vec<
             weights[k] = std.f32.exp(0.0 - (k * k).to_f32() / (2.0 * sigma * sigma))
             sum += if k == 0 { weights[k] } else { 2.0 * weights[k] }
         }
-        for i in 0..n {
-            let s = v[at + i] * weights[0]
-            for k in 1..reach + 1 {
-                if i >= k {
-                    s += v[at + i - k] * weights[k]
-                }
-                if i + k < n {
-                    s += v[at + i + k] * weights[k]
-                }
-            }
-            other[i] = s / sum
+        for k in 0..reach + 1 {
+            weights[k] /= sum
         }
-        for i in 0..n {
-            v[at + i] = other[i]
-        }
-        return
+        return weighed(weighed(out, nx, ny, 1, weights, reach), nx, ny, nx, weights, reach)
     }
+    // three means over a window come so near to the bell curve that browsers take them for it
     let d = (sigma * 1.8799712 + 0.5).to_u64()
     let half = d / 2
     let sides: [(u64, u64); 3] = if d % 2 == 1 { [(half, half), (half, half), (half, half)] } else { [(half, half - 1), (half - 1, half), (half, half)] }
+    let other: Vec<f32> = Vec.filled(nx * ny, 0.0f32)
     for (before, behind) in sides {
-        let share = 1.0 / (before + behind + 1).to_f32()
+        mean_across(out, nx, ny, before, behind, mut other)
+        mean_down(other, nx, ny, before, behind, mut out)
+    }
+    out
+}
+
+/// `v` moved by a part of a sample or by many.
+priv fn moved_samples(v: Vec<f32>, nx: u64, ny: u64, dx: f32, dy: f32) -> Vec<f32> {
+    let (left, up) = (std.f32.floor(dx), std.f32.floor(dy))
+    let (fx, fy) = (dx - left, dy - up)
+    if left == 0.0 && up == 0.0 && fx < 0.001 && fy < 0.001 {
+        return v.clone()
+    }
+    let out: Vec<f32> = Vec.filled(nx * ny, 0.0f32)
+    // each sample goes to up to four places
+    for (part_y, more_y) in [(1.0 - fy, 0i64), (fy, 1)] {
+        for (part_x, more_x) in [(1.0 - fx, 0i64), (fx, 1)] {
+            let share = part_x * part_y
+            if share < 0.001 {
+                continue
+            }
+            let (ox, oy) = (left.to_i64() + more_x, up.to_i64() + more_y)
+            let x0 = std.num.clamp(0 - ox, 0, nx.to_i64())
+            let x1 = std.num.clamp(nx.to_i64() - ox, x0, nx.to_i64())
+            for y in std.num.clamp(0 - oy, 0, ny.to_i64())..std.num.clamp(ny.to_i64() - oy, 0, ny.to_i64()) {
+                let from = (y * nx.to_i64()).to_u64()
+                let to = ((y + oy) * nx.to_i64() + ox + x0).to_u64()
+                for k in 0..(x1 - x0).to_u64() {
+                    out[to + k] += share * v[from + x0.to_u64() + k]
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Each sample with those beside it, `step` apart: 1 along the rows, as many as a row has along the columns.
+priv fn weighed(v: Vec<f32>, nx: u64, ny: u64, step: u64, weights: [f32; 8], reach: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(nx * ny, 0.0f32)
+    for k in 0..reach + 1 {
+        let w = weights[k]
+        for y in 0..ny {
+            let line = y * nx
+            if step == 1 {
+                for x in k..nx {
+                    out[line + x] += w * v[line + x - k]
+                }
+                if k > 0 {
+                    for x in k..nx {
+                        out[line + x - k] += w * v[line + x]
+                    }
+                }
+            } else if y >= k {
+                let above = (y - k) * nx
+                for x in 0..nx {
+                    out[line + x] += w * v[above + x]
+                }
+                if k > 0 {
+                    for x in 0..nx {
+                        out[above + x] += w * v[line + x]
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The mean of each sample with `before` ones before it and `behind` ones behind it in its row.
+priv fn mean_across(v: Vec<f32>, nx: u64, ny: u64, before: u64, behind: u64, mut out: Vec<f32>) {
+    let share = 1.0 / (before + behind + 1).to_f32()
+    for y in 0..ny {
+        let line = y * nx
         let sum: f32 = 0.0
-        for i in 0..std.num.min(behind, n) {
-            sum += v[at + i]
+        for i in 0..std.num.min(behind, nx) {
+            sum += v[line + i]
         }
-        for i in 0..n {
-            if i + behind < n {
-                sum += v[at + i + behind]
+        for i in 0..nx {
+            if i + behind < nx {
+                sum += v[line + i + behind]
             }
-            other[i] = sum * share
+            out[line + i] = if sum > 0.00001 { sum * share } else { 0.0 }
             if i >= before {
-                sum -= v[at + i - before]
+                sum -= v[line + i - before]
             }
-        }
-        for i in 0..n {
-            v[at + i] = if other[i] > 0.00001 { other[i] } else { 0.0 }
         }
     }
 }
 
-/// Paints one colour through a cover. How clear all of it is stands in the cover as well: one viewer forgets a number for that in a group that is faded itself.
-pub fn Painter.put_cover(mut p: Painter, c: Cover, given: u32) {
+/// The same in its column, a row at a time.
+priv fn mean_down(v: Vec<f32>, nx: u64, ny: u64, before: u64, behind: u64, mut out: Vec<f32>) {
+    let share = 1.0 / (before + behind + 1).to_f32()
+    let sums: Vec<f32> = Vec.filled(nx, 0.0f32)
+    for i in 0..std.num.min(behind, ny) {
+        for x in 0..nx {
+            sums[x] += v[i * nx + x]
+        }
+    }
+    for i in 0..ny {
+        if i + behind < ny {
+            let line = (i + behind) * nx
+            for x in 0..nx {
+                sums[x] += v[line + x]
+            }
+        }
+        let line = i * nx
+        for x in 0..nx {
+            out[line + x] = if sums[x] > 0.00001 { sums[x] * share } else { 0.0 }
+        }
+        if i >= before {
+            let old = (i - before) * nx
+            for x in 0..nx {
+                sums[x] -= v[old + x]
+            }
+        }
+    }
+}
+
+/// The picture of one colour that is seen through a cover: how clear all of it is stands in the cover as well, for one viewer forgets a number for that in a group that is
+/// faded itself.
+priv fn Painter.picture_of(mut p: Painter, c: Cover, given: u32) -> u32 {
+    if c.picture != 0 {
+        return c.picture
+    }
     let color = tone_color(p.tones.view_of(), given) | 255
     let key = std.hash.mix64(std.hash.xxh64(c.mask.view_of(), c.nx) ^ (color.to_u64() << 1 | if c.smooth { 1 } else { 0 }))
     let picture = p.shared.get(key) ?? 0
     if picture == 0 {
         let mask = p.w.reserve()
+        // soft shapes get hardly smaller with more care
+        let level = std.mem.replace(mut p.w.options.level, std.num.min(p.w.options.level, 4))
         p.w.add_stream(mask, std.bytes.of_str("/Type/XObject/Subtype/Image/Width ${c.nx}/Height ${c.ny}/ColorSpace/DeviceGray/BitsPerComponent 8${if c.smooth { "/Interpolate true" } else { "" }}").view_of(), c.mask.view_of())
+        p.w.options.level = level
         picture = p.w.reserve()
         // one pixel of the colour; all the shape is in the mask
         p.w.add_stream(picture, std.bytes.of_str("/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/SMask $mask 0 R").view_of(), [(color >> 24).to_u8(), ((color >> 16) & 255).to_u8(), ((color >> 8) & 255).to_u8()])
         p.shared.insert(key, picture)
     }
+    picture
+}
+
+/// Paints one colour through a cover.
+pub fn Painter.put_cover(mut p: Painter, c: Cover, given: u32) {
+    let picture = p.picture_of(c, given)
     p.ink.save()
     p.alpha(1.0, 1.0)
     let r = c.rect

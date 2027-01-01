@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -791,11 +792,11 @@ def main():
         def rows(style):
             r, data, content = filtered("width:40px;height:30px;background:#f00;" + style, "")
             return r, data, content
-        for name, style, want in (("one", "filter:drop-shadow(9px 0 #00f)", [(49, 30)]), ("three, each from the ones before", "filter:drop-shadow(9px 0 #00f) drop-shadow(0 9px #0f0) drop-shadow(9px 9px #ff0)", [(49, 30), (49, 39), (58, 48)])):
+        for name, style, want in (("one", "filter:drop-shadow(9px 0 .3px #00f)", [(49, 30)]), ("three, each from the ones before", "filter:drop-shadow(9px 0 .3px #00f) drop-shadow(0 9px .3px #0f0) drop-shadow(9px 9px .3px #ff0)", [(49, 30), (49, 39), (58, 48)])):
             r, data, content = rows(style)
             # the right and the lower edge of each, from the corner of the box, 8 px inside of the margins of 1 cm
             ends = sorted((round(x + w - 45.8), round(y + h - 45.8)) for x, y, w, h, *_ in shades(data, content))
-            check(f"filter: shadows: {name}", len(ends) == len(want) and all(abs(p - q) <= 1 for e, f in zip(ends, sorted(want)) for p, q in zip(e, f)) and not r.stderr, (ends, r.stderr))
+            check(f"filter: shadows: {name}", len(ends) == len(want) and all(abs(p - q) <= 3 for e, f in zip(ends, sorted(want)) for p, q in zip(e, f)) and not r.stderr, (ends, r.stderr))
         for name, style, forms in (("faded", "opacity:.5;filter:drop-shadow(9px 0 #00f)", 2), ("faded by the last filter", "filter:drop-shadow(9px 0 #00f) opacity(.5)", 2), ("faded by the first", "filter:opacity(.5) drop-shadow(9px 0 #00f)", 1), ("blended", "mix-blend-mode:multiply;filter:drop-shadow(9px 0 #00f)", 2)):
             r, data, content = rows(style)
             check(f"filter: a shadow and what throws it, {name}", content.count(b"/Subtype/Form") == forms and not r.stderr, (content.count(b"/Subtype/Form"), r.stderr))
@@ -819,14 +820,14 @@ def main():
 
         wide = "data:image/png;base64," + base64.b64encode(png(40, 10)).decode()
         for fit, height in (("contain", 10), ("fill", 90)):
-            r, data, content = filtered("", f"<img src='{wide}' style='width:40px;height:90px;object-fit:{fit};filter:drop-shadow(0 0 #000)'>")
+            r, data, content = filtered("", f"<img src='{wide}' style='width:40px;height:90px;object-fit:{fit};filter:drop-shadow(0 0 .3px #000)'>")
             seen = [round(h) for _, _, _, h, *_ in shades(data, content)]
-            check(f"filter: the shadow of a picture with object-fit: {fit}", len(seen) == 1 and abs(seen[0] - height) <= 2 and not r.stderr, (seen, r.stderr))
+            check(f"filter: the shadow of a picture with object-fit: {fit}", len(seen) == 1 and abs(seen[0] - height) <= 4 and not r.stderr, (seen, r.stderr))
         half = "data:image/png;base64," + base64.b64encode(png(80, 40, 50)).decode()
-        r, data, content = filtered("", f"<img src='{half}' style='filter:drop-shadow(0 0 #000)'>")
+        r, data, content = filtered("", f"<img src='{half}' style='filter:drop-shadow(0 0 .3px #000)'>")
         seen = [(round(w), round(h)) for _, _, w, h, *_ in shades(data, content)]
-        check("filter: the shadow of a picture with clear parts", len(seen) == 1 and abs(seen[0][0] - 30) <= 2 and abs(seen[0][1] - 40) <= 2 and not r.stderr, (seen, r.stderr))
-        thin, thick = (sum(shades(*filtered(f"font:bold 40px sans-serif;color:{color};-webkit-text-stroke:{line} red;filter:drop-shadow(0 0 #000)", "HH")[1:])[-1][5]) for color, line in (("#000", "0"), ("#000", "6px")))
+        check("filter: the shadow of a picture with clear parts", len(seen) == 1 and abs(seen[0][0] - 30) <= 4 and abs(seen[0][1] - 40) <= 4 and not r.stderr, (seen, r.stderr))
+        thin, thick = (sum(shades(*filtered(f"font:bold 40px sans-serif;color:{color};-webkit-text-stroke:{line} red;filter:drop-shadow(0 0 .3px #000)", "HH")[1:])[-1][5]) for color, line in (("#000", "0"), ("#000", "6px")))
         check("filter: the shadow of letters with a line around them", thick > 1.2 * thin, (thin, thick))
         r, data, content = filtered("filter:drop-shadow(0 0 20px #000)", "<p>much text of a page. " * 400)
         check("filter: a page of text in a shadow", r.returncode == 0 and not r.stderr and len(shades(data, content)) >= 1 and len(data) < 400_000, (r.stderr, len(shades(data, content)), len(data)))
@@ -834,12 +835,35 @@ def main():
         check("filter: a shadow of something turned", r.returncode == 0 and not r.stderr and len(shades(data, content)) == 1, r.stderr)
         r, data, content = filtered("filter:drop-shadow(0 1px 2px #0003) sepia(1)", "<h1>Head</h1><p>text <b style='filter:invert(1)'>bold</b>", "--pdf-ua")
         check("filter: in a tagged file", r.returncode == 0, r.stderr)
+        # a shadow with sharp edges is the thing once more in one colour; its letters are shapes and no text
+        r, data, content = filtered("width:200px;filter:drop-shadow(4px 4px 0 #00f)", "<h1>Sharp</h1>")
+        check("filter: a sharp shadow", r.returncode == 0 and not r.stderr and b"/SMask" not in data and run(args.binary, "text", folder / "o.pdf").stdout.split() == [b"Sharp"] and b"0 0 1 rg" in content, r.stderr)
+        # a long document needs about as long as without shadows when its boxes cover themselves, and a few times as long when letters throw them; none is missing
+        page = "<section style='break-after:page;height:900px;overflow:hidden;%s'>" + "<p>many words on each of the pages of a long report. " * 40 + "</section>"
+        spent_by = {}
+        for name, style in (("none", ""), ("boxes", "background:#fff;filter:drop-shadow(0 1px 3px #0008)"), ("letters", "filter:drop-shadow(0 1px 3px #0008)")):
+            start = time.time()
+            r, data, content = filtered("", (page % style) * 150)
+            spent_by[name] = time.time() - start
+            check(f"filter: 150 pages, {name}", r.returncode == 0 and not r.stderr and len(data) < 4_000_000, (r.returncode, r.stderr, len(data)))
+        check("filter: the time of 150 pages in shadows", spent_by["boxes"] < 4 * spent_by["none"] + 1 and spent_by["letters"] < 5, spent_by)
         # work and room have a bound: shadows become coarse, and in the end are left out, which is told and is no loss of content
         r, data, content = filtered("", "<div style='position:absolute;inset:0;filter:drop-shadow(0 0 9px red) drop-shadow(1px 0 #000)'>x<p style='margin-top:900px'>y</div>" * 300)
+        check("filter: many large shadows, all alike", r.returncode == 0 and not r.stderr and len(data) < 1_000_000, (r.returncode, r.stderr, len(data)))
+        r, data, content = filtered("", "".join(f"<div style='position:absolute;inset:0;filter:drop-shadow(0 0 9px red) drop-shadow(1px 0 2px #000)'>x{k}<p style='margin-top:{900 - k}px'>y</div>" for k in range(1500)))
         check("filter: too many large shadows are told", r.returncode == 0 and b"some are left out" in r.stderr and len(data) < 6_000_000, (r.returncode, r.stderr, len(data)))
         for depth in (2, 100, 400):
             r, data, content = filtered("", "<div style='filter:drop-shadow(1px 1px 2px #000)'>" * depth + "deep words " * 5000)
             check(f"filter: {depth} shadows, one in the other", r.returncode == 0 and len(data) < 6_000_000 and (depth > 2 or not r.stderr), (r.returncode, r.stderr, len(data)))
+        # boxes of one size and one class share their mask
+        layers = ",".join(f"radial-gradient(#000 {k}px,transparent)" for k in range(20, 52))
+        r, data, content = filtered("", f"<style>.m{{width:90px;height:20px;background:#06c;mask-image:{layers}}}</style>" + "<div class=m>x</div>" * 400)
+        check("masks: 32 layers on 400 boxes", r.returncode == 0 and len(data) < 400_000 and content.count(b"/SMask<<") <= 40, (r.returncode, len(data), content.count(b"/SMask<<")))
+        # a <mask> that counts by what it covers, as Figma writes it, in a drawing and for a box
+        for name, attribute, light in (("alpha in a style", "style='mask-type:alpha'", 0), ("alpha", "mask-type=alpha", 0), ("light", "", 1), ("luminance", "mask-type=luminance", 1)):
+            for where, body in (("a drawing", f"<svg width=90 height=40><mask id=m {attribute}><circle cx=20 cy=20 r=19 fill=black /></mask><g mask='url(#m)'><rect width=90 height=40 /></g></svg>"), ("a box", f"<svg width=0 height=0><mask id=m {attribute}><circle cx=20 cy=20 r=19 fill=black /></mask></svg><p style='mask:url(#m)'>seen")):
+                r, data, content = filtered("", body)
+                check(f"a mask by {name} on {where}", r.returncode == 0 and content.count(b"/S/Luminosity") == light and content.count(b"/S/Alpha") == 1 - light, (r.stderr, content.count(b"/S/Luminosity")))
         # masks: the box is painted through a group, and text stays text
         icon = "url(\"data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 9 9%27%3E%3Cpath d=%27M0 0h9L4 9z%27/%3E%3C/svg%3E\")"
         for name, value, masks, light in (

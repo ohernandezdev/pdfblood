@@ -5,6 +5,7 @@ namespace pdfblood
 
 /// Lines in which every row of samples is measured; across, the edges count exactly.
 const ROW_LINES: u64 = 4
+const MOST_LINES: u64 = 12
 const DEEPEST_FORM: u64 = 80
 
 /// Red, green, blue and opacity of every place, the colours multiplied with the opacity.
@@ -14,6 +15,8 @@ pub struct DrawnCopy {
     y0: i64 = 0
     width: u64
     height: u64
+    /// Without colours the opacity alone.
+    plain: bool = false
     rgba: Vec<f32>
 }
 
@@ -80,6 +83,7 @@ priv struct Drawer {
     /// Samples that may still be painted, and that may still be held at one time.
     work: u64
     room: u64 = MOST_HELD
+    lines: u64 = ROW_LINES
     /// Nothing is painted; the place of what would be is wanted: x0, y0, x1 and y1.
     measures: bool = false
     seen: [i64; 4] = NOTHING_SEEN
@@ -90,9 +94,12 @@ const MOST_HELD: u64 = 6_000_000
 const NOTHING_SEEN: [i64; 4] = [1_000_000_000, 1_000_000_000, -1_000_000_000, -1_000_000_000]
 
 /// Draws the content `content` with the resources `resources` of a document, on `width` by `height` samples; `m` leads to them. None when it is too much.
-pub fn draw_content(mut doc: Document, content: [u8], resources: u32, m: Matrix, width: u64, height: u64, mut work: u64) -> Option<DrawnCopy> {
-    let d = Drawer { width, height, work }
-    let out = DrawnCopy { width, height, rgba: Vec.filled(width * height * 4, 0.0f32) }
+/// With `plain` only the opacity is drawn, one number for each sample.
+pub fn draw_content(mut doc: Document, content: [u8], resources: u32, m: Matrix, width: u64, height: u64, plain: bool, mut work: u64) -> Option<DrawnCopy> {
+    // a line of a pixel must not fall between them where a sample is wider
+    let wide = 1.0 / std.f64.max(std.f64.hypot(m.c, m.d), 0.0001)
+    let d = Drawer { width, height, work, lines: std.f64.clamp(std.f64.ceil(2.0 * wide), ROW_LINES.to_f64(), MOST_LINES.to_f64()).to_u64() }
+    let out = DrawnCopy { width, height, plain, rgba: Vec.filled(width * height * if plain { 1 } else { 4 }, 0.0f32) }
     let pen = DrawPen { m, base: m, x1: width.to_i64(), y1: height.to_i64() }
     d.run(mut doc, content, resources, pen, 0, mut out)
     work = d.work
@@ -427,7 +434,7 @@ priv fn Drawer.end_path(mut d: Drawer, mut pen: DrawPen, mut parts: Vec<(Vec<(f3
         if !whole && !d.measures && n > 0 && d.spend(n) && d.take(n / 4) {
             let mask = DrawMask { x0: pen.x0, y0: pen.y0, width: (pen.x1 - pen.x0).to_u64(), v: Vec.with_capacity(n) }
             let row: Vec<f32> = Vec.filled(d.width + 2, 0.0f32)
-            let scan = Scan.new(edges, clip == 2)
+            let scan = Scan.new(edges, clip == 2, d.lines)
             for y in pen.y0..pen.y1 {
                 scan.row(y, pen.x0, pen.x1, mut row)
                 let line = d.masks[pen.clip].row(y)
@@ -493,14 +500,15 @@ priv struct Scan {
     next: u64 = 0
     live: Vec<u64> = []
     odd: bool
+    lines: u64
     hits: Vec<(f32, i32)> = []
     steps: Vec<f32> = []
 }
 
-priv fn Scan.new(given: Vec<Edge2>, odd: bool) -> Scan {
+priv fn Scan.new(given: Vec<Edge2>, odd: bool, lines: u64) -> Scan {
     let edges = given.clone()
     edges.sort_by { a, b => order_of_values(a.y0.to_f64(), b.y0.to_f64()) }
-    Scan { edges, odd }
+    Scan { edges, odd, lines }
 }
 
 /// How much of the samples from `x0` to `x1` in row `y` is covered. Rows are asked for from top to bottom.
@@ -518,8 +526,8 @@ priv fn Scan.row(mut s: Scan, y: i64, x0: i64, x1: i64, mut out: Vec<f32>) {
     }
     let low = x0.to_f32()
     let high = x1.to_f32()
-    let part = 1.0 / ROW_LINES.to_f32()
-    for k in 0..ROW_LINES {
+    let part = 1.0 / s.lines.to_f32()
+    for k in 0..s.lines {
         let at = y.to_f32() + (k.to_f32() + 0.5) * part
         s.hits.clear()
         for i in s.live {
@@ -598,14 +606,14 @@ priv fn Drawer.paint_edges(mut d: Drawer, mut doc: Document, pen: DrawPen, edges
     }
     if d.measures {
         d.see(x0, y0, x1, y1)
-        d.spend(edges.len())
+        d.spend(edges.len() / 8 + 1)
         return
     }
-    if !d.spend(((x1 - x0 + 8) * (y1 - y0)).to_u64() + edges.len() + d.width / 8) {
+    if !d.spend(((x1 - x0 + 4) * (y1 - y0)).to_u64() + edges.len() / 4 + d.width / 32) {
         return
     }
     let row: Vec<f32> = Vec.filled(d.width + 2, 0.0f32)
-    let scan = Scan.new(edges, odd)
+    let scan = Scan.new(edges, odd, d.lines)
     for y in y0..y1 {
         scan.row(y, x0, x1, mut row)
         d.paint_row(pen, paint, alpha, y, x0, x1, row, mut out)
@@ -636,11 +644,12 @@ priv fn Drawer.paint_row(d: Drawer, pen: DrawPen, paint: Paint, alpha: f32, y: i
         let c: [f32; 3] = [1.0, 1.0, 1.0]
         match paint {
             .Color { c: own } => c = own
-            .Shade { to, radial, p, colors } => {
+            .Shade { to, radial, p, colors } if !out.plain => {
                 let (u, v) = through(to, x, y)
                 let t = if radial { round_place(p, u, v) } else { ((u - p[0]) * p[2] + (v - p[1]) * p[3]) * p[4] }
                 c = colors[(std.f32.clamp(t, 0.0, 1.0) * 255.0 + 0.5).to_u64()]
             }
+            .Shade { .. } => {}
             .Picture { to, w, h, alpha: clear, smooth } => {
                 let (u, v) = through(to, x, y)
                 if u < 0.0 || v < 0.0 || u >= 1.0 || v >= 1.0 {
@@ -653,8 +662,13 @@ priv fn Drawer.paint_row(d: Drawer, pen: DrawPen, paint: Paint, alpha: f32, y: i
                 }
             }
         }
-        let at = (line + x.to_i64()).to_u64() * 4
+        let at = (line + x.to_i64()).to_u64()
         let left = 1.0 - a
+        if out.plain {
+            out.rgba[at] = out.rgba[at] * left + a
+            continue
+        }
+        at *= 4
         out.rgba[at] = out.rgba[at] * left + c[0] * a
         out.rgba[at + 1] = out.rgba[at + 1] * left + c[1] * a
         out.rgba[at + 2] = out.rgba[at + 2] * left + c[2] * a
@@ -743,7 +757,7 @@ priv fn Drawer.paint_tiles(mut d: Drawer, mut doc: Document, pen: DrawPen, edges
     let .Some(back) = m.inverse() else { return }
     let mask = DrawMask { x0, y0, width: (x1 - x0).to_u64(), v: Vec.with_capacity(n) }
     let row: Vec<f32> = Vec.filled(d.width + 2, 0.0f32)
-    let scan = Scan.new(edges, odd)
+    let scan = Scan.new(edges, odd, d.lines)
     for y in y0..y1 {
         scan.row(y, x0, x1, mut row)
         let line = d.masks[pen.clip].row(y)
@@ -816,7 +830,7 @@ priv fn Drawer.object(mut d: Drawer, mut doc: Document, h: u32, pen: DrawPen, de
             alpha = lessened(alpha.view_of(), mut w, mut tall, by_x, by_y)
         }
         let row: Vec<f32> = Vec.filled(d.width + 2, 0.0f32)
-        let scan = Scan.new(edges, false)
+        let scan = Scan.new(edges, false, d.lines)
         let paint = Paint.Picture { to: back.then(to), w, h: tall, alpha, smooth: (doc.objs.boolean(doc.get(doc.get(h, "SMask"), "Interpolate")) ?? false) }
         for y in y0..y1 {
             scan.row(y, x0, x1, mut row)
@@ -852,25 +866,31 @@ priv fn Drawer.object(mut d: Drawer, mut doc: Document, h: u32, pen: DrawPen, de
         d.run(mut doc, content.view_of(), resources, inner, depth + 1, mut out)
         return
     }
-    let apart = d.part(inner) ?? return
+    let apart = d.part(inner, out.plain) ?? return
     d.run(mut doc, content.view_of(), resources, inner, depth + 1, mut apart)
     let soft = d.masks[pen.soft].row(0)
     for y in inner.y0..inner.y1 {
         for x in inner.x0..inner.x1 {
-            let from = 4 * ((y - apart.y0) * apart.width.to_i64() + x - apart.x0).to_u64()
-            let to = 4 * ((y - out.y0) * out.width.to_i64() + x - out.x0).to_u64()
+            let from = ((y - apart.y0) * apart.width.to_i64() + x - apart.x0).to_u64()
+            let to = ((y - out.y0) * out.width.to_i64() + x - out.x0).to_u64()
             let a = pen.fill_alpha * if pen.soft != 0 { d.masks[pen.soft].v[(soft + y * d.masks[pen.soft].width.to_i64() + x).to_u64()] } else { 1.0 }
+            if out.plain {
+                out.rgba[to] = out.rgba[to] * (1.0 - apart.rgba[from] * a) + apart.rgba[from] * a
+                continue
+            }
+            from *= 4
+            to *= 4
             let left = 1.0 - apart.rgba[from + 3] * a
             for k in 0u64..4 {
                 out.rgba[to + k] = out.rgba[to + k] * left + apart.rgba[from + k] * a
             }
         }
     }
-    d.room += apart.rgba.len() / 4
+    d.room += apart.width * apart.height
 }
 
 /// An empty picture as large as what the clip leaves.
-priv fn Drawer.part(mut d: Drawer, pen: DrawPen) -> Option<DrawnCopy> {
+priv fn Drawer.part(mut d: Drawer, pen: DrawPen, plain: bool) -> Option<DrawnCopy> {
     if pen.x1 <= pen.x0 || pen.y1 <= pen.y0 {
         return .None
     }
@@ -879,7 +899,7 @@ priv fn Drawer.part(mut d: Drawer, pen: DrawPen) -> Option<DrawnCopy> {
     if !d.take(width * height) {
         return .None
     }
-    .Some(DrawnCopy { x0: pen.x0, y0: pen.y0, width, height, rgba: Vec.filled(width * height * 4, 0.0f32) })
+    .Some(DrawnCopy { x0: pen.x0, y0: pen.y0, width, height, plain, rgba: Vec.filled(width * height * if plain { 1 } else { 4 }, 0.0f32) })
 }
 
 /// The mask of a graphics state, drawn where the content stands now.
@@ -899,7 +919,7 @@ priv fn Drawer.soft_mask(mut d: Drawer, mut doc: Document, mask: u32, mut pen: D
         pen.y1 = std.num.max(std.num.min(pen.y1, own[3]), pen.y0)
         return 0
     }
-    let drawn = d.part(inner) ?? return 0
+    let drawn = d.part(inner, covers) ?? return 0
     d.object(mut doc, form, inner, depth + 1, mut drawn)
     let n = drawn.width * drawn.height
     d.room += n
@@ -908,7 +928,7 @@ priv fn Drawer.soft_mask(mut d: Drawer, mut doc: Document, mask: u32, mut pen: D
     }
     let v: Vec<f32> = Vec.with_capacity(n)
     for i in 0..n {
-        v.push(if covers { drawn.rgba[4 * i + 3] } else { 0.3 * drawn.rgba[4 * i] + 0.59 * drawn.rgba[4 * i + 1] + 0.11 * drawn.rgba[4 * i + 2] })
+        v.push(if covers { drawn.rgba[i] } else { 0.3 * drawn.rgba[4 * i] + 0.59 * drawn.rgba[4 * i + 1] + 0.11 * drawn.rgba[4 * i + 2] })
     }
     d.masks.push(DrawMask { x0: drawn.x0, y0: drawn.y0, width: drawn.width, v })
     d.masks.len() - 1
@@ -1121,20 +1141,20 @@ test "shapes cover as much of a sample as they should" {
     let doc = Document.empty()
     let work: u64 = 1_000_000
     // a half, a quarter by its opacity is not there; a ring; a line two wide
-    let one = draw_content(mut doc, b"0.5 1 2 2 re f", 0, Matrix.identity(), 4, 4, mut work) ?? DrawnCopy { width: 0, height: 0, rgba: [] }
+    let one = draw_content(mut doc, b"0.5 1 2 2 re f", 0, Matrix.identity(), 4, 4, false, mut work) ?? DrawnCopy { width: 0, height: 0, rgba: [] }
     assert one.rgba[4 * 4 + 3] == 0.5
     assert one.rgba[4 * 5 + 3] == 1.0
     assert one.rgba[4 * 6 + 3] == 0.5
     assert one.rgba[4 * 1 + 3] == 0.0
-    let ring = draw_content(mut doc, b"0 0 6 6 re 2 2 2 2 re f*", 0, Matrix.identity(), 6, 6, mut work) ?? DrawnCopy { width: 0, height: 0, rgba: [] }
+    let ring = draw_content(mut doc, b"0 0 6 6 re 2 2 2 2 re f*", 0, Matrix.identity(), 6, 6, false, mut work) ?? DrawnCopy { width: 0, height: 0, rgba: [] }
     assert ring.rgba[4 * 14 + 3] == 0.0
     assert ring.rgba[4 * 7 + 3] == 1.0
-    let line = draw_content(mut doc, b"2 w 1 2 m 5 2 l S", 0, Matrix.identity(), 6, 4, mut work) ?? DrawnCopy { width: 0, height: 0, rgba: [] }
+    let line = draw_content(mut doc, b"2 w 1 2 m 5 2 l S", 0, Matrix.identity(), 6, 4, false, mut work) ?? DrawnCopy { width: 0, height: 0, rgba: [] }
     assert line.rgba[4 * 8 + 3] == 1.0
     assert line.rgba[4 * 6 + 3] == 0.0
     assert line.rgba[4 * 20 + 3] == 0.0
     // names and lists before an operator, and names that lead nowhere
-    let named = draw_content(mut doc, b"[2 1]0 d []0 d /S1 gs /X1 Do 0 0 1 1 re f", 0, Matrix.identity(), 2, 2, mut work) ?? DrawnCopy { width: 0, height: 0, rgba: [] }
+    let named = draw_content(mut doc, b"[2 1]0 d []0 d /S1 gs /X1 Do 0 0 1 1 re f", 0, Matrix.identity(), 2, 2, false, mut work) ?? DrawnCopy { width: 0, height: 0, rgba: [] }
     assert named.rgba[3] == 1.0
     let place = content_bounds(mut doc, b"q 1 0 0 1 5 5 cm 0 0 3 2 re f Q 2 w 1 2 m 5 2 l S", 0, 0.0, 0.0, 20.0, 6.0, mut work) ?? (0.0, 0.0, 0.0, 0.0)
     assert place == (1.0, 1.0, 8.0, 6.0)
