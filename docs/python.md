@@ -60,8 +60,12 @@ with pdfblood.open(data) as pdf:
 | `password="..."` | for an encrypted file; the command's `PDFBLOOD_PASSWORD` is not looked at |
 | `compat="pdfplumber"` | what pdfplumber gives, where pdfblood by default gives [something better](reference.md#behaviour-and---compat-pdfplumber) |
 | `max_memory="512M"` | the most memory that reading this file may take |
+| `jobs=1` | how many threads may read text and Markdown of a long file |
 
 Use it in a `with` statement, or call `pdf.close()`.
+
+A long file, from 8 pages on, is read by up to 3 threads when its text or Markdown is asked for and it is given as a path: that is two to three times as fast and takes about 1.6 times the memory.
+`jobs=1` keeps it to one thread. A file given as bytes, and a named pipe, are always read by one.
 
 ## Pages
 

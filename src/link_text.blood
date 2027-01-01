@@ -93,12 +93,13 @@ pub fn Document.mark_links(mut doc: Document, mut places: Places, tree: PageTree
         return
     }
     let work = doc.work_left
-    let broken = doc.broken_hits
-    let limits = doc.limit_hits
+    let counts = doc.counts()
+    let limits = doc.limits_met()
     let warnings = doc.warnings.len()
     if !places.allowed {
         places.allowed = true
-        places.work_left = std.num.max(work, LEAST_WORK) / 4
+        places.most = std.num.max(work, LEAST_WORK) / 4
+        places.work_left = places.most
     }
     doc.work_left = places.work_left
     for l in doc.links_of(mut places, tree, index, which) {
@@ -111,14 +112,12 @@ pub fn Document.mark_links(mut doc: Document, mut places: Places, tree: PageTree
         }
     }
     if page.links.len() > 0 && !page.mark_chars(mut doc) {
-        doc.limit_hits += 1
+        doc.meet_limit()
     }
-    page.links_cut = doc.limit_hits != limits
+    page.links_cut = doc.limits_met() != limits
     places.work_left = doc.work_left
     doc.work_left = work
-    doc.broken_hits = broken
-    // a file that is read with a share of the memory is read again with all of it, so that the output does not hang on --jobs
-    doc.limit_hits = if doc.limits.light { doc.limit_hits } else { limits }
+    doc.set_back(counts)
     while doc.warnings.len() > warnings {
         let _ = (try doc.warnings.pop()).ok()
     }
@@ -784,7 +783,7 @@ priv fn texts_under(mut doc: Document, page: PageContent, links: Vec<Link>, o: O
             for b in bands.of(a.y0)..bands.of(a.y1) + 1 {
                 let (from, to) = (bands.starts[b].to_u64(), bands.starts[b + 1].to_u64())
                 if !doc.spend(to - from + 1) {
-                    doc.limit_hits += 1
+                    doc.meet_limit()
                     return out
                 }
                 for i in from..to {
@@ -842,7 +841,7 @@ priv fn texts_under(mut doc: Document, page: PageContent, links: Vec<Link>, o: O
         if text.len() == 0 {
             // these comparisons are the cheapest work there is
             if !doc.spend((page.images.len() + page.shapes.len()) / 4 + 1) {
-                doc.limit_hits += 1
+                doc.meet_limit()
                 return out
             }
             under = what_is_under(page, links[k].areas)

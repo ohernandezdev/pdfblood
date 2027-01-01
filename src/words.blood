@@ -53,6 +53,9 @@ pub struct WordList {
     /// The lines in which a string was put behind the one that it starts over (`keep_strings`), going up: their words are not
     /// ordered by where they start.
     strung: Vec<u32> = []
+    /// The characters that belong to strings drawn once more, when these were looked for and nothing else has a say in it: whoever needs
+    /// them for the same page does not look again. Empty where there are none.
+    copies: Option<Vec<bool>> = Option.None
     /// While words are made: whether accents and letters written right to left can occur.
     marks: bool = false
     turns: bool = false
@@ -156,12 +159,12 @@ priv fn is_invisible(t: [u8]) -> bool {
     (t[0] == 0xe2 && ((t[1] == 0x80 && t[2] == 0x8b) || (t[1] == 0x81 && t[2] == 0xa0))) || (t[0] == 0xef && t[1] == 0xbb && t[2] == 0xbf)
 }
 
-priv fn text_hash(t: [u8], font: u32) -> u64 {
+priv fn text_hash(t: [u8]) -> u64 {
     let h: u64 = 1469598103934665603
     for b in t {
         h = (h ^ b.to_u64()).wrapping_mul(1099511628211)
     }
-    (h ^ font.to_u64()).wrapping_mul(1099511628211)
+    h
 }
 
 /// The 4 pt cell a coordinate falls in; anything absurd shares one.
@@ -202,16 +205,21 @@ priv fn mark_doubles(chars: [Char], pool: [u8], mut skip: Vec<bool>) {
     let mask = size - 1
     // the newest glyph of each slot, and the one filed before each glyph; 0 ends a chain
     let heads: Vec<u32> = Vec.filled(size, 0u32)
-    let before: Vec<u32> = Vec.filled(chars.len(), 0u32)
+    // with where each stands, for most of those in a slot are too far away
+    let filed: Vec<(u32, f32, f32)> = Vec.with_capacity(chars.len())
     // the rightmost glyph filed in each row of cells (rows share entries, which only costs a look)
     let reach: Vec<f64> = Vec.filled(1024, -1000000000000.0)
     for i in 0..chars.len() {
         let c = chars[i]
+        filed.push((0, c.x0.to_f32(), c.top.to_f32()))
         if c.len == 0 {
             continue
         }
+        // a letter once more stands within a point along its line and across it; far out on the page these places are rounded
+        let away = 3.0 + 0.000001 * std.f64.max(std.f64.abs(c.x0), std.f64.abs(c.top))
         let t = text_of(pool, c)
-        let hash = if t.len() == 1 { (t[0].to_u64() | (c.font.to_u64() << 8)).wrapping_mul(1099511628211) } else { text_hash(t, c.font) }
+        // not by the font either: which of the letters in a slot are looked at must not hang on the pages read before
+        let hash = if t.len() == 1 { (t[0].to_u64() + 1).wrapping_mul(1099511628211) } else { text_hash(t) }
         let across0 = cell(c.x0 - 1.0)
         let across1 = cell(c.x0 + 1.0)
         let down0 = cell(c.top - 1.0)
@@ -229,11 +237,13 @@ priv fn mark_doubles(chars: [Char], pool: [u8], mut skip: Vec<bool>) {
             let looked: u64 = 0
             while at > 0 && looked < 400 {
                 let j = at.to_u64() - 1
-                if drawn_twice(chars[j], c, pool) {
+                let one = filed[j]
+                let far = std.f64.abs(one.1.to_f64() - c.x0) > away || std.f64.abs(one.2.to_f64() - c.top) > away
+                if !far && drawn_twice(chars[j], c, pool) {
                     found = true
                     break
                 }
-                at = before[j]
+                at = one.0
                 looked += 1
             }
         }
@@ -245,7 +255,7 @@ priv fn mark_doubles(chars: [Char], pool: [u8], mut skip: Vec<bool>) {
             reach[row] = c.x0
         }
         let home = slot(hash, cell(c.x0), cell(c.top), mask)
-        before[i] = heads[home]
+        filed[i].0 = heads[home]
         heads[home] = (i + 1).to_u32()
     }
 }
@@ -257,11 +267,19 @@ const LOOKED_STRINGS: u64 = 100
 /// (`drawn_twice`), the narrow ones of small print stay double, as they are shifted by most of their width: `11.250` would read
 /// `11..250`. A copy is a whole string: it has the same letters in the same font, all shifted alike, by up to half a size, and ends
 /// where the other ends. Two figures or points alike prove nothing: in `11` and `...` they stand as close.
-pub fn mark_copies(chars: [Char], pool: [u8], mut skip: Vec<bool>) {
+/// Gives back those that it marked, all of them unmarked before or not, where they do not hang on what was marked before.
+pub fn mark_copies(chars: [Char], pool: [u8], mut skip: Vec<bool>) -> Option<Vec<bool>> {
     let pairs: Vec<(u32, u32)> = []
     if !mark_each(chars, pool, mut skip) {
-        mark_strings(chars, pool, mut skip, mut pairs)
-        return
+        let own: Vec<bool> = Vec.filled(chars.len(), false)
+        mark_strings(chars, pool, mut own, mut pairs)
+        if pairs.len() == 0 {
+            return .Some([])
+        }
+        for i in 0..own.len() {
+            skip[i] = skip[i] || own[i]
+        }
+        return .Some(own)
     }
     // a halo goes around each letter, and the whole string is drawn over it once more: of what is left the strings are looked at
     let left: Vec<u32> = []
@@ -279,6 +297,7 @@ pub fn mark_copies(chars: [Char], pool: [u8], mut skip: Vec<bool>) {
             skip[left[k].to_u64()] = true
         }
     }
+    .None
 }
 
 /// Marks letters that are each drawn some times in a row, all but the first.
@@ -305,12 +324,34 @@ priv fn mark_each(chars: [Char], pool: [u8], mut skip: Vec<bool>) -> bool {
     any
 }
 
+/// Where a string or a word begins.
+@derive(Copy)
+priv struct StringStart {
+    at: u32 = 0
+    /// The one before it in the same field, 0 for none.
+    before: u32 = 0
+    key: u64 = 0
+    x: f64 = 0.0
+    y: f64 = 0.0
+}
+
+/// What a letter shares with every copy of it: its font, and how its text begins. Most strings beside another begin with another letter,
+/// and need not be fetched for that.
+@inline
+priv fn first_key(c: Char, pool: [u8]) -> u64 {
+    c.font.to_u64() << 32 | (c.len.to_u64() & 0xffff) << 8 | if c.len > 0 { pool[c.at.to_u64()].to_u64() } else { 0 }
+}
+
 /// Marks the strings that repeat another one. `pairs` gets each of their letters behind the same one of the other.
 pub fn mark_strings(chars: [Char], pool: [u8], mut skip: Vec<bool>, mut pairs: Vec<(u32, u32)>) {
     // where strings and words begin: a copy can be of a whole line, or word by word; by the place on the page where they stand, the
     // newest first, with the one before it in the same field. 0 ends a field
-    let starts: Vec<(u32, u32, f64, f64)> = [(0, 0, 0.0, 0.0)]
-    let fields: Vec<u32> = Vec.filled(4096, 0u32)
+    let starts: Vec<StringStart> = [StringStart {}]
+    let count: u64 = 4096
+    while count < chars.len() / 2 && count < 65_536 {
+        count *= 2
+    }
+    let fields: Vec<u32> = Vec.filled(count, 0u32)
     let copied = false
     let j: u64 = 0
     let n = chars.len()
@@ -327,6 +368,7 @@ pub fn mark_strings(chars: [Char], pool: [u8], mut skip: Vec<bool>, mut pairs: V
         let goes_on = j > 0 && drawn_on(chars[j - 1], chars[j])
         let length: u64 = 0
         let first: u64 = 0
+        let key: u64 = first_key(chars[j], pool)
         if !goes_on {
             let reach = 0.5 * std.f64.max(chars[j].size, height_of(chars[j]))
             let looked: u64 = 0
@@ -335,14 +377,14 @@ pub fn mark_strings(chars: [Char], pool: [u8], mut skip: Vec<bool>, mut pairs: V
             let (left, right) = (row_of(x - reach, 0.03125), std.num.min(row_of(x + reach, 0.03125), row_of(x - reach, 0.03125) + 63))
             while row <= last && length == 0 {
                 for column in left..right + 1 {
-                    let k = fields[field_at(row, column)]
+                    let k = fields[field_at(row, column, key, count)]
                     while k > 0 && looked < LOOKED_STRINGS && length == 0 {
                         let one = starts[k.to_u64()]
-                        if std.f64.abs(one.2 - x) <= reach && std.f64.abs(one.3 - y) <= reach {
-                            first = one.0.to_u64()
+                        if one.key == key && std.f64.abs(one.x - x) <= reach && std.f64.abs(one.y - y) <= reach {
+                            first = one.at.to_u64()
                             length = copy_length(chars, pool, first, j)
                         }
-                        k = one.1
+                        k = one.before
                         looked += 1
                     }
                 }
@@ -364,8 +406,8 @@ pub fn mark_strings(chars: [Char], pool: [u8], mut skip: Vec<bool>, mut pairs: V
             continue
         }
         if !goes_on || copied || chars[j].direction == 0 && x - chars[j - 1].x1 > 0.1 * chars[j].size || is_blank(text_of(pool, chars[j - 1])) {
-            let field = field_at(row_of(y, 0.125), row_of(x, 0.03125))
-            starts.push((j.to_u32(), fields[field], x, y))
+            let field = field_at(row_of(y, 0.125), row_of(x, 0.03125), key, count)
+            starts.push(StringStart { at: j.to_u32(), before: fields[field], key, x, y })
             fields[field] = (starts.len() - 1).to_u32()
         }
         copied = false
@@ -379,10 +421,12 @@ priv fn row_of(y: f64, share: f64) -> i64 {
     std.f64.floor(std.f64.clamp(y, -1000000.0, 1000000.0) * share).to_i64()
 }
 
-/// The field of a row and a column among the 4096 that there are; far ones share theirs, which only costs a look.
+/// The field of a row and a column, for strings that begin alike, among the `count` that there are, a power of two; others share theirs,
+/// which only costs a look.
 @inline
-priv fn field_at(row: i64, column: i64) -> u64 {
-    ((row * 31 + column) & 4095).to_u64()
+priv fn field_at(row: i64, column: i64, key: u64, count: u64) -> u64 {
+    // not by the font: its number is its place among those met so far, and only so many of a field are looked at
+    ((row * 31 + column) & 0xffff_ffff).to_u64().wrapping_add((key & 0xffff_ffff).wrapping_mul(0x9e3779b1)) & (count - 1)
 }
 
 /// How often the letters from `i` on are each drawn in a row, and how many letters that goes on for: `(3, 6)` where each of six is
@@ -1053,6 +1097,48 @@ priv fn out_of_line_order(run: [Placed], vertical: bool) -> bool {
     false
 }
 
+/// From this many on, lists are sorted by the digits of their keys: a page made to be crowded has all its characters in one line, and to
+/// compare them two by two takes longer than all else.
+const MANY: u64 = 4096
+
+/// A number whose order among others is that of the values. The two zeros are one.
+@inline
+priv fn sort_key(v: f64) -> u64 {
+    let bits = (v + 0.0).to_bits()
+    if bits >> 63 != 0 { ~bits } else { bits | 0x8000_0000_0000_0000 }
+}
+
+/// Sorts by the first of each pair, eleven bits at a time; equal ones keep their order.
+priv fn sort_keys(mut keys: Vec<(u64, u32)>) {
+    let all: u64 = 0
+    let common: u64 = 0xffff_ffff_ffff_ffff
+    for k in keys {
+        all |= k.0
+        common &= k.0
+    }
+    let other: Vec<(u64, u32)> = Vec.filled(keys.len(), (0u64, 0u32))
+    let shift: u64 = 0
+    while shift < 64 {
+        // digits in which none differs from another need no turn
+        if ((all ^ common) >> shift) & 2047 != 0 {
+            let starts: Vec<u32> = Vec.filled(2049, 0u32)
+            for k in keys {
+                starts[((k.0 >> shift) & 2047) + 1] += 1
+            }
+            for d in 0u64..2048 {
+                starts[d + 1] += starts[d]
+            }
+            for k in keys {
+                let d = (k.0 >> shift) & 2047
+                other[starts[d].to_u64()] = k
+                starts[d] += 1
+            }
+            std.mem.swap(mut keys, mut other)
+        }
+        shift += 11
+    }
+}
+
 /// Gives each placed character its line: values more than `tolerance` above the one before start
 /// a new line. Leaves the slice ordered by line, then along it.
 priv fn group_lines(mut run: Vec<Placed>, tolerance: f64, vertical: bool) {
@@ -1159,7 +1245,21 @@ priv fn group_baselines(mut run: Vec<Placed>, fixed: Option<f64>, vertical: bool
         i = k
     }
     if !sorted {
-        chunks.sort_by { a, b => if a.base != b.base { compare_f64(a.base, b.base) } else { a.from.cmp(b.from) } }
+        if chunks.len() < MANY {
+            chunks.sort_by { a, b => if a.base != b.base { compare_f64(a.base, b.base) } else { a.from.cmp(b.from) } }
+        } else {
+            let keys: Vec<(u64, u32)> = Vec.with_capacity(chunks.len())
+            for i in 0..chunks.len() {
+                keys.push((sort_key(chunks[i].base), i.to_u32()))
+            }
+            // they come in the order of the content, and those on one baseline stay so
+            sort_keys(mut keys)
+            let sorted: Vec<Drawn> = Vec.with_capacity(chunks.len())
+            for k in keys {
+                sorted.push(chunks[k.1.to_u64()])
+            }
+            chunks = move sorted
+        }
     }
     if sorted && !vertical && number_in_place(mut run, chunks, fixed) {
         return
@@ -1230,7 +1330,8 @@ priv fn drop_doubles(mut run: Vec<Placed>, chars: [Char], pool: [u8]) {
                 break
             }
             let a = run[i - back]
-            if !a.script && drawn_twice(chars[a.index.to_u64()], chars[b.index.to_u64()], pool) && !(b.index == a.index + 1 && are_set_tight(chars, pool, a.index.to_u64())) {
+            // a letter once more stands as high, within a point
+            if !a.script && !(std.f64.abs(a.v0 - b.v0) > 3.0) && drawn_twice(chars[a.index.to_u64()], chars[b.index.to_u64()], pool) && !(b.index == a.index + 1 && are_set_tight(chars, pool, a.index.to_u64())) {
                 run[if a.index < b.index { i } else { i - back }].script = true
                 any = true
                 break
@@ -1977,6 +2078,28 @@ priv fn order_lines(mut run: Vec<Placed>, vertical: bool) {
     if !out_of_line_order(run.view_of(), vertical) {
         return
     }
+    if run.len() >= MANY && !vertical {
+        // by the place in the content first, then along the line, then by line: each keeps the order of the one before among equals
+        let keys: Vec<(u64, u32)> = Vec.with_capacity(run.len())
+        for i in 0..run.len() {
+            keys.push((run[i].index.to_u64(), i.to_u32()))
+        }
+        sort_keys(mut keys)
+        for i in 0..keys.len() {
+            keys[i].0 = sort_key(run[keys[i].1.to_u64()].key)
+        }
+        sort_keys(mut keys)
+        for i in 0..keys.len() {
+            keys[i].0 = run[keys[i].1.to_u64()].group.to_u64()
+        }
+        sort_keys(mut keys)
+        let sorted: Vec<Placed> = Vec.with_capacity(run.len())
+        for k in keys {
+            sorted.push(run[k.1.to_u64()])
+        }
+        run = move sorted
+        return
+    }
     run.sort_by { a, b =>
         if a.group != b.group {
             a.group.cmp(b.group)
@@ -2717,13 +2840,13 @@ pub fn extract_words(chars: [Char], pool: [u8], settings: WordSettings, rules: R
     if rules.has(RULE_FAKE_BOLD) {
         if lined {
             if returns || !rules.has(RULE_EMPTY_GLYPH) {
-                mark_copies(chars, pool, mut skip)
+                list.copies = mark_copies(chars, pool, mut skip)
             }
         } else {
             mark_doubles(chars, pool, mut skip)
         }
     }
-    let run: Vec<Placed> = []
+    let run: Vec<Placed> = Vec.with_capacity(room_for(n))
     let punctuation: str = if settings.split_at_punctuation == "true" { PUNCTUATION.clone() } else { settings.split_at_punctuation.clone() }
     let gaps: Vec<f64> = []
     if lined {

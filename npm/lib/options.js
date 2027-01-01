@@ -45,7 +45,7 @@ const OPTIONS = {
 const names = (/** @type {string} */ own, /** @type {Record<string, Kind>[]} */ ...more) => [...Object.keys(Object.assign({}, RUN, ...more)), ...own.split(' ').filter(Boolean)]
 /** Those of the functions that go on, by their names alone @type {Record<string, string[]>} */
 const NAMES = {
-  open: names('pages compat transfer'),
+  open: names('pages compat transfer jobs'),
   read: names('pages find maxBytes links emphasis'),
   merge: names('', FILE),
   'a source of merge': ['source', 'pages'],

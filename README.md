@@ -176,7 +176,7 @@ Page 1 of 1
 ```
 
 - **CSS for print:** `@page` with page numbers, table heads that come again on each page, flex, grid, columns, your own fonts, SVG, PNG, JPEG, WebP.
-- **Quick, start included:** that invoice in 6 ms (Chromium 68, WeasyPrint 280). A ledger of 9,000 rows, 265 pages, in 0.17 s and 30 MB of memory
+- **Quick, start included:** that invoice in 6 ms (Chromium 68, WeasyPrint 280). A ledger of 9,000 rows, 265 pages, in 0.17 s and 33 MB of memory
   (Chromium 3.5 s and 1.9 GB, WeasyPrint 18 s and 965 MB). [How it was measured](docs/benchmark.md)
 - **For screen readers:** `--pdf-ua` writes headings, lists, tables and the words of pictures into the file, and passes veraPDF's check for PDF/UA-1. A page that
   lacks a title, a language or an `alt` is refused, and told what is missing. We have not tried it with a screen reader.

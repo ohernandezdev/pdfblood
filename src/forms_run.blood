@@ -329,10 +329,11 @@ pub fn Plan.run_form(p: Plan, o: EditOptions, password: Option<Vec<u8>>) -> u8 n
     1
 }
 
-/// What was read in the first round: standard input is not there a second time.
+/// What was read in the first round: a pipe is not there a second time.
 priv struct FormBytes {
     file: Option<Vec<u8>> = Option.None
     values: Option<Vec<u8>> = Option.None
+    font: Option<Vec<u8>> = Option.None
 }
 
 /// The bytes that are kept, or else those of the input.
@@ -409,11 +410,8 @@ priv fn Plan.form_round(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew
     let font: Vec<u8> = []
     if o.form.font.len() > 0 {
         let input = Input { path: o.form.font.clone(), stdin: false, name: shown_path(o.form.font) }
-        let held = std.bytes.Bytes.new()
-        if read_input(input, false, mut held) is .Some(e) {
-            fail e
-        }
-        font = std.bytes.Bytes.into_vec(move held)
+        font = read_once(mut kept.font, input)?
+        kept.font = .Some(font.clone())
         if font.len() == 0 {
             fail PdfError.new(.Usage, "${input.name} is empty; --font takes a TrueType font (.ttf)")
         }
@@ -511,7 +509,11 @@ priv fn broken_pages(mut doc: Document, tree: PageTree) -> Vec<u64> {
             }
             let filter = doc.get(part, "Filter")
             let named = doc.objs.is_null(filter) || doc.objs.kind(filter) == .Name || doc.objs.kind(filter) == .Array
-            if doc.objs.kind(part) != .Stream || !named || doc.decode_stream(part, doc.limits.stream).status & (DECODE_DAMAGED | DECODE_UNSUPPORTED) != 0 {
+            // it is only looked at, so a limit that cuts it costs the document nothing
+            let counts = doc.counts()
+            let whole = doc.objs.kind(part) == .Stream && named && doc.unpack(part).status & (DECODE_DAMAGED | DECODE_UNSUPPORTED) == 0
+            doc.set_back(counts)
+            if !whole {
                 out.push(i + 1)
                 break
             }

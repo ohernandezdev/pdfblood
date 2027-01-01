@@ -90,10 +90,10 @@ Time and peak memory for one PDF, with a new process each time and its start inc
 | The invoice of the README, 1 page | **6 ms**, 11 MB | 68 ms, 251 MB | 280 ms, 58 MB |
 | Report with headings, tables and lists, 21 pages | **15 ms**, 16 MB | 139 ms, 294 MB | 713 ms, 81 MB |
 | Text, 200 pages | **57 ms**, 36 MB | 403 ms, 311 MB | 3.3 s, 124 MB |
-| Ledger of 9,000 rows, 265 pages | **168 ms**, 30 MB | 3.3 s, 1,986 MB | 18.2 s, 965 MB |
+| Ledger of 9,000 rows, 265 pages | **168 ms**, 33 MB | 3.3 s, 1,986 MB | 18.2 s, 965 MB |
 
 pdfblood at `091f8e10` and the headless shell of Chromium 153.0.8010.12 were measured on 31 December 2026 with `benchmark/html.py` on an AMD Ryzen 7 9800X3D, WeasyPrint 70.0 on 29 December on the same
-computer. Medians of 9 rounds, for WeasyPrint of 3 to 24. WeasyPrint takes another font there and makes 235 pages of the text. A browser or a Python program that is
+computer. Medians of 9 rounds, for WeasyPrint of 3 to 24. The memory of the ledger was measured again on 1 January 2027, when the programs for Linux began to keep more of it from page to page. WeasyPrint takes another font there and makes 235 pages of the text. A browser or a Python program that is
 kept running does not start each time: [with an open browser](node.md) the difference is smaller.
 
 <!-- numbers: making-source -->

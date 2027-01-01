@@ -18,10 +18,12 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 import warnings
 from typing import Callable
 
 import pdfblood
+from pdfblood import _document as document
 
 CASES = pathlib.Path(os.environ.get("PDFBLOOD_CASES", pathlib.Path(__file__).resolve().parents[2] / "tests" / "cases"))
 
@@ -179,6 +181,33 @@ class Test(unittest.TestCase):
         name = case("M1-two-columns.pdf")
         with pdfblood.open(name, compat="pdfplumber") as pdf:
             self.assertEqual(pdf.pages[0].extract_text() + "\n", command("text", "--compat", "pdfplumber", "--pages", "1", name))
+
+    def test_jobs(self) -> None:
+        path = os.path.join(tempfile.mkdtemp(), "long.pdf")
+        pathlib.Path(path).write_bytes(many_pages(40))
+        started = []
+        real = document.Running
+
+        def running(arguments: "list[str]", *more: object) -> object:
+            started.append(arguments)
+            return real(arguments, *more)  # type: ignore[arg-type]
+
+        results = []
+        with unittest.mock.patch.object(document, "Running", running):
+            for jobs in (None, 1, 3, 256):
+                started.clear()
+                with pdfblood.open(path, jobs=jobs) as pdf:
+                    results.append(([page.extract_text() for page in pdf.pages], pdf.extract_markdown(), pdf.pages[0].extract_words(), pdf.pages[3].extract_tables()))
+                for arguments in started:
+                    wanted = jobs is not None and arguments[0] in ("text", "markdown")
+                    self.assertEqual(f"--jobs {jobs} " in " ".join(arguments), wanted, arguments)
+                    self.assertEqual("--jobs" in arguments, wanted, arguments)
+                self.assertLessEqual({"info", "text", "markdown", "words", "tables"}, {arguments[0] for arguments in started})
+        self.assertEqual(results.count(results[0]), 4)
+        for wrong in (0, -1, 257, 1.5, "2", True):
+            with self.assertRaisesRegex(pdfblood.UsageError, "jobs takes a whole number from 1 to 256"):
+                pdfblood.open(path, jobs=wrong)  # type: ignore[arg-type]
+        shutil.rmtree(os.path.dirname(path), ignore_errors=True)
 
     def test_results_are_the_callers(self) -> None:
         with pdfblood.open(case("A3-invoice.pdf")) as pdf:

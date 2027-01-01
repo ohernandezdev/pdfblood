@@ -27,53 +27,6 @@ const ENTRY_FREE: u8 = 1
 const ENTRY_AT: u8 = 2
 const ENTRY_PACKED: u8 = 3
 
-/// How much of a file may be held in memory at a time, beyond the file itself. Reaching one of these is reported.
-@derive(Copy)
-pub struct Limits {
-    /// Set when several files are read at once and each has a small share: a file that needs more is read again,
-    /// alone, with the full limits.
-    light: bool
-    /// Bytes of parsed objects, decoded object streams, streams kept for reuse and fonts, together.
-    held: u64
-    /// Bytes of one decoded stream.
-    stream: u64
-    /// Bytes of the content of one page and its forms.
-    content: u64
-    /// Characters, painted paths and bytes of text of one page.
-    chars: u64
-    shapes: u64
-    text: u64
-    /// Pieces of one path, and operands waiting for their operator.
-    segments: u64
-    /// Samples of one picture that is looked into; and bytes of its data, unpacked.
-    picture: u64
-}
-
-/// The limits for a file of `size` bytes. What a real file holds grows with it: the most seen is nine times its size
-/// for object streams and fifteen for fonts, both in files under 10 MB; larger ones hold less for their size.
-pub fn Limits.full(size: u64) -> Limits {
-    let held = std.num.min(16 * size, 268_435_456 + 4 * size)
-    Limits {
-        light: false,
-        held: std.num.clamp(held, 134_217_728, MOST_ARENA),
-        stream: MAX_STREAM,
-        content: 100_663_296,
-        chars: 1_000_000,
-        shapes: 600_000,
-        text: 33_554_432,
-        segments: 2_000_000,
-        picture: MAX_PICTURE_SAMPLES,
-    }
-}
-
-/// The share of each of `workers` files read at once: still more than most files need. All shares together do not grow
-/// with their number.
-pub fn Limits.share(workers: u64) -> Limits {
-    let n = std.num.max(workers, 8)
-    let stream = 67_108_864 / n
-    Limits { light: true, held: 2 * stream, stream, content: stream, chars: 800_000 / n, shapes: 400_000 / n, text: stream / 4, segments: 1_600_000 / n, picture: 160_000_000 / n }
-}
-
 /// Where object N is: at a file offset, or item `index` of object stream `offset`.
 @derive(Copy)
 pub struct XEntry {
@@ -135,8 +88,10 @@ pub struct Document {
     broken_hits: u64 = 0
     layers: Layers = Layers {}
     /// Set when a limit left something out.
-    limit_hits: u64 = 0
+    met: pdfblood.limits.Met = pdfblood.limits.Met.never()
     too_many_objects: bool = false
+    /// Objects asked for while they were being read: what comes of such a knot hangs on where it was entered.
+    knots: u64 = 0
     /// The file ends inside an object, or inside an update that was being added to it.
     cut_end: bool = false
     /// A scan met an object that lost its beginning, or a stream that lost its end.
@@ -149,7 +104,7 @@ pub struct Document {
     /// The kept streams of which that is true.
     kept_checked: Map<u64, bool> = []
     asked: Map<u64, u64> = []
-    limits: Limits
+    limits: pdfblood.limits.Limits
     /// Bytes of the fonts loaded so far.
     font_bytes: u64 = 0
     /// How much more work this file may take.
@@ -187,6 +142,8 @@ pub struct Document {
     /// Parts of the file that were not read: start and length, in order. And how often something needed them.
     gaps: Vec<(u64, u64)> = []
     gap_hits: u64 = 0
+    /// Bytes that were looked through for the ends of streams while there are gaps.
+    sought: u64 = 0
     /// Set while objects are looked at that are forgotten afterwards, with the numbers of those loaded meanwhile.
     passing: bool = false
     passed: Vec<u32> = []
@@ -236,9 +193,81 @@ priv fn Document.offer_entry(mut doc: Document, num: u64, entry: XEntry) {
 /// How many more bytes the file may hold.
 pub fn Document.room(mut doc: Document) -> u64 {
     let others = doc.index_bytes + doc.kept_bytes + doc.font_bytes
-    doc.objs.room = if others > doc.limits.held { 0 } else { doc.limits.held - others }
+    doc.objs.room = doc.limits.held.left(others)
     let used = doc.objs.used()
     if used > doc.objs.room { 0 } else { doc.objs.room - used }
+}
+
+/// Remembers that something was left out for a limit.
+pub fn Document.meet_limit(mut doc: Document) {
+    doc.met.again()
+}
+
+/// How often that was so. That no more objects fit counts too, wherever it is found.
+pub fn Document.limits_met(doc: Document) -> u64 {
+    doc.met.times() + if doc.objs.full { 1 } else { 0 }
+}
+
+/// How often something was broken and a limit was met so far.
+@derive(Copy)
+pub struct Counts {
+    priv broken: u64
+    priv met: pdfblood.limits.Met
+}
+
+pub fn Document.counts(doc: Document) -> Counts {
+    Counts { broken: doc.broken_hits, met: doc.met }
+}
+
+/// Forgets what went wrong since then, for what was read meanwhile costs the text nothing. With a share of the memory the limits stay
+/// remembered: with all of it there may be another answer.
+pub fn Document.set_back(mut doc: Document, c: Counts) {
+    doc.broken_hits = c.broken
+    doc.met.set_back(c.met, doc.limits)
+}
+
+/// Forgets the limits that were met, once they have been told.
+pub fn Document.limits_told(mut doc: Document) {
+    doc.met = pdfblood.limits.Met.never()
+}
+
+/// How much more may be held than there is, for all threads that read the file together: a quarter of the limit leaves room for the
+/// largest stream that is decoded, whoever reads it. None when there is more already.
+pub fn Document.room_apart(doc: Document) -> Option<u64> {
+    let (held, most) = (doc.held(), doc.limits.held.left(0) / 4)
+    if held < most { .Some(most - held) } else { .None }
+}
+
+/// Decodes a stream as far as one may be. When that is not all of it, it is remembered.
+pub fn Document.unpack(mut doc: Document, h: u32) -> Decoded {
+    doc.unpack_to(h, doc.limits.stream.left(0))
+}
+
+/// The same for the content of a page, of which there are `used` bytes already.
+pub fn Document.unpack_content(mut doc: Document, h: u32, used: u64) -> Decoded {
+    doc.unpack_to(h, doc.content_left(used))
+}
+
+/// What a broken stream of content holds before the place where it breaks.
+pub fn Document.content_before_break(mut doc: Document, h: u32, used: u64) -> Vec<u8> {
+    doc.before_break(h, doc.content_left(used))
+}
+
+priv fn Document.content_left(doc: Document, used: u64) -> u64 {
+    std.num.min(doc.limits.content.left(used), doc.limits.stream.left(0))
+}
+
+priv fn Document.unpack_to(mut doc: Document, h: u32, most: u64) -> Decoded {
+    let out = doc.decode_stream(h, most)
+    if out.status & DECODE_LIMIT != 0 {
+        doc.meet_limit()
+    }
+    out
+}
+
+/// The bytes of what is held of the file, beyond the file itself.
+pub fn Document.held(doc: Document) -> u64 {
+    doc.index_bytes + doc.kept_bytes + doc.font_bytes + doc.objs.used()
 }
 
 /// Takes work off what the file may still take; false, and nothing more after it, once that is used up.
@@ -256,8 +285,13 @@ pub fn Document.spend(mut doc: Document, work: u64) -> bool {
 priv fn Document.find_endstream(mut doc: Document, from: u64) -> u64 {
     let size = doc.data.len()
     if doc.gaps.len() > 0 {
-        doc.gap_hits += 1
-        return size
+        // looked for each time, for there are few of these in a file whose gaps could be told; more of them, and it is read whole
+        let found = std.bytes.find(doc.data.view_of(), from, size, b"endstream")
+        doc.sought += found - std.num.min(from, found)
+        if doc.sought > size || is_missing(doc.gaps, from, found + 9 - std.num.min(from, found)) {
+            doc.gap_hits += 1
+        }
+        return found
     }
     if !doc.ends_known {
         doc.ends_known = true
@@ -425,6 +459,7 @@ pub fn Document.load(mut doc: Document, num: u64) -> u32 {
         return 0
     }
     if state == LOAD_BUSY {
+        doc.knots += 1
         return 0
     }
     let entry = doc.xref[num]
@@ -480,7 +515,7 @@ priv fn Document.load_at(mut doc: Document, num: u64, offset: u64) -> Option<u32
     }
     let first = doc.objs.count()
     if doc.work_left == 0 {
-        doc.limit_hits += 1
+        doc.meet_limit()
         doc.state[num] = LOAD_BROKEN
         return .Some(0)
     }
@@ -489,7 +524,7 @@ priv fn Document.load_at(mut doc: Document, num: u64, offset: u64) -> Option<u32
         return .None
     }
     // the word behind the object was looked at too
-    doc.looked_at(offset, found.stream_start ?? found.end + 16)
+    doc.looked_at(offset, found.stream_start ?? found.end + 7)
     let _ = doc.spend(found.end - offset)
     if found.num != num {
         let other = found.num
@@ -507,7 +542,7 @@ priv fn Document.load_at(mut doc: Document, num: u64, offset: u64) -> Option<u32
         return .Some(0)
     }
     if found.too_deep || doc.objs.full {
-        doc.limit_hits += 1
+        doc.meet_limit()
     }
     // what is odd in the dictionary of a picture costs no text
     if found.junk && !doc.objs.is_name(doc.objs.lookup(found.value, "Subtype"), "Image") {
@@ -566,13 +601,19 @@ priv fn Document.decrypt_strings(mut doc: Document, first: u64, num: u64, gen: u
 
 /// Whether only white space separates `from` from the keyword `word`.
 priv fn leads_to(d: [u8], from: u64, word: str) -> bool {
+    let i = word_after(d, from)
+    i + word.len() <= d.len() && same_bytes(d[i..i + word.len()], word)
+}
+
+/// Where a word may begin at or behind `from`, a few spaces on.
+priv fn word_after(d: [u8], from: u64) -> u64 {
     let i = from
     let skipped: u64 = 0
     while i < d.len() && is_space(d[i]) && skipped < 64 {
         i += 1
         skipped += 1
     }
-    i + word.len() <= d.len() && same_bytes(d[i..i + word.len()], word)
+    i
 }
 
 /// The data length of a stream starting at `start`, and whether the file ends inside it.
@@ -593,7 +634,7 @@ priv fn Document.stream_length(mut doc: Document, dict: u32, start: u64) -> (u64
         .None => .None
     }
     if clamped is .Some(n) {
-        doc.looked_at(start + n, start + n + 80)
+        doc.looked_at(start + n, word_after(doc.data.view_of(), start + n) + 9)
     }
     let by_keyword = doc.scanned && doc.security is .None
     if !by_keyword {
@@ -642,10 +683,7 @@ priv fn Document.object_stream(mut doc: Document, stream_num: u64) -> Option<u64
         return .None
     }
     let room = doc.room()
-    let decoded = doc.decode_stream(h, if room > doc.limits.stream { doc.limits.stream } else { room })
-    if decoded.status & DECODE_LIMIT != 0 {
-        doc.limit_hits += 1
-    }
+    let decoded = doc.unpack_to(h, std.num.min(room, doc.limits.stream.left(0)))
     let damaged = decoded.status & (DECODE_DAMAGED | DECODE_UNSUPPORTED) != 0
     doc.index_bytes += decoded.data.len()
     let _ = doc.room()
@@ -656,7 +694,7 @@ priv fn Document.object_stream(mut doc: Document, stream_num: u64) -> Option<u64
     }
     let n = count.to_u64()
     if n > MAX_STREAM_ENTRIES || doc.packed_total + n > MAX_PACKED_OBJECTS {
-        doc.limit_hits += 1
+        doc.meet_limit()
         n = 0
     }
     let numbers: Vec<u64> = []
@@ -708,7 +746,7 @@ priv fn Document.load_packed(mut doc: Document, num: u64, stream_num: u64, index
     let p = Parser.new(start)
     let value = p.value(doc.packed[slot].data.view_of(), mut doc.objs)
     if p.too_deep || doc.objs.full {
-        doc.limit_hits += 1
+        doc.meet_limit()
     }
     // reading the stream may have had the file scanned again, leaving fewer objects
     if (p.junk || p.cut || doc.packed[slot].damaged) && num < doc.state.len() {
@@ -1001,7 +1039,7 @@ pub fn Document.decode_stream(mut doc: Document, h: u32, max_out: u64) -> Decode
 /// What a broken Flate stream holds before the place where it breaks. The library gives nothing of data that is wrong, but
 /// it does of data that ends early: the longest beginning of the input that holds no fault is looked for by halves. Every
 /// try stops at the break if not before, so none takes more than the last good one, which is what they are charged.
-pub fn Document.before_break(mut doc: Document, h: u32, max_out: u64) -> Vec<u8> {
+priv fn Document.before_break(mut doc: Document, h: u32, max_out: u64) -> Vec<u8> {
     let .Some(info) = doc.objs.stream_data(h) else { return [] }
     let status: u32 = 0
     let steps = doc.filter_steps(h, mut status)
@@ -1056,8 +1094,8 @@ pub fn Document.look_stream(mut doc: Document, h: u32, max_out: u64) -> Decoded 
 /// Notes that something was too large to be looked at. Only a share of the memory makes that matter: with the full
 /// limits it may fit.
 pub fn Document.needs_room(mut doc: Document) {
-    if doc.limits.light {
-        doc.limit_hits += 1
+    if doc.limits.of_several() {
+        doc.meet_limit()
     }
 }
 
@@ -1095,7 +1133,7 @@ priv fn Document.note_trailer(mut doc: Document, dict: u32, mut t: Trailer, over
     }
 }
 
-priv fn find_startxref(d: [u8]) -> Option<u64> {
+pub fn find_startxref(d: [u8]) -> Option<u64> {
     let from = if d.len() > 4096 { d.len() - 4096 } else { 0 }
     let eof: Option<u64> = .None
     loop (i: u64 = from) {
@@ -1229,7 +1267,7 @@ priv fn Document.read_xref_stream(mut doc: Document, offset: u64) -> Option<u32>
         doc.looked_around()
         return .None
     }
-    doc.looked_at(offset, found.stream_start ?? found.end + 16)
+    doc.looked_at(offset, found.stream_start ?? found.end + 7)
     let .Some(start) = found.stream_start else { return .None }
     let dict = doc.objs.dict_of(found.value)
     if dict == 0 {
@@ -1256,9 +1294,8 @@ priv fn Document.read_xref_stream(mut doc: Document, offset: u64) -> Option<u32>
     }
     let length = doc.stream_length(dict, start).0
     let stream = doc.objs.add_stream(dict, StreamData { start, len: length, num: found.num.to_u32(), gen: 0 })
-    let decoded = doc.decode_stream(stream, doc.limits.stream)
+    let decoded = doc.unpack(stream)
     if decoded.status & DECODE_LIMIT != 0 {
-        doc.limit_hits += 1
         return .None
     }
     if decoded.data.len() == 0 {
@@ -1388,8 +1425,7 @@ priv fn Document.bytes_before(mut doc: Document) -> u64 {
     let .Some(newest) = find_startxref(doc.data.view_of()) else { return 0 }
     let mark = doc.objs.mark()
     let odd = doc.odd_sections
-    let limits = doc.limit_hits
-    let broken = doc.broken_hits
+    let counts = doc.counts()
     let many = doc.too_many_objects
     let work = doc.work_left
     let scanned = doc.scanned
@@ -1404,8 +1440,7 @@ priv fn Document.bytes_before(mut doc: Document) -> u64 {
     doc.state = state
     doc.scanned = scanned
     doc.odd_sections = odd
-    doc.limit_hits = limits
-    doc.broken_hits = broken
+    doc.set_back(counts)
     doc.too_many_objects = many
     doc.work_left = work
     doc.objs.rewind(mark)
@@ -1846,7 +1881,7 @@ priv fn Document.open_encryption(mut doc: Document, password: Option<Vec<u8>>) f
 
 /// Whether the file has to be read again: with the full limits because one of a small share was reached, or whole.
 pub fn Document.wants_more(doc: Document) -> bool {
-    doc.limits.light && doc.limit_hits > 0 || doc.wants_whole()
+    doc.limits.of_several() && doc.limits_met() > 0 || doc.wants_whole()
 }
 
 /// Reads the structure of a file. `password` is `None` when none was given.
@@ -1859,10 +1894,10 @@ pub fn open_document(move data: Vec<u8>, password: Option<Vec<u8>>, rules: Rules
     }
     // far more than any real file of this size takes, and still a bound on the time
     let generous = 100 * data.len()
-    if !doc.limits.light {
-        doc.limits = Limits.full(data.len())
+    if !doc.limits.of_several() {
+        doc.limits = pdfblood.limits.Limits.full(data.len())
     }
-    doc.objs.room = doc.limits.held
+    doc.objs.room = doc.limits.held.left(0)
     doc.work_left = if generous > LEAST_WORK { generous } else { LEAST_WORK }
     doc.looks_left = LOOKED_SAMPLES + LOOKED_SAMPLES_PER_BYTE * data.len()
     doc.order_left = LEAST_ORDERED + ORDERED_PER_BYTE * data.len()
@@ -1894,5 +1929,5 @@ pub fn open_document(move data: Vec<u8>, password: Option<Vec<u8>>, rules: Rules
 
 /// An empty document, to be filled by `open_document`.
 pub fn Document.empty() -> Document {
-    Document { data: [], objs: Objects.new(), xref: [], cache: [], state: [], rules: Rules.better(), limits: Limits.full(0) }
+    Document { data: [], objs: Objects.new(), xref: [], cache: [], state: [], rules: Rules.better(), limits: pdfblood.limits.Limits.full(0) }
 }

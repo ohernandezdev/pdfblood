@@ -18,8 +18,8 @@ cd "$root"
 
 musl=musl-1.2.6
 musl_sha256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
-# a changed musl-cache.c gets a sysroot of its own
-sysroot=$musl-$(sha256sum "$root/scripts/musl-cache.c" "$root/scripts/package.sh" | sha256sum | cut -c 1-12)
+# a changed musl-cache.c or musl-memcpy.c gets a sysroot of its own
+sysroot=$musl-$(sha256sum "$root/scripts/musl-cache.c" "$root/scripts/musl-memcpy.c" "$root/scripts/package.sh" | sha256sum | cut -c 1-12)
 # outside the repository: the compiler refuses a package directory that holds links
 cache=${PDFBLOOD_BUILD_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/pdfblood-build}
 mkdir -p "$cache"
@@ -55,6 +55,8 @@ sysroot() {
     # and a thread that ends gives back what it kept
     sed -i 's/^\t__pthread_tsd_run_dtors();$/&\n\tvoid __cache_flush(void); __cache_flush();/' src/thread/pthread_create.c
     [ "$(cat src/malloc/{free,realloc,calloc,lite_malloc}.c src/thread/pthread_create.c | grep -c '; __cache_\|; return __cache_')" = 5 ] || { echo "musl is not the one that musl-cache.c was made for" >&2; exit 1; }
+    # its memcpy for x86-64 is slow for short blocks; the one for arm64 is not
+    [ "$machine" != x86_64 ] || { rm src/string/x86_64/memcpy.s; cp "$root/scripts/musl-memcpy.c" src/string/x86_64/memcpy.c; }
     CC="clang --target=$machine-linux-musl" AR=$LLVM_AR RANLIB=true CROSS_COMPILE= \
       ./configure --target="$machine-linux-musl" --disable-shared --prefix="$dir/usr" --libdir="$lib" > configure.log
     $CAP make -j4 install-libs install-headers > make.log
