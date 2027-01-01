@@ -16,6 +16,8 @@ const INK_MARGIN: f64 = 0.3
 const INK_REACH: f64 = 1.0
 /// The side of a letter that the scan left grey, in pixels.
 const INK_EDGE: f64 = 2.0
+/// So many rows of a picture are looked at for one letter.
+const MOST_INK_ROWS: u64 = 20000
 
 /// Lets the marks on scans reach as far as the ink under them does.
 @inline(never)
@@ -166,13 +168,24 @@ priv fn ScanView.at(v: ScanView, back: Matrix, g: PageGeometry, x: f64, y: f64) 
 
 /// A box with the ink that goes on from inside it, over its upper and lower side with `level` and else over the others, no further than `limits` on each. `matrix` leads from the unit square of the picture to the page.
 @inline(never)
-priv fn ScanView.reach(v: ScanView, g: PageGeometry, matrix: Matrix, box: Box4, level: bool, size: f64, limits: (f64, f64)) -> Box4 {
-    let .Some(back) = matrix.inverse() else { return box }
+priv fn ScanView.reach(v: ScanView, g: PageGeometry, matrix: Matrix, given: Box4, level: bool, tall: f64, room: (f64, f64)) -> Box4 {
+    let .Some(back) = matrix.inverse() else { return given }
+    // a letter can be immensely larger than the picture: of its box only what lies near that is gone through
+    let seen = box_of_corners(unit_outline(matrix, g, Box4 { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }))
+    let (w, h) = (seen.x1 - seen.x0, seen.y1 - seen.y0)
+    let box = common_box(given, Box4 { x0: seen.x0 - w, y0: seen.y0 - h, x1: seen.x1 + w, y1: seen.y1 + h })
+    if !(box.x1 > box.x0 && box.y1 > box.y0) {
+        return given
+    }
+    let size = std.f64.min(tall, 3.0 * std.f64.max(w, h))
+    let limits = (std.f64.min(room.0, 3.0 * std.f64.max(w, h)), std.f64.min(room.1, 3.0 * std.f64.max(w, h)))
     // a pixel on the page
     let pitch = std.f64.sqrt(std.f64.abs(matrix.a * matrix.d - matrix.b * matrix.c) / std.f64.max(v.width.to_f64() * v.height.to_f64(), 1.0))
     if !std.f64.is_finite(pitch) || pitch <= 0.0 {
-        return box
+        return given
     }
+    // nor are there more steps than this where a pixel is next to nothing beside the letter
+    pitch = std.f64.max(pitch, std.f64.max(size, std.f64.max(limits.0, limits.1)) / 6000.0)
     let (from, to) = if level { (box.x0, box.x1) } else { (box.y0, box.y1) }
     let (low, high) = if level { (box.y0, box.y1) } else { (box.x0, box.x1) }
     let step = std.f64.max(pitch, (to - from) / 6000.0)
@@ -180,7 +193,10 @@ priv fn ScanView.reach(v: ScanView, g: PageGeometry, matrix: Matrix, box: Box4, 
     // the ground is the shade that is there most often, in the box and around it
     let counts: [u32; 256] = [0u32; 256]
     let y = low - 0.5 * size
-    while y < high + 0.5 * size {
+    // a picture can itself be so far out that a step changes nothing there
+    let rows: u64 = 0
+    while y < high + 0.5 * size && rows < MOST_INK_ROWS {
+        rows += 1
         for i in 0..n {
             let x = from + (i.to_f64() + 0.5) * step
             if v.at(back, g, if level { x } else { y }, if level { y } else { x }) is .Some(shade) {
@@ -207,7 +223,7 @@ priv fn ScanView.reach(v: ScanView, g: PageGeometry, matrix: Matrix, box: Box4, 
         far = if counts[k] > 0 { std.num.max(far, shades_apart(k.to_i64(), ground)) } else { far }
     }
     let least = std.num.max(far / 4, 24)
-    let out = box
+    let out = given
     for way in [-1.0f64, 1.0] {
         let edge = if way < 0.0 { low } else { high }
         let limit = if way < 0.0 { limits.0 } else { limits.1 }
