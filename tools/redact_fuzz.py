@@ -3,9 +3,12 @@
 
     python3 -I tools/redact_fuzz.py [--binary ./pdfblood] [--cases 1500] [--seed 1] [--jobs 4] [--qpdf PATH] [--keep DIR] [FILE...]
     python3 -I tools/redact_fuzz.py --far [--cases 1500] [...]
+    python3 -I tools/redact_fuzz.py --nested [--cases 1500] [...]
 
 With --far the files are whole, but letters, boxes, pictures, patterns, fields, matrices and pages have places and sizes that are
 immensely large, or next to nothing: every sum and every walk over them has to end. `pii` reads each of them too.
+With --nested a name stands in a pattern within others and in forms, each with a matrix of its own, and areas lie on the page. Where a tile
+with the name is seen is worked out here, by trying the tiles one by one; where an area covers it, the name may not be in the new file.
 Else every FILE is a seed; without any, the documents of redact_test.py are taken. A case changes a seed in one to six ways and
 removes a name and a number, a box or all personal data from it. What is written is read with the strict reader of
 pdf_reader.py, by pdfblood, and by qpdf when it is there."""
@@ -139,10 +142,118 @@ def far_file(rng, path, area=False, turned=True):
     m.write(path)
 
 
+def then(m, n):
+    """The matrix that does `m` and then `n`."""
+    return (m[0] * n[0] + m[1] * n[2], m[0] * n[1] + m[1] * n[3], m[2] * n[0] + m[3] * n[2], m[2] * n[1] + m[3] * n[3], m[4] * n[0] + m[5] * n[2] + n[4], m[4] * n[1] + m[5] * n[3] + n[5])
+
+
+def at(m, x, y):
+    return m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]
+
+
+def back(m, x, y):
+    d = m[0] * m[3] - m[1] * m[2]
+    x, y = x - m[4], y - m[5]
+    return (m[3] * x - m[2] * y) / d, (m[0] * y - m[1] * x) / d
+
+
+def nested_file(rng, path):
+    """A page with patterns within patterns, one to four deep and some of them in forms, the innermost with a name. Gives back the boxes, from the
+    top of the page, in which the middle of each letter of the name is seen, tile by tile."""
+    def matrix(far):
+        a, b, c, d = rng.choice([(1, 0, 0, 1)] * 6 + [(0.5, 0, 0, 0.5), (1.5, 0, 0, 1.5), (1, 0, 0, -1), (0, 1, -1, 0), (-1, 0, 0, -1), (0.96, 0.28, -0.28, 0.96)])
+        return a, b, c, d, rng.randint(-far, far), rng.randint(-far, far)
+
+    put = lambda m: " ".join(f"{v:g}" for v in m)  # noqa: E731
+    m = made.Maker()
+    m.add("root", "<</Type/Catalog/Pages{pages}>>").add("pages", "<</Type/Pages/Kids[{page}]/Count 1>>")
+    m.add("H", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>")
+    depth = rng.choice([1, 2, 2, 2, 3, 3, 4])
+    still = (1, 0, 0, 1, 0, 0)
+    levels = []  # from the page inwards: where the pattern counts from, the box that is painted with it, its cell and steps
+    place, holds = still, (0, 0, 612, 792)
+    for k in range(depth):
+        x, y = rng.choice([0, 0, rng.randint(-60, 60)]), rng.choice([0, 0, rng.randint(-60, 60)])
+        w, h = rng.choice([612, 612, 400, 306, 900]), rng.choice([792, 792, 500, 396, 1200])
+        # what is painted lies in the cell around it, all of it or a part
+        if rng.random() < 0.5:
+            paint = holds
+        else:
+            x0, y0 = rng.randint(holds[0], (holds[0] + holds[2]) // 2), rng.randint(holds[1], (holds[1] + holds[3]) // 2)
+            paint = (x0, y0, rng.randint(x0 + 100, max(x0 + 101, holds[2])), rng.randint(y0 + 100, max(y0 + 101, holds[3])))
+        inform = still
+        if rng.random() < 0.4:
+            inform = matrix(300)
+        own = matrix(rng.choice([0, 300, 900, 2500]))
+        levels.append({"own": own, "form": inform, "paint": paint, "cell": (x, y, x + w, y + h), "step": (w + rng.choice([0, 0, 40]), h + rng.choice([0, 0, 40])), "stroke": rng.random() < 0.4})
+        holds = (x, y, x + w, y + h)
+    x, y = rng.randint(holds[0], holds[2] - 70), rng.randint(holds[1], holds[3] - 20)
+    inner = f"BT /H 12 Tf {x} {y} Td ({made.A[0]}) Tj ET "
+    for k in range(depth - 1, -1, -1):
+        v = levels[k]
+        c, s = v["cell"], v["step"]
+        res = "<</Font<</H{H}>>" + (f"/Pattern<</P{{P{k + 1}}}>>/XObject<</F{{F{k + 1}}}>>" if k + 1 < depth else "") + ">>"
+        m.add(f"P{k}", f"<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[{c[0]} {c[1]} {c[2]} {c[3]}]/XStep {s[0]}/YStep {s[1]}/Matrix[{put(v['own'])}]/Resources{res}>>", inner.encode())
+        # the box is painted as it lies in the content around it, whatever matrix the form between them has
+        x0, y0, x1, y1 = v["paint"]
+        corners = [back(v["form"], *p) for p in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+        if v["stroke"]:
+            (ax, ay), (bx, by) = back(v["form"], x0, (y0 + y1) / 2), back(v["form"], x1, (y0 + y1) / 2)
+            size = (abs(v["form"][0] * v["form"][3] - v["form"][1] * v["form"][2])) ** 0.5
+            draw = f"/Pattern CS /P SCN {(y1 - y0) / size:.6f} w {ax:.6f} {ay:.6f} m {bx:.6f} {by:.6f} l S "
+        else:
+            draw = "/Pattern cs /P scn " + " ".join(f"{px:.6f} {py:.6f} {'m' if n == 0 else 'l'}" for n, (px, py) in enumerate(corners)) + " h f "
+        if v["form"] != still:
+            m.add(f"F{k}", f"<</Type/XObject/Subtype/Form/BBox[-9999 -9999 9999 9999]/Matrix[{put(v['form'])}]/Resources<</Pattern<</P{{P{k}}}>>>>>>", draw.encode())
+            draw = "q /F Do Q "
+        else:
+            m.add(f"F{k}", "<</Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<<>>>>", b"")
+        inner = f"{draw}{rng.choice(['0 g ', '0 g ', '0 g ', ''])}BT /H 9 Tf {(v['paint'][0] + 20)} {(v['paint'][1] + 20)} Td (beside) Tj ET "
+    m.add("C", "<<>>", inner.encode())
+    m.add("page", "<</Type/Page/Parent{pages}/MediaBox[0 0 612 792]/Contents{C}/Resources<</Font<</H{H}>>/Pattern<</P{P0}>>/XObject<</F{F0}>>>>>>")
+    m.write(path)
+    # from the letters outwards: every tile of a pattern that the box painted with it shows
+    spots = [(x + d, y + 4) for d in (3, 10, 17, 23, 32, 40, 46)]
+    for k in range(depth - 1, -1, -1):
+        v = levels[k]
+        # a pattern in a form counts from where that form is drawn
+        m1 = then(v["own"], v["form"])
+        x0, y0, x1, y1 = v["paint"]
+        room = levels[k - 1]["cell"] if k else (0, 0, 612, 792)
+        x0, y0, x1, y1 = max(x0, room[0]), max(y0, room[1]), min(x1, room[2]), min(y1, room[3])
+        corners = [back(m1, *p) for p in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+        found = []
+        for px, py in spots:
+            if not (v["cell"][0] <= px <= v["cell"][2] and v["cell"][1] <= py <= v["cell"][3]):
+                continue
+            (w, h) = v["step"]
+            for i in range(int((min(c[0] for c in corners) - px) // w), int((max(c[0] for c in corners) - px) // w) + 2):
+                for j in range(int((min(c[1] for c in corners) - py) // h), int((max(c[1] for c in corners) - py) // h) + 2):
+                    q = at(m1, px + i * w, py + j * h)
+                    if x0 + 1 < q[0] < x1 - 1 and y0 + 1 < q[1] < y1 - 1:
+                        found.append(q)
+        spots = found
+    return [(px, 792 - py) for px, py in spots]
+
+
+def nested_way(rng, seen):
+    """An area, and whether it covers a letter of the name."""
+    kind = rng.randrange(4)
+    if kind == 0 and seen:
+        x, y = rng.choice(seen)
+        box = [round(x) - rng.randint(5, 90), round(y) - rng.randint(5, 60), round(x) + rng.randint(5, 90), round(y) + rng.randint(5, 60)]
+    elif kind == 1:
+        box = [rng.choice([0, -9999, -99999]), rng.randint(0, 700), rng.choice([612, 9999, 99999]), rng.choice([792, 9999, 99999])]
+    else:
+        x, y = rng.randint(0, 500), rng.randint(0, 700)
+        box = [x, y, x + rng.randint(20, 600), y + rng.randint(20, 400)]
+    return ["--area", "1:" + ",".join(map(str, box))], any(box[0] + 2 < x < box[2] - 2 and box[1] + 2 < y < box[3] - 2 for x, y in seen)
+
+
 def one(job):
     binary, qpdf, seed_path, number, keep = job
     rng = random.Random(number)
-    far = seed_path == "far"
+    far, nested = seed_path == "far", seed_path == "nested"
     folder = pathlib.Path(tempfile.mkdtemp(prefix="pdfblood-fuzz-"))
     trouble, status = None, None
     way = rng.choice(FAR_WAYS + FAR_AREAS if far else WAYS)
@@ -153,6 +264,13 @@ def one(job):
             r = subprocess.run([binary, "pii", folder / "in.pdf", "--sure", "low", "--max-memory", "400M"], capture_output=True, timeout=LIMIT)
             if r.returncode not in (0, 1, 3, 4, 5, 6):
                 trouble = f"pii: status {r.returncode}: {r.stderr[-200:]}"
+        elif nested:
+            for _ in range(8):
+                # with most matrices the name is seen nowhere
+                seen = nested_file(rng, folder / "in.pdf")
+                if seen:
+                    break
+            way, covered = nested_way(rng, seen)
         else:
             (folder / "in.pdf").write_bytes(damage(pathlib.Path(seed_path).read_bytes(), rng))
         out = folder / "out.pdf"
@@ -179,6 +297,8 @@ def one(job):
             # of a far file what is held back may stay, when it is told
             if ("--text" in way and made.A[1] in way or area) and not (far and status == 6) and any(re.search(rb"(?<![a-z0-9])" + re.escape(w.lower().encode()) + rb"(?![a-z0-9])", whole) for w in made.A):
                 trouble = "the value is still there"
+            if nested and covered and status == 0 and made.A[0].lower().encode() in whole:
+                trouble = "the name is still there, and an area covers it"
             again = subprocess.run([binary, "text", out, "--max-memory", "400M"], capture_output=True, timeout=LIMIT)
             if again.returncode not in (0, 6):
                 trouble = f"not read again: {again.stderr[-200:]}"
@@ -209,10 +329,13 @@ def main():
     p.add_argument("--qpdf", default=shutil.which("qpdf"))
     p.add_argument("--keep")
     p.add_argument("--far", action="store_true")
+    p.add_argument("--nested", action="store_true")
     p.add_argument("files", nargs="*")
     o = p.parse_args()
     if o.far:
         o.files = ["far"]
+    elif o.nested:
+        o.files = ["nested"]
     elif not o.files:
         folder = made.MADE / "redact-fuzz"
         folder.mkdir(parents=True, exist_ok=True)
@@ -232,7 +355,7 @@ def main():
                 bad += 1
                 if bad <= 20:
                     print(f"{number} {os.path.basename(seed)} {way}: {trouble}")
-    print(f"redact on {o.cases} {'files with far places' if o.far else 'damaged files'}: {bad} in trouble; by status {dict(sorted(states.items(), key=str))}")
+    print(f"redact on {o.cases} {'files with far places' if o.far else 'files with patterns in patterns' if o.nested else 'damaged files'}: {bad} in trouble; by status {dict(sorted(states.items(), key=str))}")
     return bool(bad)
 
 

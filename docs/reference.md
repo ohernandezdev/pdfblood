@@ -1054,7 +1054,7 @@ So a warning that a width stands in the file can be trusted, and that there is n
 | `covered`, `covered_picture`, `partly_hidden`, `mixture` | text or pictures under something opaque, text hidden in part, or through a mask |
 | `field_emptied`, `field_part` | an area or a cover took all that a field said; a field of several lines keeps the words that are still seen |
 | `field_grazed`, `field_beyond` | an area touches a field without taking a letter, and the field has more than is seen; a field has letters beyond its edge or another default value. `boxes` are the fields, on every page on which they stand |
-| `ground_colour`, `paper_colour`, `pattern` | text in the colour of its ground or of the paper, or painted with a pattern |
+| `ground_colour`, `paper_colour`, `pattern` | text in the colour of its ground or of the paper, or painted with a pattern; a pattern with letters under an area that is drawn too often to be cut |
 | `proposed` | redactions that were proposed and not carried out |
 | `addresses` | a text was found in addresses or links |
 | `width`, `repeated`, `same_page` | the width of a mark can tell the text; a place that is drawn again elsewhere; a page that is the same as one with an area |

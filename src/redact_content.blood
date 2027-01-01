@@ -271,6 +271,9 @@ priv struct OpenMark {
     spoiled: bool = false
 }
 
+/// So many sides of one path are kept; of a longer one the box around it is asked.
+const MOST_SIDES: u64 = 20_000
+
 /// A subpath: its operators, and what it covers in output coordinates.
 priv struct SubPath {
     from: u64
@@ -392,6 +395,9 @@ pub struct Scribe {
     /// The path in hand.
     path: Vec<u8> = []
     subs: Vec<SubPath> = []
+    /// The boxes around their sides, each with the number of its subpath, where they are stroked with a drawing: first that of the point where one begins, and
+    /// whether it is of a curve.
+    sides: Vec<(u64, Box4, bool)> = []
     clip: u8 = 0
     /// `BT` is written; between `BT` and `ET` of the source.
     texting: bool = false
@@ -585,6 +591,17 @@ priv fn Scribe.point(mut p: Scribe, g: PageGeometry, x: f64, y: f64, bends: bool
         s.simple = false
     }
     s.box = if s.points == 0 { Box4 { x0: o.x, y0: o.y, x1: o.x, y1: o.y } } else { Box4 { x0: std.f64.min(b.x0, o.x), y0: std.f64.min(b.y0, o.y), x1: std.f64.max(b.x1, o.x), y1: std.f64.max(b.y1, o.y) } }
+    if p.levels[p.top()].stroke_drawn && p.sides.len() < MOST_SIDES {
+        let from = if s.points == 0 { o } else { s.last }
+        let side = Box4 { x0: std.f64.min(from.x, o.x), y0: std.f64.min(from.y, o.y), x1: std.f64.max(from.x, o.x), y1: std.f64.max(from.y, o.y) }
+        let k = p.sides.len()
+        if bends && k > 0 && p.sides[k - 1].2 && p.sides[k - 1].0 == n - 1 {
+            // a curve lies anywhere in the box around its points
+            p.sides[k - 1] = (n - 1, union_of(p.sides[k - 1].1, side), true)
+        } else {
+            p.sides.push((n - 1, side, bends))
+        }
+    }
     s.points += 1
     if s.points > 5 {
         s.simple = false
@@ -656,6 +673,49 @@ priv enum PathDeed {
     Moves(Box4),
 }
 
+/// How far a stroke reaches out of its path to the left and right, and up and down: a matrix can draw it wider one way than the other. `width` is the mean.
+priv fn half_stroke(m: Matrix, width: f64) -> (f64, f64) {
+    let mean = std.f64.sqrt(std.f64.abs(m.a * m.d - m.b * m.c))
+    if !(mean > 0.0) {
+        return (width * 0.5, width * 0.5)
+    }
+    (width * 0.5 * (std.f64.abs(m.a) + std.f64.abs(m.c)) / mean, width * 0.5 * (std.f64.abs(m.b) + std.f64.abs(m.d)) / mean)
+}
+
+priv fn reached_box(b: Box4, by: (f64, f64)) -> Box4 {
+    Box4 { x0: b.x0 - by.0, y0: b.y0 - by.1, x1: b.x1 + by.0, y1: b.y1 + by.1 }
+}
+
+/// Whether a side of a subpath, drawn so wide, reaches into an area: a frame around it does not. `at` is where its sides begin.
+@inline(never)
+priv fn stroke_reaches(sides: Vec<(u64, Box4, bool)>, which: u64, sub: SubPath, by: (f64, f64), areas: Vec<Box4>, mut at: u64) -> bool {
+    while at < sides.len() && sides[at].0 < which {
+        at += 1
+    }
+    let own: Vec<Box4> = []
+    for k in at..sides.len() {
+        if sides[k].0 != which {
+            break
+        }
+        own.push(sides[k].1)
+    }
+    if own.len() == 0 || sides.len() >= MOST_SIDES {
+        own = [sub.box]
+    } else if own.len() > 2 {
+        // it can be closed, by a line from the last point to the first
+        let (first, last) = (Point { x: own[0].x0, y: own[0].y0 }, sub.last)
+        own.push(Box4 { x0: std.f64.min(last.x, first.x), y0: std.f64.min(last.y, first.y), x1: std.f64.max(last.x, first.x), y1: std.f64.max(last.y, first.y) })
+    }
+    for b in own {
+        for a in areas {
+            if overlaps(reached_box(b, by), a) {
+                return true
+            }
+        }
+    }
+    false
+}
+
 @inline(never)
 priv fn path_deed(page: PageContent, plan: ScenePlan, s: SubPath, patterned: bool, mut reached: u64) -> PathDeed {
     for a in plan.areas {
@@ -713,6 +773,7 @@ priv fn Scribe.paint(mut p: Scribe, mut r: Redactor, s: Scene, name: str, op: u3
     let t = p.top()
     let path = std.mem.take(mut p.path)
     let subs = std.mem.take(mut p.subs)
+    let sides = std.mem.take(mut p.sides)
     let clip = std.mem.replace(mut p.clip, 0)
     let paints = name != "n" && p.swallowed == 0
     if path.len() == 0 || (!paints && clip == 0) {
@@ -790,7 +851,7 @@ priv fn Scribe.paint(mut p: Scribe, mut r: Redactor, s: Scene, name: str, op: u3
     } else {
         let fills = name != "S" && name != "s"
         // what a pattern that cannot be cut is painted with goes where it reaches into an area: a stroke is wider than its path
-        let broad: Option<f64> = if p.levels[t].stroke_drawn && !name.starts_with("f") && !name.starts_with("F") { .Some(s.stroke_width(p.visit, op) * 0.5) } else { .None }
+        let broad: Option<(f64, f64)> = if p.levels[t].stroke_drawn && !name.starts_with("f") && !name.starts_with("F") { .Some(half_stroke(p.levels[t].want, s.stroke_width(p.visit, op))) } else { .None }
         let patterned = fills && p.levels[t].pattern_drawn || broad is .Some(_)
         // a sign that is drawn in parts moves as one
         let all: Option<Box4> = .None
@@ -804,19 +865,15 @@ priv fn Scribe.paint(mut p: Scribe, mut r: Redactor, s: Scene, name: str, op: u3
         }
         // a drawing within a line that is no rule under its words or through them, and no ground under them, is a sign of its own
         let sign = s.plan.bands.len() > 0 && all is .Some(b) && s.plan.areas.len() == 0 && !frames_text(s.page, s.plan, b) && shift_beside(s.page, s.plan, b, false) != 0.0
-        for sub in subs {
+        let at: u64 = 0
+        for which in 0..subs.len() {
+            let sub = subs[which]
             if sign {
                 kept.push_bytes(path.view_of()[sub.from..sub.to])
                 continue
             }
-            let seen = if broad is .Some(by) { grown_box(sub.box, by) } else { sub.box }
-            if broad is .Some(_) && (for a in s.plan.areas {
-                if overlaps(seen, a) {
-                    break true
-                }
-            } else {
-                false
-            }) {
+            let seen = if broad is .Some(by) { reached_box(sub.box, by) } else { sub.box }
+            if broad is .Some(by) && stroke_reaches(sides, which, sub, by, s.plan.areas, mut at) {
                 r.reached += 1
                 r.shapes_gone += 1
                 continue
