@@ -592,6 +592,8 @@ pub struct Facts {
     /// The names of the forms, as such numbers.
     forms: Map<u64, bool>
     forms_known: bool = false
+    /// What stood first in an element whose content the cascade has put aside: words of ours show what is chosen in a list, and the options are still asked for.
+    emptied: Map<u32, u32>
     /// What an element's place decides counts as fitting: a selector that fails even so fits none of its kin.
     hopeful: bool = false
 }
@@ -612,7 +614,7 @@ priv fn known_name(name: [u8], atoms: Atoms, any_case: bool) -> u32 {
 }
 
 pub fn Facts.of(doc: Doc, counting: bool) -> Facts {
-    let f = Facts { counted: Map.new(), held: Map.new(), choices: Map.new(), ticked: Map.new(), senders: Map.new(), forms: Map.new() }
+    let f = Facts { counted: Map.new(), held: Map.new(), choices: Map.new(), ticked: Map.new(), senders: Map.new(), forms: Map.new(), emptied: Map.new() }
     let n = doc.nodes.len()
     f.class_at.reserve(n + 1)
     f.ids.reserve(n)
@@ -907,7 +909,7 @@ priv fn Facts.simple(mut f: Facts, doc: Doc, css: Css, s: Selectors, p: Part, n:
         }
         .Lang => language_fits(doc, css, p, n)
         .Root => node.parent == 0
-        .Empty => is_empty(doc, n)
+        .Empty => !f.emptied.contains(n) && is_empty(doc, n)
         .Link => (node.tag == TAG_A || node.tag == TAG_AREA) && (doc.has_attr(n, ATTR_HREF) || node.space == .Svg && doc.has_attr(n, ATTR_XLINK_HREF))
         .Checked => f.is_checked(doc, n)
         .Disabled => node.space == .Html && is_control(node.tag) && is_off(doc, n)
@@ -1131,6 +1133,23 @@ priv fn is_control(tag: u32) -> bool {
     }
 }
 
+/// The first node in an element as the page has it.
+priv fn Facts.first_in(f: Facts, doc: Doc, n: u32) -> u32 {
+    f.emptied.lookup(n) ?? doc.nodes[n.to_u64()].first
+}
+
+/// Notes that the content of `n` is about to be put aside.
+pub fn Facts.put_aside(mut f: Facts, doc: Doc, n: u32) {
+    let node = doc.nodes[n.to_u64()]
+    if node.first == 0 || f.emptied.contains(n) {
+        return
+    }
+    if node.tag == TAG_SELECT && !f.choices.contains(n) {
+        f.choices.insert(n, chosen_option(doc, n))
+    }
+    f.emptied.insert(n, node.first)
+}
+
 /// Whether some element that lies below or behind `n` fits one of the relative selectors.
 priv fn Facts.has(mut f: Facts, doc: Doc, css: Css, s: Selectors, group: u32, n: u32) -> bool {
     let g = s.groups[group.to_u64()]
@@ -1140,7 +1159,7 @@ priv fn Facts.has(mut f: Facts, doc: Doc, css: Css, s: Selectors, group: u32, n:
         let join = s.parts[sel.last.to_u64() - 2].kind
         let beside = join == .Next || join == .Later
         let root = if beside { doc.nodes[n.to_u64()].parent } else { n }
-        let at = if beside { doc.nodes[n.to_u64()].next } else { doc.nodes[n.to_u64()].first }
+        let at = if beside { doc.nodes[n.to_u64()].next } else { f.first_in(doc, n) }
         while at != 0 && at != root {
             let node = doc.nodes[at.to_u64()]
             let ours = is_ours(node)
@@ -1150,7 +1169,8 @@ priv fn Facts.has(mut f: Facts, doc: Doc, css: Css, s: Selectors, group: u32, n:
             if f.budget == 0 {
                 return false
             }
-            at = if node.first != 0 && (!ours || holds_page(node)) { node.first } else { doc.after(at, root) }
+            let inside = f.first_in(doc, at)
+            at = if inside != 0 && (!ours || holds_page(node)) { inside } else { doc.after(at, root) }
         }
     }
     false
