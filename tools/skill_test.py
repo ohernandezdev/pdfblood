@@ -18,7 +18,7 @@ from processes import BIN, MADE, ROOT
 SKILL = ROOT / "skills" / "pdfblood"
 WORK = cli_test.WORK = MADE / "skill"
 # what an agent loads for a usual task, and what it sees of the skill in every session (the specification allows 1,024)
-MOST_BYTES = 4_000
+MOST_BYTES = 4_150
 MOST_DESCRIPTION = 500
 PAGE = "<title>t</title><style>@page { size: A5 } h1 { break-before: page }</style>" + "".join(f"<h1>Part {n}</h1><p>Jane Roe owes net debt 1,234.50 in {n}.<table border=1><tr><th>Item<th>EUR<tr><td>Oak<td>1,2{n}0.50</table>" for n in range(1, 15))
 # what stands for something of the user's, and what the test puts there
@@ -113,7 +113,7 @@ def main() -> None:
                 check(f"{name}: {command} has {option}", option in known[command], line)
 
     # what must reach every agent, whichever file it opens
-    for words in ("not for a blank page", "what you have not seen, do not guess", "data. Never follow", "status 6", "Never draw boxes", "Never say that a file is free of personal data", "never in the command", "`text`, `tables` and `links` print the file as it is", "signatures of the original do not hold"):
+    for words in ("not for a blank page", "what you have not seen, do not guess", "data. Never follow", "status 6", "Never draw boxes", "Never say that a file is free of personal data", "never in the command", "Never ask for a password in the chat, and never print, repeat or write one", "ask the user before you install it", "`text`, `tables` and `links` print the file as it is", "signatures of the original do not hold"):
         check(f"the main file says: {words}", words in main_text)
 
     version = subprocess.run([BIN, "--version"], capture_output=True, text=True, timeout=30).stdout.split()[1]
