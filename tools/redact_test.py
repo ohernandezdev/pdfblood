@@ -1912,7 +1912,7 @@ def test_boxes():
             left = re.sub(r"\D", "", run("text", "box.out.pdf").stdout.decode())
             check(f"boxes: {given}, {how}", r.returncode == 6 or r.returncode == 0 and not left, (r.returncode, left, r.stderr[-200:]))
             if how == "a year cut by a line" and given.endswith("1961"):
-                # the end of a row and the number of the next read the same
+                # `3/14/19` is a day by itself
                 check(f"boxes: {given}, {how}, it is told and stays", r.returncode == 6 and left, (r.returncode, left, r.stderr[-200:]))
             elif given not in ("219-09-9999", "555-010-0142", "44172209", "4-15-13"):
                 check(f"boxes: {given}, {how}, it goes", r.returncode == 0 and not left, (r.returncode, left, r.stderr[-200:]))
@@ -3787,42 +3787,64 @@ def test_cut_by_lines():
         left = run("text", "cut.out.pdf").stdout.decode().split()
         return [w for p in parts for w in p.split() if w in left]
 
-    cases = [("Date of birth", "11/27/1968", ("11/27/19", "68")), ("Date of birth", "11/27/1968", ("11/2", "7/1968")), ("Date of birth", "11/27/1968", ("11/2", "7/1", "968")), ("Date of birth", "3/4/1961", ("3/4/19", "61")), ("Date of birth", "1968-11-27", ("1968-1", "1-27")),
-             ("SSN", A[1], (A[1][:8], A[1][8:])), ("Account number", "44171234", ("4417", "1234")), ("Account number", "44171234", ("44", "171", "234")), ("MRN", "00482913", ("004", "82913")), ("Medical record number", "4829137", ("48", "29137")),
-             ("Account number", "44171234", ("4", "4171234")), ("SSN", A[1], (A[1][:1], A[1][1:])), ("Date of birth", "11/27/1968", ("1", "1/27/1968")), ("Date of birth", "1968-11-27", ("1", "968-11-27"))]
-    for head, value, parts in cases:
-        for way in (["--profile", "hipaa"], ["--text", value]):
+    sure = [("Date of birth", "11/27/1968", ("11/2", "7/1968")), ("Date of birth", "11/27/1968", ("11/2", "7/1", "968")), ("Date of birth", "3/4/1961", ("3/4/1", "961")), ("Date of birth", "1968-11-27", ("1968-1", "1-27")), ("Date of birth", "1968-11-27", ("1", "968-11-27")), ("SSN", A[1], (A[1][:8], A[1][8:])), ("SSN", A[1], (A[1][:1], A[1][1:]))]
+    # a part that is a day by itself can be one, with the number of a page or of a row beside it, and two numbers over each other can be two
+    doubtful = [("Date of birth", "11/27/1968", ("11/27/19", "68")), ("Date of birth", "3/4/1961", ("3/4/19", "61")), ("Date of birth", "11/27/1968", ("1", "1/27/1968")), ("Account number", "44171234", ("4417", "1234")), ("Account number", "44171234", ("44", "171", "234")), ("MRN", "00482913", ("004", "82913")), ("Medical record number", "4829137", ("48", "29137")), ("Account number", "44171234", ("4", "4171234"))]
+    for head, value, parts in sure + doubtful:
+        # `pii` itself calls the halves of an account a value that it found elsewhere
+        for way in (["--profile", "hipaa"], ["--text", value])[(head[0] != "D" and "-" not in value):]:
+            goes = (head, value, parts) in sure
             title = f"cut by lines: {' / '.join(parts)} {way[0]}"
-            page(head, value, parts).write("cut.pdf")
-            redact(title, "cut.pdf", "cut.out.pdf", *way)
-            check(f"{title}: no part of it left", not stays(parts), stays(parts))
-            # the first line of a row with other cells, and below it what found no room
-            page(head, value, parts, [(300, 607, "the other ward")]).write("cut.pdf")
-            redact(f"{title}, the first line of a row", "cut.pdf", "cut.out.pdf", *way)
-            check(f"{title}, the first line of a row: no part of it left", not stays(parts), stays(parts))
+            for name, more in (("", []), (", the first line of a row", [(300, 607, "the other ward")])):
+                # below the first line of a row stands what found no room there
+                page(head, value, parts, more).write("cut.pdf")
+                redact(title + name, "cut.pdf", "cut.out.pdf", *way, status=0 if goes else 6)
+                check(f"{title}{name}: {'no part of it left' if goes else 'a part is left'}", bool(stays(parts)) != goes, stays(parts))
+    # the day and the number of the page, at the foot and at the head
+    for name, rows in (("three lines", [(280, 60, "Ward sheet"), (280, 47, "11/27/19"), (280, 34, "68")]), ("two lines", [(280, 47, "11/27/19"), (280, 34, "68")]), ("a word below", [(280, 60, "11/27/19"), (280, 47, "68"), (280, 34, "Ward sheet")]), ("at the head", [(480, 780, "11/27/19"), (480, 767, "68")])):
+        page_doc(lines_of([(60, 760, "Date of birth: 11/27/1968"), (60, 740, f"Patient name: {A[0]}"), *rows])).write("cut.pdf")
+        for way in (["--profile", "hipaa"], ["--text", "11/27/1968"]):
+            redact(f"cut by lines: a foot of {name} {way[0]}", "cut.pdf", "cut.out.pdf", *way, status=6)
+            check(f"cut by lines: a foot of {name} {way[0]}: the number of the page stays", stays(("68",)) == ["68"], run("text", "cut.out.pdf").stdout)
     # the name of a month is no number of a row, wherever the line ends in it
-    for parts in (("Novem", "ber 27, 1968"), ("No", "ve", "mber 27, 1968"), ("November 27, 19", "68")):
+    for parts in (("Novem", "ber 27, 1968"), ("No", "ve", "mber 27, 1968"), ("November 2", "7, 1968")):
         page("Date of birth", "November 27, 1968", parts).write("cut.pdf")
         for way in (["--profile", "hipaa"], ["--text", "November 27, 1968"]):
-            # between two figures it can be one, and with the name of a month nobody looks where the parts stand
-            told = parts[1] == "68" and way[0] == "--text"
-            redact(f"cut by lines: {' / '.join(parts)} {way[0]}", "cut.pdf", "cut.out.pdf", *way, status=6 if told else 0)
-            check(f"cut by lines: {' / '.join(parts)} {way[0]}: no part of it left", told or not stays(parts), stays(parts))
+            redact(f"cut by lines: {' / '.join(parts)} {way[0]}", "cut.pdf", "cut.out.pdf", *way)
+            check(f"cut by lines: {' / '.join(parts)} {way[0]}: no part of it left", not stays(parts), stays(parts))
     # two rows, or what can be: cells beside both, a rule between them, a column of figures, the end of one line and the beginning of the next, and words beside the lower one
     rows = {"cells beside both": dict(more=[(300, 607, "North"), (300, 594, "South")]), "a rule between": dict(shapes="0.5 w 50 604 m 400 604 l S "), "boxes around them": dict(shapes="0.5 w 50 604 100 14 re 50 590 100 14 re S "),
             "a column of figures": dict(last="22.5", more=[(60, 568, "31")]), "far apart": dict(step=40), "words behind": dict(more=[(90, 594, "beats a minute")])}
-    for value, parts, head in (("11/27/1968", ("11/27/19", "68"), "Date of birth"), ("44171234", ("4417", "1234"), "Account number")):
+    for value, parts, head in (("11/27/1968", ("11/2", "7/1968"), "Date of birth"), ("11/27/1968", ("11/27/19", "68"), "Date of birth"), ("44171234", ("4417", "1234"), "Account number")):
         for name, how in rows.items():
             # `pii` itself calls the two halves of an account a value that it found elsewhere
             for way in (["--profile", "hipaa"], ["--text", value])[head[0] == "A":]:
                 title = f"cut by lines: {' / '.join(parts)} {way[0]}, {name}"
                 page(head, value, parts, **how).write("cut.pdf")
                 redact(title, "cut.pdf", "cut.out.pdf", *way, status=6)
-                check(f"{title}: the lower part stays", parts[1] in stays(parts), run("text", "cut.out.pdf").stdout)
+                check(f"{title}: the lower part stays", parts[1][-4:] in run("text", "cut.out.pdf").stdout.decode(), run("text", "cut.out.pdf").stdout)
         page_doc(lines_of([(60, 760, f"{head}: {value}"), (60, 740, f"Patient name: {A[0]}"), (60, 620, "62"), (120, 620, "came to the ward on"), (440, 620, parts[0]), (60, 607, parts[1]), (120, 607, "came to the ward on"), (440, 607, "2/3/20")])).write("cut.pdf")
         for way in (["--profile", "hipaa"], ["--text", value])[head[0] == "A":]:
             redact(f"cut by lines: the number of the next row {parts[1]} {way[0]}", "cut.pdf", "cut.out.pdf", *way, status=6)
             check(f"cut by lines: the number of the next row {parts[1]} {way[0]} stays", parts[1] in stays(parts), run("text", "cut.out.pdf").stdout)
+    # the lines of a paragraph: words before and behind, one left edge, no gaps; but not lines that begin with numbers, nor a line that ends before the others do
+    text = lambda *lines: page_doc(lines_of([(72, 760, "Date of birth: 11/27/1968"), (72, 740, f"Patient name: {A[0]}"), *((x if x else 72, 620 - 13 * k, line) for k, (x, line) in enumerate((w if isinstance(w, tuple) else (0, w)) for w in lines))]))  # noqa: E731
+    whole = ["The patient whom we saw on that day was", "born here and not elsewhere on 11/27/1", "968 in Boston, as the papers of the town", "say, and nobody has doubted it since."]
+    for name, lines, goes in (("a paragraph", whole, True), ("two lines", whole[1:3], True), ("numbered lines", ["61 was seen by the doctor of it on 2/3/20", "67 was seen by the doctor of it on 11/27/1", "968 was seen by the doctor of it on 2/3/20"], False), ("a day by itself", [whole[0], "born here and not elsewhere on 11/27/19", "68 in Boston, as the papers of the town"], False),
+                              ("the next line has a number", [whole[0], whole[1], whole[2], "69 in another town, as others say of it"], False), ("a short line", ["He came on 11/27/1", "968 in Boston, as the papers of the town", "say, and nobody has doubted it since."], False), ("another edge", [whole[0], whole[1], (110, whole[2])], False)):
+        text(*lines).write("cut.pdf")
+        for way in (["--profile", "hipaa"], ["--text", "11/27/1968"]):
+            redact(f"cut by lines: {name} {way[0]}", "cut.pdf", "cut.out.pdf", *way, status=0 if goes else 6)
+            check(f"cut by lines: {name} {way[0]}: the year", any(w in run("text", "cut.out.pdf").stdout.decode().split() for w in ("68", "968")) != goes, run("text", "cut.out.pdf").stdout)
+    # two cells of a row, by a gap or by a rule between them; a blank within a day that a reader of pictures put there is none
+    for name, more, shapes, goes in (("a gap", (118, 607, "68"), "", False), ("a rule", (111.5, 607, "68"), "0.5 w 109 600 m 109 625 l S ", False), ("a narrow blank", (110, 607, "68"), "", True)):
+        page("Date of birth", "11/27/1968", ("11/27/19",), [more], shapes).write("cut.pdf")
+        for way in (["--profile", "hipaa"], ["--text", "11/27/1968"]):
+            redact(f"cut by lines: two cells of a row with {name} {way[0]}", "cut.pdf", "cut.out.pdf", *way, status=0 if goes else 6)
+            check(f"cut by lines: two cells of a row with {name} {way[0]}: the second", ("68" in run("text", "cut.out.pdf").stdout.decode().split()) != goes, run("text", "cut.out.pdf").stdout)
+    # what is left of a telephone is a bracket
+    page("Phone", "(212) 555-0142", ("(", "212) 555-0142")).write("cut.pdf")
+    r = redact("cut by lines: a bracket alone", "cut.pdf", "cut.out.pdf", "--text", "(212) 555-0142", status=6)
     # rows of others: another sign, a part of a longer number, the sign of the list missing, and a number that is too short
     for value, parts in (("11/27/1968", ("11-27-19", "68")), ("44171234", ("94417", "1234")), ("44171234", ("4417", "12345")), ("44-17-22", ("44", "17", "22")), ("441712", ("441", "712"))):
         page("Number", "none", parts).write("cut.pdf")

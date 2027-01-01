@@ -283,9 +283,14 @@ FIRST = "Ada Bruno Carla Dario Elsa Fabio Greta Hugo Irene Jonas Klara Lorenz Ma
 LAST = "Abbot Brackwater Calloway Dunmore Elsworth Fenwick Garlock Hathersage Inglewood Jarrow Kettering Lindqvar Merriden Northcote Ollerton Pemberley Quillon Ravensworth Seldrake Thornbury Underhill Vexmoor Winslade Yarborough".split()
 
 
+def wide_of(text, size):
+    """How wide Helvetica sets some words, near enough for a blank between them."""
+    return sum({" ": 278, "/": 278, "i": 222, "l": 222, "j": 222, "t": 278, "f": 278, "r": 333, "m": 833, "w": 722, "s": 500, "c": 500, "k": 500, "v": 500, "y": 500, "z": 500}.get(c, 667 if c.isupper() else 556) for c in text) * size / 1000
+
+
 def rows_file(rng, path):
     """Pages with a table of persons or things. Gives back what is to go, as texts, and the words that are nobody's: the numbers of rows, counts, amounts and measures."""
-    kind = rng.choice(["register", "register", "invoice", "statement", "prices", "measures"])
+    kind = rng.choice(["register", "register", "invoice", "statement", "prices", "measures", "lines"])
     nobody, lines, rules = [], [], []
     size, step = rng.choice([8, 9, 10]), rng.choice([11, 12.5, 14, 18])
     people = []
@@ -308,13 +313,15 @@ def rows_file(rng, path):
             row = [(day(), 0), (rng.choice(["Transfer", "Card", "Cash", "Fee"]), 0), (number if rng.random() < 0.3 else "", 0), (money(), 1), (count, 1)]
         elif kind == "prices":
             row = [(n, 1), (str(rng.randint(100, 9999)), 1), (money(), 1), (str(rng.randint(1000, 9999)), 1)]
+        elif kind == "lines":
+            # no columns: words with blanks between, and the number of the line before them
+            row = [(n, 1), (rng.choice([f"{name} came on", f"{name} was seen and went home on", "came on", f"Visit of {name} on"]), 0), (day(), 0)]
         else:
             row = [(name, 0), (str(rng.randint(40, 180)), 1), (str(rng.randint(35, 41)), 1), (count, 1), (day(), 0)]
-        # a day and a count beside it in the same row, `4/20/19  37`, are another question
-        if rng.random() < 0.2 and kind not in ("prices", "measures"):
+        if rng.random() < 0.2 and kind not in ("prices", "lines"):
             row = row[::-1]
         table.append(row)
-    if kind == "register" and rng.random() < 0.7:
+    if kind in ("register", "lines") and rng.random() < 0.7:
         # the day at the end of one row and the number of the next make the birth day of somebody: `3/6/19` and `63`
         for k in range(1, len(table)):
             for j in range(len(people)):
@@ -325,16 +332,25 @@ def rows_file(rng, path):
                     break
     gap = rng.choice([14, 20, 30])
     wide = [max(len(row[c][0]) for row in table if c < len(row)) * 0.56 * size + gap for c in range(max(map(len, table)))]
+    if kind == "measures" and rng.random() < 0.7:
+        # and so do a day and the count beside it in the same row
+        for row in table:
+            at, count = [next(i for i, (text, _) in enumerate(row) if re.fullmatch(p, text)) for p in (r"\d+/\d+/\d\d", r"[1-9]\d?")] if any(re.fullmatch(r"[1-9]\d?", text) for text, _ in row) else (0, 0)
+            born = [b for _, b, _ in people if b[-4:] == f"19{row[count][0]}"]
+            if count and born and abs(at - count) == 1:
+                row[at] = (born[0][:-2], 0)
     lined = rng.random() < 0.4
     pages, y = [[]], 700
     drawn = [""]
     for row in table:
-        if y < 60:
+        if y < 90:
             pages.append([])
             drawn.append("")
-            y = 740
+            y = 700
         x = 40
         for (text, own), w in zip(row, wide):
+            if kind == "lines":
+                w = wide_of(text, size) + 0.278 * size
             if text:
                 pages[-1].append((x, y, text))
             if own:
@@ -343,6 +359,22 @@ def rows_file(rng, path):
         if lined:
             drawn[-1] += f"0.5 w 36 {y - 3.5} m {x} {y - 3.5} l S "
         y -= step
+    if rng.random() < 0.5:
+        # a report goes on for many pages, each with the day and its number at the foot or at the head, over each other
+        here, y = rng.choice([(280, 62), (500, 62), (40, 62), (480, 776)])
+        head = [rng.choice(["Ward sheet", "Report", "Printed on"])] * rng.randint(0, 1)
+        tail = [rng.choice(["Ward sheet", "of the clinic"])] * rng.randint(0, 1)
+        when = day()
+        late = [b for _, b, _ in people if b[-4:-2] == "19" and int(b[-2:]) >= 30]
+        if late and rng.random() < 0.7:
+            when = rng.choice(late)[:-2]
+        while len(pages) < rng.choice([40, 80, 99]):
+            pages.append([(40, 700, "Nothing of note.")])
+            drawn.append("")
+        for k, page in enumerate(pages):
+            for n, text in enumerate([*head, when, str(k + 1), *tail]):
+                page.append((here, y - n * 1.2 * size, text))
+            nobody.append(str(k + 1))
     # who is looked for, whole, at the head of the first page
     some = rng.sample(people, min(len(people), rng.choice([1, 5, 20, 99])))
     pages[0][:0] = [(40, 770, f"Patient name: {people[0][0]}"), (40, 755, f"Date of birth: {people[0][1]}"), (300, 755, f"Account number: {people[0][2]}")]
@@ -412,7 +444,7 @@ def one(job):
             if ("--text" in way and made.A[1] in way or area) and not (far and status == 6) and any(re.search(rb"(?<![a-z0-9])" + re.escape(w.lower().encode()) + rb"(?![a-z0-9])", whole) for w in made.A):
                 trouble = "the value is still there"
             if rows:
-                words = lambda f: collections.Counter(subprocess.run([binary, "text", f], capture_output=True, timeout=LIMIT).stdout.decode().split())  # noqa: E731
+                words = lambda f: collections.Counter(re.findall(r"\d+(?:[./]\d+)*", subprocess.run([binary, "text", f], capture_output=True, timeout=LIMIT).stdout.decode()))  # noqa: E731
                 lost = collections.Counter(nobody) & (words(folder / "in.pdf") - words(out))
                 if lost:
                     trouble = f"numbers of nobody are gone, status {status}: {dict(list(lost.items())[:5])}"

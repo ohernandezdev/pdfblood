@@ -1,28 +1,50 @@
 // Numbers and days that the end of a line cuts, as in a narrow cell: `11/27/19` and `68` below it. Letter by letter the end of one row of a table and the beginning of
-// the next read the same, so where the parts stand decides: in one cell it goes, and anywhere else it stays and is told.
+// the next read the same, so where the parts stand decides: in one cell, or in the lines of one paragraph, it goes, and anywhere else it stays and is told. So are
+// two cells of one row that read as one number.
 namespace pdfblood
 
-/// How many figures a number has to have so that hardly one of so many texts is met by chance in two rows of a table.
-pub fn figures_for(texts: u64) -> u64 {
-    if texts <= 100 { 7 } else if texts <= 1000 { 8 } else { 9 }
-}
-
 /// A number of the texts that the ends of lines cut, as `is_cut_by_lines` tells it with the fewest figures: which text, its characters on the page, and whether
-/// it has enough figures among so many texts.
+/// its parts by themselves can be nothing else: it has two signs of its own, and no part is a day. `4/28/19` over `48` at the foot of a page can be a day and the
+/// number of the page, and `4417` over `1234` can be two numbers.
 pub struct CutNumber {
     text: u64
     chars: Vec<u32>
     sure: bool
+    /// Only a bracket is left of it, on the line before.
+    bracket: bool = false
 }
 
 /// The fewest figures of a number that is told when two lines make it.
 const TOLD_CUT: u64 = 6
 
-/// The numbers of the texts that the ends of lines cut on a page, whether they were taken or not.
+/// The ways in which a text writes its signs: a number by itself, and a day whose month has a name by those of the days.
+priv fn Wanted.ways_of(w: Wanted, index: u64) -> Vec<Vec<u16>> {
+    if w.texts[index].ways.len() > 0 {
+        return w.texts[index].ways.clone()
+    }
+    let out: Vec<Vec<u16>> = []
+    for d in w.dates {
+        if d.text.to_u64() == index && d.at.to_u64() < w.day_ways.len() {
+            out.push(w.day_ways[d.at.to_u64()].clone())
+        }
+    }
+    out
+}
+
+/// The numbers of the texts that the ends of lines cut on a page, or that two cells of a row make, whether they were taken or not.
 @inline(never)
 pub fn Wanted.numbers_cut_by_lines(w: Wanted, page: PageContent, orders: PageOrders) -> Vec<CutNumber> {
     let out: Vec<CutNumber> = []
-    if !(for t in w.texts { if t.ways.len() > 0 && t.letters.len() >= TOLD_CUT { break true } } else { false }) {
+    // the texts that can be cut so, and whether one of them has letters
+    let (any, words) = (false, false)
+    for k in 0..w.texts.len() {
+        let t = w.texts[k]
+        if t.letters.len() >= TOLD_CUT {
+            any = any || t.ways.len() > 0
+            words = words || t.ways.len() == 0 && w.dates.len() > 0 && w.is_day_text(k)
+        }
+    }
+    if !any && !words {
         return out
     }
     let l = TextLetters {}
@@ -30,12 +52,14 @@ pub fn Wanted.numbers_cut_by_lines(w: Wanted, page: PageContent, orders: PageOrd
         orders.letters_of(page, which, mut l)
         let n = l.codes.len()
         for k in 1..n {
-            if l.signs_at(k) & SIGN_LINE == 0 || !is_figure(l.codes[k]) || !is_figure(l.codes[k - 1]) {
+            let figures = is_figure(l.codes[k]) && is_figure(l.codes[k - 1])
+            let line = l.signs_at(k) & SIGN_LINE != 0
+            if !(line && (figures || words)) && !(figures && l.signs_at(k) & SIGN_WIDE != 0 && l.signs_at(k) & NUMBER_SIGNS == 0) {
                 continue
             }
             let from = k - 1
-            // `November 27, 19` is before the end of the line too
-            while from > 0 && k - from < 24 && l.signs_at(from) & SIGN_LINE == 0 {
+            // `November 27, 19` is before the end of the line too; what stands before a gap in a row is in one piece
+            while from > 0 && k - from < 24 && l.signs_at(from) & SIGN_LINE == 0 && (line || l.is_near(from)) {
                 from -= 1
             }
             for i in from..k {
@@ -46,7 +70,12 @@ pub fn Wanted.numbers_cut_by_lines(w: Wanted, page: PageContent, orders: PageOrd
                 for index in list {
                     let t = w.texts[index.to_u64()]
                     let to = i + t.letters.len()
-                    if t.ways.len() == 0 || to <= k || to > n || !same_figures(l.codes, i, t.letters) || !l.is_cut_by_lines(i, to, t.ways, TOLD_CUT) {
+                    if to <= k || to > n || !same_figures(l.codes, i, t.letters) {
+                        continue
+                    }
+                    let ways = w.ways_of(index.to_u64())
+                    // two cells of a row make no long number by chance
+                    if !l.is_cut_by_lines(i, to, ways, TOLD_CUT) && !(!line && t.letters.len() < WHOLE_NUMBER && l.is_of_two_cells(i, to, ways)) {
                         continue
                     }
                     if t.code > 0 && l.signs_at(i + t.code) & SIGN_LINE != 0 {
@@ -55,17 +84,65 @@ pub fn Wanted.numbers_cut_by_lines(w: Wanted, page: PageContent, orders: PageOrd
                     }
                     // with the signs between its figures
                     let chars: Vec<u32> = []
+                    // and what stands in each line, with its blanks
+                    let parts: Vec<Vec<u8>> = [[]]
                     for o in l.owners[i].to_u64()..l.owners[to - 1].to_u64() + 1 {
                         let c = orders.lists[which][o]
-                        if c < MARK_PIECE && !is_blank(char_text(page, c.to_u64())) {
+                        if c >= MARK_PIECE {
+                            continue
+                        }
+                        let text = char_text(page, c.to_u64())
+                        if !is_blank(text) {
+                            if chars.len() > 0 {
+                                let (p, q) = (page.chars[chars[chars.len() - 1].to_u64()], page.chars[c.to_u64()])
+                                if std.f64.abs(line_place(p).2 - line_place(q).2) > 0.4 * em_of(q) {
+                                    parts.push([])
+                                }
+                            }
                             chars.push(c)
                         }
+                        parts[parts.len() - 1].push_bytes(text)
                     }
                     if !(for c in out { if c.text == index.to_u64() && c.chars == chars { break true } } else { false }) && out.len() < 1000 {
-                        out.push(CutNumber { text: index.to_u64(), chars, sure: l.is_cut_by_lines(i, to, t.ways, figures_for(w.texts.len())) })
+                        out.push(CutNumber { text: index.to_u64(), chars, sure: line && (t.ways.len() == 0 || l.is_cut_by_lines(i, to, ways, 1000)) && !has_whole_day(parts) })
                     }
                 }
             }
+        }
+    }
+    out
+}
+
+/// Whether the first lines of some, or the last ones, are a day by themselves.
+@inline(never)
+priv fn has_whole_day(parts: Vec<Vec<u8>>) -> bool {
+    for k in 1..parts.len() {
+        let (first, last): (Vec<u8>, Vec<u8>) = ([], [])
+        for n in 0..parts.len() {
+            if n < k {
+                first.push_bytes(parts[n].view_of())
+            } else {
+                last.push_bytes(parts[n].view_of())
+            }
+        }
+        if is_whole_date(std.text.from_utf8_lossy(first.view_of())) || is_whole_date(std.text.from_utf8_lossy(last.view_of())) {
+            return true
+        }
+    }
+    false
+}
+
+/// The brackets that stay alone at the end of a line when the telephone behind them goes: `(` over `212) 555-0142`. `gone` tells for each character which text it is of.
+@inline(never)
+pub fn brackets_left(page: PageContent, gone: Vec<u32>) -> Vec<CutNumber> {
+    let out: Vec<CutNumber> = []
+    for i in 1..std.num.min(page.chars.len(), gone.len()) {
+        if gone[i] == 0 || gone[i - 1] != 0 || !std.bytes.eq(char_text(page, i - 1), b"(") || std.f64.abs(page.chars[i].base - page.chars[i - 1].base) <= 0.4 * page.chars[i].size {
+            continue
+        }
+        let text = char_text(page, i)
+        if text.len() == 1 && text[0] >= '0' && text[0] <= '9' && out.len() < 1000 {
+            out.push(CutNumber { text: gone[i].to_u64() - 1, chars: [(i - 1).to_u32(), i.to_u32()], sure: false, bracket: true })
         }
     }
     out
@@ -75,6 +152,18 @@ pub fn Wanted.numbers_cut_by_lines(w: Wanted, page: PageContent, orders: PageOrd
 /// numbers in the rows of a table can make one by chance: it has to have two signs of its own or at least so many figures.
 @inline(never)
 pub fn TextLetters.is_cut_by_lines(l: TextLetters, i: u64, to: u64, ways: Vec<Vec<u16>>, least: u64) -> bool {
+    l.has_cuts(i, to, ways, least, SIGN_LINE)
+}
+
+/// Whether a wide gap, or a rule, stands within a number that stands there else sign for sign: `4/20/19` and `37` in two cells of a row.
+@inline(never)
+pub fn TextLetters.is_of_two_cells(l: TextLetters, i: u64, to: u64, ways: Vec<Vec<u16>>) -> bool {
+    l.has_cuts(i, to, ways, TOLD_CUT, SIGN_WIDE)
+}
+
+/// Whether some letters are written in one of some ways but that the sign `by` stands within a group of them, once or more often.
+@inline(never)
+priv fn TextLetters.has_cuts(l: TextLetters, i: u64, to: u64, ways: Vec<Vec<u16>>, least: u64, by: u16) -> bool {
     if !l.is_clean_at(i) || !l.is_clean_at(to) || l.is_touched(i) || l.is_touched(to) {
         return false
     }
@@ -91,7 +180,8 @@ pub fn TextLetters.is_cut_by_lines(l: TextLetters, i: u64, to: u64, ways: Vec<Ve
             if m & NUMBER_SIGNS != own {
                 break false
             }
-            if m & SIGN_LINE != 0 {
+            // a figure that reaches over the one before it has no gap
+            if m & by != 0 && (by == SIGN_LINE || m & SIGN_LINE == 0 && !l.is_linked(i + k)) {
                 cuts += if own == 0 && way[k] & SIGN_APART == 0 { 1 } else { 0 }
             } else if (way[k] & SIGN_APART == 0) != l.is_near(i + k) {
                 break false
@@ -104,6 +194,99 @@ pub fn TextLetters.is_cut_by_lines(l: TextLetters, i: u64, to: u64, ways: Vec<Ve
         }
     }
     false
+}
+
+/// Whether the two parts of a number stand at the end of one line of a paragraph and at the beginning of the next: words stand before the first and behind the second
+/// with no more than a blank between, both lines begin at the same edge, the first one reaches as far as the paragraph does, and nothing else stands in them. The
+/// rows of a register have gaps, and those that have none begin with their numbers.
+@inline(never)
+pub fn is_in_running_text(page: PageContent, chars: Vec<u32>) -> bool {
+    let first = page.chars[chars[0].to_u64()]
+    let size = first.size
+    let second: u64 = 0
+    for k in 0..chars.len() {
+        let c = page.chars[chars[k].to_u64()]
+        if c.direction != 0 || size <= 0.0 || std.f64.abs(c.size - size) > 0.1 * size {
+            return false
+        }
+        if std.f64.abs(c.base - first.base) > 0.3 * size {
+            second = if second == 0 { k } else { second }
+        } else if second != 0 {
+            return false
+        }
+    }
+    if second == 0 {
+        return false
+    }
+    let base = page.chars[chars[second].to_u64()].base
+    for k in second..chars.len() {
+        if std.f64.abs(page.chars[chars[k].to_u64()].base - base) > 0.3 * size {
+            return false
+        }
+    }
+    let step = base - first.base
+    if !(step > 0.8 * size && step < 2.2 * size) {
+        return false
+    }
+    let (.Some(a), .Some(b)) = (run_at(page, first.base, size), run_at(page, base, size)) else { return false }
+    // the value ends the first line and begins the second, with words on the other side of it
+    if a.last != chars[second - 1] || b.first != chars[second] || !a.words || !b.words || a.first == chars[0] || b.last == chars[chars.len() - 1] || std.f64.abs(a.x0 - b.x0) > 0.5 * size {
+        return false
+    }
+    // numbered lines are rows, and so are lines that begin with a figure above and below
+    if a.begins_with_figure {
+        return false
+    }
+    let edge = b.x1
+    for other in [run_at(page, first.base - step, size), run_at(page, base + step, size)] {
+        if other is .Some(r) {
+            if r.begins_with_figure || std.f64.abs(r.x0 - b.x0) > 3.0 * size {
+                return false
+            }
+            edge = std.f64.max(edge, r.x1)
+        }
+    }
+    a.x1 >= edge - 3.0 * size && !has_level_edge(page, a.x0, a.x1, first.base + 0.1 * size, base - 0.3 * size)
+}
+
+/// A line of text in which no gap is wider than a blank.
+priv struct TextRun {
+    first: u32
+    last: u32
+    x0: f64
+    x1: f64
+    /// It has a word of three letters beside other things.
+    words: bool
+    begins_with_figure: bool
+}
+
+/// The line at a height; none when there is none or when it has gaps.
+@inline(never)
+priv fn run_at(page: PageContent, base: f64, size: f64) -> Option<TextRun> {
+    let own: Vec<u32> = []
+    for i in 0..page.chars.len() {
+        if std.f64.abs(page.chars[i].base - base) <= 0.3 * size && !is_blank(char_text(page, i)) {
+            own.push(i.to_u32())
+        }
+    }
+    if own.len() == 0 || own.len() > 2000 {
+        return .None
+    }
+    own.sort_by { p, q => order_of_values(page.chars[p.to_u64()].x0, page.chars[q.to_u64()].x0) }
+    let words = false
+    let row: u64 = 0
+    for k in 0..own.len() {
+        let c = page.chars[own[k].to_u64()]
+        if c.direction != 0 || k > 0 && c.x0 - page.chars[own[k - 1].to_u64()].x1 > 0.6 * size {
+            return .None
+        }
+        let text = char_text(page, own[k].to_u64())
+        let letter = text.len() > 0 && (text[0] >= 128 || is_letter(text[0]))
+        row = if letter && (row == 0 || k > 0 && c.x0 - page.chars[own[k - 1].to_u64()].x1 < 0.15 * size) { row + 1 } else if letter { 1 } else { 0 }
+        words = words || row >= 3
+    }
+    let head = char_text(page, own[0].to_u64())
+    .Some(TextRun { first: own[0], last: own[own.len() - 1], x0: page.chars[own[0].to_u64()].x0, x1: page.chars[own[own.len() - 1].to_u64()].x1, words, begins_with_figure: head.len() == 1 && head[0] >= '0' && head[0] <= '9' })
 }
 
 /// Whether the parts of a number lie over each other in one narrow cell: each alone in its line there, no rule between them, not both with other cells beside them,
