@@ -415,7 +415,7 @@ def check(out: pathlib.Path, given: "pathlib.Path | None") -> str:
     with tempfile.TemporaryDirectory() as place:
         again, ROOT = pathlib.Path(place, "again"), pathlib.Path(place, "texts")
         ROOT.mkdir()
-        texts = git("archive", "--format=tar", commit, "--", "src/cli.blood", "package.blood", "workspace.blood", ".blood-version", "README.md", *NOTICES, "npm", "python", "packaging", "scripts")
+        texts = git("archive", "--format=tar", commit, "--", "src/cli.blood", "package.blood", "workspace.blood", ".blood-version", "README.md", *NOTICES, "npm", "python", "packaging", "skills", "scripts")
         with tarfile.open(fileobj=io.BytesIO(texts)) as tar:
             tar.extractall(ROOT, filter="data")
         number = version()
