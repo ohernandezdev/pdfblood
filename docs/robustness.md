@@ -48,7 +48,9 @@ format, or codes that count up. When something is found the status is 4 and ther
 
 `tools/redact_proof_test.py` puts a text into an object chosen at random, under keys and in kinds of objects that no reader knows too, in all these ways of writing, and fails when the proof does not see it. With `--redact` it does so before `redact`, and fails when the text is still there after it.
 `tools/redact_fuzz.py` damages files that say a name in every known place. It fails on a crash, on a
-file that is not whole, when the name is still in it, and when a message says it.
+file that is not whole, when the name is still in it, and when a message says it. With `--far` it makes whole files whose
+letters, boxes, pictures, patterns, fields, matrices and pages stand immensely far out, are immensely large or next to nothing,
+and gives them to `pii` too: a sum that no number holds, or a walk that never ends, fails.
 
 ## Making files smaller, and passwords
 

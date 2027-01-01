@@ -2,8 +2,11 @@
 """Damaged files for `redact`: no crash, no hang, and a file that is written is whole and does not say what was removed.
 
     python3 -I tools/redact_fuzz.py [--binary ./pdfblood] [--cases 1500] [--seed 1] [--jobs 4] [--qpdf PATH] [--keep DIR] [FILE...]
+    python3 -I tools/redact_fuzz.py --far [--cases 1500] [...]
 
-Every FILE is a seed; without any, the documents of redact_test.py are taken. A case changes a seed in one to six ways and
+With --far the files are whole, but letters, boxes, pictures, patterns, fields, matrices and pages have places and sizes that are
+immensely large, or next to nothing: every sum and every walk over them has to end. `pii` reads each of them too.
+Else every FILE is a seed; without any, the documents of redact_test.py are taken. A case changes a seed in one to six ways and
 removes a name and a number, a box or all personal data from it. What is written is read with the strict reader of
 pdf_reader.py, by pdfblood, and by qpdf when it is there."""
 
@@ -28,16 +31,116 @@ from processes import BIN  # noqa: E402
 LIMIT = 20
 WAYS = [["--text", made.A[0], "--text", made.A[1]]] * 5 + [["--area", "1:60,60,400,400"], ["--profile", "all", "--sure", "low", "--mark", "label"], ["--text", made.A[0], "--keep-places"]]
 
+FAR = [2.0**k for k in (17, 20, 31, 32, 48, 52, 53, 59, 63, 64)] + [1e5, 999999.0, 1e6, 1e7, 1e9, 1e10, 1e12, 1e15, 1e16, 9e17, 1e18, 1e38]
+NEAR = [1e-3, 1e-5, 1e-7, 1e-9, 1e-15, 1e-30]
+FAR_WAYS = [["--text", made.A[0], "--text", made.A[1]]] * 4 + [["--text", "the"]] * 2 + [
+    ["--text", made.A[0], "--text", made.A[1], "--under-boxes"], ["--text", made.A[0], "--text", made.A[1], "--keep-places"], ["--under-boxes"],
+    ["--profile", "all", "--sure", "low"], ["--profile", "all", "--sure", "low", "--under-boxes", "--mark", "label"]]
+
+
+def far_file(rng, path):
+    """A whole file with things at places where nothing can be; about one number in `rare` is such a one."""
+    rare = rng.choice([4, 10, 30])
+
+    def n(low, high):
+        v = rng.uniform(low, high)
+        if rng.randrange(rare) == 0:
+            v = rng.choice([1, -1]) * (rng.choice(FAR) * rng.choice([1, 1, rng.uniform(0.3, 3)]) if rng.random() < 0.8 else rng.choice(NEAR))
+        return f"{v:.9f}".rstrip("0").rstrip(".") if abs(v) < 1e6 else f"{v:.0f}"
+
+    def box(x=(0, 560), y=(0, 740), w=(1, 300), h=(1, 60)):
+        return f"{n(*x)} {n(*y)} {n(*w)} {n(*h)}"
+
+    def matrix():
+        kind = rng.randrange(4)
+        if kind == 0:
+            return f"1 0 0 1 {n(0, 560)} {n(0, 740)}"
+        if kind == 1:
+            return f"{n(0.5, 2)} 0 0 {n(0.5, 2)} {n(0, 300)} {n(0, 500)}"
+        return " ".join([n(-2, 2), n(-2, 2), n(-2, 2), n(-2, 2), n(0, 560), n(0, 740)])
+
+    def words():
+        return rng.choice([made.A[0], made.A[1], made.A[0], "Patient " + made.A[0] + " of the clinic", "the", "the  end  of  it", "No.  441  Roe,  Jane  9", made.A[0][:5], made.A[0][5:], ". . . . . . 12", "Name:", "Date of birth: 03/04/1962"])
+
+    def text():
+        out = f"BT /H {n(6, 14)} Tf {rng.choice(['', '', '3 Tr ', f'{n(50, 150)} Tz ', f'{n(-1, 3)} Tc ', f'{n(-1, 3)} Tw ', f'{n(-4, 4)} Ts ', f'{n(8, 20)} TL '])}{matrix()} Tm "
+        for _ in range(rng.randrange(1, 4)):
+            t = words()
+            cut = rng.randrange(len(t) + 1)
+            out += rng.choice([f"({t}) Tj ", f"[({t[:cut]}) {n(-300, 300)} ({t[cut:]})] TJ ", f"({t}) Tj {n(-40, 40)} {n(-20, 20)} Td ", f"{n(-3, 3)} {n(-3, 3)} Td ({t}) Tj ", f"T* ({t}) ' "])
+        return out + "ET "
+
+    def copies():
+        # the same word again and again, nearly in its place
+        x, y, size, t = n(20, 400), n(20, 700), n(6, 14), words()
+        return "".join(f"BT /H {size} Tf 1 0 0 1 {x} {y} Tm ({t}) Tj {rng.uniform(-1, 1):.3f} {rng.uniform(-1, 1):.3f} Td ({t}) Tj ET " for _ in range(rng.randrange(1, 4)))
+
+    def drawing():
+        ink = rng.choice(["0 g ", "1 g ", "0.5 g 0 G ", f"{n(0, 4)} w "])
+        shape = rng.choice([f"{box()} re ", f"{n(0, 560)} {n(0, 740)} m {n(0, 560)} {n(0, 740)} l {n(0, 560)} {n(0, 740)} l h ", f"{n(0, 560)} {n(0, 740)} m " + " ".join(n(0, 560) for _ in range(6)) + " c "])
+        return ink + shape * rng.choice([1, 1, 2]) + rng.choice(["f ", "S ", "B ", "f* ", "W n ", "W* n "])
+
+    def scan():
+        # a picture with a text over it that is not seen
+        return f"q {n(300, 612)} 0 0 {n(300, 792)} {n(0, 10)} {n(0, 10)} cm /I Do Q BT 3 Tr /H {n(8, 20)} Tf {n(80, 120)} Tz 1 0 0 1 {n(20, 300)} {n(20, 700)} Tm ({words()}) Tj ET "
+
+    def large():
+        # letters that are immensely high, wide or slanted and whose middle lies on a scan
+        k = rng.choice([1e3, 1e5, 1e7, 1e9, 1e12])
+        a, b, d = rng.choice([(1, 0, k), (k, 0, 1), (k, k / 3, 1), (k, 0, k)])
+        return f"q 612 0 0 792 0 0 cm /I Do Q BT 3 Tr /H 10 Tf {a:.0f} {b:.0f} 0 {d:.0f} {300 - 2.5 * a:.3f} {396 - 2.5 * b - 2.93 * d:.3f} Tm ({rng.choice([made.A[0], 'J', 'the'])}) Tj ET "
+
+    def other():
+        return rng.choice([f"{matrix()} cm /F Do ", f"{matrix()} cm /I Do ", f"/Pattern cs /P scn {box()} re f ", f"{box()} re W n /S sh ", f"{matrix()} cm {text()}", f"{matrix()} cm {matrix()} cm {drawing()}", steep() + text(), steep() + copies(), steep() + drawing()])
+
+    def steep():
+        # a number of a file is cut to what the reader takes: only one matrix after the other leads on to places without end
+        return f"{rng.choice(['1000000000000000000', '-1000000000000000000', '0.000000001'])} 0 0 {rng.choice(['1000000000000000000', '1', '0.000000001'])} {n(0, 500)} {n(0, 500)} cm " * rng.choice([1, 2, 8, 17, 18, 36])
+
+    def content(k):
+        return "".join("q " + rng.choice([text, text, copies, drawing, drawing, scan, large, other, other])() + "Q " for _ in range(k))
+
+    m = made.Maker()
+    sides = f"[{n(0, 1)} {n(0, 1)} {n(500, 700)} {n(700, 900)}]" if rng.random() < 0.2 else "[0 0 612 792]"
+    kinds = ["/Subtype/Widget/FT/Tx/T(a)/V(%s)/DA(/H 10 Tf 0 g)/AP<</N{F}>>", "/Subtype/FreeText/Contents(%s)/DA(/H 10 Tf 0 g)/AP<</N{F}>>", "/Subtype/Square/Contents(%s)/IC[0 0 0]/AP<</N{F}>>", "/Subtype/Link/A<</S/URI/URI(http://e.org/%s)>>", "/Subtype/Redact/Contents(%s)", "/Subtype/Highlight/Contents(%s)/QuadPoints[Q]"]
+    notes = []
+    for k in range(rng.choice([0, 0, 1, 3])):
+        x0, y0, w, h = box().split()
+        body = (rng.choice(kinds) % words()).replace("[Q]", "[" + " ".join(n(0, 600) for _ in range(8)) + "]")
+        m.add(f"N{k}", f"<</Type/Annot/Rect[{x0} {y0} {n(100, 500)} {n(100, 700)}]/F 4{body}>>")
+        notes.append(f"{{N{k}}}")
+    fields = " ".join(notes)
+    m.add("root", f"<</Type/Catalog/Pages{{pages}}/AcroForm<</Fields[{fields}]/DR<</Font<</H{{H}}>>>>/DA(/H 10 Tf 0 g)>>>>")
+    m.add("pages", "<</Type/Pages/Kids[{page}]/Count 1>>")
+    res = "<</Font<</H{H}>>/XObject<</I{I}>>>>"
+    extra = f"/CropBox[{n(0, 50)} {n(0, 50)} {n(300, 612)} {n(300, 792)}]" if rng.random() < 0.15 else ""
+    m.add("page", f"<</Type/Page/Parent{{pages}}/MediaBox{sides}{extra}/Rotate {rng.choice([0, 0, 0, 90, 180, 270])}/Annots[{fields}]/Contents{{C}}/Resources<</Font<</H{{H}}>>/XObject<</I{{I}}/F{{F}}>>/Pattern<</P{{P}}>>/Shading<</S{{S}}>>>>>>")
+    m.add("H", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>")
+    ink = bytes(0 if 8 <= y < 24 and (x // 3) % 2 else 255 for y in range(64) for x in range(64))
+    m.add("I", "<</Type/XObject/Subtype/Image/Width 64/Height 64/ColorSpace/DeviceGray/BitsPerComponent 8>>", ink)
+    m.add("F", f"<</Type/XObject/Subtype/Form/BBox[{n(0, 5)} {n(0, 5)} {n(50, 600)} {n(10, 700)}]/Matrix[{matrix() if rng.random() < 0.3 else '1 0 0 1 0 0'}]/Resources{res}>>", content(2).replace("/F Do", "/I Do").replace("/P scn", "").replace("/Pattern cs", "").replace("/S sh", "n").encode("latin1"))
+    m.add("P", f"<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[{n(0, 5)} {n(0, 5)} {n(50, 600)} {n(10, 700)}]/XStep {n(50, 600)}/YStep {n(50, 700)}/Matrix[{matrix()}]/Resources{res}>>", f"{text()}".encode("latin1"))
+    m.add("S", f"<</ShadingType 2/ColorSpace/DeviceGray/Coords[{n(0, 100)} {n(0, 100)} {n(100, 600)} {n(100, 700)}]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>>>")
+    plain = f"BT /H 12 Tf 72 720 Td (Patient {made.A[0]} was seen by the clinic, {made.A[1]}.) Tj ET " if rng.random() < 0.7 else ""
+    m.add("C", "<<>>", (plain + content(rng.choice([1, 2, 4, 8]))).encode("latin1"))
+    m.write(path)
+
 
 def one(job):
     binary, qpdf, seed_path, number, keep = job
     rng = random.Random(number)
-    data = damage(pathlib.Path(seed_path).read_bytes(), rng)
-    way = rng.choice(WAYS)
+    far = seed_path == "far"
     folder = pathlib.Path(tempfile.mkdtemp(prefix="pdfblood-fuzz-"))
     trouble, status = None, None
+    way = rng.choice(FAR_WAYS if far else WAYS)
     try:
-        (folder / "in.pdf").write_bytes(data)
+        if far:
+            far_file(rng, folder / "in.pdf")
+            r = subprocess.run([binary, "pii", folder / "in.pdf", "--sure", "low", "--max-memory", "400M"], capture_output=True, timeout=LIMIT)
+            if r.returncode not in (0, 1, 3, 4, 5, 6):
+                trouble = f"pii: status {r.returncode}: {r.stderr[-200:]}"
+        else:
+            (folder / "in.pdf").write_bytes(damage(pathlib.Path(seed_path).read_bytes(), rng))
         out = folder / "out.pdf"
         r = subprocess.run([binary, "redact", folder / "in.pdf", *way, "-o", out, "--max-memory", "400M"], capture_output=True, timeout=LIMIT)
         status = r.returncode
@@ -59,11 +162,14 @@ def one(job):
                 if hasattr(value, "data"):
                     parts.append(value.data())
             whole = b"\n".join(parts).lower()
-            if len(way) == 4 and any(re.search(rb"(?<![a-z0-9])" + re.escape(w.lower().encode()) + rb"(?![a-z0-9])", whole) for w in made.A):
+            # of a far file what is held back may stay, when it is told
+            if "--text" in way and made.A[1] in way and not (far and status == 6) and any(re.search(rb"(?<![a-z0-9])" + re.escape(w.lower().encode()) + rb"(?![a-z0-9])", whole) for w in made.A):
                 trouble = "the value is still there"
             again = subprocess.run([binary, "text", out, "--max-memory", "400M"], capture_output=True, timeout=LIMIT)
             if again.returncode not in (0, 6):
                 trouble = f"not read again: {again.stderr[-200:]}"
+            if far and status == 0 and "--text" in way and made.A[1] in way and any(w.lower().encode() in again.stdout.lower() for w in made.A):
+                trouble = "the value can still be read"
             if qpdf:
                 q = subprocess.run([qpdf, "--check", out], capture_output=True, timeout=LIMIT)
                 # a form whose fields lead to each other or to something else does so in the new file too
@@ -88,9 +194,12 @@ def main():
     p.add_argument("--jobs", type=int, default=4)
     p.add_argument("--qpdf", default=shutil.which("qpdf"))
     p.add_argument("--keep")
+    p.add_argument("--far", action="store_true")
     p.add_argument("files", nargs="*")
     o = p.parse_args()
-    if not o.files:
+    if o.far:
+        o.files = ["far"]
+    elif not o.files:
         folder = made.MADE / "redact-fuzz"
         folder.mkdir(parents=True, exist_ok=True)
         made.WORK = folder
@@ -109,7 +218,7 @@ def main():
                 bad += 1
                 if bad <= 20:
                     print(f"{number} {os.path.basename(seed)} {way}: {trouble}")
-    print(f"redact on {o.cases} damaged files: {bad} in trouble; by status {dict(sorted(states.items(), key=str))}")
+    print(f"redact on {o.cases} {'files with far places' if o.far else 'damaged files'}: {bad} in trouble; by status {dict(sorted(states.items(), key=str))}")
     return bool(bad)
 
 

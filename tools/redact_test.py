@@ -3774,6 +3774,38 @@ def test_ink_of_a_scan():
             check(f"ink of a scan {turn} {off}: the lines beside it", min(kept) > (.8 if off > -4 else .5), kept)
 
 
+def test_far_places():
+    """Letters, pictures and areas that stand or reach immensely far out: every sum and every walk ends, what was asked goes, and what could not be searched is told."""
+    line = lines_of([(72, 700, f"Patient {A[0]} was seen, {A[1]} today.")])
+    at = lambda x, y, text, m="1 0 0 1": f"BT /H 10 Tf {m} {x} {y} Tm ({text}) Tj ET "  # noqa: E731
+    far, scan = "1" + 18 * "0", "q 612 0 0 792 0 0 cm /Im Do Q "
+    wide = lambda n, body: f"q {f'{far} 0 0 1 232 488 cm ' * n}{body}Q "  # noqa: E731
+    halo = at(40, 158, A[0]) + at(40.18, 157.09, A[0])
+    pages = {"a halo to the right": (at(far, 500, A[0]) + at(far, 500.4, A[0]), 0), "a halo to the left": (at("-" + far, 500, A[0]) + at("-" + far, 500.4, A[0]), 0), "a halo below": (at(90, "-" + far, A[0]) + at(90.4, "-" + far, A[0]), 0),
+             "beside a rule": ("0 g 300 490 1 30 re f " + wide(1, at(200, 500, "Roe") + at(230, 500, "J")), 6), "one matrix after the other": (wide(6, halo), 6), "without end": (wide(18, at(40, 158, "Name") + at(40, 140, "Roe") + at(40, 120, "Lee") + at(40, 100, "Smith")), 6)}
+    for k in (10**6, 10**12):
+        # the middle of a letter of ten points stands 2.93 above its base
+        pages[f"letters on a scan {k} times as high"] = (scan + at(300, f"{396 - 2.93 * k:.3f}", A[0], f"1 0 0 {k}").replace("BT", "BT 3 Tr"), 6)
+        pages[f"letters on a scan {k} times as large, and slanted"] = (scan + at(300 - 2.5 * k, f"{300 - 2.5 * (k // 3):.3f}", A[0], f"{k} {k // 3} 0 1").replace("BT", "BT 3 Tr"), 6)
+    pages["a scan that stands far out itself"] = (f"q 1 0 0 1 {far} 0 cm {scan}{at(300, 396, A[0]).replace('BT', 'BT 3 Tr')}Q ", 0)
+    for name, (content, status) in pages.items():
+        m = page_doc(line + content, resources="/XObject<</Im {im}>>")
+        m.add("im", "<</Type/XObject/Subtype/Image/Width 64/Height 64/BitsPerComponent 8/ColorSpace/DeviceGray>>", bytes(0 if x // 3 % 2 and 30 < y < 50 else 255 for y in range(64) for x in range(64))).write("far.pdf")
+        for way in (["--text", A[0], "--text", A[1]], ["--profile", "all", "--sure", "low"]):
+            r = run("redact", "far.pdf", "-o", "far.out.pdf", "--force", *way)
+            check(f"far places: {name} {way[0]}: ends", r.returncode in (0, 4, 6), (r.returncode, r.stderr[-200:]))
+            if way[0] == "--text":
+                check(f"far places: {name}: status", r.returncode == status, (r.returncode, r.stderr[-300:]))
+                if status == r.returncode == 0:
+                    hunt(f"far places: {name}", "far.out.pdf", A)
+    check("far places: what could not be searched is told", b"immensely far outside the page" in run("redact", page_doc(line + wide(6, halo)).write("far.pdf"), "-o", "far.out.pdf", "--force", "--text", A[0]).stderr)
+    # an area larger than any page over a pattern
+    m = page_doc(line + "/Pattern cs /P scn 0 0 612 792 re f ", resources="/Pattern<</P {pat}>>")
+    m.add("pat", "<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 612 792]/XStep 612/YStep 792/Resources<<>>>>", b"0.9 g 10 10 50 50 re f").write("far.pdf")
+    redact("far places: an immense area", "far.pdf", "far.out.pdf", "--area", "1:-999999,-999999,999999,999999")
+    hunt("far places: an immense area", "far.out.pdf", A)
+
+
 def samples_of(v):
     """The samples of a picture whose rows are packed as differences."""
     d, w = v.data(), v["Width"]
