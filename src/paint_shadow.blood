@@ -58,6 +58,8 @@ pub struct Stage {
     /// Or a shadow with sharp edges.
     flat: SharpShadow = SharpShadow {}
     fade: f32 = 1.0
+    /// Nothing of them is seen outside of this.
+    area: Option<Rect> = .None
 }
 
 /// What came of the filters of a layer.
@@ -158,10 +160,16 @@ pub fn Painter.shadows_of(mut p: Painter, doc: Doc, styles: Styles, images: Imag
     let made = Shaded { key }
     let words = false
     if f.soft {
-        made.sight = p.sight_of(doc, styles, f.steps)
-        words = match what {
-            .Items { from, end } => words_between(doc, styles, pages, from, end)
-            .Element { n, .. } => holds_words(doc, styles, n)
+        match what {
+            .Items { from, end } => {
+                let node = if pages.items[from] is .Layer { node, .. } { node } else { 0 }
+                made.sight = p.sight_of(doc, styles, node)
+                words = words_between(doc, styles, pages, from, end)
+            }
+            .Element { n, .. } => {
+                made.sight = p.sight_of(doc, styles, n)
+                words = holds_words(doc, styles, n)
+            }
         }
     }
     let done = p.draw_shadows(doc, styles, images, loader, mut fonts, pages, what, f, words, mut made, mut notes)
@@ -207,17 +215,6 @@ pub fn Painter.say_hidden(mut p: Painter, mut notes: Notes, sight: Sight) {
         .Gone => p.say(mut notes, "words are covered or made clear by a filter: they stand in no text, bookmark or tag")
         .Unsure => p.say_lost(mut notes, "words that a filter of an SVG may cover are in a picture, and in no text, bookmark or tag")
     }
-}
-
-/// What a list of filters leaves of the words in something.
-pub fn Painter.sight_of(mut p: Painter, doc: Doc, styles: Styles, steps: [Filter]) -> Sight {
-    let known: Vec<(u32, u32)> = []
-    for f in steps {
-        if f is .Named { name } {
-            known.push((name, p.filter_named(doc, name)))
-        }
-    }
-    sight_through(doc, styles, steps, { name => for (a, n) in known { if a == name { break n } } else { 0u32 } })
 }
 
 /// Whether there are words in the items of a layer.
@@ -285,7 +282,7 @@ priv fn Painter.sketch(mut p: Painter, doc: Doc, styles: Styles, images: Images,
         w: pdfblood.PdfWriter.new(pdfblood.PdfWriterOptions { packed: false, level: 0 }), bare: true, tones: if colours { [] } else { [one_tone(1.0, 1.0, 1.0)] }, area: p.area, area_matrix: p.area_matrix, whole: p.whole, paper: p.paper,
         svg_all: p.svg_all, svg_left: p.svg_left, parts: p.parts, drawings: p.drawings, part_key: p.part_key, running: p.running, sheet: p.sheet, archive: Archive {}, cells: p.cells,
         shading: p.shading, shade_room: p.shade_room, draw_left: p.draw_left, shade_left: p.shade_left, dear_text: p.dear_text, bare_steps: p.bare_steps, cut_letters: p.cut_letters, cut_steps: p.cut_steps,
-        ids: std.mem.take(mut p.ids), ids_ready: p.ids_ready, shaded: std.mem.take(mut p.shaded), shaded_at: std.mem.take(mut p.shaded_at), covers: std.mem.take(mut p.covers), cover_at: std.mem.take(mut p.cover_at),
+        ids: std.mem.take(mut p.ids), ids_ready: p.ids_ready, veils: std.mem.take(mut p.veils), veils_ready: p.veils_ready, shaded: std.mem.take(mut p.shaded), shaded_at: std.mem.take(mut p.shaded_at), covers: std.mem.take(mut p.covers), cover_at: std.mem.take(mut p.cover_at),
     }
     let quiet = Notes {}
     let nowhere: Vec<u8> = []
@@ -308,6 +305,8 @@ priv fn Painter.sketch(mut p: Painter, doc: Doc, styles: Styles, images: Images,
     p.cut_steps = s.cut_steps
     p.svg_left = s.svg_left
     p.ids_ready = s.ids_ready
+    p.veils_ready = s.veils_ready
+    p.veils = std.mem.take(mut s.veils)
     p.ids = std.mem.take(mut s.ids)
     p.shaded = std.mem.take(mut s.shaded)
     p.shaded_at = std.mem.take(mut s.shaded_at)
@@ -414,6 +413,10 @@ priv fn Painter.blur_all(mut p: Painter, doc: Doc, styles: Styles, mut file: pdf
         let (ax, ay) = (std.f32.max(std.f32.min(rect.x, area.x - EDGE), near.x - far), std.f32.max(std.f32.min(rect.y, area.y - EDGE), near.y - far))
         rect = Rect { x: ax, y: ay, w: std.f32.min(std.f32.max(rect.x + rect.w, area.x + area.w + EDGE), near.x + near.w + far) - ax, h: std.f32.min(std.f32.max(rect.y + rect.h, area.y + area.h + EDGE), near.y + near.h + far) - ay }
     }
+    if plan.clip is .Some(area) && f.steps.len() == 1 {
+        // each step is cut off at the edges of the area: what a filter moves takes no more room than that
+        rect = met(rect, grown(area, plan.spread + EDGE))
+    }
     if !(rect.w > 0.0) || !(rect.h > 0.0) {
         made.stages.push(Stage {})
         return true
@@ -443,6 +446,10 @@ priv fn Painter.blur_all(mut p: Painter, doc: Doc, styles: Styles, mut file: pdf
         let patch = sharp_patch(alpha, colors, rect, dot, nx, ny)
         patch.clip = plan.clip
         patch.words = words
+        if patch.cover.nx == 0 {
+            // nothing of it is seen in the end
+            made.sight = .Gone
+        }
         p.shade_left -= std.num.min(4 * patch.cover.mask.len(), p.shade_left)
         if whole {
             let plane: Vec<f32> = Vec.with_capacity(alpha.len())
@@ -558,6 +565,16 @@ priv fn sharp_patch(alpha: Vec<u8>, colors: Vec<u8>, rect: Rect, dot: f32, nx: u
         out.push_bytes(colors[3 * (y * nx + x0)..3 * (y * nx + x1)])
     }
     Patch { cover: Cover { rect: Rect { x: rect.x + x0.to_f32() * dot, y: rect.y + y0.to_f32() * dot, w: (x1 - x0).to_f32() * dot, h: (y1 - y0).to_f32() * dot }, nx: x1 - x0, ny: y1 - y0, mask }, colors: out }
+}
+
+/// Whether no shadow comes after those of a `<filter>`, whose area holds for it alone.
+priv fn alone_from(steps: Vec<Filter>) -> bool {
+    for s in steps {
+        if s is .Shadow { .. } {
+            return false
+        }
+    }
+    true
 }
 
 /// Whether nothing is done but to blur it all and to change its colours.
@@ -706,7 +723,7 @@ priv fn Painter.shared_stages(mut p: Painter, mark: u64, at: (f32, f32), steps: 
         for c in s.casts {
             casts.push(Cast { cover: Cover { rect: Rect { x: c.cover.rect.x + at.0, y: c.cover.rect.y + at.1, ..c.cover.rect }, mask: [], ..c.cover }, color: c.color })
         }
-        made.stages.push(Stage { casts, fade: s.fade })
+        made.stages.push(Stage { casts, fade: s.fade, area: s.area })
     }
     true
 }
@@ -726,7 +743,7 @@ priv fn Painter.share_stages(mut p: Painter, mark: u64, at: (f32, f32), steps: V
             casts.push(Cast { cover: Cover { rect: Rect { x: c.cover.rect.x - at.0, y: c.cover.rect.y - at.1, ..c.cover.rect }, mask: [], ..c.cover }, color: c.color })
             made.stages[i].casts[k] = c
         }
-        kept.push(Stage { casts, fade: made.stages[i].fade })
+        kept.push(Stage { casts, fade: made.stages[i].fade, area: made.stages[i].area })
     }
     p.alike_at.insert(p.stages_key(mark, steps, size), p.alike.len().to_u32())
     p.alike.push(kept)
@@ -963,6 +980,10 @@ priv fn Painter.throw(mut p: Painter, move ink: Vec<f32>, rect: Rect, dot: f32, 
                 made.stages.push(std.mem.replace(mut stage, Stage {}))
             }
             .Mark { area: part } => {
+                clear_outside(mut all, nx, ny, dot, rect, part)
+                if alone_from(steps) {
+                    stage.area = .Some(part)
+                }
                 base = all.clone()
                 area = part
             }

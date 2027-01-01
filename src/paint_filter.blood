@@ -247,6 +247,9 @@ pub struct Filtered {
     /// these count from, and `sharp` are the changes of colour for the case that it is too much.
     soft: bool = false
     box: EffectBox = EffectBox {}
+    /// Nothing is seen outside of these, and how far all of it is moved in the last one.
+    areas: Vec<Rect> = []
+    shift: [f32; 2] = [0.0, 0.0]
     sharp: Vec<Tone> = []
 }
 
@@ -256,7 +259,11 @@ pub fn Painter.begin_filters(mut p: Painter, doc: Doc, styles: Styles, g: Ground
     let steps: Vec<Filter> = []
     let all: Vec<Filter> = []
     let soft = false
-    for f in styles.filters.view_of()[g.filters.to_u64()..(g.filters + g.filter_count).to_u64()] {
+    let areas: Vec<Rect> = []
+    let shift: [f32; 2] = [0.0, 0.0]
+    for i in g.filters.to_u64()..(g.filters + g.filter_count).to_u64() {
+        let f = styles.filters[i]
+        let last = i + 1 == (g.filters + g.filter_count).to_u64()
         match f {
             .Tone { m } => {
                 own.push(Tone { m })
@@ -270,7 +277,16 @@ pub fn Painter.begin_filters(mut p: Painter, doc: Doc, styles: Styles, g: Ground
                     continue
                 }
                 all.push(f)
-                if read_effect(doc, styles, node, box) is .Some(e) {
+                if !box.unknown {
+                    areas.push(area_of(doc, node, box))
+                }
+                let cast = false
+                for s in steps {
+                    cast = cast || s is .Shadow { .. } | .Under { .. }
+                }
+                // its area cuts off the shadows that are there already, and what is moved takes none along: that is for dots
+                if read_effect(doc, styles, node, box) is .Some(e) && !cast && (e.shift[0] == 0.0 && e.shift[1] == 0.0 || last && e.shades.len() == 0) {
+                    shift = e.shift
                     recolor(mut steps, e.tones.view_of())
                     for m in e.tones {
                         own.push(m)
@@ -310,9 +326,172 @@ pub fn Painter.begin_filters(mut p: Painter, doc: Doc, styles: Styles, g: Ground
     }
     if soft {
         // the dots get their colours in the order of the filters
-        return Filtered { steps: all, tones: std.mem.take(mut p.tones), far, mark: p.shaded.len(), soft, box, sharp: own }
+        return Filtered { steps: all, tones: std.mem.take(mut p.tones), far, mark: p.shaded.len(), soft, box, sharp: own, areas }
     }
-    Filtered { steps, tones: std.mem.replace(mut p.tones, own), far, mark: p.shaded.len() }
+    Filtered { steps, tones: std.mem.replace(mut p.tones, own), far, mark: p.shaded.len(), areas, shift }
+}
+
+/// The area of a filter that something stands in, and the way from what is painted now to the space that it is in.
+@derive(Copy)
+pub struct EffectCut {
+    area: Rect
+    to: pdfblood.Matrix
+}
+
+/// A group begins, which counts from its own origin.
+pub fn Painter.carry_cuts(mut p: Painter) {
+    for i in 0..p.cuts.len() {
+        p.cuts[i] = EffectCut { to: p.page_matrix.then(p.cuts[i].to), ..p.cuts[i] }
+    }
+}
+
+/// Cuts off what lies outside of the areas of the filters of a group that has just begun, and moves it as they do: the matrix of that.
+pub fn Painter.cut_off_areas(mut p: Painter, f: Filtered) -> pdfblood.Matrix {
+    let same = pdfblood.Matrix.identity()
+    let (x, y) = (f.shift[0].to_f64(), f.shift[1].to_f64())
+    let moves = x != 0.0 || y != 0.0
+    if moves && f.areas.len() > 0 {
+        // where it goes, and then where it was
+        let area = f.areas[f.areas.len() - 1]
+        p.ink.rectangle(area)
+        p.ink.clip(false)
+        p.cuts.push(EffectCut { area, to: same })
+    }
+    let there = pdfblood.Matrix { e: x, f: y, ..same }
+    if moves {
+        p.ink.transform(there)
+        p.page_matrix = there.then(p.page_matrix)
+        p.whole = there.then(p.whole)
+    }
+    for area in f.areas {
+        p.ink.rectangle(area)
+        p.ink.clip(false)
+        p.cuts.push(EffectCut { area, to: pdfblood.Matrix { e: 0.0 - x, f: 0.0 - y, ..same } })
+    }
+    there
+}
+
+/// Says that letters were cut off.
+pub fn Painter.say_cut(mut p: Painter, mut notes: Notes) {
+    if p.cut_off {
+        p.cut_off = false
+        p.say(mut notes, "words outside of the area of a filter are cut off, and stand in no text or bookmark")
+    }
+}
+
+/// The glyphs `from..to` of a run that are seen inside of all areas of filters, in pieces: the left end of each and its first and last glyph.
+pub fn Painter.glyphs_inside(mut p: Painter, pages: Pages, x: f32, y: f32, run: Run, from: u32, to: u32) -> Vec<(f32, u32, u32)> {
+    let out: Vec<(f32, u32, u32)> = []
+    let pen = x
+    for n in 0..to - from {
+        let i = if run.level & 1 == 1 { to - 1 - n } else { from + n }
+        let g = pages.glyphs[i.to_u64()]
+        // one that is seen in part is there
+        let inside = true
+        for c in p.cuts {
+            let r = rect_through(p.page_matrix.then(c.to), Rect { x: pen, y: y - 0.72 * run.size, w: std.f32.max(g.advance, 0.01), h: 0.9 * run.size })
+            let q = met(r, c.area)
+            inside = inside && q.w > 0.05 * r.w && q.h > 0.05 * r.h
+        }
+        if inside {
+            let k = out.len()
+            if k > 0 && (out[k - 1].1 == i + 1 || out[k - 1].2 == i) {
+                out[k - 1] = (out[k - 1].0, std.num.min(out[k - 1].1, i), std.num.max(out[k - 1].2, i + 1))
+            } else {
+                out.push((pen, i, i + 1))
+            }
+        } else if g.flags & GLYPH_BLANK == 0 {
+            p.cut_off = true
+            p.unshown.insert(p.text_node, true)
+        }
+        pen += g.advance
+    }
+    out
+}
+
+/// Whether some filter of it is a `<filter>` of the page.
+pub fn names_filters(styles: Styles, g: GroundStyle) -> bool {
+    for k in g.filters.to_u64()..(g.filters + g.filter_count).to_u64() {
+        if styles.filters[k] is .Named { .. } {
+            return true
+        }
+    }
+    false
+}
+
+/// What the area of a filter on the layer at item `at` counts from: its box with all that is in it, as far as that is seen, and the shadows of boxes. Of an inline element its pieces.
+pub fn Painter.reference_box(mut p: Painter, styles: Styles, mut fonts: Fonts, pages: Pages, at: u64, rect: Rect, words: bool) -> Rect {
+    let end = end_of_layer(pages, at, p.items_end)
+    if end - at > p.bare_steps {
+        // too much to look at: nothing is cut off then
+        return ALL_OVER
+    }
+    p.bare_steps -= end - at
+    let some = !words
+    let all = rect
+    let open: Vec<(pdfblood.Matrix, Rect)> = [(pdfblood.Matrix.identity(), ALL_OVER)]
+    for k in at + 1..end {
+        let (m, seen) = open[open.len() - 1]
+        let found: Option<Rect> = match pages.items[k] {
+            .Box { rect, style, .. } => {
+                let b = rect
+                let g = styles.ground(styles.list[style.to_u64()])
+                for i in g.shadows.to_u64()..(g.shadows + g.shadow_count).to_u64() {
+                    let s = styles.shadows[i]
+                    if !s.inset && s.color & 255 != 0 {
+                        let q = grown(rect, s.spread + s.blur)
+                        b = around_both(b, Rect { x: q.x + s.x, y: q.y + s.y, ..q })
+                    }
+                }
+                .Some(b)
+            }
+            .Image { rect, .. } | .Svg { rect, .. } | .Bullet { rect, .. } => .Some(rect)
+            .Text { x, y, run, from, to, .. } => {
+                let r = pages.runs[run.to_u64()]
+                let (up, down) = fonts.run_reach(r)
+                let w: f32 = 0.0
+                for i in from.to_u64()..to.to_u64() {
+                    w += pages.glyphs[i].advance
+                }
+                .Some(Rect { x, y: y - up, w, h: up + down })
+            }
+            .Layer { rect, style, words, .. } => {
+                let g = styles.ground(styles.list[style.to_u64()])
+                open.push((if words || g.transform_count == 0 { m } else { styles.transform_matrix(g, rect).then(m) }, seen))
+                .None
+            }
+            .Clip { rect, .. } => {
+                open.push((m, met(seen, rect_through(m, rect))))
+                .None
+            }
+            .Scale { x, y, by } => {
+                let z = by.to_f64()
+                open.push((pdfblood.Matrix { a: z, b: 0.0, c: 0.0, d: z, e: x.to_f64() * (1.0 - z), f: y.to_f64() * (1.0 - z) }.then(m), seen))
+                .None
+            }
+            .End => {
+                if open.len() > 1 {
+                    open.truncate(open.len() - 1)
+                }
+                .None
+            }
+            _ => .None
+        }
+        if found is .Some(r) {
+            let q = met(rect_through(m, r), seen)
+            if q.w > 0.0 && q.h > 0.0 {
+                all = if some { around_both(all, q) } else { q }
+                some = true
+            }
+        }
+    }
+    all
+}
+
+/// The smallest rectangle around two.
+priv fn around_both(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (std.f32.min(a.x, b.x), std.f32.min(a.y, b.y))
+    Rect { x, y, w: std.f32.max(a.x + a.w, b.x + b.w) - x, h: std.f32.max(a.y + a.h, b.y + b.h) - y }
 }
 
 /// The shadows so far change their colour as well.
@@ -424,11 +603,19 @@ priv fn Painter.put_stage(mut p: Painter, stage: Stage, marks: bool) {
         }
         p.ink.restore()
     }
+    if stage.area is .Some(area) {
+        p.ink.save()
+        p.ink.rectangle(area)
+        p.ink.clip(false)
+    }
     let k = stage.casts.len()
     while k > 0 {
         k -= 1
         let c = stage.casts[k]
         p.put_cover(c.cover, c.color)
+    }
+    if stage.area is .Some(_) {
+        p.ink.restore()
     }
     if marks {
         p.close_mark()

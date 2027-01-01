@@ -936,18 +936,18 @@ def main():
         page = "<section style='break-after:page;height:900px;overflow:hidden;%s'>" + "<p>many words on each of the pages of a long report. " * 40 + "</section>"
         spent_by = {}
         for name, style in (("none", ""), ("boxes", "background:#fff;filter:drop-shadow(0 1px 3px #0008)"), ("letters", "filter:drop-shadow(0 1px 3px #0008)")):
-            start = time.time()
+            start = spent()
             r, data, content = filtered("", (page % style) * 150)
-            spent_by[name] = time.time() - start
+            spent_by[name] = spent() - start
             check(f"filter: 150 pages, {name}", r.returncode == 0 and not r.stderr and len(data) < 4_000_000, (r.returncode, r.stderr, len(data)))
         check("filter: the time of 150 pages in shadows", spent_by["boxes"] < 4 * spent_by["none"] + 1 and spent_by["letters"] < 5, spent_by)
         # letters keep a shadow as fine as they are on every page that has one; beyond the bound it is left out, which is told, and headings after that have theirs
         report = "".join(f"<p>{' '.join(f'report{k * 7 % 89} {k * n % 997}' for k in range(40))}" for n in range(1, 1100))
-        start = time.time()
+        start = spent()
         r, data, content = filtered("", f"<div style='font:13px sans-serif;filter:drop-shadow(1px 1px 2px #000)'>{report}</div><div style='break-before:page'><h1 style='filter:drop-shadow(1px 1px 2px #000)'>Last</h1></div>")
         wide = [one[4] for one in shades(data, content)]
         found = run(args.binary, "text", folder / "o.pdf").stdout
-        check("filter: letters in a long document", r.returncode == 0 and b"some are left out" in r.stderr and len(wide) > 30 and sum(w < 500 for w in wide) <= 1 and found.count(b"report") == 40 * 1099 and min(wide) < 300 and time.time() - start < 12, (r.returncode, r.stderr, wide, found.count(b"report"), time.time() - start))
+        check("filter: letters in a long document", r.returncode == 0 and b"some are left out" in r.stderr and len(wide) > 30 and sum(w < 500 for w in wide) <= 1 and found.count(b"report") == 40 * 1099 and min(wide) < 300 and spent() - start < 12, (r.returncode, r.stderr, wide, found.count(b"report"), spent() - start))
         # work and room have a bound: shadows become coarse, and in the end are left out, which is told and is no loss of content
         r, data, content = filtered("", "<div style='position:absolute;inset:0;filter:drop-shadow(0 0 9px red) drop-shadow(1px 0 #000)'>x<p style='margin-top:900px'>y</div>" * 300)
         check("filter: many large shadows, all alike", r.returncode == 0 and not r.stderr and len(data) < 1_000_000, (r.returncode, r.stderr, len(data)))
@@ -1076,18 +1076,51 @@ def main():
                 tags = not extra or b"/S/H1" in content if name == "a line" else not extra or content.count(b"/S/P/") >= 40 or content.count(b"/S/P") >= 40
                 check(f"a picture of words, {name} {extra}", r.returncode == 0 and b"in a picture" in r.stderr and once and wide and min(wide) >= 149 and tags, (r.returncode, r.stderr, once, wide, tags))
         # words that are blurred or covered stand nowhere: not in the text, the bookmarks, the structure or what is said of links
-        hides = defs % "<filter id=side><feGaussianBlur stdDeviation='8 0'/></filter><filter id=up><feGaussianBlur stdDeviation='0 6'/></filter><filter id=none><feComponentTransfer><feFuncA type=linear slope=0 /></feComponentTransfer></filter><filter id=bar><feFlood /></filter>"
-        for style in ("filter:blur(3px)", "filter:url(#side)", "filter:url(#up)", "filter:url(#none)", "filter:url(#bar)", "filter:grayscale(1) blur(1px)"):
+        hides = defs % "<filter id=side><feGaussianBlur stdDeviation='8 0'/></filter><filter id=up><feGaussianBlur stdDeviation='0 6'/></filter><filter id=less><feComposite in=SourceGraphic in2=SourceGraphic operator=out /></filter><filter id=none><feComponentTransfer><feFuncA type=linear slope=0 /></feComponentTransfer></filter><filter id=bar><feFlood /></filter>"
+        for style in ("filter:blur(3px)", "filter:url(#side)", "filter:url(#up)", "filter:url(#none)", "filter:url(#less)", "filter:url(#bar)", "filter:grayscale(1) blur(1px)"):
             for extra in ([], ["--pdf-ua"]):
                 r, data, content = filtered("", hides + f"<h1>Open</h1><h2 style='{style}'>Zanzibar <a href='https://example.com/'>Quagga</a></h2><h2>Half <span style='{style}'>Zanzibar</span></h2><ul><li style='{style}'>Zanzibar<li>item</ul><table border=1><tr><th>a<th style='{style}'>Zanzibar<tr><td>b<td>c</table><p id=z style='{style}'>Zanzibar</p><p>end", *extra)
                 text = run(args.binary, "text", folder / "o.pdf").stdout
                 words = [w for w in (b"Zanzibar", b"Quagga") if w in text or w in content or w.decode().encode("utf-16-be") in content]
                 figures = content.count(b"/S/Figure")
-                check(f"hidden words stand nowhere: {style} {extra}", r.returncode == 0 and not words and b"(Open)" in content and b"(Half)" in content and b"stand in no text, bookmark or tag" in r.stderr and b"end" in text and (not extra or figures >= (0 if "none" in style else 4)), (r.returncode, r.stderr, words, figures))
+                check(f"hidden words stand nowhere: {style} {extra}", r.returncode == 0 and not words and b"(Open)" in content and b"(Half)" in content and b"stand in no text, bookmark or tag" in r.stderr and b"end" in text and (not extra or figures >= (0 if "none" in style or "less" in style else 4)), (r.returncode, r.stderr, words, figures))
         r, data, content = filtered("", defs % f"<filter id=f>{outline}</filter>" + "<div style='filter:url(#f)'>seen <b style='filter:blur(2px)'>Zanzibar</b><svg width=90 height=20><text y=15 style='filter:blur(2px)'>Zanzibar</text></svg></div>")
         check("hidden words in a picture of others", run(args.binary, "text", folder / "o.pdf").stdout.split() == [b"seen"] and b"in a picture" in r.stderr and b"words are blurred" in r.stderr and r.returncode == 0, (r.returncode, r.stderr))
-        # the same when there is no work left for it: nothing is shown as it is with status 0
         large = "<div style='width:700px;height:900px;background:linear-gradient(red,blue);filter:blur(5px)'>x%d</div>"
+        # blur counts beside the size of the letters, whatever makes them larger, and some blurs one in the other count together
+        small = "<filter id=s5><feGaussianBlur stdDeviation='.5'/></filter><filter id=s3><feGaussianBlur stdDeviation='.3'/></filter><filter id=s2><feGaussianBlur stdDeviation='.2'/></filter>"
+        for name, body, hidden in (
+            ("a view box", "<svg width=700 height=230 viewBox='0 0 100 33'><text x=2 y=11 font-size=3 filter='url(#s5)'>Zanzibar</text></svg>", 1), ("units of an icon", "<svg width=700 height=120 viewBox='0 0 24 4'><text y=2 font-size=1 filter='url(#s3)'>Zanzibar</text></svg>", 1),
+            ("a width in the style", "<svg style='width:90%' viewBox='0 0 24 4'><g filter='url(#s3)'><text y=2 font-size=1>Zanzibar</text></g></svg>", 1), ("transform in CSS", "<div style='transform:scale(8);transform-origin:0 0;font-size:2px'><p style='filter:url(#s5)'>Zanzibar</p></div>", 1),
+            ("transform inside of it", "<svg width=300 height=60><g filter='url(#s5)'><text y=40 font-size=40 transform='scale(.1)'>Zanzibar</text></g></svg>", 1), ("what use puts there", "<svg width=300 height=60><defs><text id=t y=20>Zanzibar</text></defs><g filter='url(#s3)'><use href='#t'/></g></svg>", 1),
+            ("many small ones", "<div style='filter:url(#s2)'>" * 9 + "Zanzibar" + "</div>" * 9, 1), ("several in a list", "<p style='filter:url(#s2) url(#s2) url(#s2) url(#s2)'>Zanzibar", 1), ("zoom", "<div style='zoom:4;font-size:3px'><p style='filter:url(#s5)'>Zanzibar</p></div>", 1),
+            ("next to nothing on large letters", "<h1 style='font-size:40px;filter:url(#s5)'>Zanzibar</h1>", 0), ("the same made larger", "<svg width=700 height=230 viewBox='0 0 100 33'><filter id=q><feGaussianBlur stdDeviation='.05'/></filter><text y=11 font-size=9 filter='url(#q)'>Zanzibar</text></svg>", 0),
+        ):
+            for more in ("", "".join(large % k for k in range(60))) if name in ("a view box", "many small ones", "next to nothing on large letters") else ("",):
+                r, data, content = filtered("", defs % small + more + body, *([] if more else ["--tagged"]))
+                text = run(args.binary, "text", folder / "o.pdf").stdout if r.returncode == 0 else b"" if hidden else b"Zanzibar"
+                check(f"blur of {name}{' with no work left' if more else ''}", r.returncode in (0, 6 if more else 0) and text.count(b"Zanzibar") == 1 - hidden and (not hidden or b"Zanzibar" not in content) and (r.returncode or b"words are blurred" in r.stderr or not hidden or "use" in name), (r.returncode, r.stderr, text.count(b"Zanzibar")))
+        # what lies outside of the area of a filter is cut off, words too; the area counts from all that is in the element
+        half = "<filter id=f x=0 y=0 width=.5 height=1>%s</filter>"
+        for name, kind in (("grey", "<feColorMatrix type=saturate values=0 />"), ("a power", "<feComponentTransfer><feFuncR type=gamma exponent=2 /></feComponentTransfer>"), ("a shadow", "<feDropShadow dx=2 dy=2 stdDeviation=1 />"), ("nothing", "<feOffset dx=0 />"), ("an outline", outline)):
+            r, data, content = filtered("", defs % (half % kind) + "<h1 style='filter:url(#f);width:300px;font:16px monospace;background:#fd8'>half words 91,000 to Zanzibar</h1><h2>Open</h2>", "--tagged")
+            text = run(args.binary, "text", folder / "o.pdf").stdout
+            check(f"the area of a filter: {name}", r.returncode == 0 and text.split()[:2] == [b"half", b"words"] and b"Zanzibar" not in text and b"Zanzibar" not in content and b"are cut off" in r.stderr and re.search(rb"(?:^|\n)[-\d.]+ [-\d.]+ 150 [\d.]+ re\nW n", content) is not None, (r.returncode, r.stderr, text))
+        plain = "<filter id=f><feColorMatrix type=saturate values=0 /></filter>"
+        for name, body in (("lines of words", "<p style='width:90px'>a <span style='filter:url(#f)'>word and word and word and word and last</span>"), ("a low box", "<div style='filter:url(#f);height:9px'>one<br>two<br>three<br>last</div>"), ("a narrow box", "<div style='filter:url(#f);width:30px;white-space:nowrap'>one and two and three and last</div>"), ("a box out of the flow", "<div style='filter:url(#f);width:60px;height:20px'>one <i style='position:absolute;left:300px'>last</i></div>")):
+            r, data, content = filtered("", defs % plain + body)
+            check(f"the area of a filter holds {name}", r.returncode == 0 and not r.stderr and b"last" in run(args.binary, "text", folder / "o.pdf").stdout, (r.returncode, r.stderr))
+        # a shift moves the words as words, however far
+        for far in (40, 120, 200):
+            r, data, content = filtered("", defs % f"<filter id=f x=0 y=0 width=3 height=1><feOffset dx={far} /></filter>" + "<div style='filter:url(#f);width:300px;height:44px'>moved words</div>")
+            found = [w for page in json.loads(run(args.binary, "words", "--json", folder / "o.pdf").stdout)["pages"] for w in page["words"]]
+            at = found[0]["x0"] / .75 if found and "x0" in found[0] else found[0]["box"][0] / .75 if found else 0
+            check(f"a shift of {far}", r.returncode == 0 and not r.stderr and b"/SMask" not in data and len(found) == 2 and abs(at - 45.8 - far) < 2, (r.returncode, r.stderr, found[:1]))
+        # a title inside of what is blurred is as secret as that, and one outside is kept
+        for name, body, kept in (("inside", "<svg width=200 height=60><g style='filter:blur(5px)'><title>Zanzibar</title><text y=30>Zanzibar</text></g></svg>", 0), ("inside, without words", "<svg width=200 height=60><g style='filter:blur(5px)'><title>Zanzibar</title><rect width=9 height=9 /></g></svg>", 0), ("outside", "<svg width=200 height=60><title>Chart</title><g style='filter:blur(5px)'><text y=30>Zanzibar</text></g></svg>", 1)):
+            r, data, content = filtered("", body, "--tagged")
+            check(f"a title {name}", r.returncode == 0 and b"Zanzibar" not in content and (b"/Alt(Chart)" in content) == bool(kept) and (kept or b"/Alt(Content that is blurred or covered)" in content), (r.returncode, r.stderr))
+        # the same when there is no work left for it: nothing is shown as it is with status 0
         r, data, content = filtered("", hides + "".join(large % k for k in range(120)) + "".join(f"<div style='filter:url(#{f});height:900px'>Zanzibar {k}</div>" for k in range(12) for f in ("side", "none", "bar")) + "<p>end")
         text = run(args.binary, "text", folder / "o.pdf").stdout
         check("hidden words with no work left", b"Zanzibar" not in text and b"end" in text and (r.returncode == 6) == (b"some are left out" in r.stderr), (r.returncode, r.stderr, text.count(b"Zanzibar")))
@@ -1109,13 +1142,17 @@ def main():
         # a flood is one colour up to its edges, which are sharp
         for name, kind, height in (("alone", "<feFlood flood-color='#000'/>", 48), ("under another one", "<feFlood flood-color='#000' result=f /><feFlood flood-color='#000' flood-opacity=.5 result=g /><feMerge><feMergeNode in=f /><feMergeNode in=g /></feMerge>", 48), ("with a part of its own", "<feFlood flood-color='#000' y='.5' height='.2'/>", None)):
             unit = " primitiveUnits=objectBoundingBox" if height is None else ""
-            r, data, content = filtered("", defs % f"<filter id=f{unit}>{kind}</filter>" + "<div style='filter:url(#f);width:200px;height:40px'>x</div>")
-            found = re.search(rb"([-\d.]+) ([-\d.]+) ([\d.]+) ([\d.]+) re\nW n\nq\n(?:/\w+ gs\n)?([\d.]+) 0 0 -([\d.]+) [-\d.]+ [-\d.]+ cm", content)
+            r, data, content = filtered("", defs % f"<filter id=f{unit}>{kind}</filter>" + "<div style='filter:url(#f);width:200px;height:40px;font-size:9px'>x</div>")
+            found = re.search(rb"([-\d.]+) ([-\d.]+) ([\d.]+) ([\d.]+) re\nW n\nq\n(?:/\w+ gs\n)?([\d.]+) 0 0 -([\d.]+) ([-\d.]+) ([-\d.]+) cm", content)
             mask = [unpredicted(part, int(width)) for width, part in re.findall(rb"/Width (\d+)/Height \d+/ColorSpace/DeviceGray/BitsPerComponent 8(?:/Interpolate true)?/Filter/FlateDecode[^\n]*?>>\s*stream\r?\n(.*?)\r?\nendstream", data, re.S)]
             tall = float(found[4]) if found else 0
-            # but for the outermost ones, which are cut off
+            # those that are not cut off
             across = [int(w) for w in re.findall(rb"/Width (\d+)/Height \d+/ColorSpace/DeviceGray", data)]
-            inner = [v for i, v in enumerate(mask[-1]) if 0 < i % across[-1] < across[-1] - 1 and across[-1] <= i < len(mask[-1]) - across[-1]] if mask else []
+            inner = []
+            if found and mask:
+                left, top, wide, high, a, d, x, y = (float(v) for v in found.groups())
+                n, count = across[-1], len(mask[-1]) // across[-1]
+                inner = [v for i, v in enumerate(mask[-1]) if left <= x + (i % n + .5) * a / n <= left + wide and top <= y - d + (i // n + .5) * d / count <= top + high]
             dark = inner and sum(v > 250 for v in inner) / len(inner)
             check(f"a flood {name}", r.returncode == 0 and found and (abs(tall - 48) < .1) and dark and dark > (.999 if height else .5) and float(found[6]) < 70, (r.returncode, r.stderr, found and found.groups(), dark))
         for name, style, want in (("one colour", "filter:blur(4px)", (64, 54)), ("the width of a box is its own", "filter:blur(4px) drop-shadow(20px 0 #00f)", (84, 54)), ("nearly nothing", "filter:blur(.01px)", None)):
@@ -1126,10 +1163,10 @@ def main():
         check("blur: many large things", r.returncode in (0, 6) and (r.returncode == 6) == (b"some are left out" in r.stderr) and len(data) < 6_000_000, (r.returncode, r.stderr, len(data)))
         # beyond the bound it is left out, and never shown sharp
         for name, body in (("one", f"<div style='font:13px sans-serif;filter:blur(3px)'>{report}{report}</div>"), ("each", "".join(f"<p style='filter:blur(2px)'>{x}" for x in report.split("<p>")))):
-            start = time.time()
+            start = spent()
             r, data, content = filtered("", body + "<p>end of it")
             text = run(args.binary, "text", folder / "o.pdf").stdout
-            check(f"blur: a long document, {name}", r.returncode in (0, 6) and (r.returncode == 6) == (b"some are left out" in r.stderr) and b"report" not in text and b"end of it" in text and time.time() - start < 12, (r.returncode, r.stderr, text[:80], time.time() - start))
+            check(f"blur: a long document, {name}", r.returncode in (0, 6) and (r.returncode == 6) == (b"some are left out" in r.stderr) and b"report" not in text and b"end of it" in text and spent() - start < 12, (r.returncode, r.stderr, text[:80], spent() - start))
         # masks: the box is painted through a group, and text stays text
         icon = "url(\"data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 9 9%27%3E%3Cpath d=%27M0 0h9L4 9z%27/%3E%3C/svg%3E\")"
         for name, value, masks, light in (

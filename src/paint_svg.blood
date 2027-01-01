@@ -190,7 +190,7 @@ pub fn view_box(doc: Doc, node: u32) -> Option<Rect> {
 }
 
 /// The matrix of a `transform` attribute.
-priv fn svg_transform(d: [u8]) -> pdfblood.Matrix {
+pub fn svg_transform(d: [u8]) -> pdfblood.Matrix {
     let m = pdfblood.Matrix.identity()
     let r = SvgReader { d, at: 0 }
     while true {
@@ -666,6 +666,7 @@ pub fn Painter.svg_element(mut p: Painter, doc: Doc, styles: Styles, images: Ima
     if rect.w <= 0.0 || rect.h <= 0.0 {
         return
     }
+    p.text_node = 0
     // a drawing inside HTML inside a drawing takes from what that one has left
     let own = std.num.min(MOST_SVG, p.svg_all)
     // a header or footer is a part of the page, and its drawings are its own
@@ -857,7 +858,7 @@ priv fn Painter.svg_node(mut p: Painter, doc: Doc, styles: Styles, images: Image
     let plain = m.a == 1.0 && m.b == 0.0 && m.c == 0.0 && m.d == 1.0 && m.e == 0.0 && m.f == 0.0
     let ghostly = p.ghost
     if ghostly == .Words && ground.filter_count > 0 {
-        let sight = p.sight_of(doc, styles, styles.filters.view_of()[ground.filters.to_u64()..(ground.filters + ground.filter_count).to_u64()])
+        let sight = p.sight_of(doc, styles, n)
         if sight != .Clear {
             p.ghost = .Links
             if holds_words(doc, styles, n) {
@@ -868,6 +869,7 @@ priv fn Painter.svg_node(mut p: Painter, doc: Doc, styles: Styles, images: Image
     // for readers nothing is painted together
     let grouped = ground.is_group() && ghostly == .None
     let outside = p.page_matrix
+    let cuts = p.cuts.clone()
     let shape = shape_path(doc, styles, n, z)
     let kept = !plain || grouped || paint.clip_path != 0 || paint.mask != 0 || ground.clip != 0
     if kept {
@@ -896,7 +898,9 @@ priv fn Painter.svg_node(mut p: Painter, doc: Doc, styles: Styles, images: Image
         }
     }
     let open = Filtered {}
+    let moved = pdfblood.Matrix.identity()
     if grouped {
+        p.carry_cuts()
         p.page_matrix = pdfblood.Matrix.identity()
         if ground.filter_count > 0 {
             let box = own_box(doc, styles, n, z, 0)
@@ -905,9 +909,13 @@ priv fn Painter.svg_node(mut p: Painter, doc: Doc, styles: Styles, images: Image
                 box = p.painted_box(doc, styles, images, loader, mut fonts, n, SvgSpace { paint, parent: if z.used { styles.svgs[style.svg.to_u64()] } else { paint }, out: m.then(z.out), ..z })
             }
             open = p.begin_filters(doc, styles, ground, EffectBox { box: box ?? Rect {}, x: 0.0, y: 0.0, w: z.w, h: z.h, unknown: box is .None })
+            let whole = p.whole
+            moved = p.cut_off_areas(open)
+            // here that is in the space of the element
+            p.whole = whole
         }
     }
-    let inner = SvgSpace { paint, parent: if z.used { styles.svgs[style.svg.to_u64()] } else { paint }, out: m.then(z.out), ..z }
+    let inner = SvgSpace { paint, parent: if z.used { styles.svgs[style.svg.to_u64()] } else { paint }, out: moved.then(m.then(z.out)), ..z }
     let link = p.hit_open
     if ground.opacity <= 0.0 {
         p.hit_open = 0
@@ -978,6 +986,8 @@ priv fn Painter.svg_node(mut p: Painter, doc: Doc, styles: Styles, images: Image
         p.ink.restore()
     }
     p.ghost = ghostly
+    p.cuts = cuts
+    p.say_cut(mut notes)
     p.page_matrix = outside
 }
 
@@ -1981,10 +1991,8 @@ priv fn Painter.rich_glyphs(mut p: Painter, doc: Doc, styles: Styles, images: Im
         return
     }
     p.end_text()
-    p.ghostly = true
-    p.plain_glyphs(fonts, pages, x, y, run, from, to, BLACK)
+    p.unseen_glyphs(mut fonts, pages, x, y, run, from, to)
     p.end_text()
-    p.ghostly = false
 }
 
 /// `textLength`: spreads the letters from run `first` on so that they are as wide together as it says, or makes them wider.

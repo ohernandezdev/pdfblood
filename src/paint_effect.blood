@@ -33,6 +33,8 @@ pub struct Effect {
     /// Changes of the colours of the drawing itself, and how much of it is left.
     tones: Vec<Tone> = []
     alpha: f32 = 1.0
+    /// How far it is moved.
+    shift: [f32; 2] = [0.0, 0.0]
     /// Nothing shows outside of it.
     area: Rect = ALL_OVER
 }
@@ -68,7 +70,7 @@ pub fn EffectBox.of(r: Rect) -> EffectBox {
 }
 
 /// The area in which the filter `node` is seen.
-priv fn area_of(doc: Doc, node: u32, b: EffectBox) -> Rect {
+pub fn area_of(doc: Doc, node: u32, b: EffectBox) -> Rect {
     let box = b.box
     if b.unknown {
         return ALL_OVER
@@ -117,10 +119,10 @@ pub fn read_effect(doc: Doc, styles: Styles, node: u32, b: EffectBox) -> Option<
     }
     // the drawing lies on top of all, where it was, in its own colours or all in one
     let own = last[last.len() - 1]
-    if own.flood || own.x != 0.0 || own.y != 0.0 || own.sigma > 0.0 || own.own && own.tones != e.tones.len() || own.alpha <= LEAST_SEEN {
+    if own.flood || own.sigma > 0.0 || own.own && own.tones != e.tones.len() || own.alpha <= LEAST_SEEN {
         return .None
     }
-    let out = Effect { area: area_of(doc, node, b), tones: if own.own { e.tones.clone() } else { [one_tone(own.color[0], own.color[1], own.color[2])] }, alpha: own.alpha }
+    let out = Effect { area: area_of(doc, node, b), tones: if own.own { e.tones.clone() } else { [one_tone(own.color[0], own.color[1], own.color[2])] }, alpha: own.alpha, shift: [own.x, own.y] }
     for i in 1..last.len() {
         let q = last[last.len() - 1 - i]
         // they fall from what is left of the drawing
@@ -457,6 +459,8 @@ pub struct Plan {
     clip: Option<Rect> = .None
     /// It has a step that is not drawn.
     undrawn: bool = false
+    /// How far its blur and what makes things wider reach, without what it moves.
+    spread: f32 = 0.0
 }
 
 pub fn Painter.plan_of(mut p: Painter, doc: Doc, steps: Vec<Filter>, box: EffectBox) -> Plan {
@@ -508,6 +512,7 @@ priv fn Plan.add_graph(mut out: Plan, doc: Doc, node: u32, box: EffectBox) {
                 let most = std.f32.clamp(std.f32.max(a, b) * units, 0.0, MOST_SIGMA)
                 let least = std.f32.clamp(std.f32.min(a, b) * units, 0.0, MOST_SIGMA)
                 out.far += 3.0 * most + 1.0
+                out.spread += 3.0 * most + 1.0
                 if drops {
                     out.far += std.f32.max(std.f32.abs(number_of(doc, k, "dx", 2.0)), std.f32.abs(number_of(doc, k, "dy", 2.0))) * units
                 } else {
@@ -521,6 +526,7 @@ priv fn Plan.add_graph(mut out: Plan, doc: Doc, node: u32, box: EffectBox) {
             } else if std.bytes.eq(name, b"feMorphology") {
                 let v = numbers_of(doc, k, "radius")
                 out.far += std.f32.clamp(if v.len() > 0 { v[0] } else { 0.0 }, 0.0, 1000.0) * units
+                out.spread += std.f32.clamp(if v.len() > 0 { v[0] } else { 0.0 }, 0.0, 1000.0) * units
             } else if std.bytes.eq(name, b"feMerge") {
                 soft = FLOOD_SOFT
                 let c = doc.node(k).first
@@ -884,8 +890,8 @@ priv fn Painter.run_step(mut p: Painter, doc: Doc, styles: Styles, n: u32, name:
         } else {
             p.say(mut notes, text)
         }
-        // one that bends the drawing leaves it as it is; one that makes noise, light or a picture makes nothing
-        out = if std.bytes.eq(name, b"feDisplacementMap") || std.bytes.eq(name, b"feConvolveMatrix") || std.bytes.eq(name, b"feTile") { now } else { d.empty() }
+        // one that bends the drawing leaves it as it is, but for words that it may hide; one that makes noise, light or a picture makes nothing
+        out = if !lost && (std.bytes.eq(name, b"feDisplacementMap") || std.bytes.eq(name, b"feConvolveMatrix") || std.bytes.eq(name, b"feTile")) { now } else { d.empty() }
     }
     if linear {
         to_light(mut out, true)
