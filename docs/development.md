@@ -142,6 +142,7 @@ python3 tools/redact_test.py                         # a name in every place tha
 python3 tools/redact_attacks.py                      # the known ways to get a text back from under a mark, and how much a mark tells of who was under it, in bits
 python3 tools/redact_fuzz.py --cases 1500            # damaged files; --qpdf PATH checks the results with qpdf too
 python3 tools/redact_fuzz.py --far --cases 1500      # whole files with letters, boxes, fields and matrices at immensely far places
+python3 tools/redact_fuzz.py --nested --cases 2000   # patterns within patterns and forms, with areas where a tile shows a name
 blood build pdfblood.probes.main -o build/probes
 python3 tools/redact_proof_test.py build/probes --cases 4000                        # a text put into any object at random: the proof has to see it
 python3 tools/redact_proof_test.py build/probes --cases 1500 --redact ./pdfblood    # the same before redact: it has to be gone

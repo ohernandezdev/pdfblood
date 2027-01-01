@@ -51,7 +51,8 @@ format, or codes that count up. When something is found the status is 4 and ther
 file that is not whole, when the name is still in it, and when a message says it. With `--far` it makes whole files whose
 letters, boxes, pictures, patterns, fields, matrices and pages stand immensely far out, are immensely large or next to nothing,
 and gives them to `pii` too: a sum that no number holds, or a walk that never ends, fails. Some get an area that reaches far beyond
-the page, over a pattern with the name in it.
+the page, over a pattern with the name in it. With `--nested` the name stands in patterns within patterns and in forms, and the tool works out by itself
+where a tile shows it: under an area it may not be left.
 
 ## Making files smaller, and passwords
 
