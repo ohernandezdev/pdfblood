@@ -8,7 +8,8 @@
 With --far the files are whole, but letters, boxes, pictures, patterns, fields, matrices and pages have places and sizes that are
 immensely large, or next to nothing: every sum and every walk over them has to end. `pii` reads each of them too.
 With --nested a name stands in a pattern within others and in forms, each with a matrix of its own, and areas lie on the page. Where a tile
-with the name is seen is worked out here, by trying the tiles one by one; where an area covers it, the name may not be in the new file.
+with the name is seen is worked out here, by trying the tiles one by one; where an area covers it, the name may not be in the new file. And every word that
+is seen and has no tile under the area has to stay, or a note has to say that something went.
 Else every FILE is a seed; without any, the documents of redact_test.py are taken. A case changes a seed in one to six ways and
 removes a name and a number, a box or all personal data from it. What is written is read with the strict reader of
 pdf_reader.py, by pdfblood, and by qpdf when it is there."""
@@ -158,8 +159,9 @@ def back(m, x, y):
 
 
 def nested_file(rng, path):
-    """A page with patterns within patterns, one to four deep and some of them in forms, the innermost with a name. Gives back the boxes, from the
-    top of the page, in which the middle of each letter of the name is seen, tile by tile."""
+    """A page with patterns within patterns, one to four deep and some of them in forms, the innermost with a name. Gives back for the
+    name and for the other words where the middle of each letter is seen, from the top of the page, tile by tile, where a tile has it, painted or not, and
+    the middles of the lines that are stroked with the patterns around it: an area over that takes the line, however wide it is."""
     def matrix(far):
         a, b, c, d = rng.choice([(1, 0, 0, 1)] * 6 + [(0.5, 0, 0, 0.5), (1.5, 0, 0, 1.5), (1, 0, 0, -1), (0, 1, -1, 0), (-1, 0, 0, -1), (0.96, 0.28, -0.28, 0.96)])
         return a, b, c, d, rng.randint(-far, far), rng.randint(-far, far)
@@ -189,6 +191,12 @@ def nested_file(rng, path):
         holds = (x, y, x + w, y + h)
     x, y = rng.randint(holds[0], holds[2] - 70), rng.randint(holds[1], holds[3] - 20)
     inner = f"BT /H 12 Tf {x} {y} Td ({made.A[0]}) Tj ET "
+    # each word with its letters in the pattern that has it, and how many patterns are around it
+    words = {made.A[0]: ([(x + d, y + 4) for d in (3, 10, 17, 23, 32, 40, 46)], depth)}
+    for word in ("Vexmoor", "Quillon"):
+        x, y = rng.randint(holds[0], holds[2] - 70), rng.randint(holds[1], holds[3] - 20)
+        inner += f"BT /H 12 Tf {x} {y} Td ({word}) Tj ET "
+        words[word] = ([(x + 3 + 7 * n, y + 4) for n in range(6)], depth)
     for k in range(depth - 1, -1, -1):
         v = levels[k]
         c, s = v["cell"], v["step"]
@@ -208,36 +216,50 @@ def nested_file(rng, path):
             draw = "q /F Do Q "
         else:
             m.add(f"F{k}", "<</Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<<>>>>", b"")
-        inner = f"{draw}{rng.choice(['0 g ', '0 g ', '0 g ', ''])}BT /H 9 Tf {(v['paint'][0] + 20)} {(v['paint'][1] + 20)} Td (beside) Tj ET "
+        inner = f"{draw}{rng.choice(['0 g ', '0 g ', '0 g ', ''])}BT /H 9 Tf {(v['paint'][0] + 20)} {(v['paint'][1] + 20)} Td ({BESIDE[k]}) Tj ET "
+        words[BESIDE[k]] = ([(v["paint"][0] + 22 + 5 * n, v["paint"][1] + 23) for n in range(6)], k)
     m.add("C", "<<>>", inner.encode())
     m.add("page", "<</Type/Page/Parent{pages}/MediaBox[0 0 612 792]/Contents{C}/Resources<</Font<</H{H}>>/Pattern<</P{P0}>>/XObject<</F{F0}>>>>>>")
     m.write(path)
-    # from the letters outwards: every tile of a pattern that the box painted with it shows
-    spots = [(x + d, y + 4) for d in (3, 10, 17, 23, 32, 40, 46)]
-    for k in range(depth - 1, -1, -1):
+    lines = [tiled(levels, [((v["paint"][0] + v["paint"][2]) / 2, (v["paint"][1] + v["paint"][3]) / 2)], k, 0, 2500) if v["stroke"] else [] for k, v in enumerate(levels)]
+    # a letter at an edge is seen in part, and its middle can lie where nobody sees it: of the other words only those count that are seen whole
+    return {word: (tiled(levels, letters, deep, 1) if word == made.A[0] else tiled(levels, letters, deep, 9, 0, len(letters)), tiled(levels, letters, deep, 0, 20), sum(lines[:deep], [])) for word, (letters, deep) in words.items()}
+
+
+BESIDE = ["outside", "further", "within", "deepest"]
+
+
+def tiled(levels, spots, deep, inside=0, beyond=0, whole=0):
+    """Where the page, or what lies so far around it, has some points of the pattern that is so deep, in any tile, from the letters
+    outwards; with `inside` only where that pattern is painted, and so many points from the edges of that; with `whole` only the tiles that show so many of the points."""
+    for k in range(deep - 1, -1, -1):
         v = levels[k]
         # a pattern in a form counts from where that form is drawn
         m1 = then(v["own"], v["form"])
-        x0, y0, x1, y1 = v["paint"]
-        room = levels[k - 1]["cell"] if k else (0, 0, 612, 792)
-        x0, y0, x1, y1 = max(x0, room[0]), max(y0, room[1]), min(x1, room[2]), min(y1, room[3])
+        x0, y0, x1, y1 = levels[k - 1]["cell"] if k else (-beyond, -beyond, 612 + beyond, 792 + beyond)
+        if inside:
+            x0, y0, x1, y1 = max(x0, v["paint"][0]) + inside, max(y0, v["paint"][1]) + inside, min(x1, v["paint"][2]) - inside, min(y1, v["paint"][3]) - inside
         corners = [back(m1, *p) for p in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
         found = []
-        for px, py in spots:
+        for px, py, *tiles in spots:
             if not (v["cell"][0] <= px <= v["cell"][2] and v["cell"][1] <= py <= v["cell"][3]):
                 continue
             (w, h) = v["step"]
             for i in range(int((min(c[0] for c in corners) - px) // w), int((max(c[0] for c in corners) - px) // w) + 2):
                 for j in range(int((min(c[1] for c in corners) - py) // h), int((max(c[1] for c in corners) - py) // h) + 2):
                     q = at(m1, px + i * w, py + j * h)
-                    if x0 + 1 < q[0] < x1 - 1 and y0 + 1 < q[1] < y1 - 1:
-                        found.append(q)
+                    if x0 <= q[0] <= x1 and y0 <= q[1] <= y1:
+                        found.append((*q, *tiles, i, j))
         spots = found
-    return [(px, 792 - py) for px, py in spots]
+    spots = [(px, 792 - py, *tiles) for px, py, *tiles in spots if -beyond <= px <= 612 + beyond and -beyond <= py <= 792 + beyond]
+    if whole:
+        spots = [s for s in spots if sum(o[2:] == s[2:] for o in spots) == whole]
+    return [s[:2] for s in spots]
 
 
-def nested_way(rng, seen):
-    """An area, and whether it covers a letter of the name."""
+def nested_way(rng, words):
+    """An area, whether it covers a letter of the name, and the words that are seen and have no letter under it or beside it."""
+    seen = words[made.A[0]][0]
     kind = rng.randrange(4)
     if kind == 0 and seen:
         x, y = rng.choice(seen)
@@ -247,7 +269,8 @@ def nested_way(rng, seen):
     else:
         x, y = rng.randint(0, 500), rng.randint(0, 700)
         box = [x, y, x + rng.randint(20, 600), y + rng.randint(20, 400)]
-    return ["--area", "1:" + ",".join(map(str, box))], any(box[0] + 2 < x < box[2] - 2 and box[1] + 2 < y < box[3] - 2 for x, y in seen)
+    return ["--area", "1:" + ",".join(map(str, box))], any(box[0] + 2 < x < box[2] - 2 and box[1] + 2 < y < box[3] - 2 for x, y in seen), [
+        word.lower().encode() for word, (shown, laid, lines) in words.items() if word != made.A[0] and shown and not any(box[0] - 9 < x < box[2] + 9 and box[1] - 9 < y < box[3] + 9 for x, y in laid + lines)]
 
 
 def one(job):
@@ -267,10 +290,10 @@ def one(job):
         elif nested:
             for _ in range(8):
                 # with most matrices the name is seen nowhere
-                seen = nested_file(rng, folder / "in.pdf")
-                if seen:
+                words = nested_file(rng, folder / "in.pdf")
+                if words[made.A[0]][0]:
                     break
-            way, covered = nested_way(rng, seen)
+            way, covered, stay = nested_way(rng, words)
         else:
             (folder / "in.pdf").write_bytes(damage(pathlib.Path(seed_path).read_bytes(), rng))
         out = folder / "out.pdf"
@@ -299,6 +322,8 @@ def one(job):
                 trouble = "the value is still there"
             if nested and covered and status == 0 and made.A[0].lower().encode() in whole:
                 trouble = "the name is still there, and an area covers it"
+            if nested and status == 0 and b"went whole" not in r.stderr and any(w not in whole for w in stay):
+                trouble = f"gone far from the area, and not told: {[w.decode() for w in stay if w not in whole]}"
             again = subprocess.run([binary, "text", out, "--max-memory", "400M"], capture_output=True, timeout=LIMIT)
             if again.returncode not in (0, 6):
                 trouble = f"not read again: {again.stderr[-200:]}"

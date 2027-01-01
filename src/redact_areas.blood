@@ -3,9 +3,9 @@
 namespace pdfblood
 
 /// What is left of what the areas should have taken; none when they are bare. `marks` are boxes that redact drew itself. With `moved` lines were set
-/// anew, so that words which stay can stand there. `window` is what is seen of the content: the page, or with `nested` the cell of a pattern.
+/// anew, so that words which stay can stand there. `window` is what is seen of the content: the page, or the cell of a pattern.
 @inline(never)
-pub fn left_in_areas(mut doc: Document, mut store: FontStore, page: PageContent, areas: Vec<Box4>, marks: Vec<Box4>, moved: bool, window: Box4, nested: bool, depth: u64) -> Option<str> {
+pub fn left_in_areas(mut doc: Document, mut store: FontStore, page: PageContent, areas: Vec<Box4>, marks: Vec<Box4>, moved: bool, window: Box4, depth: u64) -> Option<str> {
     if areas.len() == 0 {
         return .None
     }
@@ -51,7 +51,7 @@ pub fn left_in_areas(mut doc: Document, mut store: FontStore, page: PageContent,
             return .Some("pixels")
         }
     }
-    let painted = painted_in(page, areas, window)
+    let painted = painted_in(page, areas, window, 0.0)
     for k in 0..page.asides.len() {
         let one = page.asides[k]
         let (inside, cell, many) = (areas.clone(), window, false)
@@ -61,7 +61,7 @@ pub fn left_in_areas(mut doc: Document, mut store: FontStore, page: PageContent,
             }
             let own = doc.get(one.object, "Matrix")
             let tile = TileSteps.of(mut doc, one.object, (doc.matrix(own) ?? Matrix.identity()).then(one.matrix), g)
-            if tile.shown_in(window) > (if nested { MOST_INNER_TILES } else { MOST_TILES }) {
+            if tile.shown_in(window) > MOST_TILES {
                 // it was not cut: `has_letters_on_tiles` tells what it has
                 continue
             }
@@ -76,7 +76,7 @@ pub fn left_in_areas(mut doc: Document, mut store: FontStore, page: PageContent,
         if s.page.failed is .Some(_) || s.page.limit || many && says_something(s.page) {
             return .Some("it is too much to look into")
         }
-        if left_in_areas(mut doc, mut store, s.page, inside, [], moved, cell, nested || one.pattern, depth + 1) is .Some(what) {
+        if left_in_areas(mut doc, mut store, s.page, inside, [], moved, cell, depth + 1) is .Some(what) {
             return .Some(if one.pattern { "$what of a pattern" } else { "$what of a mask" })
         }
     }
@@ -86,9 +86,10 @@ pub fn left_in_areas(mut doc: Document, mut store: FontStore, page: PageContent,
 // What a pattern shows under an area is found here by a way of its own, and not by that of `areas_in_cell`, by which it was taken out: from what is painted with
 // the pattern on the page, and from there to the tiles that lie under it.
 
-/// The parts of the areas on which something is painted with each of the patterns of a page, in the order of `asides`.
+/// The parts of the areas on which something is painted with each of the patterns of a page, in the order of `asides`. With `more`
+/// what is painted counts as so much larger.
 @inline(never)
-priv fn painted_in(page: PageContent, areas: Vec<Box4>, window: Box4) -> Vec<Vec<Box4>> {
+priv fn painted_in(page: PageContent, areas: Vec<Box4>, window: Box4, more: f64) -> Vec<Vec<Box4>> {
     let out: Vec<Vec<Box4>> = []
     for _ in page.asides {
         out.push([])
@@ -109,12 +110,13 @@ priv fn painted_in(page: PageContent, areas: Vec<Box4>, window: Box4) -> Vec<Vec
         around = union_of(around, b)
     }
     for one in page.brushed {
-        if !overlaps(one.box, around) {
+        let box = grown_box(one.box, more)
+        if !overlaps(box, around) {
             continue
         }
         let k = one.aside.to_u64() - 1
         for a in seen {
-            let b = common_box(one.box, a)
+            let b = common_box(box, a)
             if !(b.x1 > b.x0 && b.y1 > b.y0) || k >= out.len() {
                 continue
             }
@@ -161,9 +163,9 @@ priv fn TileSteps.of(mut doc: Document, object: u32, place: Matrix, g: PageGeome
     TileSteps { cell, along: Point { x: wide * place.a, y: 0.0 - wide * place.b }, up: Point { x: high * place.c, y: 0.0 - high * place.d } }
 }
 
-/// How many tiles can reach into a box, or more.
+/// How many tiles can reach into a box, or more; one that only touches it does not.
 priv fn TileSteps.shown_in(t: TileSteps, window: Box4) -> f64 {
-    let (a, b) = t.steps_into(window) ?? return 0.0
+    let (a, b) = t.steps_into(grown_box(window, -0.01)) ?? return 0.0
     std.f64.max(std.f64.floor(a.1) - std.f64.ceil(a.0) + 1.0, 0.0) * std.f64.max(std.f64.floor(b.1) - std.f64.ceil(b.0) + 1.0, 0.0)
 }
 
@@ -217,16 +219,21 @@ priv fn TileSteps.find(t: TileSteps, parts: Vec<Box4>, mut out: Vec<Box4>) -> bo
 }
 
 /// Whether a pattern that a page still paints with has letters under an area, seen there or not: one that is shown too often to be cut keeps them, and
-/// what is painted with it beside the area shows them. `areas` and `window` as for `left_in_areas`.
+/// what is painted with it beside the area shows them. `areas` and `window` as for `left_in_areas`; `gave_up` says
+/// that a pattern of the page was not cut.
 @inline(never)
-pub fn has_letters_on_tiles(mut doc: Document, mut store: FontStore, page: PageContent, areas: Vec<Box4>, window: Box4, tiled: bool, depth: u64) -> bool {
+pub fn has_letters_on_tiles(mut doc: Document, mut store: FontStore, page: PageContent, areas: Vec<Box4>, window: Box4, gave_up: bool, tiled: bool, depth: u64) -> bool {
     if depth > MOST_NESTED || !doc.spend(1000 + areas.len() * page.chars.len() / 8) {
         return true
     }
     if tiled && text_in_boxes(page, areas).trim().len() > 0 {
         return true
     }
-    for one in page.asides {
+    // in another pattern only those places count that are painted with one, as where it was cut, unless one was not cut. One with which nothing is
+    // painted any more can have lost that to the area
+    let near: Vec<Vec<Box4>> = if tiled && !gave_up { painted_in(page, areas, window, PAINT_REACH) } else { [] }
+    for k in 0..page.asides.len() {
+        let one = page.asides[k]
         let (inside, cell, many) = (areas.clone(), window, false)
         if one.pattern {
             let seen: Vec<Box4> = []
@@ -240,6 +247,9 @@ pub fn has_letters_on_tiles(mut doc: Document, mut store: FontStore, page: PageC
             let tile = TileSteps.of(mut doc, one.object, (doc.matrix(own) ?? Matrix.identity()).then(one.matrix), page.geometry)
             cell = tile.cell
             inside = []
+            if tiled && !gave_up && page.is_painted_with(k) {
+                seen = near[k].clone()
+            }
             many = !tile.find(seen, mut inside)
         }
         if inside.len() == 0 && !many {
@@ -250,7 +260,17 @@ pub fn has_letters_on_tiles(mut doc: Document, mut store: FontStore, page: PageC
             // every place of the first tile lies under an area then, as far as anybody knows
             inside = [cell]
         }
-        if has_letters_on_tiles(mut doc, mut store, s.page, inside, cell, tiled || one.pattern, depth + 1) {
+        if has_letters_on_tiles(mut doc, mut store, s.page, inside, cell, gave_up, tiled || one.pattern, depth + 1) {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether something is painted with a pattern, by its place in `asides`.
+priv fn PageContent.is_painted_with(page: PageContent, k: u64) -> bool {
+    for one in page.brushed {
+        if one.aside.to_u64() == k + 1 {
             return true
         }
     }
