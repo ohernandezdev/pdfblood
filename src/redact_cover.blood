@@ -48,6 +48,8 @@ pub struct PageCover {
     letters: u64 = 0
     pictures: bool = false
     outlines: bool = false
+    /// A menu lies under it, or a field whose value nothing draws.
+    fields: bool = false
     unmarked: bool = false
     /// It is a picture that fills most of the page: programs that recognise scans put their text under it.
     scan: bool = false
@@ -73,6 +75,8 @@ pub struct SceneCounts {
 pub struct PaintedSoFar {
     letters: Vec<Box4> = []
     pictures: Vec<Box4> = []
+    /// Menus, and fields whose value nothing draws: what they say is not on the page.
+    fields: Vec<Box4> = []
     /// Outlines that are more than a box or a line.
     outlines: Vec<Box4> = []
     /// What was painted before each of these.
@@ -823,8 +827,13 @@ pub fn Redactor.find_covers(mut r: Redactor, mut doc: Document, page: PageConten
 @inline(never)
 priv fn Redactor.hides_any(mut r: Redactor, box: Box4, order: SceneCounts) -> bool {
     let n = std.num.min(order.letters.to_u64(), r.so_far.letters.len())
-    if !r.covering.take(n + r.so_far.pictures.len() + r.so_far.outlines.len()) {
+    if !r.covering.take(n + r.so_far.pictures.len() + r.so_far.outlines.len() + r.so_far.fields.len()) {
         return false
+    }
+    for b in r.so_far.fields {
+        if overlaps(b, box) {
+            return true
+        }
     }
     for i in 0..n {
         let c = r.so_far.letters[i]
@@ -894,7 +903,10 @@ pub fn Redactor.add_cover(mut r: Redactor, page: PageContent, move parts: Vec<Dr
         all = union_of(all, b)
     }
     let cover = PageCover { page: r.page, boxes: boxes.clone(), around: all, after: order.letters, over: order.shapes, drawn: order.pictures, time: order.time, since, clip, gaps }
-    let steps: u64 = r.so_far.pictures.len() + r.so_far.outlines.len()
+    let steps: u64 = r.so_far.pictures.len() + r.so_far.outlines.len() + r.so_far.fields.len()
+    for b in r.so_far.fields {
+        cover.fields = cover.fields || cover.share_of(b) >= HIDDEN_SHARE
+    }
     for i in 0..std.num.min(order.letters.to_u64(), r.so_far.letters.len()) {
         if overlaps(cover.around, r.so_far.letters[i]) {
             steps += boxes.len()
@@ -914,7 +926,7 @@ pub fn Redactor.add_cover(mut r: Redactor, page: PageContent, move parts: Vec<Dr
         }
     }
     let _ = r.covering.take(steps)
-    if cover.letters > 0 || cover.pictures || cover.outlines {
+    if cover.letters > 0 || cover.pictures || cover.outlines || cover.fields {
         r.covers.push(cover)
     }
 }
@@ -1226,6 +1238,16 @@ pub fn Scene.hidden_holes(s: Scene, visit: u32, op: u32, m: Matrix, mut work: Co
 pub fn is_under_cover(covers: Vec<PageCover>, page: u64, before: u32, box: Box4) -> bool {
     for c in covers {
         if c.page == page && c.after > before && c.share_of(box) >= HIDDEN_SHARE {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether a cover that was laid over a menu, or a field whose value nothing draws, hides this one. `before` is how much was painted before it.
+pub fn is_field_under_cover(covers: Vec<PageCover>, page: u64, before: u32, box: Box4) -> bool {
+    for c in covers {
+        if c.fields && c.page == page && c.after >= before && c.share_of(box) >= HIDDEN_SHARE {
             return true
         }
     }

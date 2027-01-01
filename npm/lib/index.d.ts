@@ -738,7 +738,7 @@ export interface Look {
   why: 'alone' | 'middle' | 'initial' | 'surname' | 'near' | 'ending' | 'title' | 'halves' | 'part' | 'second' | 'date' | 'still' | 'cut_name' | 'net' | 'columns' |
     'guessed' | 'line' | 'amount' | 'form' | 'further' | 'spelling' | 'words' | 'longer_words' | 'names_of_parts' | 'drawing' | 'missing' | 'few_found' | 'heading' |
     'other_parts' | 'beyond_rules' | 'no_finds' | 'finds' | 'search' | 'no_letter' | 'no_cover' | 'file' | 'unlocked' | 'file_name' | 'other' | 'cut' | 'cut_amount' |
-    'letters_unknown' | 'signs_unknown' | 'unread' | 'limit' | 'picture' | 'picture_kept' | 'picture_unseen' | 'shapes' | 'thin_text' | 'covered' | 'covered_picture' |
+    'letters_unknown' | 'signs_unknown' | 'unread' | 'limit' | 'picture' | 'picture_kept' | 'picture_unseen' | 'shapes' | 'thin_text' | 'covered' | 'covered_picture' | 'field_emptied' | 'field_part' | 'field_grazed' | 'field_beyond' |
     'partly_hidden' | 'mixture' | 'ground_colour' | 'paper_colour' | 'pattern' | 'proposed' | 'addresses' | 'width' | 'repeated' | 'same_page' |
     TagQuestion | TagDoubt | 'unused' | 'wrong' | 'untagged' | 'headings' | 'reading' | 'descriptions' | 'kept' | 'decoration' | 'told_language'
   /** With an `error` the file needs a review; a `warning` is good to know. */

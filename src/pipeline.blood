@@ -133,8 +133,74 @@ pub fn read_input(input: Input, named: bool, mut data: std.bytes.Bytes) -> Optio
     outcome
 }
 
+/// Whether a command asks nothing of the insides of pictures, so that a large file is read without them.
+priv fn passes_pictures(o: Options) -> bool {
+    if std.os.target() is .Wasm {
+        return false
+    }
+    let c = o.command
+    c == COMMAND_TEXT || c == COMMAND_WORDS || c == COMMAND_TABLES || c == COMMAND_CHARS || c == COMMAND_MARKDOWN || c == COMMAND_INFO || c == COMMAND_LINKS || c == COMMAND_INSPECT && !o.look
+}
+
+/// Runs the command over a large file read without its pictures, and over all of it when something of them was needed after all:
+/// what is written already is not written again. None when it is not to be read so. The empty `doc` has the bytes of the whole file
+/// afterwards when it needs more than its share of memory.
+priv fn run_partly(input: Input, o: Options, password: Option<Vec<u8>>, job: Job, mut doc: Document, emit: (move Chunk) -> bool) -> Option<FileResult> needs { std.sys.Fs, std.sys.Stdio } {
+    if !passes_pictures(o) {
+        return .None
+    }
+    let .Some(bytes) = read_sparsely(input, SparseWay.to_read()) else { return .None }
+    let SparseBytes { data, gaps, far, changed } = move bytes
+    if changed {
+        return .Some(refuse(job, o, file_changed(), emit))
+    }
+    doc.gaps = gaps
+    let written: u64 = 0
+    let result = run_opened(mut doc, move data, o, copy_password(password), job) { move chunk =>
+        written += 1
+        emit(move chunk)
+    }
+    let .Some(far) = far else { return .Some(result) }
+    if !result.again {
+        return .Some(result)
+    }
+    let missed = doc.wants_whole()
+    doc = Document.empty()
+    .Some(run_wholly(input, o, password, job, far, missed, written, mut doc, emit))
+}
+
+/// Goes on with a file read without its pictures of which `written` chunks are out, now with all of it. What was not `missed` but had too
+/// little memory is only read: whoever has more of that runs it.
+priv fn run_wholly(input: Input, o: Options, password: Option<Vec<u8>>, job: Job, far: FarFile, missed: bool, written: u64, mut doc: Document, emit: (move Chunk) -> bool) -> FileResult needs { std.sys.Fs, std.sys.Stdio } {
+    let read = std.bytes.Bytes.new()
+    let trouble = read_input(input, job.named, mut read)
+    if trouble is .None && written > 0 && !far.is_same() {
+        trouble = .Some(file_changed())
+    }
+    if trouble is .Some(e) {
+        let last = cut_short(job, o, written > 0, e)
+        last.last = true
+        let _ = emit(move last)
+        return FileResult { status: exit_status(e.code), produced: written > 1 }
+    }
+    let whole = std.bytes.Bytes.into_vec(move read)
+    if !missed {
+        doc.data = whole
+        return FileResult { status: 0, produced: false, again: true }
+    }
+    let made: u64 = 0
+    run_opened(mut doc, move whole, o, password, job) { move chunk =>
+        made += 1
+        if made > written { emit(move chunk) } else { true }
+    }
+}
+
 /// Reads one input and runs the command over it. `size` gets its size, which for standard input is not known before.
 priv fn run_input(input: Input, o: Options, password: Option<Vec<u8>>, job: Job, size: std.sync.Atomic<u64>, emit: (move Chunk) -> bool) -> FileResult needs { Processes, std.sys.Fs, std.sys.Stdio } {
+    let doc = Document.empty()
+    if run_partly(input, o, copy_password(password), job, mut doc, emit) is .Some(result) {
+        return result
+    }
     let data = std.bytes.Bytes.new()
     if read_input(input, job.named, mut data) is .Some(e) {
         return refuse(job, o, PdfError.new(e.code, e.message), emit)
@@ -314,6 +380,25 @@ priv fn work_on(inputs: Inputs, i: u64, o: Options, password: Option<Vec<u8>>, w
     if !go {
         return lost
     }
+    let job = job_of(inputs, i)
+    job.sharing = workers
+    let doc = Document.empty()
+    let partly = run_partly(input, o, copy_password(password), job, mut doc) { move chunk => gate.deliver(i, chan, held, move chunk) }
+    if partly is .Some(result) {
+        if result.again {
+            // the bytes stay counted until the writer is done with them
+            let whole = std.mem.replace(mut doc.data, [])
+            if whole.len() > bytes {
+                gate.files.fetch_add(whole.len() - bytes, .SeqCst)
+            } else {
+                gate.files.fetch_sub(bytes - whole.len(), .SeqCst)
+            }
+            let _ = chan.send(Chunk { file: .Some(move whole), ..Chunk.new() })
+        } else {
+            gate.files.fetch_sub(bytes, .SeqCst)
+        }
+        return result
+    }
     let data = std.bytes.Bytes.new()
     let trouble = read_input(input, inputs.named, mut data)
     // it may have grown since it was asked for its size
@@ -325,9 +410,6 @@ priv fn work_on(inputs: Inputs, i: u64, o: Options, password: Option<Vec<u8>>, w
     if trouble is .Some(e) {
         result = refuse(job_of(inputs, i), o, PdfError.new(e.code, e.message)) { move chunk => gate.deliver(i, chan, held, move chunk) }
     } else {
-        let job = job_of(inputs, i)
-        job.sharing = workers
-        let doc = Document.empty()
         result = run_opened(mut doc, std.bytes.Bytes.into_vec(move data), o, copy_password(password), job) { move chunk => gate.deliver(i, chan, held, move chunk) }
         if result.again {
             // the bytes stay counted until the writer is done with them

@@ -16,14 +16,16 @@ pub struct FieldEdges {
     places: Map<i64, u32> = []
 }
 
-/// The places of characters in the strings that show them, and which other lines have a field begin there.
+/// The places of characters in the strings that show them, and which other lines have a field begin there. In a file that redact wrote (`apart`) a string that
+/// begins with blanks is what is left behind a text that went: where it goes on is as far as the mark is wide, and no column.
 @inline(never)
-pub fn field_edges(page: PageContent, mut within: Vec<u64>) -> FieldEdges {
+pub fn field_edges(page: PageContent, apart: bool, mut within: Vec<u64>) -> FieldEdges {
     let out = FieldEdges {}
     within = Vec.with_capacity(page.chars.len())
     let show: u32 = 0xffffffff
     let count: u64 = 0
     let blanks: u64 = 0
+    let any = false
     // two blanks behind the end of a sentence begin no field
     let sentence = false
     let report = false
@@ -33,6 +35,7 @@ pub fn field_edges(page: PageContent, mut within: Vec<u64>) -> FieldEdges {
             show = own
             report = is_report_line(page, i, own)
             sentence = false
+            any = false
             // lines of one report begin at one place
             count = std.f64.round(std.f64.max(page.chars[i].x0, 0.0) * 2.0).to_u64() << 32
             blanks = 0
@@ -42,7 +45,7 @@ pub fn field_edges(page: PageContent, mut within: Vec<u64>) -> FieldEdges {
             blanks += 1
         } else {
             // dots that lead to something are no fields
-            if blanks >= 2 && !sentence && !is_only_sign(char_text(page, i)) {
+            if blanks >= 2 && !sentence && !is_only_sign(char_text(page, i)) && (any || !apart) {
                 if report {
                     let list = out.counts.remove(count) ?? []
                     if list.len() < 32 {
@@ -54,6 +57,7 @@ pub fn field_edges(page: PageContent, mut within: Vec<u64>) -> FieldEdges {
                 out.places.insert(x, (out.places.lookup(x) ?? 0) + 1)
             }
             blanks = 0
+            any = true
             sentence = is_sentence_end(char_text(page, i))
         }
         count += 1
@@ -218,7 +222,7 @@ pub fn Wanted.each_piece(w: Wanted, page: PageContent, order: Vec<u32>, l: TextL
                 continue
             }
             if !edged {
-                fields = field_edges(page, mut within)
+                fields = field_edges(page, w.apart, mut within)
                 edged = true
             }
             let first = l.owners[i].to_u64()

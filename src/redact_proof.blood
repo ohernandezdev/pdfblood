@@ -1023,6 +1023,25 @@ priv fn ProofResult.note_page_spots(mut out: ProofResult, texts: ProofTexts, pag
     }
 }
 
+/// Whether a mark stands below the end of a text on page `next - 1`, or above its beginning on the next one.
+@inline(never)
+priv fn is_mark_between(marked: Vec<PageArea>, next: u64, a: PageEnds, first: [u32], b: PageEnds, second: [u32]) -> bool {
+    if first.len() == 0 || second.len() == 0 {
+        return false
+    }
+    let (p, q) = (first[first.len() - 1].to_u64(), second[0].to_u64())
+    if p >= a.boxes.len() || q >= b.boxes.len() {
+        return false
+    }
+    for m in marked {
+        let y = (m.box.y0 + m.box.y1) * 0.5
+        if m.page + 1 == next && y > a.boxes[p].y1 || m.page == next && y < b.boxes[q].y0 {
+            return true
+        }
+    }
+    false
+}
+
 /// Searches a finished file; its bytes come back in `data`. `bare` are boxes in which nothing may stand, `marked` those of marks.
 pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageArea>, marked: Vec<PageArea>, covered: bool) -> ProofResult fails { PdfError } {
     let out = ProofResult {}
@@ -1088,7 +1107,23 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
         }
         let old = std.mem.replace(mut ends, new)
         let over = false
-        texts.whole.over_pages(old, ends) { _which, _first, _second => over = true }
+        // where a whole text went between the two halves they did not follow each other before: a person looks
+        let parted: Vec<u32> = []
+        texts.whole.over_pages(old, ends) { which, first, second =>
+            if is_mark_between(marked, i, old, first, ends, second) {
+                let t = texts.whole.texts[which]
+                parted.push(if t.form_of > 0 { t.form_of - 1 } else { which }.to_u32())
+            } else {
+                over = true
+            }
+        }
+        for source in parted {
+            if !(for d in out.doubts { if d.0 == DOUBT_HALVES && d.1 == source && d.2 == i + 1 { break true } } else { false }) {
+                out.doubts.push((DOUBT_HALVES, source, i + 1))
+                out.halves += 1
+                out.halves_on.push(i + 1)
+            }
+        }
         if over {
             out.found.push("pages $i and ${i + 1}, over the end of the page")
         }

@@ -18,7 +18,7 @@ from ._messages import Message, NeedsReviewError, OutputExistsError, PartialWarn
 from ._program import find_program
 from ._types import BytesByKind, Char, Compressed, CompressedData, CompressedFile, Doubt, DraftData, DraftFile, Field, FieldPlace, Finding, Form, ImageData, ImageFile, ImagePlace, Info, Inspection, LargeImage, LessDetail, Link, Links, Look, OcrArea, PageInfo, PageInspection, PartData, PartFile, PersonalData, Problem, RedactedData, RedactedFile, Redaction, Refusal, Table, TableSettings, TaggedData, TaggedDraftData, TaggedDraftFile, TaggedFile, Tagging, Unexplained, Word
 
-__version__ = "0.7.0"
+__version__ = "0.7.1"
 
 __all__ = [
     "PDF",

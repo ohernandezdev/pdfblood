@@ -536,6 +536,21 @@ priv fn TextLetters.label_number(l: TextLetters, i: u64, labels: Map<u64, u8>) -
     n
 }
 
+/// Whether a line begins at `i` and the one before it begins with a surname and a comma as well: `Wendmark, Emil 7260042 Salem` and `Soren, Irene 3011492 Boston` are two
+/// rows of a register, and Salem is no first name of a Soren.
+priv fn TextLetters.follows_a_like_row(l: TextLetters, i: u64) -> bool {
+    if i == 0 || l.signs_at(i) & SIGN_LINE == 0 {
+        return false
+    }
+    let a = i - 1
+    while a > 0 && l.signs_at(a) & SIGN_LINE == 0 {
+        a -= 1
+    }
+    let e = l.word_end(a)
+    let begins = l.is_large_at(a) && !is_figure(l.codes[a]) && l.codes[a] != 0
+    begins && e < i && l.signs_at(e) & SIGN_COMMA != 0 && l.is_large_at(e) && !is_figure(l.codes[e]) && l.codes[e] != 0
+}
+
 /// Whether a surname at `i` has a first name of its own before it, and the first name that ends at `to` a surname behind it: `Adam Smith, John Roe` has
 /// no John Smith.
 @inline(never)
@@ -597,7 +612,9 @@ priv fn TextLetters.counts_a_line(l: TextLetters, b: u64) -> bool {
 @inline(never)
 pub fn Wanted.each_name(w: Wanted, l: TextLetters, each: (u8, u64, u64, u64) -> ()) {
     w.each_named(l) { kind, who, from, to =>
-        if !w.people[who].unsure {
+        if (kind == NAME_TAKEN || kind == NAME_WAITS) && w.are_two_rows(l, from, to) {
+            each(DOUBT_NEAR, who, from, to)
+        } else if !w.people[who].unsure {
             each(kind, who, from, to)
         } else if kind == NAME_TAKEN {
             each(DOUBT_LINE, who, from, to)
@@ -795,6 +812,9 @@ priv fn Wanted.parts_people(w: Wanted, p: Person, l: TextLetters, i: u64, b: u64
     if a == 0 || l.codes[a - 1] == 0 || is_figure(l.codes[a - 1]) || l.signs_at(a) & (SIGN_COMMA | SIGN_COLON | SIGN_QUOTE | SIGN_ELSE | SIGN_HYPHEN | SIGN_WIDE | SIGN_LINE | SIGN_PIECE | SIGN_COLUMN) != 0 && l.signs_at(a) & SIGN_TURN == 0 {
         return COMMA_OF_HER
     }
+    if l.follows_a_like_row(a) {
+        return COMMA_OF_HER
+    }
     let c = l.whole_before(a)
     if !l.is_large_at(c) || l.word_in(c, a, SURNAME_TITLES) || l.word_in(c, a, PERSON_TITLES) {
         return COMMA_OF_HER
@@ -826,6 +846,111 @@ pub fn Wanted.is_end_of_other(w: Wanted, l: TextLetters, i: u64, index: u32) -> 
         return l.has_at(i, p.last) && w.is_half_of_other(p, l, i, i + p.last.len())
     }
     l.is_second_half(i)
+}
+
+/// Whether a name that would go over the end of a line is made of two people below each other: `Juan García` and `María López` in a register are no García, María.
+/// Then each line, or its cell, has nothing but words that can be names, and the half of the name in it belongs to one of them. In `Otto Lee, Karen` and `Vexmoor, Anna
+/// Hill` it does not: a whole name stands before the comma, and a list of people is wrapped.
+@inline(never)
+pub fn Wanted.are_two_rows(w: Wanted, l: TextLetters, from: u64, to: u64) -> bool {
+    let turn = from
+    for k in from + 1..to {
+        if l.signs_at(k) & SIGN_LINE != 0 {
+            turn = k
+            break
+        }
+    }
+    if turn == from {
+        return false
+    }
+    let ends = SIGN_LINE | SIGN_WIDE | SIGN_PIECE | SIGN_COLUMN | SIGN_COLON
+    let n = l.codes.len()
+    // the words before it, back to the beginning of the line, and those behind it; and where the first of these signs parts them
+    let before: Vec<(u64, u64)> = []
+    let (a, group, far) = (from, 0u64, false)
+    while a > 0 && l.signs_at(a) & ends == 0 && l.codes[a - 1] != 0 && !is_figure(l.codes[a - 1]) {
+        far = far || a < from && l.is_parted_word(a)
+        let e = a
+        a = l.word_before(a)
+        if before.len() > 7 || !w.can_be_name(l, a) {
+            return false
+        }
+        if !l.word_in(a, e, PERSON_TITLES) {
+            before.push((a, e))
+            group += if far { 0 } else { 1 }
+        }
+    }
+    let behind: Vec<(u64, u64)> = []
+    let (e, next, beyond) = (to, 0u64, false)
+    while e < n && l.signs_at(e) & ends == 0 && l.codes[e] != 0 && !is_figure(l.codes[e]) {
+        beyond = beyond || e > to && l.is_parted_word(e)
+        if behind.len() > 7 || !w.can_be_name(l, e) {
+            return false
+        }
+        let b = l.word_end(e)
+        if !l.word_in(e, b, PERSON_ENDINGS) {
+            behind.push((e, b))
+            next += if beyond { 0 } else { 1 }
+        }
+        e = b
+    }
+    if before.len() == 0 || behind.len() == 0 {
+        return false
+    }
+    let (first, last) = (l.is_parted_word(from), l.is_parted_word(to))
+    if first && (!l.is_parted_lightly(from) || group > 1 && !(for one in before.view_of()[..group] { if !l.is_known_word(one.0, true) || l.is_known_word(one.0, false) { break false } } else { true })) {
+        // `Otto Lee, Karen`, but `Hartley, Marta` and `García López, Marta` are people with the surname first
+        return false
+    }
+    if last && (!l.is_parted_lightly(to) || beyond || next > 1 && !(for one in behind { if one.1 - one.0 > 1 && !l.is_known_word(one.0, false) { break false } } else { true })) {
+        // `Vexmoor, Anna Hill`, but `Lindholm, Rita`
+        return false
+    }
+    // `Ana Karen` and `Vexmoor Ruiz` read on as one person with two first names and two surnames
+    let given = before[0].1 - before[0].0 == 1 || l.is_known_word(before[0].0, false)
+    let surname = behind[0].1 - behind[0].0 == 1 || !l.is_known_word(behind[0].0, false)
+    first || last || !given || !surname || w.begins_with_surname(l, from, turn)
+}
+
+/// Whether more than a blank parts a word from the one before it: a comma, a stroke, a bracket, or two blanks.
+priv fn TextLetters.is_parted_word(l: TextLetters, i: u64) -> bool {
+    i > 0 && (l.signs_at(i) & (SIGN_COMMA | SIGN_ELSE | SIGN_QUOTE | SIGN_AND) != 0 || l.owners[i].to_u64() > l.owners[i - 1].to_u64() + 2 && l.signs_at(i) & (SIGN_STOP | SIGN_HYPHEN) == 0)
+}
+
+/// Whether that is a comma or two blanks, as between a surname and a first name, and no semicolon, stroke or bracket.
+priv fn TextLetters.is_parted_lightly(l: TextLetters, i: u64) -> bool {
+    l.signs_at(i) & (SIGN_ELSE | SIGN_QUOTE | SIGN_AND) == 0 && !l.semis.contains(i.to_u32())
+}
+
+/// Whether the letters from `from` to `to` are the surname of somebody of the list.
+@inline(never)
+priv fn Wanted.begins_with_surname(w: Wanted, l: TextLetters, from: u64, to: u64) -> bool {
+    for p in w.people {
+        if p.last.len() == to - from && l.has_at(from, p.last) {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether a word with a capital is a name of a census, or no word of the language; or an initial.
+priv fn Wanted.can_be_name(w: Wanted, l: TextLetters, i: u64) -> bool {
+    let e = l.word_end(i)
+    if l.codes[i] >= 0x530 {
+        // scripts without capitals do not say so
+        return false
+    }
+    if !l.is_large_at(i) {
+        return l.word_in(i, e, PARTICLES)
+    }
+    if e - i < 2 || l.is_known_word(i, false) || l.is_known_word(i, true) || w.lexicon.len() == 0 {
+        return true
+    }
+    let word: Vec<u8> = []
+    for k in i..e {
+        word.push(if l.codes[k] < 128 { l.codes[k].to_u8() } else { 63 })
+    }
+    !is_word_of_ours(std.text.from_utf8_lossy(word.view_of()), w.lexicon[0])
 }
 
 /// Whether a surname is joined by a hyphen or a dash to a word with a capital before it.

@@ -173,7 +173,7 @@ SOURCES = [
     ("src/images_space.blood", "images *"),
     ("src/lock_aes.blood src/anew_run.blood", "lock *"),
     ("src/content.blood src/layout.blood src/text.blood src/said.blood src/emphasis.blood", "reading *"),
-    ("src/output.blood", "edit *"),
+    ("src/output.blood src/edit_read.blood", "edit *"),
     ("src/inputs.blood", "cli *"),
     # an invoice from HTML has its account looked at by the same rules
     ("src/pii_rules.blood", "pii rules redact html"),

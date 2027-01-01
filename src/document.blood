@@ -261,6 +261,10 @@ pub fn Document.spend(mut doc: Document, work: u64) -> bool {
 /// stream would read a file without any over and over.
 priv fn Document.find_endstream(mut doc: Document, from: u64) -> u64 {
     let size = doc.data.len()
+    if doc.gaps.len() > 0 {
+        doc.gap_hits += 1
+        return size
+    }
     if !doc.ends_known {
         doc.ends_known = true
         loop (i: u64 = 0) {
@@ -486,7 +490,12 @@ priv fn Document.load_at(mut doc: Document, num: u64, offset: u64) -> Option<u32
         doc.state[num] = LOAD_BROKEN
         return .Some(0)
     }
-    let .Some(found) = parse_indirect(doc.data.view_of(), offset, mut doc.objs) else { return .None }
+    let .Some(found) = parse_indirect(doc.data.view_of(), offset, mut doc.objs) else {
+        doc.looked_around()
+        return .None
+    }
+    // the word behind the object was looked at too
+    doc.looked_at(offset, found.stream_start ?? found.end + 16)
     let _ = doc.spend(found.end - offset)
     if found.num != num {
         let other = found.num
@@ -589,6 +598,9 @@ priv fn Document.stream_length(mut doc: Document, dict: u32, start: u64) -> (u64
         .Some(n) => .Some(if n < 0 { 0 } else if n.to_u64() > available { available } else { n.to_u64() })
         .None => .None
     }
+    if clamped is .Some(n) {
+        doc.looked_at(start + n, start + n + 80)
+    }
     let by_keyword = doc.scanned && doc.security is .None
     if !by_keyword {
         if clamped is .Some(n) {
@@ -607,6 +619,7 @@ priv fn Document.stream_length(mut doc: Document, dict: u32, start: u64) -> (u64
         while end > start && is_space(doc.data[end - 1]) {
             end -= 1
         }
+        doc.looked_at(if end > start + 9 { end - 9 } else { start }, start + n)
         if end < start + 9 || !same_bytes(doc.data.view_of()[end - 9..end], "endstream") {
             return (n, false)
         }
@@ -712,12 +725,37 @@ priv fn Document.load_packed(mut doc: Document, num: u64, stream_num: u64, index
 
 /// Whether bytes of this part of the file were not read.
 pub fn is_missing(gaps: Vec<(u64, u64)>, start: u64, len: u64) -> bool {
-    for g in gaps {
-        if g.0 < start + len && start < g.0 + g.1 {
-            return true
+    // the first that ends behind the start; they are in order
+    let low: u64 = 0
+    let high = gaps.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if gaps[mid].0 + gaps[mid].1 <= start {
+            low = mid + 1
+        } else {
+            high = mid
         }
     }
-    false
+    low < gaps.len() && gaps[low].0 < start + len
+}
+
+/// Notes it when bytes from `from` to `to` were looked at that were not read.
+priv fn Document.looked_at(mut doc: Document, from: u64, to: u64) {
+    if doc.gaps.len() > 0 && to > from && is_missing(doc.gaps, from, to - from) {
+        doc.gap_hits += 1
+    }
+}
+
+/// The same for what looks at more of the file than can be said.
+priv fn Document.looked_around(mut doc: Document) {
+    if doc.gaps.len() > 0 {
+        doc.gap_hits += 1
+    }
+}
+
+/// Whether something was needed of the parts of the file that were not read, so it has to be read again whole.
+pub fn Document.wants_whole(doc: Document) -> bool {
+    doc.gaps.len() > 0 && (doc.gap_hits > 0 || doc.scanned)
 }
 
 /// The encoded bytes of a stream, decrypted.
@@ -1120,6 +1158,7 @@ priv fn Document.read_table(mut doc: Document, offset: u64) -> Option<u32> {
             if doc.objs.kind(dict) == .Dict {
                 trailer = .Some(dict)
             }
+            i = p.pos
             break
         }
         let first = read_number(d, i)
@@ -1169,7 +1208,11 @@ priv fn Document.read_table(mut doc: Document, offset: u64) -> Option<u32> {
             break
         }
     }
-    let .Some(dict) = trailer else { return .None }
+    doc.looked_at(offset, i + 16)
+    let .Some(dict) = trailer else {
+        doc.looked_around()
+        return .None
+    }
     for k in 0..numbers.len() {
         doc.offer_entry(numbers[k], entries[k])
     }
@@ -1188,7 +1231,11 @@ priv fn Document.read_table(mut doc: Document, offset: u64) -> Option<u32> {
 
 /// Reads a cross-reference stream section; returns its dictionary.
 priv fn Document.read_xref_stream(mut doc: Document, offset: u64) -> Option<u32> {
-    let .Some(found) = parse_indirect(doc.data.view_of(), offset, mut doc.objs) else { return .None }
+    let .Some(found) = parse_indirect(doc.data.view_of(), offset, mut doc.objs) else {
+        doc.looked_around()
+        return .None
+    }
+    doc.looked_at(offset, found.stream_start ?? found.end + 16)
     let .Some(start) = found.stream_start else { return .None }
     let dict = doc.objs.dict_of(found.value)
     if dict == 0 {
@@ -1297,6 +1344,7 @@ priv fn Document.read_sections(mut doc: Document, mut t: Trailer) -> bool {
         let d: [u8] = doc.data.view_of()
         let at = skip_space(d, next)
         let table = next < d.len() && keyword_at(d, at, "xref")
+        doc.looked_at(next, at + 8)
         let inside = next < d.len()
         let dict: Option<u32> = .None
         if table {
@@ -1432,6 +1480,12 @@ priv fn next_header(d: [u8], from: u64) -> u64 {
 /// Rebuilds object positions by reading the file line by line. With `keep`, entries already known
 /// stay.
 pub fn Document.scan(mut doc: Document, keep: bool) {
+    if doc.gaps.len() > 0 {
+        // the file is read again whole
+        doc.gap_hits += 1
+        doc.scanned = true
+        return
+    }
     let found: Vec<XEntry> = []
     let numbers: Vec<u64> = []
     let scratch = Objects.new()
@@ -1796,9 +1850,9 @@ priv fn Document.open_encryption(mut doc: Document, password: Option<Vec<u8>>) f
     doc.forget_loaded()
 }
 
-/// Whether a limit of a small share was reached, so the file has to be read again with the full limits.
+/// Whether the file has to be read again: with the full limits because one of a small share was reached, or whole.
 pub fn Document.wants_more(doc: Document) -> bool {
-    doc.limits.light && doc.limit_hits > 0
+    doc.limits.light && doc.limit_hits > 0 || doc.wants_whole()
 }
 
 /// Reads the structure of a file. `password` is `None` when none was given.

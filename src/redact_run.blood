@@ -1444,12 +1444,70 @@ priv fn RedactOutcome.tell_unsure(mut r: RedactOutcome, m: Redactor) {
     }
 }
 
+/// Says of which fields an area or a box took all, or a part, and which keep something that nobody sees on the page.
+@inline(never)
+priv fn RedactOutcome.tell_fields(mut r: RedactOutcome, m: Redactor) {
+    let emptied = m.emptied_places()
+    let n = emptied.len()
+    if n > 0 {
+        r.tell_count("warning", "", n, "field was", "fields were", " emptied, with value, default, lines and drawing and at every place of the file, as a box took a part: ${areas_text(emptied)}")
+        r.look_areas("field_emptied", emptied)
+    }
+    if m.emptied_part.len() > 0 {
+        r.tell_count("warning", "", m.emptied_part.len(), "field of several lines keeps", "fields of several lines keep", " only what is still seen of it, by whole words: ${areas_text(m.emptied_part)}")
+        r.look_areas("field_part", m.emptied_part)
+    }
+    if m.grazed.len() > 0 {
+        r.tell_count("error", code_name(.UnsupportedFeature), m.grazed.len(), "field has", "fields have", " an area on the frame that takes no letter, and more in it than is seen on the page: ${areas_text(m.grazed)}; an area over a letter of it empties it")
+        r.look_areas("field_grazed", m.grazed)
+    }
+    if m.beyond.len() > 0 {
+        r.tell_count("warning", "", m.beyond.len(), "field has", "fields have", " more in them than is seen, as letters beyond the edge or another default value, which everybody can copy: ${areas_text(m.beyond)}")
+        r.look_areas("field_beyond", m.beyond)
+    }
+}
+
+/// `page 1 at 60,218,264,242, page 2 at ...`; the first of many.
+@inline(never)
+priv fn areas_text(list: Vec<PageArea>) -> str {
+    let out: str = ""
+    for i in 0..std.num.min(list.len(), 8) {
+        let b = list[i].box
+        if i > 0 {
+            out.push(", ")
+        }
+        out.push("page ${list[i].page + 1} at ${std.f64.round(b.x0).to_i64()},${std.f64.round(b.y0).to_i64()},${std.f64.round(b.x1).to_i64()},${std.f64.round(b.y1).to_i64()}")
+    }
+    if list.len() > 8 {
+        out.push(" and ${list.len() - 8} more, which --json lists")
+    }
+    out
+}
+
+/// The same for places on pages.
+priv fn RedactOutcome.look_areas(mut r: RedactOutcome, why: str, list: Vec<PageArea>) {
+    let pages: Vec<u64> = []
+    for a in list {
+        note_page(mut pages, a.page)
+    }
+    for page in pages {
+        let boxes: Vec<Box4> = []
+        for a in list {
+            if a.page + 1 == page {
+                boxes.push(a.box)
+            }
+        }
+        r.look_at(why, page, "page", [], boxes, boxes.len())
+    }
+}
+
 /// Says what lies under something opaque, or what went from there, and where: whoever drew it over a name believes that it is gone.
 @inline(never)
 priv fn RedactOutcome.tell_covers(mut r: RedactOutcome, m: Redactor, taken: bool) {
     let letters: u64 = 0
     let under: Vec<PageCover> = []
     let over_pictures: Vec<PageCover> = []
+    let over_fields: Vec<PageCover> = []
     let proposed: Vec<PageCover> = []
     let gaps: Vec<PageCover> = []
     let scans: Vec<u64> = []
@@ -1469,6 +1527,8 @@ priv fn RedactOutcome.tell_covers(mut r: RedactOutcome, m: Redactor, taken: bool
         } else if c.pictures {
             // drawings that lie over drawings are how charts are made
             over_pictures.push(c.clone())
+        } else if c.fields {
+            over_fields.push(c.clone())
         }
         if c.gaps {
             gaps.push(c.clone())
@@ -1534,6 +1594,10 @@ priv fn RedactOutcome.tell_covers(mut r: RedactOutcome, m: Redactor, taken: bool
         r.tell("warning", "", "something opaque lies over pictures, which still have what is under it: ${places_text(over_pictures, false)}; --under-boxes takes it out")
         r.look_covers("covered_picture", over_pictures)
     }
+    if over_fields.len() > 0 {
+        r.tell("warning", "", "something opaque lies over fields, whose values and lines are still there: ${places_text(over_fields, false)}; --under-boxes takes them out")
+        r.look_covers("covered", over_fields)
+    }
     if proposed.len() > 0 {
         r.tell("warning", "", "redactions were proposed and never carried out, so what they name is still there: ${places_text(proposed, false)}; --under-boxes takes it out")
         r.look_covers("proposed", proposed)
@@ -1566,7 +1630,7 @@ priv fn places_text(list: Vec<PageCover>, counts: bool) -> str {
         }
         out = out[..out.len() - 1].clone()
         if counts {
-            out.push(if c.letters > 0 { " (${counted(c.letters, "letter", "letters")})" } else if c.pictures { " (part of a picture)" } else { " (a drawing)" })
+            out.push(if c.letters > 0 { " (${counted(c.letters, "letter", "letters")})" } else if c.pictures { " (part of a picture)" } else if c.fields { " (a field)" } else { " (a drawing)" })
         }
     }
     if single.len() > 8 {
@@ -1643,6 +1707,10 @@ priv fn RedactOutcome.tell_redaction(mut r: RedactOutcome, m: Redactor, proof: P
     if m.dense > 0 {
         r.tell_count("note", "", m.dense, "place", "places", " of a name of one or two signs ${if m.dense == 1 { "was" } else { "were" }} inside a row of such signs, where it can be a part of a longer name or word, on ${page_words(m.dense_on.view_of())}")
     }
+    if m.doubled_on.len() > 0 {
+        r.tell("error", code_name(.UnsupportedFeature), "a word of a removed text stays beside it on ${page_words(m.doubled_on.view_of())}, where words are drawn more than once and were not all told from each other: look there; --area takes it out")
+        r.look_on("still", m.doubled_on)
+    }
     if m.cut_names_on.len() > 0 {
         r.tell("error", code_name(.UnsupportedFeature), "a name on ${page_words(m.cut_names_on.view_of())} is the beginning of a longer one to remove, at the end of a line or before a gap: look whether it was cut off or is somebody else, and add it to the list as it stands there if it has to go")
         r.look_on("cut_name", m.cut_names_on)
@@ -1689,6 +1757,7 @@ priv fn RedactOutcome.tell_redaction(mut r: RedactOutcome, m: Redactor, proof: P
         r.look_at("unread", 0, "file", [], [], m.unread)
     }
     r.tell_covers(m, what.under_boxes)
+    r.tell_fields(m)
     let asked = numbers.len() > 0 || what.personal || !what.from.is_empty()
     if m.bare_on.len() > 0 && asked {
         r.tell("error", "unsupported_feature", "${bare_words(m.bare_on)}, and names and numbers in it stay: have the text recognised first, or take them out with --area")
