@@ -941,6 +941,13 @@ def main():
             spent_by[name] = time.time() - start
             check(f"filter: 150 pages, {name}", r.returncode == 0 and not r.stderr and len(data) < 4_000_000, (r.returncode, r.stderr, len(data)))
         check("filter: the time of 150 pages in shadows", spent_by["boxes"] < 4 * spent_by["none"] + 1 and spent_by["letters"] < 5, spent_by)
+        # letters keep a shadow as fine as they are on every page that has one; beyond the bound it is left out, which is told, and headings after that have theirs
+        report = "".join(f"<p>{' '.join(f'report{k * 7 % 89} {k * n % 997}' for k in range(40))}" for n in range(1, 1100))
+        start = time.time()
+        r, data, content = filtered("", f"<div style='font:13px sans-serif;filter:drop-shadow(1px 1px 2px #000)'>{report}</div><div style='break-before:page'><h1 style='filter:drop-shadow(1px 1px 2px #000)'>Last</h1></div>")
+        wide = [one[4] for one in shades(data, content)]
+        found = run(args.binary, "text", folder / "o.pdf").stdout
+        check("filter: letters in a long document", r.returncode == 0 and b"some are left out" in r.stderr and len(wide) > 30 and sum(w < 500 for w in wide) <= 1 and found.count(b"report") == 40 * 1099 and min(wide) < 300 and time.time() - start < 12, (r.returncode, r.stderr, wide, found.count(b"report"), time.time() - start))
         # work and room have a bound: shadows become coarse, and in the end are left out, which is told and is no loss of content
         r, data, content = filtered("", "<div style='position:absolute;inset:0;filter:drop-shadow(0 0 9px red) drop-shadow(1px 0 #000)'>x<p style='margin-top:900px'>y</div>" * 300)
         check("filter: many large shadows, all alike", r.returncode == 0 and not r.stderr and len(data) < 1_000_000, (r.returncode, r.stderr, len(data)))
@@ -970,10 +977,26 @@ def main():
             ("nothing that lifts it", f"<div class=f><i class=a style='{red}'></i><i style='{lime}'></i></div>", "red"), ("order of items", f"<div class=f><i class=r style='{red};order:1;margin-left:-40px'></i><i class=r style='{lime}'></i></div>", "red"),
             ("order does not count out of the flow", f"<div class=f><i class=a style='{red};order:1'></i><i class=r style='{lime}'></i></div>", "lime"), ("but for what is in an item", f"<div class=f><div style='order:1'><i class=a style='{red}'></i></div><i class=r style='{lime}'></i></div>", "red"),
             ("a table", f"<table style='border-spacing:0' class=r><caption class=a style='{red}'></caption><td style='padding:0'><i class=r style='{lime}'></i></table>", "lime"), ("items one over the other, each as a whole", f"<div class=f><div class=o><i style='{red}'></i></div><i style='{lime}'></i></div>", "lime"),
+            ("words in a layer", f"<i class=a style='{red}'></i><span class=r style='{lime}'>w</span>", "lime"), ("words in none", f"<i class=a style='{red}'></i><span style='{lime}'>w</span>", "red"), ("words before the box", f"<span class=r style='{lime}'>w</span><i class=a style='{red}'></i>", "red"),
+            ("words with z-index 1 before the box", f"<span class=r style='{lime};z-index:1'>w</span><i class=a style='{red}'></i>", "lime"), ("words below", f"<div class=r style='z-index:0'><span class=r style='{lime};z-index:-1'>w</span><span style='{red}'>w</span></div>", "red"),
+            ("words in a layer of another", f"<i class=a style='{red}'></i><b class=r>w<span class=r style='{lime}'>w</span></b>", "lime"), ("a box in words in a layer", f"<i class=a style='{red}'></i><span class=r style='z-index:1'>w<i style='{lime};display:inline-block'></i></span>", "lime"),
+            ("a box out of the flow in words with z-index 1", f"<span class=r style='{red};z-index:1'>w<i class=a style='{lime}'></i></span>", "lime"), ("a box below in them", f"<span class=r style='{lime};z-index:1'>w<i class=a style='{red};z-index:-1'></i></span>", "lime"),
+            ("a box in words with a filter", f"<div class=r style='{red};width:40px;height:40px'><span style='filter:sepia(0)'>w<i style='{lime};position:absolute;left:0;top:0'></i></span></div>", "lime"),
+            ("words with a blend mode", f"<i class=a style='{red}'></i><span style='{lime};mix-blend-mode:multiply'>w</span>", "lime"), ("words in order, when nothing covers them", f"<span class=r style='{lime}'>w</span><span style='{red}'>w</span>", "red"),
             ("will-change", f"<div style='will-change:transform;{red}'><i style='position:absolute;inset:0;z-index:-1;{lime}'></i></div>", "lime"), ("contain", f"<div style='contain:layout;{red}'><i style='position:absolute;inset:0;z-index:-1;{lime}'></i></div>", "lime"), ("neither", f"<div style='{red}'><i style='position:absolute;inset:0;z-index:-1;{lime}'></i><i></i></div>", "red"),
         ):
             seen = painted(body)
             check(f"on top: {name}", seen and seen[-1] == top, seen)
+        # a box out of the flow in an inline element: cut off by what is around that, and placed from where the element begins, also when that goes on in the next line
+        for name, body, clips in (
+            ("cut off", "<section style='overflow:hidden;width:90px'>a <span style='position:relative'>b <i style='position:absolute;left:0;top:0;width:200px;height:9px;background:#0f0'></i></span></section>", True),
+            ("in a filter", "<section style='overflow:hidden;width:90px'>a <span style='filter:sepia(0)'>b <i style='position:absolute;left:0;top:0;width:200px;height:9px;background:#0f0'></i></span></section>", True),
+            ("over two lines", "<section style='width:90px;font:20px monospace'>aaa <span style='position:relative'>bb cccccc<i style='position:absolute;left:0;top:0;width:30px;height:9px;background:#0f0'></i></span></section>", False),
+        ):
+            r, data, content = filtered("", body)
+            at = [float(x) for x in re.findall(rb"0 1 0 rg\n([\d.]+) [\d.]+ (?:200|30) 9 re", content)]
+            # one clip is that of the page
+            check(f"a box in words, {name}", r.returncode == 0 and not r.stderr and len(at) == 1 and at[0] > 50 and (content.count(b"W n") > 1) == clips, (r.stderr, at, content.count(b"W n")))
         # a heading with a gradient in its letters throws the shadow of these, and goes through a mask: also in a box with overflow, and inside of something that has both
         heading = "<h1 style='margin:0;font:bold 30px sans-serif;background:linear-gradient(90deg,red,blue);-webkit-background-clip:text;color:transparent%s'>Title</h1>"
         fade, drop, clip = "mask-image:linear-gradient(#000,transparent)", "filter:drop-shadow(0 3px 2px #0008)", "overflow:hidden"
@@ -1172,6 +1195,14 @@ def main():
                 check(f"header and footer on page {n} {extra}", len(pages) == 3 and "T<1>" in found and str(n) in found and re.search(r"20\d\d-\d\d-\d\d", " ".join(found)) and len(top) == 1 and 15 < top[0]["top"] < 30, found)
             check(f"what a header lacks {extra}", r.returncode == 6 and r.stderr.count(b"no.png") == 1 and b"in the header or footer" in r.stderr, r.stderr)
             check(f"links of a footer {extra}", run(args.binary, "links", folder / "o.pdf").stdout.count(b"example.com/a") == (0 if "--tagged" in extra else 3), extra)
+        # drawings in them: as a picture and in the HTML
+        for name, logo in (("a picture", "<img src=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9'%3E%3Cpath fill='lime' d='M0 0h9v9z'/%3E%3C/svg%3E\" width=20>"), ("an element", "<svg width=20 height=20><path fill='lime' d='M0 0h9v9z'/></svg>")):
+            (folder / "l.html").write_text(f"<div style='font-size:12px'>{logo} text</div>")
+            for extra in ([], ["--tagged"]):
+                r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", "--margin", "1in", "--header", folder / "l.html", "--footer", folder / "l.html", *extra, data=body.encode())
+                # a picture is written once and put on each page
+                count = sum(part.count(b"0 1 0 rg") + len(re.findall(rb"/\w+ Do\b", part)) for part in streams((folder / "o.pdf").read_bytes()))
+                check(f"a drawing in a header as {name} {extra}", r.returncode == 0 and not r.stderr and count >= 2, (r.returncode, r.stderr, count))
         same = folder / "h.html"
         r = run(args.binary, "from-html", "-", "-o", same, "--force", "--header", same, data=b"a")
         check("the header is not written over", r.returncode == 2 and b"H <b" in same.read_bytes(), r.stderr)

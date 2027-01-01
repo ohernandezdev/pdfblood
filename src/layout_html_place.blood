@@ -14,8 +14,9 @@ pub fn Layout.survey(mut l: Layout, s: Styles, f: u32, x: f64, y: f64) {
     }
     if frag.kind == .Inline {
         let i = l.inlines[frag.of.to_u64()]
-        if s.list[i.style.to_u64()].position != .Static {
-            l.hold(i.node | HOLDER_INLINE, Area { x, y, w: frag.w.to_f64(), h: frag.h })
+        let st = s.list[i.style.to_u64()]
+        if st.position != .Static || s.ground(st).filter_count > 0 {
+            l.hold(i.node | HOLDER_INLINE, Area { x, y, w: frag.w.to_f64(), h: frag.h }, s.texts[i.text.to_u64()].rtl)
         }
         return
     }
@@ -40,14 +41,23 @@ pub fn Layout.survey(mut l: Layout, s: Styles, f: u32, x: f64, y: f64) {
     }
 }
 
-/// An inline element can lie on several lines: its area begins at its first piece and ends at its last one.
-pub fn Layout.hold(mut l: Layout, node: u32, area: Area) {
+/// An inline element can lie on several lines: its area begins where its first piece does and ends with its last one, also when that leaves it no width.
+pub fn Layout.hold(mut l: Layout, node: u32, area: Area, rtl: bool) {
     let n = l.holders.len()
     if n > 0 && l.holders[n - 1].0 == node {
         let a = l.holders[n - 1].1
-        let x0 = std.f64.min(a.x, area.x)
+        let (left, right) = (a.x, a.x + a.w)
         let y0 = std.f64.min(a.y, area.y)
-        l.holders[n - 1].1 = Area { x: x0, y: y0, w: std.f64.max(a.x + a.w, area.x + area.w) - x0, h: std.f64.max(a.y + a.h, area.y + area.h) - y0 }
+        let down = std.f64.max(a.y + a.h, area.y + area.h)
+        let (x0, x1) = if down <= a.y + a.h + CLOSE {
+            // one more piece on the same line
+            (std.f64.min(left, area.x), std.f64.max(right, area.x + area.w))
+        } else if rtl {
+            (std.f64.min(area.x, right), right)
+        } else {
+            (left, std.f64.max(area.x + area.w, left))
+        }
+        l.holders[n - 1].1 = Area { x: x0, y: y0, w: x1 - x0, h: down - y0 }
         return
     }
     l.holders.push((node, area))
