@@ -949,6 +949,22 @@ def main():
         for depth in (2, 100, 400):
             r, data, content = filtered("", "<div style='filter:drop-shadow(1px 1px 2px #000)'>" * depth + "deep words " * 5000)
             check(f"filter: {depth} shadows, one in the other", r.returncode == 0 and len(data) < 6_000_000 and (depth > 2 or not r.stderr), (r.returncode, r.stderr, len(data)))
+        # a heading with a gradient in its letters throws the shadow of these, and goes through a mask: also in a box with overflow, and inside of something that has both
+        heading = "<h1 style='margin:0;font:bold 30px sans-serif;background:linear-gradient(90deg,red,blue);-webkit-background-clip:text;color:transparent%s'>Title</h1>"
+        fade, drop, clip = "mask-image:linear-gradient(#000,transparent)", "filter:drop-shadow(0 3px 2px #0008)", "overflow:hidden"
+        for name, body, shadow, mask in (
+            ("a shadow", heading % f";{drop}", 1, 0), ("a mask", heading % f";{fade}", 0, 1), ("both", heading % f";{drop};{fade}", 1, 1), ("a shadow on a box around it", f"<div style='{drop}'>{heading % ''}</div>", 1, 0),
+            ("a shadow and overflow", f"<div style='{drop};{clip}'>{heading % ''}</div>", 1, 0), ("overflow and a shadow in it", f"<div style='{clip}'>{heading % f';{drop}'}</div>", 1, 0), ("a mask and overflow", f"<div style='{fade};{clip}'>{heading % ''}</div>", 0, 1),
+            ("all of it", f"<div style='{drop}'><div style='{fade};{clip}'>{heading % ''}</div></div>", 1, 1), ("a sharp shadow", heading % ";filter:drop-shadow(2px 2px 0 #0f0)", 0, 0),
+        ):
+            r, data, content = filtered("width:200px", body)
+            found = shades(data, content)
+            high = [round(h) for _, _, _, h, *_ in found]
+            words = [run(args.binary, "text", folder / "o.pdf").stdout.count(b"Title")]
+            if shutil.which("pdftotext"):
+                words.append(subprocess.run(["pdftotext", folder / "o.pdf", "-"], capture_output=True).stdout.count(b"Title"))
+            # the shadow is as high as the letters with its softness, and not as the box
+            check(f"letters over a gradient under {name}", r.returncode == 0 and not r.stderr and len(found) == shadow and all(h < 45 for h in high) and b" sh" in content and set(words) == {1}, (r.returncode, r.stderr, high, words))
         # boxes of one size and one class share their mask
         layers = ",".join(f"radial-gradient(#000 {k}px,transparent)" for k in range(20, 52))
         r, data, content = filtered("", f"<style>.m{{width:90px;height:20px;background:#06c;mask-image:{layers}}}</style>" + "<div class=m>x</div>" * 400)
