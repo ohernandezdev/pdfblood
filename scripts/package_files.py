@@ -15,6 +15,7 @@ the same to the byte: no clock, user or path gets in. PROGRAMS/wasm/pdfblood.was
 the package `pdfblood` holds it with what scripts/wasm_files.py makes beside it.
 
   OUT/github     one archive for each kind, install.sh, install.ps1, registry-packages.tar, and SHA256SUMS over all of them.
+                 The program for the Mac is there a second time, as the bottle that the Homebrew formula names.
                  The tar holds everything below: .github/workflows/release.yml publishes npm and PyPI from it
   OUT/npm        pdfblood, and one package for each kind with only its program
   OUT/pypi       one wheel for each kind, and a source package that only says that there is no wheel
@@ -281,8 +282,10 @@ def github(out: pathlib.Path, kinds: List[Kind], programs: Dict[str, bytes], mod
             zip_file(out / f"{top}.zip", files, (1980, 1, 1, 0, 0, 0))
         else:
             tar_gz(out / f"{top}.tar.gz", files, time)
-        if kind.npm == "darwin-arm64":
-            bottle(out, programs[kind.npm], number, "arm64_sequoia", time)
+        # versions up to 0.8.0 have a formula without a bottle, and a release without one
+        poured = re.search(r"pdfblood-@VERSION@\.(\w+)\.bottle\.tar\.gz", (ROOT / "packaging" / "homebrew" / "pdfblood.rb").read_text(encoding="utf-8"))
+        if kind.npm == "darwin-arm64" and poured:
+            bottle(out, programs[kind.npm], number, poured[1], time)
     tar_gz(out / f"{WASM}.tar.gz", {f"{WASM}/pdfblood.wasm": (module, 0o644)} | {f"{WASM}/{name}": ((ROOT / name).read_bytes(), 0o644) for name in NOTICES}, time)
     for name in ("install.sh", "install.ps1"):
         shutil.copy(ROOT / "scripts" / name, out)
