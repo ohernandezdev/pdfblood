@@ -94,12 +94,12 @@ Time and peak memory for one PDF, with a new process each time and its start inc
 
 | | pdfblood | Chromium | WeasyPrint |
 |---|---|---|---|
-| The invoice of the README, 1 page | **6 ms**, 10 MB | 66 ms, 242 MB | 280 ms, 58 MB |
-| Report with headings, tables and lists, 21 pages | **14 ms**, 15 MB | 138 ms, 286 MB | 713 ms, 81 MB |
-| Text, 200 pages | **56 ms**, 34 MB | 398 ms, 301 MB | 3.3 s, 124 MB |
-| Ledger of 9,000 rows, 265 pages | **170 ms**, 28 MB | 3.4 s, 1,990 MB | 18.2 s, 965 MB |
+| The invoice of the README, 1 page | **7 ms**, 10 MB | 68 ms, 246 MB | 280 ms, 58 MB |
+| Report with headings, tables and lists, 21 pages | **15 ms**, 15 MB | 133 ms, 291 MB | 713 ms, 81 MB |
+| Text, 200 pages | **56 ms**, 34 MB | 397 ms, 307 MB | 3.3 s, 124 MB |
+| Ledger of 9,000 rows, 265 pages | **160 ms**, 32 MB | 3.3 s, 1,979 MB | 18.2 s, 965 MB |
 
-pdfblood at `e3afb929` and the headless shell of Chromium 153.0.8010.12 were measured on 1 January 2027 with `benchmark/html.py` on an AMD Ryzen 7 9800X3D, WeasyPrint 70.0 on 29 December on the same
+pdfblood at `77fb2a79` and the headless shell of Chromium 153.0.8010.12 were measured on 1 January 2027 with `benchmark/html.py` on an AMD Ryzen 7 9800X3D, WeasyPrint 70.0 on 29 December on the same
 computer. Medians of 9 rounds, for WeasyPrint of 3 to 24. WeasyPrint takes another font there and makes 235 pages of the text. A browser or a Python program that is
 kept running does not start each time: [with an open browser](node.md) the difference is smaller.
 
@@ -131,24 +131,24 @@ pdfblood measured on 31 December 2026 at `0b6d3e7`, the others on 28 December 20
 <!-- numbers: speed-full -->
 | | | 364 pages | Peak memory | On disk | Pages per second | Version |
 |---|---|---|---|---|---|---|
-| Plain text | pdfblood | **0.12 s** | 31 MB | **13 MB** | 2935 | 0.8.0 |
+| Plain text | pdfblood | **0.12 s** | 29 MB | **13 MB** | 3111 | 0.8.0 |
 |  | PyMuPDF | 0.55 s | 64 MB | 263 MB | 661 | 2.3 |
 |  | pdftotext | 0.69 s | **22 MB** | part of Poppler | 529 | 26.01.0 |
 |  | pdfplumber | 13 s | 124 MB | 56 MB | 27 | 0.11.11 |
-| Tables | pdfblood | **0.31 s** | **21 MB** | **13 MB** | 1178 | 0.8.0 |
+| Tables | pdfblood | **0.31 s** | **21 MB** | **13 MB** | 1159 | 0.8.0 |
 |  | pdfplumber | 14 s | 140 MB | 56 MB | 27 | 0.11.11 |
-| Markdown with tables | pdfblood | **0.21 s** | **32 MB** | **13 MB** | 1733 | 0.8.0 |
+| Markdown with tables | pdfblood | **0.21 s** | **35 MB** | **13 MB** | 1750 | 0.8.0 |
 |  | opendataloader | 7.8 s | 715 MB | 25 MB and Java | 46 | 2.7.0 |
 |  | MarkItDown | 15 s | 189 MB | 198 MB | 25 | 0.1.10 |
 |  | PyMuPDF4LLM | 51 s | 431 MB | 257 MB | 7 | 2.3 |
 <!-- end -->
 
 <!-- numbers: load -->
-In the rounds of 2026-12-30 and 2027-01-01 other programs kept 0.4 of the 16 threads busy in the median and 2.0 at most; the load of the system was 2.8 to 24.6. 52 rounds with more were repeated. Those of PyMuPDF4LLM (markdown), pdfplumber (tables), pdfplumber (text) are from 2026-12-27, from the same computer when it was idle.
+In the rounds of 2026-12-30 and 2027-01-01 other programs kept 0.3 of the 16 threads busy in the median and 2.0 at most; the load of the system was 3.7 to 24.6. 42 rounds with more were repeated. Those of PyMuPDF4LLM (markdown), pdfplumber (tables), pdfplumber (text) are from 2026-12-27, from the same computer when it was idle.
 <!-- end -->
 
 <!-- numbers: conditions -->
-17 public PDFs, 364 pages, one process per file, medians of 3 to 10 runs, AMD Ryzen 7 9800X3D 8-Core Processor, 2026-12-27, 2026-12-30 and 2027-01-01, pdfblood at `e3afb929`.
+17 public PDFs, 364 pages, one process per file, medians of 3 to 10 runs, AMD Ryzen 7 9800X3D 8-Core Processor, 2026-12-27, 2026-12-30 and 2027-01-01, pdfblood at `77fb2a79`.
 <!-- end -->
 
 Editing and pictures, on the same files:
@@ -156,19 +156,19 @@ Editing and pictures, on the same files:
 <!-- numbers: written-full -->
 | | | Time | Peak memory | Files written | Size of them | Version |
 |---|---|---|---|---|---|---|
-| Merge into one | pdfblood | **54 ms** | **19 MB** | 1 | 15 MB | 0.8.0 |
+| Merge into one | pdfblood | **53 ms** | **19 MB** | 1 | 15 MB | 0.8.0 |
 |  | qpdf | 255 ms | 93 MB | 1 | 16 MB | 12.4.4 |
 |  | pdf-lib | 838 ms | 268 MB | 1 | 15 MB | 1.17.1 |
 |  | pypdf | 1.05 s | 136 MB | 1 | 16 MB | 7.4.2 |
-| Split into pages | pdfblood | **138 ms** | **19 MB** | 364 | 40 MB | 0.8.0 |
+| Split into pages | pdfblood | **138 ms** | **18 MB** | 364 | 40 MB | 0.8.0 |
 |  | qpdf | 334 ms | 32 MB | 364 | 43 MB | 12.4.4 |
 |  | pdf-lib | 1.39 s | 155 MB | 364 | 43 MB | 1.17.1 |
 |  | pypdf | 2.3 s | 57 MB | 364 | 48 MB | 7.4.2 |
-| Turn all pages | pdfblood | **75 ms** | **15 MB** | 17 | 15 MB | 0.8.0 |
+| Turn all pages | pdfblood | **74 ms** | **15 MB** | 17 | 15 MB | 0.8.0 |
 |  | qpdf | 324 ms | 27 MB | 17 | 16 MB | 12.4.4 |
 |  | pdf-lib | 1.02 s | 158 MB | 17 | 16 MB | 1.17.1 |
 |  | pypdf | 1.78 s | 71 MB | 17 | 18 MB | 7.4.2 |
-| Pictures | pdfblood | **485 ms** | 59 MB | 106 | 11 MB | 0.8.0 |
+| Pictures | pdfblood | **479 ms** | 59 MB | 106 | 11 MB | 0.8.0 |
 |  | PyMuPDF | 992 ms | 114 MB | 134 | 9.5 MB | 2.3 |
 |  | pdfimages | 3.1 s | **21 MB** | 579 | 7.8 MB | 26.01.0 |
 <!-- end -->
@@ -185,12 +185,12 @@ Editing and pictures, on the same files:
   `extract_image`. They do not write the same number of files. pdfblood writes each picture once, with its mask in it;
   PyMuPDF each object once, without its mask; pdfimages a picture again each time it is drawn, and masks by themselves.
 - **Memory**: the most that any of the files needed, all processes of the tool added up. pdfblood has two, and what both have loaded of the program itself, which they share, is counted in each.
-- **On disk**: the pdfblood binary, at the version of the row (0.8.0 has 12.6 MB); for the Python tools all that `pip install` brings, without Python itself. For
+- **On disk**: the pdfblood binary, at the version of the row (0.8.0 has 12.7 MB); for the Python tools all that `pip install` brings, without Python itself. For
   opendataloader Java comes on top.
 - **Settings**: defaults, one file at a time. OCR is off in PyMuPDF4LLM and picture output in opendataloader, which makes
   both faster. qpdf runs without options
   for the size of the output. A tool may use several threads for one file; pdfblood uses up to three for the text and Markdown of a
-  file of 8 pages or more. That takes 1.4 to 1.6 times the memory of one thread; with `--jobs 1` it uses one, in about the time of 0.7.
+  file of 8 pages or more. That takes 1.6 to 1.7 times the memory of one thread; with `--jobs 1` it uses one.
 - **Computer**: one process at a time, the tools by turns: in each round every tool goes over all files once, the native ones
   twice. A round in which other programs were too busy is repeated. `benchmark/results.json` notes for each round how
   many threads they used, and the load of the system. pdfplumber and PyMuPDF4LLM, which take

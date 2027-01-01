@@ -83,7 +83,7 @@ All functions below take `password`, `signal`, `maxMemory`, `strict` and `onWarn
   until the call is over.
 - A path is read again when more is asked for. When there is another file by then, that is an error with the code `io_error`, and never a mixture of both.
 - A named pipe or a device is read once, up to `maxMemory` and at most 1 GB. A pipe waits until somebody writes, so give a path from a stranger a `signal`.
-- A long file, from 8 pages on, is read by up to 3 threads when its text or Markdown is asked for and it is given as a path: that is two to three times as fast and takes about 1.6 times the memory.
+- A long file, from 8 pages on, is read by up to 3 threads when its text or Markdown is asked for and it is given as a path: that is two to three times as fast and takes 1.6 to 1.7 times the memory.
   `jobs: 1` keeps it to one thread. A file given as bytes, and a named pipe, are always read by one.
 
 ## Pages
@@ -942,21 +942,23 @@ held.
 
 | Task | pdfblood | Others |
 |---|---|---|
-| Text of 17 files, 364 pages | **284 ms**, 32 MB; all at once **64 ms**, 86 MB | pdfsheaf 0.1.1: 174 ms, 90 MB; pdf-parse 2.4.5: 981 ms, 298 MB; unpdf 3.1.0: 1,083 ms, 329 MB |
-| Merge them | **67 ms**, 80 MB | pdfsheaf: 90 ms, 207 MB; pdf-lib 1.17.1: 793 ms, 305 MB |
-| Fill three fields of a form | **7 ms**, 22 MB | pdfsheaf: 11 ms, 50 MB; pdf-lib: 64 ms, 85 MB |
-| 29 pages of HTML, each to a PDF | **131 ms**, 28 MB | @pdfs/blood-pdf 0.2.13: 19 ms, 30 MB; Puppeteer 26.3.0 with a browser that is open already: 260 ms, 320 MB, and 66 ms to start it |
+| Text of 17 files, 364 pages | **228 ms**, 43 MB; all at once **94 ms**, 106 MB | pdfsheaf 0.1.1: 231 ms, 172 MB; pdf-parse 2.4.5: 1,046 ms, 298 MB; unpdf 3.1.0: 1,571 ms, 330 MB |
+| Merge them | **70 ms**, 80 MB | pdfsheaf: 105 ms, 216 MB; pdf-lib 1.17.1: 966 ms, 289 MB |
+| Fill three fields of a form | **7 ms**, 24 MB | pdfsheaf: 12 ms, 52 MB; pdf-lib: 68 ms, 86 MB |
+| 29 pages of HTML, each to a PDF | **127 ms**, 29 MB | @pdfs/blood-pdf 0.2.13: 20 ms, 32 MB; Puppeteer 26.3.0 with a browser that is open already: 301 ms, 321 MB, and 66 ms to start it |
+
+Measured on 1 January 2027 with pdfblood 0.8.0 on an AMD Ryzen 7 9800X3D. Other programs ran on it at the same time, so the rounds lie apart: from 62 to 104 ms for all files at once.
 
 Starting a program costs two or three milliseconds each time, which shows with many small files. On Windows it costs some 25: there `pdfblood/wasm` took
 1 ms for the tables of a one-page file, where `pdfblood` took 57. pdfsheaf and @pdfs/blood-pdf are WebAssembly and run inside your
-process: they are faster there, and smaller to install (3 and 1 MB; pdfblood is 21 MB, 9 of them for WebAssembly; Chromium 261 MB). pdfsheaf gives text and words but no tables or Markdown; @pdfs/blood-pdf only makes PDFs.
+process: @pdfs/blood-pdf is faster there, and both are smaller to install (3 and 1 MB; pdfblood is 23 MB, 10 of them for WebAssembly; Chromium 261 MB). pdfsheaf gives text and words but no tables or Markdown; @pdfs/blood-pdf only makes PDFs.
 `npm/tests/rivals.mjs` repeats this, and says how.
 
-[As WebAssembly](#in-browsers-and-on-the-edge) in Node.js, pdfblood takes about as long for the text, 1.6 times as long to merge, and two thirds of the time for the
+[As WebAssembly](#in-browsers-and-on-the-edge) in Node.js, pdfblood takes 1.8 times as long for the text, 1.6 times as long to merge, and three quarters of the time for the
 HTML, since no program is started; its first call takes some 30 ms more. In `workerd`, the engine of Cloudflare Workers, on a busy computer, the first request after a
 start took 30 to 80 ms for an invoice from HTML and 15 to 30 ms for the tables of a page, and later ones 4 to 9 ms and 1 to 3 ms.
 
-The import takes 7 ms, and the tables of a one-page file 3 ms after that (`npm/tests/speed.mjs`).
+The import takes 7 ms, and the tables of a one-page file 3 ms after that (`npm/tests/speed.mjs`, measured with 0.3.0).
 
 ## How it works
 

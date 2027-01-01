@@ -124,8 +124,8 @@ pdfblood --licenses | --version | --help
 - In output and messages, control characters and bytes that are not UTF-8 in a file name are written `\xHH`, and a
   backslash is doubled (not on Windows), so that two files never look alike.
 - `--jobs N` reads several files at the same time (default: the CPU count, at most 8). The output is always in input
-  order and does not depend on `N`. For `text` and `markdown` it is also the number of threads, at most 3, that read the pages of one file from 8 pages on when it is the only one. That takes about
-  1.6 times the memory; `--jobs 1` takes the least. Standard input and what can be read only once, such as a named pipe, are read by one thread, and so is a file with pages that are made to fill the memory.
+  order and does not depend on `N`. For `text` and `markdown` it is also the number of threads, at most 3, that read the pages of one file from 8 pages on when it is the only one. That takes
+  1.6 to 1.7 times the memory; `--jobs 1` takes the least. Standard input and what can be read only once, such as a named pipe, are read by one thread, and so is a file with pages that are made to fill the memory.
 - `--max-memory SIZE` ends the work on a file that takes more: status 6 when pages are read, and 4, with nothing written, when a file is made. It is looked at every few milliseconds, so what grows fast gets somewhat
   above it before it ends. With 64 MB, a page of 300,000 words got to 82 MB on several processors and to 113 MB on a single one. The limit of a container (`docker run --memory`) is not known to pdfblood: give a
   `--max-memory` that leaves some 50 MB below it. More in [robustness.md](robustness.md).
@@ -1473,8 +1473,8 @@ transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
 - A table of thousands of rows is laid out and written some hundred rows at a time, so a list of 100,000 rows takes some 70 MB of memory where one of 10,000 takes 35. The widths of the
   columns still go by all of its rows. This needs one body (`<tbody>`) with most of the page in it. A page is laid out as a whole, with the same result and more memory, when it is tagged, or has links to places in itself,
   counters, container queries, selectors such as `:has()` that look further, a style sheet behind the table, or a table that is not the same all the way down.
-- Long documents take more memory with the programs for Linux since 0.8.0: about an eighth more from some 200 pages on, such as 72 MB instead of 64 for a table of 1,000 pages. They keep up to 8 MB of what a page
-  has freed for the next one, where it was 4, and need 8 or 9 % less time.
+- Some long documents take more memory with the programs for Linux since 0.8.0, and 8 % less time of the processor: one of 201 pages takes 55 MB, where 0.7.1 took 46. They keep up to 8 MB of what a page
+  has freed for the next one, where it was 4. A plain table of 34,000 rows takes as much as before, 36 MB.
 - `subgrid` in both directions, one inside the other, with gaps and names of its own. The names of areas of the grid around are not known in it.
 - Container queries: `@container` with the width, the height and the shape of a box with `container-type`, with names, and `cqw`, `cqh` and the like. Conditions on a style (`style(...)`) hold nowhere, which is said.
 - `-webkit-text-stroke` draws a line along the edges of letters, and with clear letters the line alone; they stay text.

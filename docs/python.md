@@ -65,7 +65,7 @@ with pdfblood.open(data) as pdf:
 
 Use it in a `with` statement, or call `pdf.close()`.
 
-A long file, from 8 pages on, is read by up to 3 threads when its text or Markdown is asked for and it is given as a path: that is two to three times as fast and takes about 1.6 times the memory.
+A long file, from 8 pages on, is read by up to 3 threads when its text or Markdown is asked for and it is given as a path: that is two to three times as fast and takes 1.6 to 1.7 times the memory.
 `jobs=1` keeps it to one thread. A file given as bytes, and a named pipe, are always read by one.
 
 ## Pages
