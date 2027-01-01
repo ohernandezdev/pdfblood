@@ -70,6 +70,7 @@ STEPS = [
     Step("after", "scripts/after_release.py --check", EVERY, 1, needs=""),
     Step("publish", "tools/publish_test.py", EVERY, 6, needs=""),
     Step("render", "benchmark/render.py --check", EVERY, 1, needs=""),
+    Step("musl", "tools/musl_test.py", EVERY, 5, 2, needs=""),
     # the compiler
     Step("build", "scripts/built.py pdfblood blood build -o pdfblood", CODE, 20, 5, 2.5, "", "blood"),
     Step("types", "blood check", CODE, 5, 2, 1, "build", "blood"),
@@ -200,12 +201,13 @@ SOURCES = [
     ("scripts/check_python.sh", "python"),
     ("scripts/check_node.sh scripts/node_tools.sh", "node wasm"),
     ("scripts/check_wasm.sh scripts/wasm.sh scripts/wasm_files.py", "wasm"),
-    ("scripts/gen_*.py scripts/word_table.py scripts/package*.* scripts/publish.sh scripts/trusted.sh scripts/install.* scripts/after_release.py scripts/bench.sh scripts/windows.sh scripts/site.sh scripts/musl-cache.c scripts/test.sh", EVERY),
+    ("scripts/gen_*.py scripts/word_table.py scripts/package*.* scripts/publish.sh scripts/trusted.sh scripts/install.* scripts/after_release.py scripts/bench.sh scripts/windows.sh scripts/site.sh scripts/musl-*.c scripts/test.sh", EVERY),
     ("tests/html/* tests/html_layout/* tests/paint/* tests/fonts/*", "html"),
     ("tests/locked/*", "lock"),
     ("tests/pictures/*", "images forms compress"),
     ("tests/cmaps.txt", "fonts"),
     ("tests/cases/*", "reading edit pii redact"),
+    ("tests/musl/*", EVERY),
 ]
 # These start what the others do, so that they use all of it.
 STARTERS = {"src/main.blood", "src/calls.blood", "src/wasm.blood", "src/cli.blood", "src/run.blood", "src/apart.blood", "src/pipeline.blood", "src/edit.blood", "src/edit_run.blood", "src/help_table.blood", "src/completions.blood"}
