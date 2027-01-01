@@ -74,6 +74,7 @@ The same way as it was installed:
 | pip | `pip install -U pdfblood` |
 | Homebrew | `brew upgrade pdfblood` |
 | Scoop | `scoop update pdfblood` |
+| Nix | `nix profile upgrade pdfblood` |
 | `install.sh` or `install.ps1` | run its line again |
 | the skill | `npx skills update` |
 
