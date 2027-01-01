@@ -1,6 +1,6 @@
 # Development
 
-Needs the Blood compiler named in `.blood-version` and Clang 16 or later.
+Needs the Blood compiler named in `.blood-version` and Clang 16 or later (18 on Linux arm64, Apple Clang 17 on macOS).
 
 ```sh
 scripts/build.sh          # writes ./pdfblood

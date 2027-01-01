@@ -12,7 +12,8 @@ A fault that could hurt somebody who opens a hostile file goes another way: see 
 
 ## Build and test
 
-You need git, Python 3.12 or later, Clang 16 or later, and the version of Blood that `.blood-version` names:
+You need git, Python 3.12 or later, Clang 16 or later (18 on Linux arm64, Apple Clang 17 on macOS), and the version of
+Blood that `.blood-version` names:
 
 ```sh
 git clone https://github.com/ohernandezdev/pdfblood
