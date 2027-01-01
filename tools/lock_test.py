@@ -711,6 +711,17 @@ def group_cut():
     check("some were damaged", seen >= 3, seen)
 
 
+def group_large():
+    """A page whose content is larger than one that is read comes out whole, and nothing is said to be missing: it is only looked at."""
+    content = zlib.compress(b"BT /F1 12 Tf 20 100 Td (large) Tj ET" + b" " * 70_000_000, 9)
+    objects = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Count 1/Kids[3 0 R]>>", b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>", stream(b"/Filter/FlateDecode", content), b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"]
+    (WORK / "large.pdf").write_bytes(document(objects))
+    r = run("encrypt", "large.pdf", "-o", "large.locked.pdf", "--force", PDFBLOOD_PASSWORD=STRONG)
+    check("a large page is encrypted", r.returncode == 0 and not r.stderr, (r.returncode, r.stderr))
+    r = run("decrypt", "large.locked.pdf", "-o", "large.open.pdf", "--force", PDFBLOOD_PASSWORD=STRONG)
+    check("a large page is decrypted", r.returncode == 0 and b"missing" not in r.stderr and content in (WORK / "large.open.pdf").read_bytes(), (r.returncode, r.stderr))
+
+
 def group_ended():
     """Ended at any moment, the new file is there exactly when it was told: whoever gives up a call can remove what it hears of."""
     if WINDOWS:
