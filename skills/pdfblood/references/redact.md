@@ -18,7 +18,8 @@ The profiles are made for papers of the United States in English. For other pape
 
 Tell the user, each time:
 - which pages have pictures or scans, and which words still stand;
-- that a person has to look at the result before it is given away.
+- that a person has to look at the result before it is given away;
+- that FILE still holds everything. Delete the list of names when you are done, if you made it: it holds what was taken out.
 
 Never say that all personal data is gone, that a file is free of it or safe to share, or that it meets a law.
 
