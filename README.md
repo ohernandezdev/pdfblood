@@ -64,6 +64,21 @@ With Nix: `nix profile install github:ohernandezdev/pdfblood`.
 To try it first: `uvx pdfblood read report.pdf` or `npx -y pdfblood read report.pdf`.
 Tab completes commands, options and file names in bash, zsh, fish and PowerShell: `pdfblood completions SHELL` prints the script, [how to install it](docs/reference.md#completions).
 
+### Update
+
+The same way as it was installed:
+
+| | |
+|---|---|
+| npm | `npm install -g pdfblood@latest` |
+| pip | `pip install -U pdfblood` |
+| Homebrew | `brew upgrade pdfblood` |
+| Scoop | `scoop update pdfblood` |
+| `install.sh` or `install.ps1` | run its line again |
+| the skill | `npx skills update` |
+
+pdfblood has no command for it, as it never uses the network.
+
 ## Read
 
 ![On the left, a page of a PDF: a report to the US Congress with a table of the energy that servers use, in three scenarios over five years. On the right, a terminal with the command "pdfblood markdown server-energy.pdf" and the same table as Markdown, number by number](https://raw.githubusercontent.com/ohernandezdev/pdfblood/main/docs/example.png)

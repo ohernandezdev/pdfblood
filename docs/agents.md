@@ -48,15 +48,29 @@ Claude Code asks before it runs a command that it does not know. These rules let
       "Bash(pdfblood text *)",
       "Bash(pdfblood tables *)",
       "Bash(pdfblood inspect *)"
+    ],
+    "deny": [
+      "Bash(pdfblood read *--password-file*)",
+      "Bash(pdfblood text *--password-file*)",
+      "Bash(pdfblood tables *--password-file*)",
+      "Bash(pdfblood inspect *--password-file*)",
+      "Bash(xargs *pdfblood *)"
     ]
   }
 }
 ```
 
-- These four write no file and use no network, whatever options they get.
+- These four write no file and use no network, whatever options they get. Every other command of pdfblood is asked about as before.
+- A `*` stands for every option too, so the rules under `deny` take out the password file; `xargs` could put it back from its input. They refuse and do not ask: for a locked file
+  there is `pdfblood markdown FILE --password-file PW.txt`, which asks.
 - A second command behind `;` or `&&`, `$(...)`, and output sent into a file with `>` are asked about as before.
-- They also let the agent read a PDF outside the project without a question, and rules that deny `Read` for a file do not stop pdfblood.
-- Do not write `Bash(pdfblood *)`: that lets it write files too.
+- Do not write `Bash(pdfblood *)` under `allow`: that lets it write files too.
+
+What they do not stop:
+
+- PDFs outside of the project are read without a question, also where a rule denies `Read`.
+- Where a file is itself named like the option, `--password-file=...`, a wildcard of the shell such as `*` can bring it in.
+- In the mode that accepts edits, `>`, or a `touch` behind `;`, writes into the project without a question.
 
 ## In a sandbox
 
