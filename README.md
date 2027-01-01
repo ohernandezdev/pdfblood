@@ -364,7 +364,7 @@ Everything happens on your computer. [What is found, what goes, and what cannot 
 | Pages with every table exact | **61 %** (`tables`: **59 %**) | 48 % | 47 % | 41 % | 39 % | 37 % | 25 % (against `tables`) |
 <!-- end -->
 
-**New files**, in a test of our own as well: [what counts as right](docs/benchmark.md#new-files). The HTML documents are of common kinds, written for this test and frozen before any program ran, on 31 December 2026. All figures of this table are of 0.7.0.
+**New files**, in a test of our own as well: [what counts as right](docs/benchmark.md#new-files). The HTML documents are of common kinds, written for this test and frozen before any converter but Chromium ran, on 31 December 2026. All figures of this table are of 0.7.0.
 
 <!-- numbers: making -->
 | | pdfblood | Next best |

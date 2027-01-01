@@ -79,7 +79,7 @@ Measured on 31 December 2026, pdfblood at `0b6d3e7`, against blood-pdf 0.2.15, b
 <!-- end -->
 
 **Modern CSS**, new with 0.8.0: of twenty documents with modern CSS (gradients, shadows, filters, icons as masks), 19 print without a visible difference from Chromium. With 0.7.1 it was none, as 18 of them draw their icons as masks, which it did
-not know. We wrote them ourselves and fixed them before any program ran. Seven were run for the first time with this version; for the other thirteen the authors knew totals from earlier builds. They are other documents than the twenty of common kinds
+not know. We wrote them ourselves and fixed them before any converter but Chromium ran. Seven were run for the first time with this version; for the other thirteen the authors knew totals from earlier builds. They are other documents than the twenty of common kinds
 above, so the two figures say nothing about each other.
 
 An older set, apart from both. It is no longer unseen: we have known its totals since 0.4.0, and faults of its kinds have been mended since. The first look, at `88a2cc7`, gave 36.
@@ -116,7 +116,7 @@ pdfblood measured on 31 December 2026 at `0b6d3e7`, the others on 28 December 20
 - **Forms**: 48 public forms of 26 publishers, with 1,512 values. A form counts when each value is stored, shown in its box, and still
   there when the fields are made part of the page. pdfblood found all 2,803 fields of these forms, and refused wrong data by the name of the field
   in 101 of 101 trials.
-- **HTML to PDF**: 20 documents of common kinds, such as invoices, letters, reports with long tables, CVs, contracts, newsletters and slides, in ten languages. They were written for this test and frozen before any program ran.
+- **HTML to PDF**: 20 documents of common kinds, such as invoices, letters, reports with long tables, CVs, contracts, newsletters and slides, in ten languages. They were written for this test and frozen before any converter but Chromium ran.
   Each stands beside Chromium's own print. A difference is visible when the colour of a dot is not
   found within 3 dots of its place on the other page, at 96 dots to the inch and after a slight blur, in both of two viewers; so a line, a box or a picture that is lost
   or moved counts, and a hair's breadth does not. The first four pages, the middle one and the last are looked at. All 20 have as many pages as in Chromium, and so have all 44 of the older set.
