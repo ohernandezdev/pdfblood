@@ -1343,7 +1343,8 @@ transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
   the hues, `contrast-color()`. They end up in sRGB; what it cannot show is cut off, channel by channel, as browsers do on such a screen. A gradient that names a space (`in oklab`)
   is mixed in sRGB all the same, as browsers do on paper; only a hint for the middle (`red, 30%, blue`) is worked out in that space.
   The functions `round()`, `mod()`, `rem()`, `abs()`, `sign()`, `pow()`, `sqrt()`, `hypot()`, `exp()`, `log()` and those of angles count in lengths as well.
-- `filter` with `grayscale()`, `sepia()`, `saturate()`, `hue-rotate()`, `invert()`, `brightness()`, `contrast()`, `opacity()` and `drop-shadow()`. Text under it stays text, and pictures keep their data. `blur()` and filters of an SVG
+- `filter` with `grayscale()`, `sepia()`, `saturate()`, `hue-rotate()`, `invert()`, `brightness()`, `contrast()`, `opacity()` and `drop-shadow()`. Text under it stays text, and pictures keep their data. A shadow
+  has the shape of all that is painted, letters and clear parts of pictures too, and is a picture of its own in which no text is found. A page made of hundreds of large shadows gets coarser ones, and in the end some are left out, which is said. `blur()` and filters of an SVG
   (`url(#...)`) are not drawn: such a value counts for nothing, which is said. Pictures in CMYK keep their colours, which is said as well.
 - Not supported: scripts, frames, `backdrop-filter`, `background-blend-mode`, pictures as borders. The readings of
   `<ruby>` stand after their characters.

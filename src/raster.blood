@@ -1,0 +1,1141 @@
+// Draws what this program itself writes into a PDF, as samples: for the shadows and blurs of `filter`, which have to know how much of every place is
+// covered. It is no viewer. It knows the operators that the painter of HTML uses, takes letters only as shapes, and pictures as their place
+// and their opacity.
+namespace pdfblood
+
+/// Lines in which every row of samples is measured; across, the edges count exactly.
+const ROW_LINES: u64 = 4
+const DEEPEST_FORM: u64 = 80
+
+/// Red, green, blue and opacity of every place, the colours multiplied with the opacity.
+pub struct DrawnCopy {
+    /// Where the picture begins, for a part of a larger one.
+    x0: i64 = 0
+    y0: i64 = 0
+    width: u64
+    height: u64
+    rgba: Vec<f32>
+}
+
+/// An edge of a shape, from top to bottom; `way` is -1 for one that was drawn upwards.
+@derive(Copy)
+priv struct Edge2 {
+    x0: f32
+    y0: f32
+    x1: f32
+    y1: f32
+    way: i32
+}
+
+priv enum Paint {
+    Color { c: [f32; 3] }
+    /// `to` leads from a sample into the space of the gradient; its colours are at 256 places.
+    Shade { to: Matrix, radial: bool, p: [f32; 6], colors: Vec<[f32; 3]> }
+    /// `to` leads from a sample into the unit square. Without `alpha` nothing of it is clear.
+    Picture { to: Matrix, w: u64, h: u64, alpha: Vec<u8>, smooth: bool }
+}
+
+priv struct DrawPen {
+    /// From the space of the content to the samples, and the same where the stream began, for patterns.
+    m: Matrix
+    base: Matrix
+    fill: [f32; 3] = [0.0, 0.0, 0.0]
+    stroke: [f32; 3] = [0.0, 0.0, 0.0]
+    /// The number of a pattern to fill or stroke with, 0 for none.
+    fill_pattern: u32 = 0
+    stroke_pattern: u32 = 0
+    fill_alpha: f32 = 1.0
+    stroke_alpha: f32 = 1.0
+    width: f32 = 1.0
+    cap: u8 = 0
+    join: u8 = 0
+    dash: Vec<f32> = []
+    dash_from: f32 = 0.0
+    /// What may be painted: samples from (x0, y0) up to (x1, y1), and how much of each. The two masks are in `Drawer.masks`, 0 for none.
+    x0: i64 = 0
+    y0: i64 = 0
+    x1: i64 = 0
+    y1: i64 = 0
+    clip: u64 = 0
+    soft: u64 = 0
+}
+
+/// How much of each sample may be painted, from (x0, y0) on, `width` in a row.
+priv struct DrawMask {
+    x0: i64 = 0
+    y0: i64 = 0
+    width: u64 = 0
+    v: Vec<f32> = []
+}
+
+/// Where the first sample of row `y` would be if the picture began at 0.
+priv fn DrawMask.row(m: DrawMask, y: i64) -> i64 {
+    (y - m.y0) * m.width.to_i64() - m.x0
+}
+
+priv struct Drawer {
+    width: u64
+    height: u64
+    masks: Vec<DrawMask> = [DrawMask {}]
+    /// Samples that may still be painted, and that may still be held at one time.
+    work: u64
+    room: u64 = MOST_HELD
+    /// Nothing is painted; the place of what would be is wanted: x0, y0, x1 and y1.
+    measures: bool = false
+    seen: [i64; 4] = NOTHING_SEEN
+}
+
+/// 100 MB for samples of colours.
+const MOST_HELD: u64 = 6_000_000
+const NOTHING_SEEN: [i64; 4] = [1_000_000_000, 1_000_000_000, -1_000_000_000, -1_000_000_000]
+
+/// Draws the content `content` with the resources `resources` of a document, on `width` by `height` samples; `m` leads to them. None when it is too much.
+pub fn draw_content(mut doc: Document, content: [u8], resources: u32, m: Matrix, width: u64, height: u64, mut work: u64) -> Option<DrawnCopy> {
+    let d = Drawer { width, height, work }
+    let out = DrawnCopy { width, height, rgba: Vec.filled(width * height * 4, 0.0f32) }
+    let pen = DrawPen { m, base: m, x1: width.to_i64(), y1: height.to_i64() }
+    d.run(mut doc, content, resources, pen, 0, mut out)
+    work = d.work
+    if d.work == 0 { .None } else { .Some(out) }
+}
+
+/// The place of all that `content` paints between (x0, y0) and (x1, y1), up to an eighth more on each side; None when that is nothing.
+pub fn content_bounds(mut doc: Document, content: [u8], resources: u32, x0: f32, y0: f32, x1: f32, y1: f32, mut work: u64) -> Option<(f32, f32, f32, f32)> {
+    let by: f64 = 8.0
+    let m = Matrix { a: by, b: 0.0, c: 0.0, d: by, e: 0.0 - by * x0.to_f64(), f: 0.0 - by * y0.to_f64() }
+    let d = Drawer { width: (by * (x1 - x0).to_f64()).to_u64(), height: (by * (y1 - y0).to_f64()).to_u64(), work, measures: true }
+    let pen = DrawPen { m, base: m, x1: d.width.to_i64(), y1: d.height.to_i64() }
+    let nothing = DrawnCopy { width: 0, height: 0, rgba: [] }
+    d.run(mut doc, content, resources, pen, 0, mut nothing)
+    work = d.work
+    let s = d.seen
+    if s[2] <= s[0] || s[3] <= s[1] {
+        return .None
+    }
+    .Some((x0 + s[0].to_f32() / 8.0, y0 + s[1].to_f32() / 8.0, x0 + s[2].to_f32() / 8.0, y0 + s[3].to_f32() / 8.0))
+}
+
+/// The opacity of a picture that this program wrote, 8 bits for each of `width` by `height`; one sample when nothing of it is clear.
+pub fn picture_cover(mut doc: Document, h: u32) -> (u64, u64, Vec<u8>) {
+    let mask = doc.get(h, "SMask")
+    if doc.objs.dict_len(mask) > 0 {
+        let w = std.num.max(doc.get_int(mask, "Width") ?? 1, 1).to_u64()
+        let tall = std.num.max(doc.get_int(mask, "Height") ?? 1, 1).to_u64()
+        // before its rows are put together each has a byte more
+        let data = doc.decode_stream(mask, 2 * w * tall).data
+        if data.len() >= w * tall {
+            return (w, tall, data)
+        }
+        return (1, 1, [255])
+    }
+    let range = doc.get(h, "Mask")
+    let parts = doc.objs.array_len(range) / 2
+    let bits = (doc.get_int(h, "BitsPerComponent") ?? 0).to_u64()
+    if parts == 0 || parts > 4 || !(bits is 1 | 2 | 4 | 8 | 16) {
+        return (1, 1, [255])
+    }
+    // one colour is clear
+    let w = std.num.max(doc.get_int(h, "Width") ?? 1, 1).to_u64()
+    let tall = std.num.max(doc.get_int(h, "Height") ?? 1, 1).to_u64()
+    let row = (w * parts * bits + 7) / 8
+    let data = doc.decode_stream(h, 2 * row * tall).data
+    if data.len() < row * tall {
+        return (1, 1, [255])
+    }
+    let clear: [u64; 4] = [0, 0, 0, 0]
+    for c in 0..parts {
+        clear[c] = std.num.max(doc.objs.int(doc.item(range, 2 * c)) ?? 0, 0).to_u64()
+    }
+    let out: Vec<u8> = Vec.with_capacity(w * tall)
+    for y in 0..tall {
+        for x in 0..w {
+            let same = true
+            for c in 0..parts {
+                let at = (x * parts + c) * bits
+                let b = data[y * row + at / 8].to_u64()
+                let v = if bits == 16 { b << 8 | data[y * row + at / 8 + 1].to_u64() } else { b >> (8 - bits - at % 8) & ((1u64 << bits) - 1) }
+                same = same && v == clear[c]
+            }
+            out.push(if same { 0 } else { 255 })
+        }
+    }
+    (w, tall, out)
+}
+
+priv fn Drawer.spend(mut d: Drawer, n: u64) -> bool {
+    d.work -= std.num.min(d.work, n)
+    d.work > 0
+}
+
+/// Takes room for `n` samples; whoever gives it back adds them again.
+priv fn Drawer.take(mut d: Drawer, n: u64) -> bool {
+    if n > d.room {
+        d.work = 0
+        return false
+    }
+    d.room -= n
+    d.spend(n / 4)
+}
+
+/// Gives up the masks from number `from` on, which no state names any more.
+priv fn Drawer.drop_masks(mut d: Drawer, from: u64) {
+    while d.masks.len() > from {
+        if (try d.masks.pop()) is .Ok(old) {
+            d.room += old.v.len() / 4
+        }
+    }
+}
+
+priv fn Drawer.see(mut d: Drawer, x0: i64, y0: i64, x1: i64, y1: i64) {
+    if x1 > x0 && y1 > y0 {
+        d.seen = [std.num.min(d.seen[0], x0), std.num.min(d.seen[1], y0), std.num.max(d.seen[2], x1), std.num.max(d.seen[3], y1)]
+    }
+}
+
+/// The numbers and names before an operator.
+priv struct Operands {
+    v: Vec<f64> = []
+    name: Vec<u8> = []
+    list: Vec<f64> = []
+}
+
+priv fn Drawer.run(mut d: Drawer, mut doc: Document, s: [u8], resources: u32, begun: DrawPen, depth: u64, mut out: DrawnCopy) {
+    if depth > DEEPEST_FORM {
+        return
+    }
+    let pen = begun.clone()
+    let kept: Vec<(DrawPen, u64)> = []
+    let masks = d.masks.len()
+    let o = Operands {}
+    // the path so far: parts of points in the space of the samples, and whether each is closed
+    let parts: Vec<(Vec<(f32, f32)>, bool)> = []
+    let clip: u8 = 0
+    let i: u64 = 0
+    while i < s.len() && d.work > 0 {
+        let c = s[i]
+        if is_space(c) {
+            i += 1
+            continue
+        }
+        if c == '/' {
+            o.name.clear()
+            i = read_name(s, i + 1, mut o.name)
+            continue
+        }
+        if c == '[' {
+            o.list.clear()
+            i += 1
+            while i < s.len() && s[i] != ']' {
+                if is_space(s[i]) {
+                    i += 1
+                } else {
+                    let (v, next) = plain_number(s, i)
+                    o.list.push(v)
+                    i = std.num.max(next, i + 1)
+                }
+            }
+            i += 1
+            continue
+        }
+        if c == '(' {
+            // no text is drawn here
+            while i < s.len() && s[i] != ')' {
+                i += if s[i] == '\\' { 2 } else { 1 }
+            }
+            i += 1
+            continue
+        }
+        if is_digit(c) || c == '-' || c == '.' || c == '+' {
+            let (v, next) = plain_number(s, i)
+            o.v.push(v)
+            i = std.num.max(next, i + 1)
+            continue
+        }
+        let from = i
+        while i < s.len() && !is_space(s[i]) && !is_delimiter(s[i]) {
+            i += 1
+        }
+        if i == from {
+            i += 1
+            continue
+        }
+        d.operator(mut doc, s[from..i], resources, mut pen, mut kept, mut o, mut parts, mut clip, depth, mut out)
+        o.v.clear()
+    }
+    d.drop_masks(masks)
+}
+
+/// A number as this program writes them: without an exponent.
+priv fn plain_number(s: [u8], from: u64) -> (f64, u64) {
+    let i = from
+    let minus = false
+    while i < s.len() && (s[i] == '-' || s[i] == '+') {
+        minus = minus || s[i] == '-'
+        i += 1
+    }
+    let v: f64 = 0.0
+    let part: f64 = 0.0
+    while i < s.len() && (is_digit(s[i]) || s[i] == '.') {
+        if s[i] == '.' {
+            part = 1.0
+        } else {
+            v = v * 10.0 + (s[i] - '0').to_f64()
+            part *= 10.0
+        }
+        i += 1
+    }
+    if part > 1.0 {
+        v /= part
+    }
+    (if minus { 0.0 - v } else { v }, i)
+}
+
+priv fn Drawer.operator(mut d: Drawer, mut doc: Document, op: [u8], resources: u32, mut pen: DrawPen, mut kept: Vec<(DrawPen, u64)>, mut o: Operands, mut parts: Vec<(Vec<(f32, f32)>, bool)>, mut clip: u8, depth: u64, mut out: DrawnCopy) {
+    let n = o.v.len()
+    let a = op[0]
+    if op.len() == 1 {
+        match a {
+            'q' => {
+                if kept.len() < 1000 {
+                    kept.push((pen.clone(), d.masks.len()))
+                }
+            }
+            'Q' => {
+                if (try kept.pop()) is .Ok(old) {
+                    pen = old.0
+                    d.drop_masks(old.1)
+                }
+            }
+            'w' if n > 0 => pen.width = o.v[0].to_f32()
+            'J' if n > 0 => pen.cap = o.v[0].to_u8()
+            'j' if n > 0 => pen.join = o.v[0].to_u8()
+            'd' if n > 0 => {
+                pen.dash.clear()
+                for v in o.list {
+                    pen.dash.push(v.to_f32())
+                }
+                pen.dash_from = o.v[0].to_f32()
+            }
+            'g' if n > 0 => { pen.fill = [o.v[0].to_f32(), o.v[0].to_f32(), o.v[0].to_f32()]; pen.fill_pattern = 0 }
+            'G' if n > 0 => { pen.stroke = [o.v[0].to_f32(), o.v[0].to_f32(), o.v[0].to_f32()]; pen.stroke_pattern = 0 }
+            'm' if n > 1 => parts.push(([pen.at(o.v[0], o.v[1])], false))
+            'l' if n > 1 && parts.len() > 0 => parts[parts.len() - 1].0.push(pen.at(o.v[0], o.v[1]))
+            'c' if n > 5 && parts.len() > 0 => {
+                let k = parts.len() - 1
+                add_curve(mut parts[k].0, pen.at(o.v[0], o.v[1]), pen.at(o.v[2], o.v[3]), pen.at(o.v[4], o.v[5]))
+            }
+            'h' if parts.len() > 0 => parts[parts.len() - 1].1 = true
+            'W' => clip = 1
+            'n' => d.end_path(mut pen, mut parts, mut clip)
+            'f' | 'F' | 'S' | 's' | 'B' | 'b' => {
+                if a == 's' || a == 'b' {
+                    if parts.len() > 0 {
+                        parts[parts.len() - 1].1 = true
+                    }
+                }
+                d.paint_path(mut doc, resources, pen, parts, a != 'S' && a != 's', false, a != 'f' && a != 'F', depth, mut out)
+                d.end_path(mut pen, mut parts, mut clip)
+            }
+            _ => {}
+        }
+        return
+    }
+    if op.eq("re") && n > 3 {
+        let (x, y, w, h) = (o.v[0], o.v[1], o.v[2], o.v[3])
+        parts.push(([pen.at(x, y), pen.at(x + w, y), pen.at(x + w, y + h), pen.at(x, y + h)], true))
+    } else if op.eq("cm") && n > 5 {
+        pen.m = Matrix { a: o.v[0], b: o.v[1], c: o.v[2], d: o.v[3], e: o.v[4], f: o.v[5] }.then(pen.m)
+    } else if op.eq("rg") && n > 2 {
+        pen.fill = [o.v[0].to_f32(), o.v[1].to_f32(), o.v[2].to_f32()]
+        pen.fill_pattern = 0
+    } else if op.eq("RG") && n > 2 {
+        pen.stroke = [o.v[0].to_f32(), o.v[1].to_f32(), o.v[2].to_f32()]
+        pen.stroke_pattern = 0
+    } else if op.eq("f*") || op.eq("B*") || op.eq("b*") {
+        d.paint_path(mut doc, resources, pen, parts, true, true, a != 'f', depth, mut out)
+        d.end_path(mut pen, mut parts, mut clip)
+    } else if op.eq("W*") {
+        clip = 2
+    } else if op.eq("scn") || op.eq("SCN") {
+        let list = doc.get(resources, "Pattern")
+        let h = doc.get(list, std.text.from_utf8_lossy(o.name.view_of()))
+        if a == 's' {
+            pen.fill_pattern = h
+        } else {
+            pen.stroke_pattern = h
+        }
+    } else if op.eq("gs") {
+        let list = doc.get(resources, "ExtGState")
+        let state = doc.get(list, std.text.from_utf8_lossy(o.name.view_of()))
+        if doc.get_number(state, "ca") is .Some(v) {
+            pen.fill_alpha = v.to_f32()
+        }
+        if doc.get_number(state, "CA") is .Some(v) {
+            pen.stroke_alpha = v.to_f32()
+        }
+        let mask = doc.get(state, "SMask")
+        if doc.objs.dict_len(mask) > 0 {
+            pen.soft = d.soft_mask(mut doc, mask, mut pen, depth)
+        } else if doc.objs.is_name(mask, "None") {
+            pen.soft = 0
+        }
+    } else if op.eq("sh") {
+        let list = doc.get(resources, "Shading")
+        let h = doc.get(list, std.text.from_utf8_lossy(o.name.view_of()))
+        if read_shade(mut doc, h, pen.m) is .Some(paint) {
+            d.cover_all(pen, paint, pen.fill_alpha, mut out)
+        }
+    } else if op.eq("Do") {
+        let list = doc.get(resources, "XObject")
+        let h = doc.get(list, std.text.from_utf8_lossy(o.name.view_of()))
+        d.object(mut doc, h, pen, depth, mut out)
+    }
+}
+
+priv fn DrawPen.at(p: DrawPen, x: f64, y: f64) -> (f32, f32) {
+    let m = p.m
+    ((m.a * x + m.c * y + m.e).to_f32(), (m.b * x + m.d * y + m.f).to_f32())
+}
+
+/// A curve as short lines, so many that nobody sees them.
+priv fn add_curve(mut to: Vec<(f32, f32)>, b: (f32, f32), c: (f32, f32), e: (f32, f32)) {
+    if to.len() == 0 {
+        return
+    }
+    let a = to[to.len() - 1]
+    let long = std.f32.hypot(b.0 - a.0, b.1 - a.1) + std.f32.hypot(c.0 - b.0, c.1 - b.1) + std.f32.hypot(e.0 - c.0, e.1 - c.1)
+    let steps = std.f32.clamp(std.f32.sqrt(long) * 1.5, 2.0, 40.0).to_u64()
+    for i in 1..steps + 1 {
+        let t = i.to_f32() / steps.to_f32()
+        let u = 1.0 - t
+        let (p, q, r, s) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t)
+        to.push((p * a.0 + q * b.0 + r * c.0 + s * e.0, p * a.1 + q * b.1 + r * c.1 + s * e.1))
+    }
+}
+
+/// Ends the path; one that was marked as a clip limits what is painted from here on.
+priv fn Drawer.end_path(mut d: Drawer, mut pen: DrawPen, mut parts: Vec<(Vec<(f32, f32)>, bool)>, mut clip: u8) {
+    if clip != 0 {
+        let edges = path_edges(parts)
+        let (x0, y0, x1, y1) = bounds_of(edges, d.width, d.height)
+        pen.x0 = std.num.max(pen.x0, x0)
+        pen.y0 = std.num.max(pen.y0, y0)
+        pen.x1 = std.num.max(std.num.min(pen.x1, x1), pen.x0)
+        pen.y1 = std.num.max(std.num.min(pen.y1, y1), pen.y0)
+        let whole = parts.len() == 1 && is_upright(parts[0].0)
+        let n = ((pen.x1 - pen.x0) * (pen.y1 - pen.y0)).to_u64()
+        if !whole && !d.measures && n > 0 && d.spend(n) && d.take(n / 4) {
+            let mask = DrawMask { x0: pen.x0, y0: pen.y0, width: (pen.x1 - pen.x0).to_u64(), v: Vec.with_capacity(n) }
+            let row: Vec<f32> = Vec.filled(d.width + 2, 0.0f32)
+            let scan = Scan.new(edges, clip == 2)
+            for y in pen.y0..pen.y1 {
+                scan.row(y, pen.x0, pen.x1, mut row)
+                let line = d.masks[pen.clip].row(y)
+                for x in pen.x0..pen.x1 {
+                    mask.v.push(row[x.to_u64()] * if pen.clip != 0 { d.masks[pen.clip].v[(line + x).to_u64()] } else { 1.0 })
+                }
+            }
+            d.masks.push(mask)
+            pen.clip = d.masks.len() - 1
+        }
+        clip = 0
+    }
+    parts.clear()
+}
+
+/// Whether the points are the corners of a rectangle that is not turned: the most usual clip, for which its bounds are enough.
+priv fn is_upright(p: Vec<(f32, f32)>) -> bool {
+    p.len() == 4 && (p[0].1 == p[1].1 && p[1].0 == p[2].0 && p[2].1 == p[3].1 && p[3].0 == p[0].0 || p[0].0 == p[1].0 && p[1].1 == p[2].1 && p[2].0 == p[3].0 && p[3].1 == p[0].1)
+}
+
+priv fn add_edge(mut out: Vec<Edge2>, a: (f32, f32), b: (f32, f32)) {
+    if a.1 == b.1 || !(std.f32.abs(a.0) < 1.0e7 && std.f32.abs(a.1) < 1.0e7 && std.f32.abs(b.0) < 1.0e7 && std.f32.abs(b.1) < 1.0e7) {
+        return
+    }
+    out.push(if a.1 < b.1 { Edge2 { x0: a.0, y0: a.1, x1: b.0, y1: b.1, way: 1 } } else { Edge2 { x0: b.0, y0: b.1, x1: a.0, y1: a.1, way: -1 } })
+}
+
+priv fn path_edges(parts: Vec<(Vec<(f32, f32)>, bool)>) -> Vec<Edge2> {
+    let out: Vec<Edge2> = []
+    for (p, _) in parts {
+        for i in 0..p.len() {
+            add_edge(mut out, p[i], p[if i + 1 < p.len() { i + 1 } else { 0 }])
+        }
+    }
+    out
+}
+
+/// The samples that some edges reach, inside of the picture.
+priv fn bounds_of(edges: Vec<Edge2>, width: u64, height: u64) -> (i64, i64, i64, i64) {
+    let x0: f32 = 1.0e9
+    let y0: f32 = 1.0e9
+    let x1: f32 = -1.0e9
+    let y1: f32 = -1.0e9
+    for e in edges {
+        x0 = std.f32.min(x0, std.f32.min(e.x0, e.x1))
+        x1 = std.f32.max(x1, std.f32.max(e.x0, e.x1))
+        y0 = std.f32.min(y0, e.y0)
+        y1 = std.f32.max(y1, e.y1)
+    }
+    if x1 < x0 {
+        return (0, 0, 0, 0)
+    }
+    let w = width.to_f32()
+    let h = height.to_f32()
+    (std.f32.clamp(std.f32.floor(x0), 0.0, w).to_i64(), std.f32.clamp(std.f32.floor(y0), 0.0, h).to_i64(), std.f32.clamp(std.f32.ceil(x1), 0.0, w).to_i64(), std.f32.clamp(std.f32.ceil(y1), 0.0, h).to_i64())
+}
+
+// ---------------------------------------------------------------- how much of a sample a shape covers
+
+/// The edges in the order of their beginnings, and those that the rows have come to.
+priv struct Scan {
+    edges: Vec<Edge2>
+    next: u64 = 0
+    live: Vec<u64> = []
+    odd: bool
+    hits: Vec<(f32, i32)> = []
+    steps: Vec<f32> = []
+}
+
+priv fn Scan.new(given: Vec<Edge2>, odd: bool) -> Scan {
+    let edges = given.clone()
+    edges.sort_by { a, b => order_of_values(a.y0.to_f64(), b.y0.to_f64()) }
+    Scan { edges, odd }
+}
+
+/// How much of the samples from `x0` to `x1` in row `y` is covered. Rows are asked for from top to bottom.
+priv fn Scan.row(mut s: Scan, y: i64, x0: i64, x1: i64, mut out: Vec<f32>) {
+    for x in x0.to_u64()..x1.to_u64() + 1 {
+        out[x] = 0.0
+    }
+    if s.steps.len() < out.len() + 1 {
+        s.steps = Vec.filled(out.len() + 1, 0.0f32)
+    }
+    let any = false
+    while s.next < s.edges.len() && s.edges[s.next].y0 < (y + 1).to_f32() {
+        s.live.push(s.next)
+        s.next += 1
+    }
+    let low = x0.to_f32()
+    let high = x1.to_f32()
+    let part = 1.0 / ROW_LINES.to_f32()
+    for k in 0..ROW_LINES {
+        let at = y.to_f32() + (k.to_f32() + 0.5) * part
+        s.hits.clear()
+        for i in s.live {
+            let e = s.edges[i]
+            if at >= e.y0 && at < e.y1 {
+                s.hits.push((e.x0 + (e.x1 - e.x0) * (at - e.y0) / (e.y1 - e.y0), e.way))
+            }
+        }
+        if s.hits.len() < 2 {
+            continue
+        }
+        s.hits.sort_by { a, b => order_of_values(a.0.to_f64(), b.0.to_f64()) }
+        let turns: i32 = 0
+        for i in 0..s.hits.len() - 1 {
+            turns += s.hits[i].1
+            if if s.odd { turns % 2 == 0 } else { turns == 0 } {
+                continue
+            }
+            let a = std.f32.clamp(s.hits[i].0, low, high)
+            let b = std.f32.clamp(s.hits[i + 1].0, low, high)
+            if b <= a {
+                continue
+            }
+            any = true
+            let i0 = a.to_u64()
+            let i1 = b.to_u64()
+            if i0 == i1 {
+                out[i0] += (b - a) * part
+            } else {
+                out[i0] += ((i0 + 1).to_f32() - a) * part
+                s.steps[i0 + 1] += part
+                s.steps[i1] -= part
+                out[i1] += (b - i1.to_f32()) * part
+            }
+        }
+    }
+    if any {
+        let sum: f32 = 0.0
+        for x in x0.to_u64()..x1.to_u64() + 1 {
+            sum += s.steps[x]
+            s.steps[x] = 0.0
+            out[x] = std.f32.min(out[x] + sum, 1.0)
+        }
+    }
+    let edges = s.edges.view_of()
+    let end = (y + 1).to_f32()
+    s.live.retain({ i => edges[i].y1 > end })
+}
+
+// ---------------------------------------------------------------- painting
+
+priv fn Drawer.paint_path(mut d: Drawer, mut doc: Document, resources: u32, pen: DrawPen, parts: Vec<(Vec<(f32, f32)>, bool)>, fill: bool, odd: bool, stroke: bool, depth: u64, mut out: DrawnCopy) {
+    if fill {
+        d.paint_edges(mut doc, pen, path_edges(parts), odd, pen.fill, pen.fill_pattern, pen.fill_alpha, depth, mut out)
+    }
+    if stroke {
+        d.paint_edges(mut doc, pen, outline_of(parts, pen), false, pen.stroke, pen.stroke_pattern, pen.stroke_alpha, depth, mut out)
+    }
+}
+
+priv fn Drawer.paint_edges(mut d: Drawer, mut doc: Document, pen: DrawPen, edges: Vec<Edge2>, odd: bool, color: [f32; 3], pattern: u32, alpha: f32, depth: u64, mut out: DrawnCopy) {
+    let paint = Paint.Color { c: color }
+    if pattern != 0 {
+        if (doc.get_int(pattern, "PatternType") ?? 0) == 2 {
+            let m = (doc.matrix(doc.get(pattern, "Matrix")) ?? Matrix.identity()).then(pen.base)
+            let shading = doc.get(pattern, "Shading")
+            paint = read_shade(mut doc, shading, m) ?? paint
+        } else {
+            d.paint_tiles(mut doc, pen, edges, odd, pattern, alpha, depth, mut out)
+            return
+        }
+    }
+    let (x0, y0, x1, y1) = d.inside(pen, edges)
+    if x1 <= x0 || y1 <= y0 || alpha <= 0.0 {
+        return
+    }
+    if d.measures {
+        d.see(x0, y0, x1, y1)
+        d.spend(edges.len())
+        return
+    }
+    if !d.spend(((x1 - x0 + 8) * (y1 - y0)).to_u64() + edges.len() + d.width / 8) {
+        return
+    }
+    let row: Vec<f32> = Vec.filled(d.width + 2, 0.0f32)
+    let scan = Scan.new(edges, odd)
+    for y in y0..y1 {
+        scan.row(y, x0, x1, mut row)
+        d.paint_row(pen, paint, alpha, y, x0, x1, row, mut out)
+    }
+}
+
+priv fn Drawer.inside(d: Drawer, pen: DrawPen, edges: Vec<Edge2>) -> (i64, i64, i64, i64) {
+    let b = bounds_of(edges, d.width, d.height)
+    (std.num.max(pen.x0, b.0), std.num.max(pen.y0, b.1), std.num.min(pen.x1, b.2), std.num.min(pen.y1, b.3))
+}
+
+/// Paints one row, as much of each sample as `cover` says.
+priv fn Drawer.paint_row(d: Drawer, pen: DrawPen, paint: Paint, alpha: f32, y: i64, x0: i64, x1: i64, cover: Vec<f32>, mut out: DrawnCopy) {
+    let line = (y - out.y0) * out.width.to_i64() - out.x0
+    let clip = d.masks[pen.clip].row(y)
+    let soft = d.masks[pen.soft].row(y)
+    for x in x0.to_u64()..x1.to_u64() {
+        let a = cover[x] * alpha
+        if a <= 0.0 {
+            continue
+        }
+        if pen.clip != 0 {
+            a *= d.masks[pen.clip].v[(clip + x.to_i64()).to_u64()]
+        }
+        if pen.soft != 0 {
+            a *= d.masks[pen.soft].v[(soft + x.to_i64()).to_u64()]
+        }
+        let c: [f32; 3] = [1.0, 1.0, 1.0]
+        match paint {
+            .Color { c: own } => c = own
+            .Shade { to, radial, p, colors } => {
+                let (u, v) = through(to, x, y)
+                let t = if radial { round_place(p, u, v) } else { ((u - p[0]) * p[2] + (v - p[1]) * p[3]) * p[4] }
+                c = colors[(std.f32.clamp(t, 0.0, 1.0) * 255.0 + 0.5).to_u64()]
+            }
+            .Picture { to, w, h, alpha: clear, smooth } => {
+                let (u, v) = through(to, x, y)
+                if u < 0.0 || v < 0.0 || u >= 1.0 || v >= 1.0 {
+                    continue
+                }
+                if smooth && clear.len() > 0 {
+                    a *= between(clear.view_of(), w, h, u, v)
+                } else if clear.len() > 0 {
+                    a *= clear[std.num.min((v * h.to_f32()).to_u64(), h - 1) * w + std.num.min((u * w.to_f32()).to_u64(), w - 1)].to_f32() / 255.0
+                }
+            }
+        }
+        let at = (line + x.to_i64()).to_u64() * 4
+        let left = 1.0 - a
+        out.rgba[at] = out.rgba[at] * left + c[0] * a
+        out.rgba[at + 1] = out.rgba[at + 1] * left + c[1] * a
+        out.rgba[at + 2] = out.rgba[at + 2] * left + c[2] * a
+        out.rgba[at + 3] = out.rgba[at + 3] * left + a
+    }
+}
+
+/// The opacity at a place between four samples.
+priv fn between(v: [u8], w: u64, h: u64, x: f32, y: f32) -> f32 {
+    let px = std.f32.clamp(x * w.to_f32() - 0.5, 0.0, (w - 1).to_f32())
+    let py = std.f32.clamp(y * h.to_f32() - 0.5, 0.0, (h - 1).to_f32())
+    let i = px.to_u64()
+    let j = py.to_u64()
+    let fx = px - i.to_f32()
+    let fy = py - j.to_f32()
+    let i1 = std.num.min(i + 1, w - 1)
+    let j1 = std.num.min(j + 1, h - 1)
+    let top = v[j * w + i].to_f32() * (1.0 - fx) + v[j * w + i1].to_f32() * fx
+    let low = v[j1 * w + i].to_f32() * (1.0 - fx) + v[j1 * w + i1].to_f32() * fx
+    (top * (1.0 - fy) + low * fy) / 255.0
+}
+
+/// The mean of every `by_x` times `by_y` samples: a picture that is shown much smaller would else be looked at in a few places only.
+pub fn lessened(v: [u8], mut w: u64, mut h: u64, by_x: u64, by_y: u64) -> Vec<u8> {
+    let nx = (w + by_x - 1) / by_x
+    let ny = (h + by_y - 1) / by_y
+    let out: Vec<u8> = Vec.with_capacity(nx * ny)
+    for j in 0..ny {
+        let y1 = std.num.min((j + 1) * by_y, h)
+        for i in 0..nx {
+            let x1 = std.num.min((i + 1) * by_x, w)
+            let sum: u64 = 0
+            for y in j * by_y..y1 {
+                for x in i * by_x..x1 {
+                    sum += v[y * w + x].to_u64()
+                }
+            }
+            let n = (y1 - j * by_y) * (x1 - i * by_x)
+            out.push(((sum + n / 2) / n).to_u8())
+        }
+    }
+    w = nx
+    h = ny
+    out
+}
+
+@inline
+priv fn through(m: Matrix, x: u64, y: i64) -> (f32, f32) {
+    let u = x.to_f64() + 0.5
+    let v = y.to_f64() + 0.5
+    ((m.a * u + m.c * v + m.e).to_f32(), (m.b * u + m.d * v + m.f).to_f32())
+}
+
+/// Paints all that the clip leaves.
+priv fn Drawer.cover_all(mut d: Drawer, pen: DrawPen, paint: Paint, alpha: f32, mut out: DrawnCopy) {
+    if d.measures {
+        d.see(pen.x0, pen.y0, pen.x1, pen.y1)
+        return
+    }
+    if pen.x1 <= pen.x0 || pen.y1 <= pen.y0 || !d.spend(((pen.x1 - pen.x0) * (pen.y1 - pen.y0)).to_u64()) {
+        return
+    }
+    let row: Vec<f32> = Vec.filled(d.width + 2, 1.0f32)
+    for y in pen.y0..pen.y1 {
+        d.paint_row(pen, paint, alpha, y, pen.x0, pen.x1, row, mut out)
+    }
+}
+
+/// Fills a shape with the tiles of a pattern.
+priv fn Drawer.paint_tiles(mut d: Drawer, mut doc: Document, pen: DrawPen, edges: Vec<Edge2>, odd: bool, pattern: u32, alpha: f32, depth: u64, mut out: DrawnCopy) {
+    let (x0, y0, x1, y1) = d.inside(pen, edges)
+    if x1 <= x0 || y1 <= y0 {
+        return
+    }
+    if d.measures {
+        d.see(x0, y0, x1, y1)
+        return
+    }
+    let n = ((x1 - x0) * (y1 - y0)).to_u64()
+    if !d.spend(n) || !d.take(n / 4) {
+        return
+    }
+    let m = (doc.matrix(doc.get(pattern, "Matrix")) ?? Matrix.identity()).then(pen.base)
+    let step_x = std.f64.abs(doc.get_number(pattern, "XStep") ?? 0.0)
+    let step_y = std.f64.abs(doc.get_number(pattern, "YStep") ?? 0.0)
+    let .Some(back) = m.inverse() else { return }
+    let mask = DrawMask { x0, y0, width: (x1 - x0).to_u64(), v: Vec.with_capacity(n) }
+    let row: Vec<f32> = Vec.filled(d.width + 2, 0.0f32)
+    let scan = Scan.new(edges, odd)
+    for y in y0..y1 {
+        scan.row(y, x0, x1, mut row)
+        let line = d.masks[pen.clip].row(y)
+        for x in x0..x1 {
+            mask.v.push(row[x.to_u64()] * alpha * if pen.clip != 0 { d.masks[pen.clip].v[(line + x).to_u64()] } else { 1.0 })
+        }
+    }
+    // the tiles that the corners of the place lie in, and all between them
+    let low_u = 1.0e30
+    let low_v = 1.0e30
+    let high_u = -1.0e30
+    let high_v = -1.0e30
+    for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+        let u = back.a * x.to_f64() + back.c * y.to_f64() + back.e
+        let v = back.b * x.to_f64() + back.d * y.to_f64() + back.f
+        low_u = std.f64.min(low_u, u)
+        high_u = std.f64.max(high_u, u)
+        low_v = std.f64.min(low_v, v)
+        high_v = std.f64.max(high_v, v)
+    }
+    let masks = d.masks.len()
+    d.masks.push(mask)
+    let here = DrawPen { m, base: m, x0, y0, x1, y1, clip: d.masks.len() - 1, soft: pen.soft }
+    let across = if step_x > 0.0 { (high_u - low_u) / step_x } else { 1.0e30 }
+    let down = if step_y > 0.0 { (high_v - low_v) / step_y } else { 1.0e30 }
+    if !(across * down < 4000.0) {
+        // so many that they are one tone
+        d.cover_all(here, Paint.Color { c: [1.0, 1.0, 1.0] }, 0.5, mut out)
+        d.drop_masks(masks)
+        return
+    }
+    let content = doc.decode_stream(pattern, 10_000_000).data
+    let resources = doc.get(pattern, "Resources")
+    let from_u = std.f64.floor(low_u / step_x) - 1.0
+    let from_v = std.f64.floor(low_v / step_y) - 1.0
+    for j in 0..std.f64.ceil(down).to_u64() + 2 {
+        for i in 0..std.f64.ceil(across).to_u64() + 2 {
+            let to = Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: (from_u + i.to_f64()) * step_x, f: (from_v + j.to_f64()) * step_y }.then(m)
+            d.run(mut doc, content.view_of(), resources, DrawPen { m: to, base: to, ..here.clone() }, depth + 1, mut out)
+        }
+    }
+    d.drop_masks(masks)
+}
+
+// ---------------------------------------------------------------- objects
+
+priv fn Drawer.object(mut d: Drawer, mut doc: Document, h: u32, pen: DrawPen, depth: u64, mut out: DrawnCopy) {
+    let kind = doc.get(h, "Subtype")
+    if doc.objs.is_name(kind, "Image") {
+        let to = Matrix { a: 1.0, b: 0.0, c: 0.0, d: -1.0, e: 0.0, f: 1.0 }
+        let .Some(back) = pen.m.inverse() else { return }
+        let edges = path_edges([([pen.at(0.0, 0.0), pen.at(1.0, 0.0), pen.at(1.0, 1.0), pen.at(0.0, 1.0)], true)])
+        let (x0, y0, x1, y1) = d.inside(pen, edges)
+        if x1 <= x0 || y1 <= y0 || pen.fill_alpha <= 0.0 {
+            return
+        }
+        if d.measures {
+            d.see(x0, y0, x1, y1)
+            return
+        }
+        let (w, tall, alpha) = picture_cover(mut doc, h)
+        if !d.spend(((x1 - x0) * (y1 - y0)).to_u64() + alpha.len() / 4) {
+            return
+        }
+        let across = std.f64.max(std.f64.hypot(pen.m.a, pen.m.b), 1.0)
+        let down = std.f64.max(std.f64.hypot(pen.m.c, pen.m.d), 1.0)
+        let by_x = std.num.max((w.to_f64() / across).to_u64(), 1)
+        let by_y = std.num.max((tall.to_f64() / down).to_u64(), 1)
+        if by_x * by_y > 1 {
+            alpha = lessened(alpha.view_of(), mut w, mut tall, by_x, by_y)
+        }
+        let row: Vec<f32> = Vec.filled(d.width + 2, 0.0f32)
+        let scan = Scan.new(edges, false)
+        let paint = Paint.Picture { to: back.then(to), w, h: tall, alpha, smooth: (doc.objs.boolean(doc.get(doc.get(h, "SMask"), "Interpolate")) ?? false) }
+        for y in y0..y1 {
+            scan.row(y, x0, x1, mut row)
+            d.paint_row(pen, paint, pen.fill_alpha, y, x0, x1, row, mut out)
+        }
+        return
+    }
+    let content = doc.decode_stream(h, 200_000_000).data
+    let resources = doc.get(h, "Resources")
+    let inner = DrawPen { m: pen.m, base: pen.m, x0: pen.x0, y0: pen.y0, x1: pen.x1, y1: pen.y1, clip: pen.clip }
+    // a form that is small lets nothing be seen outside of its box
+    let box = doc.get(h, "BBox")
+    if doc.objs.array_len(box) == 4 {
+        let v: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+        for i in 0u64..4 {
+            v[i] = doc.objs.number(doc.item(box, i)) ?? 0.0
+        }
+        if v[2] - v[0] < 30000.0 {
+            let b = bounds_of(path_edges([([pen.at(v[0], v[1]), pen.at(v[2], v[1]), pen.at(v[2], v[3]), pen.at(v[0], v[3])], true)]), d.width, d.height)
+            inner.x0 = std.num.max(inner.x0, b.0)
+            inner.y0 = std.num.max(inner.y0, b.1)
+            inner.x1 = std.num.max(std.num.min(inner.x1, b.2), inner.x0)
+            inner.y1 = std.num.max(std.num.min(inner.y1, b.3), inner.y0)
+        }
+    }
+    if doc.objs.dict_len(doc.get(h, "Group")) == 0 || pen.fill_alpha >= 1.0 && pen.soft == 0 || d.measures {
+        // alone or one over the other, it comes to the same
+        inner.fill = pen.fill
+        inner.stroke = pen.stroke
+        inner.fill_alpha = pen.fill_alpha
+        inner.stroke_alpha = pen.stroke_alpha
+        inner.soft = pen.soft
+        d.run(mut doc, content.view_of(), resources, inner, depth + 1, mut out)
+        return
+    }
+    let apart = d.part(inner) ?? return
+    d.run(mut doc, content.view_of(), resources, inner, depth + 1, mut apart)
+    let soft = d.masks[pen.soft].row(0)
+    for y in inner.y0..inner.y1 {
+        for x in inner.x0..inner.x1 {
+            let from = 4 * ((y - apart.y0) * apart.width.to_i64() + x - apart.x0).to_u64()
+            let to = 4 * ((y - out.y0) * out.width.to_i64() + x - out.x0).to_u64()
+            let a = pen.fill_alpha * if pen.soft != 0 { d.masks[pen.soft].v[(soft + y * d.masks[pen.soft].width.to_i64() + x).to_u64()] } else { 1.0 }
+            let left = 1.0 - apart.rgba[from + 3] * a
+            for k in 0u64..4 {
+                out.rgba[to + k] = out.rgba[to + k] * left + apart.rgba[from + k] * a
+            }
+        }
+    }
+    d.room += apart.rgba.len() / 4
+}
+
+/// An empty picture as large as what the clip leaves.
+priv fn Drawer.part(mut d: Drawer, pen: DrawPen) -> Option<DrawnCopy> {
+    if pen.x1 <= pen.x0 || pen.y1 <= pen.y0 {
+        return .None
+    }
+    let width = (pen.x1 - pen.x0).to_u64()
+    let height = (pen.y1 - pen.y0).to_u64()
+    if !d.take(width * height) {
+        return .None
+    }
+    .Some(DrawnCopy { x0: pen.x0, y0: pen.y0, width, height, rgba: Vec.filled(width * height * 4, 0.0f32) })
+}
+
+/// The mask of a graphics state, drawn where the content stands now.
+priv fn Drawer.soft_mask(mut d: Drawer, mut doc: Document, mask: u32, mut pen: DrawPen, depth: u64) -> u64 {
+    let form = doc.get(mask, "G")
+    let covers = doc.objs.is_name(doc.get(mask, "S"), "Alpha")
+    let inner = DrawPen { m: pen.m, base: pen.base, x0: pen.x0, y0: pen.y0, x1: pen.x1, y1: pen.y1 }
+    if d.measures {
+        // outside of what it shows nothing is let through
+        let seen = std.mem.replace(mut d.seen, NOTHING_SEEN)
+        let nothing = DrawnCopy { width: 0, height: 0, rgba: [] }
+        d.object(mut doc, form, inner, depth + 1, mut nothing)
+        let own = std.mem.replace(mut d.seen, seen)
+        pen.x0 = std.num.max(pen.x0, own[0])
+        pen.y0 = std.num.max(pen.y0, own[1])
+        pen.x1 = std.num.max(std.num.min(pen.x1, own[2]), pen.x0)
+        pen.y1 = std.num.max(std.num.min(pen.y1, own[3]), pen.y0)
+        return 0
+    }
+    let drawn = d.part(inner) ?? return 0
+    d.object(mut doc, form, inner, depth + 1, mut drawn)
+    let n = drawn.width * drawn.height
+    d.room += n
+    if !d.take(n / 4) {
+        return 0
+    }
+    let v: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n {
+        v.push(if covers { drawn.rgba[4 * i + 3] } else { 0.3 * drawn.rgba[4 * i] + 0.59 * drawn.rgba[4 * i + 1] + 0.11 * drawn.rgba[4 * i + 2] })
+    }
+    d.masks.push(DrawMask { x0: drawn.x0, y0: drawn.y0, width: drawn.width, v })
+    d.masks.len() - 1
+}
+
+/// A gradient; `m` leads from its space to the samples.
+priv fn read_shade(mut doc: Document, h: u32, m: Matrix) -> Option<Paint> {
+    let kind = doc.get_int(h, "ShadingType") ?? 0
+    let coords = doc.get(h, "Coords")
+    let radial = kind == 3
+    if kind != 2 && !radial || doc.objs.array_len(coords) < if radial { 6 } else { 4 } {
+        return .None
+    }
+    let v: [f32; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for i in 0..if radial { 6u64 } else { 4 } {
+        v[i] = (doc.objs.number(doc.item(coords, i)) ?? 0.0).to_f32()
+    }
+    if !radial {
+        let dx = v[2] - v[0]
+        let dy = v[3] - v[1]
+        let long = dx * dx + dy * dy
+        v = [v[0], v[1], dx, dy, if long > 0.0 { 1.0 / long } else { 0.0 }, 0.0]
+    }
+    let f = read_function(mut doc, doc.get(h, "Function"), 0)?
+    let colors: Vec<[f32; 3]> = Vec.with_capacity(256)
+    let got: [f64; 32] = [0.0f64; 32]
+    for i in 0u64..256 {
+        f.run([i.to_f64() / 255.0], mut got)
+        colors.push(if f.outputs >= 3 { [got[0].to_f32(), got[1].to_f32(), got[2].to_f32()] } else { [got[0].to_f32(), got[0].to_f32(), got[0].to_f32()] })
+    }
+    let to = m.inverse()?
+    .Some(Paint.Shade { to, radial, p: v, colors })
+}
+
+/// Where a place lies between the two circles of a gradient: x, y and radius of each.
+priv fn round_place(p: [f32; 6], x: f32, y: f32) -> f32 {
+    let dx = p[3] - p[0]
+    let dy = p[4] - p[1]
+    let dr = p[5] - p[2]
+    let u = x - p[0]
+    let v = y - p[1]
+    let a = dx * dx + dy * dy - dr * dr
+    let b = u * dx + v * dy + p[2] * dr
+    let c = u * u + v * v - p[2] * p[2]
+    if std.f32.abs(a) < 0.000001 {
+        return if b != 0.0 { c / (2.0 * b) } else { 0.0 }
+    }
+    let q = b * b - a * c
+    if q < 0.0 {
+        return 1.0
+    }
+    let r = std.f32.sqrt(q)
+    std.f32.max((b + r) / a, (b - r) / a)
+}
+
+// ---------------------------------------------------------------- lines
+
+/// The outline of the lines along a path, as shapes that all turn the same way.
+priv fn outline_of(parts: Vec<(Vec<(f32, f32)>, bool)>, pen: DrawPen) -> Vec<Edge2> {
+    let out: Vec<Edge2> = []
+    // the width where the space is stretched the same in all ways, which is all that is written
+    let scale = std.f64.sqrt(std.f64.abs(pen.m.a * pen.m.d - pen.m.b * pen.m.c)).to_f32()
+    let half = std.f32.max(pen.width * scale, 0.5) / 2.0
+    for (whole, closed) in parts {
+        for (p, joined) in dashed(whole, closed, pen, scale) {
+            add_stroke(mut out, p, joined, half, pen)
+        }
+    }
+    out
+}
+
+/// The dashes of a line; all of it when it has none.
+priv fn dashed(p: Vec<(f32, f32)>, closed: bool, pen: DrawPen, scale: f32) -> Vec<(Vec<(f32, f32)>, bool)> {
+    let sum: f32 = 0.0
+    for v in pen.dash {
+        sum += std.f32.max(v, 0.0) * scale
+    }
+    if pen.dash.len() == 0 || sum < 0.5 || p.len() < 2 {
+        return [(p.clone(), closed)]
+    }
+    let out: Vec<(Vec<(f32, f32)>, bool)> = []
+    let k: u64 = 0
+    let left = pen.dash[0] * scale - std.f32.rem_euclid(pen.dash_from * scale, sum)
+    while left <= 0.0 && k < 1000 {
+        k += 1
+        left += pen.dash[k % pen.dash.len()] * scale
+    }
+    let now: Vec<(f32, f32)> = [p[0]]
+    let n = if closed { p.len() } else { p.len() - 1 }
+    for i in 0..n {
+        let a = p[i]
+        let b = p[(i + 1) % p.len()]
+        let long = std.f32.hypot(b.0 - a.0, b.1 - a.1)
+        let done: f32 = 0.0
+        while long - done > left && out.len() < 20_000 {
+            done += left
+            let at = (a.0 + (b.0 - a.0) * done / long, a.1 + (b.1 - a.1) * done / long)
+            if k % 2 == 0 {
+                now.push(at)
+                out.push((now.clone(), false))
+            }
+            now = [at]
+            k += 1
+            left = std.f32.max(pen.dash[k % pen.dash.len()] * scale, 0.01)
+        }
+        left -= long - done
+        if k % 2 == 0 {
+            now.push(b)
+        }
+    }
+    if k % 2 == 0 && now.len() > 1 {
+        out.push((now, false))
+    }
+    out
+}
+
+/// A shape with corners, turned so that all of them add up.
+priv fn add_shape(mut out: Vec<Edge2>, p: [(f32, f32)]) {
+    let area: f32 = 0.0
+    for i in 0..p.len() {
+        let a = p[i]
+        let b = p[(i + 1) % p.len()]
+        area += a.0 * b.1 - b.0 * a.1
+    }
+    for i in 0..p.len() {
+        let a = p[i]
+        let b = p[(i + 1) % p.len()]
+        if area >= 0.0 {
+            add_edge(mut out, a, b)
+        } else {
+            add_edge(mut out, b, a)
+        }
+    }
+}
+
+priv fn add_disc(mut out: Vec<Edge2>, at: (f32, f32), r: f32) {
+    let p: Vec<(f32, f32)> = []
+    let n = std.f32.clamp(6.0 + r, 8.0, 40.0).to_u64()
+    for i in 0..n {
+        let turn = i.to_f32() / n.to_f32() * 6.2831853
+        p.push((at.0 + r * std.f32.cos(turn), at.1 + r * std.f32.sin(turn)))
+    }
+    add_shape(mut out, p.view_of())
+}
+
+priv fn add_stroke(mut out: Vec<Edge2>, given: Vec<(f32, f32)>, closed: bool, half: f32, pen: DrawPen) {
+    let p: Vec<(f32, f32)> = []
+    for q in given {
+        if p.len() == 0 || std.f32.hypot(q.0 - p[p.len() - 1].0, q.1 - p[p.len() - 1].1) > 0.001 {
+            p.push(q)
+        }
+    }
+    let n = p.len()
+    if n == 1 {
+        if pen.cap == 1 {
+            add_disc(mut out, p[0], half)
+        }
+        return
+    }
+    if n == 0 {
+        return
+    }
+    let count = if closed && n > 2 { n } else { n - 1 }
+    for i in 0..count {
+        let a = p[i]
+        let b = p[(i + 1) % n]
+        let long = std.f32.max(std.f32.hypot(b.0 - a.0, b.1 - a.1), 0.0001)
+        let (ux, uy) = ((b.0 - a.0) / long * half, (b.1 - a.1) / long * half)
+        let first = !closed && i == 0
+        let last = !closed && i + 1 == count
+        let from = if pen.cap == 2 && first { (a.0 - ux, a.1 - uy) } else { a }
+        let to = if pen.cap == 2 && last { (b.0 + ux, b.1 + uy) } else { b }
+        add_shape(mut out, [(from.0 - uy, from.1 + ux), (to.0 - uy, to.1 + ux), (to.0 + uy, to.1 - ux), (from.0 + uy, from.1 - ux)])
+        if pen.cap == 1 && (first || last) {
+            add_disc(mut out, if first { a } else { b }, half)
+        }
+        if last && !closed {
+            continue
+        }
+        // the corner at the end of this piece
+        let c = p[(i + 2) % n]
+        let next = std.f32.max(std.f32.hypot(c.0 - b.0, c.1 - b.1), 0.0001)
+        let (vx, vy) = ((c.0 - b.0) / next * half, (c.1 - b.1) / next * half)
+        let turn = ux * vy - uy * vx
+        if std.f32.abs(turn) < 0.02 * half * half {
+            continue
+        }
+        if pen.join == 1 {
+            add_disc(mut out, b, half)
+            continue
+        }
+        // on the side that is open
+        let side: f32 = if turn > 0.0 { 1.0 } else { -1.0 }
+        let e = (b.0 + side * uy, b.1 - side * ux)
+        let g = (b.0 + side * vy, b.1 - side * vx)
+        let along = ux * vx + uy * vy
+        // the point of a corner goes far out when it is sharp; more than ten times the half width it is cut
+        let reach = half * half + along
+        if pen.join == 0 && reach > 0.02 * half * half {
+            let k = half * half / reach
+            let tip = (b.0 + (side * uy + side * vy) * k, b.1 - (side * ux + side * vx) * k)
+            add_shape(mut out, [b, e, tip, g])
+        } else {
+            add_shape(mut out, [b, e, g])
+        }
+    }
+}
+
+test "shapes cover as much of a sample as they should" {
+    let doc = Document.empty()
+    let work: u64 = 1_000_000
+    // a half, a quarter by its opacity is not there; a ring; a line two wide
+    let one = draw_content(mut doc, b"0.5 1 2 2 re f", 0, Matrix.identity(), 4, 4, mut work) ?? DrawnCopy { width: 0, height: 0, rgba: [] }
+    assert one.rgba[4 * 4 + 3] == 0.5
+    assert one.rgba[4 * 5 + 3] == 1.0
+    assert one.rgba[4 * 6 + 3] == 0.5
+    assert one.rgba[4 * 1 + 3] == 0.0
+    let ring = draw_content(mut doc, b"0 0 6 6 re 2 2 2 2 re f*", 0, Matrix.identity(), 6, 6, mut work) ?? DrawnCopy { width: 0, height: 0, rgba: [] }
+    assert ring.rgba[4 * 14 + 3] == 0.0
+    assert ring.rgba[4 * 7 + 3] == 1.0
+    let line = draw_content(mut doc, b"2 w 1 2 m 5 2 l S", 0, Matrix.identity(), 6, 4, mut work) ?? DrawnCopy { width: 0, height: 0, rgba: [] }
+    assert line.rgba[4 * 8 + 3] == 1.0
+    assert line.rgba[4 * 6 + 3] == 0.0
+    assert line.rgba[4 * 20 + 3] == 0.0
+    // names and lists before an operator, and names that lead nowhere
+    let named = draw_content(mut doc, b"[2 1]0 d []0 d /S1 gs /X1 Do 0 0 1 1 re f", 0, Matrix.identity(), 2, 2, mut work) ?? DrawnCopy { width: 0, height: 0, rgba: [] }
+    assert named.rgba[3] == 1.0
+    let place = content_bounds(mut doc, b"q 1 0 0 1 5 5 cm 0 0 3 2 re f Q 2 w 1 2 m 5 2 l S", 0, 0.0, 0.0, 20.0, 6.0, mut work) ?? (0.0, 0.0, 0.0, 0.0)
+    assert place == (1.0, 1.0, 8.0, 6.0)
+}
