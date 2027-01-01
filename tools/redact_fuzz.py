@@ -3,9 +3,13 @@
 
     python3 -I tools/redact_fuzz.py [--binary ./pdfblood] [--cases 1500] [--seed 1] [--jobs 4] [--qpdf PATH] [--keep DIR] [FILE...]
     python3 -I tools/redact_fuzz.py --far [--cases 1500] [...]
+    python3 -I tools/redact_fuzz.py --nested [--cases 1500] [...]
 
 With --far the files are whole, but letters, boxes, pictures, patterns, fields, matrices and pages have places and sizes that are
 immensely large, or next to nothing: every sum and every walk over them has to end. `pii` reads each of them too.
+With --nested a name stands in a pattern within others and in forms, each with a matrix of its own, and areas lie on the page. Where a tile
+with the name is seen is worked out here, by trying the tiles one by one; where an area covers it, the name may not be in the new file. And every word that
+is seen and has no tile under the area has to stay, or a note has to say that something went.
 Else every FILE is a seed; without any, the documents of redact_test.py are taken. A case changes a seed in one to six ways and
 removes a name and a number, a box or all personal data from it. What is written is read with the strict reader of
 pdf_reader.py, by pdfblood, and by qpdf when it is there."""
@@ -36,10 +40,14 @@ NEAR = [1e-3, 1e-5, 1e-7, 1e-9, 1e-15, 1e-30]
 FAR_WAYS = [["--text", made.A[0], "--text", made.A[1]]] * 4 + [["--text", "the"]] * 2 + [
     ["--text", made.A[0], "--text", made.A[1], "--under-boxes"], ["--text", made.A[0], "--text", made.A[1], "--keep-places"], ["--under-boxes"],
     ["--profile", "all", "--sure", "low"], ["--profile", "all", "--sure", "low", "--under-boxes", "--mark", "label"]]
+# the page and far beyond it, and from its middle on
+WHOLE_AREAS = [["--area", "1:0,0,99999,99999"], ["--area", "1:-999999,-9999,9999,999999"]]
+FAR_AREAS = WHOLE_AREAS + [["--area", "1:0,300,9999,9999"], ["--area", "1:0,300,99999,99999"], ["--area", "1:-999999,300,999999,999999"], ["--area", "1:0,300,612,99999"]]
 
 
-def far_file(rng, path):
-    """A whole file with things at places where nothing can be; about one number in `rare` is such a one."""
+def far_file(rng, path, area=False, turned=True):
+    """A whole file with things at places where nothing can be; about one number in `rare` is such a one. With `area` the name stands only in a
+    pattern on the page, where the areas of FAR_AREAS cover it, and with `turned` the page can be a turned one."""
     rare = rng.choice([4, 10, 30])
 
     def n(low, high):
@@ -60,6 +68,8 @@ def far_file(rng, path):
         return " ".join([n(-2, 2), n(-2, 2), n(-2, 2), n(-2, 2), n(0, 560), n(0, 740)])
 
     def words():
+        if area:
+            return rng.choice(["the", "the  end  of  it", "No.  441", ". . . . . . 12", "Name:", "Date of birth: 03/04/1962"])
         return rng.choice([made.A[0], made.A[1], made.A[0], "Patient " + made.A[0] + " of the clinic", "the", "the  end  of  it", "No.  441  Roe,  Jane  9", made.A[0][:5], made.A[0][5:], ". . . . . . 12", "Name:", "Date of birth: 03/04/1962"])
 
     def text():
@@ -88,7 +98,7 @@ def far_file(rng, path):
         # letters that are immensely high, wide or slanted and whose middle lies on a scan
         k = rng.choice([1e3, 1e5, 1e7, 1e9, 1e12])
         a, b, d = rng.choice([(1, 0, k), (k, 0, 1), (k, k / 3, 1), (k, 0, k)])
-        return f"q 612 0 0 792 0 0 cm /I Do Q BT 3 Tr /H 10 Tf {a:.0f} {b:.0f} 0 {d:.0f} {300 - 2.5 * a:.3f} {396 - 2.5 * b - 2.93 * d:.3f} Tm ({rng.choice([made.A[0], 'J', 'the'])}) Tj ET "
+        return f"q 612 0 0 792 0 0 cm /I Do Q BT 3 Tr /H 10 Tf {a:.0f} {b:.0f} 0 {d:.0f} {300 - 2.5 * a:.3f} {396 - 2.5 * b - 2.93 * d:.3f} Tm ({rng.choice(['of', 'J', 'the'] if area else [made.A[0], 'J', 'the'])}) Tj ET "
 
     def other():
         return rng.choice([f"{matrix()} cm /F Do ", f"{matrix()} cm /I Do ", f"/Pattern cs /P scn {box()} re f ", f"{box()} re W n /S sh ", f"{matrix()} cm {text()}", f"{matrix()} cm {matrix()} cm {drawing()}", steep() + text(), steep() + copies(), steep() + drawing()])
@@ -100,8 +110,13 @@ def far_file(rng, path):
     def content(k):
         return "".join("q " + rng.choice([text, text, copies, drawing, drawing, scan, large, other, other])() + "Q " for _ in range(k))
 
+    def patterned():
+        # the same pattern for what is filled, stroked or written with it
+        way = rng.choice(["/Pattern cs /N scn 0 0 612 792 re f ", "/Pattern CS /N SCN 900 w 0 396 m 612 396 l S ", "/Pattern cs /N scn BT /H 2400 Tf -60 -400 Td (I) Tj ET ", "/Pattern CS /N SCN 300 w BT 1 Tr /H 900 Tf 60 60 Td (M) Tj ET ", "/Pattern cs /N scn BT /H 90 Tf 20 700 Td (Word) Tj ET ", "/Pattern CS /N SCN 9 w BT 1 Tr /H 90 Tf 20 700 Td (Word) Tj ET "])
+        return f"q {way}Q "
+
     m = made.Maker()
-    sides = f"[{n(0, 1)} {n(0, 1)} {n(500, 700)} {n(700, 900)}]" if rng.random() < 0.2 else "[0 0 612 792]"
+    sides = f"[{n(0, 1)} {n(0, 1)} {n(500, 700)} {n(700, 900)}]" if not area and rng.random() < 0.2 else "[0 0 612 792]"
     kinds = ["/Subtype/Widget/FT/Tx/T(a)/V(%s)/DA(/H 10 Tf 0 g)/AP<</N{F}>>", "/Subtype/FreeText/Contents(%s)/DA(/H 10 Tf 0 g)/AP<</N{F}>>", "/Subtype/Square/Contents(%s)/IC[0 0 0]/AP<</N{F}>>", "/Subtype/Link/A<</S/URI/URI(http://e.org/%s)>>", "/Subtype/Redact/Contents(%s)", "/Subtype/Highlight/Contents(%s)/QuadPoints[Q]"]
     notes = []
     for k in range(rng.choice([0, 0, 1, 3])):
@@ -113,32 +128,172 @@ def far_file(rng, path):
     m.add("root", f"<</Type/Catalog/Pages{{pages}}/AcroForm<</Fields[{fields}]/DR<</Font<</H{{H}}>>>>/DA(/H 10 Tf 0 g)>>>>")
     m.add("pages", "<</Type/Pages/Kids[{page}]/Count 1>>")
     res = "<</Font<</H{H}>>/XObject<</I{I}>>>>"
-    extra = f"/CropBox[{n(0, 50)} {n(0, 50)} {n(300, 612)} {n(300, 792)}]" if rng.random() < 0.15 else ""
-    m.add("page", f"<</Type/Page/Parent{{pages}}/MediaBox{sides}{extra}/Rotate {rng.choice([0, 0, 0, 90, 180, 270])}/Annots[{fields}]/Contents{{C}}/Resources<</Font<</H{{H}}>>/XObject<</I{{I}}/F{{F}}>>/Pattern<</P{{P}}>>/Shading<</S{{S}}>>>>>>")
+    extra = f"/CropBox[{n(0, 50)} {n(0, 50)} {n(300, 612)} {n(300, 792)}]" if not area and rng.random() < 0.15 else ""
+    m.add("page", f"<</Type/Page/Parent{{pages}}/MediaBox{sides}{extra}/Rotate {rng.choice([0, 0, 0, 90, 180, 270]) if turned else 0}/Annots[{fields}]/Contents{{C}}/Resources<</Font<</H{{H}}>>/XObject<</I{{I}}/F{{F}}>>/Pattern<</P{{P}}/N{{N}}>>/Shading<</S{{S}}>>>>>>")
     m.add("H", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>")
     ink = bytes(0 if 8 <= y < 24 and (x // 3) % 2 else 255 for y in range(64) for x in range(64))
     m.add("I", "<</Type/XObject/Subtype/Image/Width 64/Height 64/ColorSpace/DeviceGray/BitsPerComponent 8>>", ink)
     m.add("F", f"<</Type/XObject/Subtype/Form/BBox[{n(0, 5)} {n(0, 5)} {n(50, 600)} {n(10, 700)}]/Matrix[{matrix() if rng.random() < 0.3 else '1 0 0 1 0 0'}]/Resources{res}>>", content(2).replace("/F Do", "/I Do").replace("/P scn", "").replace("/Pattern cs", "").replace("/S sh", "n").encode("latin1"))
     m.add("P", f"<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[{n(0, 5)} {n(0, 5)} {n(50, 600)} {n(10, 700)}]/XStep {n(50, 600)}/YStep {n(50, 700)}/Matrix[{matrix()}]/Resources{res}>>", f"{text()}".encode("latin1"))
+    wide, high = rng.choice([612, 612, 400, 306]), rng.choice([792, 792, 500, 396])
+    m.add("N", f"<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 {wide} {high}]/XStep {wide}/YStep {high}/Resources{res}>>", f"BT /H 12 Tf {rng.uniform(10, 200):.2f} {rng.uniform(10, 380):.2f} Td ({made.A[0]}) Tj ET".encode("latin1"))
     m.add("S", f"<</ShadingType 2/ColorSpace/DeviceGray/Coords[{n(0, 100)} {n(0, 100)} {n(100, 600)} {n(100, 700)}]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>>>")
     plain = f"BT /H 12 Tf 72 720 Td (Patient {made.A[0]} was seen by the clinic, {made.A[1]}.) Tj ET " if rng.random() < 0.7 else ""
-    m.add("C", "<<>>", (plain + content(rng.choice([1, 2, 4, 8]))).encode("latin1"))
+    m.add("C", "<<>>", (patterned() + content(rng.choice([0, 1, 2, 4])) if area else plain + content(rng.choice([1, 2, 4, 8]))).encode("latin1"))
     m.write(path)
+
+
+def then(m, n):
+    """The matrix that does `m` and then `n`."""
+    return (m[0] * n[0] + m[1] * n[2], m[0] * n[1] + m[1] * n[3], m[2] * n[0] + m[3] * n[2], m[2] * n[1] + m[3] * n[3], m[4] * n[0] + m[5] * n[2] + n[4], m[4] * n[1] + m[5] * n[3] + n[5])
+
+
+def at(m, x, y):
+    return m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]
+
+
+def back(m, x, y):
+    d = m[0] * m[3] - m[1] * m[2]
+    x, y = x - m[4], y - m[5]
+    return (m[3] * x - m[2] * y) / d, (m[0] * y - m[1] * x) / d
+
+
+def nested_file(rng, path):
+    """A page with patterns within patterns, one to four deep and some of them in forms, the innermost with a name. Gives back for the
+    name and for the other words where the middle of each letter is seen, from the top of the page, tile by tile, where a tile has it, painted or not, and
+    the middles of the lines that are stroked with the patterns around it: an area over that takes the line, however wide it is."""
+    def matrix(far):
+        a, b, c, d = rng.choice([(1, 0, 0, 1)] * 6 + [(0.5, 0, 0, 0.5), (1.5, 0, 0, 1.5), (1, 0, 0, -1), (0, 1, -1, 0), (-1, 0, 0, -1), (0.96, 0.28, -0.28, 0.96)])
+        return a, b, c, d, rng.randint(-far, far), rng.randint(-far, far)
+
+    put = lambda m: " ".join(f"{v:g}" for v in m)  # noqa: E731
+    m = made.Maker()
+    m.add("root", "<</Type/Catalog/Pages{pages}>>").add("pages", "<</Type/Pages/Kids[{page}]/Count 1>>")
+    m.add("H", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>")
+    depth = rng.choice([1, 2, 2, 2, 3, 3, 4])
+    still = (1, 0, 0, 1, 0, 0)
+    levels = []  # from the page inwards: where the pattern counts from, the box that is painted with it, its cell and steps
+    place, holds = still, (0, 0, 612, 792)
+    for k in range(depth):
+        x, y = rng.choice([0, 0, rng.randint(-60, 60)]), rng.choice([0, 0, rng.randint(-60, 60)])
+        w, h = rng.choice([612, 612, 400, 306, 900]), rng.choice([792, 792, 500, 396, 1200])
+        # what is painted lies in the cell around it, all of it or a part
+        if rng.random() < 0.5:
+            paint = holds
+        else:
+            x0, y0 = rng.randint(holds[0], (holds[0] + holds[2]) // 2), rng.randint(holds[1], (holds[1] + holds[3]) // 2)
+            paint = (x0, y0, rng.randint(x0 + 100, max(x0 + 101, holds[2])), rng.randint(y0 + 100, max(y0 + 101, holds[3])))
+        inform = still
+        if rng.random() < 0.4:
+            inform = matrix(300)
+        own = matrix(rng.choice([0, 300, 900, 2500]))
+        levels.append({"own": own, "form": inform, "paint": paint, "cell": (x, y, x + w, y + h), "step": (w + rng.choice([0, 0, 40]), h + rng.choice([0, 0, 40])), "stroke": rng.random() < 0.4})
+        holds = (x, y, x + w, y + h)
+    x, y = rng.randint(holds[0], holds[2] - 70), rng.randint(holds[1], holds[3] - 20)
+    inner = f"BT /H 12 Tf {x} {y} Td ({made.A[0]}) Tj ET "
+    # each word with its letters in the pattern that has it, and how many patterns are around it
+    words = {made.A[0]: ([(x + d, y + 4) for d in (3, 10, 17, 23, 32, 40, 46)], depth)}
+    for word in ("Vexmoor", "Quillon"):
+        x, y = rng.randint(holds[0], holds[2] - 70), rng.randint(holds[1], holds[3] - 20)
+        inner += f"BT /H 12 Tf {x} {y} Td ({word}) Tj ET "
+        words[word] = ([(x + 3 + 7 * n, y + 4) for n in range(6)], depth)
+    for k in range(depth - 1, -1, -1):
+        v = levels[k]
+        c, s = v["cell"], v["step"]
+        res = "<</Font<</H{H}>>" + (f"/Pattern<</P{{P{k + 1}}}>>/XObject<</F{{F{k + 1}}}>>" if k + 1 < depth else "") + ">>"
+        m.add(f"P{k}", f"<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[{c[0]} {c[1]} {c[2]} {c[3]}]/XStep {s[0]}/YStep {s[1]}/Matrix[{put(v['own'])}]/Resources{res}>>", inner.encode())
+        # the box is painted as it lies in the content around it, whatever matrix the form between them has
+        x0, y0, x1, y1 = v["paint"]
+        corners = [back(v["form"], *p) for p in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+        if v["stroke"]:
+            (ax, ay), (bx, by) = back(v["form"], x0, (y0 + y1) / 2), back(v["form"], x1, (y0 + y1) / 2)
+            size = (abs(v["form"][0] * v["form"][3] - v["form"][1] * v["form"][2])) ** 0.5
+            draw = f"/Pattern CS /P SCN {(y1 - y0) / size:.6f} w {ax:.6f} {ay:.6f} m {bx:.6f} {by:.6f} l S "
+        else:
+            draw = "/Pattern cs /P scn " + " ".join(f"{px:.6f} {py:.6f} {'m' if n == 0 else 'l'}" for n, (px, py) in enumerate(corners)) + " h f "
+        if v["form"] != still:
+            m.add(f"F{k}", f"<</Type/XObject/Subtype/Form/BBox[-9999 -9999 9999 9999]/Matrix[{put(v['form'])}]/Resources<</Pattern<</P{{P{k}}}>>>>>>", draw.encode())
+            draw = "q /F Do Q "
+        else:
+            m.add(f"F{k}", "<</Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<<>>>>", b"")
+        inner = f"{draw}{rng.choice(['0 g ', '0 g ', '0 g ', ''])}BT /H 9 Tf {(v['paint'][0] + 20)} {(v['paint'][1] + 20)} Td ({BESIDE[k]}) Tj ET "
+        words[BESIDE[k]] = ([(v["paint"][0] + 22 + 5 * n, v["paint"][1] + 23) for n in range(6)], k)
+    m.add("C", "<<>>", inner.encode())
+    m.add("page", "<</Type/Page/Parent{pages}/MediaBox[0 0 612 792]/Contents{C}/Resources<</Font<</H{H}>>/Pattern<</P{P0}>>/XObject<</F{F0}>>>>>>")
+    m.write(path)
+    lines = [tiled(levels, [((v["paint"][0] + v["paint"][2]) / 2, (v["paint"][1] + v["paint"][3]) / 2)], k, 0, 2500) if v["stroke"] else [] for k, v in enumerate(levels)]
+    # a letter at an edge is seen in part, and its middle can lie where nobody sees it: of the other words only those count that are seen whole
+    return {word: (tiled(levels, letters, deep, 1) if word == made.A[0] else tiled(levels, letters, deep, 9, 0, len(letters)), tiled(levels, letters, deep, 0, 20), sum(lines[:deep], [])) for word, (letters, deep) in words.items()}
+
+
+BESIDE = ["outside", "further", "within", "deepest"]
+
+
+def tiled(levels, spots, deep, inside=0, beyond=0, whole=0):
+    """Where the page, or what lies so far around it, has some points of the pattern that is so deep, in any tile, from the letters
+    outwards; with `inside` only where that pattern is painted, and so many points from the edges of that; with `whole` only the tiles that show so many of the points."""
+    for k in range(deep - 1, -1, -1):
+        v = levels[k]
+        # a pattern in a form counts from where that form is drawn
+        m1 = then(v["own"], v["form"])
+        x0, y0, x1, y1 = levels[k - 1]["cell"] if k else (-beyond, -beyond, 612 + beyond, 792 + beyond)
+        if inside:
+            x0, y0, x1, y1 = max(x0, v["paint"][0]) + inside, max(y0, v["paint"][1]) + inside, min(x1, v["paint"][2]) - inside, min(y1, v["paint"][3]) - inside
+        corners = [back(m1, *p) for p in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+        found = []
+        for px, py, *tiles in spots:
+            if not (v["cell"][0] <= px <= v["cell"][2] and v["cell"][1] <= py <= v["cell"][3]):
+                continue
+            (w, h) = v["step"]
+            for i in range(int((min(c[0] for c in corners) - px) // w), int((max(c[0] for c in corners) - px) // w) + 2):
+                for j in range(int((min(c[1] for c in corners) - py) // h), int((max(c[1] for c in corners) - py) // h) + 2):
+                    q = at(m1, px + i * w, py + j * h)
+                    if x0 <= q[0] <= x1 and y0 <= q[1] <= y1:
+                        found.append((*q, *tiles, i, j))
+        spots = found
+    spots = [(px, 792 - py, *tiles) for px, py, *tiles in spots if -beyond <= px <= 612 + beyond and -beyond <= py <= 792 + beyond]
+    if whole:
+        spots = [s for s in spots if sum(o[2:] == s[2:] for o in spots) == whole]
+    return [s[:2] for s in spots]
+
+
+def nested_way(rng, words):
+    """An area, whether it covers a letter of the name, and the words that are seen and have no letter under it or beside it."""
+    seen = words[made.A[0]][0]
+    kind = rng.randrange(4)
+    if kind == 0 and seen:
+        x, y = rng.choice(seen)
+        box = [round(x) - rng.randint(5, 90), round(y) - rng.randint(5, 60), round(x) + rng.randint(5, 90), round(y) + rng.randint(5, 60)]
+    elif kind == 1:
+        box = [rng.choice([0, -9999, -99999]), rng.randint(0, 700), rng.choice([612, 9999, 99999]), rng.choice([792, 9999, 99999])]
+    else:
+        x, y = rng.randint(0, 500), rng.randint(0, 700)
+        box = [x, y, x + rng.randint(20, 600), y + rng.randint(20, 400)]
+    return ["--area", "1:" + ",".join(map(str, box))], any(box[0] + 2 < x < box[2] - 2 and box[1] + 2 < y < box[3] - 2 for x, y in seen), [
+        word.lower().encode() for word, (shown, laid, lines) in words.items() if word != made.A[0] and shown and not any(box[0] - 9 < x < box[2] + 9 and box[1] - 9 < y < box[3] + 9 for x, y in laid + lines)]
 
 
 def one(job):
     binary, qpdf, seed_path, number, keep = job
     rng = random.Random(number)
-    far = seed_path == "far"
+    far, nested = seed_path == "far", seed_path == "nested"
     folder = pathlib.Path(tempfile.mkdtemp(prefix="pdfblood-fuzz-"))
     trouble, status = None, None
-    way = rng.choice(FAR_WAYS if far else WAYS)
+    way = rng.choice(FAR_WAYS + FAR_AREAS if far else WAYS)
+    area = far and way[0] == "--area"
     try:
         if far:
-            far_file(rng, folder / "in.pdf")
+            far_file(rng, folder / "in.pdf", area, not area or way in WHOLE_AREAS)
             r = subprocess.run([binary, "pii", folder / "in.pdf", "--sure", "low", "--max-memory", "400M"], capture_output=True, timeout=LIMIT)
             if r.returncode not in (0, 1, 3, 4, 5, 6):
                 trouble = f"pii: status {r.returncode}: {r.stderr[-200:]}"
+        elif nested:
+            for _ in range(8):
+                # with most matrices the name is seen nowhere
+                words = nested_file(rng, folder / "in.pdf")
+                if words[made.A[0]][0]:
+                    break
+            way, covered, stay = nested_way(rng, words)
         else:
             (folder / "in.pdf").write_bytes(damage(pathlib.Path(seed_path).read_bytes(), rng))
         out = folder / "out.pdf"
@@ -163,8 +318,12 @@ def one(job):
                     parts.append(value.data())
             whole = b"\n".join(parts).lower()
             # of a far file what is held back may stay, when it is told
-            if "--text" in way and made.A[1] in way and not (far and status == 6) and any(re.search(rb"(?<![a-z0-9])" + re.escape(w.lower().encode()) + rb"(?![a-z0-9])", whole) for w in made.A):
+            if ("--text" in way and made.A[1] in way or area) and not (far and status == 6) and any(re.search(rb"(?<![a-z0-9])" + re.escape(w.lower().encode()) + rb"(?![a-z0-9])", whole) for w in made.A):
                 trouble = "the value is still there"
+            if nested and covered and status == 0 and made.A[0].lower().encode() in whole:
+                trouble = "the name is still there, and an area covers it"
+            if nested and status == 0 and b"went whole" not in r.stderr and any(w not in whole for w in stay):
+                trouble = f"gone far from the area, and not told: {[w.decode() for w in stay if w not in whole]}"
             again = subprocess.run([binary, "text", out, "--max-memory", "400M"], capture_output=True, timeout=LIMIT)
             if again.returncode not in (0, 6):
                 trouble = f"not read again: {again.stderr[-200:]}"
@@ -195,10 +354,13 @@ def main():
     p.add_argument("--qpdf", default=shutil.which("qpdf"))
     p.add_argument("--keep")
     p.add_argument("--far", action="store_true")
+    p.add_argument("--nested", action="store_true")
     p.add_argument("files", nargs="*")
     o = p.parse_args()
     if o.far:
         o.files = ["far"]
+    elif o.nested:
+        o.files = ["nested"]
     elif not o.files:
         folder = made.MADE / "redact-fuzz"
         folder.mkdir(parents=True, exist_ok=True)
@@ -218,7 +380,7 @@ def main():
                 bad += 1
                 if bad <= 20:
                     print(f"{number} {os.path.basename(seed)} {way}: {trouble}")
-    print(f"redact on {o.cases} {'files with far places' if o.far else 'damaged files'}: {bad} in trouble; by status {dict(sorted(states.items(), key=str))}")
+    print(f"redact on {o.cases} {'files with far places' if o.far else 'files with patterns in patterns' if o.nested else 'damaged files'}: {bad} in trouble; by status {dict(sorted(states.items(), key=str))}")
     return bool(bad)
 
 

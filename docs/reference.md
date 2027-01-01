@@ -124,8 +124,8 @@ pdfblood --licenses | --version | --help
 - In output and messages, control characters and bytes that are not UTF-8 in a file name are written `\xHH`, and a
   backslash is doubled (not on Windows), so that two files never look alike.
 - `--jobs N` reads several files at the same time (default: the CPU count, at most 8). The output is always in input
-  order and does not depend on `N`. For `text` and `markdown` it is also the number of threads, at most 3, that read the pages of one file from 8 pages on when it is the only one. That takes about
-  1.6 times the memory; `--jobs 1` takes the least. Standard input and what can be read only once, such as a named pipe, are read by one thread, and so is a file with pages that are made to fill the memory.
+  order and does not depend on `N`. For `text` and `markdown` it is also the number of threads, at most 3, that read the pages of one file from 8 pages on when it is the only one. That takes
+  1.6 to 1.7 times the memory; `--jobs 1` takes the least. Standard input and what can be read only once, such as a named pipe, are read by one thread, and so is a file with pages that are made to fill the memory.
 - `--max-memory SIZE` ends the work on a file that takes more: status 6 when pages are read, and 4, with nothing written, when a file is made. It is looked at every few milliseconds, so what grows fast gets somewhat
   above it before it ends. With 64 MB, a page of 300,000 words got to 82 MB on several processors and to 113 MB on a single one. The limit of a container (`docker run --memory`) is not known to pdfblood: give a
   `--max-memory` that leaves some 50 MB below it. More in [robustness.md](robustness.md).
@@ -734,7 +734,7 @@ What stays: numbers of fewer than five figures, codes of fewer than five letters
 
 **`--json`** gives one object, `{"profile", "sha256", "values", "findings", "unread", "look", "look_few", "columns", "less_sure"}`, with `--strict` also `kept`, and with given texts, where there are such, `not_found` (their numbers), `not_found_names` (of lines with several names those that are nowhere, though others are there: `text` and `name`), `further` (`text` and `page` of each name that has a further first name which was not given) and `doubts` (`text`, `page` and `kind`: `middle`, `initial`, `surname`, `near`, `ending`, `title`, `halves`, `alone`, `part`, `second` or `date`, as [redact](#redact) explains them); with several files one line for each, with `file`.
 `sha256` is that of the file. Where more than one thing is wrong, `errors` has all of them and `error` the first. With `--jsonl` the record of no page has `sha256`, `profile`, `less_sure` and `errors`.
-No limit ends the search in silence: where a page has more than 400,000 letters or 500 pieces in a row, or a file more than 400,000 names or values, one sentence says so with the page, and the status is 6, in `pii` and in `redact`. A table of five thousand patients on one page is far below that. A file can also put letters immensely far outside its page, by matrices that multiply each other: where their places are beyond what numbers tell apart, `redact` says so with the page and the status 6.
+No limit ends the search in silence: where a page has more than 400,000 letters or 500 pieces in a row, or a file more than 400,000 names or values, one sentence says so with the page, and the status is 6, in `pii` and in `redact`. A table of five thousand patients on one page is far below that. A file can also put letters immensely far outside its page, by matrices that multiply each other: where their places are beyond what numbers tell apart, from some 10¹⁴ points on, `redact` says so with the page and the status 6.
 In a file of 20 pages and more without a sure number of a person, a page is searched for guesses only when it is about persons by itself; a note says so, and `--sure low` and `--strict` search all.
 
 A find has:
@@ -825,7 +825,7 @@ dates that no rule knows stay, or went as guesses, and those with a scan or a pi
 - The rest of a line closes up behind the mark, so that the gap does not tell how long the text was. `--keep-places` moves nothing, and the mark then shows the width.
 - The information about the document and the tags for accessibility are always left out.
 
-Known faults of 0.8.0: status 6 comes often, also for lists of ordinary terms, whose words are read as
+Known faults of 0.8.1: status 6 comes often, also for lists of ordinary terms, whose words are read as
 names, and a short number can lead to a refusal when the file has the same figures as a measure. In some files a blank between two words of a line that was set anew is lost to the eye. On a slanted line that is drawn letter by letter and without blanks,
 a name can stay with status 0: at about 6 to 28 degrees all of it, and the message then says that it was found nowhere in the file; on a steeper line its first letters, and nothing is said.
 
@@ -1054,7 +1054,7 @@ So a warning that a width stands in the file can be trusted, and that there is n
 | `covered`, `covered_picture`, `partly_hidden`, `mixture` | text or pictures under something opaque, text hidden in part, or through a mask |
 | `field_emptied`, `field_part` | an area or a cover took all that a field said; a field of several lines keeps the words that are still seen |
 | `field_grazed`, `field_beyond` | an area touches a field without taking a letter, and the field has more than is seen; a field has letters beyond its edge or another default value. `boxes` are the fields, on every page on which they stand |
-| `ground_colour`, `paper_colour`, `pattern` | text in the colour of its ground or of the paper, or painted with a pattern |
+| `ground_colour`, `paper_colour`, `pattern` | text in the colour of its ground or of the paper, or painted with a pattern; a pattern with letters under an area that is drawn too often to be cut |
 | `proposed` | redactions that were proposed and not carried out |
 | `addresses` | a text was found in addresses or links |
 | `width`, `repeated`, `same_page` | the width of a mark can tell the text; a place that is drawn again elsewhere; a page that is the same as one with an area |
@@ -1314,6 +1314,10 @@ is said. Two pictures or drawings are the same, and are told once, only when wha
 colour and the place that each had, and the rules between them go behind them. That is done only where the page stays the same: nothing passes over or under something else of another colour, nor anything that is transparent there, nor a pattern, letters with thick outlines, or a layer that is switched off. Elsewhere a mark ends where the next piece of text is not the next to be read, and some programs, such as Edge, read the last word before that border and the first after it as one; that is told as a doubt, with how many such places there are and on which pages. Should the tags of a file still give a worse order
 than its content does, because much of it is drawn in one go and cannot be parted, or should so many of these places be left that it would be heard worse in some programs, no file is written and the reason is said.
 
+**What [text](#output) gives of the new file** was the same to the last sign for 1,144 of 1,192 public files. Where signs stand close together or at different heights, `text` goes by the order in which they are drawn, and that is the order of reading now. So in the
+other files a blank or the end of a line can be elsewhere (`dv .` becomes `dv.`), a sign such as a root can get a line of its own, and an accent that is drawn by itself can stand beside its letter and not on it. No letter is lost. In two of them a text that is drawn
+twice is given twice.
+
 **Blocks side by side**, such as two addresses, cards or the foot of an invoice, are read one after the other where the file draws them so. A table of words without lines looks the same when the file draws it column by column, and loses its rows
 then; so the doubt `order` is told wherever lines of the sides stand level. Labels that end in a colon stay with the values in their line, and so do figures. Where the file draws those one side after the other, the lines are read across, which is told too.
 
@@ -1355,24 +1359,24 @@ line in bold is a heading. `--json` gives one object, or with several files `{"f
 | `taken` | fields that are described by the words beside them: `number`, `page`, `box`, `sum`, `name`, `words`. `--alt` with the number says something else |
 | `refused` | what no answer mends: `reason`, `pages`, and `rule`, the clause of ISO 14289-1 by which a checker refuses the file; `null` when a checker lets it pass and a person would not |
 | `left_out` | what is not read: `kind` and `pages`. `page_number` with its `texts`, one for each of the pages; `again` for a line, or the heads of a table that goes on, that was read on an earlier page, with its `text`; `picture_again`; `shape` for a few plain shapes that are taken for decoration; `artifact` for text that the file itself marks as decoration; `unseen` with its `texts` for text that nobody can see, such as white on white; `layer` for text on a layer that is switched off; `twice` for text that is drawn a second time where it stands, and is read once; `sign` with its `places`, a `page` and a `box` each, for what is drawn in a line of text and not written: a cross in a box, a minus, a decimal point, an arrow, a line through words |
-| `unused` | answers that were not taken: `number` or `kind`, `answer`, `reason` |
+| `unused` | answers that were not taken: `number` or `kind`, `answer`, `reason`. Of a file that has tags all are, without `--replace`, but for a title and a language that say what is there |
 | `borders` | how often a paragraph, a cell or a heading goes on in another mark behind a blank, `in_line` or at the `line_end`, and the `pages` of the first. Some programs, such as Edge, drop the blank there and read two words as one |
 | `texts_lost` | with `--replace`: how many texts that the file said in the place of others have no place any more |
 | `descriptions_kept`, `descriptions_lost` | with `--replace`: how many of the descriptions that the file had are at their pictures again, and how many have none any more |
 | `checker` | `passes`, `open` (it passes once the questions are answered), `refused`, or `unread`: a checker may let it pass, but some of its text cannot be read out |
 | `look_at` | what a person has to look at, as sentences |
-| `needs_review` | `true` while a question is open, a doubt is not accepted, an answer was not taken, or something is missing. What only a checker refuses is no reason: nobody can answer that |
+| `needs_review` | `true` while a question is open, a doubt is not accepted, an answer was not taken, or something is damaged or missing. It is all known before the new file gets its place. What only a checker refuses is no reason: nobody can answer that |
 | `look` | all this once more for programs, one entry for each place, those with the `kind` `error` first: they make `needs_review`. See below |
 | `accepted` | those of the `doubts` that the answers accept |
 | `doubts` | where pdfblood is not certain, one word for each kind: `signs` (drawn in a line of text and not written), `cut` (a clip shows a part of some text or nothing, and all of it is heard), `raised` (figures that stand high or low behind others, so that 10² is heard as 102), `right_to_left`, `table` (lines in the columns of a table are not in it), `fields` (described by the words beside them), `heads` (a table without), `merged` (cells), `rows` (a table read row by row), `joined` (text that cannot be parted from other), `place` (text read last, or behind a table that goes on over pages and not before it), `order`, `words` (the file itself has blanks inside words, none between two in one string, or their letters from the end), `borders`, `numbers` (a line left out with the number of the page), `unread` (letters that nobody can tell), `shapes`, `lost` (descriptions of old tags that belong to nothing any more) |
 
 The exit status is 6 while something is open or refused, and also when pdfblood is not certain: a field took the words beside it, a table has no heads or has merged cells, plain shapes or words with the number of a page were left out, the order of a page can be wrong, words can be heard in another way than they are read or run together, some text had
-no place, an answer was not taken, or a description was lost. The file is written all the same, to `-o`.
+no place, an answer was not taken, a description was lost, or something is damaged or missing. The file is written all the same, to `-o`.
 
 **`--draft FILE`** is where the new file goes while `needs_review` is `true`; then nothing is made at `-o`, and an older file there stays. `-` is standard output, with the report of `--json` on standard error. The report has `"draft": true`,
 and its `output` is that place. A file that only a checker refuses goes to `-o` all the same, with the status 6: look at `checker`.
 
-**Each entry of `look`** has `why`, `kind` (`error`, or `warning` for what is good to know), `page` (`null` for the whole file), `in` (`page`, `field`, `note` or `file`) and `text`. Some have `number`, by which it is answered, `boxes` and `count`.
+**Each entry of `look`** has `why`, `kind` (`error`, or `warning` for what is good to know), `code` (that of the message, for `other`, else `null`), `page` (`null` for the whole file), `in` (`page`, `field`, `note` or `file`) and `text`. Some have `number`, by which it is answered, `boxes` and `count`.
 `name`, `suggestion` and `quotes` are the only ones with words of the file. `why` is one of these:
 
 | `why` | What `tag` asks or is not certain of |
@@ -1382,7 +1386,7 @@ and its `output` is that place. A file that only a checker refuses goes to `-o` 
 | `unused` | an answer that was not taken |
 | `untagged` | a page without tags, as not all of it could be read |
 | `wrong` | what is wrong with the tags that the file has already, without `--replace` |
-| `other` | something is missing, as a message says: only in the libraries |
+| `other` | something is damaged or missing, as a message says too: no answer mends that |
 | `headings`, `reading`, `descriptions`, `kept`, `decoration`, `told_language` | warnings: whether the headings are headings, the order of reading, the words for pictures, descriptions that were kept, pictures that are only decoration, and the language that was told from the words |
 
 **Status 0 does not say that the file is accessible**, nor that the order, the headings, the tables and the words for the pictures are right: no program can tell. It says that nothing is open and that pdfblood has no doubt
@@ -1469,8 +1473,8 @@ transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
 - A table of thousands of rows is laid out and written some hundred rows at a time, so a list of 100,000 rows takes some 70 MB of memory where one of 10,000 takes 35. The widths of the
   columns still go by all of its rows. This needs one body (`<tbody>`) with most of the page in it. A page is laid out as a whole, with the same result and more memory, when it is tagged, or has links to places in itself,
   counters, container queries, selectors such as `:has()` that look further, a style sheet behind the table, or a table that is not the same all the way down.
-- Long documents take more memory with the programs for Linux since 0.8.0: about an eighth more from some 200 pages on, such as 72 MB instead of 64 for a table of 1,000 pages. They keep up to 8 MB of what a page
-  has freed for the next one, where it was 4, and need 8 or 9 % less time.
+- Some long documents take more memory with the programs for Linux since 0.8.0, and 8 % less time of the processor: one of 201 pages takes 55 MB, where 0.7.1 took 46. They keep up to 8 MB of what a page
+  has freed for the next one, where it was 4. A plain table of 34,000 rows takes as much as before, 36 MB.
 - `subgrid` in both directions, one inside the other, with gaps and names of its own. The names of areas of the grid around are not known in it.
 - Container queries: `@container` with the width, the height and the shape of a box with `container-type`, with names, and `cqw`, `cqh` and the like. Conditions on a style (`style(...)`) hold nowhere, which is said.
 - `-webkit-text-stroke` draws a line along the edges of letters, and with clear letters the line alone; they stay text.

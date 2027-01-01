@@ -225,6 +225,9 @@ pub struct PageContent {
     saids: Vec<SaidMark> = []
     /// Groups of masks and drawn patterns that it chooses.
     asides: Vec<AsideUse> = []
+    /// What is painted with those patterns, and whether there was more of it than is kept.
+    brushed: Vec<Brushed> = []
+    brushed_cut: bool = false
     cids: Vec<u32> = []
     /// For each character which string it was shown with, counted.
     shows: Vec<u32> = []
@@ -289,6 +292,13 @@ pub struct AsideUse {
     pattern: bool
     /// The box around all that is painted through a mask.
     seen: Option<Box4> = Option.None
+}
+
+/// What is painted with a pattern, as a box, with the place of that pattern in `PageContent.asides` from 1.
+@derive(Copy)
+pub struct Brushed {
+    aside: u32
+    box: Box4
 }
 
 /// An outline: its corners in output coordinates, curves as short lines, and where each part begins.
@@ -490,6 +500,9 @@ pub struct State {
     tinted: bool
     /// Fills with a pattern.
     patterned: bool
+    /// With `Document.says`: the drawn pattern of fills and of strokes, as its place in `PageContent.asides` from 1.
+    fill_aside: u32 = 0
+    stroke_aside: u32 = 0
     /// Paints the difference to what is there, so that white on paper is black.
     inverts: bool
     /// What lets through what lies under it (`THROUGH_FILL` and the like): what is set here, and what the forms around are drawn with.
@@ -992,6 +1005,9 @@ priv fn Interpreter.glyphs(mut it: Interpreter, font: Font, m: Matrix, data: [u8
                 page.char_clips.push(s.clip)
                 page.char_times.push(page.time() - 1)
                 page.add_ink(it.letter_ink(s))
+                if s.fill_aside + s.stroke_aside != 0 {
+                    it.brush(box, filled, s.render == 1 || s.render == 2 || s.render == 5 || s.render == 6, mut page)
+                }
             }
             if it.says && s.mask + s.outer != 0 {
                 it.see_through(mut page, box)
@@ -1233,8 +1249,18 @@ priv fn Interpreter.paint(mut it: Interpreter, mode: u8, mut page: PageContent, 
         }
         // curves reach further than their ends
         let seen = paint & PAINT_FILL != 0 && paint & (PAINT_FILL_WHITE | PAINT_FILL_CLEAR) == 0 || paint & PAINT_STROKE != 0 && paint & (PAINT_STROKE_WHITE | PAINT_STROKE_CLEAR) == 0
+        let bulge = std.num.min(page.bulges.len(), MOST_BULGES - 1)
         if seen && it.bends.len() > 0 {
             it.note_bulges(m, mut page)
+        }
+        if it.says && it.state.fill_aside + it.state.stroke_aside != 0 {
+            for i in first..page.shapes.len() {
+                let s = page.shapes[i]
+                it.brush(Box4 { x0: s.x0, y0: s.top, x1: s.x1, y1: s.bottom }, mode & PAINT_FILL != 0, mode & PAINT_STROKE != 0, mut page)
+            }
+            for i in bulge..page.bulges.len() {
+                it.brush(page.bulges[i], mode & PAINT_FILL != 0, mode & PAINT_STROKE != 0, mut page)
+            }
         }
         if mode & PAINT_FILL != 0 && it.state.patterned && paint & PAINT_FILL_CLEAR == 0 {
             for i in first..page.shapes.len() {
@@ -1522,7 +1548,7 @@ priv fn PageContent.see_through(mut page: PageContent, mask: u32, box: Box4) {
 const MOST_PATTERNS: u64 = 64
 
 /// Notes the pattern whose name is on the stack, when it is a drawing.
-priv fn Interpreter.note_pattern(mut it: Interpreter, mut doc: Document, resources: u32, mut page: PageContent) {
+priv fn Interpreter.note_pattern(mut it: Interpreter, mut doc: Document, resources: u32, stroke: bool, mut page: PageContent) {
     let n = it.operands.len()
     if !it.says && !doc.counting || n == 0 || it.operands[n - 1].kind != OPERAND_NAME {
         return
@@ -1545,8 +1571,41 @@ priv fn Interpreter.note_pattern(mut it: Interpreter, mut doc: Document, resourc
         }
     }
     if it.says && doc.objs.kind(object) == .Stream {
-        let _ = page.note_aside(AsideUse { object, resources, matrix: it.base, pattern: true })
+        let at = page.note_aside(AsideUse { object, resources, matrix: it.base, pattern: true })
+        if stroke {
+            it.state.stroke_aside = at
+        } else {
+            it.state.fill_aside = at
+        }
     }
+}
+
+/// So many boxes that are painted with patterns are kept of one page; of more nobody says where they are.
+const MOST_BRUSHED: u64 = 100_000
+
+/// Notes a box that is painted with patterns: with that of fills, with that of strokes, which reach out of it by half their width, or with both.
+@inline(never)
+priv fn Interpreter.brush(it: Interpreter, box: Box4, fills: bool, strokes: bool, mut page: PageContent) {
+    if fills && it.state.fill_aside != 0 {
+        page.brushed.push(Brushed { aside: it.state.fill_aside, box })
+    }
+    if strokes && it.state.stroke_aside != 0 {
+        let m = it.state.ctm
+        let half = std.f64.max(it.state.line_width, 0.0) * 0.5
+        let (x, y) = (half * (std.f64.abs(m.a) + std.f64.abs(m.c)), half * (std.f64.abs(m.b) + std.f64.abs(m.d)))
+        page.brushed.push(Brushed { aside: it.state.stroke_aside, box: Box4 { x0: box.x0 - x, y0: box.y0 - y, x1: box.x1 + x, y1: box.y1 + y } })
+    }
+    if page.brushed.len() > MOST_BRUSHED {
+        page.brushed.truncate(MOST_BRUSHED)
+        page.brushed_cut = true
+    }
+}
+
+/// Notes a stencil that is painted with a pattern.
+@inline(never)
+priv fn Interpreter.brush_stencil(it: Interpreter, mut page: PageContent) {
+    let m = it.state.ctm
+    it.brush(page.geometry.output(min4(m.e, m.e + m.a, m.e + m.c, m.e + m.a + m.c), min4(m.f, m.f + m.b, m.f + m.d, m.f + m.b + m.d), max4(m.e, m.e + m.a, m.e + m.c, m.e + m.a + m.c), max4(m.f, m.f + m.b, m.f + m.d, m.f + m.b + m.d)), true, false, mut page)
 }
 
 /// `sh`: paints all that clipping leaves.
@@ -1881,8 +1940,10 @@ priv fn Interpreter.set_colour(mut it: Interpreter, stroke: bool, kind: u8) {
         it.state.paint |= bit
     }
     if stroke {
+        it.state.stroke_aside = 0
         it.state.stroke_dark = it.is_dark(kind)
     } else {
+        it.state.fill_aside = 0
         it.state.dark = it.is_dark(kind)
         it.state.tinted = it.is_tinted(kind)
         let n = it.operands.len()
@@ -2523,6 +2584,9 @@ priv fn Interpreter.draw(mut it: Interpreter, mut doc: Document, mut frames: Vec
         let faint = it.says && layer != 0 && !doc.shows_at_first(layer)
         it.faint_forms += if faint { 1 } else { 0 }
         it.image(kind, object, sheer, mut page, doc.limits.shapes)
+        if it.says && it.state.fill_aside != 0 && (doc.objs.boolean(doc.get(object, "ImageMask")) ?? false) {
+            it.brush_stencil(mut page)
+        }
         it.faint_forms -= if faint { 1 } else { 0 }
         return
     }
@@ -3348,6 +3412,9 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                 }
                 let before = page.images.len()
                 it.image(IMAGE_UNKNOWN, 0, sheer, mut page, doc.limits.shapes)
+                if sheer && it.state.fill_aside != 0 {
+                    it.brush_stencil(mut page)
+                }
                 if sheer && page.images.len() > before {
                     // what reads the page takes all of these alike
                     page.images[page.images.len() - 1].sheer = false
@@ -3427,7 +3494,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                 let stroke = c == 'S'
                 let kind = if stroke { it.state.stroke_space } else { it.state.fill_space }
                 it.set_colour(stroke, kind)
-                it.note_pattern(mut doc, resources, mut page)
+                it.note_pattern(mut doc, resources, stroke, mut page)
                 it.clear_stack(floor)
             } else if c == 'g' && second == 's' {
                 if have >= 1 {
@@ -3463,7 +3530,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                 let stroke = c == 'S'
                 let kind = if stroke { it.state.stroke_space } else { it.state.fill_space }
                 it.set_colour(stroke, kind)
-                it.note_pattern(mut doc, resources, mut page)
+                it.note_pattern(mut doc, resources, stroke, mut page)
                 it.clear_stack(floor)
             } else if c == 'B' && (second == 'M' || second == 'D') && third == 'C' {
                 if second == 'D' && have >= 1 {

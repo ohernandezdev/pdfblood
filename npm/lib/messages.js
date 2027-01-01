@@ -48,12 +48,20 @@ function whyNotTagged (result) {
   const open = left.filter((/** @type {any} */ one) => QUESTIONS.includes(one.why))
   const others = [...new Set(left.filter((/** @type {any} */ one) => !QUESTIONS.includes(one.why)).map((/** @type {any} */ one) => one.why))]
   const reasons = [...new Set(left.map((/** @type {any} */ one) => one.text))].slice(0, 3).join('; ')
-  if (others.includes('wrong')) return `the file has tags already, and they are not right, so there is no new file: ${reasons}. \`replace: true\` makes new ones`
+  if (result.copied) return `the file has tags already, and a person has to look at this first, so there is no new file: ${reasons}. \`replace: true\` makes new tags`
   const said = [open.length > 0 ? `${counted(open.length, 'question is', 'questions are')} open` : '', others.length > 0 ? `a person has to look at this first: ${others.join(', ')}` : ''].filter(Boolean).join(', and ')
-  return `${said}; so there is no new file. Answer with \`alt\`, \`title\` and \`lang\`, and name in \`accept\` the doubts that somebody has looked at: ${reasons}`
+  const missing = others.some((why) => MISSING.includes(why))
+  const ways = [
+    open.length > 0 ? 'Answer with `alt`, `title` and `lang`' : '',
+    others.some((why) => !MISSING.includes(why) && why !== 'unused') ? 'name in `accept` the doubts that somebody has looked at' : '',
+    others.includes('unused') ? 'leave out the answers that were not taken' : '',
+    missing ? 'no answer brings back what is missing or damaged, so only a draft has the rest' : ''
+  ].filter(Boolean).join('; ')
+  return `${said}; so there is no new file. ${ways[0]?.toUpperCase()}${ways.slice(1)}: ${reasons}`
 }
 
 /** What `tag` asks, as `why` has it. */
+const MISSING = ['other', 'untagged']
 const QUESTIONS = ['title', 'language', 'picture', 'drawing', 'field', 'note']
 
 class NeedsReviewError extends PdfbloodError {
@@ -62,13 +70,15 @@ class NeedsReviewError extends PdfbloodError {
     super(`${command === 'tag' ? whyNotTagged(result) : whyNotRedacted(result)}. \`look\` of this error has the places.${
       older ? ' The file that is at `output` is an older one, and not of this call.' : ''} A draft (\`draft\`, \`draftOutput\`) is only for a person who looks at it, and is not to be sent`, 'needs_review')
     // `tag` takes nothing out, and has no texts to miss
-    const { look, marks = 0, notes, notFound = [] } = result
+    const { inputSum = null, look, marks = 0, notes, notFound = [] } = result
     // all of it, for of an error that is sent to another thread nothing else is kept
-    Object.defineProperty(this, 'cause', { value: { code: 'needs_review', command, look, marks, notes, notFound }, enumerable: false, configurable: true, writable: true })
+    Object.defineProperty(this, 'cause', { value: { code: 'needs_review', command, inputSum, look, marks, notes, notFound }, enumerable: false, configurable: true, writable: true })
   }
 
   /** Which function it is of. */
   get command () { return this.#told.command }
+  /** By what the file of `tag` is known again. */
+  get inputSum () { return this.#told.inputSum }
   get look () { return this.#told.look }
   get marks () { return this.#told.marks }
   get notes () { return this.#told.notes }

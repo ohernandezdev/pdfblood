@@ -114,7 +114,7 @@ export async function tags (): Promise<void> {
   if (asked.needsReview) for (const one of asked.look) if (one.why === 'picture' && one.number !== undefined) void [one.number.toFixed(), one.suggestion?.trim(), one.quotes?.[0]]
   // @ts-expect-error nothing was made
   void asked.data
-  const path: string = (await tag('a.pdf', { lang: 'en', title: 'A', alt: { 1: 'A harbour', 2: '' }, accept: ['order'], inputSum: asked.inputSum ?? undefined, output: 'b.pdf', overwrite: true })).path
+  const path: string = (await tag('a.pdf', { lang: 'en', title: 'A', alt: { 1: 'A harbour', 2: '' }, accept: ['order'], inputSum: asked.inputSum, output: 'b.pdf', overwrite: true })).path
   const draft = await tag('a.pdf', { alt: new Map([[1, 'A harbour']]), draft: true })
   // @ts-expect-error it may be a draft
   void draft.data.length
@@ -128,7 +128,7 @@ export async function tags (): Promise<void> {
   // @ts-expect-error a text for each number
   await tag('a.pdf', { alt: { 1: 5 } })
   await tag('a.pdf').catch((error: unknown) => {
-    if (error instanceof NeedsReviewError) void [error.command === 'tag', error.marks.toFixed(), error.notFound.length, error.cause.command]
+    if (error instanceof NeedsReviewError) void [error.command === 'tag', error.marks.toFixed(), error.notFound.length, error.cause.command, error.inputSum?.length]
   })
 }
 

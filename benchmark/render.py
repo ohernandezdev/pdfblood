@@ -93,7 +93,7 @@ def top() -> str:
     took = "about half a second" if 0.45 <= ours["seconds"] <= 0.55 else seconds(ours["seconds"])
     return "\n".join([
         f"- **Better.** Every table is exact on {share(tables['pdfblood'][0], '%')} of the business pages; the best other tool that we measured gets {next_best}.",
-        f"- **Faster.** {ours['pages']} pages to Markdown in {took}, {times(fast['seconds'] / ours['seconds'])} as fast as the next one. Merges, splits and turns "
+        f"- **Faster.** {ours['pages']} pages to Markdown in {took}, {times(fast['seconds'] / ours['seconds'])} as fast as the next one. It reads a long file with up to three threads, which takes more memory; `--jobs 1` keeps it to one. Merges, splits and turns "
         f"pages {edit_lead()} as fast.",
         f"- **Lighter.** One binary of {number(program_size())} MB: no Python, no Java, no models. That Markdown takes {number(ours['peak_mb'])} MB of memory; "
         f"the next lightest takes {number(light['peak_mb'])} MB.",
@@ -322,7 +322,7 @@ def animation() -> str:
     return (
         "Red ink drips from the page in the pdfblood logo. A PDF invoice turns into Markdown with its table intact. "
         f"In the benchmark, pdfblood markdown reads {ours['pages']} pages in {seconds(ours['seconds'])}. "
-        "pdfblood from-html prints the same invoice from HTML in 6 ms, compared with 68 ms for Chromium. "
+        "pdfblood from-html prints the same invoice from HTML in 7 ms, compared with 68 ms for Chromium. "
         f"One {number(program_size())} MB program. No Python, no Java, no browser."
     )
 

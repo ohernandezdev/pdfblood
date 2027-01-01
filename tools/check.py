@@ -126,6 +126,7 @@ STEPS = [
     Step("rpapers", "tools/redact_papers.py --papers 1500", "redact", 55, 3),
     Step("rfuzz", "tools/redact_fuzz.py --cases 1500", "redact", 4, 4),
     Step("rfar", "tools/redact_fuzz.py --far --cases 1500", "redact", 4, 4),
+    Step("rnest", "tools/redact_fuzz.py --nested --cases 2000", "redact", 4, 4),
     Step("proof", "tools/redact_proof_test.py build/probes --cases 4000", "redact", 5, 4, needs="build probes"),
     Step("proof2", "tools/redact_proof_test.py build/probes --cases 1500 --redact ./pdfblood", "redact", 5, 4, needs="build probes"),
     # the packages

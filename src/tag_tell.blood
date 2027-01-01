@@ -25,6 +25,14 @@ pub fn Ask.option(a: Ask) -> str {
     }
 }
 
+/// The same with what the file suggests, whole and as a shell takes it; none when it cannot be written so.
+@inline(never)
+priv fn Ask.proposal(a: Ask) -> Option<str> {
+    let before: str = match a.kind { .Title => "", .Language => "", _ => "${a.number}=" }
+    let name: str = match a.kind { .Title => "--title", .Language => "--lang", _ => "--alt" }
+    if shell_word(std.bytes.of_str("$before${a.suggestion}").view_of()) is .Some(word) { .Some("$name $word") } else { .None }
+}
+
 @inline(never)
 pub fn Tagger.count_tags(g: Tagger) -> TreeCount {
     let t = TreeCount {}
@@ -141,6 +149,7 @@ priv fn put_line(mut lines: std.bytes.Bytes, text: str) {
 /// and `quotes`, so that a program can keep it out of its log.
 pub struct TagLook {
     why: str
+    code: str = ""
     /// The file is not to be used before a person has looked.
     first: bool
     /// From 1; 0 for none.
@@ -189,19 +198,34 @@ priv fn Tagger.good_to_know(mut g: Tagger, why: str, text: str) -> str {
     text.clone()
 }
 
-/// Writes them, those that a person has to look at before all else, and whether there are any. `harmed`: what was written lacks something, which is said
-/// beside it.
+/// Something is missing or damaged, in the words of the message that says so.
+pub fn other_look(code: str, text: str) -> TagLook {
+    TagLook { why: "other", code: code.clone(), first: true, text: text.clone() }
+}
+
+/// Whether a person has to look before the file is used.
+pub fn needs_review(looks: Vec<TagLook>) -> bool {
+    looks.any({ one => one.first })
+}
+
+/// Writes them, those that a person has to look at before all else, and whether there are any.
 @inline(never)
-pub fn put_looks(mut fields: std.bytes.Bytes, looks: Vec<TagLook>, harmed: bool) {
-    fields.push_str(if harmed || looks.any({ one => one.first }) { ",\"needs_review\":true,\"look\":[" } else { ",\"needs_review\":false,\"look\":[" })
+pub fn put_looks(mut fields: std.bytes.Bytes, looks: Vec<TagLook>) {
+    fields.push_str(if needs_review(looks) { ",\"needs_review\":true,\"look\":[" } else { ",\"needs_review\":false,\"look\":[" })
     let sign: str = ""
     for first in [true, false] {
         for one in looks {
             if one.first != first {
                 continue
             }
-            fields.push_str("$sign{\"why\":\"${one.why}\",\"kind\":\"${if first { "error" } else { "warning" }}\",\"code\":null,\"page\":")
+            fields.push_str("$sign{\"why\":\"${one.why}\",\"kind\":\"${if first { "error" } else { "warning" }}\",\"code\":")
             sign = ","
+            if one.code.len() > 0 {
+                json_text(mut fields, one.code)
+            } else {
+                fields.push_str("null")
+            }
+            fields.push_str(",\"page\":")
             fields.push_str(if one.page > 0 { "${one.page}" } else { "null" })
             fields.push_str(",\"in\":\"${one.inside}\"")
             if one.number > 0 {
@@ -266,10 +290,17 @@ pub fn Tagger.tell(mut g: Tagger, mut made: Renewed, title: str, title_from: str
         }
         if a.suggestion.len() > 0 {
             put_text_field(mut made.fields, ",\"suggestion\":", a.suggestion)
-            more = "$more; perhaps ${quoted_words(a.suggestion)}"
         }
         made.fields.push_str("}")
-        put_line(mut made.lines, "open $where_it_is${a.question()}$more: ${a.option()}")
+        let answer: str = a.option()
+        if a.suggestion.len() > 0 {
+            // whoever copies the line has to get what the file says, to the last sign
+            answer = match a.proposal() {
+                .Some(whole) => "perhaps $whole"
+                .None => "$answer, perhaps ${quoted_words(a.suggestion)}, which --json has whole"
+            }
+        }
+        put_line(mut made.lines, "open $where_it_is${a.question()}$more: $answer")
         let inside: str = match a.kind { .Title => "file", .Language => "file", .Field => "field", .Note => "note", _ => "page" }
         g.looks.push(TagLook { why: if a.kind == .Language { "language" } else { a.kind.name() }, first: true, page: a.page, inside, text: a.question(), number: a.number, name: a.name.clone(), suggestion: a.suggestion.clone(), boxes: if a.number > 0 { [a.box] } else { [] } })
     }
@@ -511,7 +542,7 @@ pub fn Tagger.tell(mut g: Tagger, mut made: Renewed, title: str, title_from: str
 
 /// A file that has tags: says what is wrong with them, and leaves it as it is.
 @inline(never)
-pub fn Plan.leave_tags(p: Plan, o: EditOptions, mut s: Source, place: Destination, job: Job, mut r: Outcome) -> Renewed needs { Processes, std.sys.Fs, std.sys.Stdio } fails { PdfError } {
+pub fn Plan.leave_tags(p: Plan, o: EditOptions, mut s: Source, place: Destination, answers: Answers, sum: str, mut r: Outcome) -> Renewed needs { Processes, std.sys.Fs, std.sys.Stdio } fails { PdfError } {
     let counts = s.doc.count_tree()
     let store = FontStore.new()
     let unmarked: Vec<u64> = []
@@ -545,7 +576,7 @@ pub fn Plan.leave_tags(p: Plan, o: EditOptions, mut s: Source, place: Destinatio
         faults.push("the file has no title")
     }
     let made = Renewed { bytes: s.doc.data.len() }
-    made.fields.push_str(",\"tagged\":true")
+    made.fields.push_str(",\"tagged\":true,\"input_sum\":\"$sum\"")
     put_known(mut made.fields, "title", title, "file")
     put_known(mut made.fields, "lang", lang, "file")
     put_counts(counts, mut made.fields)
@@ -554,25 +585,58 @@ pub fn Plan.leave_tags(p: Plan, o: EditOptions, mut s: Source, place: Destinatio
     for text in faults {
         looks.push(TagLook { why: "wrong", first: true, text: text.clone() })
     }
-    put_looks(mut made.fields, looks, false)
+    for e in file_problems(s.doc, s.tree) {
+        looks.push(other_look(code_name(e.code), e.message))
+    }
+    // nothing of the file is changed, so no answer is taken but one that says what is there
+    let kept: str = "the file has tags already, and is left as it is"
+    let unused: Vec<(str, u64, str, str)> = []
+    for one in answers.refused {
+        if one.0 != "accept" {
+            unused.push((one.0.clone(), 0, one.1.clone(), "it is for another file"))
+        }
+    }
+    if answers.title.len() > 0 && answers.title != title {
+        unused.push(("title", 0, answers.title.clone(), kept.clone()))
+    }
+    if answers.lang.len() > 0 && answers.lang != lang {
+        unused.push(("lang", 0, answers.lang.clone(), kept.clone()))
+    }
+    for one in answers.list {
+        unused.push(("", one.number, one.words.clone(), kept.clone()))
+    }
+    made.fields.push_str(",\"unused\":[")
+    for i in 0..unused.len() {
+        let (kind, number, words, why) = unused[i]
+        made.fields.push_str(if i > 0 { ",{" } else { "{" })
+        made.fields.push_str(if number > 0 { "\"number\":$number" } else { "\"kind\":\"$kind\"" })
+        put_text_field(mut made.fields, ",\"answer\":", words)
+        put_text_field(mut made.fields, ",\"reason\":", why)
+        made.fields.push_str("}")
+        let what: str = if number > 0 { "the answer $number" } else if kind == "lang" { "the language" } else { "the title" }
+        put_line(mut made.lines, "not taken: $what, ${quoted_words(words)}: $why")
+        looks.push(TagLook { why: "unused", first: true, text: "$what was not taken: $why", number })
+    }
+    made.fields.push_str("]")
+    put_looks(mut made.fields, looks)
     put_line(mut made.lines, "it has tags already: ${count_words(counts)}")
     for text in faults {
         put_line(mut made.lines, "wrong: $text")
     }
     // sound tags are better than any that are guessed
-    let more: str = if faults.len() > 0 { "--replace makes new ones and keeps the descriptions of pictures" } else { "" }
+    let more: str = if faults.len() + unused.len() > 0 { "--replace makes new ones and keeps the descriptions of pictures" } else { "" }
     if !o.anew.dry_run {
         put_line(mut made.lines, if more.len() > 0 { "it is copied as it is; $more" } else { "it is copied as it is" })
     } else if more.len() > 0 {
         put_line(mut made.lines, more)
     }
-    if faults.len() > 0 {
+    if needs_review(looks) {
         r.status = 6
     }
     if !o.anew.dry_run {
         let copy = PdfWriter.new(PdfWriterOptions {})
         copy.out = s.doc.data.clone()
-        made.drafted = faults.len() > 0 && p.draft is .Some(_)
+        made.drafted = needs_review(looks) && p.draft is .Some(_)
         let file = p.begin_file(p.final_place(place, made.drafted))?
         let _ = p.commit_file(file, mut copy, [])?
     }

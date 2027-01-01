@@ -83,7 +83,7 @@ All functions below take `password`, `signal`, `maxMemory`, `strict` and `onWarn
   until the call is over.
 - A path is read again when more is asked for. When there is another file by then, that is an error with the code `io_error`, and never a mixture of both.
 - A named pipe or a device is read once, up to `maxMemory` and at most 1 GB. A pipe waits until somebody writes, so give a path from a stranger a `signal`.
-- A long file, from 8 pages on, is read by up to 3 threads when its text or Markdown is asked for and it is given as a path: that is two to three times as fast and takes about 1.6 times the memory.
+- A long file, from 8 pages on, is read by up to 3 threads when its text or Markdown is asked for and it is given as a path: that is two to three times as fast and takes 1.6 to 1.7 times the memory.
   `jobs: 1` keeps it to one thread. A file given as bytes, and a named pipe, are always read by one.
 
 ## Pages
@@ -452,12 +452,16 @@ title on page null
 merged on page 1
 ```
 
-Here the file has no title, and a table has cells over several columns, of which a person has to see whether they are read with the right heads. Answer, name what you have looked at, and call again:
+Here the file has no title, and a table has cells over several columns, of which a person has to see whether they are read with the right heads. Answer, name what you have looked at, and call again, with the `inputSum` of the error, which says for which file the answers are:
 
 ```ts
-import { tag } from 'pdfblood'
+import { NeedsReviewError, tag } from 'pdfblood'
 
-const done = await tag('server-energy.pdf', { title: 'Projected energy use of servers', accept: ['merged'], output: 'tagged.pdf' })
+const error = await tag('server-energy.pdf').catch((error: unknown) => error)
+if (!(error instanceof NeedsReviewError)) throw error
+
+// a person sees `error.look`, and answers
+const done = await tag('server-energy.pdf', { title: 'Projected energy use of servers', accept: ['merged'], inputSum: error.inputSum, output: 'tagged.pdf' })
 console.log(done.path, done.checker, done.tags.tables)
 ```
 
@@ -465,13 +469,13 @@ console.log(done.path, done.checker, done.tags.tables)
 tagged.pdf passes 2
 ```
 
-- **A question about a picture, a field or a note has a `number`**, a page and `boxes` in `look`. `alt: { 1: 'The harbour in 1911', 2: '' }` answers by it; an empty text says that a picture is only decoration. The numbers stay the same as long as the file does. When time passes between
-  the question and the answer, take the questions with `dryRun: true`, which writes nothing and does not fail, and give its `inputSum` back with the answers: then none is taken for another file.
+- **A question about a picture, a field or a note has a `number`**, a page and `boxes` in `look`. `alt: { 1: 'The harbour in 1911', 2: '' }` answers by it; an empty text says that a picture is only decoration. The numbers stay the same as long as the file does. Give `inputSum` back with the
+  answers: then none is taken for another file. Without it they go by their numbers, also to other pictures when the file has changed. `dryRun: true` gives the questions and `inputSum` too; it writes nothing and does not fail.
 - **`accept` is for doubts that somebody has looked at in this file.** A program that accepts all of them for all files throws away what they are for.
-- **A file that a checker refuses comes back all the same**, when that is all: a font is not in the file, for example, and nobody can answer that. **It does not pass PDF/UA.** Then `checker` is `'refused'`, `refused` says what and on which pages, and there is a warning, or a call of `onWarning`. Where PDF/UA has to hold,
+- **A file that a checker refuses comes back all the same**, when that is all: a font is not in the file, for example, and nobody can answer that. **It does not pass PDF/UA.** Then `checker` is `'refused'`, `refused` says what and on which pages, and there is a warning, or a call of `onWarning`. `strict: true` lets it pass too, as nothing is missing. Where PDF/UA has to hold,
   look at `checker`: only `'passes'` is good, and a checker has the last word.
-- `draft: true` and `draftOutput` give the file to whoever looks or listens, as with [`redact`](#personal-data): `needsReview` is then `true` in the result. An older file at `output` stays when the call fails.
-- **A file that has tags** is copied, and `copied` says so; when something is wrong with them the call fails. `replace: true` takes them out and makes new ones.
+- `draft: true` and `draftOutput` give the file to whoever looks or listens, as with [`redact`](#personal-data): `needsReview` is then `true` in the result. An older file at `output` stays when the call fails or the file is a draft. When something is damaged or missing (`why` is `other` or `untagged`), no answer mends that, and only a draft gives the rest.
+- **A file that has tags** is copied, and `copied` says so; when something is wrong with them the call fails. It does so too with answers that say something else than the file, as none is taken: `look` has them as `unused`. `replace: true` takes them out and makes new ones.
 - The message of the error has no word of the file and can go into a log. `look` can have some: in `name`, `suggestion` and `quotes`. `command` of the error is `'tag'` here and `'redact'` there; `marks` and `notFound` are for `redact`, and 0 and empty here.
 - The command `pdfblood tag` differs on purpose: it writes the file with its questions and doubts to `-o`, unless `--draft` names another place, and ends with the status 6, also when only a checker refuses the file.
 
@@ -708,7 +712,7 @@ code `closed`, also when the result was nearly there.
 What can be read of a damaged file is given, and what is missing is never passed over in silence: it is a warning of the process
 (`process.on('warning')`), or yours with `onWarning`. That also gets what is only good to know, with `partial: false`; the program says this after its last
 page, so a loop can miss some of it. With `strict: true` something missing is an error. Then too a file named by `output` is there, but for
-[`compress`, `encrypt`, `decrypt`](#files-with-a-password) and [`redact`](#personal-data).
+[`compress`, `encrypt`, `decrypt`](#files-with-a-password), [`redact`](#personal-data) and [`tag`](#tags-for-screen-readers).
 
 ```ts
 import { fromHtml, open, PdfbloodError } from 'pdfblood'
@@ -886,7 +890,7 @@ cp node_modules/pdfblood-linux-x64/pdfblood dist/
 
 ## In browsers and on the edge
 
-`import { open } from 'pdfblood'` gives the same functions there, with the same results, from a WebAssembly module of 9.7 MB, 4.5 MB with gzip. Bundlers choose it by the
+`import { open } from 'pdfblood'` gives the same functions there, with the same results, from a WebAssembly module of 9.8 MB, 4.5 MB with gzip. Bundlers choose it by the
 conditions `browser`, `workerd` and `edge-light` of the package. `import { open } from 'pdfblood/wasm'` asks for it anywhere, also in Node.js, Bun and Deno, and with `require`.
 
 **Cloudflare Workers.** Nothing to set for `wrangler dev` and `wrangler deploy`, and no `nodejs_compat`:
@@ -938,21 +942,23 @@ held.
 
 | Task | pdfblood | Others |
 |---|---|---|
-| Text of 17 files, 364 pages | **284 ms**, 32 MB; all at once **64 ms**, 86 MB | pdfsheaf 0.1.1: 174 ms, 90 MB; pdf-parse 2.4.5: 981 ms, 298 MB; unpdf 3.1.0: 1,083 ms, 329 MB |
-| Merge them | **67 ms**, 80 MB | pdfsheaf: 90 ms, 207 MB; pdf-lib 1.17.1: 793 ms, 305 MB |
-| Fill three fields of a form | **7 ms**, 22 MB | pdfsheaf: 11 ms, 50 MB; pdf-lib: 64 ms, 85 MB |
-| 29 pages of HTML, each to a PDF | **131 ms**, 28 MB | @pdfs/blood-pdf 0.2.13: 19 ms, 30 MB; Puppeteer 26.3.0 with a browser that is open already: 260 ms, 320 MB, and 66 ms to start it |
+| Text of 17 files, 364 pages | **228 ms**, 43 MB; all at once **94 ms**, 106 MB | pdfsheaf 0.1.1: 231 ms, 172 MB; pdf-parse 2.4.5: 1,046 ms, 298 MB; unpdf 3.1.0: 1,571 ms, 330 MB |
+| Merge them | **70 ms**, 80 MB | pdfsheaf: 105 ms, 216 MB; pdf-lib 1.17.1: 966 ms, 289 MB |
+| Fill three fields of a form | **7 ms**, 24 MB | pdfsheaf: 12 ms, 52 MB; pdf-lib: 68 ms, 86 MB |
+| 29 pages of HTML, each to a PDF | **127 ms**, 29 MB | @pdfs/blood-pdf 0.2.13: 20 ms, 32 MB; Puppeteer 26.3.0 with a browser that is open already: 301 ms, 321 MB, and 66 ms to start it |
+
+Measured on 1 January 2027 with pdfblood 0.8.0 on an AMD Ryzen 7 9800X3D. Other programs ran on it at the same time, so the rounds lie apart: from 62 to 104 ms for all files at once.
 
 Starting a program costs two or three milliseconds each time, which shows with many small files. On Windows it costs some 25: there `pdfblood/wasm` took
 1 ms for the tables of a one-page file, where `pdfblood` took 57. pdfsheaf and @pdfs/blood-pdf are WebAssembly and run inside your
-process: they are faster there, and smaller to install (3 and 1 MB; pdfblood is 21 MB, 9 of them for WebAssembly; Chromium 261 MB). pdfsheaf gives text and words but no tables or Markdown; @pdfs/blood-pdf only makes PDFs.
+process: @pdfs/blood-pdf is faster there, and both are smaller to install (3 and 1 MB; pdfblood is 23 MB, 10 of them for WebAssembly; Chromium 261 MB). pdfsheaf gives text and words but no tables or Markdown; @pdfs/blood-pdf only makes PDFs.
 `npm/tests/rivals.mjs` repeats this, and says how.
 
-[As WebAssembly](#in-browsers-and-on-the-edge) in Node.js, pdfblood takes about as long for the text, 1.6 times as long to merge, and two thirds of the time for the
+[As WebAssembly](#in-browsers-and-on-the-edge) in Node.js, pdfblood takes 1.8 times as long for the text, 1.6 times as long to merge, and three quarters of the time for the
 HTML, since no program is started; its first call takes some 30 ms more. In `workerd`, the engine of Cloudflare Workers, on a busy computer, the first request after a
 start took 30 to 80 ms for an invoice from HTML and 15 to 30 ms for the tables of a page, and later ones 4 to 9 ms and 1 to 3 ms.
 
-The import takes 7 ms, and the tables of a one-page file 3 ms after that (`npm/tests/speed.mjs`).
+The import takes 7 ms, and the tables of a one-page file 3 ms after that (`npm/tests/speed.mjs`, measured with 0.3.0).
 
 ## How it works
 

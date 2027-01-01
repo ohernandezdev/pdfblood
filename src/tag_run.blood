@@ -168,7 +168,7 @@ pub fn Plan.write_tagged(p: Plan, o: EditOptions, mut s: Source, place: Destinat
     s.doc.keeps_steps = true
     s.doc.whole_lang = s.doc.objs.bytes(s.doc.get(s.doc.catalog(), "Lang")).to_vec()
     if s.tagged && !o.anew.tag.replaces {
-        return p.leave_tags(o, mut s, place, job, mut r)?
+        return p.leave_tags(o, mut s, place, answers, sum, mut r)?
     }
     let writes = !o.anew.dry_run
     // where the file goes is known when all of it is: until then it is kept in memory
@@ -292,7 +292,8 @@ pub fn Plan.write_tagged(p: Plan, o: EditOptions, mut s: Source, place: Destinat
     check_fonts(mut s.doc, mut s.c, mut w, store, g.uses, s.claims.part == 1, mut g.refused)
     mend_document(mut s, mut w, g.form, version, mut g.refused)
     let made = g.close(mut s, mut w, mut r, job)
-    let harmed = said.texts(false).len() > 0 || s.doc.limits_met() > 0
+    // What a person has to look at is all known before the file gets its place, and it is all in `looks`: nothing that is said later can ask for it.
+    let harm: Vec<str> = []
     if writes {
         s.c.queue_document(mut w, mut s.doc)
         while s.c.step(mut w, mut s.doc) {
@@ -306,40 +307,52 @@ pub fn Plan.write_tagged(p: Plan, o: EditOptions, mut s: Source, place: Destinat
             return Renewed {}
         }
         s.c.finish(mut w, s.doc)
-        w.lock.forget()
-        harmed = harmed || s.doc.limits_met() > 0 || s.c.doubtful + s.c.cut + s.c.lost + s.c.missed.len() > 0
-        made.drafted = apart && (harmed || g.looks.any({ one => one.first }))
-        if apart {
-            file.abandon()
-            let last = p.begin_file(p.final_place(place, made.drafted))?
-            made.bytes = p.commit_file(last, mut w, s.doc.data.view_of())?
-        } else {
-            made.bytes = p.commit_file(file, mut w, s.doc.data.view_of())?
-        }
-        r.damaged(job, s.c.doubtful, s.c.cut)
-        let n = s.c.lost + s.c.missed.len()
-        if n > 0 {
-            r.status = 6
-            message_line(mut r.err, job, "error", "damaged_file", if n == 1 { "1 object of the file could not be read and is missing" } else { "$n objects of the file could not be read and are missing" })
-        }
-        if locked {
-            made.fields.push_str(",\"encrypted\":true")
-        } else if s.doc.is_encrypted() {
-            r.warn(job, unlocked_words(mut s.doc))
-        }
+        harm = damage_words(s.c.doubtful, s.c.cut, s.c.lost + s.c.missed.len())
+    }
+    w.lock.forget()
+    let limited = s.doc.limits_met() > 0
+    let limit_words = "a limit was reached; part of the file has no tags"
+    for e in file_problems(s.doc, s.tree) {
+        g.looks.push(other_look(code_name(e.code), e.message))
+    }
+    for text in harm {
+        g.looks.push(other_look("damaged_file", text))
+    }
+    for (code, text) in said.reasons() {
+        g.looks.push(other_look(code, text))
+    }
+    if limited {
+        g.looks.push(other_look("limit_exceeded", limit_words))
+    }
+    put_looks(mut made.fields, g.looks)
+    if apart {
+        made.drafted = needs_review(g.looks)
+        file.abandon()
+        let last = p.begin_file(p.final_place(place, made.drafted))?
+        made.bytes = p.commit_file(last, mut w, s.doc.data.view_of())?
+    } else if writes {
+        made.bytes = p.commit_file(file, mut w, s.doc.data.view_of())?
     } else {
         file.abandon()
-        w.lock.forget()
     }
-    put_looks(mut made.fields, g.looks, harmed)
+    // why there is no file is said by itself, so all this comes when there is one
+    for text in harm {
+        message_line(mut r.err, job, "error", "damaged_file", text)
+    }
+    if writes && locked {
+        made.fields.push_str(",\"encrypted\":true")
+    } else if writes && s.doc.is_encrypted() {
+        r.warn(job, unlocked_words(mut s.doc))
+    }
     for text in said.texts(false) {
-        r.status = 6
         r.notes.push(text.clone())
     }
     said.print(job, mut r.err)
-    if s.doc.limits_met() > 0 {
+    if limited {
+        message_line(mut r.err, job, "error", "limit_exceeded", limit_words)
+    }
+    if needs_review(g.looks) {
         r.status = 6
-        message_line(mut r.err, job, "error", "limit_exceeded", "a limit was reached; part of the file has no tags")
     }
     made
 }

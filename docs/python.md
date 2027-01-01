@@ -65,7 +65,7 @@ with pdfblood.open(data) as pdf:
 
 Use it in a `with` statement, or call `pdf.close()`.
 
-A long file, from 8 pages on, is read by up to 3 threads when its text or Markdown is asked for and it is given as a path: that is two to three times as fast and takes about 1.6 times the memory.
+A long file, from 8 pages on, is read by up to 3 threads when its text or Markdown is asked for and it is given as a path: that is two to three times as fast and takes 1.6 to 1.7 times the memory.
 `jobs=1` keeps it to one thread. A file given as bytes, and a named pipe, are always read by one.
 
 ## Pages
@@ -480,26 +480,30 @@ title on page None
 merged on page 1
 ```
 
-Here the file has no title, and a table has cells over several columns, of which a person has to see whether they are read with the right heads. Answer, name what you have looked at, and call again:
+Here the file has no title, and a table has cells over several columns, of which a person has to see whether they are read with the right heads. Answer, name what you have looked at, and call again, with the `input_sum` of the exception, which says for which file the answers are:
 
 ```python
 import pdfblood
 
-done = pdfblood.tag("server-energy.pdf", "tagged.pdf", title="Projected energy use of servers", accept=["merged"])
-print(done["output"], done["checker"], done["tags"]["tables"])
+try:
+    pdfblood.tag("server-energy.pdf", "tagged.pdf")
+except pdfblood.NeedsReviewError as error:
+    # a person sees `error.look`, and answers
+    done = pdfblood.tag("server-energy.pdf", "tagged.pdf", title="Projected energy use of servers", accept=["merged"], input_sum=error.input_sum)
+    print(done["output"], done["checker"], done["tags"]["tables"])
 ```
 
 ```text
 tagged.pdf passes 2
 ```
 
-- **A question about a picture, a field or a note has a `number`**, a page and `boxes` in `look`. `alt={1: "The harbour in 1911", 2: ""}` answers by it; an empty text says that a picture is only decoration. The numbers stay the same as long as the file does. When time passes between
-  the question and the answer, take the questions with `dry_run=True`, which writes nothing and does not fail, and give its `input_sum` back with the answers: then none is taken for another file.
+- **A question about a picture, a field or a note has a `number`**, a page and `boxes` in `look`. `alt={1: "The harbour in 1911", 2: ""}` answers by it; an empty text says that a picture is only decoration. The numbers stay the same as long as the file does. Give `input_sum` back with the
+  answers: then none is taken for another file. Without it they go by their numbers, also to other pictures when the file has changed. `dry_run=True` gives the questions and `input_sum` too; it writes nothing and does not fail.
 - **`accept` is for doubts that somebody has looked at in this file.** A program that accepts all of them for all files throws away what they are for.
 - **A file that a checker refuses comes back all the same**, when that is all: a font is not in the file, for example, and nobody can answer that. **It does not pass PDF/UA.** Then `checker` is `"refused"`, `refused` says what and on which pages, and there is a warning. Where PDF/UA has to hold,
   look at `checker`: only `"passes"` is good, and a checker has the last word.
-- `draft=True` and `draft_output` give the file to whoever looks or listens, as with [`redact`](#personal-data): `needs_review` is then `True` in the result. An older file at the output stays when the call fails.
-- **A file that has tags** is copied, and `copied` says so; when something is wrong with them the call fails. `replace=True` takes them out and makes new ones.
+- `draft=True` and `draft_output` give the file to whoever looks or listens, as with [`redact`](#personal-data): `needs_review` is then `True` in the result. An older file at the output stays when the call fails or the file is a draft. When something is damaged or missing (`why` is `other` or `untagged`), no answer mends that, and only a draft gives the rest.
+- **A file that has tags** is copied, and `copied` says so; when something is wrong with them the call fails. It does so too with answers that say something else than the file, as none is taken: `look` has them as `unused`. `replace=True` takes them out and makes new ones.
 - The message of the error has no word of the file and can go into a log. `look` can have some: in `name`, `suggestion` and `quotes`. `command` of the error is `"tag"` here and `"redact"` there; `marks` and `not_found` are for `redact`, and 0 and empty here.
 - The command `pdfblood tag` differs on purpose: it writes the file with its questions and doubts to `-o`, unless `--draft` names another place, and ends with the status 6, also when only a checker refuses the file.
 
@@ -610,7 +614,8 @@ A file or a page that cannot be read raises an exception.
 All but the last are `PdfbloodError`. What can be read of a damaged file is given, and what is missing is said with a Python
 warning, once for each file and trouble: `pdfblood.PartialWarning` when something is missing, and its parent
 `pdfblood.PdfbloodWarning` for what is good to know. `pdf.messages` lists them too.
-When you turn warnings into exceptions, a file that was being written is there all the same, but for [`compress`, `encrypt`, `decrypt`](#files-with-a-password) and [`redact`](#personal-data).
+When you turn warnings into exceptions, a file that was being written is there all the same, but for [`compress`, `encrypt`, `decrypt`](#files-with-a-password), [`redact`](#personal-data)
+and [`tag`](#tags-for-screen-readers), where that a checker refuses the file is such a warning.
 
 ```python
 import warnings

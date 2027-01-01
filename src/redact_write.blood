@@ -53,6 +53,16 @@ pub struct Redactor {
     /// Tables of scans that hold drawings of letters of a page that lost some.
     lost_tables: Map<u32, bool> = []
     patterns: Map<u32, u32> = []
+    /// Those of which areas took something, by what was taken where.
+    cut_patterns: Map<u64, u32> = []
+    /// The parts of the cell of the pattern at hand that are seen, as `areas_in_cell` gives them; none outside of patterns.
+    seen: Vec<Box4> = []
+    /// A pattern of the page at hand was drawn too often to be cut.
+    gave_up: bool = false
+    /// How many patterns in patterns were cut on it.
+    inner_cuts: u64 = 0
+    /// What is painted in it with each other pattern, as boxes.
+    painted: Map<u32, Vec<Box4>> = []
     /// The pictures that a pattern paints, each as the matrix of its unit square; and where such a one is seen on the page.
     pattern_pictures: Map<u32, Vec<Matrix>> = []
     painted_pictures: Vec<Box4> = []
@@ -301,6 +311,7 @@ pub fn Redactor.begin_writing(mut r: Redactor) {
     r.forms.clear()
     r.pictures.clear()
     r.patterns.clear()
+    r.cut_patterns.clear()
     r.states.clear()
     r.clean_masks.clear()
     r.layers.clear()
@@ -626,14 +637,63 @@ priv fn tiles_of(back: Matrix, g: PageGeometry, cell: Box4, wide: f64, high: f64
     (first, last, low, top)
 }
 
-/// The areas of a page as they lie on the first cell of a pattern; none when it is drawn more than some times, for then what
-/// is in it stands beside the area as well. `place` leads from the pattern to the page.
+/// The box around the first cell of a pattern on the page that `place` leads to: what is drawn in the pattern is seen nowhere else. None when it has no sides.
 @inline(never)
-pub fn areas_in_cell(mut doc: Document, object: u32, place: Matrix, g: PageGeometry, areas: Vec<Box4>) -> Option<Vec<Box4>> {
+priv fn cell_box(mut doc: Document, object: u32, place: Matrix, g: PageGeometry) -> Option<Box4> {
+    let sides = doc.get(object, "BBox")
+    let .Some(b) = rectangle(mut doc, sides) else { return .None }
+    let (p, q, t, u) = (at_matrix(place, b.x0, b.y0), at_matrix(place, b.x1, b.y0), at_matrix(place, b.x0, b.y1), at_matrix(place, b.x1, b.y1))
+    .Some(g.output(min4(p.x, q.x, t.x, u.x), min4(p.y, q.y, t.y, u.y), max4(p.x, q.x, t.x, u.x), max4(p.y, q.y, t.y, u.y)))
+}
+
+/// A page as a box.
+pub fn paper_box(g: PageGeometry) -> Box4 {
+    Box4 { x0: 0.0, y0: 0.0, x1: g.width, y1: g.height }
+}
+
+/// A part of a cell of which nothing is seen.
+const UNSEEN_PART: Box4 = Box4 { x0: -1000000000.0, y0: -1000000000.0, x1: -1000000000.0, y1: -1000000000.0 }
+
+/// A box of the page as it lies on the first tile of a pattern, from a tile that is moved by so much, upwards as in a file.
+priv fn shifted(b: Box4, dx: f64, dy: f64) -> Box4 {
+    Box4 { x0: b.x0 - dx, y0: b.y0 + dy, x1: b.x1 - dx, y1: b.y1 + dy }
+}
+
+/// What is left of some boxes without a hole, as boxes.
+priv fn boxes_without(list: Vec<Box4>, hole: Box4) -> Vec<Box4> {
     let out: Vec<Box4> = []
+    for b in list {
+        let h = common_box(b, hole)
+        if !(h.x1 > h.x0 && h.y1 > h.y0) {
+            out.push(b)
+            continue
+        }
+        for r in [Box4 { x0: b.x0, y0: b.y0, x1: b.x1, y1: h.y0 }, Box4 { x0: b.x0, y0: h.y1, x1: b.x1, y1: b.y1 }, Box4 { x0: b.x0, y0: h.y0, x1: h.x0, y1: h.y1 }, Box4 { x0: h.x1, y0: h.y0, x1: b.x1, y1: h.y1 }] {
+            if r.x1 > r.x0 && r.y1 > r.y0 {
+                out.push(r)
+            }
+        }
+    }
+    out
+}
+
+/// What a pattern has to know of the page that it is painted on: the areas as they lie on its first cell, and which parts of that cell are seen.
+priv struct CellView {
+    areas: Vec<Box4> = []
+    seen: Vec<Box4> = []
+}
+
+/// The areas of a page as they lie on the first cell of a pattern; none when it is drawn more than some times, for then what is in it stands beside the
+/// area as well. `place` leads from the pattern to the page. `seen` are the parts that are seen of the content that paints with it: the page, or parts of the
+/// cell of another pattern. An area takes what it covers there. What lies under an area in a tile that nobody sees goes only where no tile shows it, since
+/// an area that reaches beyond the page would else take what stands far from it.
+@inline(never)
+priv fn areas_in_cell(mut doc: Document, object: u32, place: Matrix, g: PageGeometry, areas: Vec<Box4>, seen: Vec<Box4>) -> Option<CellView> {
+    let out = CellView {}
     let .Some(back) = place.inverse() else { return .Some(out) }
     let sides = doc.get(object, "BBox")
     let .Some(cell) = rectangle(mut doc, sides) else { return .None }
+    let .Some(around) = cell_box(mut doc, object, place, g) else { return .None }
     let wide = std.f64.abs(doc.get_number(object, "XStep") ?? 0.0)
     let high = std.f64.abs(doc.get_number(object, "YStep") ?? 0.0)
     wide = if wide > 0.001 { wide } else { cell.x1 - cell.x0 }
@@ -641,35 +701,175 @@ pub fn areas_in_cell(mut doc: Document, object: u32, place: Matrix, g: PageGeome
     if wide <= 0.001 || high <= 0.001 {
         return .None
     }
-    let all = tiles_of(back, g, cell, wide, high, Box4 { x0: 0.0, y0: 0.0, x1: g.width, y1: g.height })
-    if (all.1 - all.0 + 1.0) * (all.3 - all.2 + 1.0) > MOST_TILES {
-        return .None
-    }
-    for a in areas {
-        let c = tiles_of(back, g, cell, wide, high, a)
-        // one that reaches immensely far beyond the page would meet tiles without end
-        if !((c.1 - c.0 + 1.0) * (c.3 - c.2 + 1.0) <= MOST_TILES_BESIDE) && c.1 >= c.0 && c.3 >= c.2 || !(std.f64.abs(c.0) + std.f64.abs(c.1) + std.f64.abs(c.2) + std.f64.abs(c.3) < 1000000000000.0) {
+    // how far the tiles lie from the first one that are seen
+    let ways: Vec<(f64, f64)> = []
+    for part in seen {
+        // one that only touches the part is not seen there, whatever rounding says
+        let c = tiles_of(back, g, cell, wide, high, grown_box(part, -0.01))
+        if !(std.f64.abs(c.0) + std.f64.abs(c.1) + std.f64.abs(c.2) + std.f64.abs(c.3) < MOST_TILE_PLACE) {
             return .None
         }
-        let i = c.0
-        while i <= c.1 {
-            let j = c.2
-            while j <= c.3 {
-                let dx = i * wide * place.a + j * high * place.c
-                let dy = i * wide * place.b + j * high * place.d
-                out.push(Box4 { x0: a.x0 - dx, y0: a.y0 + dy, x1: a.x1 - dx, y1: a.y1 + dy })
-                j += 1.0
+        if c.1 < c.0 || c.3 < c.2 {
+            continue
+        }
+        if (c.1 - c.0 + 1.0) * (c.3 - c.2 + 1.0) > MOST_TILES {
+            return .None
+        }
+        for way in tile_ways(place, wide, high, c) {
+            if !(for w in ways {
+                if w.0 == way.0 && w.1 == way.1 {
+                    break true
+                }
+            } else {
+                false
+            }) {
+                ways.push(way)
             }
-            i += 1.0
+        }
+    }
+    if ways.len().to_f64() > MOST_TILES {
+        return .None
+    }
+    let unseen: Vec<Box4> = [around]
+    for way in ways {
+        for part in seen {
+            let b = common_box(shifted(part, way.0, way.1), around)
+            if b.x1 > b.x0 && b.y1 > b.y0 && add_box(mut out.seen, b) {
+                unseen = boxes_without(unseen, b)
+            }
+        }
+    }
+    if out.seen.len() > MOST_SEEN_PARTS || unseen.len() > MOST_LAID {
+        return .None
+    }
+    let laid: u64 = 0
+    for a in areas {
+        for part in seen {
+            let b = common_box(a, part)
+            if b.x1 > b.x0 && b.y1 > b.y0 {
+                for way in ways {
+                    let _ = add_box(mut out.areas, shifted(b, way.0, way.1))
+                }
+            }
+        }
+        if out.areas.len() > MOST_AREAS {
+            return .None
+        }
+        let c = tiles_of(back, g, cell, wide, high, a)
+        if unseen.len() == 0 || laid > MOST_LAID || c.1 < c.0 || c.3 < c.2 {
+            continue
+        }
+        let count = (c.1 - c.0 + 1.0) * (c.3 - c.2 + 1.0) * unseen.len().to_f64()
+        if !(count <= MOST_LAID.to_f64()) {
+            // too many to go through: all goes that nobody sees
+            laid = MOST_LAID + 1
+            out.areas.append_copy(unseen)
+            continue
+        }
+        for way in tile_ways(place, wide, high, c) {
+            for u in unseen {
+                let b = common_box(shifted(a, way.0, way.1), u)
+                if b.x1 > b.x0 && b.y1 > b.y0 {
+                    out.areas.push(b)
+                    laid += 1
+                }
+            }
         }
     }
     .Some(out)
 }
 
-/// A pattern that a page shows so often or less can be a picture of its own; one that it shows more often is a ground.
+/// The parts of the content at hand on which a pattern is seen: the page, or of the cell of another pattern what is seen and painted with it.
+@inline(never)
+priv fn Redactor.parts_seen(r: Redactor, object: u32, g: PageGeometry) -> Vec<Box4> {
+    if r.seen.len() == 0 {
+        return [paper_box(g)]
+    }
+    let out: Vec<Box4> = []
+    for b in r.painted.lookup(object) ?? [] {
+        for part in r.seen {
+            let c = common_box(grown_box(b, PAINT_MARGIN), part)
+            if c.x1 > c.x0 && c.y1 > c.y0 {
+                let _ = add_box(mut out, c)
+            }
+        }
+    }
+    if out.len() == 0 {
+        [UNSEEN_PART]
+    } else if out.len() > MOST_SEEN_PARTS {
+        r.seen.clone()
+    } else {
+        out
+    }
+}
+
+/// What is painted reaches so far out of its box at most; further out than the second number, in points, an area has nothing to do with it.
+const PAINT_MARGIN: f64 = 5.0
+pub const PAINT_REACH: f64 = 40.0
+
+/// The boxes that a content paints with each pattern, by the object of that one; many become one.
+@inline(never)
+priv fn painted_boxes(page: PageContent) -> Map<u32, Vec<Box4>> {
+    let out: Map<u32, Vec<Box4>> = []
+    for one in page.brushed {
+        let object = page.asides[one.aside.to_u64() - 1].object
+        let list = out.remove(object) ?? []
+        let n = list.len()
+        if n < 16 {
+            list.push(one.box)
+        } else {
+            list[n - 1] = union_of(list[n - 1], one.box)
+        }
+        out.insert(object, list)
+    }
+    if page.brushed_cut {
+        // nobody knows where the rest is
+        for a in page.asides {
+            out.insert(a.object, [Box4 { x0: -1000000000.0, y0: -1000000000.0, x1: 1000000000.0, y1: 1000000000.0 }])
+        }
+    }
+    out
+}
+
+/// Adds a box to a list, unless it lies in one of the last ones there: patterns in patterns that are used again and again would else double the list with each.
+priv fn add_box(mut list: Vec<Box4>, b: Box4) -> bool {
+    let n = list.len()
+    for k in (if n > 64 { n - 64 } else { 0 })..n {
+        if box_holds(grown_box(list[k], 0.001), b) {
+            return false
+        }
+    }
+    list.push(b)
+    true
+}
+
+/// How far the tiles between some steps lie from the first one.
+priv fn tile_ways(place: Matrix, wide: f64, high: f64, c: (f64, f64, f64, f64)) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    let i = c.0
+    while i <= c.1 {
+        let j = c.2
+        while j <= c.3 {
+            out.push((i * wide * place.a + j * high * place.c, i * wide * place.b + j * high * place.d))
+            j += 1.0
+        }
+        i += 1.0
+    }
+    out
+}
+
+/// A pattern of which so many tiles are seen or less can be a picture of its own; one of which more are is a ground.
 const MOST_TILES: f64 = 4.0
-/// And so many, seen or not, are looked at for one area.
-const MOST_TILES_BESIDE: f64 = 400.0
+/// So many parts of a cell that are seen are told from each other, in patterns within patterns.
+const MOST_SEEN_PARTS: u64 = 64
+/// And so many pieces of areas are laid on what nobody sees.
+const MOST_LAID: u64 = 2000
+/// So many patterns in patterns are cut on one page.
+const MOST_INNER_CUTS: u64 = 1000
+/// So many pieces of areas are laid on one pattern; where there are more it is not cut.
+const MOST_AREAS: u64 = 20_000
+/// Further out tiles are not told from each other.
+const MOST_TILE_PLACE: f64 = 1000000000000.0
 
 /// A pattern: a shading, or a drawing that repeats, on content that begins with the matrix `base`. `drawn` tells that what an area covers
 /// of it could not be taken out: then what is painted with it goes.
@@ -684,17 +884,49 @@ pub fn Redactor.pattern_name(mut r: Redactor, mut doc: Document, mut store: Font
     let own = doc.get(object, "Matrix")
     let place = (doc.matrix(own) ?? Matrix.identity()).then(base)
     let areas: Vec<Box4> = []
+    let seen: Vec<Box4> = []
     if given.len() > 0 {
         if !tiling {
             let shading = doc.get(object, "Shading")
             drawn = shading_draws(mut doc, shading)
-        } else if areas_in_cell(mut doc, object, place, s.page.geometry, given) is .Some(list) {
-            areas = list
+        } else if areas_in_cell(mut doc, object, place, s.page.geometry, given, r.parts_seen(object, s.page.geometry)) is .Some(view) {
+            areas = view.areas
+            seen = view.seen
         } else {
+            r.gave_up = true
             drawn = true
         }
     }
+    // one page can use the same pattern under the same areas thousands of times
+    let key: u64 = 0
+    if areas.len() > 0 {
+        let parts: Vec<u8> = []
+        for one in [object, resources, r.page.to_u32()] {
+            put_ref(mut parts, one)
+        }
+        for v in [place.a, place.b, place.c, place.d, place.e, place.f] {
+            put_number(mut parts, v)
+        }
+        for a in areas {
+            for v in [a.x0, a.y0, a.x1, a.y1] {
+                put_number(mut parts, fine(v))
+            }
+        }
+        key = std.hash.xxh64(parts.view_of(), 9)
+    }
+    if areas.len() > 0 && r.seen.len() > 0 && !r.cut_patterns.contains(key) {
+        // patterns that each use some others can need more copies than anybody could write
+        r.inner_cuts += 1
+        if r.inner_cuts > MOST_INNER_CUTS {
+            r.gave_up = true
+            drawn = true
+            areas = []
+            seen = []
+        }
+    }
     if areas.len() == 0 && r.patterns.lookup(object) is .Some(known) {
+        number = known
+    } else if areas.len() > 0 && r.cut_patterns.lookup(key) is .Some(known) {
         number = known
     } else {
         if areas.len() == 0 {
@@ -717,7 +949,10 @@ pub fn Redactor.pattern_name(mut r: Redactor, mut doc: Document, mut store: Font
             }
             let clean = false
             // the matrix of a pattern leads to the page, where that of a form leads to what draws it
+            // an empty list stands for the page
+            let around = std.mem.replace(mut r.seen, if seen.len() > 0 || areas.len() == 0 { seen } else { [UNSEEN_PART] })
             number = r.aside(mut doc, mut store, object, resources, if areas.len() > 0 { .Some((base, s.page.geometry, areas.clone())) } else { .None }, mut body, mut clean)
+            r.seen = around
         } else {
             put(mut body, "<</Type/Pattern/PatternType 2/Shading")
             let shading = doc.objs.lookup(object, "Shading")
@@ -731,6 +966,8 @@ pub fn Redactor.pattern_name(mut r: Redactor, mut doc: Document, mut store: Font
         }
         if areas.len() == 0 {
             r.patterns.insert(object, number)
+        } else {
+            r.cut_patterns.insert(key, number)
         }
     }
     if number == 0 {
@@ -839,6 +1076,12 @@ pub fn Redactor.state_name(mut r: Redactor, mut doc: Document, mut store: FontSt
         if seen_through(scene.page, doc.get(doc.get(dict, "SMask"), "G"), ctm) is .Some(w) {
             put(mut parts, "/W")
             for v in [w.x0, w.y0, w.x1, w.y1] {
+                put_number(mut parts, fine(v))
+            }
+        }
+        for c in r.seen {
+            put(mut parts, "/C")
+            for v in [c.x0, c.y0, c.x1, c.y1] {
                 put_number(mut parts, fine(v))
             }
         }
@@ -1312,6 +1555,7 @@ priv fn Redactor.aside(mut r: Redactor, mut doc: Document, mut store: FontStore,
             note_page(mut r.measured_on, r.page)
         }
         s.index()
+        let painted = std.mem.replace(mut r.painted, if areas.len() > 0 { painted_boxes(s.page) } else { [] })
         let data = content_of(mut doc, object, mut s.page)
         let own = doc.get(object, "Matrix")
         let matrix = (doc.matrix(own) ?? Matrix.identity()).then(ctm)
@@ -1319,6 +1563,7 @@ priv fn Redactor.aside(mut r: Redactor, mut doc: Document, mut store: FontStore,
         put(mut body, "/Resources")
         pen.names.write(pen.out.view_of(), mut body)
         number = r.add_content(body, pen.out.view_of())
+        r.painted = painted
     } else {
         r.unread += 1
     }
