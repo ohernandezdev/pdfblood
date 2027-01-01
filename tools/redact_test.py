@@ -3774,6 +3774,33 @@ def test_ink_of_a_scan():
             check(f"ink of a scan {turn} {off}: the lines beside it", min(kept) > (.8 if off > -4 else .5), kept)
 
 
+def test_cut_by_lines():
+    """A value that stands whole in one place and is cut by the ends of lines in another, in a narrow cell, goes there too; the numbers of two rows do not make one by chance."""
+    page = lambda head, value, parts, beside=(): page_doc(lines_of([(60, 760, f"{head}: {value}"), (60, 740, f"Patient name: {A[0]}"), (60, 620, "Seen on the ward"), *((60, 607 - 13 * k, p) for k, p in enumerate(parts)), (60, 607 - 13 * len(parts), "by the nurse"), *((200, 620 - 13 * k, p) for k, p in enumerate(beside))]))  # noqa: E731
+    cases = [("Date of birth", "11/27/1968", ("11/27/19", "68")), ("Date of birth", "11/27/1968", ("11/2", "7/1968")), ("Date of birth", "11/27/1968", ("11/2", "7/1", "968")), ("Date of birth", "3/4/1961", ("3/4/19", "61")), ("Date of birth", "1968-11-27", ("1968-1", "1-27")),
+             ("Date of birth", "November 27, 1968", ("Novembe", "r 2", "7, 1968")), ("SSN", A[1], (A[1][:8], A[1][8:])), ("Account number", "44171234", ("4417", "1234")), ("Account number", "44171234", ("44", "171", "234")), ("MRN", "00482913", ("004", "82913")), ("Medical record number", "4829137", ("48", "29137")),
+             ("Account number", "4417 1234 5678 9113", ("4417 12", "34 5678", "9113"))]
+    for head, value, parts in cases:
+        for beside in ((), ("the other ward", "opens late", "and closes", "on holidays", "at noon")):
+            page(head, value, parts, beside).write("cut.pdf")
+            for way in (["--profile", "hipaa"], ["--text", value]):
+                title = f"cut by lines: {' / '.join(parts)}{' beside a column' if beside else ''} {way[0]}"
+                redact(title, "cut.pdf", "cut.out.pdf", *way)
+                left = run("text", "cut.out.pdf").stdout.decode().split()
+                check(f"{title}: no part of it left", not any(w in left for p in parts for w in p.split()), left)
+    # rows of others: another sign, a part of a longer number, the sign of the list missing, and a number that is too short
+    for value, parts in (("11/27/1968", ("11-27-19", "68")), ("44171234", ("94417", "1234")), ("44171234", ("4417", "12345")), ("44-17-22", ("44", "17", "22")), ("441712", ("441", "712"))):
+        page("Number", "none", parts).write("cut.pdf")
+        r = run("redact", "cut.pdf", "-o", "cut.out.pdf", "--force", "--text", value)
+        left = run("text", "cut.out.pdf").stdout.decode().split()
+        check(f"cut by lines: {value} is not {' / '.join(parts)}", all(p in left for p in parts), (r.returncode, left))
+    # in a long list two rows make one of its numbers by chance
+    page("Number", "none", ("4417", "1234")).write("cut.pdf")
+    (WORK / "cut.txt").write_text("44171234\n" + "".join(f"{70000000 + 7919 * k}\n" for k in range(1200)))
+    r = run("redact", "cut.pdf", "-o", "cut.out.pdf", "--force", "--text-file", WORK / "cut.txt")
+    check("cut by lines: in a long list a short number is told and stays", r.returncode == 6 and "4417" in run("text", "cut.out.pdf").stdout.decode().split(), (r.returncode, r.stderr[-300:]))
+
+
 def test_far_places():
     """Letters, pictures and areas that stand or reach immensely far out: every sum and every walk ends, what was asked goes, and what could not be searched is told."""
     line = lines_of([(72, 700, f"Patient {A[0]} was seen, {A[1]} today.")])
