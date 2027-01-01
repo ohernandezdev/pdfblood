@@ -249,6 +249,17 @@ def main():
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<style>input:checked+p{display:none}</style><input checked><p>stays")
         text = run(args.binary, "text", folder / "o.pdf").stdout.decode().split()
         check("text behind a text field with 'checked'", text == ["stays"], text)
+        # a value that a field cannot hold is not printed, as in browsers; but it is told, with the field
+        for field, told in (
+            ("<input type=number name=amount value='1.234,50'>", b"the value '1.234,50' of the number field 'amount' is no number and is not printed"), ("<input type=number id=sum value='12 EUR' placeholder=p>", b"the value '12 EUR' of the number field 'sum' is no number"),
+            ("<input type=number value=1e400>", b"the value '1e400' of the number field is no number"), ("<input type=range name=r value=20abc>", b"the value '20abc' of the slider 'r' is no number"), ("<input type=color value=reddish>", b"the value 'reddish' of the colour field is no colour"),
+            ("<input type=number value=-1.5e3>", b""), ("<input type=number value=' '>", b""), ("<input type=number>", b""), ("<input type=range value=20>", b""), ("<input type=color value=RED><input type=color value=#f00><input type=color value=' #0a8040 '>", b""), ("<input value='1.234,50'>", b""),
+        ):
+            done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<!DOCTYPE html><title>t</title><p>{field}".encode())
+            check(f"a value that is not printed: {field}", done.returncode == 0 and (told in done.stderr if told else not done.stderr), done.stderr)
+        # a date stays as it is written, and that is told
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<!DOCTYPE html><title>t</title><input type=date value=05/01/2026>")
+        check("a date that is none", b"05/01/2026" in run(args.binary, "text", folder / "o.pdf").stdout and b"as the page writes it" in done.stderr, done.stderr)
         # features of the medium: with nothing behind the name, behind `not`, and with a word that there is not. The answers are those of Chromium when it prints
         yes = ["(orientation)", "(color-gamut)", "(prefers-color-scheme)", "(display-mode)", "(width)", "(aspect-ratio)", "(resolution)", "(color)", "(overflow-block)", "(-webkit-device-pixel-ratio)", "print and (orientation)", "(orientation) and (width)", "screen, (orientation)"]
         yes += [f"not ({name})" for name in ("hover", "any-hover", "pointer", "any-pointer", "prefers-reduced-motion", "prefers-contrast", "prefers-reduced-transparency", "forced-colors", "scripting", "update", "monochrome", "grid", "color-index", "overflow-inline", "scan")]

@@ -115,7 +115,46 @@ priv fn field_value(doc: Doc, n: u32) -> [u8] from { doc } {
     v
 }
 
-/// `-1.5e3`, as HTML writes numbers: no sign but a minus, and no point at the end.
+/// The colour that a field for one has: in digits, or by its name.
+priv fn given_color(doc: Doc, n: u32) -> Option<u32> {
+    let v = doc.attr(n, ATTR_VALUE)
+    let from: u64 = 0
+    let to = v.len()
+    while from < to && is_blank(v[from]) {
+        from += 1
+    }
+    while to > from && is_blank(v[to - 1]) {
+        to -= 1
+    }
+    if from < to && v[from] == '#' {
+        return hex_color(v[from + 1..to])
+    }
+    let small: Vec<u8> = []
+    for c in v[from..to] {
+        small.push(lower(c))
+    }
+    named_color(doc.atoms.find(small))
+}
+
+/// Says that a value which a field cannot hold is not on the page: browsers leave it out without a word, and an amount must not vanish that way.
+priv fn say_dropped(doc: Doc, n: u32, field: Field, mut notes: Notes) {
+    let v = doc.attr(n, ATTR_VALUE)
+    let some = for b in v { if !is_blank(b) { break true } } else { false }
+    let number = same_letters(doc.attr(n, ATTR_TYPE), "number")
+    let held = if field == .Color { given_color(doc, n) is .Some(_) } else if number || field == .Range { is_number(v) } else { true }
+    if !some || held {
+        return
+    }
+    let name = doc.attr(n, ATTR_NAME)
+    if name.len() == 0 {
+        name = doc.attr(n, ATTR_ID)
+    }
+    let which: str = if name.len() > 0 { " ${pdfblood.quoted_words(std.text.from_utf8_lossy(name))}" } else { "" }
+    let what: str = if field == .Color { "colour field" } else if field == .Range { "slider" } else { "number field" }
+    notes.add(.Unsupported, "the value ${pdfblood.quoted_words(std.text.from_utf8_lossy(v))} of the $what$which is no ${if field == .Color { "colour" } else { "number" }} and is not printed", "", doc.nodes[n.to_u64()].line)
+}
+
+/// `-1.5e3`, as HTML writes numbers: no sign but a minus, no point at the end, and nothing beyond what a computer counts with.
 priv fn is_number(v: [u8]) -> bool {
     let i: u64 = if v.len() > 0 && v[0] == '-' { 1 } else { 0 }
     let whole = i
@@ -142,7 +181,7 @@ priv fn is_number(v: [u8]) -> bool {
         }
         some = i > power
     }
-    some && i == v.len()
+    some && i == v.len() && std.f64.is_finite(std.num.parse_f64(std.text.from_utf8_lossy(v)) ?? std.f64.INFINITY)
 }
 
 priv fn as_color(c: u32) -> str {
@@ -183,14 +222,13 @@ pub fn Cascade.field_look(mut c: Cascade, mut doc: Doc, n: u32, field: Field, pa
         .Range => {
             let least = number_attr(doc, n, W_MIN) ?? 0.0
             let most = std.f32.max(number_attr(doc, n, W_MAX) ?? 100.0, least)
-            let value = std.f32.clamp(number_attr(doc, n, ATTR_VALUE) ?? (least + (most - least) / 2.0), least, most)
+            let middle = least + (most - least) / 2.0
+            let value = std.f32.clamp(if is_number(doc.attr(n, ATTR_VALUE)) { number_attr(doc, n, ATTR_VALUE) ?? middle } else { middle }, least, most)
             let part = if most > least { 100.0 * (value - least) / (most - least) } else { 0.0 }
             "background:radial-gradient(circle closest-side,$accent 96%,transparent) $part%/16px 16px no-repeat,linear-gradient(90deg,$accent $part%,#efefef 0) 50%/100% 6px no-repeat;border:0"
         }
         .Color => {
-            let given_color = doc.attr(n, ATTR_VALUE)
-            let hue: Option<u32> = if given_color.len() == 7 && given_color[0] == '#' { hex_color(given_color[1..]) } else { .None }
-            "border-color:$edge;border-radius:3px;background:linear-gradient(${as_color(hue ?? 255)} 0 0) content-box,#efefef"
+            "border-color:$edge;border-radius:3px;background:linear-gradient(${as_color((given_color(doc, n) ?? 0) | 255)} 0 0) content-box,#efefef"
         }
         _ => ""
     }
@@ -279,6 +317,7 @@ pub fn Cascade.make_field(mut c: Cascade, mut doc: Doc, n: u32, style: u32, fiel
     match field {
         .None => return
         .Check | .Radio | .Range | .Color => {
+            say_dropped(doc, n, field, mut notes)
             if c.dress_of(mut doc, n, mut css).0 || node.first != 0 {
                 return
             }
@@ -314,6 +353,7 @@ pub fn Cascade.make_field(mut c: Cascade, mut doc: Doc, n: u32, style: u32, fiel
         }
         .Text | .Date => {
             let m = fonts.metrics(c.styles, s.text)
+            say_dropped(doc, n, field, mut notes)
             let vacant = is_vacant(doc, n)
             let words = if vacant { doc.attr(n, ATTR_PLACEHOLDER).to_vec() } else if field == .Text { field_value(doc, n).to_vec() } else { doc.attr(n, ATTR_VALUE).to_vec() }
             let kind = doc.attr(n, ATTR_TYPE)
