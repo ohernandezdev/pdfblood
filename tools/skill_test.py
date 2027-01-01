@@ -123,6 +123,10 @@ def main() -> None:
     check("the plugin leads to the skill", (ROOT / "skills" / plugin["skills"] / "SKILL.md").resolve() == SKILL / "SKILL.md", plugin["skills"])
     entry = market["plugins"][0]
     check("the marketplace leads to the plugin", len(market["plugins"]) == 1 and entry["name"] == plugin["name"] and (ROOT / entry["source"] / ".claude-plugin" / "plugin.json").is_file(), entry)
+    # the same plugin for agents that follow agent-plugins.org: its root is the repository, where the skill is at skills/pdfblood
+    other = json.loads((ROOT / "plugin.json").read_text())
+    check("both plugin files say the same", all(other[k] == plugin[k] for k in ("name", "version", "description", "author", "homepage", "repository", "license")), (other, plugin))
+    check("no more keywords than a directory takes", 1 <= len(other["keywords"]) <= 10, other["keywords"])
     shutil.rmtree(WORK, ignore_errors=True)
     print(f"skill tests: {passed} passed, {ran} commands run")
 

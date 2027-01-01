@@ -92,6 +92,7 @@ def version() -> str:
         "npm/package.json": r'^  "version": "(.*)",$',
         "python/pdfblood/__init__.py": r'^__version__ = "(.*)"$',
         "skills/.claude-plugin/plugin.json": r'^  "version": "(.*)",$',
+        "plugin.json": r'^  "version": "(.*)",$',
         "README.md": r"\bIt is version (\d+\.\d+\.\d+)\b",
     }.items():
         found = re.findall(pattern, (ROOT / file).read_text(encoding="utf-8"), flags=re.M)
@@ -434,7 +435,7 @@ def check(out: pathlib.Path, given: "pathlib.Path | None") -> str:
     with tempfile.TemporaryDirectory() as place:
         again, ROOT = pathlib.Path(place, "again"), pathlib.Path(place, "texts")
         ROOT.mkdir()
-        texts = git("archive", "--format=tar", commit, "--", "src/cli.blood", "package.blood", "workspace.blood", ".blood-version", "README.md", *NOTICES, "npm", "python", "packaging", "skills", "scripts")
+        texts = git("archive", "--format=tar", commit, "--", "src/cli.blood", "package.blood", "workspace.blood", ".blood-version", "README.md", *NOTICES, "npm", "python", "packaging", "skills", "plugin.json", "scripts")
         with tarfile.open(fileobj=io.BytesIO(texts)) as tar:
             tar.extractall(ROOT, filter="data")
         number = version()

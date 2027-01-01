@@ -4,7 +4,7 @@ One version goes out in six places, all made from one commit: GitHub, npm, PyPI,
 
 ## Each time
 
-1. **Set the version** in `src/cli.blood`, `package.blood`, `npm/package.json`, `python/pdfblood/__init__.py`, `skills/.claude-plugin/plugin.json` and the README. The scripts
+1. **Set the version** in `src/cli.blood`, `package.blood`, `npm/package.json`, `python/pdfblood/__init__.py`, `skills/.claude-plugin/plugin.json`, `plugin.json` and the README. The scripts
    stop when they do not agree, and so does `tools/skill_test.py`, which every check runs. Merge to `main` and push.
 2. **On a Mac** with Apple silicon, from that commit: `PDFBLOOD_WASM=FILE scripts/package_mac.sh`, where FILE is the `build/pdfblood.wasm` that
    `scripts/wasm.sh` makes on Linux. It builds the program, and installs and tries it in every

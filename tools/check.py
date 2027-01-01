@@ -210,7 +210,7 @@ SOURCES = [
     ("npm/*", "node wasm"),
     ("docs/node.md", "node readme"),
     ("README.md benchmark/*", "readme"),
-    ("skills/* .claude-plugin/*", "skill"),
+    ("skills/* .claude-plugin/* plugin.json", "skill"),
     ("docs/* site/* packaging/* reports/* .github/* third_party/* flake.* *.md LICENSE .gitignore .gitattributes blood-resource.json", EVERY),
     ("scripts/check_python.sh", "python"),
     ("scripts/check_node.sh scripts/node_tools.sh", "node wasm"),
