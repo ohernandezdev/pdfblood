@@ -36,6 +36,10 @@ pub struct SharpShadow {
 pub struct Patch {
     cover: Cover
     colors: Vec<u8>
+    /// It is cut off at the edges of this.
+    clip: Option<Rect> = .None
+    /// The words in it can be read, and lie over it for readers to find.
+    words: bool = false
 }
 
 /// What the shadows or the blur of something are made from.
@@ -64,6 +68,8 @@ pub struct Shaded {
     whole: Cover = Cover {}
     /// How many layers with shadows stand one in the other, with this one.
     tall: u32 = 1
+    /// What can be read of the words in something that became a picture.
+    sight: Sight = Sight.Clear
 }
 
 /// What all shadows of a document may ask for: samples that are drawn, and samples of pictures in the file. Each page gives some back, as much as it takes about as
@@ -83,6 +89,13 @@ const LETTER_WORK: u64 = 4
 const LETTER_DOT: f32 = 1.5
 /// And those of anything else: a shadow that is coarser falls on what stands beside it.
 const WIDEST_DOT: f32 = 6.0
+/// A picture as sharp as what it shows has at most so many dots, about an A4 page with 170 to the inch, and never fewer than 150 to the inch.
+const MOST_SHARP: u64 = 3_000_000
+const SHARP_DOT: f32 = 0.64
+/// What fills an area is drawn so much further, for dots are not to be pale where a line cuts them off.
+const EDGE: f32 = 6.0
+/// So many dots are there at one time for each step of its filters.
+const BAND_DOTS: u64 = 1_500_000
 /// Samples of a layer that is kept for a shadow around it.
 const MOST_KEPT: u64 = 250_000
 /// So many items of a document are painted once more for shadows.
@@ -143,16 +156,28 @@ pub fn Painter.shadows_of(mut p: Painter, doc: Doc, styles: Styles, images: Imag
         return known.to_u64()
     }
     let made = Shaded { key }
-    let done = p.draw_shadows(doc, styles, images, loader, mut fonts, pages, what, f, mut made, mut notes)
-    if !done {
-        if !f.soft {
-            p.say(mut notes, TOO_MUCH_SHADE)
-        } else if p.plan_of(doc, f.steps, f.box).soft > 0.0 {
-            // what is blurred may be meant not to be read, and is never shown sharp
-            p.say_lost(mut notes, "things that are blurred need too much work or room; some are left out")
-            made.stages.push(Stage {})
-        } else {
-            p.say(mut notes, "filters of an SVG need too much work or room; some things are shown as they are")
+    let words = false
+    if f.soft {
+        made.sight = p.sight_of(doc, styles, f.steps)
+        words = match what {
+            .Items { from, end } => words_between(doc, styles, pages, from, end)
+            .Element { n, .. } => holds_words(doc, styles, n)
+        }
+    }
+    let done = p.draw_shadows(doc, styles, images, loader, mut fonts, pages, what, f, words, mut made, mut notes)
+    if !done && !f.soft {
+        p.say(mut notes, TOO_MUCH_SHADE)
+    } else if !done && made.sight == .Clear {
+        // all that it has can be seen, and is so without the filter
+        p.say(mut notes, "filters of an SVG need too much work or room; some things are shown as they are")
+    } else if !done {
+        // what is blurred or covered may be meant not to be read, and is never shown as it is
+        p.say_lost(mut notes, "things that are blurred or covered by a filter need too much work or room; some are left out")
+        made.stages.push(Stage {})
+    } else if words {
+        match made.sight {
+            .Clear => p.say(mut notes, "words under a filter of an SVG are in a picture; they can be found and read as text")
+            _ => p.say_hidden(mut notes, made.sight)
         }
     }
     if made.stages.len() == 0 && !(f.soft && !done) {
@@ -172,6 +197,47 @@ pub fn Painter.shadows_of(mut p: Painter, doc: Doc, styles: Styles, images: Imag
     p.shaded_at.insert(key, p.shaded.len().to_u32())
     p.shaded.push(made)
     p.shaded.len() - 1
+}
+
+/// Says that words of something stand nowhere, and why.
+pub fn Painter.say_hidden(mut p: Painter, mut notes: Notes, sight: Sight) {
+    match sight {
+        .Clear => {}
+        .Blurred => p.say(mut notes, "words are blurred: they stand in no text, bookmark or tag")
+        .Gone => p.say(mut notes, "words are covered or made clear by a filter: they stand in no text, bookmark or tag")
+        .Unsure => p.say_lost(mut notes, "words that a filter of an SVG may cover are in a picture, and in no text, bookmark or tag")
+    }
+}
+
+/// What a list of filters leaves of the words in something.
+pub fn Painter.sight_of(mut p: Painter, doc: Doc, styles: Styles, steps: [Filter]) -> Sight {
+    let known: Vec<(u32, u32)> = []
+    for f in steps {
+        if f is .Named { name } {
+            known.push((name, p.filter_named(doc, name)))
+        }
+    }
+    sight_through(doc, styles, steps, { name => for (a, n) in known { if a == name { break n } } else { 0u32 } })
+}
+
+/// Whether there are words in the items of a layer.
+pub fn words_between(doc: Doc, styles: Styles, pages: Pages, from: u64, end: u64) -> bool {
+    for k in from + 1..end {
+        match pages.items[k] {
+            .Text { run, from: a, to: b, .. } => if !styles.texts[pages.runs[run.to_u64()].text.to_u64()].hidden {
+                for i in a.to_u64()..b.to_u64() {
+                    if pages.glyphs[i].flags & GLYPH_BLANK == 0 {
+                        return true
+                    }
+                }
+            }
+            .Svg { node, .. } => if holds_words(doc, styles, node) {
+                return true
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 pub fn Painter.drop_shaded(mut p: Painter, mark: u64) {
@@ -194,12 +260,16 @@ priv struct Sketch {
     lettered: bool
 }
 
-/// Where an element of an SVG paints anything; none when that is nothing.
+/// Where an element of an SVG paints anything, its text with all of the height of the font; an empty one when that is nothing. None when it is too much to find out.
 pub fn Painter.painted_box(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, n: u32, z: SvgSpace) -> Option<Rect> needs { std.sys.Fs } {
     let none: Option<SvgPath> = .None
-    let Sketch { w, names, content, .. } = p.sketch(doc, styles, images, loader, mut fonts, Pages {}, Subject.Element { n, shape: none, z }, false)?
+    let cells = std.mem.replace(mut p.cells, true)
+    let sketch = p.sketch(doc, styles, images, loader, mut fonts, Pages {}, Subject.Element { n, shape: none, z }, false)
+    p.cells = cells
+    let Sketch { w, names, content, .. } = sketch?
     let (file, resources) = opened_again(move w, names)?
-    let (x0, y0, x1, y1) = pdfblood.content_bounds(mut file, content.view_of(), resources, ALL_OVER.x, ALL_OVER.y, ALL_OVER.x + ALL_OVER.w, ALL_OVER.y + ALL_OVER.h, mut p.draw_left)?
+    let found = pdfblood.content_bounds(mut file, content.view_of(), resources, ALL_OVER.x, ALL_OVER.y, ALL_OVER.x + ALL_OVER.w, ALL_OVER.y + ALL_OVER.h, mut p.draw_left)
+    let .Some((x0, y0, x1, y1)) = found else { return if p.draw_left > 0 { .Some(Rect {}) } else { .None } }
     .Some(Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
 }
 
@@ -212,8 +282,8 @@ priv fn Painter.sketch(mut p: Painter, doc: Doc, styles: Styles, images: Images,
     p.bare_steps -= cost
     // all of it once more into a file of its own: in white where the colours do not count, letters as shapes, nothing to click and no tags; what there is to say is said when it is painted itself
     let s = Painter {
-        w: pdfblood.PdfWriter.new(pdfblood.PdfWriterOptions { packed: false, level: 0 }), bare: true, tones: if colours { [] } else { [WHITEN] }, area: p.area, area_matrix: p.area_matrix, whole: p.whole, paper: p.paper,
-        svg_all: p.svg_all, svg_left: p.svg_left, parts: p.parts, drawings: p.drawings, part_key: p.part_key, running: p.running, sheet: p.sheet, archive: Archive {},
+        w: pdfblood.PdfWriter.new(pdfblood.PdfWriterOptions { packed: false, level: 0 }), bare: true, tones: if colours { [] } else { [one_tone(1.0, 1.0, 1.0)] }, area: p.area, area_matrix: p.area_matrix, whole: p.whole, paper: p.paper,
+        svg_all: p.svg_all, svg_left: p.svg_left, parts: p.parts, drawings: p.drawings, part_key: p.part_key, running: p.running, sheet: p.sheet, archive: Archive {}, cells: p.cells,
         shading: p.shading, shade_room: p.shade_room, draw_left: p.draw_left, shade_left: p.shade_left, dear_text: p.dear_text, bare_steps: p.bare_steps, cut_letters: p.cut_letters, cut_steps: p.cut_steps,
         ids: std.mem.take(mut p.ids), ids_ready: p.ids_ready, shaded: std.mem.take(mut p.shaded), shaded_at: std.mem.take(mut p.shaded_at), covers: std.mem.take(mut p.covers), cover_at: std.mem.take(mut p.cover_at),
     }
@@ -254,10 +324,21 @@ priv fn Painter.sketch(mut p: Painter, doc: Doc, styles: Styles, images: Images,
 }
 
 /// False when it was too much.
-priv fn Painter.draw_shadows(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, pages: Pages, what: Subject, f: Filtered, mut made: Shaded, mut notes: Notes) -> bool needs { std.sys.Fs } {
+priv fn Painter.draw_shadows(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, pages: Pages, what: Subject, f: Filtered, words: bool, mut made: Shaded, mut notes: Notes) -> bool needs { std.sys.Fs } {
     let steps = f.steps
     if f.far <= 0.0 {
         return true
+    }
+    if f.soft && f.box.unknown {
+        return false
+    }
+    if f.soft && made.sight == .Gone {
+        let plan = p.plan_of(doc, f.steps, f.box)
+        if plan.fills is .None && !plan.undrawn {
+            // the filter makes all of it clear
+            made.stages.push(Stage {})
+            return true
+        }
     }
     let text: f32 = 0.0
     if what is .Items { from, end } && !f.soft {
@@ -311,7 +392,7 @@ priv fn Painter.draw_shadows(mut p: Painter, doc: Doc, styles: Styles, images: I
         }
     }
     if f.soft {
-        return p.blur_all(doc, styles, mut file, content, resources, (x0, y0, x1, y1), f, size, near, mut made, mut notes)
+        return p.blur_all(doc, styles, mut file, content, resources, (x0, y0, x1, y1), f, size, near, words, mut made, mut notes)
     }
     if !p.cast_all(mut file, content, resources, (x0, y0, x1, y1), (0.0, 0.0), steps, size, lettered, mut made) {
         if text > 0.0 {
@@ -324,16 +405,17 @@ priv fn Painter.draw_shadows(mut p: Painter, doc: Doc, styles: Styles, images: I
 }
 
 /// Draws `content`, which paints between the corners `b`, in its colours and takes it through the filters: one picture stands for all of it. False when it is too much.
-priv fn Painter.blur_all(mut p: Painter, doc: Doc, styles: Styles, mut file: pdfblood.Document, content: Vec<u8>, resources: u32, b: (f32, f32, f32, f32), f: Filtered, size: f32, near: Rect, mut made: Shaded, mut notes: Notes) -> bool {
+priv fn Painter.blur_all(mut p: Painter, doc: Doc, styles: Styles, mut file: pdfblood.Document, content: Vec<u8>, resources: u32, b: (f32, f32, f32, f32), f: Filtered, size: f32, near: Rect, words: bool, mut made: Shaded, mut notes: Notes) -> bool {
     let far = f.far
     let rect = Rect { x: b.0 - far, y: b.1 - far, w: b.2 - b.0 + 2.0 * far, h: b.3 - b.1 + 2.0 * far }
     let plan = p.plan_of(doc, f.steps, f.box)
     if plan.fills is .Some(area) {
         // what fills its area does so also where nothing is painted
-        let (ax, ay) = (std.f32.max(std.f32.min(rect.x, area.x - 1.0), near.x - far), std.f32.max(std.f32.min(rect.y, area.y - 1.0), near.y - far))
-        rect = Rect { x: ax, y: ay, w: std.f32.min(std.f32.max(rect.x + rect.w, area.x + area.w + 1.0), near.x + near.w + far) - ax, h: std.f32.min(std.f32.max(rect.y + rect.h, area.y + area.h + 1.0), near.y + near.h + far) - ay }
+        let (ax, ay) = (std.f32.max(std.f32.min(rect.x, area.x - EDGE), near.x - far), std.f32.max(std.f32.min(rect.y, area.y - EDGE), near.y - far))
+        rect = Rect { x: ax, y: ay, w: std.f32.min(std.f32.max(rect.x + rect.w, area.x + area.w + EDGE), near.x + near.w + far) - ax, h: std.f32.min(std.f32.max(rect.y + rect.h, area.y + area.h + EDGE), near.y + near.h + far) - ay }
     }
     if !(rect.w > 0.0) || !(rect.h > 0.0) {
+        made.stages.push(Stage {})
         return true
     }
     // the result in dots that are as far apart as its softness allows, each of some that are worked out
@@ -344,6 +426,36 @@ priv fn Painter.blur_all(mut p: Painter, doc: Doc, styles: Styles, mut file: pdf
     } else {
         std.f32.min(step / std.f32.max(std.f32.ceil(step * size), 1.0), if plan.soft < 0.25 { step } else { 1.0 / size })
     }
+    let whole = made.tall > 1 && p.shading > 1
+    if made.sight == .Clear {
+        // it is as sharp as it was: then 150 dots to the inch are the least, and with fewer it is shown without the filter
+        let most = std.num.min(p.draw_left / (6 + 4 * plan.count), MOST_SHARP)
+        dot = std.f32.max(dot, std.f32.sqrt(rect.w * rect.h / std.num.max(most, 1).to_f32()))
+        if dot > SHARP_DOT / size {
+            return false
+        }
+        let nx = std.f32.ceil(rect.w / dot).to_u64() + 1
+        let ny = std.f32.ceil(rect.h / dot).to_u64() + 1
+        if 4 * nx * ny > p.shade_left {
+            return false
+        }
+        let (alpha, colors) = p.sharp_dots(doc, styles, mut file, content, resources, rect, dot, nx, ny, f, plan, mut notes) ?? return false
+        let patch = sharp_patch(alpha, colors, rect, dot, nx, ny)
+        patch.clip = plan.clip
+        patch.words = words
+        p.shade_left -= std.num.min(4 * patch.cover.mask.len(), p.shade_left)
+        if whole {
+            let plane: Vec<f32> = Vec.with_capacity(alpha.len())
+            for a in alpha {
+                plane.push(a.to_f32() / 255.0)
+            }
+            let less = std.f32.ceil(std.f32.sqrt((nx * ny).to_f32() / MOST_KEPT.to_f32())).to_u64()
+            made.whole = cover_of(plane, rect, dot, nx, ny, std.num.max(less, 1))
+            made.whole.smooth = true
+        }
+        made.stages.push(Stage { patch: .Some(patch) })
+        return true
+    }
     // a part of what is left at the most, so that there is always some for what comes; each step has four planes of its own, all there at one time
     let most = std.num.min(std.num.min(p.draw_left / 24, MOST_SAMPLES) / (1 + plan.count / 8), 5_000_000 / (4 + plan.count))
     if most < FEWEST_SAMPLES {
@@ -353,26 +465,10 @@ priv fn Painter.blur_all(mut p: Painter, doc: Doc, styles: Styles, mut file: pdf
     for _ in 0..4 {
         let nx = std.f32.ceil(rect.w / dot).to_u64() + 1
         let ny = std.f32.ceil(rect.h / dot).to_u64() + 1
-        let by = 1.0 / dot.to_f64()
-        let m = pdfblood.Matrix { a: by, b: 0.0, c: 0.0, d: by, e: 0.0 - rect.x.to_f64() * by, f: 0.0 - rect.y.to_f64() * by }
-        let share = std.num.min(p.draw_left, 2_000_000 + 24 * nx * ny)
-        let work = share
-        let drawn = pdfblood.draw_content(mut file, content.view_of(), resources, m, nx, ny, false, mut work)
-        p.draw_left -= share - work
-        if drawn is .Some(d) {
-            p.draw_left -= std.num.min(p.draw_left, 4 * nx * ny * plan.count)
-            let planes: Vec<Vec<f32>> = []
-            for c in 0u64..4 {
-                let plane: Vec<f32> = Vec.with_capacity(nx * ny)
-                for i in 0..nx * ny {
-                    plane.push(std.f32.min(d.rgba[4 * i + c], 1.0))
-                }
-                planes.push(plane)
-            }
-            let dots = Dots { nx, ny, dot, x: rect.x, y: rect.y, v: planes }
-            p.filter_dots(doc, styles, f.steps, f.box, mut dots, mut notes)
+        if p.worked_out(doc, styles, mut file, content, resources, rect, dot, nx, ny, f, plan, words, mut notes) is .Some(dots) {
             let patch = p.patch_of(dots, std.num.max((step / dot + 0.01).to_u64(), 1), plan.soft >= 0.25)
-            if p.shading > 1 && made.tall > 1 {
+            patch.clip = plan.clip
+            if whole {
                 let less = std.f32.ceil(std.f32.sqrt((nx * ny).to_f32() / MOST_KEPT.to_f32())).to_u64()
                 made.whole = cover_of(dots.v[3], rect, dot, nx, ny, std.num.max(less, 1))
                 made.whole.smooth = true
@@ -384,6 +480,84 @@ priv fn Painter.blur_all(mut p: Painter, doc: Doc, styles: Styles, mut file: pdf
         dot *= 2.0
     }
     false
+}
+
+/// `nx` by `ny` dots over `rect` after all filters. None when it was too much.
+priv fn Painter.worked_out(mut p: Painter, doc: Doc, styles: Styles, mut file: pdfblood.Document, content: Vec<u8>, resources: u32, rect: Rect, dot: f32, nx: u64, ny: u64, f: Filtered, plan: Plan, lost: bool, mut notes: Notes) -> Option<Dots> {
+    let by = 1.0 / dot.to_f64()
+    let m = pdfblood.Matrix { a: by, b: 0.0, c: 0.0, d: by, e: 0.0 - rect.x.to_f64() * by, f: 0.0 - rect.y.to_f64() * by }
+    let share = std.num.min(p.draw_left, 2_000_000 + 24 * nx * ny)
+    let work = share
+    let drawn = pdfblood.draw_content(mut file, content.view_of(), resources, m, nx, ny, false, mut work)
+    p.draw_left -= share - work
+    let .Some(d) = drawn else { return .None }
+    p.draw_left -= std.num.min(p.draw_left, 4 * nx * ny * plan.count)
+    let planes: Vec<Vec<f32>> = []
+    for c in 0u64..4 {
+        let plane: Vec<f32> = Vec.with_capacity(nx * ny)
+        for i in 0..nx * ny {
+            plane.push(std.f32.min(d.rgba[4 * i + c], 1.0))
+        }
+        planes.push(plane)
+    }
+    let dots = Dots { nx, ny, dot, x: rect.x, y: rect.y, v: planes }
+    p.filter_dots(doc, styles, f.steps, f.box, mut dots, lost, mut notes)
+    .Some(dots)
+}
+
+/// The same for a sharp picture, as bytes: the opacity and the three colours. It is worked out in bands, each with as much more above and below as the filters reach, so that
+/// a whole page in fine dots takes little memory.
+priv fn Painter.sharp_dots(mut p: Painter, doc: Doc, styles: Styles, mut file: pdfblood.Document, content: Vec<u8>, resources: u32, rect: Rect, dot: f32, nx: u64, ny: u64, f: Filtered, plan: Plan, mut notes: Notes) -> Option<(Vec<u8>, Vec<u8>)> {
+    let alpha: Vec<u8> = Vec.with_capacity(nx * ny)
+    let colors: Vec<u8> = Vec.with_capacity(3 * nx * ny)
+    let more = std.f32.ceil(f.far / dot).to_u64() + 2
+    let rows = std.num.max(BAND_DOTS / (nx * (plan.count / 2 + 4)), 2 * more + 64) - 2 * more
+    let at: u64 = 0
+    while at < ny {
+        let end = std.num.min(at + rows, ny)
+        let from = at - std.num.min(at, more)
+        let to = std.num.min(end + more, ny)
+        let d = p.worked_out(doc, styles, mut file, content, resources, Rect { y: rect.y + from.to_f32() * dot, ..rect }, dot, nx, to - from, f, plan, false, mut notes)?
+        let last: [u8; 3] = [0, 0, 0]
+        for i in (at - from) * nx..(end - from) * nx {
+            let a = d.v[3][i]
+            alpha.push((std.f32.clamp(a, 0.0, 1.0) * 255.0 + 0.5).to_u8())
+            if a > 0.002 {
+                for c in 0u64..3 {
+                    last[c] = (std.f32.clamp(d.v[c][i] / a, 0.0, 1.0) * 255.0 + 0.5).to_u8()
+                }
+            }
+            // what is clear has the colour beside it
+            colors.push_bytes(last)
+        }
+        at = end
+    }
+    .Some((alpha, colors))
+}
+
+/// The part of it in which anything is seen.
+priv fn sharp_patch(alpha: Vec<u8>, colors: Vec<u8>, rect: Rect, dot: f32, nx: u64, ny: u64) -> Patch {
+    let (x0, y0, x1, y1) = (nx, ny, 0u64, 0u64)
+    for y in 0..ny {
+        for x in 0..nx {
+            if alpha[y * nx + x] > 0 {
+                x0 = std.num.min(x0, x)
+                x1 = std.num.max(x1, x + 1)
+                y0 = std.num.min(y0, y)
+                y1 = y + 1
+            }
+        }
+    }
+    if x1 <= x0 {
+        return Patch { cover: Cover {}, colors: [] }
+    }
+    let mask: Vec<u8> = Vec.with_capacity((x1 - x0) * (y1 - y0))
+    let out: Vec<u8> = Vec.with_capacity(3 * (x1 - x0) * (y1 - y0))
+    for y in y0..y1 {
+        mask.push_bytes(alpha[y * nx + x0..y * nx + x1])
+        out.push_bytes(colors[3 * (y * nx + x0)..3 * (y * nx + x1)])
+    }
+    Patch { cover: Cover { rect: Rect { x: rect.x + x0.to_f32() * dot, y: rect.y + y0.to_f32() * dot, w: (x1 - x0).to_f32() * dot, h: (y1 - y0).to_f32() * dot }, nx: x1 - x0, ny: y1 - y0, mask }, colors: out }
 }
 
 /// Whether nothing is done but to blur it all and to change its colours.
@@ -475,7 +649,7 @@ priv fn Painter.flat_form(mut p: Painter, doc: Doc, styles: Styles, images: Imag
     let outer = std.mem.replace(mut p.ink, Ink {})
     let kept = (p.page_matrix, p.whole, p.items_end, p.mark_id, p.svg_all, p.skip_to)
     let c = tone_color(p.tones.view_of(), color)
-    let one: [f32; 12] = [0.0, 0.0, 0.0, (c >> 24).to_f32() / 255.0, 0.0, 0.0, 0.0, (c >> 16 & 255).to_f32() / 255.0, 0.0, 0.0, 0.0, (c >> 8 & 255).to_f32() / 255.0]
+    let one = one_tone((c >> 24).to_f32() / 255.0, (c >> 16 & 255).to_f32() / 255.0, (c >> 8 & 255).to_f32() / 255.0)
     let tones = std.mem.replace(mut p.tones, [one])
     let hits = std.mem.replace(mut p.hits_on, false)
     let tagged = p.tagged
@@ -902,6 +1076,18 @@ pub fn Painter.put_patch(mut p: Painter, t: Patch) {
     if t.cover.nx == 0 {
         return
     }
+    if t.clip is .Some(area) {
+        p.ink.save()
+        p.ink.rectangle(area)
+        p.ink.clip(false)
+        p.put_whole_patch(t)
+        p.ink.restore()
+    } else {
+        p.put_whole_patch(t)
+    }
+}
+
+priv fn Painter.put_whole_patch(mut p: Painter, t: Patch) {
     if p.bare && p.is_white() {
         p.put_cover(t.cover, 0xffff_ffff)
         return

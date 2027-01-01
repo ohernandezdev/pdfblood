@@ -33,10 +33,12 @@ pub struct Painter {
     blends: Vec<(u8, u32)> = []
     blending: bool = false
     /// What the filters around make of every colour, the innermost first.
-    tones: Vec<[f32; 12]> = []
+    tones: Vec<Tone> = []
     /// Things are drawn for a shadow, in memory, or for a mask: without text, tags and links.
     bare: bool = false
     bare_steps: u64 = MOST_BARE
+    /// Or letters are boxes as high as the font, to find the place of a text.
+    cells: bool = false
     /// There were letters among them.
     lettered: bool = false
     /// The room that the lines of text take whose shadow was left out: later ones of about that size have none either, so that not one page in some gets its shadow.
@@ -94,6 +96,8 @@ pub struct Painter {
     letter_line_color: u32 = 0
     /// Text is written for readers and not seen, for it was painted as shapes.
     ghostly: bool = false
+    /// Under a filter that has made a picture of it all: words are written for readers and nothing is painted, or not even words, and only links are found.
+    ghost: GhostKind = GhostKind.None
     /// Items with clear letters through which a background showed.
     unseen: Map<u64, bool> = Map.new()
     /// Where the items of the page end that is painted, and how much work is left for such backgrounds.
@@ -481,7 +485,7 @@ pub fn Painter.item(mut p: Painter, doc: Doc, styles: Styles, images: Images, lo
             p.ink.clip(false)
             layers.push(LayerKept { opacity: 1.0, matrix: p.page_matrix, whole: p.whole })
         }
-        .Layer { rect, style, words } => {
+        .Layer { rect, style, words, .. } => {
             p.begin_layer(doc, styles, rect, style, words, mut layers)
             let n = layers.len()
             if n > 0 {
@@ -495,11 +499,11 @@ pub fn Painter.item(mut p: Painter, doc: Doc, styles: Styles, images: Images, lo
                     let f = std.mem.replace(mut layers[n - 1].filtered, Filtered {})
                     let i = p.shadows_of(doc, styles, images, loader, mut fonts, pages, Subject.Items { from: k, end }, p.shade_key(k), f, mut notes)
                     if p.shaded[i].stages.len() > 0 {
-                        // a picture stands for it at the end; what can be clicked in it can be clicked
-                        for j in k + 1..end {
-                            if pages.items[j] is .Link { .. } {
-                                p.item(doc, styles, images, loader, mut fonts, pages, j, numbers, mut links, mut layers, mut notes)
-                            }
+                        // a picture stands for it at the end; what can be clicked in it can be clicked, and what can be read is there for readers
+                        if !p.bare {
+                            p.ghost = if p.shaded[i].sight == .Clear { GhostKind.Words } else { GhostKind.Links }
+                            p.ghost_items(doc, styles, images, loader, mut fonts, pages, k + 1, end, numbers, mut links, mut notes)
+                            p.ghost = .None
                         }
                         p.skip_to = end
                     } else {
@@ -527,6 +531,119 @@ pub fn Painter.item(mut p: Painter, doc: Doc, styles: Styles, images: Images, lo
         .Bullet { rect, shape, color, node } => p.bullet(rect, shape, color)
         .Link { rect, target, node } => if !p.bare { p.link(doc, styles, pages, rect, target, numbers, k, if k < pages.marks.len() { pages.marks[k] } else { 0 }, mut links) }
     }
+}
+
+/// Goes through the items `from` to `to` of something that is in a picture already, as `p.ghost` says.
+pub fn Painter.ghost_items(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, pages: Pages, from: u64, to: u64, numbers: Vec<u32>, mut links: Vec<u8>, mut notes: Notes) needs { std.sys.Fs } {
+    let open: Vec<(pdfblood.Matrix, pdfblood.Matrix)> = []
+    let marked = pages.tags.list.len() > 0
+    let k = from
+    while k < to {
+        let item = pages.items[k]
+        let mark = if marked && k < pages.marks.len() { pages.marks[k] } else { MARK_DECORATION }
+        let shows = p.ghost == .Words && marked && mark != MARK_DECORATION && mark != MARK_PAGE
+        match item {
+            .Layer { rect, style, words, .. } => {
+                let g = styles.ground(styles.list[style.to_u64()])
+                p.end_mark()
+                p.end_text()
+                let sight = p.sight_of(doc, styles, styles.filters.view_of()[g.filters.to_u64()..(g.filters + g.filter_count).to_u64()])
+                if g.opacity <= 0.0 && !words || sight != .Clear {
+                    // what cannot be read in it is not told here either
+                    if shows {
+                        p.ghost_box(rect, mark)
+                    }
+                    let end = end_of_layer(pages, k, to)
+                    if p.ghost == .Words && words_between(doc, styles, pages, k, end) {
+                        p.say_hidden(mut notes, sight)
+                    }
+                    let way = std.mem.replace(mut p.ghost, GhostKind.Links)
+                    p.ghost_items(doc, styles, images, loader, mut fonts, pages, k + 1, end, numbers, mut links, mut notes)
+                    p.ghost = way
+                    k = end + 1
+                    continue
+                }
+                open.push((p.page_matrix, p.whole))
+                p.ink.save()
+                if g.transform_count > 0 && !words {
+                    let m = styles.transform_matrix(g, rect)
+                    p.ink.transform(m)
+                    p.page_matrix = m.then(p.page_matrix)
+                    p.whole = m.then(p.whole)
+                }
+            }
+            .Clip { .. } | .Scale { .. } => {
+                p.end_mark()
+                p.end_text()
+                open.push((p.page_matrix, p.whole))
+                p.ink.save()
+                if item is .Scale { x, y, by } {
+                    let z = by.to_f64()
+                    let m = pdfblood.Matrix { a: z, b: 0.0, c: 0.0, d: z, e: x.to_f64() * (1.0 - z), f: y.to_f64() * (1.0 - z) }
+                    p.ink.transform(m)
+                    p.page_matrix = m.then(p.page_matrix)
+                    p.whole = m.then(p.whole)
+                }
+            }
+            .End => {
+                p.end_mark()
+                p.end_text()
+                if (try open.pop()) is .Ok((a, b)) {
+                    p.ink.restore()
+                    p.page_matrix = a
+                    p.whole = b
+                }
+            }
+            .Text { x, y, run, from: a, to: b, .. } => if p.ghost == .Words {
+                let r = pages.runs[run.to_u64()]
+                let style = styles.texts[r.text.to_u64()]
+                if !style.hidden && b > a && r.size > 0.0 && (style.letters() & 255 != 0 || style.stroke > 0.0) {
+                    if marked {
+                        p.begin_mark(mark, true)
+                    }
+                    p.unseen_glyphs(mut fonts, pages, x, y, r, a, b)
+                }
+            }
+            .Svg { rect, node } => {
+                if marked && p.ghost == .Words {
+                    p.begin_mark(mark, false)
+                }
+                p.end_text()
+                if shows {
+                    p.ink.rectangle(rect)
+                    p.ink.word("n")
+                }
+                p.hits_on = p.parts == 0 && pages.targets.len() > 0
+                p.hit_box = rect
+                p.svg_element(doc, styles, images, loader, mut fonts, rect, node, mut notes)
+                p.put_hits(doc, styles, pages, numbers, k, mut links)
+            }
+            .Image { rect, .. } | .Bullet { rect, .. } | .Box { rect, .. } => if shows {
+                p.ghost_box(rect, mark)
+            }
+            .Link { rect, target, .. } => if p.parts == (if p.running { 1 } else { 0 }) {
+                p.link(doc, styles, pages, rect, target, numbers, k, if k < pages.marks.len() { pages.marks[k] } else { 0 }, mut links)
+            }
+            _ => {}
+        }
+        k += 1
+    }
+    while open.len() > 0 {
+        p.end_mark()
+        p.end_text()
+        open.truncate(open.len() - 1)
+        p.ink.restore()
+    }
+    p.end_mark()
+    p.end_text()
+}
+
+/// The place of something that a tag stands for and that is in a picture already: a path that is not painted.
+priv fn Painter.ghost_box(mut p: Painter, rect: Rect, mark: u32) {
+    p.begin_mark(mark, false)
+    p.end_text()
+    p.ink.rectangle(rect)
+    p.ink.word("n")
 }
 
 /// What is painted from here on shows the tag `mark`, up to another one. A mark in which nothing is painted leaves nothing. That of `text`
@@ -632,7 +749,7 @@ pub fn Painter.begin_layer(mut p: Painter, doc: Doc, styles: Styles, rect: Rect,
         p.mark_key = p.next_key
         p.next_key += 1
     }
-    let filtered = if group { p.begin_filters(doc, styles, g, rect) } else { Filtered {} }
+    let filtered = if group { p.begin_filters(doc, styles, g, EffectBox.of(rect)) } else { Filtered {} }
     layers.push(LayerKept { opacity: if words { 1.0 } else { g.opacity }, blend: g.blend, group, matrix: outside, whole: around, filtered })
 }
 
@@ -679,13 +796,13 @@ pub fn Painter.end_layer(mut p: Painter, doc: Doc, styles: Styles, images: Image
         p.ink = p.waiting.pop() ?? Ink {}
         let f = layer.filtered
         p.tones = f.tones.clone()
-        // shadows stand for nothing in the structure
-        let marks = p.tagged && !p.bare
+        // shadows stand for nothing in the structure, and a picture of it all for the tag of the layer
+        let mark: Option<u32> = if !p.tagged || p.bare { .None } else if layer.from < pages.marks.len() { .Some(pages.marks[layer.from]) } else { .Some(MARK_DECORATION) }
         if f.far > 0.0 && f.steps.len() > 0 {
             let i = p.shadows_of(doc, styles, images, loader, mut fonts, pages, Subject.Items { from: layer.from, end }, p.shade_key(layer.from), f, mut notes)
             p.tallest = std.num.max(p.tallest, p.shaded[i].tall)
             let stages = std.mem.take(mut p.shaded[i].stages)
-            p.end_filters(form, stages, layer.opacity, layer.blend, layer.mask, marks)
+            p.end_filters(form, stages, layer.opacity, layer.blend, layer.mask, mark)
             p.shaded[i].stages = stages
         } else {
             let stages: Vec<Stage> = []
@@ -694,7 +811,7 @@ pub fn Painter.end_layer(mut p: Painter, doc: Doc, styles: Styles, images: Image
                     stages.push(Stage { fade: by })
                 }
             }
-            p.end_filters(form, stages, layer.opacity, layer.blend, layer.mask, marks)
+            p.end_filters(form, stages, layer.opacity, layer.blend, layer.mask, mark)
         }
         if f.far > 0.0 {
             p.shading -= 1
@@ -941,10 +1058,10 @@ pub fn Painter.link(mut p: Painter, doc: Doc, styles: Styles, pages: Pages, rect
             let of = pages.tags.list[tag.to_u64()]
             if p.link_node != of.node || of.node == 0 {
                 p.link_node = of.node
-                p.link_words = if of.alt != 0 { pages.tags.words[(of.alt - 1).to_u64()].clone() } else { words_of(doc, styles, pages.seen, of.node, false) }
+                p.link_words = if of.alt != 0 { pages.tags.words[(of.alt - 1).to_u64()].clone() } else { words_of(doc, styles, pages, of.node, false) }
                 if p.link_words.len() == 0 {
                     // a sign of the style sheet, as beside headings; else where it leads
-                    p.link_words = words_of(doc, styles, pages.seen, of.node, true)
+                    p.link_words = words_of(doc, styles, pages, of.node, true)
                 }
                 if p.link_words.len() == 0 {
                     p.link_words = if t.url.len() > 0 { t.url.clone() } else { std.text.from_utf8_lossy(doc.attr(of.node, link_attr(doc, of.node))) }
@@ -991,7 +1108,8 @@ priv fn shortened(text: str) -> str {
 }
 
 /// The words of an element as they are shown, with blanks as one. What a style sheet puts before and after them counts only `with_made`.
-priv fn words_of(doc: Doc, styles: Styles, seen: Vec<bool>, node: u32, with_made: bool) -> str {
+priv fn words_of(doc: Doc, styles: Styles, pages: Pages, node: u32, with_made: bool) -> str {
+    let seen = pages.seen.view_of()
     let out = std.bytes.Bytes.new()
     let n = doc.node(node).first
     let blank = false
@@ -999,7 +1117,7 @@ priv fn words_of(doc: Doc, styles: Styles, seen: Vec<bool>, node: u32, with_made
     while n != 0 {
         let e = doc.node(n)
         let made = e.tag == TAG_MARKER || !with_made && (e.tag == TAG_BEFORE || e.tag == TAG_AFTER)
-        if e.kind == .Text && styles.of_node[n.to_u64()] != 0 && n.to_u64() < seen.len() && seen[n.to_u64()] {
+        if e.kind == .Text && !pages.is_veiled(n) && styles.of_node[n.to_u64()] != 0 && n.to_u64() < seen.len() && seen[n.to_u64()] {
             let shown: Vec<u8> = []
             transform_text(doc.text_of(n), styles.text(styles.of(n)).transform, doc.atoms.name(styles.text(styles.of(n)).lang), mut start, mut shown)
             for c in shown {
@@ -1016,8 +1134,8 @@ priv fn words_of(doc: Doc, styles: Styles, seen: Vec<bool>, node: u32, with_made
         } else if e.tag == TAG_BR {
             blank = out.len() > 0
         }
-        // of an element in a line the clearness is in its colours, and in no layer
-        let clear = e.kind == .Element && styles.ground(styles.of(n)).opacity <= 0.0
+        // of an element in a line the clearness is in its colours, and in no layer; what a filter makes hard to read is not told
+        let clear = e.kind == .Element && styles.ground(styles.of(n)).opacity <= 0.0 || pages.is_veiled(n)
         n = if e.first != 0 && !made && !clear { e.first } else { doc.after(n, node) }
         // a title is a line, not a chapter
         if out.len() > 1000 {
@@ -1059,7 +1177,7 @@ pub fn Painter.note_bookmarks(p: Painter, doc: Doc, styles: Styles, pages: Pages
         if s.level == 0 || s.page.to_u64() >= numbers.len() || numbers[s.page.to_u64()] == 0 {
             continue
         }
-        let title = words_of(doc, styles, pages.seen, s.node, false)
+        let title = words_of(doc, styles, pages, s.node, false)
         if title.len() == 0 {
             continue
         }

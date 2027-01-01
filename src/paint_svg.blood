@@ -855,7 +855,18 @@ priv fn Painter.svg_node(mut p: Painter, doc: Doc, styles: Styles, images: Image
         p.say(mut notes, "pictures and gradients as masks of the parts of an SVG are not drawn; a <mask> is")
     }
     let plain = m.a == 1.0 && m.b == 0.0 && m.c == 0.0 && m.d == 1.0 && m.e == 0.0 && m.f == 0.0
-    let grouped = ground.is_group()
+    let ghostly = p.ghost
+    if ghostly == .Words && ground.filter_count > 0 {
+        let sight = p.sight_of(doc, styles, styles.filters.view_of()[ground.filters.to_u64()..(ground.filters + ground.filter_count).to_u64()])
+        if sight != .Clear {
+            p.ghost = .Links
+            if holds_words(doc, styles, n) {
+                p.say_hidden(mut notes, sight)
+            }
+        }
+    }
+    // for readers nothing is painted together
+    let grouped = ground.is_group() && ghostly == .None
     let outside = p.page_matrix
     let shape = shape_path(doc, styles, n, z)
     let kept = !plain || grouped || paint.clip_path != 0 || paint.mask != 0 || ground.clip != 0
@@ -873,7 +884,7 @@ priv fn Painter.svg_node(mut p: Painter, doc: Doc, styles: Styles, images: Image
         if ground.clip != 0 {
             p.clip_in(styles, Rounded { rect: box }, styles.clips[ground.clip.to_u64()])
         }
-        if paint.mask != 0 {
+        if paint.mask != 0 && ghostly == .None {
             // nothing in it is a link, nor in patterns and markers
             let on = std.mem.replace(mut p.hits_on, false)
             p.svg_mask(doc, styles, images, loader, mut fonts, paint.mask, box, z, mut notes)
@@ -893,7 +904,7 @@ priv fn Painter.svg_node(mut p: Painter, doc: Doc, styles: Styles, images: Image
                 // letters and pictures are asked for their place by drawing them
                 box = p.painted_box(doc, styles, images, loader, mut fonts, n, SvgSpace { paint, parent: if z.used { styles.svgs[style.svg.to_u64()] } else { paint }, out: m.then(z.out), ..z })
             }
-            open = p.begin_filters(doc, styles, ground, box ?? Rect {})
+            open = p.begin_filters(doc, styles, ground, EffectBox { box: box ?? Rect {}, x: 0.0, y: 0.0, w: z.w, h: z.h, unknown: box is .None })
         }
     }
     let inner = SvgSpace { paint, parent: if z.used { styles.svgs[style.svg.to_u64()] } else { paint }, out: m.then(z.out), ..z }
@@ -911,6 +922,13 @@ priv fn Painter.svg_node(mut p: Painter, doc: Doc, styles: Styles, images: Image
             let i = p.shadows_of(doc, styles, images, loader, mut fonts, Pages {}, Subject.Element { n, shape: shape.clone(), z: inner }, key, open, mut notes)
             if p.shaded[i].stages.len() > 0 {
                 shown = .Some(i)
+                if !p.bare {
+                    // what can be read or clicked in the picture is there for readers
+                    p.ghost = if p.shaded[i].sight == .Clear { GhostKind.Words } else { GhostKind.Links }
+                    p.svg_inside(doc, styles, images, loader, mut fonts, n, shape, inner, mut notes)
+                    p.end_text()
+                    p.ghost = .None
+                }
             } else {
                 p.tones = open.sharp.clone()
             }
@@ -945,7 +963,7 @@ priv fn Painter.svg_node(mut p: Painter, doc: Doc, styles: Styles, images: Image
                     }
                 }
             }
-            p.end_filters(form, stages, ground.opacity, ground.blend, BoxMask {}, false)
+            p.end_filters(form, stages, ground.opacity, ground.blend, BoxMask {}, .None)
             if shown is .Some(i) {
                 p.shaded[i].stages = stages
             }
@@ -959,6 +977,7 @@ priv fn Painter.svg_node(mut p: Painter, doc: Doc, styles: Styles, images: Image
         }
         p.ink.restore()
     }
+    p.ghost = ghostly
     p.page_matrix = outside
 }
 
@@ -1066,6 +1085,10 @@ priv fn Painter.svg_html(mut p: Painter, doc: Doc, styles: Styles, images: Image
     let unseen = std.mem.replace(mut p.unseen, Map.new())
     for page in pages.pages {
         p.items_end = page.to.to_u64()
+        if p.ghost != .None {
+            p.ghost_items(doc, styles, images, loader, mut fonts, pages, page.from.to_u64(), page.to.to_u64(), [], mut links, mut notes)
+            continue
+        }
         for k in page.from.to_u64()..page.to.to_u64() {
             if pages.items[k] is .Layer { style: whose, .. } && whose == styles.of_node[n.to_u64()] {
                 // its opacity and its transforms are those of the element, which are there already
@@ -1282,10 +1305,13 @@ priv fn Painter.svg_image(mut p: Painter, doc: Doc, styles: Styles, images: Imag
         m = pdfblood.Matrix { a: (rect.w / whole.w).to_f64(), b: 0.0, c: 0.0, d: (rect.h / whole.h).to_f64(), e: rect.x.to_f64(), f: rect.y.to_f64() }
     }
     let r = Rect { x: m.e.to_f32(), y: m.f.to_f32(), w: whole.w * m.a.to_f32(), h: whole.h * m.d.to_f32() }
+    p.reach(0, rect, z.out, false)
+    if p.ghost != .None {
+        return
+    }
     p.ink.save()
     p.ink.rectangle(rect)
     p.ink.clip(false)
-    p.reach(0, rect, z.out, false)
     p.picture(images, loader, mut fonts, image, r, mut notes)
     p.ink.restore()
 }
@@ -1298,6 +1324,9 @@ priv fn with_opacity(color: u32, opacity: f32) -> u32 {
 
 priv fn Painter.svg_shape(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, s: SvgPath, paint: SvgStyle, z: SvgSpace, tag: u32, mut notes: Notes) needs { std.sys.Fs } {
     p.end_text()
+    if p.ghost != .None {
+        return
+    }
     if paint.stroke_first && !(paint.stroke is .None) && !(paint.fill is .None) {
         // the line first, and then the rest with the markers
         p.svg_shape(doc, styles, images, loader, mut fonts, s, SvgStyle { fill: .None, stroke_first: false, marker_start: 0, marker_mid: 0, marker_end: 0, ..paint }, z, tag, mut notes)
@@ -1929,7 +1958,7 @@ priv fn Painter.flush_text(mut p: Painter, doc: Doc, styles: Styles, images: Ima
 /// Text with a line round its letters, or filled with a gradient or pattern: painted as shapes, with the words in them for readers.
 priv fn Painter.rich_glyphs(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, pages: Pages, x: f32, y: f32, run: Run, from: u32, to: u32, paint: SvgStyle, z: SvgSpace, mut notes: Notes) needs { std.sys.Fs } {
     let k = run.font.to_u64()
-    if fonts.set.open[k].coloured || !fonts.set.open[k].layout.face.has_outlines() {
+    if p.cells || fonts.set.open[k].coloured || !fonts.set.open[k].layout.face.has_outlines() {
         p.glyphs(mut fonts, pages, x, y, run, from, to, BLACK)
         return
     }
@@ -1948,7 +1977,7 @@ priv fn Painter.rich_glyphs(mut p: Painter, doc: Doc, styles: Styles, images: Im
         p.svg_shape(doc, styles, images, loader, mut fonts, s, how, z, TAG_TEXT, mut notes)
     }
     p.hits_on = on
-    if p.bare {
+    if p.bare || p.ghost == .Links {
         return
     }
     p.end_text()

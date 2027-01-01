@@ -1029,8 +1029,8 @@ def main():
                 check(f"a mask by {name} on {where}", r.returncode == 0 and content.count(b"/S/Luminosity") == light and content.count(b"/S/Alpha") == 1 - light, (r.stderr, content.count(b"/S/Luminosity")))
         # filters of an SVG: shadows under a drawing leave it as it is, and its text; each is one picture
         shadow = "<filter id=f><feGaussianBlur in=SourceAlpha stdDeviation=2 /><feOffset dx=3 dy=3 result=o /><feMerge><feMergeNode in=o /><feMergeNode in=SourceGraphic /></feMerge></filter>"
-        drop, soft, bent = ("<filter id=f><feDropShadow dx=3 dy=3 stdDeviation=2 /></filter>", "<filter id=f><feGaussianBlur stdDeviation=2 /></filter>", "<filter id=f><feDisplacementMap scale=9 /></filter>")
-        for name, kind, words, pictures, said in (("a shadow", drop, 1, 1, 0), ("a shadow in steps", shadow, 1, 1, 0), ("blur", soft, 0, 1, 0), ("a step that is not drawn", bent, 0, 1, 1), ("no such filter", "", 1, 0, 0)):
+        drop, soft, bent = ("<filter id=f><feDropShadow dx=3 dy=3 stdDeviation=2 /></filter>", "<filter id=f><feGaussianBlur stdDeviation=2 /></filter>", "<filter id=f><feDisplacementMap scale=5 /></filter>")
+        for name, kind, words, pictures, said in (("a shadow", drop, 1, 1, 0), ("a shadow in steps", shadow, 1, 1, 0), ("blur", soft, 0, 1, 0), ("a step that is not drawn", bent, 1, 1, 1), ("no such filter", "", 1, 0, 0)):
             for where, body in (("a drawing", f"<svg width=90 height=40>{kind}<g filter='url(#f)'><circle cx=20 cy=20 r=9 /><text x=30 y=25>seen</text></g></svg>"), ("a box", f"<svg width=0 height=0>{kind}</svg><p style='filter:url(#f)'>seen")):
                 r, data, content = filtered("", body)
                 found = run(args.binary, "text", folder / "o.pdf").stdout.count(b"seen"), len(re.findall(rb"/SMask \d", data)), r.stderr.count(b"feDisplacementMap")
@@ -1038,9 +1038,86 @@ def main():
         # what is blurred is a picture and no text, for it may be meant not to be read; the links in it work, and a tagged file is as it should be
         r, data, content = filtered("", "<p>before <p style='filter:blur(3px)'>secret <a href='https://example.com/'>link</a><p>after")
         text = run(args.binary, "text", folder / "o.pdf").stdout.split()
-        check("blur: text and links", r.returncode == 0 and not r.stderr and text == [b"before", b"after"] and content.count(b"/URI(https://example.com/)") == 1, (r.returncode, r.stderr, text))
+        check("blur: text and links", r.returncode == 0 and r.stderr.count(b"\n") == 1 and b"words are blurred" in r.stderr and text == [b"before", b"after"] and content.count(b"/URI(https://example.com/)") == 1, (r.returncode, r.stderr, text))
         r, data, content = filtered("", "<h1>Head</h1><p style='filter:blur(3px)'>secret <a href='https://example.com/'>link</a><p>after", "--pdf-ua")
         check("blur: in a tagged file", r.returncode == 0, (r.returncode, r.stderr))
+        # the lengths of userSpaceOnUse count from the corner of the box, wherever it stands on the page
+        defs = "<svg aria-hidden=true width=0 height=0 style='position:absolute'>%s</svg><div style='height:300px'></div>"
+        far = "<filter id=f filterUnits=userSpaceOnUse x=0 y=0 width=300 height=100>%s</filter>"
+        outline = "<feMorphology in=SourceAlpha operator=dilate radius=2 result=d /><feMerge><feMergeNode in=d /><feMergeNode in=SourceGraphic /></feMerge>"
+        for name, kind, pictures in (("grey", "<feColorMatrix type=saturate values=0 />", 0), ("an outline", outline, 1), ("an outline in a part", outline.replace("radius=2", "radius=2 x=0 y=0 width=300 height=90"), 1)):
+            r, data, content = filtered("", defs % (far % kind) + "<p style='filter:url(#f);color:#c00;width:300px'>Due on 15 March")
+            drawn = re.findall(rb"/SMask \d+ 0 R", data)
+            check(f"userSpaceOnUse on a box: {name}", r.returncode == 0 and run(args.binary, "text", folder / "o.pdf").stdout.split() == [b"Due", b"on", b"15", b"March"] and len(drawn) == pictures, (r.returncode, r.stderr, len(drawn)))
+        # colours that change point by point: words stay words, in the colour that browsers give them
+        for name, kind, color in (
+            ("grey in light", "<feColorMatrix type=saturate values=0 />", 127), ("grey in sRGB", "<feColorMatrix type=saturate values=0 color-interpolation-filters=sRGB />", 54),
+            ("a power", "<g></g><feColorMatrix type=saturate values=0 color-interpolation-filters=sRGB /><feComponentTransfer color-interpolation-filters=sRGB><feFuncR type=gamma exponent=.5 /><feFuncG type=gamma exponent=.5 /><feFuncB type=gamma exponent=.5 /></feComponentTransfer>", 118),
+            ("a table of three", "<feColorMatrix type=saturate values=0 color-interpolation-filters=sRGB /><feComponentTransfer color-interpolation-filters=sRGB><feFuncR type=table tableValues='1 0 1'/><feFuncG type=table tableValues='1 0 1'/><feFuncB type=table tableValues='1 0 1'/></feComponentTransfer>", 146),
+            ("steps", "<feColorMatrix type=saturate values=0 color-interpolation-filters=sRGB /><feComponentTransfer color-interpolation-filters=sRGB><feFuncR type=discrete tableValues='.4 1'/><feFuncG type=discrete tableValues='.4 1'/><feFuncB type=discrete tableValues='.4 1'/></feComponentTransfer>", 102),
+            ("one colour", "<feFlood flood-color='#808080'/><feComposite in2=SourceGraphic operator=in />", 128),
+        ):
+            photo = base64.b64encode(png(8, 8)).decode()
+            r, data, content = filtered("", defs % f"<filter id=f>{kind}</filter>" + f"<div style='filter:url(#f);color:#f00'>words of a report <img src='data:image/png;base64,{photo}'></div>")
+            grey = [float(v) * 255 for v in re.findall(rb"(?:^|\n)([\d.]+) g\n", content)]
+            check(f"colours change and words stay: {name}", r.returncode == 0 and not r.stderr and b"/SMask" not in data and run(args.binary, "text", folder / "o.pdf").stdout.split() == [b"words", b"of", b"a", b"report"] and any(abs(v - color) < 2.1 for v in grey) and b"/FunctionType 4" in data, (r.returncode, r.stderr, grey, color))
+        # dots to the inch of the pictures in colours
+        def fineness(data, content):
+            sizes = {num: int(w) for num, w in re.findall(rb"(\d+) 0 obj\s*<<[^>]*/Width (\d+)/Height \d+/ColorSpace/DeviceRGB", data)}
+            return [sizes[num] / float(w) * 96 for w, num in re.findall(rb"([\d.]+) 0 0 -[\d.]+ [-\d.]+ [-\d.]+ cm\n?/[A-Za-z]+(\d+) Do", content) if num in sizes]
+        # where that cannot be it is a picture of 150 dots to the inch or more, which is said, and its words are there once, in the structure too
+        report = "".join(f"<p>row {k} of a page that is full of words, 1,234.{k}" for k in range(40))
+        for name, body in (("a line", "<h2>Price list"), ("a page", report)):
+            for extra in ([], ["--pdf-ua"]):
+                r, data, content = filtered("", defs % f"<filter id=f>{outline}</filter>" + f"<div style='filter:url(#f)'>{body}</div>", *extra)
+                text = run(args.binary, "text", folder / "o.pdf").stdout
+                wide = fineness(data, content)
+                once = text.count(b"Price list") == 1 if name == "a line" else all(text.count(b"row %d of" % k) == 1 for k in range(40))
+                tags = not extra or b"/S/H1" in content if name == "a line" else not extra or content.count(b"/S/P/") >= 40 or content.count(b"/S/P") >= 40
+                check(f"a picture of words, {name} {extra}", r.returncode == 0 and b"in a picture" in r.stderr and once and wide and min(wide) >= 149 and tags, (r.returncode, r.stderr, once, wide, tags))
+        # words that are blurred or covered stand nowhere: not in the text, the bookmarks, the structure or what is said of links
+        hides = defs % "<filter id=side><feGaussianBlur stdDeviation='8 0'/></filter><filter id=up><feGaussianBlur stdDeviation='0 6'/></filter><filter id=none><feComponentTransfer><feFuncA type=linear slope=0 /></feComponentTransfer></filter><filter id=bar><feFlood /></filter>"
+        for style in ("filter:blur(3px)", "filter:url(#side)", "filter:url(#up)", "filter:url(#none)", "filter:url(#bar)", "filter:grayscale(1) blur(1px)"):
+            for extra in ([], ["--pdf-ua"]):
+                r, data, content = filtered("", hides + f"<h1>Open</h1><h2 style='{style}'>Zanzibar <a href='https://example.com/'>Quagga</a></h2><h2>Half <span style='{style}'>Zanzibar</span></h2><ul><li style='{style}'>Zanzibar<li>item</ul><table border=1><tr><th>a<th style='{style}'>Zanzibar<tr><td>b<td>c</table><p id=z style='{style}'>Zanzibar</p><p>end", *extra)
+                text = run(args.binary, "text", folder / "o.pdf").stdout
+                words = [w for w in (b"Zanzibar", b"Quagga") if w in text or w in content or w.decode().encode("utf-16-be") in content]
+                figures = content.count(b"/S/Figure")
+                check(f"hidden words stand nowhere: {style} {extra}", r.returncode == 0 and not words and b"(Open)" in content and b"(Half)" in content and b"stand in no text, bookmark or tag" in r.stderr and b"end" in text and (not extra or figures >= (0 if "none" in style else 4)), (r.returncode, r.stderr, words, figures))
+        r, data, content = filtered("", defs % f"<filter id=f>{outline}</filter>" + "<div style='filter:url(#f)'>seen <b style='filter:blur(2px)'>Zanzibar</b><svg width=90 height=20><text y=15 style='filter:blur(2px)'>Zanzibar</text></svg></div>")
+        check("hidden words in a picture of others", run(args.binary, "text", folder / "o.pdf").stdout.split() == [b"seen"] and b"in a picture" in r.stderr and b"words are blurred" in r.stderr and r.returncode == 0, (r.returncode, r.stderr))
+        # the same when there is no work left for it: nothing is shown as it is with status 0
+        large = "<div style='width:700px;height:900px;background:linear-gradient(red,blue);filter:blur(5px)'>x%d</div>"
+        r, data, content = filtered("", hides + "".join(large % k for k in range(120)) + "".join(f"<div style='filter:url(#{f});height:900px'>Zanzibar {k}</div>" for k in range(12) for f in ("side", "none", "bar")) + "<p>end")
+        text = run(args.binary, "text", folder / "o.pdf").stdout
+        check("hidden words with no work left", b"Zanzibar" not in text and b"end" in text and (r.returncode == 6) == (b"some are left out" in r.stderr), (r.returncode, r.stderr, text.count(b"Zanzibar")))
+        # the samples of a picture in grey
+        def unpredicted(part, width):
+            rows = zlib.decompressobj().decompress(part)
+            out = bytearray()
+            above = bytes(width)
+            for at in range(0, len(rows) - width, width + 1):
+                kind, row = rows[at], bytearray(rows[at + 1:at + 1 + width])
+                for i in range(width):
+                    a, b, c = row[i - 1] if i else 0, above[i], above[i - 1] if i else 0
+                    near = min((abs(b - c), 0, a), (abs(a - c), 1, b), (abs(a + b - 2 * c), 2, c))[2]
+                    row[i] = (row[i] + (0, a, b, (a + b) // 2, near)[kind]) & 255
+                out += row
+                above = bytes(row)
+            return bytes(out)
+
+        # a flood is one colour up to its edges, which are sharp
+        for name, kind, height in (("alone", "<feFlood flood-color='#000'/>", 48), ("under another one", "<feFlood flood-color='#000' result=f /><feFlood flood-color='#000' flood-opacity=.5 result=g /><feMerge><feMergeNode in=f /><feMergeNode in=g /></feMerge>", 48), ("with a part of its own", "<feFlood flood-color='#000' y='.5' height='.2'/>", None)):
+            unit = " primitiveUnits=objectBoundingBox" if height is None else ""
+            r, data, content = filtered("", defs % f"<filter id=f{unit}>{kind}</filter>" + "<div style='filter:url(#f);width:200px;height:40px'>x</div>")
+            found = re.search(rb"([-\d.]+) ([-\d.]+) ([\d.]+) ([\d.]+) re\nW n\nq\n(?:/\w+ gs\n)?([\d.]+) 0 0 -([\d.]+) [-\d.]+ [-\d.]+ cm", content)
+            mask = [unpredicted(part, int(width)) for width, part in re.findall(rb"/Width (\d+)/Height \d+/ColorSpace/DeviceGray/BitsPerComponent 8(?:/Interpolate true)?/Filter/FlateDecode[^\n]*?>>\s*stream\r?\n(.*?)\r?\nendstream", data, re.S)]
+            tall = float(found[4]) if found else 0
+            # but for the outermost ones, which are cut off
+            across = [int(w) for w in re.findall(rb"/Width (\d+)/Height \d+/ColorSpace/DeviceGray", data)]
+            inner = [v for i, v in enumerate(mask[-1]) if 0 < i % across[-1] < across[-1] - 1 and across[-1] <= i < len(mask[-1]) - across[-1]] if mask else []
+            dark = inner and sum(v > 250 for v in inner) / len(inner)
+            check(f"a flood {name}", r.returncode == 0 and found and (abs(tall - 48) < .1) and dark and dark > (.999 if height else .5) and float(found[6]) < 70, (r.returncode, r.stderr, found and found.groups(), dark))
         for name, style, want in (("one colour", "filter:blur(4px)", (64, 54)), ("the width of a box is its own", "filter:blur(4px) drop-shadow(20px 0 #00f)", (84, 54)), ("nearly nothing", "filter:blur(.01px)", None)):
             r, data, content = rows(style)
             at = re.search(rb"([\d.]+) 0 0 -([\d.]+) [-\d.]+ [-\d.]+ cm\n?/[A-Za-z]+\d+ Do", content)

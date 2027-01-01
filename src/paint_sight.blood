@@ -1,0 +1,331 @@
+// What can still be read of words that went through filters. It decides what readers are told of them: words that are blurred or covered stand nowhere in the file, neither as
+// text nor in bookmarks, links or the structure, and those that a filter leaves readable in a picture are its text.
+namespace pdfblood.html
+
+@derive(Copy, Eq)
+pub enum Sight {
+    /// They can be read.
+    Clear
+    /// They are blurred, and may be meant not to be read.
+    Blurred
+    /// Nothing of them is seen.
+    Gone
+    /// Something may lie over them: nobody can say without looking.
+    Unsure
+}
+
+/// What is written of something that is in a picture already.
+@derive(Copy, Eq)
+pub enum GhostKind {
+    None
+    /// Its words, which are not painted, and its links.
+    Words
+    Links
+}
+
+/// What is known of the result of a step.
+@derive(Copy)
+priv struct StepSight {
+    sight: Sight = Sight.Gone
+    /// It is one colour all over, so that nothing under it is seen, or so in a part of the area.
+    covers: bool = false
+    parts: bool = false
+    color: [f32; 3] = [0.0, 0.0, 0.0]
+}
+
+/// Blur of less than this leaves words as they are, in a `<filter>`.
+priv const LEAST_BLUR: f32 = 0.5
+/// What is less clear than this is not seen.
+pub const LEAST_SEEN: f32 = 0.02
+/// A step moves what it has out of sight.
+priv const OUT_OF_SIGHT: f32 = 1000.0
+
+priv fn better(a: Sight, b: Sight) -> Sight {
+    if a == .Clear || b == .Clear { Sight.Clear } else if a == .Unsure || b == .Unsure { Sight.Unsure } else if a == .Blurred || b == .Blurred { Sight.Blurred } else { Sight.Gone }
+}
+
+/// `a` lies on `b`.
+priv fn on_top(a: StepSight, b: StepSight) -> StepSight {
+    if a.covers {
+        return a
+    }
+    let under = if a.parts && b.sight == .Clear { Sight.Unsure } else { b.sight }
+    StepSight { sight: better(a.sight, under), covers: b.covers && a.sight == .Gone && !a.parts, parts: a.parts || b.parts, color: b.color }
+}
+
+/// What a list of filters leaves of the words in something. `find` says which element of the page is the `<filter>` with a name, 0 for none.
+pub fn sight_through(doc: Doc, styles: Styles, steps: [Filter], find: (u32) -> u32) -> Sight {
+    let now = Sight.Clear
+    for f in steps {
+        match f {
+            .Blur { by } => if by >= LEAST_SIGMA && now != .Gone {
+                now = .Blurred
+            }
+            .Named { name } => {
+                let node = find(name)
+                if node != 0 {
+                    now = sight_of_graph(doc, styles, node, now)
+                }
+            }
+            _ => {}
+        }
+    }
+    now
+}
+
+priv fn seen_in(doc: Doc, n: u32, name: str, made: Vec<(Vec<u8>, StepSight)>, begun: Sight) -> StepSight {
+    let want = named_attr(doc, n, name)
+    if std.bytes.eq(want, b"SourceGraphic") || std.bytes.eq(want, b"SourceAlpha") || made.len() == 0 {
+        return StepSight { sight: begun }
+    }
+    let k = made.len()
+    while want.len() > 0 && k > 0 {
+        k -= 1
+        if std.bytes.eq(made[k].0.view_of(), want) {
+            return made[k].1
+        }
+    }
+    made[made.len() - 1].1
+}
+
+/// The same for one `<filter>`, step by step.
+priv fn sight_of_graph(doc: Doc, styles: Styles, node: u32, begun: Sight) -> Sight {
+    let by_box = std.bytes.eq(named_attr(doc, node, "primitiveUnits"), b"objectBoundingBox")
+    let made: Vec<(Vec<u8>, StepSight)> = []
+    let k = doc.node(node).first
+    while k != 0 && made.len() < MOST_STEPS {
+        let name = doc.atoms.name(doc.node(k).tag)
+        if doc.node(k).kind == .Element && name.len() > 2 && name[0] == 'f' && name[1] == 'e' {
+            let out = sight_of_step(doc, styles, k, name, made, begun, by_box)
+            if has_own_area(doc, k) && out.covers {
+                out.covers = false
+                out.parts = true
+            }
+            made.push((named_attr(doc, k, "result").to_vec(), out))
+        }
+        k = doc.node(k).next
+    }
+    if made.len() > 0 { made[made.len() - 1].1.sight } else { Sight.Gone }
+}
+
+/// Blurred by `sigma`, in any direction.
+priv fn blurred_by(s: StepSight, sigma: f32, by_box: bool) -> StepSight {
+    if (sigma > LEAST_BLUR || by_box && sigma > 0.0) && s.sight != .Gone { StepSight { sight: .Blurred, ..s } } else { s }
+}
+
+priv fn sight_of_step(doc: Doc, styles: Styles, n: u32, name: [u8], made: Vec<(Vec<u8>, StepSight)>, begun: Sight, by_box: bool) -> StepSight {
+    let now = seen_in(doc, n, "in", made, begun)
+    if std.bytes.eq(name, b"feFlood") {
+        let q = flood_of(doc, styles, n)
+        return StepSight { covers: q.alpha >= 1.0 - LEAST_SEEN, parts: q.alpha > 0.5 && q.alpha < 1.0 - LEAST_SEEN, color: q.color }
+    }
+    if std.bytes.eq(name, b"feMerge") {
+        let out = StepSight {}
+        let k = doc.node(n).first
+        let count: u64 = 0
+        while k != 0 && count < MOST_PIECES {
+            if doc.node(k).kind == .Element {
+                out = on_top(seen_in(doc, k, "in", made, begun), out)
+                count += 1
+            }
+            k = doc.node(k).next
+        }
+        return out
+    }
+    if std.bytes.eq(name, b"feOffset") {
+        let far = std.f32.max(std.f32.abs(number_of(doc, n, "dx", 0.0)), std.f32.abs(number_of(doc, n, "dy", 0.0)))
+        return if far > if by_box { 2.0 } else { OUT_OF_SIGHT } { StepSight {} } else { now }
+    }
+    if std.bytes.eq(name, b"feGaussianBlur") || std.bytes.eq(name, b"feDropShadow") {
+        let drops = name.len() == 12
+        let v = numbers_of(doc, n, "stdDeviation")
+        let x = if v.len() > 0 { v[0] } else if drops { 2.0 } else { 0.0 }
+        let soft = blurred_by(now, std.f32.max(x, if v.len() > 1 { v[1] } else { x }), by_box)
+        return if drops { StepSight { sight: better(now.sight, soft.sight), ..now } } else { soft }
+    }
+    if std.bytes.eq(name, b"feMorphology") {
+        // letters are thin: what makes them wider or thinner makes spots of them
+        let v = numbers_of(doc, n, "radius")
+        return if v.len() == 0 { now } else { blurred_by(now, std.f32.max(v[0], if v.len() > 1 { v[1] } else { v[0] }), by_box) }
+    }
+    if std.bytes.eq(name, b"feColorMatrix") {
+        let m = color_matrix(doc, n)
+        if m.len() != 20 {
+            // light becomes opacity
+            return if std.bytes.eq(named_attr(doc, n, "type"), b"luminanceToAlpha") && now.sight == .Clear { StepSight { sight: .Unsure } } else { now }
+        }
+        let fixed = m[0] == 0.0 && m[1] == 0.0 && m[2] == 0.0 && m[5] == 0.0 && m[6] == 0.0 && m[7] == 0.0 && m[10] == 0.0 && m[11] == 0.0 && m[12] == 0.0
+        if m[15] != 0.0 || m[16] != 0.0 || m[17] != 0.0 {
+            return StepSight { sight: if now.sight == .Clear { Sight.Unsure } else { now.sight } }
+        }
+        return alpha_left(now, m[19], m[18] + m[19], fixed && m[3] == 0.0 && m[8] == 0.0 && m[13] == 0.0)
+    }
+    if std.bytes.eq(name, b"feComponentTransfer") {
+        let (low, high) = (0.0f32, 1.0f32)
+        let flat: u64 = 0
+        let k = doc.node(n).first
+        while k != 0 {
+            let row = transfer_row(doc, k)
+            if row < 4 {
+                if curve_of(doc, k) is .Some((c, slope, more)) {
+                    let (a, b) = (c.at(std.f32.clamp(more, 0.0, 1.0)), c.at(std.f32.clamp(slope + more, 0.0, 1.0)))
+                    if row == 3 {
+                        low = a
+                        high = b
+                    } else if a == b && c.kind is .Straight | .Power {
+                        flat += 1
+                    }
+                }
+            }
+            k = doc.node(k).next
+        }
+        return alpha_left(now, low, high, flat >= 3)
+    }
+    if std.bytes.eq(name, b"feBlend") || std.bytes.eq(name, b"feComposite") {
+        let other = seen_in(doc, n, "in2", made, begun)
+        return if name.len() == 7 { sight_of_blend(named_attr(doc, n, "mode"), now, other) } else { sight_of_composite(doc, n, now, other) }
+    }
+    if std.bytes.eq(name, b"feDisplacementMap") {
+        // it is not drawn: what it would make hard to read is not told
+        return if now.sight == .Clear && std.f32.abs(number_of(doc, n, "scale", 0.0)) > 8.0 { StepSight { sight: .Unsure, ..now } } else { now }
+    }
+    if std.bytes.eq(name, b"feConvolveMatrix") || std.bytes.eq(name, b"feTile") {
+        return now
+    }
+    // noise, light and pictures: none of the words
+    StepSight {}
+}
+
+/// After a change of the opacity, which makes `low` of what was clear and `high` of what was not.
+priv fn alpha_left(now: StepSight, low: f32, high: f32, one_color: bool) -> StepSight {
+    if low <= LEAST_SEEN && high <= LEAST_SEEN {
+        return StepSight {}
+    }
+    if low >= 1.0 - LEAST_SEEN && high >= 1.0 - LEAST_SEEN {
+        return StepSight { sight: if one_color { Sight.Gone } else { now.sight }, covers: one_color }
+    }
+    StepSight { covers: now.covers && high >= 1.0 - LEAST_SEEN, ..now }
+}
+
+priv fn sight_of_blend(mode: [u8], a: StepSight, b: StepSight) -> StepSight {
+    if mode.len() == 0 || std.bytes.eq(mode, b"normal") {
+        return on_top(a, b)
+    }
+    let both = StepSight { sight: better(a.sight, b.sight), covers: a.sight == .Gone && b.sight == .Gone && (a.covers || b.covers), parts: a.parts || b.parts }
+    for x in [a, b] {
+        // black times anything is black, and white is the same for the modes that make lighter
+        let c = x.color
+        let dark = std.f32.max(c[0], std.f32.max(c[1], c[2])) < 0.15 && (std.bytes.eq(mode, b"multiply") || std.bytes.eq(mode, b"darken") || std.bytes.eq(mode, b"color-burn"))
+        let light = std.f32.min(c[0], std.f32.min(c[1], c[2])) > 0.85 && (std.bytes.eq(mode, b"screen") || std.bytes.eq(mode, b"lighten") || std.bytes.eq(mode, b"color-dodge"))
+        if (x.covers || x.parts) && (dark || light) {
+            return if x.covers { StepSight { covers: true } } else { StepSight { sight: if both.sight == .Clear { Sight.Unsure } else { both.sight }, ..both } }
+        }
+    }
+    both
+}
+
+priv fn sight_of_composite(doc: Doc, n: u32, a: StepSight, b: StepSight) -> StepSight {
+    let how = named_attr(doc, n, "operator")
+    let none = StepSight {}
+    // one of the two is a part of the area, and the words are in the other
+    let doubt = a.parts && b.sight == .Clear || b.parts && a.sight == .Clear
+    let both = StepSight { sight: if doubt { Sight.Unsure } else { better(a.sight, b.sight) } }
+    let empty_a = a.sight == .Gone && !a.covers && !a.parts
+    let empty_b = b.sight == .Gone && !b.covers && !b.parts
+    if std.bytes.eq(how, b"in") {
+        return if empty_a || empty_b { none } else if a.covers && b.covers { a } else { both }
+    }
+    if std.bytes.eq(how, b"out") {
+        return if empty_a || b.covers { none } else if empty_b { a } else { both }
+    }
+    if std.bytes.eq(how, b"atop") {
+        return if empty_b { none } else if empty_a { b } else if b.covers { on_top(a, b) } else { both }
+    }
+    if std.bytes.eq(how, b"xor") {
+        return if a.covers && b.covers { none } else if empty_a { b } else if empty_b { a } else { both }
+    }
+    if std.bytes.eq(how, b"lighter") {
+        return both
+    }
+    if std.bytes.eq(how, b"arithmetic") {
+        let (k1, k2, k3, k4) = (number_of(doc, n, "k1", 0.0), number_of(doc, n, "k2", 0.0), number_of(doc, n, "k3", 0.0), number_of(doc, n, "k4", 0.0))
+        if k4 >= 1.0 - LEAST_SEEN {
+            return StepSight { covers: true, color: [1.0, 1.0, 1.0] }
+        }
+        let product = k1 != 0.0 && !empty_a && !empty_b
+        let (some_a, some_b) = (product || std.f32.abs(k2) > LEAST_SEEN, product || std.f32.abs(k3) > LEAST_SEEN)
+        return StepSight { sight: if some_a && some_b { both.sight } else if some_a { a.sight } else if some_b { b.sight } else { Sight.Gone } }
+    }
+    on_top(a, b)
+}
+
+/// For each node whether the filters on it or around it leave its words readable: 0 when they do, or 1 blurred, 2 gone, 3 not sure. Empty when that is so for all.
+pub fn veils_of(doc: Doc, styles: Styles) -> Vec<u8> {
+    let some = false
+    for f in styles.filters {
+        some = some || f is .Blur { .. } | .Named { .. }
+    }
+    if !some {
+        return []
+    }
+    // the first of several with one name counts
+    let named: Map<u32, u32> = Map.new()
+    for i in 1..doc.nodes.len() {
+        if doc.nodes[i].kind == .Element && doc.nodes[i].tag == W_FILTER {
+            let atom = doc.atoms.find(doc.attr(i.to_u32(), ATTR_ID))
+            if atom != 0 && !named.contains(atom) {
+                named.insert(atom, i.to_u32())
+            }
+        }
+    }
+    let out: Vec<u8> = Vec.filled(doc.nodes.len(), 0u8)
+    // by ground: 255 for one that was not looked at
+    let known: Vec<u8> = Vec.filled(styles.grounds.len(), 255u8)
+    let any = false
+    let n = doc.nodes[0].first
+    while n != 0 {
+        let node = doc.node(n)
+        let veil = out[node.parent.to_u64()]
+        if veil == 0 && node.kind == .Element && styles.of_node[n.to_u64()] != 0 {
+            let st = styles.of(n)
+            let g = styles.ground(st)
+            // it has no box of its own, or is a part of a text that no filter holds for
+            let boxless = st.display == .Contents || node.space == .Svg && node.tag is TAG_TSPAN | TAG_TEXTPATH
+            if g.filter_count > 0 && !boxless {
+                if known[st.ground.to_u64()] == 255 {
+                    let s = sight_through(doc, styles, styles.filters.view_of()[g.filters.to_u64()..(g.filters + g.filter_count).to_u64()], { name => named.lookup(name) ?? 0 })
+                    known[st.ground.to_u64()] = match s { .Clear => 0, .Blurred => 1, .Gone => 2, .Unsure => 3 }
+                }
+                veil = known[st.ground.to_u64()]
+            }
+        }
+        out[n.to_u64()] = veil
+        any = any || veil != 0
+        n = if node.first != 0 { node.first } else { doc.after(n, 0) }
+    }
+    if any { out } else { [] }
+}
+
+/// Whether a filter on a node or around it makes its words hard to read.
+pub fn Pages.is_veiled(p: Pages, n: u32) -> bool {
+    n.to_u64() < p.veils.len() && p.veils[n.to_u64()] != 0
+}
+
+/// Whether there are words in an element, or a picture with words that stand for it.
+pub fn holds_words(doc: Doc, styles: Styles, n: u32) -> bool {
+    let at = n
+    loop {
+        let node = doc.node(at)
+        let shown = styles.of_node[at.to_u64()] != 0
+        if node.kind == .Text && shown && !no_words(doc.text_of(at)) {
+            return true
+        }
+        if node.kind == .Element && shown && (node.image != 0 && doc.attr(at, ATTR_ALT).len() > 0 || node.space == .Html && field_of(doc, at) != .None) {
+            return true
+        }
+        at = if node.first != 0 && shown { node.first } else if at == n { 0 } else { doc.after(at, n) }
+        if at == 0 {
+            return false
+        }
+    }
+}

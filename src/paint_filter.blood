@@ -20,7 +20,7 @@ pub enum Filter {
 }
 
 /// What is softer than this many pixels is as good as sharp.
-const LEAST_SIGMA: f32 = 0.05
+pub const LEAST_SIGMA: f32 = 0.05
 
 const MOST_FILTERS: u64 = 32
 
@@ -148,32 +148,90 @@ pub fn turned_hue(degrees: f32) -> [f32; 12] {
         0.213 - c * 0.213 - s * 0.787, 0.715 - c * 0.715 + s * 0.715, 0.072 + c * 0.928 + s * 0.072, 0.0]
 }
 
+/// What a filter makes of every colour, point by point: so words stay words, in another colour.
+@derive(Copy)
+pub struct Tone {
+    /// Red, green and blue from 0 to 1, each a sum of the three and a fourth number, and kept between 0 and 1.
+    m: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+    /// The numbers count in light and not in the steps of sRGB.
+    linear: bool = false
+    /// Afterwards each of the three goes through its own curve.
+    bent: bool = false
+    curves: [ToneCurve; 3] = [ToneCurve {}, ToneCurve {}, ToneCurve {}]
+}
+
+/// How one number becomes another.
+@derive(Copy)
+pub struct ToneCurve {
+    kind: CurveKind = CurveKind.Straight
+    /// Of a power: its factor, its exponent and what is added.
+    a: f32 = 1.0
+    e: f32 = 1.0
+    o: f32 = 0.0
+    /// Of a table: so many values.
+    count: u32 = 0
+    v: [f32; 16] = [0.0f32; 16]
+}
+
+@derive(Copy, Eq)
+pub enum CurveKind { Straight, Power, Table, Steps }
+
+pub fn ToneCurve.at(c: ToneCurve, x: f32) -> f32 {
+    let n = c.count.to_u64()
+    let y = match c.kind {
+        .Straight => x
+        .Power => c.a * (if x <= 0.0 { if c.e == 0.0 { 1.0 } else { 0.0 } } else { std.f32.pow(x, c.e) }) + c.o
+        .Table => {
+            let at = x * (n - 1).to_f32()
+            let j = std.num.min(at.to_u64(), n - 2)
+            c.v[j] + (c.v[j + 1] - c.v[j]) * (at - j.to_f32())
+        }
+        .Steps => c.v[std.num.min((x * n.to_f32()).to_u64(), n - 1)]
+    }
+    std.f32.clamp(y, 0.0, 1.0)
+}
+
 /// A colour after some changes.
-pub fn tone_color(tones: [[f32; 12]], color: u32) -> u32 {
+pub fn tone_color(tones: [Tone], color: u32) -> u32 {
     if tones.len() == 0 {
         return color
     }
     let c: [f32; 3] = [(color >> 24).to_f32() / 255.0, ((color >> 16) & 255).to_f32() / 255.0, ((color >> 8) & 255).to_f32() / 255.0]
-    for m in tones {
+    for t in tones {
+        if t.linear {
+            for i in 0u64..3 {
+                c[i] = to_linear(c[i].to_f64()).to_f32()
+            }
+        }
+        let m = t.m
         let out: [f32; 3] = [0.0, 0.0, 0.0]
         for i in 0u64..3 {
             out[i] = std.f32.clamp(m[4 * i] * c[0] + m[4 * i + 1] * c[1] + m[4 * i + 2] * c[2] + m[4 * i + 3], 0.0, 1.0)
+            if t.bent {
+                out[i] = t.curves[i].at(out[i])
+            }
+            if t.linear {
+                out[i] = from_linear(out[i].to_f64()).to_f32()
+            }
         }
         c = out
     }
     pack_color(c[0].to_f64(), c[1].to_f64(), c[2].to_f64(), 1.0) & 0xffffff00 | color & 255
 }
 
-/// Paints all in white.
-pub const WHITEN: [f32; 12] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+/// Paints all in one colour.
+pub fn one_tone(r: f32, g: f32, b: f32) -> Tone {
+    Tone { m: [0.0, 0.0, 0.0, r, 0.0, 0.0, 0.0, g, 0.0, 0.0, 0.0, b] }
+}
 
 /// Whether all that is painted now is of one colour: it is for a shadow, and not for a mask, whose light may count.
 pub fn Painter.is_white(p: Painter) -> bool {
     if p.tones.len() == 0 {
         return false
     }
-    let m = p.tones[p.tones.len() - 1]
-    m[0] == 0.0 && m[1] == 0.0 && m[2] == 0.0 && m[4] == 0.0 && m[5] == 0.0 && m[6] == 0.0 && m[8] == 0.0 && m[9] == 0.0 && m[10] == 0.0
+    let t = p.tones[p.tones.len() - 1]
+    let m = t.m
+    !t.linear && !t.bent && m[0] == 0.0 && m[1] == 0.0 && m[2] == 0.0 && m[4] == 0.0 && m[5] == 0.0 && m[6] == 0.0 && m[8] == 0.0 && m[9] == 0.0 && m[10] == 0.0
 }
 
 /// Filters at work on a group that is open, and what they changed in the painter.
@@ -181,28 +239,28 @@ pub struct Filtered {
     /// What is left to do when the group has been painted, in this order: `Fade` and `Shadow`, in the colours that the later ones make of them.
     steps: Vec<Filter> = []
     /// `Painter.tones` outside.
-    tones: Vec<[f32; 12]> = []
+    tones: Vec<Tone> = []
     /// Of a group with shadows: how far they reach, 0 for one without, and how many entries `Painter.shaded` had when it began.
     far: f32 = 0.0
     mark: u64 = 0
     /// It is blurred, or goes through a filter that is worked out on dots: one picture stands for all of it. Then `steps` are all its filters, `box` is what
     /// these count from, and `sharp` are the changes of colour for the case that it is too much.
     soft: bool = false
-    box: Rect = Rect {}
-    sharp: Vec<[f32; 12]> = []
+    box: EffectBox = EffectBox {}
+    sharp: Vec<Tone> = []
 }
 
-/// Takes the filters of a group into the painter. `box` is its border box, or that of a drawing.
-pub fn Painter.begin_filters(mut p: Painter, doc: Doc, styles: Styles, g: GroundStyle, box: Rect) -> Filtered {
-    let own: Vec<[f32; 12]> = []
+/// Takes the filters of a group into the painter.
+pub fn Painter.begin_filters(mut p: Painter, doc: Doc, styles: Styles, g: GroundStyle, box: EffectBox) -> Filtered {
+    let own: Vec<Tone> = []
     let steps: Vec<Filter> = []
     let all: Vec<Filter> = []
     let soft = false
     for f in styles.filters.view_of()[g.filters.to_u64()..(g.filters + g.filter_count).to_u64()] {
         match f {
             .Tone { m } => {
-                own.push(m)
-                recolor(mut steps, [m])
+                own.push(Tone { m })
+                recolor(mut steps, [Tone { m }])
                 all.push(f)
             }
             .Named { name } => {
@@ -216,6 +274,9 @@ pub fn Painter.begin_filters(mut p: Painter, doc: Doc, styles: Styles, g: Ground
                     recolor(mut steps, e.tones.view_of())
                     for m in e.tones {
                         own.push(m)
+                    }
+                    if e.alpha < 1.0 {
+                        steps.push(Filter.Fade { by: e.alpha })
                     }
                     steps.push(Filter.Mark { area: e.area })
                     for (x, y, blur, color) in e.shades {
@@ -255,7 +316,7 @@ pub fn Painter.begin_filters(mut p: Painter, doc: Doc, styles: Styles, g: Ground
 }
 
 /// The shadows so far change their colour as well.
-priv fn recolor(mut steps: Vec<Filter>, tones: [[f32; 12]]) {
+priv fn recolor(mut steps: Vec<Filter>, tones: [Tone]) {
     for k in 0..steps.len() {
         if steps[k] is .Shadow { x, y, blur, color } {
             steps[k] = Filter.Shadow { x, y, blur, color: tone_color(tones, color) }
@@ -265,18 +326,24 @@ priv fn recolor(mut steps: Vec<Filter>, tones: [[f32; 12]]) {
     }
 }
 
-/// Puts the group `form` on the page with what its filters made of it. The whole goes through the mask, is faded and blended as one. With `marks` shadows are told apart from the content.
-pub fn Painter.end_filters(mut p: Painter, form: u32, stages: Vec<Stage>, opacity: f32, blend: u8, mask: BoxMask, marks: bool) {
+/// Puts the group `form` on the page with what its filters made of it. The whole goes through the mask, is faded and blended as one. In a tagged file `mark` is the tag that a picture of it all shows, and shadows are told apart from the content.
+pub fn Painter.end_filters(mut p: Painter, form: u32, stages: Vec<Stage>, opacity: f32, blend: u8, mask: BoxMask, mark: Option<u32>) {
+    let marks = mark is .Some(_)
     let whole = form
     if stages.len() == 1 && stages[0].patch is .Some(patch) {
-        // nothing in it is to be read
         let outer = std.mem.replace(mut p.ink, Ink {})
-        if marks {
+        let apart = marks && patch.words
+        if apart {
             p.open_mark(MARK_DECORATION)
         }
         p.put_patch(patch)
-        if marks {
+        if apart {
             p.close_mark()
+        }
+        if patch.words {
+            // the words in it can still be read: they lie over it, for readers to find
+            p.ink.name(.Object, form)
+            p.ink.word("Do")
         }
         whole = p.form(std.mem.take(mut p.ink.out), true)
         p.ink = outer
@@ -315,8 +382,16 @@ pub fn Painter.end_filters(mut p: Painter, form: u32, stages: Vec<Stage>, opacit
     }
     p.alpha(share * opacity, share * opacity)
     p.blend(blend)
+    // a picture without words is one thing on the page
+    let alone = stages.len() == 1 && stages[0].patch is .Some(patch) && !patch.words
+    if alone && mark is .Some(m) {
+        p.open_mark(m)
+    }
     p.ink.name(.Object, whole)
     p.ink.word("Do")
+    if alone && marks {
+        p.close_mark()
+    }
 }
 
 /// A group and the shadows under it as one group.
@@ -408,12 +483,73 @@ priv fn Painter.split_toned(p: Painter, a: ColorStop, b: ColorStop, depth: u64, 
 pub fn Painter.tone_key(p: Painter) -> u64 {
     // drawn for a shadow it has no text
     let key: u64 = if p.bare { 0x5ade } else { 0 }
-    for m in p.tones {
-        for v in m {
+    for t in p.tones {
+        for v in t.m {
             key = std.hash.mix64(key ^ v.to_bits().to_u64() ^ 0x9e37_79b9)
+        }
+        if t.linear {
+            key = std.hash.mix64(key ^ 0x11)
+        }
+        if t.bent {
+            for c in t.curves {
+                let kind: u64 = match c.kind { .Straight => 0, .Power => 1, .Table => 2, .Steps => 3 }
+                key = std.hash.mix64(key ^ kind ^ c.count.to_u64() << 8)
+                for v in [c.a, c.e, c.o] {
+                    key = std.hash.mix64(key ^ v.to_bits().to_u64())
+                }
+                for i in 0..c.count.to_u64() {
+                    key = std.hash.mix64(key ^ c.v[i].to_bits().to_u64())
+                }
+            }
         }
     }
     key
+}
+
+/// The same in the language of that calculator, for the number on top.
+priv fn ToneCurve.put(c: ToneCurve, mut code: Vec<u8>) {
+    match c.kind {
+        .Straight => return
+        .Power => {
+            pdfblood.put(mut code, "dup 0 le{pop ${if c.e == 0.0 { "1" } else { "0" }}}{")
+            put_short(mut code, c.e.to_f64(), 5)
+            pdfblood.put(mut code, " exp}ifelse")
+            put_short(mut code, c.a.to_f64(), 5)
+            pdfblood.put(mut code, " mul")
+            put_short(mut code, c.o.to_f64(), 5)
+            pdfblood.put(mut code, " add")
+        }
+        _ => {
+            // from the first part on: is it in this one
+            let n = c.count.to_u64()
+            let parts = if c.kind == .Table { n - 1 } else { n }
+            for i in 0..parts {
+                let last = i + 1 == parts
+                if !last {
+                    pdfblood.put(mut code, "dup")
+                    put_short(mut code, (i + 1).to_f64() / parts.to_f64(), 6)
+                    pdfblood.put(mut code, " lt{")
+                }
+                if c.kind == .Steps {
+                    pdfblood.put(mut code, "pop")
+                    put_short(mut code, c.v[i].to_f64(), 5)
+                } else {
+                    let slope = (c.v[i + 1] - c.v[i]) * parts.to_f32()
+                    put_short(mut code, slope.to_f64(), 5)
+                    pdfblood.put(mut code, " mul")
+                    put_short(mut code, (c.v[i] - slope * i.to_f32() / parts.to_f32()).to_f64(), 5)
+                    pdfblood.put(mut code, " add")
+                }
+                if !last {
+                    pdfblood.put(mut code, "}{")
+                }
+            }
+            for _ in 1..parts {
+                pdfblood.put(mut code, "}ifelse ")
+            }
+        }
+    }
+    pdfblood.put(mut code, " dup 0 lt{pop 0}if dup 1 gt{pop 1}if")
 }
 
 /// The colour space of a picture, `/DeviceRGB` or `/DeviceGray`, under the filters in force. Others stay as they are.
@@ -427,21 +563,38 @@ pub fn Painter.toned_space(mut p: Painter, space: str) -> str {
     if num == 0 {
         // a function for the calculator of PDF: the three stay below while the new three are made
         let code: Vec<u8> = std.bytes.of_str(if gray { "{dup dup " } else { "{" }).view_of().to_vec()
-        for m in p.tones {
+        for t in p.tones {
+            if t.linear {
+                for _ in 0..3 {
+                    pdfblood.put(mut code, "dup 0.04045 le{12.92 div}{0.055 add 1.055 div 2.4 exp}ifelse 3 1 roll ")
+                }
+            }
             for i in 0u64..3 {
                 // red, green and blue lie this deep
                 let deep = i + 2
                 pdfblood.put(mut code, "$deep index")
-                put_short(mut code, m[4 * i].to_f64(), 6)
+                put_short(mut code, t.m[4 * i].to_f64(), 6)
                 pdfblood.put(mut code, " mul $deep index")
-                put_short(mut code, m[4 * i + 1].to_f64(), 6)
+                put_short(mut code, t.m[4 * i + 1].to_f64(), 6)
                 pdfblood.put(mut code, " mul add ${deep - 1} index")
-                put_short(mut code, m[4 * i + 2].to_f64(), 6)
+                put_short(mut code, t.m[4 * i + 2].to_f64(), 6)
                 pdfblood.put(mut code, " mul add")
-                put_short(mut code, m[4 * i + 3].to_f64(), 6)
+                put_short(mut code, t.m[4 * i + 3].to_f64(), 6)
                 pdfblood.put(mut code, " add dup 0 lt{pop 0}if dup 1 gt{pop 1}if ")
             }
             pdfblood.put(mut code, "6 3 roll pop pop pop ")
+            if t.bent {
+                // the last of the three is on top
+                for i in 0u64..3 {
+                    t.curves[2 - i].put(mut code)
+                    pdfblood.put(mut code, " 3 1 roll ")
+                }
+            }
+            if t.linear {
+                for _ in 0..3 {
+                    pdfblood.put(mut code, "dup 0.0031308 le{12.92 mul}{0.4166667 exp 1.055 mul 0.055 sub}ifelse 3 1 roll ")
+                }
+            }
         }
         pdfblood.put(mut code, "}")
         let function = p.w.reserve()
@@ -469,9 +622,13 @@ pub fn Painter.toned_space(mut p: Painter, space: str) -> str {
 }
 
 test "filters" {
-    assert tone_color([saturated(0.0, true)], 0xff00_0080) == 0x3636_3680
-    assert tone_color([each(-1.0, 1.0)], 0x0000_00ff) == 0xffff_ffff
-    assert tone_color([each(0.5, 0.0), each(-1.0, 1.0)], 0xffff_ffff) == 0x8080_80ff
-    assert tone_color([turned_hue(0.0)], 0x1234_56ff) == 0x1234_56ff
-    assert tone_color([sepia(0.0)], 0xffff_ffff) == 0xffff_efff
+    assert tone_color([Tone { m: saturated(0.0, true) }], 0xff00_0080) == 0x3636_3680
+    assert tone_color([Tone { m: each(-1.0, 1.0) }], 0x0000_00ff) == 0xffff_ffff
+    assert tone_color([Tone { m: each(0.5, 0.0) }, Tone { m: each(-1.0, 1.0) }], 0xffff_ffff) == 0x8080_80ff
+    assert tone_color([Tone { m: turned_hue(0.0) }], 0x1234_56ff) == 0x1234_56ff
+    // half of the light is brighter than half of the way in sRGB
+    assert tone_color([Tone { m: each(0.5, 0.0), linear: true }], 0xffff_ffff) == 0xbcbc_bcff
+    let halves = ToneCurve { kind: .Steps, count: 2, v: [0.0f32, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] }
+    assert tone_color([Tone { bent: true, curves: [halves, ToneCurve { kind: .Power, e: 2.0 }, ToneCurve { kind: .Table, ..halves }] }], 0x6080_40ff) == 0x0040_40ff
+    assert tone_color([Tone { m: sepia(0.0) }], 0xffff_ffff) == 0xffff_efff
 }

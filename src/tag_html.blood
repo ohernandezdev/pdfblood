@@ -51,12 +51,17 @@ pub struct TagMaker {
     /// Elements by their `id`, once some element is named by others.
     ids: Map<Vec<u8>, u32> = Map.new()
     ids_ready: bool = false
+    /// By node, as `Pages.veils`.
+    veils: Vec<u8> = []
     /// The `<label>` for the element with this `id`.
     labels: Map<Vec<u8>, u32> = Map.new()
 }
 
 /// Tables larger than this in cells are taken as they are.
 priv const MOST_REGULAR: u64 = 20_000_000
+
+/// What stands for words that a filter blurs or covers.
+priv const VEILED_WORDS: str = "Content that is blurred or covered"
 
 /// The most text that is read out for one picture.
 priv const LONGEST_ALT: u64 = 4000
@@ -66,7 +71,7 @@ priv fn is_block_box(d: Display) -> bool {
 }
 
 /// Text of nothing but white space.
-priv fn no_words(text: [u8]) -> bool {
+pub fn no_words(text: [u8]) -> bool {
     for c in text {
         if !is_blank(c) {
             return false
@@ -307,18 +312,20 @@ priv fn TagMaker.field_name(mut m: TagMaker, doc: Doc, n: u32, label: str, title
     if named == 0 {
         return title.clone()
     }
-    words_in(doc, named)
+    m.words_in(doc, named)
 }
 
 /// The words of an element, but not those in fields.
-priv fn words_in(doc: Doc, n: u32) -> str {
+priv fn TagMaker.words_in(m: TagMaker, doc: Doc, n: u32) -> str {
     let words: Vec<u8> = []
     let at = doc.node(n).first
     let steps: u64 = 0
     while at != 0 && words.len() < LONGEST_ALT && steps < LONGEST_ALT {
         steps += 1
         let field = doc.node(at).kind == .Element && field_of(doc, at) != .None
-        words.push_bytes(doc.text_of(at))
+        if !m.is_veiled(at) {
+            words.push_bytes(doc.text_of(at))
+        }
         at = if doc.node(at).first != 0 && !field { doc.node(at).first } else { doc.after(at, n) }
     }
     neat(words)
@@ -341,7 +348,7 @@ priv fn TagMaker.words_named(mut m: TagMaker, doc: Doc, ids: [u8]) -> str {
             let id: Vec<u8> = ids[from..to].to_vec()
             if m.ids.lookup(id) is .Some(n) {
                 out.push(if out.len() > 0 { " " } else { "" })
-                out.push(words_in(doc, n))
+                out.push(m.words_in(doc, n))
             }
         }
         from = to + 1
@@ -363,10 +370,11 @@ priv fn holds_block(doc: Doc, styles: Styles, n: u32) -> bool {
     false
 }
 
-/// What an `<svg>` is called: its first `<title>`, and whether it has text of its own.
-priv fn drawing_words(doc: Doc, n: u32) -> (str, bool) {
+/// What an `<svg>` is called: its first `<title>`, and whether it has text of its own. One whose words are all blurred or covered says so.
+priv fn TagMaker.drawing_words(m: TagMaker, doc: Doc, n: u32) -> (str, bool) {
     let title: str = ""
     let text = false
+    let veiled = false
     let at = doc.node(n).first
     while at != 0 {
         let node = doc.node(at)
@@ -379,11 +387,15 @@ priv fn drawing_words(doc: Doc, n: u32) -> (str, bool) {
         } else if node.kind == .Element && node.tag is TAG_DESC | TAG_STYLE | TAG_DEFS | TAG_SCRIPT {
             down = 0
         } else if node.kind == .Text && !no_words(doc.text_of(at)) {
-            text = true
+            if m.is_veiled(at) {
+                veiled = true
+            } else {
+                text = true
+            }
         }
         at = if down != 0 { down } else { doc.after(at, n) }
     }
-    (title, text)
+    (if veiled && !text && title.len() == 0 { VEILED_WORDS } else { title }, text)
 }
 
 /// Whether a table holds data. Others only place things side by side, as mails and old pages have them, and their cells are read one after
@@ -448,8 +460,9 @@ priv fn is_data_table(doc: Doc, styles: Styles, names: AriaNames, n: u32) -> boo
 }
 
 /// Makes the tags of a page.
-pub fn make_tags(doc: Doc, styles: Styles) -> TagMaker {
+pub fn make_tags(doc: Doc, styles: Styles, veils: [u8]) -> TagMaker {
     let m = TagMaker.new(doc.nodes.len())
+    m.veils = veils.to_vec()
     let names = AriaNames {
         role: doc.atoms.find("role"), hidden: doc.atoms.find("aria-hidden"), label: doc.atoms.find("aria-label"), named: doc.atoms.find("aria-labelledby"), level: doc.atoms.find("aria-level"),
         title: doc.atoms.find("title"), abbr: doc.atoms.find("abbr"), headers: doc.atoms.find("headers"),
@@ -544,6 +557,58 @@ priv fn TagMaker.figure(mut m: TagMaker, n: u32, to: u32, name: str, role: Role)
     m.content[n.to_u64()] = m.add(f, TagNode { role: .Content, parent: 0, node: n })
 }
 
+priv fn TagMaker.is_veiled(m: TagMaker, n: u32) -> bool {
+    n.to_u64() < m.veils.len() && m.veils[n.to_u64()] != 0
+}
+
+/// An element whose words are blurred or covered by a filter: a picture that says no more than that, and the links in it. What has to be there for a table or a list is.
+priv fn TagMaker.veiled(mut m: TagMaker, doc: Doc, styles: Styles, names: AriaNames, n: u32, at: u32, block: bool, group: u32) {
+    let node = doc.node(n)
+    let some = holds_words(doc, styles, n)
+    let wanted: Option<Role> = match node.tag {
+        TAG_TR => .Some(.Row)
+        TAG_TD | TAG_TH => .Some(.Cell)
+        TAG_LI | TAG_DT | TAG_DD => .Some(.Item)
+        TAG_CAPTION | TAG_FIGCAPTION => .Some(.Caption)
+        _ => .None
+    }
+    let to: u32 = 0
+    if wanted is .Some(role) {
+        to = m.semantic(doc, styles, names, n, at, role, "", block, group)
+    } else if node.tag is TAG_THEAD | TAG_TBODY | TAG_TFOOT && m.role(at) == .Table {
+        to = m.add(at, TagNode { role: .Row, parent: 0, node: n })
+    }
+    if m.role(to) == .Row {
+        to = m.add(to, TagNode { role: .Cell, parent: 0 })
+    }
+    if to == 0 {
+        to = if block { m.block_parent(at) } else { m.text_parent(at) }
+    } else {
+        to = m.block_parent(to)
+    }
+    if some {
+        m.figure(n, to, VEILED_WORDS, .Figure)
+        m.tags.list[m.tags.list[m.content[n.to_u64()].to_u64()].parent.to_u64()].lang = m.word("en")
+    }
+    // the links: where they lead is no secret, and they can be clicked
+    let link: u32 = 0
+    // where the one at hand ends
+    let around: u32 = 0
+    let k = node.first
+    while k != 0 {
+        let one = doc.node(k)
+        if k == around {
+            link = 0
+        }
+        if one.kind == .Element && one.tag == TAG_A && link_attr(doc, k) != 0 && styles.of_node[k.to_u64()] != 0 {
+            around = doc.after(k, n)
+            link = m.add(to, TagNode { role: .Link, parent: 0, node: k })
+        }
+        m.links[k.to_u64()] = link
+        k = if one.first != 0 { one.first } else { doc.after(k, n) }
+    }
+}
+
 /// The links in a drawing are read after it: they have an area to click, and their words are in the drawing.
 priv fn TagMaker.drawing_links(mut m: TagMaker, doc: Doc, styles: Styles, n: u32, to: u32) {
     let at = doc.after(n, n)
@@ -572,7 +637,8 @@ priv fn TagMaker.element(mut m: TagMaker, doc: Doc, styles: Styles, names: AriaN
     if names.hidden != 0 && same_letters(doc.attr(n, names.hidden), "true") {
         return none
     }
-    if node.tag == TAG_HTML || node.tag == TAG_BODY {
+    let veiled = m.is_veiled(n)
+    if (node.tag == TAG_HTML || node.tag == TAG_BODY) && !veiled {
         return TagFrame { at, block: true, ..none }
     }
     let role = if names.role != 0 { role_word(doc.attr(n, names.role)) } else { "" }
@@ -589,10 +655,14 @@ priv fn TagMaker.element(mut m: TagMaker, doc: Doc, styles: Styles, names: AriaN
         }
     }
     let lang = styles.text(st).lang
+    if veiled {
+        m.veiled(doc, styles, names, n, at, block, group)
+        return none
+    }
     // pictures
     let made = node.tag is TAG_BEFORE | TAG_AFTER | TAG_MARKER | TAG_LETTER
     if node.space == .Svg {
-        let (title, text) = drawing_words(doc, n)
+        let (title, text) = m.drawing_words(doc, n)
         let name = if label.len() > 0 { label } else { title }
         if !plain {
             let to = if block { m.block_parent(at) } else { m.text_parent(at) }
