@@ -264,7 +264,14 @@ def npm(out: pathlib.Path, kinds: List[Kind], programs: Dict[str, bytes], module
             subprocess.run(["npm", "pack", str(folder), "--pack-destination", str(out), "--silent"], check=True, stdout=subprocess.DEVNULL, cwd=place)
 
 
-def github(out: pathlib.Path, kinds: List[Kind], programs: Dict[str, bytes], module: bytes, time: int) -> Dict[str, str]:
+def bottle(out: pathlib.Path, program: bytes, number: str, tag: str, time: int) -> None:
+    """A program as Homebrew packs its own, in the folder that it gets there. `tag` is the oldest system that it is for, in Homebrew's words."""
+    top = f"pdfblood/{number}"
+    files = {f"{top}/bin/pdfblood": (program, 0o755)} | {f"{top}/{name}": ((ROOT / name).read_bytes(), 0o644) for name in NOTICES}
+    tar_gz(out / f"pdfblood-{number}.{tag}.bottle.tar.gz", files, time)
+
+
+def github(out: pathlib.Path, kinds: List[Kind], programs: Dict[str, bytes], module: bytes, number: str, time: int) -> Dict[str, str]:
     """The archives and installers of the release; their checksums by name."""
     for kind in kinds:
         top = f"pdfblood-{kind.release}"
@@ -274,6 +281,8 @@ def github(out: pathlib.Path, kinds: List[Kind], programs: Dict[str, bytes], mod
             zip_file(out / f"{top}.zip", files, (1980, 1, 1, 0, 0, 0))
         else:
             tar_gz(out / f"{top}.tar.gz", files, time)
+        if kind.npm == "darwin-arm64":
+            bottle(out, programs[kind.npm], number, "arm64_sequoia", time)
     tar_gz(out / f"{WASM}.tar.gz", {f"{WASM}/pdfblood.wasm": (module, 0o644)} | {f"{WASM}/{name}": ((ROOT / name).read_bytes(), 0o644) for name in NOTICES}, time)
     for name in ("install.sh", "install.ps1"):
         shutil.copy(ROOT / "scripts" / name, out)
@@ -334,7 +343,7 @@ def fill_all(out: pathlib.Path, commit: str, programs: Dict[str, bytes], module:
     for folder in ("github", "npm", "pypi"):
         (out / folder).mkdir(parents=True)
     (out / "commit").write_text(commit + "\n")
-    made = github(out / "github", kinds, programs, module, time)
+    made = github(out / "github", kinds, programs, module, number, time)
     npm(out / "npm", kinds, programs, module, number)
     for kind in kinds:
         wheel(out / "pypi", kind, programs[kind.npm], number)

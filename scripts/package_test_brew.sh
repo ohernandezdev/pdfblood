@@ -20,6 +20,8 @@ docker run --rm --memory 3g --cpus 4 --network host -v "$work:/test:ro" "$image"
   cp /test/published.rb "$folder/pdfblood.rb"
   brew style ohernandezdev/tap/pdfblood
   cp /test/pdfblood.rb "$folder/pdfblood.rb"
+  # what a Mac pours cannot run here, but it has to be there under the name that Homebrew asks for, with the sum of the formula
+  brew fetch --bottle-tag=arm64_sequoia ohernandezdev/tap/pdfblood
   brew install ohernandezdev/tap/pdfblood
   pdfblood tables --csv /test/A3-invoice.pdf | head -3
   brew test ohernandezdev/tap/pdfblood
