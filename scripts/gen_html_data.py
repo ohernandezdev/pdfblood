@@ -206,7 +206,7 @@ counter-reset counter-increment counter-set all columns column-count column-widt
 backdrop-filter clip-path mask mix-blend-mode isolation clip
 mask-image mask-position mask-position-x mask-position-y mask-size mask-repeat mask-origin mask-clip mask-mode mask-composite mask-type
 fill-opacity fill-rule stroke-width stroke-opacity stroke-linecap stroke-linejoin stroke-miterlimit stroke-dasharray stroke-dashoffset
-clip-rule text-anchor dominant-baseline stop-color stop-opacity marker-start marker-mid marker-end paint-order
+clip-rule text-anchor dominant-baseline stop-color stop-opacity flood-color flood-opacity marker-start marker-mid marker-end paint-order
 unicode-range font-display ascent-override descent-override line-gap-override size-adjust"""
 HARMLESS = """cursor transition transition-property transition-duration transition-timing-function transition-delay animation animation-name
 animation-duration animation-delay animation-iteration-count animation-fill-mode animation-direction animation-timing-function

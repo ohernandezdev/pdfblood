@@ -395,7 +395,7 @@ def main():
         text = "".join(run(args.binary, "text", folder / "o.pdf").stdout.decode().split())
         check("text in drawings", done.returncode == 0 and not done.stderr and all(text.count(w) == 1 for w in ("outlined", "shaded")) and sorted(text) == sorted("outlinedshadedcurvedwideturned"), (done.returncode, text, done.stderr.decode()))
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<svg width=9 height=9><rect filter='url(#x)' width=9 height=9 /></svg>")
-        check("filters", done.returncode == 0 and "filters in SVG" in done.stderr.decode(), done.stderr.decode())
+        check("a filter that is not there", done.returncode == 0 and not done.stderr, done.stderr.decode())
         # files in XML: names from the DOCTYPE, and names with a prefix
         (inside / "n.svg").write_text('<!DOCTYPE svg [<!ENTITY w "named"><!ENTITY x "&w;&w;">]><svg xmlns="http://www.w3.org/2000/svg" width="90" height="20"><text y="15">&w; &lt; &none;</text></svg>')
         (inside / "q.svg").write_text('<s:svg xmlns:s="http://www.w3.org/2000/svg" width="90" height="20"><s:text y="15">prefixed</s:text></s:svg>')
@@ -896,7 +896,7 @@ def main():
             check(f"filter: a shadow and what throws it, {name}", content.count(b"/Subtype/Form") == forms and not r.stderr, (content.count(b"/Subtype/Form"), r.stderr))
         r, data, content = filtered("", "<p>before <b style='filter:invert(1);color:#fff'>inline</b> <a style='filter:grayscale(1);color:#f00'>link</a> after")
         check("filter: inline elements", content.count(b"/Subtype/Form") == 2 and b"1 0 0 rg" not in content and re.search(rb"\.21[23] g\b", content) and not r.stderr, r.stderr)
-        for value, said in (("blur(2px)", 1), ("url(#a)", 1), ("blur(0)", 0), ("none", 0), ("grayscale(-1)", 1), ("drop-shadow(1px)", 1), ("opacity(50%) sepia()", 0)):
+        for value, said in (("blur(2px)", 0), ("blur(-2px)", 1), ("url(#a)", 0), ("url(other.svg#a)", 1), ("blur(0)", 0), ("none", 0), ("grayscale(-1)", 1), ("drop-shadow(1px)", 1), ("opacity(50%) sepia()", 0)):
             r, data, content = filtered(f"filter:{value}", "<p>x")
             check(f"filter: {value}", r.returncode == 0 and r.stderr.count(b"'filter' is not supported") == said, r.stderr)
         # things that look the same share a picture, and none is left out on a page as people write them
@@ -1022,6 +1022,32 @@ def main():
             for where, body in (("a drawing", f"<svg width=90 height=40><mask id=m {attribute}><circle cx=20 cy=20 r=19 fill=black /></mask><g mask='url(#m)'><rect width=90 height=40 /></g></svg>"), ("a box", f"<svg width=0 height=0><mask id=m {attribute}><circle cx=20 cy=20 r=19 fill=black /></mask></svg><p style='mask:url(#m)'>seen")):
                 r, data, content = filtered("", body)
                 check(f"a mask by {name} on {where}", r.returncode == 0 and content.count(b"/S/Luminosity") == light and content.count(b"/S/Alpha") == 1 - light, (r.stderr, content.count(b"/S/Luminosity")))
+        # filters of an SVG: shadows under a drawing leave it as it is, and its text; each is one picture
+        shadow = "<filter id=f><feGaussianBlur in=SourceAlpha stdDeviation=2 /><feOffset dx=3 dy=3 result=o /><feMerge><feMergeNode in=o /><feMergeNode in=SourceGraphic /></feMerge></filter>"
+        drop, soft, bent = ("<filter id=f><feDropShadow dx=3 dy=3 stdDeviation=2 /></filter>", "<filter id=f><feGaussianBlur stdDeviation=2 /></filter>", "<filter id=f><feDisplacementMap scale=9 /></filter>")
+        for name, kind, words, pictures, said in (("a shadow", drop, 1, 1, 0), ("a shadow in steps", shadow, 1, 1, 0), ("blur", soft, 0, 1, 0), ("a step that is not drawn", bent, 0, 1, 1), ("no such filter", "", 1, 0, 0)):
+            for where, body in (("a drawing", f"<svg width=90 height=40>{kind}<g filter='url(#f)'><circle cx=20 cy=20 r=9 /><text x=30 y=25>seen</text></g></svg>"), ("a box", f"<svg width=0 height=0>{kind}</svg><p style='filter:url(#f)'>seen")):
+                r, data, content = filtered("", body)
+                found = run(args.binary, "text", folder / "o.pdf").stdout.count(b"seen"), len(re.findall(rb"/SMask \d", data)), r.stderr.count(b"feDisplacementMap")
+                check(f"a filter of an SVG, {name}, on {where}", r.returncode == 0 and found == (words, pictures, said), (r.returncode, r.stderr, found))
+        # what is blurred is a picture and no text, for it may be meant not to be read; the links in it work, and a tagged file is as it should be
+        r, data, content = filtered("", "<p>before <p style='filter:blur(3px)'>secret <a href='https://example.com/'>link</a><p>after")
+        text = run(args.binary, "text", folder / "o.pdf").stdout.split()
+        check("blur: text and links", r.returncode == 0 and not r.stderr and text == [b"before", b"after"] and content.count(b"/URI(https://example.com/)") == 1, (r.returncode, r.stderr, text))
+        r, data, content = filtered("", "<h1>Head</h1><p style='filter:blur(3px)'>secret <a href='https://example.com/'>link</a><p>after", "--pdf-ua")
+        check("blur: in a tagged file", r.returncode == 0, (r.returncode, r.stderr))
+        for name, style, want in (("one colour", "filter:blur(4px)", (64, 54)), ("the width of a box is its own", "filter:blur(4px) drop-shadow(20px 0 #00f)", (84, 54)), ("nearly nothing", "filter:blur(.01px)", None)):
+            r, data, content = rows(style)
+            at = re.search(rb"([\d.]+) 0 0 -([\d.]+) [-\d.]+ [-\d.]+ cm\n?/[A-Za-z]+\d+ Do", content)
+            check(f"blur: {name}", not r.stderr and ((at is None) if want is None else at and all(abs(float(at[1 + k]) - want[k]) <= 8 for k in (0, 1))), (at, r.stderr))
+        r, data, content = filtered("", "<div style='position:absolute;inset:0;filter:blur(2px);background:linear-gradient(red,blue)'><p style='margin-top:900px'>y</div>" * 200)
+        check("blur: many large things", r.returncode in (0, 6) and (r.returncode == 6) == (b"some are left out" in r.stderr) and len(data) < 6_000_000, (r.returncode, r.stderr, len(data)))
+        # beyond the bound it is left out, and never shown sharp
+        for name, body in (("one", f"<div style='font:13px sans-serif;filter:blur(3px)'>{report}{report}</div>"), ("each", "".join(f"<p style='filter:blur(2px)'>{x}" for x in report.split("<p>")))):
+            start = time.time()
+            r, data, content = filtered("", body + "<p>end of it")
+            text = run(args.binary, "text", folder / "o.pdf").stdout
+            check(f"blur: a long document, {name}", r.returncode in (0, 6) and (r.returncode == 6) == (b"some are left out" in r.stderr) and b"report" not in text and b"end of it" in text and time.time() - start < 12, (r.returncode, r.stderr, text[:80], time.time() - start))
         # masks: the box is painted through a group, and text stays text
         icon = "url(\"data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 9 9%27%3E%3Cpath d=%27M0 0h9L4 9z%27/%3E%3C/svg%3E\")"
         for name, value, masks, light in (

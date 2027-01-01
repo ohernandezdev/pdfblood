@@ -11,12 +11,21 @@ pub enum Filter {
     Tone { m: [f32; 12] }
     Fade { by: f32 }
     Shadow { x: f32, y: f32, blur: f32, color: u32 }
+    Blur { by: f32 }
+    /// A `<filter>` of the page, by the atom of its name.
+    Named { name: u32 }
+    /// What a `<filter>` that only adds shadows has come to: they fall from what is there now, and show in `area` alone.
+    Mark { area: Rect }
+    Under { x: f32, y: f32, blur: f32, color: u32 }
 }
+
+/// What is softer than this many pixels is as good as sharp.
+const LEAST_SIGMA: f32 = 0.05
 
 const MOST_FILTERS: u64 = 32
 
 /// Reads a list of functions into `styles.filters`: how many there are. An error of the outer kind is a wrong value, and one of the inner kind something we cannot paint.
-pub fn read_filters(css: Css, mut r: Span, z: Sizing, mut styles: Styles) -> Option<Option<u32>> {
+pub fn read_filters(css: Css, mut r: Span, z: Sizing, mut styles: Styles, mut atoms: Atoms) -> Option<Option<u32>> {
     let from = styles.filters.len()
     if read_word_if(css, mut r, W_NONE) {
         return .Some(.Some(0))
@@ -25,9 +34,14 @@ pub fn read_filters(css: Css, mut r: Span, z: Sizing, mut styles: Styles) -> Opt
     while r.from < r.to {
         let t = css.token(r.from)
         if t.kind == .Url || t.kind == .Function && t.word == W_URL {
-            // a filter of an SVG
+            // a filter of an SVG that is in this page
+            let name = css.name(address_token(css, r.from))
+            if name.len() > 1 && name[0] == '#' && styles.filters.len() - from < MOST_FILTERS {
+                styles.filters.push(Filter.Named { name: atoms.add(name[1..]) })
+            } else {
+                known = false
+            }
             r.from = css.solid(css.skip(r.from, r.to), r.to)
-            known = false
             continue
         }
         if t.kind != .Function || styles.filters.len() - from >= MOST_FILTERS {
@@ -42,7 +56,9 @@ pub fn read_filters(css: Css, mut r: Span, z: Sizing, mut styles: Styles) -> Opt
             if by < 0.0 {
                 return .None
             }
-            known = known && by == 0.0
+            if by > 0.0 {
+                styles.filters.push(Filter.Blur { by })
+            }
         } else if same_letters(name, "hue-rotate") {
             let turn = if inside.from < inside.to { read_angle(css, mut inside, z)? } else { 0.0 }
             styles.filters.push(Filter.Tone { m: turned_hue(turn) })
@@ -113,7 +129,7 @@ priv fn each(by: f32, more: f32) -> [f32; 12] {
 }
 
 /// The numbers of the Filter Effects standard, which writes those of a grey out to one place more.
-priv fn saturated(s: f32, gray: bool) -> [f32; 12] {
+pub fn saturated(s: f32, gray: bool) -> [f32; 12] {
     let r: f32 = if gray { 0.2126 } else { 0.213 }
     let g: f32 = if gray { 0.7152 } else { 0.715 }
     let b: f32 = if gray { 0.0722 } else { 0.072 }
@@ -124,7 +140,7 @@ priv fn sepia(s: f32) -> [f32; 12] {
     [0.393 + 0.607 * s, 0.769 - 0.769 * s, 0.189 - 0.189 * s, 0.0, 0.349 - 0.349 * s, 0.686 + 0.314 * s, 0.168 - 0.168 * s, 0.0, 0.272 - 0.272 * s, 0.534 - 0.534 * s, 0.131 + 0.869 * s, 0.0]
 }
 
-priv fn turned_hue(degrees: f32) -> [f32; 12] {
+pub fn turned_hue(degrees: f32) -> [f32; 12] {
     let c = std.f32.cos(degrees * 0.017453292)
     let s = std.f32.sin(degrees * 0.017453292)
     [0.213 + c * 0.787 - s * 0.213, 0.715 - c * 0.715 - s * 0.715, 0.072 - c * 0.072 + s * 0.928, 0.0,
@@ -169,40 +185,102 @@ pub struct Filtered {
     /// Of a group with shadows: how far they reach, 0 for one without, and how many entries `Painter.shaded` had when it began.
     far: f32 = 0.0
     mark: u64 = 0
+    /// It is blurred, or goes through a filter that is worked out on dots: one picture stands for all of it. Then `steps` are all its filters, `box` is what
+    /// these count from, and `sharp` are the changes of colour for the case that it is too much.
+    soft: bool = false
+    box: Rect = Rect {}
+    sharp: Vec<[f32; 12]> = []
 }
 
-/// Takes the filters of a group into the painter.
-pub fn Painter.begin_filters(mut p: Painter, styles: Styles, g: GroundStyle) -> Filtered {
+/// Takes the filters of a group into the painter. `box` is its border box, or that of a drawing.
+pub fn Painter.begin_filters(mut p: Painter, doc: Doc, styles: Styles, g: GroundStyle, box: Rect) -> Filtered {
     let own: Vec<[f32; 12]> = []
     let steps: Vec<Filter> = []
+    let all: Vec<Filter> = []
+    let soft = false
     for f in styles.filters.view_of()[g.filters.to_u64()..(g.filters + g.filter_count).to_u64()] {
-        if f is .Tone { m } {
-            own.push(m)
-            // the shadows so far change as well
-            for k in 0..steps.len() {
-                if steps[k] is .Shadow { x, y, blur, color } {
-                    steps[k] = Filter.Shadow { x, y, blur, color: tone_color([m], color) }
+        match f {
+            .Tone { m } => {
+                own.push(m)
+                recolor(mut steps, [m])
+                all.push(f)
+            }
+            .Named { name } => {
+                let node = p.filter_named(doc, name)
+                if node == 0 {
+                    // one that is not there does nothing, as in browsers
+                    continue
+                }
+                all.push(f)
+                if read_effect(doc, styles, node, box) is .Some(e) {
+                    recolor(mut steps, e.tones.view_of())
+                    for m in e.tones {
+                        own.push(m)
+                    }
+                    steps.push(Filter.Mark { area: e.area })
+                    for (x, y, blur, color) in e.shades {
+                        steps.push(Filter.Under { x, y, blur, color })
+                    }
+                } else {
+                    soft = true
                 }
             }
-        } else {
-            steps.push(f)
+            .Blur { by } => {
+                if by >= LEAST_SIGMA {
+                    soft = true
+                    all.push(f)
+                }
+            }
+            _ => {
+                steps.push(f)
+                all.push(f)
+            }
         }
     }
     // what is around comes afterwards
     for m in p.tones {
         own.push(m)
     }
-    let far = reach_of(steps)
+    let plan = if soft { p.plan_of(doc, all, box) } else { Plan {} }
+    let far = if soft { plan.far + 1.0 } else { reach_of(steps) }
     if far > 0.0 {
         p.shading += 1
         p.shade_room += far
     }
+    if soft {
+        // the dots get their colours in the order of the filters
+        return Filtered { steps: all, tones: std.mem.take(mut p.tones), far, mark: p.shaded.len(), soft, box, sharp: own }
+    }
     Filtered { steps, tones: std.mem.replace(mut p.tones, own), far, mark: p.shaded.len() }
+}
+
+/// The shadows so far change their colour as well.
+priv fn recolor(mut steps: Vec<Filter>, tones: [[f32; 12]]) {
+    for k in 0..steps.len() {
+        if steps[k] is .Shadow { x, y, blur, color } {
+            steps[k] = Filter.Shadow { x, y, blur, color: tone_color(tones, color) }
+        } else if steps[k] is .Under { x, y, blur, color } {
+            steps[k] = Filter.Under { x, y, blur, color: tone_color(tones, color) }
+        }
+    }
 }
 
 /// Puts the group `form` on the page with what its filters made of it. The whole goes through the mask, is faded and blended as one. With `marks` shadows are told apart from the content.
 pub fn Painter.end_filters(mut p: Painter, form: u32, stages: Vec<Stage>, opacity: f32, blend: u8, mask: BoxMask, marks: bool) {
     let whole = form
+    if stages.len() == 1 && stages[0].patch is .Some(patch) {
+        // nothing in it is to be read
+        let outer = std.mem.replace(mut p.ink, Ink {})
+        if marks {
+            p.open_mark(MARK_DECORATION)
+        }
+        p.put_patch(patch)
+        if marks {
+            p.close_mark()
+        }
+        whole = p.form(std.mem.take(mut p.ink.out), true)
+        p.ink = outer
+    }
     let share: f32 = 1.0
     // the shadows that wait to be put under it
     let under: Option<u64> = .None

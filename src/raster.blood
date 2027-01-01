@@ -35,7 +35,8 @@ priv enum Paint {
     /// `to` leads from a sample into the space of the gradient; its colours are at 256 places.
     Shade { to: Matrix, radial: bool, p: [f32; 6], colors: Vec<[f32; 3]> }
     /// `to` leads from a sample into the unit square. Without `alpha` nothing of it is clear.
-    Picture { to: Matrix, w: u64, h: u64, alpha: Vec<u8>, smooth: bool }
+    /// With `dots` it has colours too, red, green, blue and opacity of each, multiplied.
+    Picture { to: Matrix, w: u64, h: u64, alpha: Vec<u8>, dots: Vec<u8>, smooth: bool }
 }
 
 priv struct DrawPen {
@@ -84,6 +85,8 @@ priv struct Drawer {
     work: u64
     room: u64 = MOST_HELD
     lines: u64 = ROW_LINES
+    /// The colours of pictures count, and not only where they are.
+    colours: bool = false
     /// Nothing is painted; the place of what would be is wanted: x0, y0, x1 and y1.
     measures: bool = false
     seen: [i64; 4] = NOTHING_SEEN
@@ -98,7 +101,7 @@ const NOTHING_SEEN: [i64; 4] = [1_000_000_000, 1_000_000_000, -1_000_000_000, -1
 pub fn draw_content(mut doc: Document, content: [u8], resources: u32, m: Matrix, width: u64, height: u64, plain: bool, mut work: u64) -> Option<DrawnCopy> {
     // a line of a pixel must not fall between them where a sample is wider
     let wide = 1.0 / std.f64.max(std.f64.hypot(m.c, m.d), 0.0001)
-    let d = Drawer { width, height, work, lines: std.f64.clamp(std.f64.ceil(2.0 * wide), ROW_LINES.to_f64(), MOST_LINES.to_f64()).to_u64() }
+    let d = Drawer { width, height, work, lines: std.f64.clamp(std.f64.ceil(2.0 * wide), ROW_LINES.to_f64(), MOST_LINES.to_f64()).to_u64(), colours: !plain }
     let out = DrawnCopy { width, height, plain, rgba: Vec.filled(width * height * if plain { 1 } else { 4 }, 0.0f32) }
     let pen = DrawPen { m, base: m, x1: width.to_i64(), y1: height.to_i64() }
     d.run(mut doc, content, resources, pen, 0, mut out)
@@ -650,12 +653,19 @@ priv fn Drawer.paint_row(d: Drawer, pen: DrawPen, paint: Paint, alpha: f32, y: i
                 c = colors[(std.f32.clamp(t, 0.0, 1.0) * 255.0 + 0.5).to_u64()]
             }
             .Shade { .. } => {}
-            .Picture { to, w, h, alpha: clear, smooth } => {
+            .Picture { to, w, h, alpha: clear, dots, smooth } => {
                 let (u, v) = through(to, x, y)
                 if u < 0.0 || v < 0.0 || u >= 1.0 || v >= 1.0 {
                     continue
                 }
-                if smooth && clear.len() > 0 {
+                if dots.len() > 0 {
+                    let v = if smooth { mean_dot(dots.view_of(), w, h, u, v) } else { nearest_dot(dots.view_of(), w, h, u, v) }
+                    if v[3] <= 0.0 {
+                        continue
+                    }
+                    c = [v[0] / v[3], v[1] / v[3], v[2] / v[3]]
+                    a *= v[3]
+                } else if smooth && clear.len() > 0 {
                     a *= between(clear.view_of(), w, h, u, v)
                 } else if clear.len() > 0 {
                     a *= clear[std.num.min((v * h.to_f32()).to_u64(), h - 1) * w + std.num.min((u * w.to_f32()).to_u64(), w - 1)].to_f32() / 255.0
@@ -689,6 +699,60 @@ priv fn between(v: [u8], w: u64, h: u64, x: f32, y: f32) -> f32 {
     let top = v[j * w + i].to_f32() * (1.0 - fx) + v[j * w + i1].to_f32() * fx
     let low = v[j1 * w + i].to_f32() * (1.0 - fx) + v[j1 * w + i1].to_f32() * fx
     (top * (1.0 - fy) + low * fy) / 255.0
+}
+
+/// Colour and opacity of the dot at a place, from 0 to 1.
+priv fn nearest_dot(d: [u8], w: u64, h: u64, x: f32, y: f32) -> [f32; 4] {
+    let at = 4 * (std.num.min((y * h.to_f32()).to_u64(), h - 1) * w + std.num.min((x * w.to_f32()).to_u64(), w - 1))
+    [d[at].to_f32() / 255.0, d[at + 1].to_f32() / 255.0, d[at + 2].to_f32() / 255.0, d[at + 3].to_f32() / 255.0]
+}
+
+/// The same between four dots.
+priv fn mean_dot(d: [u8], w: u64, h: u64, x: f32, y: f32) -> [f32; 4] {
+    let px = std.f32.clamp(x * w.to_f32() - 0.5, 0.0, (w - 1).to_f32())
+    let py = std.f32.clamp(y * h.to_f32() - 0.5, 0.0, (h - 1).to_f32())
+    let i = px.to_u64()
+    let j = py.to_u64()
+    let fx = px - i.to_f32()
+    let fy = py - j.to_f32()
+    let i1 = std.num.min(i + 1, w - 1)
+    let j1 = std.num.min(j + 1, h - 1)
+    let out: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    for k in 0u64..4 {
+        let top = d[4 * (j * w + i) + k].to_f32() * (1.0 - fx) + d[4 * (j * w + i1) + k].to_f32() * fx
+        let low = d[4 * (j1 * w + i) + k].to_f32() * (1.0 - fx) + d[4 * (j1 * w + i1) + k].to_f32() * fx
+        out[k] = (top * (1.0 - fy) + low * fy) / 255.0
+    }
+    out
+}
+
+/// Dots with their colours multiplied with the opacity, fewer of them where `by_x` or `by_y` is more than 1.
+priv fn lessened_dots(d: [u8], mut w: u64, mut h: u64, by_x: u64, by_y: u64) -> Vec<u8> {
+    let nx = (w + by_x - 1) / by_x
+    let ny = (h + by_y - 1) / by_y
+    let out: Vec<u8> = Vec.with_capacity(4 * nx * ny)
+    for j in 0..ny {
+        let y1 = std.num.min((j + 1) * by_y, h)
+        for i in 0..nx {
+            let x1 = std.num.min((i + 1) * by_x, w)
+            let sum: [u64; 4] = [0, 0, 0, 0]
+            for y in j * by_y..y1 {
+                for x in i * by_x..x1 {
+                    let at = 4 * (y * w + x)
+                    let a = d[at + 3].to_u64()
+                    sum[0] += d[at].to_u64() * a
+                    sum[1] += d[at + 1].to_u64() * a
+                    sum[2] += d[at + 2].to_u64() * a
+                    sum[3] += a
+                }
+            }
+            let n = (y1 - j * by_y) * (x1 - i * by_x)
+            out.push_bytes([((sum[0] / 255 + n / 2) / n).to_u8(), ((sum[1] / 255 + n / 2) / n).to_u8(), ((sum[2] / 255 + n / 2) / n).to_u8(), ((sum[3] + n / 2) / n).to_u8()])
+        }
+    }
+    w = nx
+    h = ny
+    out
 }
 
 /// The mean of every `by_x` times `by_y` samples: a picture that is shown much smaller would else be looked at in a few places only.
@@ -818,20 +882,38 @@ priv fn Drawer.object(mut d: Drawer, mut doc: Document, h: u32, pen: DrawPen, de
             d.see(x0, y0, x1, y1)
             return
         }
-        let (w, tall, alpha) = picture_cover(mut doc, h)
-        if !d.spend(((x1 - x0) * (y1 - y0)).to_u64() + alpha.len() / 4) {
+        let w: u64 = 1
+        let tall: u64 = 1
+        let alpha: Vec<u8> = [255]
+        let dots: Vec<u8> = []
+        if d.colours {
+            let left = 32 * d.work
+            if picture_dots(mut doc, h, mut left) is .Some(p) {
+                w = p.0
+                tall = p.1
+                dots = p.2
+            }
+        } else {
+            let p = picture_cover(mut doc, h)
+            w = p.0
+            tall = p.1
+            alpha = p.2
+        }
+        if !d.spend(((x1 - x0) * (y1 - y0)).to_u64() + alpha.len() / 4 + dots.len() / 8) {
             return
         }
         let across = std.f64.max(std.f64.hypot(pen.m.a, pen.m.b), 1.0)
         let down = std.f64.max(std.f64.hypot(pen.m.c, pen.m.d), 1.0)
         let by_x = std.num.max((w.to_f64() / across).to_u64(), 1)
         let by_y = std.num.max((tall.to_f64() / down).to_u64(), 1)
-        if by_x * by_y > 1 {
+        if dots.len() > 0 {
+            dots = lessened_dots(dots.view_of(), mut w, mut tall, by_x, by_y)
+        } else if by_x * by_y > 1 {
             alpha = lessened(alpha.view_of(), mut w, mut tall, by_x, by_y)
         }
         let row: Vec<f32> = Vec.filled(d.width + 2, 0.0f32)
         let scan = Scan.new(edges, false, d.lines)
-        let paint = Paint.Picture { to: back.then(to), w, h: tall, alpha, smooth: (doc.objs.boolean(doc.get(doc.get(h, "SMask"), "Interpolate")) ?? false) }
+        let paint = Paint.Picture { to: back.then(to), w, h: tall, alpha, dots, smooth: doc.objs.boolean(doc.get(doc.get(h, "SMask"), "Interpolate")) ?? d.colours }
         for y in y0..y1 {
             scan.row(y, x0, x1, mut row)
             d.paint_row(pen, paint, pen.fill_alpha, y, x0, x1, row, mut out)
@@ -920,7 +1002,10 @@ priv fn Drawer.soft_mask(mut d: Drawer, mut doc: Document, mask: u32, mut pen: D
         return 0
     }
     let drawn = d.part(inner, covers) ?? return 0
+    // light is a matter of colours
+    let colours = std.mem.replace(mut d.colours, d.colours || !covers)
     d.object(mut doc, form, inner, depth + 1, mut drawn)
+    d.colours = colours
     let n = drawn.width * drawn.height
     d.room += n
     if !d.take(n / 4) {
