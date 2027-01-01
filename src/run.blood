@@ -214,6 +214,23 @@ priv fn cell_bytes(t: Tables, cell: CellText) -> [u8] from { t } {
     all[cell.at..cell.at + cell.len]
 }
 
+/// Whether a cell has a comma between two digits: who cuts the lines at commas gets half of such an amount.
+priv fn has_split_amount(found: Tables) -> bool {
+    for table in found.tables {
+        for cell in table.cells {
+            if cell.present {
+                let t = cell_bytes(found, cell)
+                for i in 1..std.num.max(t.len(), 2) - 1 {
+                    if t[i] == ',' && is_digit(t[i - 1]) && is_digit(t[i + 1]) {
+                        return true
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 priv fn tables_value(found: Tables, format: u8, one_line: bool, mut out: std.bytes.Bytes, job: Job, number: u64, from: Option<TailTable>, mut tables_written: u64) {
     if format == FORMAT_JSON || format == FORMAT_JSONL {
         out.push_str("[")
@@ -389,6 +406,43 @@ pub fn page_notes(page: PageContent) -> Vec<PageNote> {
     out
 }
 
+/// A stamp, a page number, the line of a fax or that of an archive over a scan has fewer characters than this.
+const FEW_CHARACTERS: u64 = 200
+
+/// What to say of a page, or of the part of it in `box`, that is a picture. Without a word its output would look like that of
+/// a blank page, or like all that the page holds.
+priv fn picture_note(mut doc: Document, page: PageContent, dict: u32, box: Box4) -> Option<PageNote> {
+    if page.failed is .Some(_) || page.images.len() == 0 {
+        return .None
+    }
+    let letters: u64 = 0
+    for c in page.chars {
+        if !is_blank(page.text.view_of()[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()]) {
+            letters += 1
+            if letters >= FEW_CHARACTERS {
+                return .None
+            }
+        }
+    }
+    let cells: Vec<bool> = Vec.filled(4096, false)
+    let covered = image_coverage(page.images, box, mut cells)
+    // one text for all of them, so that a file has one line
+    let text: str = "a picture with no text or a few words over it: what else it shows may be missing from the output, look at the page itself"
+    if letters == 0 && covered >= LISTED_SHARE {
+        return .Some(PageNote { kind: "note", one: text.clone(), many: text })
+    }
+    if covered < 0.5 {
+        return .None
+    }
+    // a good text layer says what the picture under it holds
+    for area in inspect_page(mut doc, page, dict, false).areas {
+        if area.reason == REASON_PICTURE {
+            return .Some(PageNote { kind: "note", one: text.clone(), many: text })
+        }
+    }
+    .None
+}
+
 /// What one page gives: its content in the chosen format and its error.
 pub struct PageOutput {
     content: std.bytes.Bytes
@@ -400,6 +454,11 @@ pub struct PageOutput {
 
 pub fn PageOutput.empty() -> PageOutput {
     PageOutput { content: std.bytes.Bytes.new(), has_content: false, error: .None, continues: .None }
+}
+
+/// Whether a page gives next to nothing: it is read once more then, to tell a picture from a blank page.
+pub fn PageOutput.says_little(o: PageOutput) -> bool {
+    o.content.len() < 8 * FEW_CHARACTERS
 }
 
 /// A page that was looked at with the sample and needs no reading any more.
@@ -434,6 +493,12 @@ pub fn page_output(mut doc: Document, mut store: FontStore, tree: PageTree, mut 
     if o.command == COMMAND_MARKDOWN {
         let sampled = sampled_output(mut profile, number - 1, o, mut notes)
         if move sampled is .Some(output) {
+            if output.says_little() {
+                let again = read_page(mut doc, mut store, info)
+                if picture_note(mut doc, again, info.dict, again.geometry.box) is .Some(n) {
+                    notes.push(n.clone())
+                }
+            }
             return output
         }
     }
@@ -455,6 +520,11 @@ pub fn page_output(mut doc: Document, mut store: FontStore, tree: PageTree, mut 
                 box = crop
             }
             .Err(e) => crop_error = .Some(PdfError.new(e.code, e.message))
+        }
+    }
+    if o.command == COMMAND_TEXT || o.command == COMMAND_WORDS || o.command == COMMAND_TABLES || o.command == COMMAND_MARKDOWN {
+        if picture_note(mut doc, page, info.dict, box) is .Some(n) {
+            notes.push(n.clone())
         }
     }
     let produce = page.failed is .None && crop_error is .None
@@ -489,6 +559,10 @@ pub fn page_output(mut doc: Document, mut store: FontStore, tree: PageTree, mut 
                         tail = tail_table(page, found, number)
                     }
                     tables_value(found, o.format, o.rules.has(RULE_CSV_LINES), mut content, job, number, from, mut tables_written)
+                    if o.format == FORMAT_CSV && has_split_amount(found) {
+                        let text: str = "figures with a comma in them stand in quotes: a CSV reader keeps them whole, cutting the lines at commas does not"
+                        notes.push(PageNote { kind: "note", one: text.clone(), many: text })
+                    }
                 }
                 .Err(e) => failure = .Some(PdfError.new(e.code, e.message))
             }

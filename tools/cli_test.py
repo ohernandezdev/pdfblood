@@ -10,6 +10,7 @@ import os
 import pathlib
 import random
 import re
+import shlex
 import shutil
 import struct
 import subprocess
@@ -1165,6 +1166,11 @@ def commands() -> None:
     grid = write("grid.pdf", document([GRID]))
     code, out, _ = run("tables", grid, "--json")
     check("tables json", json.loads(out)["pages"][0]["tables"] == [[['a, "b"', "c"], ["d", ""]]], out)
+    split = write("split.html", b"<title>t</title><table border=1><tr><th>a<th>b<tr><td>Oak<td>1,234.50<tr><td>Elm<td>7.10</table>")
+    run("from-html", split, "-o", str(WORK / "split.pdf"), "--force")
+    code, out, err = run("tables", str(WORK / "split.pdf"), "--csv")
+    check("a figure with a comma is told of", code == 0 and '"1,234.50"' in out and "note: page 1: figures with a comma" in err and "CSV reader" in err, (out, err))
+    check("and not without --csv", "comma" not in run("tables", str(WORK / "split.pdf"))[2] + run("tables", str(WORK / "split.pdf"), "--json")[2])
     code, out, _ = run("tables", grid, "--csv")
     check("tables csv", (code, out) == (0, '"a, ""b""",c\nd,\n'), out)
     # a row is a line, though a cell has several
@@ -1214,6 +1220,47 @@ def usage() -> None:
     for args in (["frobnicate", two], ["text"], ["text", two, "--nope"], ["text", two, "--csv"], ["tables", two, "--strategy", "magic"], ["inspect", two, "--crop", "0,0,1,1"], ["text", two, "--look"], ["text", two, "--compat", "nothing"], ["text", two, "--jobs", "0"]):
         code, out, err = run(*args)
         check(f"usage {args[0]} {args[2:]}", code == 2 and out == "" and "error[usage]" in err, (code, err))
+    # what people and agents type when they guess
+    for args, step in ((["search", "x", two], "pdfblood read FILE --find 'WORDS'"), (["extract", two], "pdfblood read FILE"), (["Extract_Text", two], "pdfblood read FILE"), (["fields", two], "pdfblood form FILE"),
+                       (["combine", two, two], "pdfblood merge A.pdf B.pdf -o out.pdf"), (["convert", "a.html"], "pdfblood from-html page.html -o out.pdf"), (["render", two], "pdftoppm -r 150 -png -f 1 -l 1 FILE page"),
+                       (["maerge", two], "pdfblood merge --help"), (["read", two, "--page", "2"], "pdfblood read FILE --pages 1-3"), (["text", two, "--page=2"], "pdfblood text FILE --pages 1-3"),
+                       (["read", two, "--search=x"], "pdfblood read FILE --find 'WORDS'"), (["tables", two, "--format", "csv"], "pdfblood tables --csv FILE"), (["read", two, "--max-byte", "3000"], "pdfblood read FILE --max-bytes N")):
+        code, out, err = run(*args)
+        check(f"a guess is answered: {args[0]} {args[2:]}", code == 2 and out == "" and err.splitlines()[-1] == f"try: {step}", err)
+    # what is offered can be done
+    folder = WORK / "hints"
+    shutil.rmtree(folder, ignore_errors=True)
+    options = ("--page 2", "--search x", "--format json", "--password x", "--limit 5", "-r", "--input", "--out x", "--save x")
+    asked = [[c] for c in ("search", "extract", "md", "csv", "toc", "metadata", "json", "photos", "urls", "convert")] + [[c, two, *o.split()] for c in ("read", "text", "words", "tables", "chars", "markdown", "links", "inspect", "info", "images", "attachments", "pii") for o in options]
+    for args in asked:
+        code, out, err = run(*args)
+        check(f"a wrong word: {args[0]} {args[2:]}", code == 2 and out == "", (code, out, err))
+        step = err.splitlines()[-1]
+        if not step.startswith("try: pdfblood "):
+            check(f"no other step: {args[0]} {args[2:]}", step == "next: pdfblood --help" or step.startswith("try: pdftoppm"), err)
+            continue
+        folder.mkdir()
+        (folder / "password.txt").write_text("x\n")
+        shutil.copy(two, folder / "FILE")
+        shutil.copy(two, folder / "in.pdf")
+        words = [str(folder / w) if w in ("FILE", "DIR", "password.txt") else str(folder) if w == "FOLDER" else "1" if w == "1-3" else w for w in shlex.split(step)[2:]]
+        code, _, err = run(*words)
+        check(f"the step for {args[0]} {args[2:]} works", code == 0, (step, code, err))
+        shutil.rmtree(folder)
+    check("an empty word is no picture", "pictures" not in run("")[2], run(""))
+    check("a slip in a guess", run("serach", two)[2].splitlines()[-1] == "try: pdfblood read FILE --find 'WORDS'", run("serach", two))
+    check("convert goes by the file", "from-html" in run("convert", "a.html", "b.pdf")[2] and "markdown" in run("convert", two)[2])
+    for args in (["read", two, "--passwd=hunter2"], ["text", two, "--pass-word=hunter2"], ["text", two, "--user_password=hunter2"], ["text", two, "-Phunter2"], ["--password=hunter2", "read", two], ["merge", two, "--passwd=hunter2"], ["rotate", two, "-Phunter2"], ["form", two, "--passwd=hunter2"], ["redact", two, "--passwd=hunter2"], ["from-html", "a.html", "--passwd=hunter2"], ["encrypt", two, "--passwd=hunter2"], ["images", two, "-Phunter2"], ["redact", two, "-Phunter2"], ["encrypt", two, "-Phunter2"], ["compress", two, "-Phunter2"], ["read", two, "--passwd:hunter2"], ["merge", two, "--passwd hunter2"], ["encrypt", two, "--passwd:hunter2"], ["redact", two, "--passwd hunter2"], ["from-html", "a.html", "--passwd:hunter2"], ["password=hunter2", two], ["password:hunter2", two]):
+        code, out, err = run(*args)
+        check(f"what stands behind an unknown option is not repeated: {args[0]} {args[-1][:4]}", code == 2 and "hunter" not in out + err, err)
+    code, out, err = run("text", two, "-o", "x.txt")
+    check("text has no -o", code == 2 and "standard output" in err and "&" not in err and err.splitlines()[-1].startswith("try: pdfblood text "), err)
+    general = run("--help")[1]
+    for command in ("read", "text", "words", "tables", "chars", "markdown", "links", "inspect", "info", "images", "attachments", "pii"):
+        code, out, err = run(command, "--help")
+        check(f"{command} has a help of its own", code == 0 and err == "" and out.startswith(f"usage: pdfblood {command} ") and len(out) < len(general) / 2 and "{" not in out and "--password-file" in out, out)
+        check(f"the same with help {command}", run("help", command)[1] == out)
+    check("the help of a command has its options only", "--csv" in run("tables", "--help")[1] and "--csv" not in run("text", "--help")[1] and "--find" in run("read", "--help")[1] and "--jobs" not in run("read", "--help")[1])
     code, _, err = run("text", two, "--pages", "9")
     check("page out of range", code == 2 and "error[bad_page_range]" in err, (code, err))
     code, _, err = run("text", str(WORK / "missing.pdf"))
@@ -1265,6 +1312,25 @@ def damage() -> None:
     secret = write("password.pdf", locked_document(b"open sesame"))
     code, out, err = run("text", secret)
     check("password needed", code == 5 and out == "" and "PDFBLOOD_PASSWORD" in err, (code, out, err))
+    word = write("word.txt", b"open sesame\nand more\n")
+    for command in ("text", "read", "words", "markdown", "tables", "links", "inspect", "info", "pii"):
+        first, second = run(command, secret, "--password-file", word), run(command, secret, password="open sesame")
+        check(f"{command} takes a password from a file", first == second and first[0] == 0, (first, second))
+    check("and written with =", run("text", secret, f"--password-file={word}")[0] == 0)
+    code, out, err = run("text", secret, "--password-file", write("wrong.txt", b"open barley\n"))
+    check("a wrong one from a file", code == 5 and out == "" and "does not open the document" in err and "barley" not in err, (code, out, err))
+    code, out, err = run("text", secret, "--password-file", str(WORK / "nowhere.txt"))
+    check("a file for it that is not there", code == 3 and out == "" and "nowhere.txt" in err, (code, out, err))
+    made, two = WORK / "opened.pdf", write("beside.pdf", document([text_page(b"beside")]))
+    for args in (["rotate", secret, "--by", "90"], ["merge", secret, two], ["pages", secret, "--keep", "1"], ["redact", secret, "--text", "nobody at all"]):
+        r = run(*args, "--password-file", word, "-o", str(made), "--force")
+        check(f"{args[0]} takes a password from a file", r[0] in (0, 6) and run("text", str(made))[0] == 0, r)
+        check(f"{args[0]} says when it is wrong", (r := run(*args, "--password-file", str(WORK / "wrong.txt"), "-o", str(made), "--force"))[0] == 5 and "barley" not in r[2], r)
+    check("form does too", run("form", secret, "--password-file", word)[0] == run("form", secret, password="open sesame")[0])
+    check("and not from standard input", run("rotate", secret, "--by", "90", "--password-file", "-", "-o", str(made), "--force")[0] == 2)
+    check("the file with it is not written over", run("rotate", secret, "--by", "90", "--password-file", word, "-o", word, "--force")[0] != 0 and b"open sesame" in pathlib.Path(word).read_bytes())
+    check("no password from standard input for a command that reads", run("text", secret, "--password-file", "-")[0] == 2)
+    check("nor from the command line, and it is not repeated", (told := run("text", secret, "--password=sesame"))[0] == 2 and "sesame" not in told[2] and "--password-file" in told[2], told)
     code, out, err = run("text", secret, password="wrong")
     check("wrong password", code == 5 and "does not open" in err, (code, out, err))
     check("right password", run("text", secret, password="open sesame") == (0, "opened\n", ""), run("text", secret, password="open sesame"))

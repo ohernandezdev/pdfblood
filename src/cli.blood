@@ -32,6 +32,8 @@ pub struct Options {
     command: u8 = 0
     format: u8 = 0
     files: Vec<std.path.OsPath> = []
+    /// Its first line is the password of the files.
+    password_file: std.path.OsPath = std.path.OsPath.new()
     /// Empty means every page.
     pages: Vec<PageItem> = []
     crop: Option<Box4> = Option.None
@@ -45,6 +47,8 @@ pub struct Options {
     recursive: bool = false
     /// `read`: the most it prints, 0 for no limit.
     max_bytes: u64 = 25000
+    /// Whether somebody asked for that limit.
+    limit_given: bool = false
     /// `read`: print only the lines with these words.
     find: str = ""
     /// `inspect` decodes the pictures and looks for writing in them.
@@ -93,7 +97,7 @@ pub const USAGE: str = """
       read       one file as Markdown, for people and coding agents: start here
       text       text of each page
       words      words with their boxes
-      tables     tables
+      tables     tables, as text, --csv or --json
       chars      characters with their boxes
       markdown   headings, paragraphs, lists and tables as Markdown
       links      where links, buttons and bookmarks lead, and the text they stand on
@@ -169,14 +173,15 @@ pub const USAGE: str = """
       --strict               pii: all guesses and all that nothing explains {pii}
       --show                 pii: values as they are, not half hidden {pii}
       --recursive            look into the directories inside a directory {not read}
+      --password-file FILE   the first line of this file is the password of the PDF
       --licenses             licences and notices {pdfblood}
       --version, --help {pdfblood}
       {--stdin-bytes N       takes nothing from standard input that has not exactly N bytes {pdfblood}}
       {--stdin-end WORD      waits for this word behind the file on standard input {pdfblood}}
 
     `pdfblood completions bash`, or zsh, fish or powershell, prints a script for the Tab key.
-    A password is read from the environment variable PDFBLOOD_PASSWORD; compress, encrypt and decrypt also take
-    --password-file FILE, or ask for it.
+    `pdfblood COMMAND --help` says more about one command. A password is read from the environment variable
+    PDFBLOOD_PASSWORD or, with --password-file FILE, from the first line of a file.
 
     """
 
@@ -590,12 +595,20 @@ pub fn parse_options(args: Vec<std.bytes.Bytes>) -> Options fails { PdfError } {
     match command_of(name) {
         .Some(c) => o.command = c
         .None => {
+            // a password can stand behind a sign
+            let told = if name.contains("=") || name.contains(":") || name.contains(" ") || name.starts_with("-") { option_alone(name) } else { name.clone() }
             // a file where the command should be
             let lowered = std.text.lower(name)
             if lowered.ends_with(".pdf") {
-                fail usage_hint("unknown command $name", step_with("read", args[0].view_of()))
+                fail usage_hint("unknown command ${if name.contains("=") { told.clone() } else { name.clone() }}", step_with("read", args[0].view_of()))
             }
-            fail usage_error("unknown command $name")
+            if name.starts_with("-") {
+                fail usage_error("the command comes first, before ${option_alone(name)}")
+            }
+            if guessed_command(name, args) is .Some(step) {
+                fail usage_hint(if is_not_here(name) { "unknown command $told: pdfblood draws no pages and recognises no text in pictures" } else { "unknown command $told" }, step)
+            }
+            fail usage_error("unknown command $told")
         }
     }
     let set_names: Vec<str> = []
@@ -622,6 +635,18 @@ pub fn parse_options(args: Vec<std.bytes.Bytes>) -> Options fails { PdfError } {
             }
             o.output = std.path.OsPath.from_bytes(args[i].view_of())
             i += 1
+            continue
+        }
+        if same_bytes(raw, "--password-file") {
+            if i >= args.len() || args[i].len() == 0 {
+                fail usage_error("--password-file needs a value")
+            }
+            o.password_file = std.path.OsPath.from_bytes(args[i].view_of())
+            i += 1
+            continue
+        }
+        if std.bytes.starts_with(raw, b"--password-file=") && raw.len() > 16 {
+            o.password_file = std.path.OsPath.from_bytes(raw[16..])
             continue
         }
         if std.bytes.starts_with(raw, b"--output=") && raw.len() > 9 {
@@ -760,6 +785,7 @@ pub fn parse_options(args: Vec<std.bytes.Bytes>) -> Options fails { PdfError } {
                         fail usage_form("--max-bytes takes a number from $LEAST_READ_BYTES, or 0 for no limit", "pdfblood read FILE --max-bytes $DEFAULT_READ_BYTES")
                     }
                     o.max_bytes = n
+                    o.limit_given = true
                     for_read = true
                 } else if k == 7 {
                     if value.replace("|", "").trim().len() == 0 {
@@ -798,7 +824,12 @@ pub fn parse_options(args: Vec<std.bytes.Bytes>) -> Options fails { PdfError } {
                     o.jobs = n
                 }
             }
-            .None => fail usage_error("unknown option $arg")
+            .None => {
+                if guessed_option(name, arg) is .Some(command) {
+                    fail usage_form("unknown option ${option_alone(arg)}", command)
+                }
+                fail usage_error("unknown option ${option_alone(arg)}")
+            }
         }
     }
     let tables = o.command == COMMAND_TABLES
@@ -840,6 +871,10 @@ pub fn parse_options(args: Vec<std.bytes.Bytes>) -> Options fails { PdfError } {
             fail usage_form("--force needs a directory to write to", "pdfblood attachments FILE -o DIR --force")
         }
     } else if o.output.len() > 0 || o.force || o.least_width > 0 {
+        if o.output.len() > 0 && o.least_width == 0 {
+            let word: str = if o.files.len() > 0 { file_word(std.path.OsPath.view_of(o.files[0])) ?? "FILE" } else { "FILE" }
+            fail usage_form("-o is for images and attachments; $name prints to standard output, which the shell can send into a file", "pdfblood $name${if csv { " --csv" } else if json { " --json" } else if jsonl { " --jsonl" } else { "" }} $word")
+        }
         fail usage_error("-o and --force are for images and attachments, --min-size is for images")
     }
     if o.show && o.command != COMMAND_PII {
@@ -892,6 +927,9 @@ pub fn parse_options(args: Vec<std.bytes.Bytes>) -> Options fails { PdfError } {
     }
     if o.files.len() == 0 {
         fail usage_error("no file given")
+    }
+    if o.password_file.is_dash() {
+        fail usage_error("--password-file takes the name of a file here, not standard input")
     }
     let dashes: u64 = 0
     for f in o.files {

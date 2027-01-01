@@ -90,6 +90,7 @@ def version() -> str:
         "package.blood": r'^\s*version: "(.*)"$',
         "npm/package.json": r'^  "version": "(.*)",$',
         "python/pdfblood/__init__.py": r'^__version__ = "(.*)"$',
+        "skills/.claude-plugin/plugin.json": r'^  "version": "(.*)",$',
         "README.md": r"\bIt is version (\d+\.\d+\.\d+)\b",
     }.items():
         found = re.findall(pattern, (ROOT / file).read_text(encoding="utf-8"), flags=re.M)

@@ -132,8 +132,8 @@ pdfblood --licenses | --version | --help
 - `--set` takes pdfplumber's setting names (`x_tolerance`, `snap_tolerance`, `vertical_strategy`, `text_layout`, ...).
 - With `PDFBLOOD_ATTENDED=1` in the environment pdfblood ends as soon as nobody reads its standard output any more, also when it writes to a file, and takes away what is not complete. A program that starts it and
   waits for it sets this, as the libraries do; without it a file is made whoever listens.
-- A password is read from the environment variable `PDFBLOOD_PASSWORD`. `compress`, `encrypt` and `decrypt` also take
-  `--password-file`, or ask for it on a terminal. No command takes one as an argument, which other programs can see.
+- A password is read from the environment variable `PDFBLOOD_PASSWORD`. All commands but `from-html` take `--password-file FILE` too, the first
+  line of a file; `compress`, `encrypt` and `decrypt` can also ask for it on a terminal. No command takes one as an argument, which other programs can see.
 
 ## On Windows
 
@@ -161,11 +161,14 @@ each page, and at most 25,000 bytes (`--max-bytes` changes that; 0 is no limit).
 outline by page, the first pages, and the exact command that prints the following ones.
 
 `--find` looks for words, in any case and with or without accents; `'a|b'` finds either. It prints the lines that hold
-them with their pages, and the pages that say most about them whole when they are short. It looks at the words that a reader sees, not at the
+them with their pages, and the pages that say most about them whole when they are short, unless all matches of a page are rows of tables. It looks at the words that a reader sees, not at the
 targets of links, and the lines are given without them; [links](#links) has these. When no line has the words as
-given, the closest lines are shown and said to be that. Matches in text that cannot be seen on the page are counted, not shown.
+given, the closest lines are shown and said to be that. A row of a table comes whole, with what it needs to be understood: the two lines
+over the table, which can hold its unit, and the rows of its head. A first row with amounts or dates like the row under it, and that of a table of words, is said to be the first row and no more.
+When the table seems to have begun on an earlier page, that is said, and its beginning there is shown. Matches in text that cannot be seen on the page are counted, not shown.
 
-Pages that need OCR are named in the first lines and where they stand. The pictures of the pages that are printed are
+Pages that need OCR are named in the first lines and where they stand; a page of which nothing was read says so where its text would be. When `--find` has no match, it
+says which pages nobody has searched. The pictures of the pages that are printed are
 looked into, as with `inspect --look`; pages of a long file that are not printed, and all of them with `--find`, are judged
 as by `inspect` alone. Those of them that hold pictures and no text are named too, whatever the pictures look like.
 
@@ -196,6 +199,9 @@ That covers a page using anything that cannot be read (a font or a part of it, a
 file ends in or whose checksum does not match, objects, character maps or content that no PDF writer would write that way,
 fewer pages than the file says it has, and a file cut in the middle of an object or an update. A change that leaves the
 file well formed, such as a letter lost inside a string, cannot be told from the original.
+
+`text`, `words`, `markdown` and `tables` say on standard error which pages are pictures without text, or with no more than a stamp or a page number over them, in one line for each file
+(`note: pages 1-2: a picture with no text or a few words over it: what else it shows may be missing from the output`), and leave the status at 0: without it such a page would look like a blank one, of which nothing is said. `inspect` tells more about these pages.
 
 What is odd but complete is not reported as damage: an annotation that the file names and does not have, padding between
 the parts of a page, or a character map with wrong counts whose characters are all there. Zeros in a string and operands to
