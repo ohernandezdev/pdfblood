@@ -845,7 +845,7 @@ export interface TagOptions extends RunOptions {
   /** The doubts that somebody has looked at in this file and takes as they are. */
   accept?: Iterable<TagDoubt> | undefined
   /** That of the result with the questions. Then no answer is taken for another file, whose numbers would be those of something else. */
-  inputSum?: string | undefined
+  inputSum?: string | null | undefined
   /** Takes out tags that are there already, and makes new ones. Else such a file is copied, or a `NeedsReviewError` says what is wrong with them. */
   replace?: boolean | undefined
   /** Goes on with a signed file, whose signatures do not hold afterwards. */
@@ -868,7 +868,7 @@ export interface Tagging {
   refused: Refusal[]
   look: Look[]
   pages: number
-  /** By what the file is known again. */
+  /** By what the file is known again: give it back with the answers. */
   inputSum: string | null
   title: string | null
   titleFrom: 'answer' | 'file' | null
@@ -1022,13 +1022,15 @@ export class OutputExistsError extends PdfbloodError {}
  * does not either, but `look` can: in `name`, `suggestion` and `quotes`. Of what is sent to another thread or cloned, `cause` keeps all this in Node.js. */
 export class NeedsReviewError extends PdfbloodError {
   readonly command: 'redact' | 'tag'
+  /** Of `tag`: by what the file is known again. Give it back with the answers; `null` for `redact`. */
+  readonly inputSum: string | null
   readonly look: [Look, ...Look[]]
   /** 0 for `tag`, which takes nothing out. */
   readonly marks: number
   readonly notes: string[]
   /** The numbers of the texts that were found nowhere, from 1; empty for `tag`. */
   readonly notFound: number[]
-  readonly cause: { code: 'needs_review', command: 'redact' | 'tag', look: [Look, ...Look[]], marks: number, notes: string[], notFound: number[] }
+  readonly cause: { code: 'needs_review', command: 'redact' | 'tag', inputSum: string | null, look: [Look, ...Look[]], marks: number, notes: string[], notFound: number[] }
 }
 
 /** Something is missing, and `strict` was asked for. */

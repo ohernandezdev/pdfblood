@@ -452,12 +452,16 @@ title on page null
 merged on page 1
 ```
 
-Here the file has no title, and a table has cells over several columns, of which a person has to see whether they are read with the right heads. Answer, name what you have looked at, and call again:
+Here the file has no title, and a table has cells over several columns, of which a person has to see whether they are read with the right heads. Answer, name what you have looked at, and call again, with the `inputSum` of the error, which says for which file the answers are:
 
 ```ts
-import { tag } from 'pdfblood'
+import { NeedsReviewError, tag } from 'pdfblood'
 
-const done = await tag('server-energy.pdf', { title: 'Projected energy use of servers', accept: ['merged'], output: 'tagged.pdf' })
+const error = await tag('server-energy.pdf').catch((error: unknown) => error)
+if (!(error instanceof NeedsReviewError)) throw error
+
+// a person sees `error.look`, and answers
+const done = await tag('server-energy.pdf', { title: 'Projected energy use of servers', accept: ['merged'], inputSum: error.inputSum, output: 'tagged.pdf' })
 console.log(done.path, done.checker, done.tags.tables)
 ```
 
@@ -465,13 +469,13 @@ console.log(done.path, done.checker, done.tags.tables)
 tagged.pdf passes 2
 ```
 
-- **A question about a picture, a field or a note has a `number`**, a page and `boxes` in `look`. `alt: { 1: 'The harbour in 1911', 2: '' }` answers by it; an empty text says that a picture is only decoration. The numbers stay the same as long as the file does. When time passes between
-  the question and the answer, take the questions with `dryRun: true`, which writes nothing and does not fail, and give its `inputSum` back with the answers: then none is taken for another file.
+- **A question about a picture, a field or a note has a `number`**, a page and `boxes` in `look`. `alt: { 1: 'The harbour in 1911', 2: '' }` answers by it; an empty text says that a picture is only decoration. The numbers stay the same as long as the file does. Give `inputSum` back with the
+  answers: then none is taken for another file. Without it they go by their numbers, also to other pictures when the file has changed. `dryRun: true` gives the questions and `inputSum` too; it writes nothing and does not fail.
 - **`accept` is for doubts that somebody has looked at in this file.** A program that accepts all of them for all files throws away what they are for.
-- **A file that a checker refuses comes back all the same**, when that is all: a font is not in the file, for example, and nobody can answer that. **It does not pass PDF/UA.** Then `checker` is `'refused'`, `refused` says what and on which pages, and there is a warning, or a call of `onWarning`. Where PDF/UA has to hold,
+- **A file that a checker refuses comes back all the same**, when that is all: a font is not in the file, for example, and nobody can answer that. **It does not pass PDF/UA.** Then `checker` is `'refused'`, `refused` says what and on which pages, and there is a warning, or a call of `onWarning`. `strict: true` lets it pass too, as nothing is missing. Where PDF/UA has to hold,
   look at `checker`: only `'passes'` is good, and a checker has the last word.
-- `draft: true` and `draftOutput` give the file to whoever looks or listens, as with [`redact`](#personal-data): `needsReview` is then `true` in the result. An older file at `output` stays when the call fails.
-- **A file that has tags** is copied, and `copied` says so; when something is wrong with them the call fails. `replace: true` takes them out and makes new ones.
+- `draft: true` and `draftOutput` give the file to whoever looks or listens, as with [`redact`](#personal-data): `needsReview` is then `true` in the result. An older file at `output` stays when the call fails or the file is a draft. When something is damaged or missing (`why` is `other` or `untagged`), no answer mends that, and only a draft gives the rest.
+- **A file that has tags** is copied, and `copied` says so; when something is wrong with them the call fails. It does so too with answers that say something else than the file, as none is taken: `look` has them as `unused`. `replace: true` takes them out and makes new ones.
 - The message of the error has no word of the file and can go into a log. `look` can have some: in `name`, `suggestion` and `quotes`. `command` of the error is `'tag'` here and `'redact'` there; `marks` and `notFound` are for `redact`, and 0 and empty here.
 - The command `pdfblood tag` differs on purpose: it writes the file with its questions and doubts to `-o`, unless `--draft` names another place, and ends with the status 6, also when only a checker refuses the file.
 
@@ -708,7 +712,7 @@ code `closed`, also when the result was nearly there.
 What can be read of a damaged file is given, and what is missing is never passed over in silence: it is a warning of the process
 (`process.on('warning')`), or yours with `onWarning`. That also gets what is only good to know, with `partial: false`; the program says this after its last
 page, so a loop can miss some of it. With `strict: true` something missing is an error. Then too a file named by `output` is there, but for
-[`compress`, `encrypt`, `decrypt`](#files-with-a-password) and [`redact`](#personal-data).
+[`compress`, `encrypt`, `decrypt`](#files-with-a-password), [`redact`](#personal-data) and [`tag`](#tags-for-screen-readers).
 
 ```ts
 import { fromHtml, open, PdfbloodError } from 'pdfblood'

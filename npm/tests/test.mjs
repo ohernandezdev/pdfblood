@@ -1145,12 +1145,15 @@ test('tag: questions and doubts are an error, and what only a checker refuses is
     for (const more of [{}, quiet, { strict: true }, { strict: true, draft: true }, { output }, { draft: false }]) {
       const error = await pdfblood.tag(asks, more).then(() => assert.fail('no error'), (e) => e)
       assert(error instanceof pdfblood.NeedsReviewError && error.code === 'needs_review' && error.command === 'tag' && error.marks === 0 && error.notFound.length === 0, inspect(error))
-      for (const word of ['1 question is open', 'no new file', '`alt`', '`accept`', 'draft', 'not to be sent']) assert(error.message.includes(word), `${word}: ${error.message}`)
+      for (const word of ['1 question is open', 'no new file', '`alt`', 'draft', 'not to be sent']) assert(error.message.includes(word), `${word}: ${error.message}`)
       assert(!/removed|texts|harbour|\.pdf/.test(error.message), error.message)
       const [first] = error.look
       assert(first.why === 'picture' && first.number === 1 && first.page === 1 && first.kind === 'error' && first.boxes.length === 1)
       if (!globalThis.Bun) assert.deepEqual([structuredClone(error).cause.command, structuredClone(error).cause.look], ['tag', error.look])
       assert(JSON.parse(JSON.stringify(error)).command === 'tag' && !fs.existsSync(output))
+      // and the way from the error to the answers is as safe as that from a result
+      assert(/^[0-9a-f]{16}$/.test(error.inputSum) && error.cause.inputSum === error.inputSum && JSON.parse(JSON.stringify(error)).inputSum === error.inputSum)
+      assert((await pdfblood.tag(asks, { alt: { 1: 'A square' }, inputSum: error.inputSum })).needsReview === false)
     }
   }), [])
   fs.writeFileSync(output, 'older')
@@ -1172,6 +1175,25 @@ test('tag: questions and doubts are an error, and what only a checker refuses is
   const set = await pdfblood.tag(asks, { output, overwrite: true, draftOutput: pathToFileURL(aside) })
   assert(set.needsReview === true && set.draftPath === aside && got.draft.equals(fs.readFileSync(aside)))
   await assert.rejects(pdfblood.tag(asks, { draftOutput: aside }), OutputExistsError)
+  // a file that is cut at its end, and has nothing else to look at: only the program knows that, and the older file stays all the same
+  const cut = plain.subarray(0, plain.length - 60)
+  fs.writeFileSync(output, 'older')
+  for (const more of [{}, { strict: true }, { strict: true, draft: true }]) {
+    await assert.rejects(pdfblood.tag(cut, { output, overwrite: true, ...quiet, ...more }), (e) => e instanceof pdfblood.NeedsReviewError && e.look[0].why === 'other' && e.look[0].kind === 'error' && typeof e.look[0].code === 'string' &&
+      /is an older one/.test(e.message) && /only a draft/.test(e.message) && !/`(alt|accept)`/.test(e.message))
+    assert.equal(fs.readFileSync(output, 'latin1'), 'older')
+  }
+  const part = await pdfblood.tag(cut, { output, overwrite: true, draft: true, ...quiet })
+  const put = await pdfblood.tag(cut, { output, overwrite: true, draftOutput: aside + '2', ...quiet })
+  assert(part.needsReview && !('path' in part) && put.needsReview && !('path' in put) && part.draft.equals(fs.readFileSync(aside + '2')) && fs.readFileSync(output, 'latin1') === 'older')
+  // why nothing was made is said by itself, whatever is damaged
+  await assert.rejects(pdfblood.tag(cut, { draftOutput: aside + '2', ...quiet }), OutputExistsError)
+  // answers for a file that has tags are not passed over, and its sum can be given back
+  const sound = (await pdfblood.tag(plain)).data
+  await assert.rejects(pdfblood.tag(sound, { title: 'Another', alt: { 7: 'x' }, output, overwrite: true }), (e) => e.look.length === 2 && e.look.every((one) => one.why === 'unused') && /has tags already/.test(e.message) && /`replace: true`/.test(e.message))
+  assert.equal(fs.readFileSync(output, 'latin1'), 'older')
+  const known = await pdfblood.tag(sound, { dryRun: true })
+  assert(/^[0-9a-f]{16}$/.test(known.inputSum) && (await pdfblood.tag(sound, { inputSum: known.inputSum })).copied && (await pdfblood.tag(sound, { inputSum: null, title: 'The harbour' })).copied)
   const boom = new Error('boom')
   const gone = path.join(folder, 'gone.pdf')
   await assert.rejects(pdfblood.tag(one(REFUSED), { lang: 'en', title: 'T', accept: DOUBTS, output: gone, onWarning () { throw boom } }), (error) => error === boom)
