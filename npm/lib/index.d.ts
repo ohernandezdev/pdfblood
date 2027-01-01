@@ -693,6 +693,8 @@ export interface Doubt {
 export interface PersonalData {
   profile: 'all' | 'hipaa' | 'court'
   sha256: string
+  /** Only for a damaged file that was read by scanning it, as damage was found on the way: `redact` then reads the same. */
+  scanned?: true
   values: 'hidden' | 'shown'
   findings: Finding[]
   /** What cannot be read here, such as a scan, a picture or an attached file: a person has to look. */
