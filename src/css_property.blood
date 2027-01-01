@@ -735,6 +735,24 @@ pub fn Draft.set(mut d: Draft, prop: u32, css: Css, range: Span, z: Sizing, pare
 }
 
 /// None stands for a bad value.
+/// What a word of `contain` or of `will-change` makes of a box: 1 for a stacking context, 2 when it holds boxes out of the flow as well.
+priv fn closes_box(word: [u8], contain: bool) -> u8 {
+    let holds: [str; 9] = ["transform", "translate", "rotate", "scale", "perspective", "filter", "backdrop-filter", "-webkit-transform", "-webkit-filter"]
+    let stacks: [str; 13] = ["opacity", "clip-path", "mask", "mask-image", "mask-border", "mix-blend-mode", "isolation", "position", "z-index", "offset-path", "contain", "-webkit-mask", "-webkit-mask-image"]
+    let parts: [str; 4] = ["paint", "layout", "strict", "content"]
+    for i in 0u64..if contain { 4 } else { 13 } {
+        if same_letters(word, if contain { parts[i] } else { stacks[i] }) {
+            return if contain { 2 } else { 1 }
+        }
+    }
+    for i in 0u64..if contain { 0 } else { 9 } {
+        if same_letters(word, holds[i]) {
+            return 2
+        }
+    }
+    0
+}
+
 priv fn Draft.set_one(mut d: Draft, prop: u32, css: Css, mut r: Span, z: Sizing, parent: TextStyle, mut styles: Styles, mut atoms: Atoms) -> Option<Verdict> {
     let side = side_of(prop)
     let first = css.token(r.from)
@@ -1717,6 +1735,24 @@ priv fn Draft.set_one(mut d: Draft, prop: u32, css: Css, mut r: Span, z: Sizing,
                 return .Some(.Unsupported)
             }
             d.ground.blend = mode
+            d.touched |= TOUCHED_GROUND
+        }
+        W_WILL_CHANGE | W_CONTAIN => {
+            let found: u8 = 0
+            while r.from < r.to {
+                let t = css.token(r.from)
+                if t.kind == .Ident {
+                    found = std.num.max(found, closes_box(css.name(t), prop == W_CONTAIN))
+                } else if t.kind != .Comma {
+                    return .None
+                }
+                r.from = css.solid(r.from + 1, r.to)
+            }
+            if prop == W_CONTAIN {
+                d.ground.contains = found
+            } else {
+                d.ground.will_change = found
+            }
             d.touched |= TOUCHED_GROUND
         }
         W_ISOLATION => {

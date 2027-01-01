@@ -949,6 +949,31 @@ def main():
         for depth in (2, 100, 400):
             r, data, content = filtered("", "<div style='filter:drop-shadow(1px 1px 2px #000)'>" * depth + "deep words " * 5000)
             check(f"filter: {depth} shadows, one in the other", r.returncode == 0 and len(data) < 6_000_000 and (depth > 2 or not r.stderr), (r.returncode, r.stderr, len(data)))
+        # what lies on top: boxes of one size in one place, each in a colour of its own; the last one that is painted is the one to be seen, as in Chromium's print
+        def painted(body):
+            r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<!DOCTYPE html><title>T</title><style>.f{{display:flex}}.g{{display:grid}}.a{{position:absolute;inset:0}}.r{{position:relative}}.o{{margin-right:-40px}}i{{display:block;width:40px;height:40px}}</style><div style='position:relative;width:40px;height:40px'>{body}</div>".encode())
+            content = (folder / "o.pdf").read_bytes() + b"\n".join(unpacked((folder / "o.pdf").read_bytes()))
+            colors = {b"1 0 0": "red", b"0 1 0": "lime", b"0 0 1": "blue"}
+            shown = lambda part: [colors.get(c, "group") for c in re.findall(rb"\n(1 0 0|0 1 0|0 0 1)(?= rg\n[-\d. ]+ re)|(?<= )Do\n", part)]
+            # what is in a group is painted where that is put on the page
+            parts = [shown(part) for part in streams((folder / "o.pdf").read_bytes())]
+            page = max(parts, key=lambda part: ("group" in part, len(part)), default=[])
+            apart = [c for part in parts if part is not page for c in part]
+            return [apart[0] if c == "group" and apart else c for c in page]
+
+        red, lime, blue = ("background:#f00", "background:#0f0", "background:#00f")
+        for name, body, top in (
+            ("a title behind its background, flex", f"<div class=f><i class=a style='{red}'></i><i class=r style='{lime}'></i></div>", "lime"), ("the same in a grid", f"<div class=g><i class=a style='{red}'></i><i class=r style='{lime}'></i></div>", "lime"),
+            ("the same in a block", f"<div><i class=a style='{red}'></i><i class=r style='{lime}'></i></div>", "lime"), ("one in something behind it", f"<div class=f><i class=a style='{red}'></i><div><i class=r style='{lime}'></i></div></div>", "lime"),
+            ("z-index 0 and auto", f"<div class=f><i class=a style='{red};z-index:0'></i><i class=r style='{lime}'></i></div>", "lime"), ("z-index 1", f"<div class=f><i class=a style='{red};z-index:1'></i><i class=r style='{lime}'></i></div>", "red"),
+            ("opacity", f"<div class=f><i class=a style='{red}'></i><i style='{lime};opacity:.999'></i></div>", "lime"), ("transform", f"<div class=g><i class=a style='{red}'></i><i style='{lime};transform:translate(0,0)'></i></div>", "lime"), ("filter", f"<div class=f><i class=a style='{red}'></i><i style='{lime};filter:opacity(.999)'></i></div>", "lime"),
+            ("nothing that lifts it", f"<div class=f><i class=a style='{red}'></i><i style='{lime}'></i></div>", "red"), ("order of items", f"<div class=f><i class=r style='{red};order:1;margin-left:-40px'></i><i class=r style='{lime}'></i></div>", "red"),
+            ("order does not count out of the flow", f"<div class=f><i class=a style='{red};order:1'></i><i class=r style='{lime}'></i></div>", "lime"), ("but for what is in an item", f"<div class=f><div style='order:1'><i class=a style='{red}'></i></div><i class=r style='{lime}'></i></div>", "red"),
+            ("a table", f"<table style='border-spacing:0' class=r><caption class=a style='{red}'></caption><td style='padding:0'><i class=r style='{lime}'></i></table>", "lime"), ("items one over the other, each as a whole", f"<div class=f><div class=o><i style='{red}'></i></div><i style='{lime}'></i></div>", "lime"),
+            ("will-change", f"<div style='will-change:transform;{red}'><i style='position:absolute;inset:0;z-index:-1;{lime}'></i></div>", "lime"), ("contain", f"<div style='contain:layout;{red}'><i style='position:absolute;inset:0;z-index:-1;{lime}'></i></div>", "lime"), ("neither", f"<div style='{red}'><i style='position:absolute;inset:0;z-index:-1;{lime}'></i><i></i></div>", "red"),
+        ):
+            seen = painted(body)
+            check(f"on top: {name}", seen and seen[-1] == top, seen)
         # a heading with a gradient in its letters throws the shadow of these, and goes through a mask: also in a box with overflow, and inside of something that has both
         heading = "<h1 style='margin:0;font:bold 30px sans-serif;background:linear-gradient(90deg,red,blue);-webkit-background-clip:text;color:transparent%s'>Title</h1>"
         fade, drop, clip = "mask-image:linear-gradient(#000,transparent)", "filter:drop-shadow(0 3px 2px #0008)", "overflow:hidden"
