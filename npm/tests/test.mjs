@@ -181,6 +181,24 @@ test('one table', async () => {
   await using_(open(manyPages(1)), async (pdf) => assert.equal(await pdf.pages[0].extractTable(), null))
 })
 
+test('jobs', async () => {
+  const name = path.join(folder, 'long.pdf')
+  fs.writeFileSync(name, manyPages(40))
+  const all = (options) => using_(open(name, options), async (pdf) => [await Promise.all(pdf.pages.map((page) => page.extractText())), await pdf.extractMarkdown(), await pdf.pages[0].extractWords()])
+  const wanted = await all({})
+  for (const jobs of [1, 3, 256, undefined]) assert.deepEqual(await all({ jobs }), wanted)
+  for (const jobs of [0, -1, 257, 1.5, '2', NaN, null]) await assert.rejects(open(name, { jobs }), (error) => error instanceof UsageError && error.message === 'jobs takes a whole number from 1 to 256')
+  const real = process.env.PDFBLOOD_BINARY
+  if (WINDOWS || real === undefined) return
+  // the commands that know nothing of it are not given it
+  const [program, log] = [path.join(folder, 'told'), path.join(folder, 'told.log')]
+  fs.writeFileSync(program, `#!/bin/sh\necho "$*" >> '${log}'\nexec '${path.resolve(real)}' "$@"\n`, { mode: 0o755 })
+  await withProgram(program, async () => assert.deepEqual(await all({ jobs: 1 }), wanted))
+  const told = fs.readFileSync(log, 'utf8').trim().split('\n')
+  for (const command of ['text', 'markdown', 'words', 'info']) assert(told.some((line) => line.startsWith(`${command} `)), told.join())
+  for (const line of told) assert.equal(line.includes(' --jobs 1 '), /^(text|markdown) /.test(line), line)
+})
+
 test('compat', async () => {
   const name = one('M1-two-columns.pdf')
   await using_(open(name, { compat: 'pdfplumber' }), async (pdf) => {

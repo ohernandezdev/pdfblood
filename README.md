@@ -41,6 +41,8 @@ password, find and take out personal data, and make PDFs from HTML.
 Then check it with: pdfblood --version
 ```
 
+As a plugin for Claude Code or Codex, and what to allow so that it reads without a question: [with coding agents](docs/agents.md).
+
 **Linux and macOS:**
 
 ```sh
@@ -85,6 +87,7 @@ far as it goes, and what is missing is said.
 ```console
 $ pdfblood tables --csv warn-report.pdf > notices.csv
 pdfblood: note: pages 2-16: the first table continues the last one of the page before
+pdfblood: note: pages 15-16: figures with a comma in them stand in quotes: a CSV reader keeps them whole, cutting the lines at commas does not
 $ head -3 notices.csv
 Notice Date,Effective,Received,Company,City,No. Of,Layoff/Closure
 06/22/2015,03/25/2016,07/01/2015,Maxim Integrated Product,San Jose,150,Closure Permanent
@@ -97,8 +100,20 @@ Notice Date,Effective,Received,Company,City,No. Of,Layoff/Closure
 $ pdfblood read warn-report.pdf --find 'Motorola|NetApp'
 <!-- warn-report.pdf, 16 pages -->
 <!-- page 3, lines with matches -->
+<!-- this table seems to go on from page 1, where it begins with: -->
+Fiscal Year
+
+*Publication Note: This bi-weekly report is updated on the 10th and 25th of each month, if these dates fall on a weekend or holiday then the report is published the following working day.
+
+| Notice Date | Effective | Received | Company | City | No. Of | Layoff/Closure |
+| --- | --- | --- | --- | --- | --- | --- |
+<!-- and on this page with: -->
+| 08/03/2015 | 10/05/2015 | 08/04/2015 | Owens-Brockway Glass Container Inc. | Oakland | 202 | Closure Permanent |
 | 08/13/2015 | 10/23/2015 | 08/13/2015 | Motorola Mobility LLC | Sunnyvale | 213 | Layoff Permanent |
 <!-- page 14, lines with matches -->
+<!-- the same table from page 1 seems to go on -->
+<!-- and on this page with: -->
+| 02/19/2016 | 04/19/2016 | 02/22/2016 | Vintage Estates | Yountville | 326 | Layoff Permanent |
 | 03/01/2016 | 04/30/2016 | 03/03/2016 | NetApp, Inc. | Sunnyvale | 376 | Layoff Permanent |
 
 <!-- next: pdfblood read warn-report.pdf --pages 3,14 -->
@@ -176,7 +191,7 @@ Page 1 of 1
 ```
 
 - **CSS for print:** `@page` with page numbers, table heads that come again on each page, flex, grid, columns, your own fonts, SVG, PNG, JPEG, WebP.
-- **Quick, start included:** that invoice in 6 ms (Chromium 68, WeasyPrint 280). A ledger of 9,000 rows, 265 pages, in 0.17 s and 30 MB of memory
+- **Quick, start included:** that invoice in 6 ms (Chromium 68, WeasyPrint 280). A ledger of 9,000 rows, 265 pages, in 0.17 s and 33 MB of memory
   (Chromium 3.5 s and 1.9 GB, WeasyPrint 18 s and 965 MB). [How it was measured](docs/benchmark.md)
 - **For screen readers:** `--pdf-ua` writes headings, lists, tables and the words of pictures into the file, and passes veraPDF's check for PDF/UA-1. A page that
   lacks a title, a language or an `alt` is refused, and told what is missing. We have not tried it with a screen reader.
@@ -419,7 +434,7 @@ pdfimages) the start is counted; for the tools in Python, Java and JavaScript it
 - What the other commands make of a locked file is open, and they say so. Files over 1 GiB are not taken.
 - Forms: no XFA, and scripts are not run.
 - Linux (x86-64, arm64), macOS 15 or later on Apple silicon, Windows 10 or later (x86-64, tested on 10 and 11).
-- It is version 0.7.1, written in a language that is still pre-alpha.
+- It is version 0.8.0, written in a language that is still pre-alpha.
 
 Everything else is in the [reference](docs/reference.md), and what happens with damaged and hostile files in
 [robustness](docs/robustness.md).

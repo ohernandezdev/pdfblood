@@ -69,4 +69,4 @@ pdfblood: error[invalid_pdf]: no readable pages
 - from-oss-fuzz/load/6515565732102144.pdf — page 1 words: oracle PdfminerException
 - from-oss-fuzz/load/6515565732102144.pdf — page 1 tables: oracle PdfminerException
 - from-oss-fuzz/load/6515565732102144.pdf — page 1 tables_text: oracle PdfminerException
-- password-example.pdf — oracle: PdfminerException; ours: exit 5: pdfblood: error[encrypted]: the document needs a password (set PDFBLOOD_PASSWORD)
+- password-example.pdf — oracle: PdfminerException; ours: exit 5: pdfblood: error[encrypted]: the document needs a password: put it into a file for --password-file, or into the environment variable PDFBLOOD_PASSWORD

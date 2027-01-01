@@ -17,7 +17,7 @@ pub enum PartKind {
     Is, Not, Has,
     /// `a` first token, `b` count of tokens.
     Lang,
-    Root, Empty, Link, Checked, Disabled, Enabled, Optional, Required, Vacant,
+    Root, Empty, Link, Checked, Disabled, Enabled, Optional, Required, Vacant, Default, Undecided, ReadOnly, ReadWrite,
     /// True for nothing on paper, such as `:hover`.
     Never,
     /// The element that a `:has()` is about.
@@ -406,9 +406,13 @@ priv fn Selectors.read_pseudo(mut s: Selectors, css: Css, name: Token, r: Span, 
             s.groups.push(Span {})
             return .Some(Part { kind: .Not, a: s.groups.len().to_u32() - 1 })
         }
-        W_VISITED | W_ACTIVE | W_HOVER | W_FOCUS | W_FOCUS_VISIBLE | W_FOCUS_WITHIN | ATTR_TARGET | W_READ_ONLY | W_READ_WRITE => .Never
+        W_VISITED | W_ACTIVE | W_HOVER | W_FOCUS | W_FOCUS_VISIBLE | W_FOCUS_WITHIN | ATTR_TARGET => .Never
+        W_READ_ONLY => .ReadOnly
+        W_READ_WRITE => .ReadWrite
+        W_DEFAULT => .Default
+        W_INDETERMINATE => .Undecided
         W_PLACEHOLDER_SHOWN => .Vacant
-        W_INDETERMINATE | W_DEFAULT | W_VALID | W_INVALID | W_IN_RANGE | W_OUT_OF_RANGE | W_USER_VALID | W_USER_INVALID | W_HOST | W_FULLSCREEN | W_LEFT | W_RIGHT | W_FIRST | W_BLANK => .Never
+        W_VALID | W_INVALID | W_IN_RANGE | W_OUT_OF_RANGE | W_USER_VALID | W_USER_INVALID | W_HOST | W_FULLSCREEN | W_LEFT | W_RIGHT | W_FIRST | W_BLANK => .Never
         _ => return .None
     }
     .Some(Part { kind })
@@ -580,6 +584,16 @@ pub struct Facts {
     counted: Map<u64, u32>
     /// The answers of `:has(...)`, by group and node: many selectors ask for the same ancestors again and again.
     held: Map<u64, bool>
+    /// The option that a `<select>` shows, by the node of that; and the last radio button of each group that is checked. Asked for once.
+    choices: Map<u32, u32>
+    ticked: Map<u64, u32>
+    /// The first button of a form that sends it, by a number for the form.
+    senders: Map<u64, u32>
+    /// The names of the forms, as such numbers.
+    forms: Map<u64, bool>
+    forms_known: bool = false
+    /// What stood first in an element whose content the cascade has put aside: words of ours show what is chosen in a list, and the options are still asked for.
+    emptied: Map<u32, u32>
     /// What an element's place decides counts as fitting: a selector that fails even so fits none of its kin.
     hopeful: bool = false
 }
@@ -600,7 +614,7 @@ priv fn known_name(name: [u8], atoms: Atoms, any_case: bool) -> u32 {
 }
 
 pub fn Facts.of(doc: Doc, counting: bool) -> Facts {
-    let f = Facts { counted: Map.new(), held: Map.new() }
+    let f = Facts { counted: Map.new(), held: Map.new(), choices: Map.new(), ticked: Map.new(), senders: Map.new(), forms: Map.new(), emptied: Map.new() }
     let n = doc.nodes.len()
     f.class_at.reserve(n + 1)
     f.ids.reserve(n)
@@ -805,7 +819,7 @@ priv fn is_empty(doc: Doc, n: u32) -> bool {
     true
 }
 
-priv fn parent_in_page(doc: Doc, n: u32) -> u32 {
+pub fn parent_in_page(doc: Doc, n: u32) -> u32 {
     let at = doc.nodes[n.to_u64()].parent
     while at != 0 && is_ours(doc.nodes[at.to_u64()]) {
         at = doc.nodes[at.to_u64()].parent
@@ -813,7 +827,7 @@ priv fn parent_in_page(doc: Doc, n: u32) -> u32 {
     at
 }
 
-priv fn element_before(doc: Doc, n: u32) -> u32 {
+pub fn element_before(doc: Doc, n: u32) -> u32 {
     let at = doc.nodes[n.to_u64()].prev
     while at != 0 && (doc.nodes[at.to_u64()].kind != .Element || is_ours(doc.nodes[at.to_u64()])) {
         at = doc.nodes[at.to_u64()].prev
@@ -836,6 +850,17 @@ priv fn Facts.simple(mut f: Facts, doc: Doc, css: Css, s: Selectors, p: Part, n:
     let node = doc.nodes[n.to_u64()]
     if f.hopeful && p.kind is .Nth | .Empty | .Has | .Not | .Anchor {
         return true
+    }
+    if f.hopeful && p.kind == .Checked {
+        // which option is shown is decided by those around it
+        return node.tag == TAG_OPTION || node.tag == TAG_INPUT
+    }
+    if f.hopeful && p.kind is .Default | .Undecided | .ReadOnly | .ReadWrite {
+        return true
+    }
+    if f.hopeful && p.kind is .Disabled | .Enabled {
+        // one in the first legend of a fieldset is not disabled with it
+        return is_control(node.tag)
     }
     match p.kind {
         .Tag => if node.space == .Html { node.tag == p.a } else { node.tag == p.b }
@@ -884,17 +909,197 @@ priv fn Facts.simple(mut f: Facts, doc: Doc, css: Css, s: Selectors, p: Part, n:
         }
         .Lang => language_fits(doc, css, p, n)
         .Root => node.parent == 0
-        .Empty => is_empty(doc, n)
+        .Empty => !f.emptied.contains(n) && is_empty(doc, n)
         .Link => (node.tag == TAG_A || node.tag == TAG_AREA) && (doc.has_attr(n, ATTR_HREF) || node.space == .Svg && doc.has_attr(n, ATTR_XLINK_HREF))
-        .Checked => doc.has_attr(n, ATTR_CHECKED) || node.tag == TAG_OPTION && doc.has_attr(n, ATTR_SELECTED)
-        .Disabled => is_control(node.tag) && doc.has_attr(n, ATTR_DISABLED)
-        .Enabled => is_control(node.tag) && !doc.has_attr(n, ATTR_DISABLED)
-        .Required => (node.tag == TAG_INPUT || node.tag == TAG_SELECT || node.tag == TAG_TEXTAREA) && doc.has_attr(n, ATTR_REQUIRED)
+        .Checked => f.is_checked(doc, n)
+        .Disabled => node.space == .Html && is_control(node.tag) && is_off(doc, n)
+        .Enabled => node.space == .Html && is_control(node.tag) && !is_off(doc, n)
+        .Required => is_required(doc, n)
+        .Default => f.is_default(doc, n)
+        .Undecided => f.is_undecided(doc, n)
+        .ReadWrite => can_be_written(doc, n)
+        .ReadOnly => node.space == .Html && !can_be_written(doc, n)
         .Vacant => is_vacant(doc, n)
-        .Optional => (node.tag == TAG_INPUT || node.tag == TAG_SELECT || node.tag == TAG_TEXTAREA) && !doc.has_attr(n, ATTR_REQUIRED)
+        .Optional => node.space == .Html && (node.tag == TAG_INPUT || node.tag == TAG_SELECT || node.tag == TAG_TEXTAREA || node.tag == TAG_BUTTON) && !is_required(doc, n)
         .Anchor => n == anchor
         _ => false
     }
+}
+
+/// Whether an option is chosen, or a box ticked. Of radio buttons with one name in one form only the last that says so is.
+pub fn Facts.is_checked(mut f: Facts, doc: Doc, n: u32) -> bool {
+    let node = doc.nodes[n.to_u64()]
+    if node.space != .Html {
+        return false
+    }
+    if node.tag == TAG_OPTION {
+        let list = select_of(doc, n)
+        if list == 0 || doc.has_attr(list, ATTR_MULTIPLE) {
+            return doc.has_attr(n, ATTR_SELECTED)
+        }
+        let known = f.choices.lookup(list) ?? 0xffffffff
+        if known == 0xffffffff {
+            known = chosen_option(doc, list)
+            f.choices.insert(list, known)
+        }
+        return known == n
+    }
+    if node.tag != TAG_INPUT || !doc.has_attr(n, ATTR_CHECKED) {
+        return false
+    }
+    let field = field_of(doc, n)
+    if field != .Radio || doc.attr(n, ATTR_NAME).len() == 0 {
+        return field is .Check | .Radio
+    }
+    f.look_at_forms(doc)
+    (f.ticked.lookup(radio_group(doc, n)) ?? 0) == n
+}
+
+/// Goes once through the fields of the page.
+priv fn Facts.look_at_forms(mut f: Facts, doc: Doc) {
+    if f.forms_known {
+        return
+    }
+    f.forms_known = true
+    for i in 1..doc.nodes.len() {
+        let node = doc.nodes[i]
+        let n = i.to_u32()
+        if node.kind != .Element || node.space != .Html || node.tag != TAG_INPUT && node.tag != TAG_BUTTON && node.tag != TAG_FORM {
+            continue
+        }
+        if node.tag == TAG_FORM {
+            f.forms.insert(form_number(doc, n), true)
+            continue
+        }
+        if doc.has_attr(n, ATTR_CHECKED) && field_of(doc, n) == .Radio {
+            f.ticked.insert(radio_group(doc, n), n)
+        } else if sends_form(doc, n) {
+            let form = form_of(doc, n)
+            if form != 0 && !f.senders.contains(form) {
+                f.senders.insert(form, n)
+            }
+        }
+    }
+}
+
+/// A number for the name of a radio button and its form.
+priv fn radio_group(doc: Doc, n: u32) -> u64 {
+    std.hash.xxh64(doc.attr(n, ATTR_NAME), std.hash.mix64(form_of(doc, n)))
+}
+
+/// A number for what a field belongs to: the form that it names, or the one around it. 0 for none.
+priv fn form_of(doc: Doc, n: u32) -> u64 {
+    if doc.has_attr(n, TAG_FORM) {
+        return std.hash.xxh64(doc.attr(n, TAG_FORM), 1) | 1
+    }
+    let at = parent_in_page(doc, n)
+    while at != 0 && doc.nodes[at.to_u64()].tag != TAG_FORM {
+        at = parent_in_page(doc, at)
+    }
+    if at == 0 { 0 } else { form_number(doc, at) }
+}
+
+priv fn form_number(doc: Doc, form: u32) -> u64 {
+    let id = doc.attr(form, ATTR_ID)
+    if id.len() > 0 { std.hash.xxh64(id, 1) | 1 } else { form.to_u64() << 1 }
+}
+
+/// Whether a button sends its form: every `<button>` does that says nothing else.
+priv fn sends_form(doc: Doc, n: u32) -> bool {
+    let kind = doc.attr(n, ATTR_TYPE)
+    if doc.nodes[n.to_u64()].tag == TAG_BUTTON {
+        !same_letters(kind, "button") && !same_letters(kind, "reset")
+    } else {
+        same_letters(kind, "submit") || same_letters(kind, "image")
+    }
+}
+
+/// `:default`: what a form begins with, and the first button that sends it.
+priv fn Facts.is_default(mut f: Facts, doc: Doc, n: u32) -> bool {
+    let node = doc.nodes[n.to_u64()]
+    if node.space != .Html {
+        return false
+    }
+    if node.tag == TAG_OPTION {
+        return doc.has_attr(n, ATTR_SELECTED)
+    }
+    if node.tag != TAG_INPUT && node.tag != TAG_BUTTON {
+        return false
+    }
+    if field_of(doc, n) is .Check | .Radio {
+        return doc.has_attr(n, ATTR_CHECKED)
+    }
+    let form = if sends_form(doc, n) { form_of(doc, n) } else { 0 }
+    if form == 0 {
+        return false
+    }
+    f.look_at_forms(doc)
+    f.forms.contains(form) && (f.senders.lookup(form) ?? 0) == n
+}
+
+/// `:indeterminate`: a bar without a value, and a radio button of a group in which none is chosen.
+priv fn Facts.is_undecided(mut f: Facts, doc: Doc, n: u32) -> bool {
+    let node = doc.nodes[n.to_u64()]
+    if node.space != .Html {
+        return false
+    }
+    if node.tag == TAG_PROGRESS {
+        return !doc.has_attr(n, ATTR_VALUE)
+    }
+    if node.tag != TAG_INPUT || field_of(doc, n) != .Radio {
+        return false
+    }
+    if doc.attr(n, ATTR_NAME).len() == 0 {
+        return !doc.has_attr(n, ATTR_CHECKED)
+    }
+    f.look_at_forms(doc)
+    !f.ticked.contains(radio_group(doc, n))
+}
+
+/// Whether a field has to be filled in. For a button, a slider, a colour and a hidden field `required` means nothing.
+priv fn is_required(doc: Doc, n: u32) -> bool {
+    let node = doc.nodes[n.to_u64()]
+    if node.space != .Html || !doc.has_attr(n, ATTR_REQUIRED) {
+        return false
+    }
+    let kind = doc.attr(n, ATTR_TYPE)
+    match node.tag {
+        TAG_SELECT | TAG_TEXTAREA => true
+        TAG_INPUT => !(field_of(doc, n) is .Push | .Range | .Color) && !same_letters(kind, "hidden") && !same_letters(kind, "image")
+        _ => false
+    }
+}
+
+/// Whether an element has an attribute that no rule of ours names.
+priv fn has_attr_named(doc: Doc, n: u32, name: str) -> bool {
+    let atom = doc.atoms.find(name)
+    atom != 0 && doc.has_attr(n, atom)
+}
+
+/// `:read-write`: a field for text that is not locked, and what is `contenteditable`.
+priv fn can_be_written(doc: Doc, n: u32) -> bool {
+    let node = doc.nodes[n.to_u64()]
+    if node.space != .Html {
+        return false
+    }
+    if node.tag == TAG_INPUT || node.tag == TAG_TEXTAREA {
+        return field_of(doc, n) is .Text | .Date | .Area && !has_attr_named(doc, n, "readonly") && !is_off(doc, n)
+    }
+    let editable = doc.atoms.find("contenteditable")
+    let at = if editable == 0 { 0 } else { n }
+    while at != 0 {
+        if doc.has_attr(at, editable) {
+            let says = doc.attr(at, editable)
+            if says.len() == 0 || same_letters(says, "true") || same_letters(says, "plaintext-only") {
+                return true
+            }
+            if same_letters(says, "false") {
+                return false
+            }
+        }
+        at = parent_in_page(doc, at)
+    }
+    false
 }
 
 /// The place of an element among the siblings that fit the list of an `:nth-child(... of ...)`.
@@ -928,6 +1133,23 @@ priv fn is_control(tag: u32) -> bool {
     }
 }
 
+/// The first node in an element as the page has it.
+priv fn Facts.first_in(f: Facts, doc: Doc, n: u32) -> u32 {
+    f.emptied.lookup(n) ?? doc.nodes[n.to_u64()].first
+}
+
+/// Notes that the content of `n` is about to be put aside.
+pub fn Facts.put_aside(mut f: Facts, doc: Doc, n: u32) {
+    let node = doc.nodes[n.to_u64()]
+    if node.first == 0 || f.emptied.contains(n) {
+        return
+    }
+    if node.tag == TAG_SELECT && !f.choices.contains(n) {
+        f.choices.insert(n, chosen_option(doc, n))
+    }
+    f.emptied.insert(n, node.first)
+}
+
 /// Whether some element that lies below or behind `n` fits one of the relative selectors.
 priv fn Facts.has(mut f: Facts, doc: Doc, css: Css, s: Selectors, group: u32, n: u32) -> bool {
     let g = s.groups[group.to_u64()]
@@ -937,7 +1159,7 @@ priv fn Facts.has(mut f: Facts, doc: Doc, css: Css, s: Selectors, group: u32, n:
         let join = s.parts[sel.last.to_u64() - 2].kind
         let beside = join == .Next || join == .Later
         let root = if beside { doc.nodes[n.to_u64()].parent } else { n }
-        let at = if beside { doc.nodes[n.to_u64()].next } else { doc.nodes[n.to_u64()].first }
+        let at = if beside { doc.nodes[n.to_u64()].next } else { f.first_in(doc, n) }
         while at != 0 && at != root {
             let node = doc.nodes[at.to_u64()]
             let ours = is_ours(node)
@@ -947,7 +1169,8 @@ priv fn Facts.has(mut f: Facts, doc: Doc, css: Css, s: Selectors, group: u32, n:
             if f.budget == 0 {
                 return false
             }
-            at = if node.first != 0 && (!ours || holds_page(node)) { node.first } else { doc.after(at, root) }
+            let inside = f.first_in(doc, at)
+            at = if inside != 0 && (!ours || holds_page(node)) { inside } else { doc.after(at, root) }
         }
     }
     false

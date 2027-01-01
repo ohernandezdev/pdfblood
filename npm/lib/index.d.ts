@@ -30,6 +30,8 @@ export interface OpenOptions extends RunOptions {
   pages?: Iterable<number> | undefined
   /** `'pdfplumber'` gives what pdfplumber gives; or names of rules, with commas. */
   compat?: string | undefined
+  /** How many threads may read text and Markdown of a long file, from 1 to 256; never more than 3 do. `jobs: 1` takes the least memory. */
+  jobs?: number | undefined
   /** Gives the bytes away instead of having them copied, which saves the memory of a copy: the `ArrayBuffer` of the caller is empty afterwards. A
    * part of a buffer is copied all the same. */
   transfer?: boolean | undefined

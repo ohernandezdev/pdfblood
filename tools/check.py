@@ -70,6 +70,7 @@ STEPS = [
     Step("after", "scripts/after_release.py --check", EVERY, 1, needs=""),
     Step("publish", "tools/publish_test.py", EVERY, 6, needs=""),
     Step("render", "benchmark/render.py --check", EVERY, 1, needs=""),
+    Step("musl", "tools/musl_test.py", EVERY, 5, 2, needs=""),
     # the compiler
     Step("build", "scripts/built.py pdfblood blood build -o pdfblood", CODE, 20, 5, 2.5, "", "blood"),
     Step("types", "blood check", CODE, 5, 2, 1, "build", "blood"),
@@ -83,6 +84,7 @@ STEPS = [
     Step("calls", "env PDFBLOOD_CALLS=1 python3 -I tools/cases.py", "calls redact pii", 2, 2, needs="build probes"),
     Step("completions", "tools/completions_test.py", CODE, 4),
     Step("readme", "tools/readme_test.py", CODE + " readme", 2),
+    Step("skill", "tools/skill_test.py", CODE + " skill", 3),
     Step("cli", "tools/cli_test.py", "cli reading", 20, 4, 2),
     Step("marks", "tools/marks_test.py", "cli reading", 15, 1.5),
     Step("read", "tools/read_test.py", "reading", 2),
@@ -167,6 +169,7 @@ SOURCES = [
     # started by hand
     ("src/pii_dump.blood src/layout_html_probe.blood src/type_probe.blood src/string_order.blood", CODE),
     ("src/help_table.blood src/completions.blood", "cli"),
+    ("src/hints.blood", "cli html forms redact edit lock compress"),
     ("pdfdata/src/licences.blood", "cli"),
     # reading any file uses these, whatever their names say
     ("src/redact_proof.blood src/redact_map.blood src/redact_hidden.blood src/redact_picture.blood src/redact_cff.blood src/redact_grid.blood", "redact *"),
@@ -204,19 +207,21 @@ SOURCES = [
     ("npm/*", "node wasm"),
     ("docs/node.md", "node readme"),
     ("README.md benchmark/*", "readme"),
-    ("docs/* site/* skills/* packaging/* reports/* .github/* third_party/* flake.* *.md LICENSE .gitignore .gitattributes blood-resource.json", EVERY),
+    ("skills/* .claude-plugin/*", "skill"),
+    ("docs/* site/* packaging/* reports/* .github/* third_party/* flake.* *.md LICENSE .gitignore .gitattributes blood-resource.json", EVERY),
     ("scripts/check_python.sh", "python"),
     ("scripts/check_node.sh scripts/node_tools.sh", "node wasm"),
     ("scripts/check_wasm.sh scripts/wasm.sh scripts/wasm_files.py", "wasm"),
-    ("scripts/gen_*.py scripts/word_table.py scripts/package*.* scripts/publish.sh scripts/trusted.sh scripts/install.* scripts/after_release.py scripts/bench.sh scripts/windows.sh scripts/site.sh scripts/musl-cache.c scripts/test.sh", EVERY),
+    ("scripts/gen_*.py scripts/word_table.py scripts/package*.* scripts/publish.sh scripts/trusted.sh scripts/install.* scripts/after_release.py scripts/bench.sh scripts/windows.sh scripts/site.sh scripts/musl-*.c scripts/test.sh", EVERY),
     ("tests/html/* tests/html_layout/* tests/paint/* tests/fonts/*", "html"),
     ("tests/locked/*", "lock"),
     ("tests/pictures/*", "images forms compress"),
     ("tests/cmaps.txt", "fonts"),
     ("tests/cases/*", "reading edit pii redact"),
+    ("tests/musl/*", EVERY),
 ]
 # These start what the others do, so that they use all of it.
-STARTERS = {"src/main.blood", "src/calls.blood", "src/wasm.blood", "src/cli.blood", "src/run.blood", "src/pipeline.blood", "src/edit.blood", "src/edit_run.blood", "src/help_table.blood", "src/completions.blood"}
+STARTERS = {"src/main.blood", "src/calls.blood", "src/wasm.blood", "src/cli.blood", "src/run.blood", "src/apart.blood", "src/pipeline.blood", "src/edit.blood", "src/edit_run.blood", "src/help_table.blood", "src/completions.blood", "src/hints.blood"}
 # Tests that are started by hand: no step has them.
 BY_HAND = "cjk_test encoding_test extract_test image_test jpeg_test paint_test shape_test style_test subset_test type_test vary_test webp_test windows_test woff_test".split()
 # Which commands the bombs try for an area; for everything, all.
@@ -369,6 +374,10 @@ def look() -> int:
                 if own not in areas_of(files[0]).split():
                     lacks.setdefault((file, files[0], own), []).append(name)
     wrong = [f"{user} uses {', '.join(names[:4])} of {file}, whose row lacks {own}" for (user, file, own), names in lacks.items()]
+    # the compiler lets nobody else set the number of a limit, but does let the whole package read it
+    caps = "|".join(re.findall(r"^    (\w+): Cap$", sources["src/limits.blood"], re.M))
+    wrong += [f"{file} compares with a limit itself: {m[0]}; Cap.fits remembers that it was met" for file, text in sources.items() if file != "src/limits.blood" for m in re.finditer(rf"\b(?:{caps}|most)\.most\b", text)]
+    wrong += [f"{file} asks what is left of a limit: {m[0]}); only those that say when it was too little may" for file, text in sources.items() if file not in ("src/limits.blood", "src/document.blood", "src/pictures.blood") for m in re.finditer(rf"\b(?:limits\.(?:{caps})|most)\.left\(", text)]
     names = [s.name for s in STEPS]
     wrong += [f"two steps {n}" for n in {n for n in names if names.count(n) > 1}]
     wrong += [f"{s.name} is left out for {n}, which is no step" for s in STEPS for n in s.unless.split() if n not in names]

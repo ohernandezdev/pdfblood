@@ -42,6 +42,8 @@ const T_NOWRAP: u32 = 16
 const T_COLLAPSE: u32 = 17
 const T_PRESERVE: u32 = 18
 const T_SANS: u32 = 19
+const T_MATCH_SOURCE: u32 = 20
+const T_ADD: u32 = 21
 
 pub fn Css.new() -> Css {
     // the text of the only name among them that is looked at as text
@@ -54,7 +56,7 @@ pub fn Css.new() -> Css {
         c.tokens.push(Token { kind: .Ident, word })
     }
     c.tokens.push(Token { kind: .Comma })
-    for word in [W_REPEAT, W_PADDING_BOX, W_BORDER_BOX, W_SCROLL, W_NORMAL, W_STRETCH, W_ROW, W_WRAP, W_NOWRAP, W_COLLAPSE, W_PRESERVE, FAMILY_SANS_SERIF] {
+    for word in [W_REPEAT, W_PADDING_BOX, W_BORDER_BOX, W_SCROLL, W_NORMAL, W_STRETCH, W_ROW, W_WRAP, W_NOWRAP, W_COLLAPSE, W_PRESERVE, FAMILY_SANS_SERIF, W_MATCH_SOURCE, W_ADD] {
         c.tokens.push(Token { kind: .Ident, word, from: 0, len: if word == FAMILY_SANS_SERIF { 10 } else { 0 } })
     }
     c
@@ -107,7 +109,7 @@ priv fn plain_property(css: Css, t: Token, mut atoms: Atoms, mut silent: bool) -
 }
 
 priv fn is_property(word: u32) -> bool {
-    word >= W_DISPLAY && word <= W_SIZE_ADJUST || word == TAG_SVG_MARKER || word == ATTR_COLOR || word == ATTR_CONTENT || word == ATTR_FILL || word == ATTR_STROKE || word == ATTR_WIDTH || word == ATTR_HEIGHT || word == ATTR_BORDER || word == ATTR_DIR || word == TAG_FONT || word == ATTR_CLEAR || word == ATTR_TRANSFORM || word == ATTR_ROTATE || word == TAG_MASK || word == W_CLIP_PATH || word == ATTR_BACKGROUND || word is ATTR_X | ATTR_Y | ATTR_CX | ATTR_CY | ATTR_R | ATTR_RX | ATTR_RY || word >= HARMLESS_FIRST && word <= HARMLESS_LAST
+    word >= W_DISPLAY && word <= W_SIZE_ADJUST || word == TAG_SVG_MARKER || word == ATTR_COLOR || word == W_CONTAIN || word == ATTR_CONTENT || word == ATTR_FILL || word == ATTR_STROKE || word == ATTR_WIDTH || word == ATTR_HEIGHT || word == ATTR_BORDER || word == ATTR_DIR || word == TAG_FONT || word == ATTR_CLEAR || word == ATTR_TRANSFORM || word == ATTR_ROTATE || word == TAG_MASK || word == W_CLIP_PATH || word == ATTR_BACKGROUND || word is ATTR_X | ATTR_Y | ATTR_CX | ATTR_CY | ATTR_R | ATTR_RX | ATTR_RY || word >= HARMLESS_FIRST && word <= HARMLESS_LAST
 }
 
 /// The longhands of a shorthand; empty for a property that is none.
@@ -148,6 +150,8 @@ pub fn longhands(prop: u32) -> Vec<u32> {
         W_OVERFLOW => [W_OVERFLOW_X, W_OVERFLOW_Y]
         ATTR_BACKGROUND => [W_BACKGROUND_COLOR, W_BACKGROUND_IMAGE, W_BACKGROUND_POSITION_X, W_BACKGROUND_POSITION_Y, W_BACKGROUND_SIZE, W_BACKGROUND_REPEAT, W_BACKGROUND_ORIGIN, W_BACKGROUND_CLIP, W_BACKGROUND_ATTACHMENT]
         W_BACKGROUND_POSITION => [W_BACKGROUND_POSITION_X, W_BACKGROUND_POSITION_Y]
+        W_MASK => [W_MASK_IMAGE, W_MASK_POSITION_X, W_MASK_POSITION_Y, W_MASK_SIZE, W_MASK_REPEAT, W_MASK_ORIGIN, W_MASK_CLIP, W_MASK_MODE, W_MASK_COMPOSITE]
+        W_MASK_POSITION => [W_MASK_POSITION_X, W_MASK_POSITION_Y]
         TAG_FONT => [W_FONT_STYLE, W_FONT_WEIGHT, W_FONT_STRETCH, W_FONT_VARIANT_CAPS, W_FONT_VARIANT_NUMERIC, W_FONT_VARIANT_LIGATURES, W_FONT_FEATURE_SETTINGS, W_FONT_KERNING, W_FONT_FAMILY, W_FONT_SIZE, W_LINE_HEIGHT]
         W_FONT_VARIANT => [W_FONT_VARIANT_CAPS, W_FONT_VARIANT_NUMERIC, W_FONT_VARIANT_LIGATURES]
         W_LIST_STYLE => [W_LIST_STYLE_TYPE, W_LIST_STYLE_POSITION, W_LIST_STYLE_IMAGE]
@@ -212,7 +216,7 @@ pub fn Declarer.read(mut d: Declarer, mut css: Css, at: u32, range: Span, import
     }
     let silent = false
     let prop = plain_property(css, name, mut atoms, mut silent)
-    if silent || prop >= HARMLESS_FIRST && prop <= HARMLESS_LAST || prop == W_CONTAIN {
+    if silent || prop >= HARMLESS_FIRST && prop <= HARMLESS_LAST && prop != W_WILL_CHANGE {
         return
     }
     if !is_property(prop) {
@@ -283,6 +287,7 @@ priv fn Declarer.put(mut d: Declarer, css: Css, prop: u32, value: Span, mut atom
     d.spare.shadows.clear()
     d.spare.stops.clear()
     d.spare.transforms.clear()
+    d.spare.filters.clear()
     d.spare.features.clear()
     d.spare.dashes.clear()
     d.spare.tracks.clear()
@@ -445,7 +450,8 @@ priv fn Declarer.split(mut d: Declarer, mut css: Css, prop: u32, value: Span, mu
             .Good
         }
         ATTR_BACKGROUND => d.split_background(mut css, value, mut atoms, mut out)
-        W_BACKGROUND_POSITION => {
+        W_MASK => d.split_mask(mut css, value, mut atoms, mut out)
+        W_BACKGROUND_POSITION | W_MASK_POSITION => {
             let x: Vec<Span> = []
             let y: Vec<Span> = []
             let i = value.from
@@ -888,6 +894,79 @@ priv fn Declarer.split_background(mut d: Declarer, mut css: Css, value: Span, mu
     let names: [u32; 8] = [W_BACKGROUND_IMAGE, W_BACKGROUND_POSITION_X, W_BACKGROUND_POSITION_Y, W_BACKGROUND_SIZE, W_BACKGROUND_REPEAT, W_BACKGROUND_ORIGIN, W_BACKGROUND_CLIP, W_BACKGROUND_ATTACHMENT]
     for k in 0u64..8 {
         let v = d.put(css, names[k], css.joined(lists[k]), mut atoms, mut out)
+        if v != .Good {
+            return v
+        }
+    }
+    .Good
+}
+
+/// `mask` has the parts of a background without its colour, how a picture lets through, and how the layers meet.
+priv fn Declarer.split_mask(mut d: Declarer, mut css: Css, value: Span, mut atoms: Atoms, mut out: Vec<Decl>) -> Verdict {
+    let lists: [Vec<Span>; 9] = [[], [], [], [], [], [], [], [], []]
+    let i = value.from
+    while true {
+        let end = list_end(css, i, value.to)
+        let given: [Span; 9] = [Span {}, Span {}, Span {}, Span {}, Span {}, Span {}, Span {}, Span {}, Span {}]
+        let place = Span {}
+        let sized = false
+        for t in terms(css, Span { from: i, to: end }) {
+            let k = css.token(t.from)
+            let word: u32 = if k.kind == .Ident { k.word } else { 0 }
+            if is_sign(css, t, '/') {
+                if place.len() == 0 || sized {
+                    return .Bad
+                }
+                sized = true
+            } else if sized && (is_amount(k) || word == W_AUTO || word == W_COVER || word == W_CONTAIN) {
+                given[LIST_SIZE] = Span { from: if given[LIST_SIZE].len() == 0 { t.from } else { given[LIST_SIZE].from }, to: t.to }
+            } else if !sized && (is_amount(k) || position_word(css, t) != 0) {
+                place = Span { from: if place.len() == 0 { t.from } else { place.from }, to: t.to }
+            } else if word is W_REPEAT | W_REPEAT_X | W_REPEAT_Y | W_NO_REPEAT | W_SPACE | W_ROUND {
+                given[LIST_REPEAT] = Span { from: if given[LIST_REPEAT].len() == 0 { t.from } else { given[LIST_REPEAT].from }, to: t.to }
+            } else {
+                let list: u64 = if is_mask_box(word) {
+                    // one is for both, and of two the first is where the picture is placed
+                    if given[LIST_ORIGIN].len() == 0 && word != W_NO_CLIP {
+                        given[LIST_ORIGIN] = t
+                        if given[LIST_CLIP].len() == 0 { LIST_CLIP } else { LIST_ORIGIN }
+                    } else {
+                        LIST_CLIP
+                    }
+                } else if mask_mode(css, k) is .Some(_) {
+                    LIST_MODE
+                } else if mask_way(word) is .Some(_) {
+                    LIST_WAY
+                } else if given[LIST_IMAGE].len() == 0 && (word == W_NONE || k.kind == .Url || k.kind == .Function && (k.word == W_URL || is_gradient(k.word))) {
+                    LIST_IMAGE
+                } else {
+                    return .Bad
+                }
+                given[list] = t
+            }
+        }
+        if place.len() > 0 {
+            let x = Span {}
+            let y = Span {}
+            if !split_position(css, place, mut x, mut y) {
+                return .Bad
+            }
+            given[LIST_X] = x
+            given[LIST_Y] = y
+        }
+        let usual: [u32; 9] = [T_NONE, T_ZERO_PERCENT, T_ZERO_PERCENT, T_AUTO, T_REPEAT, T_BORDER_BOX, T_BORDER_BOX, T_MATCH_SOURCE, T_ADD]
+        for k in 0u64..9 {
+            lists[k].push(if given[k].len() == 0 { one(usual[k]) } else { given[k] })
+        }
+        if end >= value.to {
+            break
+        }
+        i = end + 1
+    }
+    // they stand in the order of the lists
+    let parts = longhands(W_MASK)
+    for k in 0u64..9 {
+        let v = d.put(css, parts[k], css.joined(lists[k]), mut atoms, mut out)
         if v != .Good {
             return v
         }

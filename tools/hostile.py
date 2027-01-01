@@ -76,7 +76,7 @@ SAY_COMMANDS = [["text"], ["words", "--json"], ["markdown"], ["inspect"], ["read
 
 # Seconds that the slowest bombs take with all commands, one run after the other, so that shares end together; the others take one or two.
 # Only the times come from here: a bomb that is not named has its place all the same.
-SLOW = {"layers-that-share-a-list": 55, "covers-on-covers": 50, "covers-in-nested-clips": 47, "crowded-pages": 37, "fonts-share-long-text": 21, "crowded-curves": 13, "inline-ends-jpeg": 12, "inline-ends-hex": 10, "shared-content-pages": 10, "simple-fonts-shared-tounicode": 9, "fonts-share-tounicode": 9, "crowded-figures": 9, "inline-ends-runs": 9, "pages-share-many-chars": 9, "many-pages-one-object": 8, "bold-and-links-by-turns": 7, "long-font-names": 7, "covers-of-many-corners": 7, "one-string-of-long-texts": 6, "fonts-share-font-program": 5, "resource-lookups": 5}
+SLOW = {"layers-that-share-a-list": 55, "covers-on-covers": 50, "covers-in-nested-clips": 47, "gives-up-late": 30, "crowded-pages": 20, "fonts-share-long-text": 21, "crowded-curves": 13, "inline-ends-jpeg": 12, "inline-ends-hex": 10, "shared-content-pages": 10, "simple-fonts-shared-tounicode": 9, "fonts-share-tounicode": 9, "crowded-figures": 9, "inline-ends-runs": 9, "pages-share-many-chars": 9, "many-pages-one-object": 8, "bold-and-links-by-turns": 7, "long-font-names": 7, "covers-of-many-corners": 7, "one-string-of-long-texts": 6, "fonts-share-font-program": 5, "resource-lookups": 5}
 # And all of them at once, which comes with the last share and has no other run beside it.
 AT_ONCE = 45
 
@@ -306,6 +306,16 @@ def repeated_work() -> dict[str, bytes]:
     out["crowded-pages"] = pages_with(200, plain, [stream(words([(rng.uniform(0, 600), rng.uniform(0, 790)) for _ in range(60_000)], 9)), helvetica])
     # the pages sampled for Markdown are held until they are written
     out["crowded-curves"] = pages_with(30, plain, [stream(b"".join(b"%d %d m %d %d %d %d %d %d c f " % (i % 600, i * 7 % 790, i % 50, i % 60, i % 70, i % 80, i % 90, i % 99) for i in range(300_000))), helvetica])
+    # pages as full as one of several threads may read, nearly as many as are put in order, and a last one for which they give up: all is read twice
+    full = stream(words([(rng.uniform(0, 600), rng.uniform(0, 790)) for _ in range(13_300)], 9))
+    late = [b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents %d 0 R /Resources << /Font << /F1 4 0 R >> >> >>" % n for n in [3] * 210 + [5]]
+    out["gives-up-late"] = pdf([catalog, b"<< /Type /Pages /Count 211 /Kids [%s] >>" % b" ".join(b"%d 0 R" % (6 + i) for i in range(211)), full, helvetica, stream(words([(i % 600, i * 7 % 790) for i in range(30_000)], 2)), *late])
+    # each page has a font of its own with a map of characters that fills what may be held of a file: read beside each other they are too much
+    maps = [stream(b"begincmap 1 begincodespacerange <0000> <ffff> endcodespacerange\n4000000 beginbfchar\n" + b"<0041> <0041>\n" * 4_500_000 + b"endbfchar endcmap %% %d" % i) for i in range(9)]
+    fonts = [b"<< /Type /Font /Subtype /Type0 /BaseFont /A%d /Encoding /Identity-H /ToUnicode %d 0 R /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /A%d /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>] >>" % (i, 3 + i, i) for i in range(9)]
+    full = [stream(b" " * 24_000_000 + b"BT /F1 12 Tf 50 700 Td <0041> Tj ET %% %d" % i) for i in range(9)]
+    pages = [b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 %d 0 R >> >> /Contents %d 0 R >>" % (12 + i, 21 + i) for i in range(9)]
+    out["pages-that-hold-much"] = pdf([catalog, b"<< /Type /Pages /Count 9 /Kids [%s] >>" % b" ".join(b"%d 0 R" % (30 + i) for i in range(9)), *maps, *fonts, *full, *pages])
     cut = zlib.compress(b" " * 50_000_000, 9)[:-20]
     out["pages-share-damaged-content"] = pages_with(2000, b"<< /Type /Page /Contents 3 0 R >>", [b"<< /Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream" % (len(cut), cut)])
     rows = stream(b"\0" * 10, b" /DecodeParms << /Predictor 12 /Columns 16000000 /Colors 4 >>")

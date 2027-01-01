@@ -120,6 +120,8 @@ module.exports = (runs) => {
 
     /** @param {string[]} command */
     async start (command) {
+      // only these read the pages of one file with several threads
+      const jobs = this.options.jobs === undefined || !['text', 'markdown'].includes(command[0] ?? '') ? [] : ['--jobs', String(this.options.jobs)]
       this.check()
       const release = await take(this.options.signal, this.owner)
       try {
@@ -128,7 +130,7 @@ module.exports = (runs) => {
         release()
         throw error
       }
-      return new Run([...command, ...this.args, '--', this.source.path ?? '-'], {
+      return new Run([...command, ...jobs, ...this.args, '--', this.source.path ?? '-'], {
         input: this.source.data, password: this.options.password, most: this.options.maxMemory, release, owner: this.owner, among: this.live
       })
     }
@@ -543,6 +545,8 @@ module.exports = (runs) => {
   async function open (source, options = {}) {
     options = { ...options }
     options.signal?.throwIfAborted()
+    const { jobs } = options
+    if (jobs !== undefined && !(Number.isInteger(jobs) && jobs >= 1 && jobs <= 256)) throw new UsageError('jobs takes a whole number from 1 to 256', 'usage')
     // A copy, for these bytes are read again with every run of the program, and the caller may have other plans for the memory: as soon as
     // the call returns, so nothing may wait before this
     const view = viewOf(source)

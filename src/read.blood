@@ -11,6 +11,9 @@ namespace pdfblood
 /// tokens. The limit counts bytes because tokens follow them more closely than characters in scripts
 /// other than Latin.
 pub const DEFAULT_READ_BYTES: u64 = 25000
+/// Claude Code takes any status but 0 for a failure, and then keeps the first and the last 5,000 characters of what a command
+/// printed, standard error counted in: more than that would lose its middle just where something is missing already.
+const FAILED_READ_BYTES: u64 = 10000
 /// Room for the notes and some text.
 pub const LEAST_READ_BYTES: u64 = 1000
 /// What is held in memory when no limit is asked for; the rest gets a command, as with a limit.
@@ -26,6 +29,8 @@ const MAX_OUTLINE_ENTRIES: u64 = 50000
 const PAGE_LIST_BYTES: u64 = 200
 /// A match is shown with this much of its line on each side.
 const AROUND_MATCH: u64 = 120
+/// The head of a table over its rows with matches is cut here, and a row up to this size is shown whole.
+const TABLE_HEAD_BYTES: u64 = 600
 /// Words compared one by one when no phrase is found: enough for a sentence, and it bounds the work.
 const MAX_SEARCH_WORDS: u64 = 20
 
@@ -59,6 +64,45 @@ priv struct ReadPage {
     changes: Changes = Changes {}
 }
 
+/// How a table begins that goes on over pages: the lines above it and the rows of its head, as they are printed.
+priv struct TableHead {
+    page: u64
+    row: Vec<u8>
+    columns: u64 = 0
+}
+
+/// The top of a table: where it starts, where the line under its first row ends, and where its head ends.
+@derive(Copy)
+priv struct TableTop {
+    from: u64
+    second: u64
+    end: u64
+    sort: u8
+    columns: u64
+}
+
+/// Rows of words over rows with amounts are a head. A first row with amounts like those under it is data. Of a table of words
+/// nobody can tell from its rows.
+const TOP_HEAD: u8 = 0
+const TOP_DATA: u8 = 1
+const TOP_WORDS: u8 = 2
+/// So many rows can a head have.
+const MOST_TOP_ROWS: u64 = 3
+/// The lines right above a table, which can hold its unit, and how much of each.
+const LINES_OVER_TABLE: u64 = 2
+const LINE_OVER_BYTES: u64 = 200
+
+/// How far back the first page of a table is looked for.
+const MOST_PAGES_BACK: u64 = 200
+
+/// What a search has learned about tables over several pages.
+priv struct Trail {
+    /// By page: 0 not asked yet, 1 its first table goes on from the last one of several on the page before, 2 from the only one
+    /// there, 3 it does not go on.
+    seen: Vec<u8>
+    heads: Vec<TableHead> = []
+}
+
 /// The run so far: what holds for the whole file.
 priv struct ReadRun {
     /// The file as every shell takes it, or none when its name cannot be written safely.
@@ -70,6 +114,8 @@ priv struct ReadRun {
     count: u64 = 0
     ocr: Vec<u64> = []
     broken: Vec<u64> = []
+    /// How many pages have pictures, or fonts without letters, and no text at all.
+    blind: u64 = 0
     /// Pages of nothing but pictures that were not looked into.
     pictures: Vec<u64> = []
     limit: u64
@@ -177,7 +223,7 @@ priv fn read_one(mut doc: Document, mut store: FontStore, tree: PageTree, mut pl
         out.needs_ocr = found.areas.len() > 0
         out.pictures = !look && !out.needs_ocr && found.kind == "scan"
         doc.mark_links(mut places, tree, index, o.links, mut page)
-        take_unseen(mut page)
+        take_unseen(mut doc, mut page)
         let content = std.bytes.Bytes.new()
         let plain = std.bytes.Bytes.new()
         let box = page.geometry.box
@@ -206,7 +252,9 @@ priv fn read_one(mut doc: Document, mut store: FontStore, tree: PageTree, mut pl
 priv fn page_mark(number: u64, page: ReadPage) -> str {
     let mark: str = "page $number"
     if page.needs_ocr {
-        mark.push(": needs OCR, look at the page itself")
+        // where the text would stand: who has only this must not take the page for a blank one, nor fill it in
+        let what: str = if page.text.len() == 0 { "NOTHING OF THIS PAGE HAS BEEN READ" } else { "part of this page has not been read" }
+        mark.push(": $what: it needs OCR, look at the page itself before you say what it holds")
     }
     if page.problem is .Some(e) {
         mark.push(if page.needs_ocr { "; " } else { ": " })
@@ -624,6 +672,9 @@ priv struct PageMatches {
     count: u64
     /// The lines to print; empty when there was no room to keep them.
     lines: Vec<u8>
+    /// The page where the first table began, if its beginning is among the lines, and where that ends there.
+    begun: u64 = 0
+    begun_end: u64 = 0
 }
 
 /// Matches of one kind: of a phrase, or of the most words.
@@ -641,10 +692,11 @@ priv struct Matches {
 /// next, and one more exchange costs an agent about as much as 2,000 tokens.
 const WHOLE_PAGES_BYTES: u64 = 8000
 
-/// Adds a page: its lines with matches, and the page itself if it is among the best.
-priv fn Matches.add(mut m: Matches, found: PageMatches, score: u64, whole: PageBlock, limit: u64) {
+/// Adds a page: its lines with matches, and the page itself if it is among the best. Of a page with matches in tables only the
+/// rows say all, with the head over them: among the other rows of the page a reader easily takes the wrong one.
+priv fn Matches.add(mut m: Matches, found: PageMatches, score: u64, whole: PageBlock, rows_only: bool, limit: u64) {
     m.kept += found.lines.len()
-    m.pages.push(PageMatches { page: found.page, count: found.count, lines: if m.kept > 2 * limit + WHOLE_PAGES_BYTES { [] } else { found.lines.clone() } })
+    m.pages.push(PageMatches { page: found.page, count: found.count, begun: found.begun, begun_end: found.begun_end, lines: if m.kept > 2 * limit + WHOLE_PAGES_BYTES { [] } else { found.lines.clone() } })
     if score > m.top {
         m.top = score
         m.full.clear()
@@ -653,7 +705,9 @@ priv fn Matches.add(mut m: Matches, found: PageMatches, score: u64, whole: PageB
     }
     if score == m.top && !m.too_many {
         m.full_bytes += whole.text.len()
-        if m.full_bytes > std.num.min(WHOLE_PAGES_BYTES, limit / 2) {
+        if rows_only {
+            m.full_bytes -= whole.text.len()
+        } else if m.full_bytes > std.num.min(WHOLE_PAGES_BYTES, limit / 2) {
             // nothing says which of them are better
             m.too_many = true
             m.full.clear()
@@ -730,8 +784,10 @@ priv fn place_of(text: [u8], what: [u8], from: u64) -> Option<u64> {
 
 /// Appends a match with some of its line on each side, after a mark for the page; returns where the part shown ends.
 priv fn push_match(mut out: Vec<u8>, page: u64, line: [u8], first: u64, end: u64) -> u64 {
-    let from = if first > AROUND_MATCH { whole_before(line, first - AROUND_MATCH) } else { 0 }
-    let to = whole_before(line, end + AROUND_MATCH)
+    // cells that are cut off no longer stand under their heads
+    let row = line.len() > 0 && line[0] == '|' && line.len() <= TABLE_HEAD_BYTES
+    let from = if !row && first > AROUND_MATCH { whole_before(line, first - AROUND_MATCH) } else { 0 }
+    let to = if row { line.len() } else { whole_before(line, end + AROUND_MATCH) }
     if out.len() == 0 {
         push_text(mut out, note("page $page, lines with matches"))
     }
@@ -739,6 +795,333 @@ priv fn push_match(mut out: Vec<u8>, page: u64, line: [u8], first: u64, end: u64
     push_all(mut out, line[from..to])
     push_text(mut out, if to < line.len() { "…\n" } else { "\n" })
     to
+}
+
+/// The end of the line that starts at `from`, before its line break.
+priv fn row_end(text: [u8], from: u64) -> u64 {
+    let end = from
+    while end < text.len() && text[end] != '\n' {
+        end += 1
+    }
+    end
+}
+
+/// The tables in the Markdown of a page: where each starts and where its second line ends. Only a table has a line
+/// that starts with `|`: in text the sign is written `\|`.
+priv fn table_heads(text: [u8]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let inside = false
+    let i: u64 = 0
+    while i < text.len() {
+        let end = row_end(text, i)
+        let row = text[i] == '|'
+        if row && !inside && end < text.len() {
+            out.push((i, row_end(text, end + 1)))
+        }
+        inside = row
+        i = end + 1
+    }
+    out
+}
+
+/// The tops of the tables in the Markdown of a page, each worked out once.
+priv fn table_tops(text: [u8]) -> Vec<TableTop> {
+    let out: Vec<TableTop> = []
+    for h in table_heads(text) {
+        let first = row_kinds(text[h.0..row_end(text, h.0)])
+        let top = TableTop { from: h.0, second: h.1, end: h.1, sort: TOP_WORDS, columns: first.len() }
+        let at = h.1 + 1
+        for n in 0..MOST_TOP_ROWS {
+            if at >= text.len() || text[at] != '|' {
+                break
+            }
+            let end = row_end(text, at)
+            let kinds = row_kinds(text[at..end])
+            if n == 0 && has_figures(first) {
+                top.sort = if is_data(first, kinds) { TOP_DATA } else { TOP_HEAD }
+                break
+            }
+            if has_figures(kinds) {
+                top.sort = TOP_HEAD
+                // the rows of words between are part of the head
+                top.end = at - 1
+                break
+            }
+            at = end + 1
+        }
+        // a single row
+        if top.sort == TOP_WORDS && has_figures(first) {
+            top.sort = TOP_DATA
+        }
+        out.push(top)
+    }
+    out
+}
+
+priv fn has_figures(kinds: Vec<u8>) -> bool {
+    kinds.contains(CELL_AMOUNT) || kinds.contains(CELL_DATE)
+}
+
+/// A line, cut when it is long.
+priv fn push_short(mut out: Vec<u8>, line: [u8], most: u64) {
+    if line.len() <= most {
+        push_all(mut out, line)
+        out.push('\n')
+    } else {
+        push_all(mut out, line[0..whole_before(line, most)])
+        push_text(mut out, "…\n")
+    }
+}
+
+/// The lines right above a table: its title, or the unit of its amounts.
+priv fn push_above(mut out: Vec<u8>, text: [u8], from: u64, after: u64) {
+    let lines: Vec<(u64, u64)> = []
+    let end = from
+    while end > 0 && lines.len() < LINES_OVER_TABLE {
+        // `end` stands behind a line break
+        let last = end - 1
+        let start = last
+        while start > 0 && text[start - 1] != '\n' {
+            start -= 1
+        }
+        if last > start {
+            // `after` is where the last line ends that is printed already
+            if text[start] == '|' || start < after {
+                break
+            }
+            lines.push((start, last))
+        }
+        end = start
+    }
+    for k in 0..lines.len() {
+        let l = lines[lines.len() - 1 - k]
+        push_short(mut out, text[l.0..l.1], LINE_OVER_BYTES)
+        out.push('\n')
+    }
+}
+
+/// The rows of a top, from the first to the end of the head.
+priv fn push_rows(mut out: Vec<u8>, text: [u8], from: u64, end: u64) {
+    let at = from
+    while at < end {
+        let stop = row_end(text, at)
+        push_short(mut out, text[at..stop], TABLE_HEAD_BYTES)
+        at = stop + 1
+    }
+}
+
+/// What a row in a table needs over it to be understood: the lines above the table and its head. Where the head is not sure
+/// that is said, and for a table that began on an earlier page both beginnings are shown. Returns where on the page
+/// the rows end that are printed: a match in one of them is not printed again.
+priv fn push_top(mut into: PageMatches, text: [u8], top: TableTop, after: u64, began: Option<TableHead>) -> u64 {
+    let page = into.page
+    let out: Vec<u8> = []
+    std.mem.swap(mut out, mut into.lines)
+    if out.len() == 0 && began is .Some(b) {
+        into.begun = b.page
+    }
+    if out.len() == 0 {
+        push_text(mut out, note("page $page, lines with matches"))
+    } else {
+        out.push('\n')
+    }
+    if began is .Some(b) {
+        push_text(mut out, note("this table seems to go on from page ${b.page}, where it begins with:"))
+        push_all(mut out, b.row.view_of())
+        if into.begun > 0 {
+            into.begun_end = out.len()
+        }
+        push_text(mut out, note("and on this page with:"))
+        let first = row_end(text, top.from)
+        push_rows(mut out, text, top.from, first)
+        std.mem.swap(mut out, mut into.lines)
+        return first
+    }
+    push_above(mut out, text, top.from, after)
+    if top.sort != TOP_HEAD {
+        push_text(mut out, note("the first row of this table on this page:"))
+    }
+    push_rows(mut out, text, top.from, top.end)
+    std.mem.swap(mut out, mut into.lines)
+    top.end
+}
+
+/// Whether the first table of a page has one of the words that are looked for.
+priv fn Search.in_first_table(s: Search, page: ReadPage) -> bool {
+    let text: [u8] = page.words()
+    let heads = table_heads(text)
+    if heads.len() == 0 {
+        return false
+    }
+    let end = heads[0].1
+    while end + 1 < text.len() && text[end + 1] == '|' {
+        end = row_end(text, end + 1)
+    }
+    let folded = fold(text[heads[0].0..end])
+    for phrase in s.phrases {
+        if place_of(folded.text.view_of(), phrase.view_of(), 0) is .Some(_) {
+            return true
+        }
+    }
+    for word in s.words {
+        if place_of(folded.text.view_of(), word.view_of(), 0) is .Some(_) {
+            return true
+        }
+    }
+    false
+}
+
+/// What a cell holds: nothing, words, an amount, a date in figures or a year. `Q1 2025` and `30 June 2025` are words: they
+/// stand over columns.
+const CELL_EMPTY: u8 = 0
+const CELL_WORDS: u8 = 1
+const CELL_AMOUNT: u8 = 2
+const CELL_DATE: u8 = 3
+const CELL_YEAR: u8 = 4
+
+priv fn cell_kind(cell: [u8]) -> u8 {
+    // what stands for nothing in accounts
+    let bare = std.text.from_utf8_lossy(cell).replace("*", "").trim()
+    if bare == "-" || bare == "\u{2013}" || bare == "\u{2014}" || bare == "n/a" || bare == "N/A" || bare == "n.a." {
+        return CELL_EMPTY
+    }
+    let digits: u64 = 0
+    let bars: u64 = 0
+    let others = false
+    let kind = CELL_EMPTY
+    for i in 0..cell.len() {
+        let b = cell[i]
+        if is_digit(b) {
+            digits += 1
+        } else if b == '/' || b == '-' && i > 0 && is_digit(cell[i - 1]) || b == '.' && bars > 0 {
+            bars += 1
+        } else if b > ' ' && b != '*' && b != '.' && b != ',' && b != '-' && b != '+' && b != '(' && b != ')' && b != '%' && b != '$' && b < 0x80 {
+            others = true
+        }
+        if b > ' ' && b != '*' {
+            kind = CELL_WORDS
+        }
+    }
+    if kind == CELL_EMPTY || others || digits == 0 {
+        return kind
+    }
+    // in other scripts a character of several bytes is a word, but for the signs of money and the minus
+    let rest = std.text.from_utf8_lossy(cell).replace("\u{20ac}", "").replace("\u{a3}", "").replace("\u{a5}", "").replace("\u{2212}", "").replace("\u{a0}", "").replace("\u{202f}", "")
+    for b in std.bytes.of_str(rest) {
+        if b >= 0x80 {
+            return CELL_WORDS
+        }
+    }
+    if bars == 2 && digits >= 4 && digits <= 8 {
+        return CELL_DATE
+    }
+    if bare.len() == 4 && digits == 4 && (bare.starts_with("19") || bare.starts_with("20")) { CELL_YEAR } else { CELL_AMOUNT }
+}
+
+/// The cells of a table row in Markdown; a sign in one is written `\|`.
+priv fn row_kinds(row: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let from: u64 = 1
+    for i in 1..std.num.max(row.len(), 1) {
+        if row[i] == '|' && row[i - 1] != '\\' {
+            out.push(cell_kind(row[from..i]))
+            from = i + 1
+        }
+    }
+    out
+}
+
+priv fn table_kinds(found: Tables, r: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if found.tables.len() > 0 && r < found.tables[0].rows {
+        let t: view Table = found.tables[0]
+        for c in 0..t.cols {
+            let cell = t.cells[r * t.cols + c]
+            let text: [u8] = found.text.view_of()
+            out.push(if cell.present { cell_kind(text[cell.at..cell.at + cell.len]) } else { CELL_EMPTY })
+        }
+    }
+    out
+}
+
+/// Whether the first row of a table is one like the second, with amounts or dates, and so no head. Years over amounts are a head.
+priv fn is_data(first: Vec<u8>, second: Vec<u8>) -> bool {
+    let figures = false
+    for i in 0..first.len() {
+        if i < second.len() && first[i] != CELL_EMPTY && second[i] != CELL_EMPTY && first[i] != second[i] {
+            return false
+        }
+        figures = figures || first[i] == CELL_AMOUNT || first[i] == CELL_DATE
+    }
+    figures
+}
+
+/// The tables of a page as `tables` finds them, and the page.
+priv fn tables_of(mut doc: Document, mut store: FontStore, tree: PageTree, number: u64, o: Options) -> (PageContent, Tables) {
+    let page = read_page(mut doc, mut store, tree.pages[number - 1])
+    weigh_page(mut doc, mut page)
+    let found = Tables {}
+    if page.failed is .None {
+        let outcome = try find_tables(page, .None, o.tables, page.geometry.box, o.rules)
+        if outcome is .Ok(tables) {
+            found = tables.clone()
+        }
+    }
+    (move page, move found)
+}
+
+/// The head of the first table of a page when that table began on an earlier one. That the columns lie in the same places
+/// is not enough here, as a wrong head is worse than none: each page has to start with a row like the
+/// one under it, and the head has neither amounts nor dates. Those pages are read again, once for
+/// the whole search: few pages have a match in such a table.
+priv fn head_before(mut doc: Document, mut store: FontStore, tree: PageTree, mut places: Places, number: u64, profile: Profile, o: Options, mut trail: Trail) -> Option<TableHead> {
+    let at = number
+    let steps: u64 = 0
+    while at > 1 {
+        if trail.seen[at] == 0 {
+            let here = tables_of(mut doc, mut store, tree, at, o)
+            let before = tables_of(mut doc, mut store, tree, at - 1, o)
+            let goes_on = tail_table(before.0, before.1, at - 1) is .Some(t) && is_data(table_kinds(here.1, 0), table_kinds(here.1, 1)) && continues_table(here.0, here.1, t, at)
+            // a page with another table under the first one ends the way back: the later one is what goes on
+            trail.seen[at] = if !goes_on { 3 } else if before.1.tables.len() == 1 { 2 } else { 1 }
+        }
+        let kind = trail.seen[at]
+        if kind == 3 {
+            break
+        }
+        at -= 1
+        steps += 1
+        if kind == 1 {
+            break
+        }
+        if steps == MOST_PAGES_BACK {
+            return .None
+        }
+    }
+    if at == number {
+        return .None
+    }
+    for h in trail.heads {
+        if h.page == at {
+            return if h.row.len() > 0 { .Some(h.clone()) } else { .None }
+        }
+    }
+    let first = read_one(mut doc, mut store, tree, mut places, at - 1, profile, o, false)
+    let whole = first.problem is .None
+    let text: [u8] = first.words()
+    let heads = table_tops(text)
+    let head = TableHead { page: at, row: [] }
+    // a page that could not be read as a whole may have lost its head
+    if heads.len() > 0 && whole {
+        let last = heads[heads.len() - 1]
+        if last.sort != TOP_DATA {
+            push_above(mut head.row, text, last.from, 0)
+            push_rows(mut head.row, text, last.from, last.end)
+            head.columns = last.columns
+        }
+    }
+    trail.heads.push(head.clone())
+    if head.row.len() > 0 { .Some(head) } else { .None }
 }
 
 /// Looks for the phrases in what was left out of a page.
@@ -761,10 +1144,21 @@ priv fn Search.left_out(mut s: Search, page: ReadPage, number: u64) {
     }
 }
 
-/// Looks for the matches in one page.
-priv fn Search.page(mut s: Search, page: ReadPage, number: u64) {
+/// Looks for the matches in one page. `began` is the head of its first table when that one goes on from an earlier page.
+priv fn Search.page(mut s: Search, page: ReadPage, number: u64, began: Option<TableHead>) {
     s.left_out(page, number)
     let text: [u8] = page.words()
+    let heads = table_tops(text)
+    let table: u64 = 0
+    // the tables whose heads stand over their matches already, by number from 1
+    let exact_head: u64 = 0
+    let loose_head: u64 = 0
+    // where the text ends that is printed already
+    let exact_end: u64 = 0
+    let loose_end: u64 = 0
+    // whether there is a match outside of tables, or in a first row
+    let exact_outside = false
+    let loose_outside = false
     let exact = PageMatches { page: number, count: 0, lines: [] }
     let loose = PageMatches { page: number, count: 0, lines: [] }
     let here: Vec<bool> = Vec.filled(s.phrases.len(), false)
@@ -775,6 +1169,13 @@ priv fn Search.page(mut s: Search, page: ReadPage, number: u64) {
             end += 1
         }
         let line = text[i..end]
+        while table < heads.len() && heads[table].from <= i {
+            table += 1
+        }
+        let row = table > 0 && i < end && text[i] == '|'
+        let start = i
+        // the first row of a table says little without the rows under it, unless the table began on another page
+        let inside = row && (i > heads[table - 1].from || (table == 1 && began is .Some(_)))
         i = end + 1
         let folded = fold(line)
         let at: u64 = 0
@@ -802,7 +1203,17 @@ priv fn Search.page(mut s: Search, page: ReadPage, number: u64) {
             }
             known = true
             let .Some(found) = first else { break }
-            let shown = push_match(mut exact.lines, number, line, folded.from[found.0].to_u64(), folded.from[found.1].to_u64())
+            exact_outside = exact_outside || !inside
+            if row && exact_head != table {
+                exact_end = push_top(mut exact, text, heads[table - 1], exact_end, if table == 1 { began } else { .None })
+                exact_head = table
+            }
+            let shown = line.len()
+            // a long row is cut in the head, and may have lost the match
+            if start >= exact_end || line.len() > TABLE_HEAD_BYTES {
+                shown = push_match(mut exact.lines, number, line, folded.from[found.0].to_u64(), folded.from[found.1].to_u64())
+                exact_end = std.num.max(exact_end, end)
+            }
             exact.count += 1
             // other matches in what is shown for this one are not repeated
             at = found.1
@@ -831,17 +1242,38 @@ priv fn Search.page(mut s: Search, page: ReadPage, number: u64) {
             s.most = count
             s.loose = Matches {}
             loose = PageMatches { page: number, count: 0, lines: [] }
+            loose_head = 0
+            loose_end = 0
+            loose_outside = false
+        }
+        loose_outside = loose_outside || !inside
+        if row && loose_head != table {
+            loose_end = push_top(mut loose, text, heads[table - 1], loose_end, if table == 1 { began } else { .None })
+            loose_head = table
         }
         // words far apart in a long paragraph: its first part is shown
         let last = std.num.min(to, from + 3 * AROUND_MATCH)
-        let _ = push_match(mut loose.lines, number, line, folded.from[from].to_u64(), folded.from[last].to_u64())
+        if start >= loose_end || line.len() > TABLE_HEAD_BYTES {
+            let _ = push_match(mut loose.lines, number, line, folded.from[from].to_u64(), folded.from[last].to_u64())
+            loose_end = std.num.max(loose_end, end)
+        }
         loose.count += 1
     }
     if exact.count == 0 && loose.count == 0 {
         return
     }
     let whole = PageBlock { page: number, text: [] }
-    push_page(mut whole.text, number, page)
+    if began is .Some(head) {
+        push_text(mut whole.text, page_mark(number, page))
+        whole.text.push('\n')
+        push_text(mut whole.text, note("the first table seems to go on from page ${head.page}, where it begins with:"))
+        push_all(mut whole.text, head.row.view_of())
+        whole.text.push('\n')
+        push_all(mut whole.text, page.text.view_of())
+        whole.text.push('\n')
+    } else {
+        push_page(mut whole.text, number, page)
+    }
     if exact.count > 0 {
         let score: u64 = 0
         for n in 0..here.len() {
@@ -850,10 +1282,24 @@ priv fn Search.page(mut s: Search, page: ReadPage, number: u64) {
                 s.met[n] = true
             }
         }
-        s.exact.add(exact, score, whole, s.limit)
+        s.exact.add(exact, score, whole, !exact_outside, s.limit)
     } else {
-        s.loose.add(loose, 1, whole, s.limit)
+        s.loose.add(loose, 1, whole, !loose_outside, s.limit)
     }
+}
+
+/// The pages of which some text is only in pictures, or may be, or could not be read.
+priv fn unread_pages(r: ReadRun) -> Vec<u64> {
+    let out = r.ocr.clone()
+    for list in [r.pictures.clone(), r.broken.clone()] {
+        for p in list {
+            if !out.contains(p) {
+                out.push(p)
+            }
+        }
+    }
+    out.sort()
+    out
 }
 
 /// The answer to `--find`: the lines with matches, and the best pages whole if they are short.
@@ -867,7 +1313,14 @@ priv fn ReadRun.found(r: ReadRun, find: str, s: Search, mut out: Vec<u8>) {
     let exact = s.exact.pages.len() > 0
     let m: view Matches = if exact { s.exact } else { s.loose }
     if m.pages.len() == 0 {
-        push_text(mut out, note("no match; try other words"))
+        let unread = unread_pages(r)
+        if unread.len() == 0 {
+            push_text(mut out, note("no match; try other words"))
+        } else if r.blind >= r.pages.len() {
+            push_text(mut out, note("NOTHING HAS BEEN SEARCHED: no page here has text that can be read. Whether the words are there is not known"))
+        } else {
+            push_text(mut out, note("no match on the pages that can be read. ${page_words(unread.view_of())} may have the words: look there before you say that they are not in the file"))
+        }
         return
     }
     if !exact {
@@ -894,12 +1347,25 @@ priv fn ReadRun.found(r: ReadRun, find: str, s: Search, mut out: Vec<u8>) {
     let partly: Vec<u64> = []
     let left: u64 = 0
     let left_pages: Vec<u64> = []
+    // the page whose table was the last to have its beginning shown
+    let begun: u64 = 0
     for p in m.pages {
         if whole.contains(p.page) {
             continue
         }
         if left == 0 && p.lines.len() > 0 && lines + p.lines.len() <= room {
-            push_all(mut out, p.lines.view_of())
+            let all: [u8] = p.lines.view_of()
+            if p.begun > 0 && p.begun == begun {
+                // the beginning stands above already
+                push_text(mut out, note("page ${p.page}, lines with matches"))
+                push_text(mut out, note("the same table from page $begun seems to go on"))
+                push_all(mut out, all[p.begun_end..])
+            } else {
+                push_all(mut out, all)
+                if p.begun > 0 {
+                    begun = p.begun
+                }
+            }
             lines += p.lines.len()
             partly.push(p.page)
         } else {
@@ -947,7 +1413,7 @@ priv fn step_after(e: PdfError, input: Input, program: str, count: u64) -> Step 
         // what cmd, PowerShell and the bash of Git all have
         match e.code {
             .IoError => return Step.Try { command: "dir ${in_quotes(folder_of(raw) ?? ".")}" }
-            .Encrypted => return Step.Try { command: "set the environment variable PDFBLOOD_PASSWORD to the password, then run $program read $file" }
+            .Encrypted => return Step.Try { command: "$program read $file --password-file password.txt" }
             .BadPageRange | .LimitExceeded => ()
             // PowerShell takes `[a]` for a pattern
             _ => return Step.Try { command: "dir ${in_quotes(if file.contains("[") { folder_of(raw) ?? "." } else { file })}" }
@@ -955,7 +1421,7 @@ priv fn step_after(e: PdfError, input: Input, program: str, count: u64) -> Step 
     }
     match e.code {
         .IoError => Step.Try { command: "ls -la ${folder_of(raw) ?? "."}" }
-        .Encrypted => Step.Try { command: "PDFBLOOD_PASSWORD='the password' $program read $file" }
+        .Encrypted => Step.Try { command: "$program read $file --password-file password.txt" }
         .BadPageRange => Step.Next { args: "read $file --pages 1-$count" }
         .LimitExceeded => Step.Try { command: "qpdf $file --pages . 1-100 -- part.pdf" }
         _ => Step.Try { command: "file $file" }
@@ -1032,6 +1498,7 @@ pub fn run_read(input: Input, o: Options, password: Option<Vec<u8>>, program: st
     profile.drafts = []
     let searching = o.find.len() > 0
     let search = Search.new(o.find, limit)
+    let trail = Trail { seen: if searching { Vec.filled(count + 1, 0u8) } else { [] } }
     let whole_file = o.pages.len() == 0
     let blocks: Vec<PageBlock> = []
     let entries: Vec<OutlineEntry> = []
@@ -1058,13 +1525,25 @@ pub fn run_read(input: Input, o: Options, password: Option<Vec<u8>>, program: st
         if page.needs_ocr {
             r.ocr.push(number)
         }
+        if (page.needs_ocr || page.pictures) && page.text.len() == 0 {
+            r.blind += 1
+        }
         if page.problem is .Some(e) {
             status = 6
             r.broken.push(number)
             said.add(number, PageNote.error(e))
         }
         if searching {
-            search.page(page, number)
+            let began: Option<TableHead> = .None
+            if search.in_first_table(page) {
+                began = head_before(mut doc, mut store, tree, mut places, number, profile, o, mut trail)
+                let text: [u8] = page.words()
+                let own = table_tops(text)[0]
+                if began is .Some(b) && (own.sort != TOP_DATA || b.columns != own.columns) {
+                    began = .None
+                }
+            }
+            search.page(page, number, began)
             continue
         }
         if whole_file && entries.len() < MAX_OUTLINE_ENTRIES {
@@ -1100,17 +1579,26 @@ pub fn run_read(input: Input, o: Options, password: Option<Vec<u8>>, program: st
         error_line(mut chunk.err, job, e)
         r.notes.push(e.message.clone())
     }
-    let out: Vec<u8> = []
-    if searching {
-        r.found(o.find, search, mut out)
-    } else {
-        r.assemble(blocks, entries, complete, mut out)
-    }
-    chunk.out.push_bytes(out.view_of())
     if r.broken.len() > 0 {
         let step: Step = if r.render_hint(r.broken[0]) is .Some(command) { Step.Try { command } } else if input.stdin { Step.Try { command: "pdftoppm -r 150 -png FILE page" } } else { Step.Unsafe }
         chunk.err.push_str(step_line(step, program))
     }
+    let out: Vec<u8> = []
+    loop {
+        out.clear()
+        if searching {
+            r.found(o.find, search, mut out)
+        } else {
+            r.assemble(blocks, entries, complete, mut out)
+        }
+        // a line that says how the command ended comes with it
+        let beside = chunk.err.len() + 100
+        if status == 0 || o.limit_given || r.limit < limit || out.len() + beside <= FAILED_READ_BYTES {
+            break
+        }
+        r.limit = std.num.max(FAILED_READ_BYTES - std.num.min(beside, FAILED_READ_BYTES), 2 * LEAST_READ_BYTES)
+    }
+    chunk.out.push_bytes(out.view_of())
     state = write_chunk(chunk)
     status
 }

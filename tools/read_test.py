@@ -101,6 +101,78 @@ def main() -> None:
     check("find offers the pages", "alpha37 line 29" in follow(next_commands(out)[0])[1], out)
     out = run("read", long, "--find", "line 4 of|alpha37 line 3 ", "--pages", "20-40")[1]
     check("the best page whole, lines of the others", marks(out) == ["37"] and "page 36, lines" in out and "page 37, lines" not in out, out)
+    rows = "".join(f"<tr><td>{n:03}</td><td>2025-03-{n % 28 + 1:02}</td><td>2025-04-{n % 28 + 1:02}</td><td>{'Kiln' if n in (4, 99) else 'Tile'} {n}</td></tr>" for n in range(130))
+    page = "<title>t</title><style>@page { size: A5 } td, th { border: 1px solid; padding: 2px } thead { display: %s }</style>%s<table><thead><tr><th>No.</th><th>Sent</th><th>Due</th><th>What</th></tr></thead>%s</table>"
+    head = "| No. | Sent | Due | What |\n| --- | --- | --- | --- |\n"
+    for name, group, above in (("once", "table-row-group", ""), ("again", "table-header-group", ""), ("titled", "table-row-group", "<h2>The first list</h2><p>Some words.</p>")):
+        made = WORK / f"read-rows-{name}.pdf"
+        code, out, err = run("from-html", write("read-rows.html", (page % (group, above, rows)).encode()), "-o", str(made), "--force")
+        check(f"rows over pages, head {name}", code == 0, err)
+        out = run("read", str(made), "--find", "tile 9|kiln", "--max-bytes", "3000")[1]
+        check(f"the head stands over a match, {name}", re.search(re.escape(head) + r"\| 004 \|", out), out)
+        began = "<!-- this table seems to go on from page 1, where it begins with: -->\n" if name != "again" else ""
+        above = "The first list\n\nSome words.\n\n" if name == "titled" else ""
+        own = r"<!-- and on this page with: -->\n\| \d.*\n" if name != "again" else ""
+        check(f"and over one on a later page, {name}", re.search(re.escape(began) + r"(#+ )?" + re.escape(above + head) + own + r"(\| 09\d .*\n)*\| 099 .*Kiln 99", out[out.index("| 004 |"):]), out)
+        if name != "again":
+            out = run("read", str(made), "--find", "tile 9|kiln", "--max-bytes", "6000")[1]
+            more = out.count("the same table from page 1 seems to go on")
+            check(f"the beginning on another page is shown once, {name}", out.count(began) == 1 and out.count("and on this page with:") == 1 + more, out)
+    apart = WORK / "read-apart.pdf"
+    two_tables = "".join(f"<table style='break-after: page; width: 100%'><tr><th>{a}<th>{b}<th>2025<tr><td>{c}<td>Kiln<td>7.10<tr><td>{c}<td>Tile<td>8.20</table>" for a, b, c in (("Code", "Name", "A1"), ("Place", "Thing", "B2")))
+    run("from-html", write("read-apart.html", f"<title>t</title><style>td, th {{ border: 1px solid }}</style>{two_tables}".encode()), "-o", str(apart), "--force")
+    out = run("read", str(apart), "--find", "kiln")[1]
+    check("a table with a head of its own goes on from nowhere", "seems to go on" not in out and "| Place | Thing | 2025 |" in out, out)
+    # tables of other things in the same columns on the next page: a head from the wrong table is worse than none
+    def turned(name: str, first: str, second: str) -> str:
+        rows = "".join(f"<tr><td>Zagreb{n}<td>{n + 1},100<td>{600 + n}" for n in range(4))
+        run("from-html", write(f"{name}.html", f"<title>t</title><style>table {{ width: 100%; table-layout: fixed }} td, th {{ border: 1px solid }}</style><table style='break-after: page'>{first}{rows}</table><table>{second}{rows.replace('Zagreb', 'Split')}</table>".encode()), "-o", str(WORK / f"{name}.pdf"), "--force")
+        return run("read", str(WORK / f"{name}.pdf"), "--find", "Split3", "--max-bytes", "1000")[1]
+    for name, head in (("quarters", "<tr><th>Revenue, $m<th>Q1 2025<th>Q2 2025"), ("days", "<tr><th>Assets<th>30 June 2025<th>30 June 2024"), ("years", "<tr><th>Assets<th>2025<th>2024"), ("dates", "<tr><th>Assets<th>31/12/2025<th>31/12/2024"), ("words", "<tr><th>Place<th>Sold<th>Left")):
+        out = turned(name, "<tr><th>Headcount<th>North<th>South", head)
+        cells = re.findall(r"<th>([^<]+)", head)
+        check(f"a table with a head of its own keeps it: {name}", f"| {' | '.join(cells)} |" in out and "Headcount" not in out and "seems to go on" not in out, out)
+    out = turned("no-head", "", "")
+    check("a row of data is not shown as a head", "<!-- the first row of this table on this page: -->\n| Split0 | 1,100 | 600 |" in out or "seems to go on" in out, out)
+    out = run("read", str(WORK / "words.pdf"), "--find", "Split3")[1]
+    check("a match in a table is its row and the head, not the page", "Split2" not in out and "| Place | Sold | Left |\n| --- | --- | --- |\n| Split3 | 4,100 | 603 |" in out, out)
+    run("from-html", write("beside.html", b"<title>t</title><p>The kiln is new.<p>Second words.<table border=1><tr><th>What<th>Number<tr><td>Kiln<td>7<tr><td>Tile<td>9</table>"), "-o", str(WORK / "beside.pdf"), "--force")
+    check("with one in the text too the page is whole", "Second words" in run("read", str(WORK / "beside.pdf"), "--find", "kiln")[1] and "Tile" in run("read", str(WORK / "beside.pdf"), "--find", "kiln")[1])
+    wide = "".join(f"<th>Head{n}" for n in range(14)), "".join(f"<td>value{n}" for n in range(14))
+    run("from-html", write("wide.html", f"<title>t</title><style>@page {{ size: A3 landscape }}</style><table border=1><tr>{wide[0]}<tr>{wide[1]}<tr>{wide[1].replace('value', 'other')}</table>".encode()), "-o", str(WORK / "wide.pdf"), "--force")
+    out = run("read", str(WORK / "wide.pdf"), "--find", "value13")[1]
+    check("a row is not cut", "| value0 |" in out and "\u2026" not in out, out)
+    many = "".join(f"<tr><td>Zagreb{n}<td>{n % 9 + 1},100<td>{600 + n}" for n in range(200))
+    run("from-html", write("no-head.html", f"<title>t</title><style>@page {{ size: A5 }} td {{ border: 1px solid }}</style><table>{many}</table>".encode()), "-o", str(WORK / "no-head.pdf"), "--force")
+    out = run("read", str(WORK / "no-head.pdf"), "--find", "Zagreb77|Zagreb155", "--max-bytes", "1500")[1]
+    check("nor in a long table without a head", "Zagreb77 " in out and "Zagreb155 " in out and out.count("the first row of this table on this page: -->") == 2 and "seems to go on" not in out, out)
+    # what a row means can stand in the lines over its table and in a second row of the head
+    def made(name: str, body: str, find: str) -> str:
+        run("from-html", write(f"{name}.html", f"<title>t</title><style>td, th {{ border: 1px solid }} table {{ width: 100% }}</style>{body}".encode()), "-o", str(WORK / f"{name}.pdf"), "--force")
+        return run("read", str(WORK / f"{name}.pdf"), "--find", find)[1]
+    out = made("unit", "<h2>Sales</h2><p>In thousands of EUR<table><tr><th>Region<th>2025<th>2025<th>2024<th>2024<tr><td><td>Q1<td>Q2<td>Q1<td>Q2<tr><td>Split<td>11<td>12<td>13<td>14<tr><td>Zagreb<td>21<td>22<td>23<td>24</table>", "Zagreb")
+    check("the unit and both rows of the head stand over a row", re.search(r"Sales\n\nIn thousands of EUR\n\n\| Region .*\n\| --- .*\n\|.*Q1 \| Q2 .*\n\| Zagreb \|", out) and "Split" not in out, out)
+    out = made("cash", "<p>Balance in millions<table><tr><th>Item<th>2025<th>2024<tr><td>Cash<td>-<td>-<tr><td>Debt<td>1,200<td>900</table>", "Cash")
+    check("a row without amounts right under the head has it too", re.search(r"Balance in millions\n\n\| Item .*\n\| --- .*\n\| Cash \|", out) and out.count("| Cash") == 1, out)
+    over = "<table style='break-after: page; table-layout: fixed'><tr><th>Name<th>In<th>Out<tr><td>Oak<td>500<td>700<tr><td>Ash<td>600<td>800</table><table style='table-layout: fixed'><tr><td>Fir<td>300<td>400<tr><td>Pine<td>510<td>610<tr><td>Yew<td>511<td>611</table>"
+    three = "<h3>Units sold</h3><table><tr><th>Name<th>2025<th>2024<tr><td>Region<td>net sales<td>gross<tr><td><td>audited<td>draft<tr><td>North<td>10<td>12<tr><td>South<td>30<td>20</table>"
+    for find in ("net sales|South", "Name|South", "draft|South", "South", "Units|South"):
+        out = made("three", three + "<p>x" * 1200, find)
+        check(f"a head of three rows is whole and once: {find}", [out.count(w) for w in ("| Name |", "net sales", "audited", "| South |", "Units sold")] == [1] * 5 and ("North" in out) == (find in ("Name|South", "Units|South")), out)
+    made("bare", "<table>" + "".join(f"<tr><td>Row{n}x<td>{n + 1},100<td>{600 + n}" for n in range(30)) + "</table>", "Row0x")
+    out = run("read", str(WORK / "bare.pdf"), "--find", "Row0x|Row2x", "--max-bytes", "1000")[1]
+    check("a first row of data that matches is there once", out.count("| Row0x") == 1 and out.count("| Row2x") == 1 and "Row1x" not in out, out)
+    out = made("over", over, "Fir")
+    check("the first row of a page on which a table goes on has the head of that", re.search(r"page 1, where it begins with: -->\n\| Name .*\n\| --- .*\n<!-- and on this page with: -->\n\| Fir \| 300 \| 400 \|\n", out) and out.count("| Fir") == 1, out)
+    out = made("over", over, "Fir|Yew")
+    check("and is not there twice", out.count("| Fir") == 1 and out.count("| Name") == 1 and out.index("| Name") < out.index("| Fir") < out.index("| Yew"), out)
+    out = made("nil", "<table><tr><td>Zagreb<td>-<td>600<tr><td>Split<td>2,000<td>601<tr><td>Osijek<td>2,100<td>602</table>", "Osijek")
+    check("a dash does not make a head", "first row of this table on this page: -->\n| Zagreb | - | 600 |" in out, out)
+    out = made("people", "<table><tr><td>Ana Lopez<td>Madrid<td>Sales<tr><td>Bo Lind<td>Oslo<td>Stock<tr><td>Cy Poe<td>Bern<td>Office</table>", "Cy Poe")
+    check("in a table of words the head is not sure", "first row of this table on this page: -->\n| Ana Lopez |" in out, out)
+    colours = "<table style='break-after: page; table-layout: fixed'><tr><th>Colour<th>Red<th>Blue<tr><td>Oak<td>5<td>7<tr><td>Ash<td>6<td>8</table><table style='table-layout: fixed'><tr><th>Size<th>10<th>12<tr><td>Fir<td>3<td>4<tr><td>Pine<td>5<td>6</table>"
+    out = made("sizes", colours, "Pine")
+    check("a head of numbers is shown whatever comes before", "| Size | 10 | 12 |" in out, out)
     code, out, _ = run("read", long, "--find", "filler")
     check("find nothing", code == 0 and "no match" in out, out)
     code, out, _ = run("read", long, "--find", "line", "--max-bytes", "2000")
@@ -135,10 +207,39 @@ def main() -> None:
         b"<< /Type /Page /Parent 2 0 R /Contents 7 0 R /Resources << /XObject << /I 10 0 R >> >> >>", pattern]))
     code, out, _ = run("read", scan)
     check("scan named first", code == 0 and "page 2 needs OCR" in "\n".join(out.splitlines()[:3]), out)
-    check("scan named in place", re.search(r"^<!-- page 2: needs OCR", out, re.M), out)
+    check("scan named in place", re.search(r"^<!-- page 2: NOTHING OF THIS PAGE HAS BEEN READ: it needs OCR, look at the page itself", out, re.M), out)
     check("readable page not named", "<!-- page 1 -->" in out, out)
     check("picture without writing not named", "<!-- page 3 -->" in out, out)
     check("find names pages not searched", re.search(r"pages? 2\b.* needs? OCR", run("read", scan, "--find", "words")[1].replace("2-3", "2 to 3")), out)
+
+    only = write("read-only-scan.pdf", pdf([
+        b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R 3 0 R] /Count 2 /MediaBox [0 0 600 400] >>",
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /I 5 0 R >> >> >>", stream(b"600 0 0 400 0 0 cm /I Do"), image]))
+    out = run("read", only)[1]
+    check("a page of which nothing was read says so where its text would stand", len(re.findall(r"^<!-- page [12]: NOTHING OF THIS PAGE HAS BEEN READ", out, re.M)) == 2, out)
+    out = run("read", only, "--find", "rent")[1]
+    check("a search in pictures alone is none", "NOTHING HAS BEEN SEARCHED" in out and "no match" not in out, out)
+    out = run("read", scan, "--find", "rent")[1]
+    check("no match names the pages that nobody read", "no match on the pages that can be read. pages 2-3 may have the words" in out, out)
+    check("a search without such pages is as before", "no match; try other words" in run("read", two, "--find", "zzz")[1], run("read", two, "--find", "zzz"))
+    said = "a picture with no text or a few words over it: what else it shows may be missing from the output"
+    blank = write("read-blank.pdf", document([stream(b"")]))
+    for command in (["text"], ["words"], ["markdown"], ["tables"], ["tables", "--csv"], ["text", "--json"], ["markdown", "--json"], ["words", "--jsonl"], ["text", "--layout"]):
+        code, out, err = run(*command, scan)
+        check(f"{command} names pages that are pictures", code == 0 and err == f"pdfblood: note: pages 2-3: {said}, look at the page itself\n" and said not in out, err)
+        code, out, err = run(*command, only, blank, two)
+        check(f"{command} has one line for a file", code == 0 and err.count(said) == 1 and "read-only-scan.pdf: pages 1-2: " in err, err)
+        check(f"{command} says nothing of a blank page", run(*command, blank)[2] == "", run(*command, blank))
+    stamped = write("read-stamped.pdf", pdf([
+        b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 400] >>",
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /I 5 0 R >> /Font << /F1 6 0 R >> >> >>",
+        stream(b"q 600 0 0 340 0 60 cm /I Do Q BT /F1 9 Tf 20 20 Td (Downloaded from the archive of the harbour by a reader on 12 May 2025 at 10:41, for use in this house and in no other place, page 7) Tj ET"), image, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]))
+    for command in ("text", "words", "markdown", "tables"):
+        code, out, err = run(command, stamped)
+        check(f"{command} names a scan with a stamp", code == 0 and err == f"pdfblood: note: page 1: {said}, look at the page itself\n", err)
+        check(f"{command} looks at the part that is asked for", said in run(command, stamped, "--crop", "0,0,600,300")[2] and run(command, stamped, "--crop", "0,345,600,400")[2] == "", (run(command, stamped, "--crop", "0,0,600,300"), run(command, stamped, "--crop", "0,345,600,400")))
+    for command in ("info", "inspect", "links", "chars"):
+        check(f"{command} is as before", said not in run(command, scan)[2], run(command, scan))
 
     # what a filled form shows is read, and what was laid out for a field without an appearance is said
     code, out, err = run("read", str(ROOT / "tests" / "cases" / "N1-filled-form.pdf"))
@@ -178,7 +279,7 @@ def main() -> None:
     failures = [
         (3, ["read", str(WORK / "missing.pdf")], "dir " if WINDOWS else "ls "),
         (4, ["read", junk], "dir " if WINDOWS else "file "),
-        (5, ["read", secret], "PDFBLOOD_PASSWORD" if WINDOWS else "PDFBLOOD_PASSWORD="),
+        (5, ["read", secret], "--password-file password.txt"),
         (2, ["read", two, "--pages", "9"], "--pages 1-2"),
         (2, ["read", two, "--pages", "x"], "--pages"),
         (2, ["read", str(WORK)], "pdfblood inspect "),
@@ -226,7 +327,23 @@ def main() -> None:
     bad = write("read-bad.pdf", document([text_page(b"fine"), stream(b"not zlib at all", b"/Filter /FlateDecode ")]))
     code, out, err = run("read", bad)
     check("damaged page", code == 6 and "fine" in out and re.search(r"^<!-- page 2: .*could not be read", out, re.M) and re.search("^try: ", err, re.M) and "<!--" not in err, (code, out, err))
+    check("no match names a damaged page", "may have the words" in run("read", bad, "--find", "zzz")[1] or "NOTHING HAS" in run("read", bad, "--find", "zzz")[1], run("read", bad, "--find", "zzz"))
     check("damaged page when searching", run("read", bad, "--find", "zzz")[0] == 6, "find")
+    # an agent may keep 10,000 characters of a command that ends with another status than 0, and cut out the middle
+    hurt = write("read-hurt.pdf", document([tall(b"Hurt %d" % i, 34) for i in range(1, 60)]) + b"\n999 0 obj\n<< /A (cut")
+    code, out, err = run("read", hurt)
+    check("a long damaged file stays under what is kept", code == 6 and 5000 < len(out) and len(out) + len(err) < 10_000 and "<!-- page 1 -->" in out, (code, len(out), err))
+    seen, turns = [int(n) for n in re.findall(r"^<!-- page (\d+) -->", out, re.M)], 0
+    while next_commands(out) and turns < 60:
+        code, out, err = follow(next_commands(out)[-1])
+        check("and so does what follows", code == 6 and len(out) + len(err) < 10_000, (code, len(out), err))
+        seen += [int(n) for n in re.findall(r"^<!-- page (\d+) -->", out, re.M)]
+        turns += 1
+    check("and nothing is lost on the way", seen == list(range(1, 60)), seen)
+    code, out, err = run("read", hurt, "--max-bytes", "25000")
+    check("a limit that was asked for holds", code == 6 and len(out) > 15_000, (code, len(out)))
+    code, out, err = run("read", hurt, "--find", "line")
+    check("a search in it stays under it too", code == 6 and len(out) + len(err) < 10_000 and "not shown" in out, (code, len(out), err))
 
     data = pathlib.Path(long).read_bytes()
     p = subprocess.run([BIN, "read", "-"], input=data, capture_output=True, timeout=30)

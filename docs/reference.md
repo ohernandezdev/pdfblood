@@ -124,7 +124,8 @@ pdfblood --licenses | --version | --help
 - In output and messages, control characters and bytes that are not UTF-8 in a file name are written `\xHH`, and a
   backslash is doubled (not on Windows), so that two files never look alike.
 - `--jobs N` reads several files at the same time (default: the CPU count, at most 8). The output is always in input
-  order and does not depend on `N`.
+  order and does not depend on `N`. For `text` and `markdown` it is also the number of threads, at most 3, that read the pages of one file from 8 pages on when it is the only one. That takes about
+  1.6 times the memory; `--jobs 1` takes the least. Standard input and what can be read only once, such as a named pipe, are read by one thread, and so is a file with pages that are made to fill the memory.
 - `--max-memory SIZE` ends the work on a file that takes more: status 6 when pages are read, and 4, with nothing written, when a file is made. It is looked at every few milliseconds, so what grows fast gets somewhat
   above it before it ends. With 64 MB, a page of 300,000 words got to 82 MB on several processors and to 113 MB on a single one. The limit of a container (`docker run --memory`) is not known to pdfblood: give a
   `--max-memory` that leaves some 50 MB below it. More in [robustness.md](robustness.md).
@@ -134,8 +135,8 @@ pdfblood --licenses | --version | --help
 - `--set` takes pdfplumber's setting names (`x_tolerance`, `snap_tolerance`, `vertical_strategy`, `text_layout`, ...).
 - With `PDFBLOOD_ATTENDED=1` in the environment pdfblood ends as soon as nobody reads its standard output any more, also when it writes to a file, and takes away what is not complete. A program that starts it and
   waits for it sets this, as the libraries do; without it a file is made whoever listens.
-- A password is read from the environment variable `PDFBLOOD_PASSWORD`. `compress`, `encrypt`, `decrypt` and `tag` also take
-  `--password-file`, or ask for it on a terminal. No command takes one as an argument, which other programs can see.
+- A password is read from the environment variable `PDFBLOOD_PASSWORD`. All commands but `from-html` take `--password-file FILE` too, the first
+  line of a file; `compress`, `encrypt`, `decrypt` and `tag` can also ask for it on a terminal. No command takes one as an argument, which other programs can see.
 
 ## On Windows
 
@@ -163,11 +164,14 @@ each page, and at most 25,000 bytes (`--max-bytes` changes that; 0 is no limit).
 outline by page, the first pages, and the exact command that prints the following ones.
 
 `--find` looks for words, in any case and with or without accents; `'a|b'` finds either. It prints the lines that hold
-them with their pages, and the pages that say most about them whole when they are short. It looks at the words that a reader sees, not at the
+them with their pages, and the pages that say most about them whole when they are short, unless all matches of a page are rows of tables. It looks at the words that a reader sees, not at the
 targets of links, and the lines are given without them; [links](#links) has these. When no line has the words as
-given, the closest lines are shown and said to be that. Matches in text that cannot be seen on the page are counted, not shown.
+given, the closest lines are shown and said to be that. A row of a table comes whole, with what it needs to be understood: the two lines
+over the table, which can hold its unit, and the rows of its head. A first row with amounts or dates like the row under it, and that of a table of words, is said to be the first row and no more.
+When the table seems to have begun on an earlier page, that is said, and its beginning there is shown. Matches in text that cannot be seen on the page are counted, not shown.
 
-Pages that need OCR are named in the first lines and where they stand. The pictures of the pages that are printed are
+Pages that need OCR are named in the first lines and where they stand; a page of which nothing was read says so where its text would be. When `--find` has no match, it
+says which pages nobody has searched. The pictures of the pages that are printed are
 looked into, as with `inspect --look`; pages of a long file that are not printed, and all of them with `--find`, are judged
 as by `inspect` alone. Those of them that hold pictures and no text are named too, whatever the pictures look like.
 
@@ -198,6 +202,9 @@ That covers a page using anything that cannot be read (a font or a part of it, a
 file ends in or whose checksum does not match, objects, character maps or content that no PDF writer would write that way,
 fewer pages than the file says it has, and a file cut in the middle of an object or an update. A change that leaves the
 file well formed, such as a letter lost inside a string, cannot be told from the original.
+
+`text`, `words`, `markdown` and `tables` say on standard error which pages are pictures without text, or with no more than a stamp or a page number over them, in one line for each file
+(`note: pages 1-2: a picture with no text or a few words over it: what else it shows may be missing from the output`), and leave the status at 0: without it such a page would look like a blank one, of which nothing is said. `inspect` tells more about these pages.
 
 What is odd but complete is not reported as damage: an annotation that the file names and does not have, padding between
 the parts of a page, or a character map with wrong counts whose characters are all there. Zeros in a string and operands to
@@ -818,7 +825,7 @@ dates that no rule knows stay, or went as guesses, and those with a scan or a pi
 - The rest of a line closes up behind the mark, so that the gap does not tell how long the text was. `--keep-places` moves nothing, and the mark then shows the width.
 - The information about the document and the tags for accessibility are always left out.
 
-Known faults of 0.7.1: status 6 comes often, also for lists of ordinary terms, whose words are read as
+Known faults of 0.8.0: status 6 comes often, also for lists of ordinary terms, whose words are read as
 names, and a short number can lead to a refusal when the file has the same figures as a measure. In some files a blank between two words of a line that was set anew is lost to the eye. On a slanted line that is drawn letter by letter and without blanks,
 a name can stay with status 0: at about 6 to 28 degrees all of it, and the message then says that it was found nowhere in the file; on a steeper line its first letters, and nothing is said.
 
@@ -1459,15 +1466,26 @@ transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
 - `hyphens: auto` is the same as `manual`: a word is cut only at a soft hyphen. An `@import` counts only before all other rules, as in browsers.
 - `<progress>` and `<meter>` are drawn as bars, with `accent-color`, `appearance: none` and the `::-webkit-` names of their parts.
 - Fields and buttons of forms are printed with what stands in them, as browsers show them; they cannot be filled in in the PDF. Dates in fields are printed as the page writes them.
-- A table of thousands of rows is laid out and written some hundred rows at a time, so a list of 100,000 rows takes about as much memory as one of 10,000: some 40 MB. The widths of the
+- A table of thousands of rows is laid out and written some hundred rows at a time, so a list of 100,000 rows takes some 70 MB of memory where one of 10,000 takes 35. The widths of the
   columns still go by all of its rows. This needs one body (`<tbody>`) with most of the page in it. A page is laid out as a whole, with the same result and more memory, when it is tagged, or has links to places in itself,
   counters, container queries, selectors such as `:has()` that look further, a style sheet behind the table, or a table that is not the same all the way down.
+- Long documents take more memory with the programs for Linux since 0.8.0: about an eighth more from some 200 pages on, such as 72 MB instead of 64 for a table of 1,000 pages. They keep up to 8 MB of what a page
+  has freed for the next one, where it was 4, and need 8 or 9 % less time.
 - `subgrid` in both directions, one inside the other, with gaps and names of its own. The names of areas of the grid around are not known in it.
 - Container queries: `@container` with the width, the height and the shape of a box with `container-type`, with names, and `cqw`, `cqh` and the like. Conditions on a style (`style(...)`) hold nowhere, which is said.
 - `-webkit-text-stroke` draws a line along the edges of letters, and with clear letters the line alone; they stay text.
 - `background-clip: text` shows a background in the letters alone, with `color: transparent` or `-webkit-text-fill-color: transparent`; the words can be found and copied like any others.
 - `-webkit-line-clamp` ends a text after some lines with an ellipsis, in the form that browsers know: `display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden`.
-- Not supported: scripts, frames, filters, `background-blend-mode`, pictures as borders. The readings of
+- Colours in every form of CSS Color 4 and 5: `oklch()`, `lab()`, `color(display-p3 ...)` and the other spaces, colours made from another one (`rgb(from var(--brand) r g b / 50%)`), `color-mix()` in all spaces and ways round
+  the hues, `contrast-color()`. They end up in sRGB; what it cannot show is cut off, channel by channel, as browsers do on such a screen. A gradient that names a space (`in oklab`)
+  is mixed in sRGB all the same, as browsers do on paper; only a hint for the middle (`red, 30%, blue`) is worked out in that space.
+  The functions `round()`, `mod()`, `rem()`, `abs()`, `sign()`, `pow()`, `sqrt()`, `hypot()`, `exp()`, `log()` and those of angles count in lengths as well.
+- `filter` with `grayscale()`, `sepia()`, `saturate()`, `hue-rotate()`, `invert()`, `brightness()`, `contrast()`, `opacity()` and `drop-shadow()`. Text under it stays text, and pictures keep their data. A shadow
+  has the shape of all that is painted, letters and clear parts of pictures too, and is a picture of its own in which no text is found. A page made of hundreds of large shadows gets coarser ones, and in the end some are left out, which is said. `blur()` and filters of an SVG
+  (`url(#...)`) are not drawn: such a value counts for nothing, which is said. Pictures in CMYK keep their colours, which is said as well.
+- `mask` and its parts, also with the prefix `-webkit-`: icons that are a colour seen through a picture, texts that fade out, borders with a gradient, and a `<mask>` of the page. With `mask-composite: exclude` a layer
+  is cut out of the one below, as browsers show it and not as Chromium prints it.
+- Not supported: scripts, frames, `backdrop-filter`, `background-blend-mode`, pictures as borders. The readings of
   `<ruby>` stand after their characters.
 
 **Fonts.** TrueType and OpenType files, collections, variable fonts, WOFF and WOFF 2, from `@font-face` or installed on the computer. The PDF holds

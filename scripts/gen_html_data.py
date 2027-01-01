@@ -204,6 +204,7 @@ grid grid-template grid-template-columns grid-template-rows grid-template-areas 
 grid-column grid-row grid-column-start grid-column-end grid-row-start grid-row-end
 counter-reset counter-increment counter-set all columns column-count column-width column-rule column-rule-width column-rule-style column-rule-color column-fill column-span filter
 backdrop-filter clip-path mask mix-blend-mode isolation clip
+mask-image mask-position mask-position-x mask-position-y mask-size mask-repeat mask-origin mask-clip mask-mode mask-composite mask-type
 fill-opacity fill-rule stroke-width stroke-opacity stroke-linecap stroke-linejoin stroke-miterlimit stroke-dasharray stroke-dashoffset
 clip-rule text-anchor dominant-baseline stop-color stop-opacity marker-start marker-mid marker-end paint-order
 unicode-range font-display ascent-override descent-override line-gap-override size-adjust"""
@@ -240,6 +241,8 @@ simp-chinese-informal simp-chinese-formal trad-chinese-informal trad-chinese-for
 arabic-indic bengali cambodian devanagari gujarati gurmukhi kannada khmer lao malayalam mongolian myanmar oriya persian tamil telugu thai tibetan
 vertical-rl vertical-lr sideways-rl sideways-lr tb tb-rl lr lr-tb rl
 calc min max clamp var env rgb rgba hsl hsla hwb lab lch oklab oklch color-mix srgb srgb-linear light-dark
+luminance match-source add subtract intersect exclude source-over source-in source-out xor no-clip
+contrast-color display-p3 a98-rgb prophoto-rgb rec2020 xyz xyz-d50 xyz-d65 shorter longer increasing decreasing hue
 linear-gradient radial-gradient conic-gradient repeating-linear-gradient repeating-radial-gradient repeating-conic-gradient
 -webkit-linear-gradient -webkit-radial-gradient -webkit-gradient image-set -webkit-image-set url
 matrix translatex translatey scalex scaley skew skewx skewy rotatez rotatex rotatey translate3d translatez scale3d rotate3d matrix3d

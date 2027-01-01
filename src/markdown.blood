@@ -513,7 +513,13 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, sta
     if words.members.len() < seen {
         // the words leave out what is drawn twice
         mark_doubles(page.chars.view_of(), page.text.view_of(), mut skip)
-        mark_copies(page.chars.view_of(), page.text.view_of(), mut skip)
+        if words.copies is .Some(copies) {
+            for i in 0..copies.len() {
+                skip[i] = skip[i] || copies[i]
+            }
+        } else {
+            let _ = mark_copies(page.chars.view_of(), page.text.view_of(), mut skip)
+        }
     }
     let doubled: Map<u64, bool> = []
     for i in 0..skip.len() {
@@ -1410,7 +1416,7 @@ const SAMPLE: u64 = 24
 
 /// The bytes that the sampled pages may hold until they are written. Twenty-four pages of 1,500 words take 4 MB; maps
 /// and hostile files take hundreds, and several files can be read at once.
-const SAMPLE_BYTES: u64 = 16_777_216
+pub const SAMPLE_BYTES: u64 = 16_777_216
 
 /// About what a page holds until it is written: its words, its drawing and its tables.
 priv fn held_by(draft: PageDraft) -> u64 {
@@ -1430,47 +1436,29 @@ priv fn held_by(draft: PageDraft) -> u64 {
     sum
 }
 
+/// How many pages of `n` are looked at before they are written, and which is the `k`th of them.
+pub fn sample_size(n: u64) -> u64 {
+    std.num.min(n, SAMPLE)
+}
+
+pub fn sampled_page(n: u64, k: u64) -> u64 {
+    k * n / sample_size(n)
+}
+
 /// What the document has in common, from pages spread evenly over it.
 pub fn survey_document(mut doc: Document, mut store: FontStore, tree: PageTree, mut places: Places, o: Options) -> Profile {
     let profile = Profile {}
-    let pages = tree.pages.view_of()
-    let n = pages.len()
+    let n = tree.pages.len()
     if n == 0 {
         return profile
     }
     // looking does not use up what the file may still have interpreted, and says nothing twice
-    doc.faces = o.emphasis
     let work = doc.work_left
     let warnings = doc.warnings.clone()
-    let count = std.num.min(n, SAMPLE)
     let room = SAMPLE_BYTES
-    for k in 0..count {
-        let index = k * n / count
-        let said = doc.warnings.len()
-        let page = read_page(mut doc, mut store, pages[index])
-        weigh_page(mut doc, mut page)
-        doc.mark_links(mut places, tree, index, o.links, mut page)
-        take_unseen(mut page)
-        if page.failed is .Some(_) || page.chars.len() > 60_000 {
-            continue
-        }
-        // a page about which there is something to say is read again when its turn comes
-        let clean = !page.damaged && !page.limit && !page.unknown_cmap && page.missing_font.len() == 0 && page_notes(page).len() == 0 && hidden_in(page.text.view_of()) == 0 && doc.warnings.len() == said
-        let box = page.geometry.box
-        let begun = try begin_draft(mut page, store, o, box, index)
-        if begun is .Ok(draft) {
-            draft.whole = clean && o.crop is .None
-            profile.pages += 1
-            for l in 0..draft.layers.len() {
-                profile.survey(draft.layers[l].sheet, draft.layers[l].members, draft.layers[l].page.geometry.height, index)
-            }
-            let size = held_by(draft)
-            // a page too large to keep has told what it has in common with the others, and is read again when its
-            // turn comes
-            if size <= room {
-                room -= size
-                profile.drafts.push(move draft)
-            }
+    for k in 0..sample_size(n) {
+        if sample_page(mut doc, mut store, tree, mut places, sampled_page(n, k), o) is .Some(draft) {
+            profile.take_sample(move draft, mut room)
         }
     }
     profile.settle()
@@ -1478,7 +1466,53 @@ pub fn survey_document(mut doc: Document, mut store: FontStore, tree: PageTree, 
     for k in 0..drafts.len() {
         finish_draft(mut drafts[k], profile)
     }
-    // what a style is used for, how many of its blocks look like titles, and which are
+    profile.rank_titles(move drafts)
+    doc.work_left = work
+    doc.warnings = move warnings
+    profile
+}
+
+/// Reads and takes apart one page of the sample; none when it cannot tell anything about the document.
+pub fn sample_page(mut doc: Document, mut store: FontStore, tree: PageTree, mut places: Places, index: u64, o: Options) -> Option<PageDraft> {
+    doc.faces = o.emphasis
+    doc.outlines = outlines_for(o)
+    let said = doc.warnings.len()
+    let page = read_page(mut doc, mut store, tree.pages[index])
+    weigh_page(mut doc, mut page)
+    doc.mark_links(mut places, tree, index, o.links, mut page)
+    take_unseen(mut doc, mut page)
+    if page.failed is .Some(_) || page.chars.len() > 60_000 {
+        return .None
+    }
+    // a page about which there is something to say is read again when its turn comes
+    let clean = !page.damaged && !page.limit && !page.unknown_cmap && page.missing_font.len() == 0 && page_notes(page).len() == 0 && hidden_in(page.text.view_of()) == 0 && doc.warnings.len() == said
+    let box = page.geometry.box
+    let begun = try begin_draft(mut page, store, o, box, index)
+    match move begun {
+        .Ok(draft) => {
+            draft.whole = clean && o.crop is .None
+            .Some(move draft)
+        }
+        .Err(_) => .None
+    }
+}
+
+/// Counts what a page of the sample has, and keeps the page if there is `room` for it; to be called in the order of the pages. One too
+/// large to keep has told what it has in common with the others, and is read again when its turn comes.
+pub fn Profile.take_sample(mut profile: Profile, move draft: PageDraft, mut room: u64) {
+    profile.pages += 1
+    for l in 0..draft.layers.len() {
+        profile.survey(draft.layers[l].sheet, draft.layers[l].members, draft.layers[l].page.geometry.height, draft.index)
+    }
+    let size = held_by(draft)
+    if size <= room {
+        room -= size
+        profile.drafts.push(move draft)
+    }
+}
+
+/// What a style is used for in the finished pages of the sample, how many of its blocks look like titles, and which are.
+pub fn Profile.rank_titles(mut profile: Profile, move drafts: Vec<PageDraft>) {
     for pass in 0u64..3 {
         for d in drafts {
             note_draft(mut profile, pass, d.layers[0].sheet, d.arranged.reading, d.blocks)
@@ -1489,9 +1523,6 @@ pub fn survey_document(mut doc: Document, mut store: FontStore, tree: PageTree, 
     }
     profile.settle_ranks()
     profile.drafts = move drafts
-    doc.work_left = work
-    doc.warnings = move warnings
-    profile
 }
 
 priv fn note_draft(mut profile: Profile, pass: u64, sheet: Sheet, reading: Reading, blocks: Blocks) {
@@ -1547,7 +1578,7 @@ priv fn begin_draft(mut page: PageContent, fonts: FontStore, o: Options, box: Bo
     PageDraft { index, layers, unseen, unseen_text, links, styled, trace: move trace }
 }
 
-priv fn finish_draft(mut d: PageDraft, profile: Profile) {
+pub fn finish_draft(mut d: PageDraft, profile: Profile) {
     d.arranged = arrange(mut d.layers, profile, d.index)
     d.blocks = blocks_of(d.layers[0].sheet, d.arranged.reading, profile)
     for reading in d.arranged.islands {
@@ -1729,6 +1760,11 @@ pub fn markdown_both(mut page: PageContent, fonts: FontStore, o: Options, box: B
         let _ = write_draft(draft, false, format, mut plain)
     }
     two
+}
+
+/// Whether the sample has all of a page, so that it is not read again.
+pub fn Profile.has_page(profile: Profile, index: u64) -> bool {
+    profile.drafts.any { d => d.index == index && d.whole }
 }
 
 /// Writes the page if the sample has all of it, and lets it go. Returns what was written in another way.

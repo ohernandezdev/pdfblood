@@ -2,12 +2,15 @@
 
 import collections
 import concurrent.futures
+import contextlib
 import hashlib
 import json
 import math
 import os
 import pathlib
+import random
 import re
+import shlex
 import shutil
 import struct
 import subprocess
@@ -545,6 +548,331 @@ def pictures_left_out() -> None:
                     check(f"a file that changes: {name}", p.returncode == 3 and err.count(b"error[io_error]") == 1 and b"the file changed while it was read" in err and len(records) == (12 if form == "--json" else 13), (p.returncode, len(records), err))
 
 
+def named_pipes() -> None:
+    """A pipe with a name is opened once: whoever writes into it gets no second reader. That holds for a damaged file as well, which is read a second time."""
+    if WINDOWS:
+        raise NotHere("there a pipe has no name in a folder")
+    data = document([text_page(b"page %d" % i) for i in range(1, 13)])
+    pipe = WORK / "once.pipe"
+
+    def through(command: list[str], data: bytes) -> tuple[int, bytes, bytes]:
+        """What a command says of a pipe that stands in the place of PIPE."""
+        pipe.unlink(missing_ok=True)
+        os.mkfifo(pipe)
+
+        def feed() -> None:
+            with contextlib.suppress(BrokenPipeError):
+                # at once when somebody opens it, and then it is gone
+                end = os.open(pipe, os.O_WRONLY)
+                os.write(end, data)
+                os.close(end)
+
+        threading.Thread(target=feed, daemon=True).start()
+        p = subprocess.Popen([BIN, *(str(pipe) if a == "PIPE" else a for a in command)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            out, err = p.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            sys.exit(f"{command[0]} of a named pipe waits for ever")
+        return p.returncode, out, err
+
+    for command in (["text"], ["markdown"], ["info", "--json"], ["read"], ["rotate", "--by", "90", "-o", "-"]):
+        for _ in range(10):
+            code, out, err = through([*command, "PIPE"], data)
+            check(f"{command[0]} of a named pipe", code == 0 and len(out) > 80, (code, out[:200], err))
+
+    # a process that ends at the ceiling has read the pipe, so another one is not told to try again
+    dense = b"BT /F1 2 Tf " + b"".join(b"1 0 0 1 %d %d Tm (%d) Tj " % (i * 7 % 200, i * 13 % 199, i % 97) for i in range(300_000)) + b"ET"
+    code, out, err = through(["chars", "--json", "--max-memory", "64M", "PIPE", write("pipe-other.pdf", document([text_page(b"beside")]))], document([stream(zlib.compress(dense), b"/Filter /FlateDecode ")]))
+    check("a named pipe at the ceiling of memory", code == 6 and b"takes more than 64 MB" in err and len(json.loads(out.splitlines()[-1])["pages"]) == 1, (code, out[-300:], err))
+
+    secret, other, apart = write("pipe.password", b"word\n"), write("pipe-other.pdf", document([text_page(b"beside")])), WORK / "pipe-parts"
+    damaged = data.replace(b"startxref", b"startxxxx")
+    # sound to look at, and found out on the way: what a page draws is elsewhere than it says
+    astray = re.sub(rb"(?<=\n)\d{10}(?= 00000 n \n(?:\d{10} 00000 n \n){2}trailer)", b"0000000099", data)
+    for name, broken in (("damaged", damaged), ("astray", astray)):
+        path = write("pipe-file.pdf", broken)
+        for command in (["merge", "PIPE", other, "-o", "-"], ["merge", other, "PIPE", "-o", "-"], ["rotate", "PIPE", "--by", "90", "-o", "-"], ["pages", "PIPE", "--keep", "2-11", "-o", "-"], ["split", "PIPE", "-o", str(apart), "--force"],
+                        ["compress", "PIPE", "-o", "-"], ["encrypt", "PIPE", "--password-file", secret, "-o", "-"], ["text", "PIPE", other], ["form", "PIPE"], ["pii", "PIPE"], ["images", "PIPE", "-o", str(apart), "--force"]):
+            code, out, err = through(command, broken)
+            again = subprocess.run([BIN, *(path if a == "PIPE" else a for a in command)], stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+            plain = lambda b: b.replace(str(pipe).encode(), b"NAME").replace(path.encode(), b"NAME").replace(b"once.pipe", b"pipe-file")  # noqa: E731
+            # what is encrypted is another each time
+            same = abs(len(out) - len(again.stdout)) < 100 if command[0] == "encrypt" else plain(out) == plain(again.stdout)
+            check(f"{' '.join(command[:2])} of a {name} file from a named pipe", code == again.returncode and same and plain(err) == plain(again.stderr), (code, out[:200], err, again.returncode, again.stdout[:200], again.stderr))
+
+
+def several_threads() -> None:
+    """The pages of a long file are read by several threads, and what comes out is the same as with one."""
+    env = {k: v for k, v in os.environ.items() if k != "PDFBLOOD_PASSWORD"}
+    words = [b"BT /F1 %d Tf 20 180 Td (Page %d) Tj /F1 8 Tf 0 -20 Td (%s) Tj 0 -10 Td (and a second line) Tj ET" % (14 if i % 5 == 0 else 8, i, b" ".join(b"w%d" % (i * k % 97) for k in range(9))) for i in range(1, 41)]
+    plain = [stream(w) for w in words]
+    broken = stream(b"not a deflated stream at all", b"/Filter /FlateDecode ")
+    lost = stream(b"BT /F9 8 Tf 20 100 Td (a font that is not there) Tj ET")
+    files = {
+        "plain": document(plain),
+        "faults on some pages": document([broken if i in (3, 17, 30) else lost if i in (5, 6, 29) else c for i, c in enumerate(plain)]),
+        "no table": document(plain).replace(b"startxref", b"startxxxx"),
+        "bytes before the header": b"some bytes\n" + document(plain),
+        "wrong lengths": document([c.replace(b"/Length ", b"/Length 9") if i % 7 == 2 else c for i, c in enumerate(plain)]),
+        # found on the way: from there on the file is read by scanning
+        "a wrong place": re.sub(rb"(?<=\n)\d{10}(?= 00000 n \n(?:\d{10} 00000 n \n){20}trailer)", b"0000000099", document(plain)),
+        # each leads to the other, so what comes of them hangs on which was asked for first
+        "a knot": document([b"<< /Length %d 0 R >>\nstream\n%s\nendstream" % (5 + 2 * (i ^ 1), w) if 10 <= i < 14 else stream(w) for i, w in enumerate(words)]),
+        "more pages than words": document(plain[:8] + [stream(b"")] * 30 + plain[8:12]),
+        "one large page": document(plain[:10] + [stream(b"BT /F1 2 Tf " + b"".join(b"1 0 0 1 %d %d Tm (%d) Tj " % (i * 7 % 200, i * 13 % 199, i % 97) for i in range(20_000)) + b"ET")] + plain[10:]),
+    }
+    commands = (("text",), ("markdown",), ("text", "--json"), ("markdown", "--jsonl"), ("text", "--pages", "3,1-20,3,40"), ("markdown", "--pages", "30-40"), ("text", "--crop", "0,0,100,200"))
+    for name, data in files.items():
+        path = write("threads.pdf", data)
+        for command in commands:
+            alone = run(*command, "--jobs", "1", path)
+            check(f"{name}: {' '.join(command)}", ("Page" in alone[1] or "w1" in alone[1]) and alone[0] in (0, 6), alone)
+            for jobs in ("2", "4", "9"):
+                got = run(*command, "--jobs", jobs, path)
+                check(f"{name}, {jobs} threads: {' '.join(command)}", got == alone, [(r[0], len(r[1]), r[2]) for r in (alone, got)])
+    path = scan("threads.pdf", plain, 300_000)
+    for command in commands:
+        alone = run(*command, "--jobs", "1", path)
+        check(f"beside pictures: {' '.join(command)}", alone[0] == 0 and run(*command, "--jobs", "4", path) == alone, alone[2])
+
+    # the limits hold for all pages together: a small file with a hundred pages of the same crowd
+    crowd = zlib.compress(b"BT /F1 2 Tf " + b"".join(b"1 0 0 1 %d %d Tm (%d) Tj " % (i * 7 % 200, i * 13 % 199, i % 97) for i in range(30_000)) + b"ET")
+    shared = document([stream(crowd, b"/Filter /FlateDecode ")] + plain[:1] * 119)
+    path = write("threads.pdf", re.sub(rb"/Contents \d+ 0 R", lambda m: b"/Contents 5 0 R".ljust(len(m[0])), shared))
+    alone = subprocess.run([BIN, "text", "--jobs", "1", path], capture_output=True, timeout=60, env=env)
+    several = subprocess.run([BIN, "text", "--jobs", "4", path], capture_output=True, timeout=60, env=env)
+    check("a limit over all pages", (alone.returncode, alone.stdout, alone.stderr) == (several.returncode, several.stdout, several.stderr), (alone.returncode, several.returncode, alone.stderr, several.stderr))
+
+    # the ceiling of memory: four such pages at a time reach it, and then they are read one by one
+    dense = stream(zlib.compress(b"BT /F1 2 Tf " + b"".join(b"1 0 0 1 %d %d Tm (%d) Tj " % (i * 7 % 200, i * 13 % 199, i % 97) for i in range(90_000)) + b"ET"), b"/Filter /FlateDecode ")
+    path = write("threads.pdf", document(plain[:4] + [dense] * 8 + plain[4:8]))
+    whole = subprocess.run([BIN, "text", "--jsonl", "--jobs", "1", path], capture_output=True, timeout=60, env=env)
+    for mb in ("64M", "80M", "96M", "128M", "1G"):
+        one, four = (subprocess.run([BIN, "text", "--jsonl", "--jobs", jobs, "--max-memory", mb, path], capture_output=True, timeout=60, env=env) for jobs in ("1", "4"))
+        check(f"a ceiling of {mb}", (four.returncode, four.stdout) == (one.returncode, one.stdout) if one.returncode else four.stdout == whole.stdout, (one.returncode, len(one.stdout), four.returncode, len(four.stdout), four.stderr))
+
+    # the reading process dies: the file is read again by one thread, and what is out is not written twice
+    for form in ("--jsonl", "--json"):
+        whole = subprocess.run([BIN, "text", form, "--jobs", "4", path], capture_output=True, timeout=60, env=env)
+        p = subprocess.Popen([BIN, "text", form, "--jobs", "4", path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, bufsize=0)
+        begun = p.stdout.read(200)
+        end(second_process(p.pid, 0.02))
+        out, err = p.communicate(timeout=60)
+        check(f"one death is made good {form}", (p.returncode, begun + out, err) == (0, whole.stdout, whole.stderr), (p.returncode, len(begun + out), len(whole.stdout), err[-300:]))
+
+    # a reader that leaves
+    path = write("threads.pdf", document([stream(w * 40) for w in words] * 10))
+    p = subprocess.Popen([BIN, "text", "--jobs", "4", path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    p.stdout.read(10)
+    p.stdout.close()
+    check("a reader that leaves", (p.wait(timeout=30), p.stderr.read()) == (0, b""), "pipe")
+
+
+def read_once() -> None:
+    """What gives its bytes only once, under whatever name, is read as the file itself is, also where threads would have to give up."""
+    if WINDOWS:
+        raise NotHere("there a pipe has no name in a folder")
+    env = {k: v for k, v in os.environ.items() if k != "PDFBLOOD_PASSWORD"}
+    plain = [stream(b"BT /F1 9 Tf 20 180 Td (Page %d) Tj 0 -20 Td (%s) Tj ET" % (i, b" ".join(b"w%d" % (i * k % 97) for k in range(9)))) for i in range(1, 41)]
+    crowd = stream(b"BT /F1 2 Tf " + b"".join(b"1 0 0 1 %d %d Tm (%d) Tj " % (i * 7 % 200, i * 13 % 199, i % 97) for i in range(25_000)) + b"ET")
+    files = {
+        "plain": document(plain),
+        "a wrong place": re.sub(rb"(?<=\n)\d{10}(?= 00000 n \n(?:\d{10} 00000 n \n){20}trailer)", b"0000000099", document(plain)),
+        # one thread's share of a page's limits is not enough for it
+        "one crowded page": document(plain[:30] + [crowd] + plain[30:]),
+    }
+    path, pipe = WORK / "once.pdf", WORK / "once.pipe"
+    pipe.unlink(missing_ok=True)
+    os.mkfifo(pipe)
+
+    def fed(command: list[str], name: str, data: bytes, how: str) -> tuple[int, bytes, bytes]:
+        if how == "a file as standard input":
+            with open(path, "rb") as f:
+                p = subprocess.run([*command, name], stdin=f, capture_output=True, timeout=30, env=env)
+            return p.returncode, p.stdout, p.stderr
+        ends = os.pipe()
+        # a named pipe is opened by whoever reads it; the others are there already
+        p = subprocess.Popen([*command, name.replace("N", str(ends[0]))], stdin=ends[0], pass_fds=[ends[0]], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        os.close(ends[0])
+
+        def feed() -> None:
+            try:
+                with open(pipe if how == "a named pipe" else ends[1], "wb") as f:
+                    f.write(data)
+            except BrokenPipeError:
+                pass
+
+        writer = threading.Thread(target=feed, daemon=True)
+        writer.start()
+        try:
+            out, err = p.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.communicate()
+            sys.exit(f"{how}: it waits for ever")
+        if how == "a named pipe":
+            os.close(ends[1])
+        return p.returncode, out, err
+
+    ways = {"-": "standard input", "/dev/stdin": "standard input by its name", "/dev/fd/N": "a pipe of the shell", str(pipe): "a named pipe"}
+    for title, data in files.items():
+        path.write_bytes(data)
+        for command in (["text"], ["markdown"], ["text", "--json"]):
+            wanted = subprocess.run([BIN, *command, "--jobs", "1", str(path)], capture_output=True, timeout=30, env=env)
+            check(f"{title}: {' '.join(command)}", wanted.returncode == 0 and wanted.stdout.count(b"Page") == 40, (wanted.returncode, wanted.stderr))
+            for jobs in ([], ["--jobs", "4"]):
+                for name, how in [*ways.items(), ("-", "a file as standard input"), ("/dev/stdin", "a file as standard input")]:
+                    got = fed([BIN, *command, *jobs], name, data, how)
+                    check(f"{title}, {how} {name}: {' '.join(command + jobs)}", got == (wanted.returncode, wanted.stdout, wanted.stderr), (got[0], len(got[1]), len(wanted.stdout), got[2]))
+
+
+def shuffled() -> None:
+    """A page with thousands of letters is read the same in whatever order they were drawn: long lists are sorted in another way than short ones."""
+    for lines, columns in ((20, 10), (190, 10), (190, 30)):
+        size = 1 if columns == 30 else 2
+        words = [(4 + 190 // columns * c, 197 - y - 0.25 * (c % 2), b"%c%03d" % (97 + (y * 7 + c) % 26, (y * 31 + c * 17) % 1000)) for y in range(lines) for c in range(columns)]
+        # some of them once more, a little beside themselves
+        words += [(x + 0.1, y, t) for x, y, t in words[::50]]
+        page = lambda order: document([stream(b"BT /F1 %d Tf " % size + b"".join(b"1 0 0 1 %.2f %.2f Tm (%s) Tj " % w for w in order) + b"ET")])
+        mixed = sorted(words, key=lambda w: hashlib.md5(repr(w).encode()).digest())
+        # of a word and its copy the one that was drawn first stays, so their places may differ by that little
+        for command in (("text",), ("markdown",)):
+            straight, other = run(*command, write("shuffled.pdf", page(words))), run(*command, write("shuffled.pdf", page(mixed)))
+            check(f"{len(words)} words in another order: {command[0]}", straight == other and straight[0] == 0 and b"%s" % words[-1][2] in straight[1].encode(), (straight[1][:200], other[1][:200]))
+        got = run("text", write("shuffled.pdf", page(mixed)))[1].split()
+        check(f"{len(words)} words, each once", len(got) == lines * columns, len(got))
+
+
+def capitals() -> None:
+    """Text typed small and set in capitals, in a font whose table of characters stands behind more than a share of the memory lets be read: with
+    several threads, and with several files in one run, it is read as with all of it."""
+
+    def made(size: int) -> bytes:
+        table = struct.pack(">HHHHL", 0, 1, 3, 1, 12) + struct.pack(">7H", 4, 32, 0, 4, 4, 1, 0) + struct.pack(">9H", 0x5A, 0xFFFF, 0, 0x41, 0xFFFF, (1 - 0x41) & 0xFFFF, 1, 0, 0)
+        table += bytes(-len(table) % 4)
+        head = struct.pack(">LHHHH", 0x10000, 2, 0, 0, 0) + struct.pack(">4sLLL", b"cmap", 0, 44 + size, len(table)) + struct.pack(">4sLLL", b"glyf", 0, 44, size)
+        program = zlib.compress(head + bytes(size) + table, 9)
+        text = b"begincmap 1 begincodespacerange <00> <ff> endcodespacerange 1 beginbfrange <41> <5a> <0061> endbfrange endcmap"
+        objects = [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Count 12 /MediaBox [0 0 600 800] /Kids [%s] >>" % b" ".join(b"%d 0 R" % (7 + 2 * i) for i in range(12)),
+            stream(program, b"/Filter /FlateDecode /Length1 %d " % (44 + size + len(table))),
+            b"<< /Type /FontDescriptor /FontName /ABCDEF+Big /Flags 32 /FontFile2 3 0 R /ItalicAngle 0 /Ascent 800 /Descent -200 /FontBBox [0 0 1000 1000] >>",
+            stream(text),
+            b"<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Big /Encoding /WinAnsiEncoding /FirstChar 65 /LastChar 90 /Widths [%s] /FontDescriptor 4 0 R /ToUnicode 5 0 R >>" % (b"600 " * 26),
+        ]
+        for i in range(12):
+            objects.append(b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 6 0 R >> >> /Contents %d 0 R >>" % (8 + 2 * i))
+            objects.append(stream(b"BT /F1 14 Tf 50 700 Td (HEADING) Tj 0 -30 Td (SECOND) Tj ET %% %d" % i))
+        return pdf(objects)
+
+    other = write("light-1.pdf", document([text_page(b"first")]))
+    for size in (10_000_000, 20_000_000):
+        path = write("capitals.pdf", made(size))
+        for command in ("text", "markdown"):
+            for files in ([path], [path, other], [other, path, other]):
+                alone = run(command, "--jobs", "1", *files)
+                check(f"capitals, {size} bytes, {command} of {len(files)}", alone[0] == 0 and alone[1].count("HEADING") == 12 and "heading" not in alone[1], (alone[0], alone[1][:200], alone[2]))
+                for jobs in ("2", "4", "16"):
+                    got = run(command, "--jobs", jobs, *files)
+                    check(f"capitals, {size} bytes, {command} of {len(files)} with {jobs} jobs", got == alone, (got[0], got[1][:200], got[2]))
+
+
+def crowded() -> None:
+    """A page so crowded that not all strings near one are looked at reads the same with any number of threads, alone or with the others, and each time. Its
+    fonts are met in another order then."""
+    faces = (b"Helvetica", b"Times-Roman", b"Courier", b"Helvetica-Bold", b"Times-Bold", b"Times-Italic")
+    resources = b"/Resources << /Font << %s >> >>" % b" ".join(b"/F%d %d 0 R" % (i, 3 + i) for i in range(len(faces)))
+
+    def page(r: random.Random) -> bytes:
+        fonts, out = r.sample(range(len(faces)), 4), []
+        for _ in range(4000):
+            word, x, y = bytes(r.choice(b"345 7") for _ in range(r.randrange(1, 9))), r.uniform(0, 60), r.uniform(0, 60)
+            out.append(b"/F%d 9 Tf 1 0 0 1 %.2f %.2f Tm (%s) Tj " % (r.choice(fonts), x, y, word))
+            # and some of them again, a little beside
+            while r.random() < 0.3:
+                out.append(b"1 0 0 1 %.2f %.2f Tm (%s) Tj " % (x + r.uniform(-0.3, 0.3), y + r.uniform(-0.3, 0.3), word))
+        return stream(zlib.compress(b"BT " + b"".join(out) + b"ET"), b"/Filter /FlateDecode ")
+
+    r, n = random.Random(4), 9
+    objects = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Count %d /MediaBox [0 0 200 200] /Kids [%s] >>" % (n, b" ".join(b"%d 0 R" % (3 + len(faces) + 2 * i) for i in range(n)))]
+    objects += [b"<< /Type /Font /Subtype /Type1 /BaseFont /%s >>" % f for f in faces]
+    for i in range(n):
+        objects += [b"<< /Type /Page /Parent 2 0 R /Contents %d 0 R %s >>" % (len(objects) + 2, resources), page(r)]
+    path = write("crowded.pdf", pdf(objects))
+    for command in ("text", "markdown"):
+        alone = run(command, "--jobs", "1", path)
+        check(f"crowded pages: {command}", alone[0] == 0 and len(alone[1]) > 100_000, (alone[0], len(alone[1]), alone[2]))
+        for jobs in ("1", "2", "3", "2", "3"):
+            check(f"crowded pages: {command} with {jobs} jobs", run(command, "--jobs", jobs, path) == alone)
+    whole = [json.loads(line)["result"] for line in run("text", "--jsonl", "--jobs", "1", path)[1].splitlines()]
+    for i in range(n):
+        check(f"crowded pages: page {i + 1} alone", json.loads(run("text", "--jsonl", "--pages", str(i + 1), path)[1])["result"] == whole[i])
+
+
+def far_index() -> None:
+    """Bytes before the header are told whether the file is read alone or beside others, though its cross-reference stream is larger than a share of the memory."""
+    objects = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>", b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>", text_page(b"words"), b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    body, places = bytearray(b"%PDF-1.7\n"), [0]
+    for number, one in enumerate(objects, 1):
+        places.append(len(body))
+        body += b"%d 0 obj\n%s\nendobj\n" % (number, one)
+    # behind its rows there is nothing but zeros
+    places.append(len(body))
+    packed = zlib.compress(b"".join(bytes([p > 0]) + p.to_bytes(4, "big") + b"\0" for p in places) + bytes(10_000_000), 9)
+    body += b"6 0 obj\n<< /Type /XRef /Size 7 /W [1 4 1] /Root 1 0 R /Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n" % (len(packed), packed, places[-1])
+    path, other = write("far-index.pdf", b"\n" * 11 + bytes(body)), write("light-1.pdf", document([text_page(b"first")]))
+    for files in ([path], [path, other], [other, path, other]):
+        for jobs in ("1", "2", "4"):
+            code, out, err = run("text", "--jobs", jobs, *files)
+            check(f"11 bytes before the header, {len(files)} files with {jobs} jobs", code == 0 and "words" in out and err.count("11 bytes stand before the header") == 1, (code, out, err))
+
+
+def drawn_cells() -> None:
+    """A table with cells drawn as outlines keeps its lines, however many points of curves stand on its page: what no longer fits is said, and with a share of
+    the memory the file is read again."""
+    cells = b"".join(b"%d %d m %d %d l %d %d l %d %d l %d %d l h S " % (x, y, x + 25, y, x + 50, y, x + 50, y + 20, x, y + 20) for x in (20, 70, 120) for y in (100, 120, 140))
+    words = b"BT /F1 9 Tf " + b"".join(b"1 0 0 1 %d %d Tm (%s) Tj " % (23 + 50 * c, 146 - 20 * r, w) for r, row in enumerate([(b"Name", b"Town", b"Sum"), (b"Ada", b"Oslo", b"12"), (b"Bob", b"Bergen", b"79")]) for c, w in enumerate(row)) + b"ET"
+
+    def outlines(points: int, each: int) -> bytes:
+        return (b"20 20 m " + b"21 22 l 23 20 l " * (each // 2) + b"S ") * (points // each)
+
+    def made(points: int) -> bytes:
+        # ever smaller ones, so that the list is full to the last when the table comes
+        full = outlines(points, 5000) + outlines(20_000, 500) + b"20 20 m 21 22 l 23 20 l 24 24 l S " * 400
+        return document([stream(zlib.compress(full + cells + words), b"/Filter /FlateDecode "), stream(cells + words)])
+
+    other = write("light-1.pdf", document([text_page(b"first")]))
+    wanted = [[["Name", "Town", "Sum"], ["Ada", "Oslo", "12"], ["Bob", "Bergen", "79"]]]
+    for points in (1000, 215_000, 900_000):
+        path = write("cells.pdf", made(points))
+        for command in (("tables", "--jsonl"), ("markdown",)):
+            alone = run(*command, "--jobs", "1", path, other)
+            if command[0] == "tables":
+                records = [json.loads(line) for line in alone[1].splitlines()]
+                rows = [[t["rows"] if isinstance(t, dict) and "rows" in t else t for t in r["result"]] for r in records[:2]]
+                check(f"a table beside {points} points", alone[0] == 0 and rows == [wanted, wanted], (alone[0], rows, alone[2]))
+            else:
+                check(f"a table beside {points} points in Markdown", alone[0] == 0 and alone[1].count("| Ada | Oslo | 12 |") == 2, alone)
+            for jobs in ("2", "4", "16"):
+                got = run(*command, "--jobs", jobs, path, other)
+                check(f"a table beside {points} points, {command[0]} with {jobs} jobs", got == alone, (got[0], got[1][:300], got[2]))
+    # beside so many points a table of plain lines with curves in its cells is a figure or none, as it is without them
+    grid = b"".join(b"20 %d m 170 %d l S " % (y, y) for y in (100, 120, 140, 160)) + b"".join(b"%d 100 m %d 160 l S " % (x, x) for x in (20, 70, 120, 170))
+    curves = b"".join(b"%d %d m %d %d %d %d %d %d c S " % (x + 5, y + 3, x + 15, y + 17, x + 30, y + 2, x + 45, y + 16) for x in (20, 70, 120) for y in (100, 120, 140))
+    full = b"20 20 m " + b"21 22 l 23 20 l " * 2500 + b"S "
+    for name, drawn in (("curves", grid + curves + words), ("no curves", grid + words)):
+        path = write("cells.pdf", document([stream(zlib.compress(full * 42 + drawn), b"/Filter /FlateDecode "), stream(drawn)]))
+        for command in (("tables", "--jsonl"), ("markdown",), ("text",)):
+            alone = run(*command, "--jobs", "1", path, other)
+            check(f"a grid with {name}: {command[0]}", alone[0] == 0 and "Bergen" in alone[1] if command[0] != "tables" else alone[0] == 0, alone)
+            for jobs in ("2", "4"):
+                check(f"a grid with {name}, {command[0]} with {jobs} jobs", run(*command, "--jobs", jobs, path, other) == alone, alone)
+    code, out, err = run("tables", "--jsonl", write("cells.pdf", made(2_000_000)))
+    check("more points than are kept", code == 6 and "limit_exceeded" in err and "Bergen" in out.splitlines()[1], (code, out[:300], err))
+
+
 def leaders() -> None:
     """A row of dots in another slant does not change where the words before it end."""
     for dots in (5, 20, 48, 90):
@@ -838,6 +1166,11 @@ def commands() -> None:
     grid = write("grid.pdf", document([GRID]))
     code, out, _ = run("tables", grid, "--json")
     check("tables json", json.loads(out)["pages"][0]["tables"] == [[['a, "b"', "c"], ["d", ""]]], out)
+    split = write("split.html", b"<title>t</title><table border=1><tr><th>a<th>b<tr><td>Oak<td>1,234.50<tr><td>Elm<td>7.10</table>")
+    run("from-html", split, "-o", str(WORK / "split.pdf"), "--force")
+    code, out, err = run("tables", str(WORK / "split.pdf"), "--csv")
+    check("a figure with a comma is told of", code == 0 and '"1,234.50"' in out and "note: page 1: figures with a comma" in err and "CSV reader" in err, (out, err))
+    check("and not without --csv", "comma" not in run("tables", str(WORK / "split.pdf"))[2] + run("tables", str(WORK / "split.pdf"), "--json")[2])
     code, out, _ = run("tables", grid, "--csv")
     check("tables csv", (code, out) == (0, '"a, ""b""",c\nd,\n'), out)
     # a row is a line, though a cell has several
@@ -887,6 +1220,47 @@ def usage() -> None:
     for args in (["frobnicate", two], ["text"], ["text", two, "--nope"], ["text", two, "--csv"], ["tables", two, "--strategy", "magic"], ["inspect", two, "--crop", "0,0,1,1"], ["text", two, "--look"], ["text", two, "--compat", "nothing"], ["text", two, "--jobs", "0"]):
         code, out, err = run(*args)
         check(f"usage {args[0]} {args[2:]}", code == 2 and out == "" and "error[usage]" in err, (code, err))
+    # what people and agents type when they guess
+    for args, step in ((["search", "x", two], "pdfblood read FILE --find 'WORDS'"), (["extract", two], "pdfblood read FILE"), (["Extract_Text", two], "pdfblood read FILE"), (["fields", two], "pdfblood form FILE"),
+                       (["combine", two, two], "pdfblood merge A.pdf B.pdf -o out.pdf"), (["convert", "a.html"], "pdfblood from-html page.html -o out.pdf"), (["render", two], "pdftoppm -r 150 -png -f 1 -l 1 FILE page"),
+                       (["maerge", two], "pdfblood merge --help"), (["read", two, "--page", "2"], "pdfblood read FILE --pages 1-3"), (["text", two, "--page=2"], "pdfblood text FILE --pages 1-3"),
+                       (["read", two, "--search=x"], "pdfblood read FILE --find 'WORDS'"), (["tables", two, "--format", "csv"], "pdfblood tables --csv FILE"), (["read", two, "--max-byte", "3000"], "pdfblood read FILE --max-bytes N")):
+        code, out, err = run(*args)
+        check(f"a guess is answered: {args[0]} {args[2:]}", code == 2 and out == "" and err.splitlines()[-1] == f"try: {step}", err)
+    # what is offered can be done
+    folder = WORK / "hints"
+    shutil.rmtree(folder, ignore_errors=True)
+    options = ("--page 2", "--search x", "--format json", "--password x", "--limit 5", "-r", "--input", "--out x", "--save x")
+    asked = [[c] for c in ("search", "extract", "md", "csv", "toc", "metadata", "json", "photos", "urls", "convert")] + [[c, two, *o.split()] for c in ("read", "text", "words", "tables", "chars", "markdown", "links", "inspect", "info", "images", "attachments", "pii") for o in options]
+    for args in asked:
+        code, out, err = run(*args)
+        check(f"a wrong word: {args[0]} {args[2:]}", code == 2 and out == "", (code, out, err))
+        step = err.splitlines()[-1]
+        if not step.startswith("try: pdfblood "):
+            check(f"no other step: {args[0]} {args[2:]}", step == "next: pdfblood --help" or step.startswith("try: pdftoppm"), err)
+            continue
+        folder.mkdir()
+        (folder / "password.txt").write_text("x\n")
+        shutil.copy(two, folder / "FILE")
+        shutil.copy(two, folder / "in.pdf")
+        words = [str(folder / w) if w in ("FILE", "DIR", "password.txt") else str(folder) if w == "FOLDER" else "1" if w == "1-3" else w for w in shlex.split(step)[2:]]
+        code, _, err = run(*words)
+        check(f"the step for {args[0]} {args[2:]} works", code == 0, (step, code, err))
+        shutil.rmtree(folder)
+    check("an empty word is no picture", "pictures" not in run("")[2], run(""))
+    check("a slip in a guess", run("serach", two)[2].splitlines()[-1] == "try: pdfblood read FILE --find 'WORDS'", run("serach", two))
+    check("convert goes by the file", "from-html" in run("convert", "a.html", "b.pdf")[2] and "markdown" in run("convert", two)[2])
+    for args in (["read", two, "--passwd=hunter2"], ["text", two, "--pass-word=hunter2"], ["text", two, "--user_password=hunter2"], ["text", two, "-Phunter2"], ["--password=hunter2", "read", two], ["merge", two, "--passwd=hunter2"], ["rotate", two, "-Phunter2"], ["form", two, "--passwd=hunter2"], ["redact", two, "--passwd=hunter2"], ["from-html", "a.html", "--passwd=hunter2"], ["encrypt", two, "--passwd=hunter2"], ["images", two, "-Phunter2"], ["redact", two, "-Phunter2"], ["encrypt", two, "-Phunter2"], ["compress", two, "-Phunter2"], ["read", two, "--passwd:hunter2"], ["merge", two, "--passwd hunter2"], ["encrypt", two, "--passwd:hunter2"], ["redact", two, "--passwd hunter2"], ["from-html", "a.html", "--passwd:hunter2"], ["password=hunter2", two], ["password:hunter2", two]):
+        code, out, err = run(*args)
+        check(f"what stands behind an unknown option is not repeated: {args[0]} {args[-1][:4]}", code == 2 and "hunter" not in out + err, err)
+    code, out, err = run("text", two, "-o", "x.txt")
+    check("text has no -o", code == 2 and "standard output" in err and "&" not in err and err.splitlines()[-1].startswith("try: pdfblood text "), err)
+    general = run("--help")[1]
+    for command in ("read", "text", "words", "tables", "chars", "markdown", "links", "inspect", "info", "images", "attachments", "pii"):
+        code, out, err = run(command, "--help")
+        check(f"{command} has a help of its own", code == 0 and err == "" and out.startswith(f"usage: pdfblood {command} ") and len(out) < len(general) / 2 and "{" not in out and "--password-file" in out, out)
+        check(f"the same with help {command}", run("help", command)[1] == out)
+    check("the help of a command has its options only", "--csv" in run("tables", "--help")[1] and "--csv" not in run("text", "--help")[1] and "--find" in run("read", "--help")[1] and "--jobs" not in run("read", "--help")[1])
     code, _, err = run("text", two, "--pages", "9")
     check("page out of range", code == 2 and "error[bad_page_range]" in err, (code, err))
     code, _, err = run("text", str(WORK / "missing.pdf"))
@@ -938,6 +1312,25 @@ def damage() -> None:
     secret = write("password.pdf", locked_document(b"open sesame"))
     code, out, err = run("text", secret)
     check("password needed", code == 5 and out == "" and "PDFBLOOD_PASSWORD" in err, (code, out, err))
+    word = write("word.txt", b"open sesame\nand more\n")
+    for command in ("text", "read", "words", "markdown", "tables", "links", "inspect", "info", "pii"):
+        first, second = run(command, secret, "--password-file", word), run(command, secret, password="open sesame")
+        check(f"{command} takes a password from a file", first == second and first[0] == 0, (first, second))
+    check("and written with =", run("text", secret, f"--password-file={word}")[0] == 0)
+    code, out, err = run("text", secret, "--password-file", write("wrong.txt", b"open barley\n"))
+    check("a wrong one from a file", code == 5 and out == "" and "does not open the document" in err and "barley" not in err, (code, out, err))
+    code, out, err = run("text", secret, "--password-file", str(WORK / "nowhere.txt"))
+    check("a file for it that is not there", code == 3 and out == "" and "nowhere.txt" in err, (code, out, err))
+    made, two = WORK / "opened.pdf", write("beside.pdf", document([text_page(b"beside")]))
+    for args in (["rotate", secret, "--by", "90"], ["merge", secret, two], ["pages", secret, "--keep", "1"], ["redact", secret, "--text", "nobody at all"]):
+        r = run(*args, "--password-file", word, "-o", str(made), "--force")
+        check(f"{args[0]} takes a password from a file", r[0] in (0, 6) and run("text", str(made))[0] == 0, r)
+        check(f"{args[0]} says when it is wrong", (r := run(*args, "--password-file", str(WORK / "wrong.txt"), "-o", str(made), "--force"))[0] == 5 and "barley" not in r[2], r)
+    check("form does too", run("form", secret, "--password-file", word)[0] == run("form", secret, password="open sesame")[0])
+    check("and not from standard input", run("rotate", secret, "--by", "90", "--password-file", "-", "-o", str(made), "--force")[0] == 2)
+    check("the file with it is not written over", run("rotate", secret, "--by", "90", "--password-file", word, "-o", word, "--force")[0] != 0 and b"open sesame" in pathlib.Path(word).read_bytes())
+    check("no password from standard input for a command that reads", run("text", secret, "--password-file", "-")[0] == 2)
+    check("nor from the command line, and it is not repeated", (told := run("text", secret, "--password=sesame"))[0] == 2 and "sesame" not in told[2] and "--password-file" in told[2], told)
     code, out, err = run("text", secret, password="wrong")
     check("wrong password", code == 5 and "does not open" in err, (code, out, err))
     check("right password", run("text", secret, password="open sesame") == (0, "opened\n", ""), run("text", secret, password="open sesame"))
@@ -1121,5 +1514,5 @@ def ceiling_on_one() -> None:
 if __name__ == "__main__":
     # the longest first
     groups = (abandoned, halves, faults, ceiling, ceiling_on_one, blame, chart, repeated, commands, usage, damage, several, directories,
-              drawn_again, halo, not_twice, double_letters, ligatures, pictures_left_out, leaders, bullets, slanted, bent, stamped)
+              drawn_again, halo, not_twice, double_letters, ligatures, pictures_left_out, named_pipes, several_threads, read_once, shuffled, crowded, capitals, far_index, drawn_cells, leaders, bullets, slanted, bent, stamped)
     sys.exit(main("cli_test", "cli tests", [g.__name__ for g in groups]))

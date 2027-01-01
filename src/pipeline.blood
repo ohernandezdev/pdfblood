@@ -169,8 +169,7 @@ priv fn run_partly(input: Input, o: Options, password: Option<Vec<u8>>, job: Job
     .Some(run_wholly(input, o, password, job, far, missed, written, mut doc, emit))
 }
 
-/// Goes on with a file read without its pictures of which `written` chunks are out, now with all of it. What was not `missed` but had too
-/// little memory is only read: whoever has more of that runs it.
+/// Goes on with a file read without its pictures of which `written` chunks are out: now with all of it and in turn. What was not `missed` but had too little memory is only read: whoever has more of that runs it.
 priv fn run_wholly(input: Input, o: Options, password: Option<Vec<u8>>, job: Job, far: FarFile, missed: bool, written: u64, mut doc: Document, emit: (move Chunk) -> bool) -> FileResult needs { std.sys.Fs, std.sys.Stdio } {
     let read = std.bytes.Bytes.new()
     let trouble = read_input(input, job.named, mut read)
@@ -193,6 +192,66 @@ priv fn run_wholly(input: Input, o: Options, password: Option<Vec<u8>>, job: Job
         made += 1
         if made > written { emit(move chunk) } else { true }
     }
+}
+
+/// Reads one input and runs the command over it, its pages read by up to `jobs` threads when there are enough of them.
+priv fn run_shared(input: Input, o: Options, password: Option<Vec<u8>>, job: Job, jobs: u64, keeper: Keeper, mut out: Outlet) -> FileResult needs { Processes, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    let doc = Document.empty()
+    let far: Option<FarFile> = .None
+    let data: Vec<u8> = []
+    if read_sparsely(input, SparseWay.to_read()) is .Some(bytes) {
+        if bytes.changed {
+            return refuse(job, o, file_changed()) { move chunk => out.write(chunk, keeper) }
+        }
+        let SparseBytes { data: held, gaps, far: rest, changed: _ } = move bytes
+        data = held
+        doc.gaps = gaps
+        far = rest
+    } else {
+        let read = std.bytes.Bytes.new()
+        if read_input(input, job.named, mut read) is .Some(e) {
+            return refuse(job, o, PdfError.new(e.code, e.message)) { move chunk => out.write(chunk, keeper) }
+        }
+        data = std.bytes.Bytes.into_vec(move read)
+    }
+    keeper.size.store(data.len(), .SeqCst)
+    let done: Option<FileResult> = .None
+    let begun = begin_run(mut doc, move data, o, copy_password(password), job) { move chunk => out.write(chunk, keeper) }
+    match move begun {
+        .Ended { result } => done = .Some(result)
+        .Open { run } => {
+            let r = run
+            let how = if may_share(o, r.pages.len(), jobs) { read_apart(mut doc, mut r, o, job, jobs, mut out, keeper) } else { Shared.NotWorth }
+            match how {
+                .Done { result } => done = .Some(result)
+                .GivenUp => ()
+                .NotWorth => done = .Some(read_in_turn(mut doc, mut r, o, job) { move chunk => out.write(chunk, keeper) })
+            }
+        }
+    }
+    if done is .None {
+        // all over again, but only what is not out yet is written. The bytes are still here: a file may give them only once
+        let data = std.mem.take(mut doc.data)
+        let gaps = std.mem.take(mut doc.gaps)
+        doc = Document.empty()
+        doc.gaps = gaps
+        // what the threads have left behind goes back first, or it would come on top of what this one needs
+        let _ = std.mem.trim_heap()
+        let written = out.chunks
+        let made: u64 = 0
+        done = .Some(run_opened(mut doc, move data, o, copy_password(password), job) { move chunk =>
+            made += 1
+            if made > written { out.write(chunk, keeper) } else { true }
+        })
+        keeper.together(false)
+    }
+    let result = done ?? FileResult { status: exit_status(.Internal), produced: false }
+    let .Some(rest) = far else { return result }
+    if !result.again {
+        return result
+    }
+    doc = Document.empty()
+    run_wholly(input, o, password, job, rest, true, out.chunks, mut doc) { move chunk => out.write(chunk, keeper) }
 }
 
 /// Reads one input and runs the command over it. `size` gets its size, which for standard input is not known before.
@@ -260,13 +319,22 @@ priv fn copy_password(password: Option<Vec<u8>>) -> Option<Vec<u8>> {
 }
 
 /// Inputs `from` to `end`, one after another, on this thread. `written` chunks of the first are written already, and `bytes`
-/// of the one after them.
-pub fn run_in_turn(inputs: Inputs, from: u64, end: u64, written: u64, bytes: u64, o: Options, password: Option<Vec<u8>>, keeper: Keeper, mut summary: Summary, mut state: u8) needs { std.sys.Fs, std.sys.Stdio, Processes, std.tasks.Tasks } {
+/// of the one after them. The pages of a long one may be read by `jobs` threads.
+pub fn run_in_turn(inputs: Inputs, from: u64, end: u64, written: u64, bytes: u64, o: Options, password: Option<Vec<u8>>, jobs: u64, keeper: Keeper, mut summary: Summary, mut state: u8) needs { std.sys.Fs, std.sys.Stdio, Processes, std.tasks.Tasks } {
     for i in from..end {
         if state != WRITE_OK {
             break
         }
         keeper.size.store(input_size(inputs.list[i]), .SeqCst)
+        // should the reading process end, another one reads the file again, and a pipe gives nothing twice, by whatever name
+        if may_share(o, LEAST_PAGES, jobs) && known_size(inputs.list[i]) is .Some(_) && written == 0 && bytes == 0 {
+            let out = Outlet {}
+            let result = run_shared(inputs.list[i], o, copy_password(password), job_of(inputs, i), jobs, keeper, mut out)
+            state = out.state
+            summary.add(result)
+            keeper.finish(result)
+            continue
+        }
         let made: u64 = 0
         let result = run_input(inputs.list[i], o, copy_password(password), job_of(inputs, i), keeper.size) { move chunk =>
             made += 1
@@ -347,6 +415,12 @@ priv fn known_size(input: Input) -> Option<u64> needs { std.sys.Fs } {
         .Ok(s) => if s.kind is .File { .Some(s.len) } else { .None }
         .Err(_) => .Some(0)
     }
+}
+
+/// Whether the bytes of an input can be had only once: those of a pipe are gone when they are read, and to open one with a name again is
+/// to wait for somebody who writes into it.
+pub fn comes_once(input: Input) -> bool needs { std.sys.Fs } {
+    known_size(input) is .None
 }
 
 /// The size of an input, 0 where that is not known.
@@ -490,7 +564,7 @@ pub fn run_all(inputs: Inputs, from: u64, o: Options, password: Option<Vec<u8>>,
             run_together(inputs, at, end, o, password, std.num.min(jobs, end - at), keeper, mut summary, mut state)
         } else {
             end = std.num.max(end, at + 1)
-            run_in_turn(inputs, at, end, 0, 0, o, password, keeper, mut summary, mut state)
+            run_in_turn(inputs, at, end, 0, 0, o, password, jobs, keeper, mut summary, mut state)
         }
         at = end
     }

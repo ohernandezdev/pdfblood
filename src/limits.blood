@@ -1,0 +1,117 @@
+// How much of a file is read, held and written at most, and the memory of having met one of these limits.
+//
+// They stand in a namespace of their own, so that the compiler lets nobody else make a limit or set back the count of those that were met.
+// Their numbers it lets the package read: `tools/check.py --look` finds who compares with one instead of asking `Cap.fits`.
+namespace pdfblood.limits
+
+/// A limit on how many of something there may be. Its number is for nobody else: whoever asks whether something fits says in the same
+/// breath where it is remembered that it does not. A file read with a share of the memory is read again then, and every other is said to
+/// be incomplete; a limit that is met and forgotten makes a wrong answer look like a right one.
+@derive(Copy)
+pub struct Cap {
+    priv most: u64
+}
+
+/// Whether there may be `n`. If not, `met` is set.
+@inline
+pub fn Cap.fits(c: Cap, n: u64, mut met: bool) -> bool {
+    if n > c.most {
+        met = true
+        return false
+    }
+    true
+}
+
+/// What is left of it when `used` are there. Only for decoders, which say when that was too little, and for what is kept to be used again.
+pub fn Cap.left(c: Cap, used: u64) -> u64 {
+    if used > c.most { 0 } else { c.most - used }
+}
+
+priv fn Cap.part(c: Cap, of: u64) -> Cap {
+    Cap { most: c.most / of }
+}
+
+/// How much of a file may be held in memory at a time, beyond the file itself. Reaching one of these is reported.
+@derive(Copy)
+pub struct Limits {
+    /// Set when several files or threads read at once and each has a small share: a file that needs more is read again,
+    /// alone, with the full limits.
+    priv light: bool
+    /// Bytes of parsed objects, decoded object streams, streams kept for reuse and fonts, together: `Document.room`.
+    held: Cap
+    /// Bytes of one decoded stream: `Document.unpack`.
+    stream: Cap
+    /// Bytes of the content of one page and its forms.
+    content: Cap
+    /// Characters, painted paths and bytes of text of one page.
+    chars: Cap
+    shapes: Cap
+    text: Cap
+    /// Pieces of one path, points of all, and operands waiting for their operator.
+    segments: Cap
+    /// Samples of one picture that is looked into; and bytes of its data, unpacked: `Document.needs_room` is told when it was too small.
+    picture: Cap
+}
+
+/// The limits for a file of `size` bytes. What a real file holds grows with it: the most seen is nine times its size
+/// for object streams and fifteen for fonts, both in files under 10 MB; larger ones hold less for their size.
+pub fn Limits.full(size: u64) -> Limits {
+    let held = std.num.min(16 * size, 268_435_456 + 4 * size)
+    Limits {
+        light: false,
+        held: Cap { most: std.num.clamp(held, 134_217_728, pdfblood.MOST_ARENA) },
+        stream: Cap { most: pdfblood.MAX_STREAM },
+        content: Cap { most: 100_663_296 },
+        chars: Cap { most: 1_000_000 },
+        shapes: Cap { most: 600_000 },
+        text: Cap { most: 33_554_432 },
+        segments: Cap { most: 2_000_000 },
+        picture: Cap { most: pdfblood.MAX_PICTURE_SAMPLES },
+    }
+}
+
+/// The share of each thread when several read one file: more than any page of print has, and far less than one that is made to fill the
+/// memory, so that all their pages together take less than the largest that one thread reads. Of what may be held of the file, of which
+/// `held` bytes are there already, each has an eighth: the threads are added up only when a page is done.
+pub fn Limits.of_a_hand(l: Limits, held: u64) -> Limits {
+    Limits { light: true, held: Cap { most: held + l.held.most / 8 }, stream: l.stream.part(4), content: l.content.part(4), chars: Cap { most: 40_000 }, shapes: Cap { most: 40_000 }, text: l.text.part(16), segments: Cap { most: 400_000 }, ..l }
+}
+
+/// The share of each of `workers` files read at once: still more than most files need. All shares together do not grow
+/// with their number.
+pub fn Limits.share(workers: u64) -> Limits {
+    let n = std.num.max(workers, 8)
+    let stream = 67_108_864 / n
+    Limits { light: true, held: Cap { most: 2 * stream }, stream: Cap { most: stream }, content: Cap { most: stream }, chars: Cap { most: 800_000 / n }, shapes: Cap { most: 400_000 / n }, text: Cap { most: stream / 4 }, segments: Cap { most: 1_600_000 / n }, picture: Cap { most: 160_000_000 / n } }
+}
+
+/// Whether these are the limits of one of several that read at once.
+pub fn Limits.of_several(l: Limits) -> bool {
+    l.light
+}
+
+/// How often a limit was met.
+@derive(Copy)
+pub struct Met {
+    priv times: u64 = 0
+}
+
+pub fn Met.never() -> Met {
+    Met {}
+}
+
+pub fn Met.again(mut m: Met) {
+    m.times += 1
+}
+
+pub fn Met.times(m: Met) -> u64 {
+    m.times
+}
+
+/// Goes back to what it was before something was read whose limits cost the text nothing. With a share of the memory they stay
+/// remembered: with all of it there may be another answer.
+pub fn Met.set_back(mut m: Met, before: Met, l: Limits) {
+    if !l.light {
+        m = before
+    }
+}

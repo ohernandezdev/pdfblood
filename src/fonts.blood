@@ -85,6 +85,8 @@ pub struct Font {
     collection: [u64; 3] = [0u64, 0, 0]
     fallbacks: bool = true
     ranges: Vec<WidthRange> = []
+    /// No two of them hold the same glyph.
+    ranges_apart: bool = false
     default_width: f64 = 1.0
     default_vy: f64 = 880.0
     default_w1: f64 = -1000.0
@@ -148,7 +150,7 @@ pub fn Font.next(f: Font, d: [u8], at: u64) -> (Option<Glyph>, u64) {
 /// How wide a glyph of a composite font is set across the page, in glyph units.
 pub fn Font.width_across(f: Font, cid: u32) -> f64 {
     let (list, usual) = if f.vertical { (f.across.view_of(), f.across_default) } else { (f.ranges.view_of(), f.default_width) }
-    match range_of(list, cid) {
+    match range_of(list, !f.vertical && f.ranges_apart, cid) {
         .Some(r) => r.width
         .None => usual
     }
@@ -156,17 +158,17 @@ pub fn Font.width_across(f: Font, cid: u32) -> f64 {
 
 /// Half the glyph's horizontal width, in glyph units (ISO 32000 §9.7.4.3).
 pub fn Font.half_width(f: Font, cid: u32) -> f64 {
-    match range_of(f.across.view_of(), cid) {
+    match range_of(f.across.view_of(), false, cid) {
         .Some(r) => r.width * 0.5
         .None => f.across_default * 0.5
     }
 }
 
 pub fn Font.width_range(f: Font, cid: u32) -> Option<WidthRange> {
-    range_of(f.ranges.view_of(), cid)
+    range_of(f.ranges.view_of(), f.ranges_apart, cid)
 }
 
-priv fn range_of(ranges: [WidthRange], cid: u32) -> Option<WidthRange> {
+priv fn range_of(ranges: [WidthRange], apart: bool, cid: u32) -> Option<WidthRange> {
     let low: u64 = 0
     let high = ranges.len()
     while low < high {
@@ -176,6 +178,9 @@ priv fn range_of(ranges: [WidthRange], cid: u32) -> Option<WidthRange> {
         } else {
             high = mid
         }
+    }
+    if apart {
+        return if low > 0 && ranges[low - 1].last >= cid { .Some(ranges[low - 1]) } else { .None }
     }
     // Among the ranges that start at or before the CID, the latest defined one that holds it.
     let best: Option<WidthRange> = .None
@@ -416,10 +421,7 @@ priv fn stream_bytes(mut doc: Document, h: u32) -> Vec<u8> {
     if doc.objs.kind(h) != .Stream {
         return []
     }
-    let decoded = doc.decode_stream(h, doc.limits.stream)
-    if decoded.status & DECODE_LIMIT != 0 {
-        doc.limit_hits += 1
-    }
+    let decoded = doc.unpack(h)
     if decoded.status & (DECODE_DAMAGED | DECODE_UNSUPPORTED) != 0 {
         doc.broken_hits += 1
     }
@@ -576,7 +578,7 @@ priv fn Font.to_unicode(mut f: Font, mut doc: Document, stream: u32) {
     // checksum has lost nothing
     f.unicode.odd = f.unicode.odd && !checked
     if f.unicode.cut {
-        doc.limit_hits += 1
+        doc.meet_limit()
     }
 }
 
@@ -876,10 +878,9 @@ priv fn names_choose(mut doc: Document, descriptor: u32) -> bool {
         return true
     }
     // no text is lost with a program that cannot be read
-    let (broken, limits) = (doc.broken_hits, doc.limit_hits)
+    let counts = doc.counts()
     let data = stream_bytes(mut doc, program)
-    doc.broken_hits = broken
-    doc.limit_hits = limits
+    doc.set_back(counts)
     let read: u64 = 0
     let by_unicode = truetype_glyph_chars(data.view_of(), true, mut read).len() > 0
     let _ = doc.spend(ENTRY_WORK * read)
@@ -1168,11 +1169,11 @@ priv fn Font.width_list(mut f: Font, mut doc: Document, array: u32, values: u64)
     while i < n {
         // an array may be given again and again among the elements
         if !doc.spend(2 * ENTRY_WORK) {
-            doc.limit_hits += 1
+            doc.meet_limit()
             return
         }
         if f.ranges.len() >= 600_000 {
-            doc.limit_hits += 1
+            doc.meet_limit()
             return
         }
         let first_h = doc.item(array, i)
@@ -1303,6 +1304,10 @@ priv fn Font.load_composite(mut f: Font, mut doc: Document, dict: u32, descendan
         f.width_list(mut doc, w, 1)
     }
     f.ranges.sort_by { a, b => if a.first != b.first { a.first.cmp(b.first) } else { a.order.cmp(b.order) } }
+    f.ranges_apart = true
+    for i in 1..f.ranges.len() {
+        f.ranges_apart = f.ranges_apart && f.ranges[i - 1].last < f.ranges[i].first
+    }
     let d = doc.get_number(descriptor, "Descent") ?? 0.0
     f.descent = (if d > 0.0 { 0.0 - d } else { d }) * 0.001
 
@@ -1319,7 +1324,7 @@ priv fn Font.load_composite(mut f: Font, mut doc: Document, dict: u32, descendan
             let turned = f.unicode.by_glyph(f.cmap)
             if turned is .Some(map) {
                 if map.cut {
-                    doc.limit_hits += 1
+                    doc.meet_limit()
                 }
                 f.unicode = map
             }
@@ -1348,7 +1353,7 @@ priv fn Font.load_composite(mut f: Font, mut doc: Document, dict: u32, descendan
             f.glyphs = truetype_glyph_chars(data.view_of(), doc.rules.has(RULE_CMAP4), mut read)
             let _ = doc.spend(ENTRY_WORK * read)
             if read >= MAX_FONT_ENTRIES {
-                doc.limit_hits += 1
+                doc.meet_limit()
             }
             f.cid_text = CID_TRUETYPE
             if f.glyphs.len() == 0 && doc.rules.has(RULE_CID_FALLBACK) && f.has_usual_order() {

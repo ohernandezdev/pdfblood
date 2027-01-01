@@ -453,6 +453,21 @@ def main() -> None:
         check("an invoice in parts", len(parts) == 2 and all(b"<fx:" not in plain(p.read_bytes()) and b"<pdfaid:part>3<" in plain(p.read_bytes()) for p in parts) and b"one electronic invoice" in done.stderr, done.stderr)
         claims += [("3b", folder / n) for n in ("merged.pdf", "annex.pdf", "dropped.pdf", "zf.pdf")] + [("3b", folder / "cover.pdf")] + [("3u", folder / "part.pdf")] + [("3b", p) for p in parts]
 
+        # pictures under a filter get colours with names of their own, and shadows are masks
+        body = "".join(f"<p style='filter:{f}'><img alt=x src='{picture(n, 2 if n == 3 else 0)}'> word" for n in (3, 1) for f in ("grayscale(1)", "invert(1) sepia(.5)", "drop-shadow(1px 2px 2px #0008)"))
+        for kind in ("2b", "3a"):
+            done = run("from-html", "-", "-o", folder / f"filters-{kind}.pdf", "--pdf-a", kind, data=page("<h1>1</h1>" + body))
+            pdf = plain((folder / f"filters-{kind}.pdf").read_bytes()) if done.returncode == 0 else b""
+            check(f"filters in PDF/A-{kind}", pdf.count(b"/DeviceN[") == 4 == pdf.count(b"/Colorants<<") and b"/SMask" in pdf, (done.returncode, done.stderr, pdf.count(b"/DeviceN[")))
+            claims.append((kind, folder / f"filters-{kind}.pdf"))
+
+        # a shadow is no content, soft or hard, of a box or of letters, in one thing or in another one
+        for name, body in (("card", "<div style='background:#fff;filter:drop-shadow(0 2px 3px #000)'><p>card</p></div>"), ("letters", "<p style='filter:drop-shadow(1px 1px red) drop-shadow(0 0 4px #000)'>words <b style='filter:drop-shadow(0 0 2px red)'>more</b>"),
+                           ("faded", "<div style='opacity:.5;filter:drop-shadow(1px 1px 2px red)'><p>half</div>"), ("inline", "<p>a <a href='https://e.org/' style='filter:invert(1)'>link</a>")):
+            done = run("from-html", "-", "-o", folder / f"shadow-{name}.pdf", "--pdf-ua", data=page("<h1>1</h1>" + body))
+            check(f"PDF/UA with filters: {name}", done.returncode == 0, done.stderr)
+            claims.append(("ua1", folder / f"shadow-{name}.pdf"))
+
         if a.verapdf:
             for kind in sorted({k for k, _ in claims}):
                 files = [str(f) for k, f in claims if k == kind]
