@@ -262,6 +262,21 @@ def main():
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<!DOCTYPE html><title>t</title><style>.q{{display:none;margin:0}}{rules}</style>{rows}<p>end".encode())
         held = {int(word[1:]) for word in run(args.binary, "text", folder / "o.pdf").stdout.decode().split() if word != "end"}
         check("features of the medium", done.returncode == 0 and held == set(range(len(yes))), [q for k, q in enumerate(yes + no) if (k in held) != (k < len(yes))])
+        places = {"alone": "~", "fieldset": "<fieldset disabled>~</fieldset>", "div-in-it": "<fieldset disabled><div>~</div></fieldset>", "legend": "<fieldset disabled><legend>~</legend></fieldset>", "late-legend": "<fieldset disabled><p>a</p><legend>~</legend></fieldset>",
+                  "second-legend": "<fieldset disabled><legend>a</legend><legend>~</legend></fieldset>", "deep-legend": "<fieldset disabled><div><legend>~</legend></div></fieldset>", "inner-legend": "<fieldset disabled><legend>a</legend><fieldset><legend>~</legend></fieldset></fieldset>",
+                  "in-legend": "<fieldset disabled><legend><fieldset>~</fieldset></legend></fieldset>", "both": "<fieldset disabled><legend><fieldset disabled>~</fieldset></legend></fieldset>", "open": "<fieldset>~</fieldset>"}
+        for field in ("<input ~>", "<button ~></button>", "<textarea ~></textarea>", "<select ~></select>", "<select><option ~>o</select>", "<fieldset ~></fieldset>"):
+            cases = {name: around.replace("~", field) for name, around in places.items()}
+            found = fitting("disabled", cases), fitting("enabled", cases)
+            check(f":disabled and :enabled, {field}", found == ("fieldset div-in-it second-legend deep-legend inner-legend both", "alone legend late-legend in-legend open"), found)
+        cases = {"own": "<select><option ~ disabled>o</select>", "list": "<select disabled><option ~>o</select>", "group": "<select><optgroup label=g disabled><option ~>o</optgroup></select>", "the-group": "<select disabled><optgroup label=g ~></optgroup></select>",
+                 "open": "<select><optgroup label=g><option ~>o</optgroup></select>", "div": "<fieldset disabled><div ~></div></fieldset>", "output": "<output disabled ~></output>"}
+        found = fitting("disabled", cases), fitting("enabled", cases)
+        check(":disabled and :enabled, options", found == ("own list group the-group", "open"), found)
+        # many fields in one fieldset take no longer than they should
+        start = time.time()
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<fieldset disabled><legend>" + b"<input type=hidden><i></i>" * 20000 + b"</legend>" + b"<p></p>" * 20000 + b"<legend><input></legend></fieldset>x")
+        check("a fieldset with very many fields", done.returncode == 0 and time.time() - start < 20, (done.returncode, time.time() - start))
         for page, status in ((b"<p>x<input>", 0), (b"<p>x<input value=y>", 0), (b"<p>x<iframe src=a.html></iframe>", 6), (b"<p>x<canvas></canvas><script>1</script>", 0),
                              (b"<p>x<math><mfrac><mn>1</mn><mn>2</mn></mfrac></math>", 6)):
             done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page)

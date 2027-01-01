@@ -42,6 +42,46 @@ priv fn rows_shown(doc: Doc, n: u32) -> i64 {
     if many && size == 0 { 4 } else if size > 1 || many { size } else { 0 }
 }
 
+/// Whether a field cannot be used: it says so, or the fieldset, the list or the group of options that it stands in.
+pub fn is_off(doc: Doc, n: u32) -> bool {
+    if doc.has_attr(n, ATTR_DISABLED) {
+        return true
+    }
+    let tag = doc.nodes[n.to_u64()].tag
+    if tag is TAG_OPTION | TAG_OPTGROUP {
+        let list = select_of(doc, n)
+        return tag == TAG_OPTION && in_group_off(doc, n) || list != 0 && is_off(doc, list)
+    }
+    let inner = n
+    let at = parent_in_page(doc, n)
+    while at != 0 {
+        if doc.nodes[at.to_u64()].tag == TAG_FIELDSET && doc.has_attr(at, ATTR_DISABLED) && !is_usable_legend(doc, inner) {
+            return true
+        }
+        inner = at
+        at = parent_in_page(doc, at)
+    }
+    false
+}
+
+/// Whether an element is the first `<legend>` of its parent: what stands in that can be used also when the fieldset cannot.
+priv fn is_usable_legend(doc: Doc, n: u32) -> bool {
+    if doc.nodes[n.to_u64()].tag != TAG_LEGEND {
+        return false
+    }
+    let at = element_before(doc, n)
+    let looked: u64 = 0
+    // it is among the first, as people write it
+    while at != 0 && looked < 1000 {
+        if doc.nodes[at.to_u64()].tag == TAG_LEGEND {
+            return false
+        }
+        looked += 1
+        at = element_before(doc, at)
+    }
+    true
+}
+
 /// Whether a field shows its `placeholder`: it has one, and no text.
 pub fn is_vacant(doc: Doc, n: u32) -> bool {
     let node = doc.nodes[n.to_u64()]
@@ -67,7 +107,7 @@ pub fn Cascade.field_look(mut c: Cascade, mut doc: Doc, n: u32, field: Field, pa
     if dress.0 || dress.1 && !round {
         return Span {}
     }
-    let off = doc.has_attr(n, ATTR_DISABLED)
+    let off = is_off(doc, n)
     let given = c.styles.text(c.styles.list[parent.to_u64()]).accent
     let accent: str = if off { "rgb(118 118 118/.35)" } else if given != 0 { as_color(given) } else { "#0075ff" }
     let edge: str = if off { "rgb(118 118 118/.3)" } else { "#767676" }
