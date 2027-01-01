@@ -1,0 +1,399 @@
+// `filter`: other colours, less opacity, and shadows that follow what is painted.
+//
+// Colours are changed where they are written, so text stays text and lines stay lines. A picture keeps its data and gets a colour space
+// with a function that does the same. Shadows are in paint_shadow.blood.
+namespace pdfblood.html
+
+/// One function of `filter`, applied in order.
+@derive(Copy)
+pub enum Filter {
+    /// Red, green and blue from 0 to 1, each a sum of the three and a fourth number, and kept between 0 and 1.
+    Tone { m: [f32; 12] }
+    Fade { by: f32 }
+    Shadow { x: f32, y: f32, blur: f32, color: u32 }
+}
+
+const MOST_FILTERS: u64 = 32
+
+/// Reads a list of functions into `styles.filters`: how many there are. An error of the outer kind is a wrong value, and one of the inner kind something we cannot paint.
+pub fn read_filters(css: Css, mut r: Span, z: Sizing, mut styles: Styles) -> Option<Option<u32>> {
+    let from = styles.filters.len()
+    if read_word_if(css, mut r, W_NONE) {
+        return .Some(.Some(0))
+    }
+    let known = true
+    while r.from < r.to {
+        let t = css.token(r.from)
+        if t.kind == .Url || t.kind == .Function && t.word == W_URL {
+            // a filter of an SVG
+            r.from = css.solid(css.skip(r.from, r.to), r.to)
+            known = false
+            continue
+        }
+        if t.kind != .Function || styles.filters.len() - from >= MOST_FILTERS {
+            return .None
+        }
+        let name = css.name(t)
+        let inside = read_inside(css, mut r)
+        if same_letters(name, "drop-shadow") {
+            styles.filters.push(read_drop_shadow(css, mut inside, z)?)
+        } else if same_letters(name, "blur") {
+            let by = if inside.from < inside.to { read_length(css, mut inside, z, false)? } else { 0.0 }
+            if by < 0.0 {
+                return .None
+            }
+            known = known && by == 0.0
+        } else if same_letters(name, "hue-rotate") {
+            let turn = if inside.from < inside.to { read_angle(css, mut inside, z)? } else { 0.0 }
+            styles.filters.push(Filter.Tone { m: turned_hue(turn) })
+        } else {
+            let v: f32 = 1.0
+            if inside.from < inside.to {
+                let a = read_amount(css, mut inside, z)?
+                v = if a.kind == .Number { a.px } else if a.percent && a.steps.len() == 0 && a.px == 0.0 { a.part } else { return .None }
+            }
+            if v < 0.0 {
+                return .None
+            }
+            let some = std.f32.min(v, 1.0)
+            if same_letters(name, "opacity") {
+                styles.filters.push(Filter.Fade { by: some })
+            } else {
+                styles.filters.push(Filter.Tone { m: if same_letters(name, "grayscale") {
+                    saturated(1.0 - some, true)
+                } else if same_letters(name, "saturate") {
+                    saturated(v, false)
+                } else if same_letters(name, "sepia") {
+                    sepia(1.0 - some)
+                } else if same_letters(name, "brightness") {
+                    each(v, 0.0)
+                } else if same_letters(name, "contrast") {
+                    each(v, 0.5 - 0.5 * v)
+                } else if same_letters(name, "invert") {
+                    each(1.0 - 2.0 * some, some)
+                } else {
+                    return .None
+                } })
+            }
+        }
+        if inside.from < inside.to {
+            return .None
+        }
+    }
+    let count = styles.filters.len() - from
+    if known { if count > 0 { .Some(.Some(count.to_u32())) } else { .Some(.Some(0)) } } else { .Some(.None) }
+}
+
+/// A colour before or behind two or three lengths.
+priv fn read_drop_shadow(css: Css, mut r: Span, z: Sizing) -> Option<Filter> {
+    let color: Option<u32> = .None
+    if !starts_length(css, r) {
+        color = .Some(read_color(css, mut r, z)?)
+    }
+    let x = read_length(css, mut r, z, false)?
+    let y = read_length(css, mut r, z, false)?
+    let blur: f32 = 0.0
+    if r.from < r.to && starts_length(css, r) {
+        blur = read_length(css, mut r, z, false)?
+    }
+    if r.from < r.to && color.is_none() {
+        color = .Some(read_color(css, mut r, z)?)
+    }
+    if blur < 0.0 { .None } else { .Some(Filter.Shadow { x, y, blur, color: color ?? z.color }) }
+}
+
+priv fn starts_length(css: Css, r: Span) -> bool {
+    let t = css.token(r.from)
+    t.kind is .Number | .Dimension || t.kind == .Function && t.word is W_CALC | W_MIN | W_MAX | W_CLAMP
+}
+
+/// The same for the three channels.
+priv fn each(by: f32, more: f32) -> [f32; 12] {
+    [by, 0.0, 0.0, more, 0.0, by, 0.0, more, 0.0, 0.0, by, more]
+}
+
+/// The numbers of the Filter Effects standard, which writes those of a grey out to one place more.
+priv fn saturated(s: f32, gray: bool) -> [f32; 12] {
+    let r: f32 = if gray { 0.2126 } else { 0.213 }
+    let g: f32 = if gray { 0.7152 } else { 0.715 }
+    let b: f32 = if gray { 0.0722 } else { 0.072 }
+    [r + (1.0 - r) * s, g - g * s, b - b * s, 0.0, r - r * s, g + (1.0 - g) * s, b - b * s, 0.0, r - r * s, g - g * s, b + (1.0 - b) * s, 0.0]
+}
+
+priv fn sepia(s: f32) -> [f32; 12] {
+    [0.393 + 0.607 * s, 0.769 - 0.769 * s, 0.189 - 0.189 * s, 0.0, 0.349 - 0.349 * s, 0.686 + 0.314 * s, 0.168 - 0.168 * s, 0.0, 0.272 - 0.272 * s, 0.534 - 0.534 * s, 0.131 + 0.869 * s, 0.0]
+}
+
+priv fn turned_hue(degrees: f32) -> [f32; 12] {
+    let c = std.f32.cos(degrees * 0.017453292)
+    let s = std.f32.sin(degrees * 0.017453292)
+    [0.213 + c * 0.787 - s * 0.213, 0.715 - c * 0.715 - s * 0.715, 0.072 - c * 0.072 + s * 0.928, 0.0,
+        0.213 - c * 0.213 + s * 0.143, 0.715 + c * 0.285 + s * 0.140, 0.072 - c * 0.072 - s * 0.283, 0.0,
+        0.213 - c * 0.213 - s * 0.787, 0.715 - c * 0.715 + s * 0.715, 0.072 + c * 0.928 + s * 0.072, 0.0]
+}
+
+/// A colour after some changes.
+pub fn tone_color(tones: [[f32; 12]], color: u32) -> u32 {
+    if tones.len() == 0 {
+        return color
+    }
+    let c: [f32; 3] = [(color >> 24).to_f32() / 255.0, ((color >> 16) & 255).to_f32() / 255.0, ((color >> 8) & 255).to_f32() / 255.0]
+    for m in tones {
+        let out: [f32; 3] = [0.0, 0.0, 0.0]
+        for i in 0u64..3 {
+            out[i] = std.f32.clamp(m[4 * i] * c[0] + m[4 * i + 1] * c[1] + m[4 * i + 2] * c[2] + m[4 * i + 3], 0.0, 1.0)
+        }
+        c = out
+    }
+    pack_color(c[0].to_f64(), c[1].to_f64(), c[2].to_f64(), 1.0) & 0xffffff00 | color & 255
+}
+
+/// Paints all in white.
+pub const WHITEN: [f32; 12] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+
+/// Whether all that is painted now is of one colour: it is for a shadow, and not for a mask, whose light may count.
+pub fn Painter.is_white(p: Painter) -> bool {
+    if p.tones.len() == 0 {
+        return false
+    }
+    let m = p.tones[p.tones.len() - 1]
+    m[0] == 0.0 && m[1] == 0.0 && m[2] == 0.0 && m[4] == 0.0 && m[5] == 0.0 && m[6] == 0.0 && m[8] == 0.0 && m[9] == 0.0 && m[10] == 0.0
+}
+
+/// Filters at work on a group that is open, and what they changed in the painter.
+pub struct Filtered {
+    /// What is left to do when the group has been painted, in this order: `Fade` and `Shadow`, in the colours that the later ones make of them.
+    steps: Vec<Filter> = []
+    /// `Painter.tones` outside.
+    tones: Vec<[f32; 12]> = []
+    /// Of a group with shadows: how far they reach, 0 for one without, and how many entries `Painter.shaded` had when it began.
+    far: f32 = 0.0
+    mark: u64 = 0
+}
+
+/// Takes the filters of a group into the painter.
+pub fn Painter.begin_filters(mut p: Painter, styles: Styles, g: GroundStyle) -> Filtered {
+    let own: Vec<[f32; 12]> = []
+    let steps: Vec<Filter> = []
+    for f in styles.filters.view_of()[g.filters.to_u64()..(g.filters + g.filter_count).to_u64()] {
+        if f is .Tone { m } {
+            own.push(m)
+            // the shadows so far change as well
+            for k in 0..steps.len() {
+                if steps[k] is .Shadow { x, y, blur, color } {
+                    steps[k] = Filter.Shadow { x, y, blur, color: tone_color([m], color) }
+                }
+            }
+        } else {
+            steps.push(f)
+        }
+    }
+    // what is around comes afterwards
+    for m in p.tones {
+        own.push(m)
+    }
+    let far = reach_of(steps)
+    if far > 0.0 {
+        p.shading += 1
+        p.shade_room += far
+    }
+    Filtered { steps, tones: std.mem.replace(mut p.tones, own), far, mark: p.shaded.len() }
+}
+
+/// Puts the group `form` on the page with what its filters made of it. The whole goes through the mask, is faded and blended as one. With `marks` shadows are told apart from the content.
+pub fn Painter.end_filters(mut p: Painter, form: u32, stages: Vec<Stage>, opacity: f32, blend: u8, mask: BoxMask, marks: bool) {
+    let whole = form
+    let share: f32 = 1.0
+    // the shadows that wait to be put under it
+    let under: Option<u64> = .None
+    for i in 0..stages.len() {
+        if stages[i].casts.len() > 0 || stages[i].flat.form != 0 {
+            under = .Some(i)
+        }
+        if stages[i].fade < 1.0 {
+            if under is .Some(k) {
+                whole = p.composed(whole, share, stages[k], marks)
+                under = .None
+                share = 1.0
+            }
+            share *= stages[i].fade
+        }
+    }
+    if under is .Some(k) {
+        if opacity < 1.0 || blend != 0 || mask.state != 0 {
+            whole = p.composed(whole, share, stages[k], marks)
+            share = 1.0
+        } else {
+            p.put_stage(stages[k], marks)
+        }
+    }
+    if mask.state != 0 {
+        // it lies where the axes stand when it is named
+        let to = pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: mask.x.to_f64(), f: mask.y.to_f64() }
+        p.ink.transform(to)
+        p.ink.name(.State, mask.state)
+        p.ink.word("gs")
+        p.ink.transform(pdfblood.Matrix { e: 0.0 - to.e, f: 0.0 - to.f, ..to })
+    }
+    p.alpha(share * opacity, share * opacity)
+    p.blend(blend)
+    p.ink.name(.Object, whole)
+    p.ink.word("Do")
+}
+
+/// A group and the shadows under it as one group.
+priv fn Painter.composed(mut p: Painter, whole: u32, share: f32, stage: Stage, marks: bool) -> u32 {
+    let outer = std.mem.replace(mut p.ink, Ink {})
+    p.put_stage(stage, marks)
+    p.alpha(share, share)
+    p.ink.name(.Object, whole)
+    p.ink.word("Do")
+    let content = std.mem.take(mut p.ink.out)
+    let form = p.form(content, true)
+    p.ink = outer
+    form
+}
+
+/// Paints shadows, the last one first, for it lies under the others.
+priv fn Painter.put_stage(mut p: Painter, stage: Stage, marks: bool) {
+    if marks {
+        p.open_mark(MARK_DECORATION)
+    }
+    if stage.flat.form != 0 {
+        p.ink.save()
+        p.alpha(stage.flat.alpha, stage.flat.alpha)
+        for (x, y) in stage.flat.places {
+            p.ink.save()
+            p.ink.transform(pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: x.to_f64(), f: y.to_f64() })
+            p.ink.name(.Object, stage.flat.form)
+            p.ink.word("Do")
+            p.ink.restore()
+        }
+        p.ink.restore()
+    }
+    let k = stage.casts.len()
+    while k > 0 {
+        k -= 1
+        let c = stage.casts[k]
+        p.put_cover(c.cover, c.color)
+    }
+    if marks {
+        p.close_mark()
+    }
+}
+
+/// Larger than any page.
+pub const ALL_OVER: Rect = Rect { x: -20000.0, y: -20000.0, w: 40000.0, h: 40000.0 }
+
+pub fn grown(r: Rect, by: f32) -> Rect {
+    let x0 = std.f32.max(r.x - by, ALL_OVER.x)
+    let y0 = std.f32.max(r.y - by, ALL_OVER.y)
+    Rect { x: x0, y: y0, w: std.f32.min(r.x + r.w + by, ALL_OVER.x + ALL_OVER.w) - x0, h: std.f32.min(r.y + r.h + by, ALL_OVER.y + ALL_OVER.h) - y0 }
+}
+
+pub fn put_area(mut out: Vec<u8>, r: Rect) {
+    pdfblood.put(mut out, "/BBox[")
+    for v in [r.x, r.y, r.x + r.w, r.y + r.h] {
+        put_short(mut out, v.to_f64(), 2)
+    }
+    pdfblood.put(mut out, "]")
+}
+
+/// The stops of a gradient under the filters in force. Where these cut colours off on the way there are more of them.
+pub fn Painter.toned_stops(p: Painter, stops: Vec<ColorStop>) -> Vec<ColorStop> {
+    if p.tones.len() == 0 {
+        return stops.clone()
+    }
+    let out: Vec<ColorStop> = []
+    for i in 0..stops.len() {
+        if i > 0 && stops[i].at - stops[i - 1].at >= 0.0001 {
+            p.split_toned(stops[i - 1], stops[i], 0, mut out)
+        }
+        out.push(ColorStop { at: stops[i].at, color: tone_color(p.tones.view_of(), stops[i].color) })
+    }
+    out
+}
+
+priv fn Painter.split_toned(p: Painter, a: ColorStop, b: ColorStop, depth: u64, mut out: Vec<ColorStop>) {
+    let t = p.tones.view_of()
+    let middle = ColorStop { at: (a.at + b.at) / 2.0, color: mixed(a.color, b.color, 0.5) }
+    let c = tone_color(t, middle.color)
+    if depth >= 6 || depth >= 2 && are_close(c, mixed(tone_color(t, a.color), tone_color(t, b.color), 0.5)) {
+        return
+    }
+    p.split_toned(a, middle, depth + 1, mut out)
+    out.push(ColorStop { at: middle.at, color: c })
+    p.split_toned(middle, b, depth + 1, mut out)
+}
+
+/// A number for the filters in force, 0 for none: what is written once and used again looks another way under others.
+pub fn Painter.tone_key(p: Painter) -> u64 {
+    // drawn for a shadow it has no text
+    let key: u64 = if p.bare { 0x5ade } else { 0 }
+    for m in p.tones {
+        for v in m {
+            key = std.hash.mix64(key ^ v.to_bits().to_u64() ^ 0x9e37_79b9)
+        }
+    }
+    key
+}
+
+/// The colour space of a picture, `/DeviceRGB` or `/DeviceGray`, under the filters in force. Others stay as they are.
+pub fn Painter.toned_space(mut p: Painter, space: str) -> str {
+    let gray = space == "/DeviceGray"
+    if p.tones.len() == 0 || !gray && space != "/DeviceRGB" {
+        return space.clone()
+    }
+    let key = std.hash.mix64(p.tone_key() ^ if gray { 5 } else { 6 })
+    let num = p.shared.get(key) ?? 0
+    if num == 0 {
+        // a function for the calculator of PDF: the three stay below while the new three are made
+        let code: Vec<u8> = std.bytes.of_str(if gray { "{dup dup " } else { "{" }).view_of().to_vec()
+        for m in p.tones {
+            for i in 0u64..3 {
+                // red, green and blue lie this deep
+                let deep = i + 2
+                pdfblood.put(mut code, "$deep index")
+                put_short(mut code, m[4 * i].to_f64(), 6)
+                pdfblood.put(mut code, " mul $deep index")
+                put_short(mut code, m[4 * i + 1].to_f64(), 6)
+                pdfblood.put(mut code, " mul add ${deep - 1} index")
+                put_short(mut code, m[4 * i + 2].to_f64(), 6)
+                pdfblood.put(mut code, " mul add")
+                put_short(mut code, m[4 * i + 3].to_f64(), 6)
+                pdfblood.put(mut code, " add dup 0 lt{pop 0}if dup 1 gt{pop 1}if ")
+            }
+            pdfblood.put(mut code, "6 3 roll pop pop pop ")
+        }
+        pdfblood.put(mut code, "}")
+        let function = p.w.reserve()
+        let entries = std.bytes.of_str(if gray { "/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1]" } else { "/FunctionType 4/Domain[0 1 0 1 0 1]/Range[0 1 0 1 0 1]" })
+        p.w.add_stream(function, entries.view_of(), code.view_of())
+        num = p.w.reserve()
+        // names that no printer has an ink for, so that the function counts
+        let names = if gray { "/filtered.k" } else { "/filtered.r/filtered.g/filtered.b" }
+        let body = std.bytes.of_str("[/DeviceN[$names]/DeviceRGB $function 0 R")
+        if p.archive.is_on() {
+            // a file for archives says for every name how it looks alone
+            pdfblood.put(mut body, "<</Colorants<<")
+            let inks: [str; 3] = if gray { ["k", "", ""] } else { ["r", "g", "b"] }
+            let full: [str; 3] = if gray { ["1 1 1", "", ""] } else { ["1 0 0", "0 1 0", "0 0 1"] }
+            for i in 0u64..if gray { 1 } else { 3 } {
+                pdfblood.put(mut body, "/filtered.${inks[i]}[/Separation/filtered.${inks[i]}/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[${full[i]}]/N 1>>]")
+            }
+            pdfblood.put(mut body, ">>>>")
+        }
+        pdfblood.put(mut body, "]")
+        p.w.add(num, body)
+        p.shared.insert(key, num)
+    }
+    " $num 0 R"
+}
+
+test "filters" {
+    assert tone_color([saturated(0.0, true)], 0xff00_0080) == 0x3636_3680
+    assert tone_color([each(-1.0, 1.0)], 0x0000_00ff) == 0xffff_ffff
+    assert tone_color([each(0.5, 0.0), each(-1.0, 1.0)], 0xffff_ffff) == 0x8080_80ff
+    assert tone_color([turned_hue(0.0)], 0x1234_56ff) == 0x1234_56ff
+    assert tone_color([sepia(0.0)], 0xffff_ffff) == 0xffff_efff
+}

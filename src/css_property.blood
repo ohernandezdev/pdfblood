@@ -18,6 +18,7 @@ pub struct Draft {
     colored: u8 = 0
     /// Lists of the background, in the order of LIST_ numbers; put together when all is known.
     lists: [Span; 8] = [Span {}, Span {}, Span {}, Span {}, Span {}, Span {}, Span {}, Span {}]
+    masks: [Span; 9] = NO_MASK
     /// `display: -webkit-box`, and `-webkit-box-orient: vertical`.
     old_box: bool = false
     upright: bool = false
@@ -59,6 +60,11 @@ pub const LIST_REPEAT: u64 = 4
 pub const LIST_ORIGIN: u64 = 5
 pub const LIST_CLIP: u64 = 6
 pub const LIST_ATTACHMENT: u64 = 7
+/// The lists of a mask are the same but for the last ones.
+pub const LIST_MODE: u64 = 7
+pub const LIST_WAY: u64 = 8
+
+pub const NO_MASK: [Span; 9] = [Span {}, Span {}, Span {}, Span {}, Span {}, Span {}, Span {}, Span {}, Span {}]
 
 /// What `set` answers: whether the value is one of the property, and one we can do.
 @derive(Copy, Eq)
@@ -729,6 +735,24 @@ pub fn Draft.set(mut d: Draft, prop: u32, css: Css, range: Span, z: Sizing, pare
 }
 
 /// None stands for a bad value.
+/// What a word of `contain` or of `will-change` makes of a box: 1 for a stacking context, 2 when it holds boxes out of the flow as well.
+priv fn closes_box(word: [u8], contain: bool) -> u8 {
+    let holds: [str; 9] = ["transform", "translate", "rotate", "scale", "perspective", "filter", "backdrop-filter", "-webkit-transform", "-webkit-filter"]
+    let stacks: [str; 13] = ["opacity", "clip-path", "mask", "mask-image", "mask-border", "mix-blend-mode", "isolation", "position", "z-index", "offset-path", "contain", "-webkit-mask", "-webkit-mask-image"]
+    let parts: [str; 4] = ["paint", "layout", "strict", "content"]
+    for i in 0u64..if contain { 4 } else { 13 } {
+        if same_letters(word, if contain { parts[i] } else { stacks[i] }) {
+            return if contain { 2 } else { 1 }
+        }
+    }
+    for i in 0u64..if contain { 0 } else { 9 } {
+        if same_letters(word, holds[i]) {
+            return 2
+        }
+    }
+    0
+}
+
 priv fn Draft.set_one(mut d: Draft, prop: u32, css: Css, mut r: Span, z: Sizing, parent: TextStyle, mut styles: Styles, mut atoms: Atoms) -> Option<Verdict> {
     let side = side_of(prop)
     let first = css.token(r.from)
@@ -1651,6 +1675,49 @@ priv fn Draft.set_one(mut d: Draft, prop: u32, css: Css, mut r: Span, z: Sizing,
             }
             return .Some(verdict)
         }
+        W_MASK_IMAGE | W_MASK_POSITION_X | W_MASK_POSITION_Y | W_MASK_SIZE | W_MASK_REPEAT | W_MASK_ORIGIN | W_MASK_CLIP | W_MASK_MODE | W_MASK_COMPOSITE => {
+            let list: u64 = match prop {
+                W_MASK_IMAGE => LIST_IMAGE
+                W_MASK_POSITION_X => LIST_X
+                W_MASK_POSITION_Y => LIST_Y
+                W_MASK_SIZE => LIST_SIZE
+                W_MASK_REPEAT => LIST_REPEAT
+                W_MASK_ORIGIN => LIST_ORIGIN
+                W_MASK_CLIP => LIST_CLIP
+                W_MASK_MODE => LIST_MODE
+                _ => LIST_WAY
+            }
+            if list == LIST_IMAGE {
+                d.names[3] = 0
+                d.svg.mask = 0
+                d.ground.mask_node = 0
+                d.touched |= TOUCHED_GROUND | TOUCHED_SVG
+                let address = r
+                if skip_address(css, mut address) && address.from == address.to {
+                    let name = css.name(address_token(css, r.from))
+                    if name.len() > 1 && name[0] == '#' {
+                        // a `<mask>` of the page
+                        d.masks[list] = Span {}
+                        d.names[3] = atoms.add(name[1..])
+                        r = address
+                        return .Some(.Good)
+                    }
+                }
+            }
+            let whole = r
+            let layer = GroundLayer {}
+            while true {
+                let one = read_mask_part(css, mut r, z, list, mut layer, mut styles)?
+                if one != .Good {
+                    return .Some(one)
+                }
+                if !read_sign(css, mut r, ',') {
+                    break
+                }
+            }
+            d.masks[list] = whole
+            d.touched |= TOUCHED_GROUND
+        }
         W_BOX_SHADOW => {
             let n: u32 = 0
             d.ground.shadows = read_shadows(css, mut r, z, false, mut styles, mut n)?
@@ -1668,6 +1735,24 @@ priv fn Draft.set_one(mut d: Draft, prop: u32, css: Css, mut r: Span, z: Sizing,
                 return .Some(.Unsupported)
             }
             d.ground.blend = mode
+            d.touched |= TOUCHED_GROUND
+        }
+        W_WILL_CHANGE | W_CONTAIN => {
+            let found: u8 = 0
+            while r.from < r.to {
+                let t = css.token(r.from)
+                if t.kind == .Ident {
+                    found = std.num.max(found, closes_box(css.name(t), prop == W_CONTAIN))
+                } else if t.kind != .Comma {
+                    return .None
+                }
+                r.from = css.solid(r.from + 1, r.to)
+            }
+            if prop == W_CONTAIN {
+                d.ground.contains = found
+            } else {
+                d.ground.will_change = found
+            }
             d.touched |= TOUCHED_GROUND
         }
         W_ISOLATION => {
@@ -1688,6 +1773,13 @@ priv fn Draft.set_one(mut d: Draft, prop: u32, css: Css, mut r: Span, z: Sizing,
                 d.ground.clip = styles.clips.len().to_u32()
                 styles.clips.push(read_clip(css, mut r, z, mut styles)?)
             }
+        }
+        W_FILTER => {
+            let from = styles.filters.len().to_u32()
+            let .Some(count) = read_filters(css, mut r, z, mut styles)? else { return .Some(.Unsupported) }
+            d.ground.filters = from
+            d.ground.filter_count = count
+            d.touched |= TOUCHED_GROUND
         }
         W_OPACITY => {
             d.ground.opacity = read_share_loose(css, mut r, z)?
@@ -1754,6 +1846,11 @@ priv fn Draft.set_one(mut d: Draft, prop: u32, css: Css, mut r: Span, z: Sizing,
                 _ => return .None
             }
             d.touched |= TOUCHED_GROUND
+        }
+        W_MASK_TYPE => {
+            r.from = next
+            d.svg.covers = if first.kind == .Ident && same_letters(css.name(first), "alpha") { true } else if word == W_LUMINANCE { false } else { return .None }
+            d.touched |= TOUCHED_SVG
         }
         W_VECTOR_EFFECT => {
             r.from = next
@@ -2019,7 +2116,7 @@ priv fn Draft.set_one(mut d: Draft, prop: u32, css: Css, mut r: Span, z: Sizing,
             }
         }
         // ------------------------------------------------ SVG
-        W_FILL | W_STROKE | W_MASK | W_MARKER_START | W_MARKER_MID | W_MARKER_END => return d.set_svg_name(prop, css, mut r, z, mut atoms)
+        W_FILL | W_STROKE | W_MARKER_START | W_MARKER_MID | W_MARKER_END => return d.set_svg_name(prop, css, mut r, z, mut atoms)
         W_FILL_OPACITY | W_STROKE_OPACITY | W_STOP_OPACITY => {
             let v = read_share_loose(css, mut r, z)?
             match prop {
@@ -2189,7 +2286,6 @@ priv fn Draft.set_svg_name(mut d: Draft, prop: u32, css: Css, mut r: Span, z: Si
         W_FILL => 0
         W_STROKE => 1
         W_CLIP_PATH => 2
-        W_MASK => 3
         W_MARKER_START => 4
         W_MARKER_MID => 5
         _ => 6

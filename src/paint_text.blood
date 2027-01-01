@@ -184,6 +184,11 @@ pub fn Painter.text(mut p: Painter, styles: Styles, mut fonts: Fonts, pages: Pag
     p.letter_line = 0.0
 }
 
+/// Paints glyphs as shapes and not as text.
+pub fn Painter.glyph_shapes(mut p: Painter, mut fonts: Fonts, pages: Pages, x: f32, y: f32, run: Run, from: u32, to: u32, color: u32) needs { std.sys.Fs } {
+    p.shadowed_glyphs(mut fonts, pages, x, y, run, from, to, Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 0.0, color, inset: false })
+}
+
 /// Paints glyphs as a shadow: as shapes and not as text, for no reader shall find the words a second time. A blurred one is made of
 /// copies around the place, each nearly clear.
 pub fn Painter.shadowed_glyphs(mut p: Painter, mut fonts: Fonts, pages: Pages, x: f32, y: f32, run: Run, from: u32, to: u32, s: Shadow) needs { std.sys.Fs } {
@@ -325,7 +330,39 @@ pub fn Painter.glyphs(mut p: Painter, mut fonts: Fonts, pages: Pages, x: f32, y:
     if color & 255 == 0 && (p.letter_line <= 0.0 || p.letter_line_color & 255 == 0) {
         return
     }
-    if fonts.set.open[run.font.to_u64()].coloured {
+    if p.rough && p.is_white() {
+        // as dark as a line of letters is from afar
+        let w: f32 = 0.0
+        for i in from.to_u64()..to.to_u64() {
+            w += pages.glyphs[i].advance
+        }
+        p.end_text()
+        p.ink.save()
+        p.alpha(0.35 * (color & 255).to_f32() / 255.0, 1.0)
+        p.fill_color(0xffff_ffff)
+        p.ink.rectangle(Rect { x, y: y - 0.6 * run.size, w, h: 0.65 * run.size })
+        p.ink.word("f")
+        p.ink.restore()
+        return
+    }
+    if p.bare && !fonts.set.open[run.font.to_u64()].coloured {
+        p.glyph_shapes(mut fonts, pages, x, y, run, from, to, color)
+        if p.letter_line > 0.0 && p.letter_line_color & 255 != 0 {
+            // the line around the letters, as a line around shapes
+            let s = SvgPath {}
+            s.add_letters(mut fonts, pages, x, y, run, from, to)
+            if s.ops.len() > 0 {
+                p.end_text()
+                p.ink.save()
+                p.stroke_color(p.letter_line_color)
+                p.ink.line_width(p.letter_line)
+                p.ink.line_join(0, 4.0)
+                p.ink.path(s)
+                p.ink.word("S")
+                p.ink.restore()
+            }
+        }
+    } else if fonts.set.open[run.font.to_u64()].coloured {
         p.coloured_glyphs(mut fonts, pages, x, y, run, from, to, color)
     } else {
         p.plain_glyphs(fonts, pages, x, y, run, from, to, color)
@@ -1176,7 +1213,11 @@ pub fn Painter.coloured_glyphs(mut p: Painter, mut fonts: Fonts, pages: Pages, x
         }
         if layers.len() == 0 && picture.is_none() {
             if fonts.set.open[k].layout.face.has_outlines() {
-                p.plain_glyphs(fonts, pages, at_x - g.dx, y, run, i, i + 1, color)
+                if p.bare {
+                    p.glyph_shapes(mut fonts, pages, at_x - g.dx, y, run, i, i + 1, color)
+                } else {
+                    p.plain_glyphs(fonts, pages, at_x - g.dx, y, run, i, i + 1, color)
+                }
             }
             continue
         }
@@ -1191,17 +1232,25 @@ pub fn Painter.coloured_glyphs(mut p: Painter, mut fonts: Fonts, pages: Pages, x
         for (glyph, tint) in layers {
             // a page of one glyph without text: the text of the whole comes behind the layers
             let one = Pages { glyphs: [Glyph { id: glyph.to_u16(), at: 0, advance: 0.0 }] }
-            p.plain_glyphs(fonts, one, at_x, at_y, Run { from: 0, to: 0xffffffff, first: 0, last: 1, level: 0, embolden: false, ..run }, 0, 1, if tint == 0 { color } else { tint })
+            let alone = Run { from: 0, to: 0xffffffff, first: 0, last: 1, level: 0, embolden: false, ..run }
+            if p.bare {
+                p.glyph_shapes(mut fonts, one, at_x, at_y, alone, 0, 1, if tint == 0 { color } else { tint })
+            } else {
+                p.plain_glyphs(fonts, one, at_x, at_y, alone, 0, 1, if tint == 0 { color } else { tint })
+            }
         }
         // which is an object of its own
         p.end_text()
+        if p.bare {
+            continue
+        }
         p.unseen_text(mut fonts, pages, at_x, at_y, run, i, from, to, g.advance)
     }
 }
 
 /// The picture of a glyph as the PDF has it, 0 when it is damaged.
 pub fn Painter.glyph_image(mut p: Painter, fonts: Fonts, font: u32, glyph: u32, q: pdfblood.fonts.GlyphPicture) -> u32 {
-    let key = (1u64 << 63) | (font.to_u64() << 16) | glyph.to_u64()
+    let key = ((1u64 << 63) | (font.to_u64() << 16) | glyph.to_u64()) ^ p.tone_key()
     for old in p.pictures {
         if old.key == key {
             return old.num

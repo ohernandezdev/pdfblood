@@ -1348,7 +1348,16 @@ transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
 - `-webkit-text-stroke` draws a line along the edges of letters, and with clear letters the line alone; they stay text.
 - `background-clip: text` shows a background in the letters alone, with `color: transparent` or `-webkit-text-fill-color: transparent`; the words can be found and copied like any others.
 - `-webkit-line-clamp` ends a text after some lines with an ellipsis, in the form that browsers know: `display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden`.
-- Not supported: scripts, frames, filters, `background-blend-mode`, pictures as borders. The readings of
+- Colours in every form of CSS Color 4 and 5: `oklch()`, `lab()`, `color(display-p3 ...)` and the other spaces, colours made from another one (`rgb(from var(--brand) r g b / 50%)`), `color-mix()` in all spaces and ways round
+  the hues, `contrast-color()`. They end up in sRGB; what it cannot show is cut off, channel by channel, as browsers do on such a screen. A gradient that names a space (`in oklab`)
+  is mixed in sRGB all the same, as browsers do on paper; only a hint for the middle (`red, 30%, blue`) is worked out in that space.
+  The functions `round()`, `mod()`, `rem()`, `abs()`, `sign()`, `pow()`, `sqrt()`, `hypot()`, `exp()`, `log()` and those of angles count in lengths as well.
+- `filter` with `grayscale()`, `sepia()`, `saturate()`, `hue-rotate()`, `invert()`, `brightness()`, `contrast()`, `opacity()` and `drop-shadow()`. Text under it stays text, and pictures keep their data. A shadow
+  has the shape of all that is painted, letters and clear parts of pictures too, and is a picture of its own in which no text is found. A page made of hundreds of large shadows gets coarser ones, and in the end some are left out, which is said. `blur()` and filters of an SVG
+  (`url(#...)`) are not drawn: such a value counts for nothing, which is said. Pictures in CMYK keep their colours, which is said as well.
+- `mask` and its parts, also with the prefix `-webkit-`: icons that are a colour seen through a picture, texts that fade out, borders with a gradient, and a `<mask>` of the page. With `mask-composite: exclude` a layer
+  is cut out of the one below, as browsers show it and not as Chromium prints it.
+- Not supported: scripts, frames, `backdrop-filter`, `background-blend-mode`, pictures as borders. The readings of
   `<ruby>` stand after their characters.
 
 **Fonts.** TrueType and OpenType files, collections, variable fonts, WOFF and WOFF 2, from `@font-face` or installed on the computer. The PDF holds

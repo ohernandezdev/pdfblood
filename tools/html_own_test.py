@@ -5,6 +5,7 @@ expected pages and texts, and that broken arguments and refused files are told.
   python3 -I tools/html_own_test.py [--binary ./pdfblood]
 """
 import argparse
+import base64
 import json
 import os
 import pathlib
@@ -249,6 +250,15 @@ def main():
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<style>input:checked+p{display:none}</style><input checked><p>stays")
         text = run(args.binary, "text", folder / "o.pdf").stdout.decode().split()
         check("text behind a text field with 'checked'", text == ["stays"], text)
+        # elements behind a list ask for its options, which are gone from the page by then: words of ours show the one that is chosen
+        choice = "<select id=s><option>a<option class=x selected>b</select>"
+        for rule, body, shown in (
+            ("select:has(.x:checked) + p", f"{choice}<p>text", True), ("select:has(.x:checked) ~ p", f"{choice}<i></i><p>text", True), ("div:has(.x:checked) ~ p", f"<div>{choice}</div><p>text", True), ("select:has(option:first-child:checked) + p", f"{choice}<p>text", False),
+            ("select:has(option + .x) + p", f"{choice}<p>text", True), ("select:empty + p", f"{choice}<p>text", False), ("div:has(.y) ~ p", f"<div>{choice}</div><p>text", False), ("progress:has(b) + p", "<progress><b>x</b></progress><p>text", True),
+            ("select:has(option:checked) + p", "<select multiple><option>a</select><p>text", False), ("select:has(optgroup .x:checked) + p", "<select><optgroup label=g><option class=x>a</optgroup></select><p>text", True), ("div:has(select:not(:has(.x:checked))) + p", f"<div>{choice}</div><p>text", False),
+        ):
+            done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<!DOCTYPE html><title>t</title><style>p{{display:none}}{rule}{{display:block}}</style>{body}".encode())
+            check(f"what stands in a field, for those behind it: {rule}", (b"text" in run(args.binary, "text", folder / "o.pdf").stdout) == shown, done.stderr)
         # a value that a field cannot hold is not printed, as in browsers; but it is told, with the field
         for field, told in (
             ("<input type=number name=amount value='1.234,50'>", b"the value '1.234,50' of the number field 'amount' is no number and is not printed"), ("<input type=number id=sum value='12 EUR' placeholder=p>", b"the value '12 EUR' of the number field 'sum' is no number"),
@@ -814,6 +824,204 @@ def main():
             r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=("<!DOCTYPE html><meta charset=utf-8>" + boxes % (rules, plain)).encode())
             told.append((r.returncode, sorted(r.stderr.splitlines())))
         check("containers: characters that no font has", told[0][0] == 6 and len(told[0][1]) == 2 and told[0] == told[1] == told[2], told)
+        def streams(data):
+            # short ones are not packed
+            for part in re.findall(rb"stream\r?\n(.*?)endstream", data, re.S):
+                try:
+                    yield zlib.decompressobj().decompress(part)
+                except zlib.error:
+                    yield part
+
+        # filters change the colours that are written; text and pictures stay what they are
+        def filtered(style, body, *extra):
+            r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", *extra, data=f"<!DOCTYPE html><html lang=en><meta charset=utf-8><title>T</title><div style='{style}'>{body}</div>".encode())
+            data = (folder / "o.pdf").read_bytes() if r.returncode == 0 else b""
+            return r, data, data + b"\n".join(unpacked(data))
+
+        r, data, content = filtered("filter:grayscale(1)", "<p style='color:#f00'>word")
+        check("filter: a colour", r.returncode == 0 and not r.stderr and re.search(rb"\.212 g\b", content) and b" rg" not in content, (r.returncode, r.stderr, content[-300:]))
+        r, data, content = filtered("filter:grayscale(1)", "<p style='color:#f00;filter:invert(1)'>word")
+        check("filter: one in the other", re.search(rb"\.78[89] g\b", content), content[-300:])
+        # inside of something filtered or turned a fixed box stays with that, and not with the page
+        for style, there in (("filter:grayscale(0)", True), ("transform:scale(1)", True), ("", False)):
+            r, data, content = filtered(f"margin:100px;width:200px;height:100px;{style}", "<b style='position:fixed;left:0;top:0;width:40px;height:20px;background:#f00'></b>")
+            at = re.search(rb"1 0 0 rg\n([\d.]+) ([\d.]+) 40 20 re", content)
+            check(f"a fixed box in one with '{style}'", at and (float(at[1]) >= 100) == there, at)
+        # the shadows of a page: where each picture is painted, x, y, width and height in pixels of the page, and its samples
+        def shades(data, content):
+            masks = {}
+            for num, w, h, mask in re.findall(rb"(\d+) 0 obj\n?<<[^>]*/Width (\d+)/Height (\d+)[^>]*/SMask (\d+) 0 R", data):
+                if (w, h) != (b"1", b"1"):
+                    continue
+                one = re.search(rb"(?:^|\n)" + mask + rb" 0 obj\n?<<([^>]*)>>\n?stream\r?\n(.*?)\r?\n?endstream", data, re.S)
+                samples = zlib.decompressobj().decompress(one[2]) if b"FlateDecode" in one[1] else one[2]
+                masks[num] = (int(re.search(rb"/Width (\d+)", one[1])[1]), samples)
+            out = []
+            for w, h, x, y, num in re.findall(rb"([\d.]+) 0 0 -([\d.]+) ([-\d.]+) ([-\d.]+) cm\n?/[A-Za-z]+(\d+) Do", content):
+                if masks.get(num):
+                    out.append((float(x), float(y) - float(h), float(w), float(h), *masks[num]))
+            return out
+
+        # a shadow holds no text that any reader finds: it is a picture
+        for name, style, body in (
+            ("letters", "color:#f00;filter:drop-shadow(2px 2px 3px rgb(0 0 0/.5)) drop-shadow(1px 1px #00f)", "<p>shadowed"), ("a card", "background:#fff;padding:9px;filter:drop-shadow(0 2px 3px #0008)", "<p>shadowed"),
+            ("a card with a tail", "background:#fff;padding:9px;filter:drop-shadow(0 2px 3px #0008)", "<i style='position:absolute;margin:-20px'>x</i><p>shadowed"), ("a drawing", "filter:drop-shadow(0 2px 3px #0008)", "<svg width=90 height=20><text y=15>shadowed</text></svg>"),
+            ("something faded", "opacity:.5;filter:drop-shadow(0 2px 3px #0008)", "<p>shadowed"), ("one in the other", "filter:drop-shadow(0 2px 3px #0008)", "<p style='filter:drop-shadow(1px 1px red)'>shadowed"),
+            ("a drawing with a gradient", "filter:drop-shadow(0 2px 3px #0008)", "<svg width=90 height=20><linearGradient id=g><stop stop-color=red /><stop offset=1 stop-color=blue /></linearGradient><text y=15 fill='url(#g)'>shadowed</text></svg>"),
+            ("a drawing with an outline", "filter:drop-shadow(0 2px 3px #0008)", "<svg width=90 height=20><text y=15 stroke=red fill=none>shadowed</text></svg>"), ("an outline", "filter:drop-shadow(0 2px 3px #0008);-webkit-text-stroke:1px red;color:transparent", "<p>shadowed"),
+        ):
+            r, data, content = filtered(style, body)
+            shown = sum(bool(re.search(rb"[)\]>] ?T[jJ]", part)) for part in streams(data))
+            found = [run(args.binary, "text", folder / "o.pdf").stdout.count(b"shadowed")]
+            if shutil.which("pdftotext"):
+                found.append(subprocess.run(["pdftotext", folder / "o.pdf", "-"], capture_output=True).stdout.count(b"shadowed"))
+            check(f"filter: the words of {name} are there once", r.returncode == 0 and not r.stderr and shown == 1 and set(found) == {1} and len(shades(data, content)) >= 1, (r.returncode, r.stderr, shown, found, len(shades(data, content))))
+        # what is kept for the next time it is painted knows the filter: signs that a font has as pictures, and drawings
+        logo = "data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%229%22 height=%229%22%3E%3Cpath fill=%22red%22 d=%22M0 0h9v9z%22/%3E%3C/svg%3E"
+        for order in (("grayscale(1)", "none"), ("none", "grayscale(1)")):
+            r, data, content = filtered("", "".join(f"<p style='filter:{f}'>\U0001f389<img src='{logo}'></p>" for f in order))
+            signs = len(re.findall(rb"/Subtype/Image[^>]*/ColorSpace *(?:\d+ 0 R|\[ */Indexed *\d+ 0 R)", data)), len(re.findall(rb"/Subtype/Image[^>]*/ColorSpace *(?:/DeviceRGB|\[ */Indexed */DeviceRGB)", data))
+            check(f"filter: {order[0]} and then {order[1]}", b"1 0 0 rg" in content and re.search(rb"\.21[23] g\b", content) and signs in ((1, 1), (0, 0)), (signs, r.stderr))
+        # filters work one after the other, and the whole is faded and blended as one
+        def rows(style):
+            r, data, content = filtered("width:40px;height:30px;background:#f00;" + style, "")
+            return r, data, content
+        for name, style, want in (("one", "filter:drop-shadow(9px 0 .3px #00f)", [(49, 30)]), ("three, each from the ones before", "filter:drop-shadow(9px 0 .3px #00f) drop-shadow(0 9px .3px #0f0) drop-shadow(9px 9px .3px #ff0)", [(49, 30), (49, 39), (58, 48)])):
+            r, data, content = rows(style)
+            # the right and the lower edge of each, from the corner of the box, 8 px inside of the margins of 1 cm
+            ends = sorted((round(x + w - 45.8), round(y + h - 45.8)) for x, y, w, h, *_ in shades(data, content))
+            check(f"filter: shadows: {name}", len(ends) == len(want) and all(abs(p - q) <= 3 for e, f in zip(ends, sorted(want)) for p, q in zip(e, f)) and not r.stderr, (ends, r.stderr))
+        for name, style, forms in (("faded", "opacity:.5;filter:drop-shadow(9px 0 #00f)", 2), ("faded by the last filter", "filter:drop-shadow(9px 0 #00f) opacity(.5)", 2), ("faded by the first", "filter:opacity(.5) drop-shadow(9px 0 #00f)", 1), ("blended", "mix-blend-mode:multiply;filter:drop-shadow(9px 0 #00f)", 2)):
+            r, data, content = rows(style)
+            check(f"filter: a shadow and what throws it, {name}", content.count(b"/Subtype/Form") == forms and not r.stderr, (content.count(b"/Subtype/Form"), r.stderr))
+        r, data, content = filtered("", "<p>before <b style='filter:invert(1);color:#fff'>inline</b> <a style='filter:grayscale(1);color:#f00'>link</a> after")
+        check("filter: inline elements", content.count(b"/Subtype/Form") == 2 and b"1 0 0 rg" not in content and re.search(rb"\.21[23] g\b", content) and not r.stderr, r.stderr)
+        for value, said in (("blur(2px)", 1), ("url(#a)", 1), ("blur(0)", 0), ("none", 0), ("grayscale(-1)", 1), ("drop-shadow(1px)", 1), ("opacity(50%) sepia()", 0)):
+            r, data, content = filtered(f"filter:{value}", "<p>x")
+            check(f"filter: {value}", r.returncode == 0 and r.stderr.count(b"'filter' is not supported") == said, r.stderr)
+        # things that look the same share a picture, and none is left out on a page as people write them
+        r, data, content = filtered("", "<div style='width:80px;height:30px;background:#06c;border-radius:4px;filter:drop-shadow(0 2px 3px #0008)'>card</div>" * 88)
+        check("filter: the shadows of boxes that are alike", r.returncode == 0 and not r.stderr and b"/SMask<<" not in content and len(shades(data, content)) >= 88 and 2 <= data.count(b"/Subtype/Image") <= 40, (r.stderr, data.count(b"/Subtype/Image")))
+        icon = "<svg width=22 height=22 style='filter:drop-shadow(0 1px 1px #0006)'><circle cx=11 cy=11 r=9 fill='#06c'/></svg>"
+        r, data, content = filtered("", f"<div style='width:220px;height:130px;background:#fff;float:left;margin:9px;filter:drop-shadow(0 2px 4px #0004)'>{icon} card</div>" * 200)
+        check("filter: 200 cards with icons keep their shadows", r.returncode == 0 and not r.stderr and len(shades(data, content)) >= 400 and len(data) < 400_000, (r.returncode, r.stderr, len(shades(data, content)), len(data)))
+        # the shadow has the shape of what is painted
+        def png(width, height, clear=0):
+            # the last `clear` columns are clear
+            row = b"\0" + b"\xc0\x30\x30\xff" * (width - clear) + b"\0\0\0\0" * clear
+            parts = [(b"IHDR", width.to_bytes(4, "big") + height.to_bytes(4, "big") + b"\x08\x06\0\0\0"), (b"IDAT", zlib.compress(row * height)), (b"IEND", b"")]
+            return b"\x89PNG\r\n\x1a\n" + b"".join(len(d).to_bytes(4, "big") + kind + d + zlib.crc32(kind + d).to_bytes(4, "big") for kind, d in parts)
+
+        wide = "data:image/png;base64," + base64.b64encode(png(40, 10)).decode()
+        for fit, height in (("contain", 10), ("fill", 90)):
+            r, data, content = filtered("", f"<img src='{wide}' style='width:40px;height:90px;object-fit:{fit};filter:drop-shadow(0 0 .3px #000)'>")
+            seen = [round(h) for _, _, _, h, *_ in shades(data, content)]
+            check(f"filter: the shadow of a picture with object-fit: {fit}", len(seen) == 1 and abs(seen[0] - height) <= 4 and not r.stderr, (seen, r.stderr))
+        half = "data:image/png;base64," + base64.b64encode(png(80, 40, 50)).decode()
+        r, data, content = filtered("", f"<img src='{half}' style='filter:drop-shadow(0 0 .3px #000)'>")
+        seen = [(round(w), round(h)) for _, _, w, h, *_ in shades(data, content)]
+        check("filter: the shadow of a picture with clear parts", len(seen) == 1 and abs(seen[0][0] - 30) <= 4 and abs(seen[0][1] - 40) <= 4 and not r.stderr, (seen, r.stderr))
+        thin, thick = (sum(shades(*filtered(f"font:bold 40px sans-serif;color:{color};-webkit-text-stroke:{line} red;filter:drop-shadow(0 0 .3px #000)", "HH")[1:])[-1][5]) for color, line in (("#000", "0"), ("#000", "6px")))
+        check("filter: the shadow of letters with a line around them", thick > 1.2 * thin, (thin, thick))
+        r, data, content = filtered("filter:drop-shadow(0 0 20px #000)", "<p>much text of a page. " * 400)
+        check("filter: a page of text in a shadow", r.returncode == 0 and not r.stderr and len(shades(data, content)) >= 1 and len(data) < 400_000, (r.stderr, len(shades(data, content)), len(data)))
+        r, data, content = filtered("width:80px;filter:drop-shadow(0 2px 3px #0008)", "<p style='rotate:9deg'>turned")
+        check("filter: a shadow of something turned", r.returncode == 0 and not r.stderr and len(shades(data, content)) == 1, r.stderr)
+        r, data, content = filtered("filter:drop-shadow(0 1px 2px #0003) sepia(1)", "<h1>Head</h1><p>text <b style='filter:invert(1)'>bold</b>", "--pdf-ua")
+        check("filter: in a tagged file", r.returncode == 0, r.stderr)
+        # a shadow with sharp edges is the thing once more in one colour; its letters are shapes and no text
+        r, data, content = filtered("width:200px;filter:drop-shadow(4px 4px 0 #00f)", "<h1>Sharp</h1>")
+        check("filter: a sharp shadow", r.returncode == 0 and not r.stderr and b"/SMask" not in data and run(args.binary, "text", folder / "o.pdf").stdout.split() == [b"Sharp"] and b"0 0 1 rg" in content, r.stderr)
+        # a long document needs about as long as without shadows when its boxes cover themselves, and a few times as long when letters throw them; none is missing
+        page = "<section style='break-after:page;height:900px;overflow:hidden;%s'>" + "<p>many words on each of the pages of a long report. " * 40 + "</section>"
+        spent_by = {}
+        for name, style in (("none", ""), ("boxes", "background:#fff;filter:drop-shadow(0 1px 3px #0008)"), ("letters", "filter:drop-shadow(0 1px 3px #0008)")):
+            start = time.time()
+            r, data, content = filtered("", (page % style) * 150)
+            spent_by[name] = time.time() - start
+            check(f"filter: 150 pages, {name}", r.returncode == 0 and not r.stderr and len(data) < 4_000_000, (r.returncode, r.stderr, len(data)))
+        check("filter: the time of 150 pages in shadows", spent_by["boxes"] < 4 * spent_by["none"] + 1 and spent_by["letters"] < 5, spent_by)
+        # work and room have a bound: shadows become coarse, and in the end are left out, which is told and is no loss of content
+        r, data, content = filtered("", "<div style='position:absolute;inset:0;filter:drop-shadow(0 0 9px red) drop-shadow(1px 0 #000)'>x<p style='margin-top:900px'>y</div>" * 300)
+        check("filter: many large shadows, all alike", r.returncode == 0 and not r.stderr and len(data) < 1_000_000, (r.returncode, r.stderr, len(data)))
+        r, data, content = filtered("", "".join(f"<div style='position:absolute;inset:0;filter:drop-shadow(0 0 9px red) drop-shadow(1px 0 2px #000)'>x{k}<p style='margin-top:{900 - k}px'>y</div>" for k in range(1500)))
+        check("filter: too many large shadows are told", r.returncode == 0 and b"some are left out" in r.stderr and len(data) < 6_000_000, (r.returncode, r.stderr, len(data)))
+        for depth in (2, 100, 400):
+            r, data, content = filtered("", "<div style='filter:drop-shadow(1px 1px 2px #000)'>" * depth + "deep words " * 5000)
+            check(f"filter: {depth} shadows, one in the other", r.returncode == 0 and len(data) < 6_000_000 and (depth > 2 or not r.stderr), (r.returncode, r.stderr, len(data)))
+        # what lies on top: boxes of one size in one place, each in a colour of its own; the last one that is painted is the one to be seen, as in Chromium's print
+        def painted(body):
+            r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<!DOCTYPE html><title>T</title><style>.f{{display:flex}}.g{{display:grid}}.a{{position:absolute;inset:0}}.r{{position:relative}}.o{{margin-right:-40px}}i{{display:block;width:40px;height:40px}}</style><div style='position:relative;width:40px;height:40px'>{body}</div>".encode())
+            content = (folder / "o.pdf").read_bytes() + b"\n".join(unpacked((folder / "o.pdf").read_bytes()))
+            colors = {b"1 0 0": "red", b"0 1 0": "lime", b"0 0 1": "blue"}
+            shown = lambda part: [colors.get(c, "group") for c in re.findall(rb"\n(1 0 0|0 1 0|0 0 1)(?= rg\n[-\d. ]+ re)|(?<= )Do\n", part)]
+            # what is in a group is painted where that is put on the page
+            parts = [shown(part) for part in streams((folder / "o.pdf").read_bytes())]
+            page = max(parts, key=lambda part: ("group" in part, len(part)), default=[])
+            apart = [c for part in parts if part is not page for c in part]
+            return [apart[0] if c == "group" and apart else c for c in page]
+
+        red, lime, blue = ("background:#f00", "background:#0f0", "background:#00f")
+        for name, body, top in (
+            ("a title behind its background, flex", f"<div class=f><i class=a style='{red}'></i><i class=r style='{lime}'></i></div>", "lime"), ("the same in a grid", f"<div class=g><i class=a style='{red}'></i><i class=r style='{lime}'></i></div>", "lime"),
+            ("the same in a block", f"<div><i class=a style='{red}'></i><i class=r style='{lime}'></i></div>", "lime"), ("one in something behind it", f"<div class=f><i class=a style='{red}'></i><div><i class=r style='{lime}'></i></div></div>", "lime"),
+            ("z-index 0 and auto", f"<div class=f><i class=a style='{red};z-index:0'></i><i class=r style='{lime}'></i></div>", "lime"), ("z-index 1", f"<div class=f><i class=a style='{red};z-index:1'></i><i class=r style='{lime}'></i></div>", "red"),
+            ("opacity", f"<div class=f><i class=a style='{red}'></i><i style='{lime};opacity:.999'></i></div>", "lime"), ("transform", f"<div class=g><i class=a style='{red}'></i><i style='{lime};transform:translate(0,0)'></i></div>", "lime"), ("filter", f"<div class=f><i class=a style='{red}'></i><i style='{lime};filter:opacity(.999)'></i></div>", "lime"),
+            ("nothing that lifts it", f"<div class=f><i class=a style='{red}'></i><i style='{lime}'></i></div>", "red"), ("order of items", f"<div class=f><i class=r style='{red};order:1;margin-left:-40px'></i><i class=r style='{lime}'></i></div>", "red"),
+            ("order does not count out of the flow", f"<div class=f><i class=a style='{red};order:1'></i><i class=r style='{lime}'></i></div>", "lime"), ("but for what is in an item", f"<div class=f><div style='order:1'><i class=a style='{red}'></i></div><i class=r style='{lime}'></i></div>", "red"),
+            ("a table", f"<table style='border-spacing:0' class=r><caption class=a style='{red}'></caption><td style='padding:0'><i class=r style='{lime}'></i></table>", "lime"), ("items one over the other, each as a whole", f"<div class=f><div class=o><i style='{red}'></i></div><i style='{lime}'></i></div>", "lime"),
+            ("will-change", f"<div style='will-change:transform;{red}'><i style='position:absolute;inset:0;z-index:-1;{lime}'></i></div>", "lime"), ("contain", f"<div style='contain:layout;{red}'><i style='position:absolute;inset:0;z-index:-1;{lime}'></i></div>", "lime"), ("neither", f"<div style='{red}'><i style='position:absolute;inset:0;z-index:-1;{lime}'></i><i></i></div>", "red"),
+        ):
+            seen = painted(body)
+            check(f"on top: {name}", seen and seen[-1] == top, seen)
+        # a heading with a gradient in its letters throws the shadow of these, and goes through a mask: also in a box with overflow, and inside of something that has both
+        heading = "<h1 style='margin:0;font:bold 30px sans-serif;background:linear-gradient(90deg,red,blue);-webkit-background-clip:text;color:transparent%s'>Title</h1>"
+        fade, drop, clip = "mask-image:linear-gradient(#000,transparent)", "filter:drop-shadow(0 3px 2px #0008)", "overflow:hidden"
+        for name, body, shadow, mask in (
+            ("a shadow", heading % f";{drop}", 1, 0), ("a mask", heading % f";{fade}", 0, 1), ("both", heading % f";{drop};{fade}", 1, 1), ("a shadow on a box around it", f"<div style='{drop}'>{heading % ''}</div>", 1, 0),
+            ("a shadow and overflow", f"<div style='{drop};{clip}'>{heading % ''}</div>", 1, 0), ("overflow and a shadow in it", f"<div style='{clip}'>{heading % f';{drop}'}</div>", 1, 0), ("a mask and overflow", f"<div style='{fade};{clip}'>{heading % ''}</div>", 0, 1),
+            ("all of it", f"<div style='{drop}'><div style='{fade};{clip}'>{heading % ''}</div></div>", 1, 1), ("a sharp shadow", heading % ";filter:drop-shadow(2px 2px 0 #0f0)", 0, 0),
+        ):
+            r, data, content = filtered("width:200px", body)
+            found = shades(data, content)
+            high = [round(h) for _, _, _, h, *_ in found]
+            words = [run(args.binary, "text", folder / "o.pdf").stdout.count(b"Title")]
+            if shutil.which("pdftotext"):
+                words.append(subprocess.run(["pdftotext", folder / "o.pdf", "-"], capture_output=True).stdout.count(b"Title"))
+            # the shadow is as high as the letters with its softness, and not as the box
+            check(f"letters over a gradient under {name}", r.returncode == 0 and not r.stderr and len(found) == shadow and all(h < 45 for h in high) and b" sh" in content and set(words) == {1}, (r.returncode, r.stderr, high, words))
+        # boxes of one size and one class share their mask
+        layers = ",".join(f"radial-gradient(#000 {k}px,transparent)" for k in range(20, 52))
+        r, data, content = filtered("", f"<style>.m{{width:90px;height:20px;background:#06c;mask-image:{layers}}}</style>" + "<div class=m>x</div>" * 400)
+        check("masks: 32 layers on 400 boxes", r.returncode == 0 and len(data) < 400_000 and content.count(b"/SMask<<") <= 40, (r.returncode, len(data), content.count(b"/SMask<<")))
+        # a <mask> that counts by what it covers, as Figma writes it, in a drawing and for a box
+        for name, attribute, light in (("alpha in a style", "style='mask-type:alpha'", 0), ("alpha", "mask-type=alpha", 0), ("light", "", 1), ("luminance", "mask-type=luminance", 1)):
+            for where, body in (("a drawing", f"<svg width=90 height=40><mask id=m {attribute}><circle cx=20 cy=20 r=19 fill=black /></mask><g mask='url(#m)'><rect width=90 height=40 /></g></svg>"), ("a box", f"<svg width=0 height=0><mask id=m {attribute}><circle cx=20 cy=20 r=19 fill=black /></mask></svg><p style='mask:url(#m)'>seen")):
+                r, data, content = filtered("", body)
+                check(f"a mask by {name} on {where}", r.returncode == 0 and content.count(b"/S/Luminosity") == light and content.count(b"/S/Alpha") == 1 - light, (r.stderr, content.count(b"/S/Luminosity")))
+        # masks: the box is painted through a group, and text stays text
+        icon = "url(\"data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 9 9%27%3E%3Cpath d=%27M0 0h9L4 9z%27/%3E%3C/svg%3E\")"
+        for name, value, masks, light in (
+            ("an icon", f"-webkit-mask:{icon} no-repeat center/contain", 1, 0), ("a gradient", "mask-image:linear-gradient(#000,transparent)", 2, 1), ("by light", "mask:linear-gradient(#fff,#000) luminance", 2, 1),
+            ("nothing", "mask:none", 0, 0), ("a picture that is not there", "mask:url(no.png)", 0, 0), ("one that is no value", "mask:7", 0, 0), ("one of the page", "mask:url(#m)", 1, 1),
+            ("a frame", "padding:3px;mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)", 5, 2),
+        ):
+            r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<!DOCTYPE html><title>T</title><svg width=0 height=0><mask id=m><rect width=9 height=9 fill=#fff /></mask></svg><div style='{value.replace(chr(39), '%27')}'>seen</div>".encode())
+            data = (folder / "o.pdf").read_bytes()
+            content = data + b"\n".join(unpacked(data))
+            found = (content.count(b"/SMask<<"), content.count(b"/S/Luminosity"))
+            check(f"a mask: {name}", r.returncode in (0, 6) and found == (masks, light) and run(args.binary, "text", folder / "o.pdf").stdout.strip() == b"seen", (r.returncode, r.stderr, found))
+        # two colours that let different amounts through: the clearer one counts less in the middle; the numbers are those that Chromium prints
+        r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<!DOCTYPE html><title>T</title><div style='height:20px;background:linear-gradient(90deg,#ff000080,#0000ff)'>")
+        content = b"\n".join(unpacked((folder / "o.pdf").read_bytes())) + (folder / "o.pdf").read_bytes()
+        middle = re.search(rb"/C1\[\.33\d* 0 \.66\d*\]", content)
+        check("a gradient between two clear colours", r.returncode == 0 and middle, re.findall(rb"/C1\[[^\]]*\]", content))
+        # one colour made from another, and mixtures: the numbers are those of Chromium
+        for value, want in (("oklch(from gray .65 .12 h)", b".808 .44 .42 rg"), ("color-mix(in srgb,red 0%,rgb(0 0 255 / none))", b"0 0 1 rg"), ("color-mix(in hsl,hsl(720deg 80% 40%),hsl(-90deg 80% 40%))", b".722 .079 .561 rg"),
+                            ("color-mix(in srgb,red calc(1% * 40),blue)", b".4 0 .6 rg"), ("rgb(calc(NaN) 100 0)", b"0 .393 0 rg"), ("rgb(from #3b82f6 r g b / 50%)", b".232 .51 .965 rg"), ("oklch(from #3b82f6 calc(l + .1) c h)", b".353 .636 1 rg"), ("color-mix(in oklch,red,blue)", b".73 0 .761 rg"), ("hsl(from red calc(h + 120) s l)", b"0 1 0 rg")):
+            r = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<!DOCTYPE html><title>T</title><div style='height:20px;background:{value}'>".encode())
+            content = (folder / "o.pdf").read_bytes() + b"\n".join(unpacked((folder / "o.pdf").read_bytes()))
+            check(f"a colour: {value}", r.returncode == 0 and not r.stderr and want in content, (r.stderr, re.findall(rb"[\d. ]+ rg", content)))
         # a long table is laid out piece by piece, but not with tags: both ways give the same pages
         row = "<tr class=r%d>%s<td>%s<td>%d.50"
         plain = [row % (i % 9, f"<td>{i}", "some words of it " * (i % 5 + 1), i * 37 % 9973) for i in range(9000)]
