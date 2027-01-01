@@ -1,0 +1,174 @@
+// A damaged file in two states: as its table says, which is how readers show it until they meet the damage, and as a scan finds it, with newer versions of objects.
+// Whoever names a place, such as a page or an area, means the first; where both show something else there, nobody can say what was meant.
+namespace pdfblood
+
+/// Keys of a page, a note or a picture that lead away from what is drawn.
+const LEADS_AWAY: [str; 15] = ["Parent", "P", "Dest", "A", "AA", "B", "Popup", "IRT", "Metadata", "PieceInfo", "Thumb", "Next", "Prev", "V", "DV"]
+
+/// Parts of objects that are looked at: a file that has more in one page counts as another.
+const MOST_COMPARED: u64 = 1_000_000
+
+/// Whether the scan of a file led to other pages than its table did: more or fewer, in another order, of another size or turned; or to something else that
+/// is drawn on one of `pages`. An object that the table has at a wrong place is none that it shows, and counts as the one that was found.
+@inline(never)
+pub fn Document.shows_otherwise(mut doc: Document, tree: PageTree, pages: Vec<u64>) -> bool {
+    if doc.table.len() == 0 {
+        // it had no table
+        return false
+    }
+    let root = doc.objs.node(doc.root)
+    if root.kind == .Ref && doc.table_root != 0 && root.a != doc.table_root {
+        return true
+    }
+    let walk = StateWalk {}
+    let catalog = doc.catalog()
+    // the pages and what is above them, each by itself
+    let nodes: Vec<u32> = [doc.objs.lookup(catalog, "Pages")]
+    let met: Map<u64, bool> = []
+    while (try nodes.pop()).ok() is .Some(h) {
+        let node = doc.objs.node(h)
+        if node.kind == .Ref {
+            if met.contains(node.a.to_u64()) {
+                continue
+            }
+            met.insert(node.a.to_u64(), true)
+            if !doc.is_where_it_was(node.a.to_u64()) {
+                return true
+            }
+        }
+        let dict = doc.resolve(h)
+        for key in ["MediaBox", "CropBox", "Rotate", "UserUnit"] {
+            walk.parts.push(doc.objs.lookup(dict, key))
+        }
+        let kids = doc.objs.lookup(dict, "Kids")
+        if kids != 0 {
+            walk.parts.push(doc.objs.lookup(dict, "Resources"))
+            if doc.objs.node(kids).kind == .Ref && !doc.is_where_it_was(doc.objs.node(kids).a.to_u64()) {
+                return true
+            }
+            let list = doc.resolve(kids)
+            for i in 0..doc.objs.array_len(list) {
+                nodes.push(doc.objs.item(list, i))
+            }
+        }
+    }
+    if root.kind == .Ref && !doc.is_where_it_was(root.a.to_u64()) {
+        return true
+    }
+    walk.parts.push(doc.objs.lookup(catalog, "OCProperties"))
+    for p in pages {
+        walk.parts.push(tree.pages[p].dict)
+    }
+    walk.finds_another(mut doc)
+}
+
+priv struct StateWalk {
+    parts: Vec<u32> = []
+}
+
+/// Whether one of the objects to which some parts lead is another one than that of the table.
+@inline(never)
+priv fn StateWalk.finds_another(mut s: StateWalk, mut doc: Document) -> bool {
+    let met: Map<u64, bool> = []
+    let steps: u64 = 0
+    while (try s.parts.pop()).ok() is .Some(h) {
+        steps += 1
+        if steps > MOST_COMPARED {
+            return true
+        }
+        if h == 0 {
+            continue
+        }
+        let node = doc.objs.node(h)
+        if node.kind == .Ref {
+            let num = node.a.to_u64()
+            if met.contains(num) {
+                continue
+            }
+            met.insert(num, true)
+            if !doc.is_where_it_was(num) {
+                return true
+            }
+            s.parts.push(doc.resolve(h))
+        } else if node.kind == .Array {
+            for i in 0..doc.objs.array_len(h) {
+                s.parts.push(doc.objs.item(h, i))
+            }
+        } else if doc.objs.dict_of(h) != 0 {
+            let dict = doc.objs.dict_of(h)
+            for i in 0..doc.objs.dict_len(dict) {
+                let key = doc.objs.dict_key(dict, i)
+                if !(for one in LEADS_AWAY { if same_bytes(key, one) { break true } } else { false }) {
+                    s.parts.push(doc.objs.dict_value(dict, i))
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Whether an object is the one that the table had, or the table had it at a wrong place.
+priv fn Document.is_where_it_was(doc: Document, num: u64) -> bool {
+    let none = XEntry { kind: ENTRY_UNSET, index: 0, offset: 0 }
+    let old = if num < doc.table.len() { doc.table[num] } else { none }
+    let new = if num < doc.xref.len() { doc.xref[num] } else { none }
+    if old.kind == ENTRY_PACKED {
+        let container = old.offset
+        if container >= doc.table.len() || doc.table[container].kind != ENTRY_AT || !doc.has_object_at(container, doc.table[container].offset) {
+            return true
+        }
+        return new.kind == ENTRY_PACKED && new.offset == container && doc.is_where_it_was(container)
+    }
+    if old.kind == ENTRY_AT {
+        if !doc.has_object_at(num, old.offset) {
+            return true
+        }
+        return new.kind == ENTRY_AT && skip_space(doc.data.view_of(), new.offset) == skip_space(doc.data.view_of(), old.offset)
+    }
+    new.kind != ENTRY_AT && new.kind != ENTRY_PACKED
+}
+
+priv fn Document.has_object_at(doc: Document, num: u64, offset: u64) -> bool {
+    offset < doc.data.len() && object_header(doc.data.view_of(), offset) is .Some(h) && h.0 == num
+}
+
+/// What is said where a place was given and the two states differ there.
+@inline(never)
+pub fn place_of_another_state(what: str) -> PdfError {
+    PdfError { code: .InvalidPdf, message: "the file is damaged: by its table it shows other pages, or something else on a page that was named, than what a scan finds in it. $what, so nothing was done; copy the pages into a new file first, and look at that one", step: .Some(Step.Try { command: "pdfblood pages FILE --keep 1-z -o copy.pdf" }) }
+}
+
+// The file is scanned at the first object that is not where the table has it. After that nothing can change once more: every object is where the scan found it, and a scan
+// is never followed by another.
+test "a file that was scanned is not scanned again" {
+    let parts: [str; 4] = ["1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n", "2 0 obj\n<</Type/Pages/Count 1/Kids[3 0 R]>>\nendobj\n", "3 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]/Contents 4 0 R>>\nendobj\n", "4 0 obj\n<</Length 0>>\nstream\n\nendstream\nendobj\n"]
+    for wrong in 0u64..5 {
+        let file = "%PDF-1.7\n"
+        let table = "xref\n0 5\n0000000000 65535 f \n"
+        for k in 0..parts.len() {
+            let at = "${file.len() + (if k + 1 == wrong || wrong == 4 { 3 } else { 0 })}"
+            while at.len() < 10 {
+                at = "0$at"
+            }
+            table.push("$at 00000 n \n")
+            file.push(parts[k])
+        }
+        let start = file.len()
+        file.push("${table}trailer\n<</Size 5/Root 1 0 R>>\nstartxref\n$start\n%%EOF\n")
+        let bytes = std.bytes.of_str(file).view_of().to_vec()
+        let doc = Document.empty()
+        open_document(bytes.clone(), .None, Rules.better(), mut doc)?
+        for num in 0..doc.xref.len() {
+            let _ = doc.load(num)
+        }
+        assert doc.scanned_late == (wrong > 0)
+        let again = Document.empty()
+        open_scanned(bytes.clone(), .None, Rules.better(), mut again)?
+        for num in 0..again.xref.len() {
+            let _ = again.load(num)
+        }
+        assert again.scanned && !again.scanned_late
+        let tree = again.page_tree()
+        assert tree.pages.len() == 1 && !again.shows_otherwise(tree, [0u64])
+    }
+}

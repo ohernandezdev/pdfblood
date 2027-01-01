@@ -3887,7 +3887,8 @@ def scanned_file(name, newer, moved, lock=False):
                14: "<</Type/Outlines/First 15 0 R/Last 15 0 R/Count 1>>", 15: "<</Title(a bookmark)/Parent 14 0 R/Dest[5 0 R/Fit]>>", 16: "<</Type/Filespec/F(a.txt)/EF<</F 17 0 R>>>>", 17: stream("nothing of note", "/Type/EmbeddedFile")}
     change = {"first page": {4: stream(line(newer))}, "second page": {6: stream(line(newer))}, "form": {8: drawn(newer)}, "note": {10: objects[10].replace("a note", newer), 12: drawn(newer)}, "look of a note": {12: drawn(newer)},
               "field": {11: objects[11].replace("value", newer), 13: drawn(newer)}, "bookmark": {15: objects[15].replace("a bookmark", newer)}, "another page": {2: "<</Type/Pages/Count 3/Kids[3 0 R 5 0 R 20 0 R]>>", 20: page(21), 21: stream(line(newer))},
-              "attached file": {17: stream(newer, "/Type/EmbeddedFile")}, "nothing": {}}
+              "attached file": {17: stream(newer, "/Type/EmbeddedFile")}, "nothing": {}, "page before": {2: "<</Type/Pages/Count 3/Kids[20 0 R 3 0 R 5 0 R]>>", 20: page(21), 21: stream(line(newer))},
+              "order": {2: "<</Type/Pages/Count 2/Kids[5 0 R 3 0 R]>>"}, "turn of a page": {3: page(4, "/Rotate 90")}, "size of a page": {3: page(4).replace("612 792", "792 612")}, "line that stands lower": {4: stream(line("The first page", 300))}}
     out, at = b"%PDF-1.7\n", {}
     for n, body in objects.items():
         at[n] = len(out)
@@ -3928,6 +3929,19 @@ def test_scanned_on_the_way():
                 hunt(f"{title}: --from", "late.out.pdf", [mail])
             if where in ("first page", "second page", "form") and json.loads(found.stdout).get("scanned"):
                 check(f"{title}: pii finds it", len(json.loads(found.stdout)["findings"]) > 0 and written, found.stdout)
+    # a place that was named on the file as readers show it: where the scan brings something else there, nobody can say what was meant
+    for where, first, second in (("page before", 4, 4), ("order", 4, 4), ("another page", 4, 4), ("turn of a page", 4, 4), ("size of a page", 4, 4), ("first page", 4, 0), ("line that stands lower", 4, 0), ("second page", 0, 4), ("note", 0, 4), ("look of a note", 0, 4), ("field", 0, 4),
+                                 ("bookmark", 0, 0), ("attached file", 0, 0), ("nothing", 0, 0)):
+        scanned_file(where, mail, 8)
+        for number, status in ((1, first), (2, second)):
+            title = f"scanned on the way: newer {where}, page {number} named"
+            (WORK / "late.out.pdf").unlink(missing_ok=True)
+            r = run("redact", "late.pdf", "--area", f"{number}:0,60,612,80", "-o", "late.out.pdf")
+            check(f"{title}: an area", r.returncode == status and (WORK / "late.out.pdf").exists() == (status == 0) and (status == 0 or b"--keep 1-z" in r.stderr), (r.returncode, r.stderr))
+            if status == 0:
+                check(f"{title}: an area: gone", ["The first page", "The second page"][number - 1] not in run("text", "late.out.pdf").stdout.decode(), run("text", "late.out.pdf").stdout)
+            r = run("pii", "late.pdf", "--types", "email", "--pages", str(number), "--json")
+            check(f"{title}: pii", r.returncode == status and (b"findings" in r.stdout) == (status == 0), (r.returncode, r.stdout, r.stderr))
     # a list that does not say of which state it is
     scanned_file("first page", mail, 8)
     found = json.loads(run("pii", "late.pdf", "--types", "email", "--json").stdout)
