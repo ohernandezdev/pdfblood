@@ -1,0 +1,268 @@
+// Inline elements that are layers, such as a `<span style="position: relative">`: browsers paint their pieces of the lines when the positioned boxes have their turn. Here
+// they stay with the text around them, so that the words of a line follow each other in the file, unless that is to be seen: when something that is painted in between lies
+// over them, or `z-index` puts them below.
+namespace pdfblood.html
+
+/// An inline element that is a layer.
+@derive(Copy)
+pub struct Lift {
+    /// The one around it, 0 for none.
+    outer: u32
+    /// Boxes up to this number begin before it does.
+    after: u32
+    z: i32
+    /// What is in it is ordered inside of it.
+    context: bool
+    /// It is painted as one: then nothing of it stays behind when something in it is lifted.
+    apart: bool
+}
+
+/// Where boxes lie that may cover what comes after them, by stripes of the strip of pages.
+pub struct Covering {
+    stripes: Map<i64, Vec<(u64, Area)>> = Map.new()
+    /// Those over more stripes than `MOST_STRIPES`.
+    tall: Vec<(u64, Area)> = []
+    /// So many comparisons are left: beyond them all counts as covered.
+    left: u64 = 20_000_000
+}
+
+const STRIPE: f64 = 200.0
+const MOST_STRIPES: f64 = 64.0
+
+/// Whether an inline element of this style is a layer. Its opacity is in its colours, and nothing turns it.
+pub fn is_lifted(styles: Styles, st: Style) -> bool {
+    st.position != .Static || styles.ground(st).is_apart()
+}
+
+/// Finds them in the whole document: of each inline, and of each box in a line, the innermost one around it.
+pub fn Layout.find_lifts(l: Layout, mut p: PagePainter, s: Styles) {
+    let some = false
+    for st in s.list {
+        some = some || is_lifted(s, st)
+    }
+    if !some {
+        return
+    }
+    let around: Vec<u32> = []
+    let now: u32 = 0
+    p.lifts.push(Lift { outer: 0, after: 0, z: 0, context: false, apart: false })
+    for i in l.inlines {
+        if i.kind == .Open {
+            around.push(now)
+            let st = s.list[i.style.to_u64()]
+            if is_lifted(s, st) {
+                let z = if st.position != .Static { s.box(st).z } else { Option<i32>.None }
+                p.lifts.push(Lift { outer: now, after: i.box, z: z ?? 0, context: z is .Some(_) || st.position == .Sticky || s.ground(st).is_apart(), apart: s.ground(st).is_apart() })
+                now = (p.lifts.len() - 1).to_u32()
+            }
+        }
+        p.lift_of.push(now)
+        if i.kind is .Atom | .Float | .Out && now != 0 {
+            p.lift_of_box.insert(i.box, now)
+        }
+        if i.kind == .Close {
+            now = around.pop() ?? 0
+        }
+    }
+    if p.lifts.len() == 1 {
+        p.lifts.clear()
+        p.lift_of.clear()
+    }
+}
+
+/// The innermost one around a piece of a line, 0 for none.
+pub fn PagePainter.lift_around(p: PagePainter, c: Frag) -> u32 {
+    if p.lifts.len() == 0 {
+        return 0
+    }
+    // the text of margin boxes comes later, and is in no element
+    if !(c.kind is .Text | .Inline) { p.lift_of_box.lookup(c.of) ?? 0 } else if c.of.to_u64() < p.lift_of.len() { p.lift_of[c.of.to_u64()] } else { 0 }
+}
+
+/// A number for the contexts around something in `lift`, whatever is around that being in `base`.
+pub fn PagePainter.nest_in(mut p: PagePainter, lift: u32, base: u32) -> u32 {
+    let path: Vec<u32> = []
+    let n = lift
+    while n != 0 {
+        if p.lifts[n.to_u64()].context {
+            path.push(n)
+        }
+        n = p.lifts[n.to_u64()].outer
+    }
+    let nest = base
+    while path.len() > 0 {
+        let k = path[path.len() - 1]
+        path.truncate(path.len() - 1)
+        let key = k.to_u64() << 32 | nest.to_u64()
+        let known = p.nest_at.lookup(key) ?? 0
+        if known == 0 {
+            p.nests.push((k, nest))
+            known = p.nests.len().to_u32()
+            p.nest_at.insert(key, known)
+        }
+        nest = known
+    }
+    nest
+}
+
+/// Puts what stands in contexts of inline elements together there. `given` is in the order of `z-index` and of the document, and `place` says where each stands in the document alone.
+pub fn PagePainter.nested(p: PagePainter, given: Vec<Later>, place: Vec<u32>) -> Vec<Later> {
+    let first: Map<u32, u32> = Map.new()
+    for i in 0..given.len() {
+        let n = given[i].nest
+        while n != 0 {
+            let old = first.lookup(n) ?? 0xffff_ffff
+            first.insert(n, std.num.min(old, place[i]))
+            n = p.nests[(n - 1).to_u64()].1
+        }
+    }
+    // from the outermost context to the thing itself: twice its `z-index`, and its place; the words of a context come after what is below them
+    let keys: Vec<Vec<(i64, u32)>> = []
+    for i in 0..given.len() {
+        let x = given[i]
+        let way: Vec<(i64, u32)> = []
+        let own = x.words != 0 && p.lifts[x.words.to_u64()].context
+        way.push((if own { -1 } else { 2 * x.z.to_i64() }, place[i]))
+        let n = x.nest
+        while n != 0 {
+            let (k, up) = p.nests[(n - 1).to_u64()]
+            way.push((2 * p.lifts[k.to_u64()].z.to_i64(), first.lookup(n) ?? 0))
+            n = up
+        }
+        way.reverse()
+        keys.push(way)
+    }
+    let list: Vec<u64> = []
+    for i in 0..given.len() {
+        list.push(i)
+    }
+    list.sort_by { a, b => by_steps(keys[a], keys[b], a, b) }
+    let out: Vec<Later> = Vec.with_capacity(list.len())
+    for i in list {
+        out.push(Later { z: if given[i].nest != 0 { (keys[i][0].0 / 2).to_i32() } else { given[i].z }, ..given[i] })
+    }
+    out
+}
+
+priv fn by_steps(a: Vec<(i64, u32)>, b: Vec<(i64, u32)>, i: u64, k: u64) -> std.Ordering {
+    for n in 0..std.num.min(a.len(), b.len()) {
+        if a[n].0 != b[n].0 {
+            return a[n].0.cmp(b[n].0)
+        }
+        if a[n].1 != b[n].1 {
+            return a[n].1.cmp(b[n].1)
+        }
+    }
+    if a.len() != b.len() { a.len().cmp(b.len()) } else { i.cmp(k) }
+}
+
+/// Of what is in the order of painting, leaves out the words that may as well be painted with the text around them, and notes the others for `paint_kids`. `from` is the number
+/// that the first of them got.
+pub fn Layout.only_lifted(l: Layout, mut p: PagePainter, given: Vec<Later>, from: u64) -> Vec<Later> {
+    let some = false
+    for x in given {
+        some = some || x.words != 0
+    }
+    if !some {
+        return given.clone()
+    }
+    // by number: when each has its turn, from 1 on
+    let turn: Vec<u64> = Vec.filled(given.len(), 0u64)
+    // and the turn of the text that is in none of them: after all that is below it
+    let flow: u64 = 0
+    for i in 0..given.len() {
+        turn[(given[i].number.to_u64() - from) - 1] = i + 1
+        if given[i].z < 0 {
+            flow = i + 1
+        }
+    }
+    // the elements that are painted as one and have more in them than words
+    let full: Map<u32, bool> = Map.new()
+    for x in given {
+        let n = x.nest
+        while n != 0 {
+            let (k, up) = p.nests[(n - 1).to_u64()]
+            if k != x.words && p.lifts[k.to_u64()].apart {
+                full.insert(k, true)
+            }
+            n = up
+        }
+    }
+    let covering = Covering {}
+    let tall = if l.sheets.len() > 0 { l.sheets[0].height } else { 0.0 }
+    // the last turn of a fixed box that takes most of every page
+    let fixed: u64 = 0
+    for i in 0..given.len() {
+        let x = given[i]
+        let area = x.area
+        if x.words != 0 {
+            let home = if x.home == 0 { flow } else { turn[(x.home.to_u64() - from) - 1] }
+            let below = p.lifts[x.words.to_u64()].z < 0 || (full.lookup(x.words) ?? false)
+            if !(below || i + 1 < home || fixed > home || x.home == 0 && i < flow || covering.is_over(area, home)) {
+                continue
+            }
+            p.lifted.insert(x.frag.to_u64() << 32 | x.words.to_u64(), true)
+        } else if x.page >= 0 {
+            if l.frags[x.frag.to_u64()].h > 0.5 * tall {
+                fixed = i + 1
+            }
+            continue
+        }
+        covering.add(area, i + 1)
+    }
+    let out: Vec<Later> = []
+    for x in given {
+        if x.words == 0 || (p.lifted.lookup(x.frag.to_u64() << 32 | x.words.to_u64()) ?? false) {
+            out.push(x)
+        }
+    }
+    out
+}
+
+priv fn Covering.add(mut c: Covering, a: Area, turn: u64) {
+    if a.w <= 0.0 || a.h <= 0.0 {
+        return
+    }
+    let first = std.f64.floor(a.y / STRIPE)
+    let last = std.f64.floor((a.y + a.h) / STRIPE)
+    if !(last - first < MOST_STRIPES) {
+        c.tall.push((turn, a))
+        return
+    }
+    for k in first.to_i64()..last.to_i64() + 1 {
+        let list = c.stripes.remove(k) ?? []
+        list.push((turn, a))
+        c.stripes.insert(k, list)
+    }
+}
+
+/// Whether something after the turn `home` lies over a part of `a`.
+priv fn Covering.is_over(mut c: Covering, a: Area, home: u64) -> bool {
+    let last = std.f64.floor((a.y + a.h) / STRIPE)
+    let k = std.f64.floor(a.y / STRIPE)
+    for i in 0..c.tall.len() {
+        if c.tall[i].0 > home && share_room(c.tall[i].1, a) {
+            return true
+        }
+    }
+    c.left -= std.num.min(c.left, c.tall.len())
+    while k <= last {
+        if c.stripes.lookup(k.to_i64()) is .Some(list) {
+            if c.left < list.len() {
+                return true
+            }
+            c.left -= list.len()
+            for (turn, b) in list {
+                if turn > home && share_room(b, a) {
+                    return true
+                }
+            }
+        }
+        k += 1.0
+    }
+    false
+}
+
+priv fn share_room(a: Area, b: Area) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}

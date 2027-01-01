@@ -53,18 +53,22 @@ pub struct Shaded {
 }
 
 /// What all shadows of a document may ask for: samples that are drawn, and samples of pictures in the file. Each page gives some back, as much as it takes about as
-/// long to draw as the page takes to paint: so a long document needs at most about twice the time. Far more than pages need that people write; beyond it shadows are
-/// coarser, and in the end left out.
-pub const MOST_DRAWN_SAMPLES: u64 = 24_000_000
+/// long to draw as the page takes to paint: so a long document needs at most about twice the time. Far more than pages need that people write; beyond it shadows of
+/// boxes are coarser, and in the end left out. Those of letters are left out at once: a coarse one is a bar behind the words.
+pub const MOST_DRAWN_SAMPLES: u64 = 100_000_000
 const ITEM_DRAWN_SAMPLES: u64 = 1_000
-/// With less than this letters are bars in what is drawn: at that size nobody tells them apart.
-const FEW_DRAWN_SAMPLES: u64 = 8_000_000
-pub const MOST_SHADE_SAMPLES: u64 = 24_000_000
+pub const MOST_SHADE_SAMPLES: u64 = 36_000_000
 const PAGE_SHADE_SAMPLES: u64 = 250_000
 /// And for one picture: an A4 page in dots, twice each way.
 const MOST_SAMPLES: u64 = 1_000_000
 /// With fewer a shadow is a spot.
 const FEWEST_SAMPLES: u64 = 600
+/// The same for a page of letters, what each of its samples costs about, and how many times wider than wanted these may be: then letters are still letters.
+const MOST_LETTER_SAMPLES: u64 = 2_000_000
+const LETTER_WORK: u64 = 4
+const LETTER_DOT: f32 = 1.5
+/// And those of anything else: a shadow that is coarser falls on what stands beside it.
+const WIDEST_DOT: f32 = 6.0
 /// Samples of a layer that is kept for a shadow around it.
 const MOST_KEPT: u64 = 250_000
 /// So many items of a document are painted once more for shadows.
@@ -163,7 +167,7 @@ priv fn Painter.draw_shadows(mut p: Painter, doc: Doc, styles: Styles, images: I
         ink.rounded(Rounded { rect: Rect { x: 0.0, y: 0.0, ..r }, ..shape })
         ink.word("f")
         let file = pdfblood.Document.empty()
-        return p.cast_all(mut file, ink.out, 0, (0.0, 0.0, r.w, r.h), (r.x, r.y), steps, size, mut made)
+        return p.cast_all(mut file, ink.out, 0, (0.0, 0.0, r.w, r.h), (r.x, r.y), steps, size, false, mut made)
     }
     if end - from > p.bare_steps {
         return false
@@ -181,11 +185,15 @@ priv fn Painter.draw_shadows(mut p: Painter, doc: Doc, styles: Styles, images: I
         made.stages.push(Stage { flat: SharpShadow { form, places, alpha: (color & 255).to_f32() / 255.0 }, fade })
         return true
     }
+    let text = text_room(pages, from, end)
+    if text > p.dear_text / 4.0 {
+        return false
+    }
     // all of it once more into a file of its own: in white, letters as shapes, nothing to click and no tags; what there is to say is said when it is painted itself
     let s = Painter {
         w: pdfblood.PdfWriter.new(pdfblood.PdfWriterOptions { packed: false, level: 0 }), bare: true, tones: [WHITEN], area: p.area, area_matrix: p.area_matrix, whole: p.whole, paper: p.paper,
         svg_all: p.svg_all, svg_left: p.svg_left, parts: p.parts, drawings: p.drawings, part_key: p.part_key, running: p.running, sheet: p.sheet, archive: Archive {},
-        shading: p.shading, shade_room: p.shade_room, draw_left: p.draw_left, shade_left: p.shade_left, bare_steps: p.bare_steps, rough: p.draw_left < FEW_DRAWN_SAMPLES, cut_letters: p.cut_letters, cut_steps: p.cut_steps,
+        shading: p.shading, shade_room: p.shade_room, draw_left: p.draw_left, shade_left: p.shade_left, dear_text: p.dear_text, bare_steps: p.bare_steps, cut_letters: p.cut_letters, cut_steps: p.cut_steps,
         ids: std.mem.take(mut p.ids), ids_ready: p.ids_ready, shaded: std.mem.take(mut p.shaded), shaded_at: std.mem.take(mut p.shaded_at), covers: std.mem.take(mut p.covers), cover_at: std.mem.take(mut p.cover_at),
     }
     let quiet = Notes {}
@@ -194,6 +202,7 @@ priv fn Painter.draw_shadows(mut p: Painter, doc: Doc, styles: Styles, images: I
     p.svg_all = s.svg_all
     p.draw_left = s.draw_left
     p.shade_left = s.shade_left
+    p.dear_text = s.dear_text
     p.bare_steps = s.bare_steps
     p.cut_letters = s.cut_letters
     p.cut_steps = s.cut_steps
@@ -204,6 +213,8 @@ priv fn Painter.draw_shadows(mut p: Painter, doc: Doc, styles: Styles, images: I
     p.covers = std.mem.take(mut s.covers)
     p.cover_at = std.mem.take(mut s.cover_at)
     made.tall = s.tallest + 1
+    let lettered = s.lettered
+    p.lettered = p.lettered || lettered
     let content = std.mem.take(mut s.ink.out)
     let names: Vec<u8> = []
     s.ink.resources(mut names)
@@ -220,11 +231,29 @@ priv fn Painter.draw_shadows(mut p: Painter, doc: Doc, styles: Styles, images: I
         .Some(b) => b
         .None => return p.draw_left > 0
     }
-    if !p.cast_all(mut file, content, resources, (x0, y0, x1, y1), (0.0, 0.0), steps, size, mut made) {
+    if !p.cast_all(mut file, content, resources, (x0, y0, x1, y1), (0.0, 0.0), steps, size, lettered, mut made) {
+        if text > 0.0 {
+            p.dear_text = std.f32.min(p.dear_text, text)
+        }
         return false
     }
     p.share_stages(mark, (0.0, 0.0), steps, size, mut made)
     true
+}
+
+/// How much room the lines of text in a layer take.
+priv fn text_room(pages: Pages, from: u64, end: u64) -> f32 {
+    let sum: f32 = 0.0
+    for k in from + 1..end {
+        if pages.items[k] is .Text { run, from: a, to: b, .. } {
+            let w: f32 = 0.0
+            for i in a.to_u64()..b.to_u64() {
+                w += pages.glyphs[i].advance
+            }
+            sum += w * pages.runs[run.to_u64()].size
+        }
+    }
+    sum
 }
 
 /// The colour and the places of shadows that have sharp edges and come to one colour; none for others.
@@ -348,7 +377,7 @@ priv fn Painter.share_stages(mut p: Painter, mark: u64, at: (f32, f32), steps: V
 }
 
 /// Draws `content`, which paints between the corners `b`, softens it and makes its shadows, for something whose corner lies at `at`. False when it is too much.
-priv fn Painter.cast_all(mut p: Painter, mut file: pdfblood.Document, content: Vec<u8>, resources: u32, b: (f32, f32, f32, f32), at: (f32, f32), steps: Vec<Filter>, size: f32, mut made: Shaded) -> bool {
+priv fn Painter.cast_all(mut p: Painter, mut file: pdfblood.Document, content: Vec<u8>, resources: u32, b: (f32, f32, f32, f32), at: (f32, f32), steps: Vec<Filter>, size: f32, lettered: bool, mut made: Shaded) -> bool {
     let mark = std.hash.xxh64(content.view_of(), 1)
     let alone = resources == 0
     if alone && p.shared_stages(mark, at, steps, size, mut made) {
@@ -369,11 +398,10 @@ priv fn Painter.cast_all(mut p: Painter, mut file: pdfblood.Document, content: V
     if p.draw_left < 8 * FEWEST_SAMPLES {
         return false
     }
-    let most = std.num.clamp(p.draw_left / 24, FEWEST_SAMPLES, MOST_SAMPLES)
+    let most = if lettered { std.num.clamp(p.draw_left / LETTER_WORK, FEWEST_SAMPLES, MOST_LETTER_SAMPLES) } else { std.num.clamp(p.draw_left / 100, FEWEST_SAMPLES, MOST_SAMPLES) }
+    let widest = dot * if lettered { LETTER_DOT } else { WIDEST_DOT }
     dot = std.f32.max(dot, std.f32.sqrt(rect.w * rect.h / most.to_f32()))
-    let tries: u64 = 0
-    while tries < 4 {
-        tries += 1
+    while dot <= widest {
         let nx = std.f32.ceil(rect.w / dot).to_u64() + 1
         let ny = std.f32.ceil(rect.h / dot).to_u64() + 1
         let by = 1.0 / dot.to_f64()
@@ -385,7 +413,11 @@ priv fn Painter.cast_all(mut p: Painter, mut file: pdfblood.Document, content: V
         if drawn is .Some(d) {
             p.draw_left -= std.num.min(p.draw_left, 2 * nx * ny * steps.len())
             let pdfblood.DrawnCopy { rgba: ink, .. } = move d
-            p.throw(move ink, Rect { x: rect.x + at.0, y: rect.y + at.1, w: nx.to_f32() * dot, h: ny.to_f32() * dot }, dot, nx, ny, steps, size, mut made)
+            if !p.throw(move ink, Rect { x: rect.x + at.0, y: rect.y + at.1, w: nx.to_f32() * dot, h: ny.to_f32() * dot }, dot, nx, ny, steps, size, lettered, mut made) {
+                made.stages.clear()
+                made.whole = Cover {}
+                break
+            }
             if alone {
                 p.share_stages(mark, at, steps, size, mut made)
             }
@@ -549,7 +581,7 @@ priv fn Painter.seen_part(p: Painter, by: f32) -> Rect {
 }
 
 /// Goes through the filters with `ink`, how much the element covers of each sample.
-priv fn Painter.throw(mut p: Painter, move ink: Vec<f32>, rect: Rect, dot: f32, nx: u64, ny: u64, steps: Vec<Filter>, size: f32, mut made: Shaded) {
+priv fn Painter.throw(mut p: Painter, move ink: Vec<f32>, rect: Rect, dot: f32, nx: u64, ny: u64, steps: Vec<Filter>, size: f32, lettered: bool, mut made: Shaded) -> bool {
     let all = move ink
     let stage = Stage {}
     // shadows of one colour that follow each other become one picture
@@ -561,7 +593,9 @@ priv fn Painter.throw(mut p: Painter, move ink: Vec<f32>, rect: Rect, dot: f32, 
         match s {
             .Fade { by } => {
                 if sum.len() > 0 {
-                    p.gather(std.mem.take(mut sum), rect, dot, nx, ny, sum_step, soft, sum_color, mut stage)
+                    if !p.gather(std.mem.take(mut sum), rect, dot, nx, ny, sum_step, soft, sum_color, lettered, mut stage) {
+                        return false
+                    }
                 }
                 for i in 0..all.len() {
                     all[i] *= by
@@ -590,7 +624,9 @@ priv fn Painter.throw(mut p: Painter, move ink: Vec<f32>, rect: Rect, dot: f32, 
                     continue
                 }
                 if sum.len() > 0 {
-                    p.gather(std.mem.take(mut sum), rect, dot, nx, ny, sum_step, soft, sum_color, mut stage)
+                    if !p.gather(std.mem.take(mut sum), rect, dot, nx, ny, sum_step, soft, sum_color, lettered, mut stage) {
+                        return false
+                    }
                 }
                 sum = new
                 sum_color = color | 255
@@ -601,7 +637,9 @@ priv fn Painter.throw(mut p: Painter, move ink: Vec<f32>, rect: Rect, dot: f32, 
         }
     }
     if sum.len() > 0 {
-        p.gather(std.mem.take(mut sum), rect, dot, nx, ny, sum_step, soft, sum_color, mut stage)
+        if !p.gather(std.mem.take(mut sum), rect, dot, nx, ny, sum_step, soft, sum_color, lettered, mut stage) {
+            return false
+        }
     }
     if stage.casts.len() > 0 {
         made.stages.push(stage)
@@ -611,15 +649,20 @@ priv fn Painter.throw(mut p: Painter, move ink: Vec<f32>, rect: Rect, dot: f32, 
         made.whole = cover_of(all, rect, dot, nx, ny, std.num.max(by, 1))
         made.whole.smooth = true
     }
+    true
 }
 
 /// Makes a picture of a shadow and adds it to a stage, below what is there.
-priv fn Painter.gather(mut p: Painter, sum: Vec<f32>, rect: Rect, dot: f32, nx: u64, ny: u64, step: f32, soft: bool, color: u32, mut stage: Stage) {
+priv fn Painter.gather(mut p: Painter, sum: Vec<f32>, rect: Rect, dot: f32, nx: u64, ny: u64, step: f32, soft: bool, color: u32, lettered: bool, mut stage: Stage) -> bool {
     let by = std.num.max((step / dot + 0.01).to_u64(), 1)
     // the same for the room in the file: no picture takes more than a part of what is left
-    let most = p.shade_left / 12 + 64
+    let most = if lettered { p.shade_left } else { p.shade_left / 12 + 64 }
+    let widest = std.f32.max(step, dot) * if lettered { LETTER_DOT } else { WIDEST_DOT }
     while (nx / by + 1) * (ny / by + 1) > most {
         by += 1
+        if by.to_f32() * dot > widest {
+            return false
+        }
     }
     let cover = cover_of(sum, rect, dot, nx, ny, by)
     cover.smooth = soft && !p.archive.is_on()
@@ -627,6 +670,7 @@ priv fn Painter.gather(mut p: Painter, sum: Vec<f32>, rect: Rect, dot: f32, nx: 
     if cover.mask.len() > 0 {
         stage.casts.push(Cast { cover, color })
     }
+    true
 }
 
 /// The mean of every `by` times `by` samples, without the empty ones around.

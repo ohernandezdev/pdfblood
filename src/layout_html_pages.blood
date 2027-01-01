@@ -97,6 +97,14 @@ pub struct Later {
     least: u64
     page: i64
     whole: bool = false
+    /// Not a box but the pieces of the line `frag`, of the box `of`, that are in this one of `PagePainter.lifts`.
+    words: u32 = 0
+    of: u32 = 0
+    /// The contexts of inline elements around it, see `PagePainter.nests`; its own number, from 1 on; that of the one it is painted with when it is not lifted.
+    nest: u32 = 0
+    number: u32 = 0
+    home: u32 = 0
+    area: Area = Area {}
 }
 
 /// Where the content area of a sheet lies on its page.
@@ -165,6 +173,16 @@ pub struct PagePainter {
     words: Vec<WordLayer> = []
     words_of: Vec<u32> = []
     words_of_box: Map<u32, u32> = Map.new()
+    /// Inline elements that are layers, the same way, and contexts of these one in the other, each as its number here and the one around it.
+    lifts: Vec<Lift> = []
+    lift_of: Vec<u32> = []
+    lift_of_box: Map<u32, u32> = Map.new()
+    nests: Vec<(u32, u32)> = []
+    nest_at: Map<u64, u32> = Map.new()
+    /// Pieces that are not painted with their line, by that and by the place in `lifts`; the line that is painted now, and the only ones of it that are, 0 for the rest.
+    lifted: Map<u64, bool> = Map.new()
+    line: u32 = 0
+    only: u32 = 0
     /// What comes again, such as the head of a table, has its places anew: the number of the copy that is painted, and the last given.
     copy: u32 = 1
     copies: u32 = 1
@@ -192,6 +210,11 @@ pub struct Where {
     least: u64 = 0
     /// A box around is not broken over pages but lies on more than one: each shows its part of what is on the edge.
     whole: bool = false
+    /// For `Later`, while it is collected: the box around and where that begins, and what its fields of these names say.
+    of: u32 = 0
+    top: f64 = 0.0
+    nest: u32 = 0
+    home: u32 = 0
 }
 
 pub const NO_CUT: Inset = Inset { outer: 0, top: 0.0, bottom: 0.0, from: 0.0 }
@@ -793,6 +816,8 @@ pub fn Layout.collect(mut l: Layout, mut p: PagePainter, s: Styles, f: u32, at: 
         }
         here = l.inside(mut p, s, frag, at)
         here.whole = at.whole || l.is_over(p, s, frag, at.y)
+        here.of = frag.of
+        here.top = here.y
     } else if frag.kind is .Text | .Inline | .Out | .Rule {
         return
     }
@@ -801,12 +826,34 @@ pub fn Layout.collect(mut l: Layout, mut p: PagePainter, s: Styles, f: u32, at: 
     if words {
         l.place_words(mut p, frag, here)
     }
+    // the pieces in layers: which one, and its number
+    let pieces: Vec<(u32, u32)> = []
+    let lifts = frag.kind == .Line && p.lifts.len() > 0
     for k in from.first.to_u64()..(from.first + from.count).to_u64() {
         let kid = l.kids[k]
         let place = Where { x: here.x + kid.x.to_f64(), y: here.y + kid.y, ..here }
         let c = l.frags[kid.frag.to_u64()]
         if words && c.kind is .Box | .Out {
             place.wrap = l.wrap_of_words(mut p, s, c, here.wrap)
+        }
+        if lifts {
+            let n = p.lift_around(c)
+            if n != 0 {
+                place.nest = p.nest_in(n, here.nest)
+                if c.kind is .Text | .Inline || c.kind == .Box && !l.is_layer_box(s, c.of) {
+                    let own = Area { x: place.x, y: place.y, w: c.w.to_f64(), h: std.f64.max(c.h, c.reach) }
+                    let known = for (lift, number) in pieces { if lift == n { break number } } else { 0u32 }
+                    if known != 0 {
+                        let i = (known - 1).to_u64()
+                        p.later[i].area = both_areas(p.later[i].area, own)
+                    } else {
+                        let least = l.page_of(mut p, s, Where { y: here.top, ..at }, here.top)
+                        let number = (p.later.len() + 1).to_u32()
+                        p.later.push(Later { z: p.lifts[n.to_u64()].z, frag: f, x: at.x, y: at.y, wrap: at.wrap, cut: at.cut, least, page: -1, whole: at.whole, words: n, of: here.of, nest: place.nest, number, home: here.home, area: own })
+                        pieces.push((n, number))
+                    }
+                }
+            }
         }
         if c.kind == .Out {
             let n = if c.of.to_u64() < l.placed_of.len() { l.placed_of[c.of.to_u64()] } else { 0 }
@@ -815,9 +862,9 @@ pub fn Layout.collect(mut l: Layout, mut p: PagePainter, s: Styles, f: u32, at: 
                 let st = l.style(s, q.box)
                 // clips between it and the box it is placed against do not hold it
                 let wrap = l.wrap_of_holder(p, q.box, place.wrap)
-                p.later.push(Later { z: s.box(st).z ?? 0, frag: q.frag, x: q.x, y: q.y, wrap: if q.fixed { 0 } else { wrap }, cut: NO_CUT, least: 0, page: if q.fixed { 0 } else { -1 } })
+                p.later.push(Later { z: s.box(st).z ?? 0, frag: q.frag, x: q.x, y: q.y, wrap: if q.fixed { 0 } else { wrap }, cut: NO_CUT, least: 0, page: if q.fixed { 0 } else { -1 }, nest: place.nest, number: (p.later.len() + 1).to_u32(), area: l.area_of(s, q.frag, q.x, q.y) })
                 if !is_context(s, st) {
-                    l.collect(mut p, s, q.frag, Where { x: q.x, y: q.y, wrap, cut: NO_CUT })
+                    l.collect(mut p, s, q.frag, Where { x: q.x, y: q.y, wrap, cut: NO_CUT, nest: place.nest, home: p.later.len().to_u32() })
                 }
             }
             continue
@@ -825,8 +872,9 @@ pub fn Layout.collect(mut l: Layout, mut p: PagePainter, s: Styles, f: u32, at: 
         if c.kind == .Box {
             let st = l.style(s, c.of)
             let box = l.boxes[c.of.to_u64()]
-            if box.style != 0 && (box.flags & LAY_ITEM_LAYER != 0 || makes_layer(s, st)) {
-                p.later.push(Later { z: if st.position != .Static || box.flags & LAY_ITEM_LAYER != 0 { s.box(st).z ?? 0 } else { 0 }, frag: kid.frag, x: place.x, y: place.y, wrap: place.wrap, cut: place.cut, least: place.least, page: -1, whole: place.whole })
+            if l.is_layer_box(s, c.of) {
+                p.later.push(Later { z: if st.position != .Static || box.flags & LAY_ITEM_LAYER != 0 { s.box(st).z ?? 0 } else { 0 }, frag: kid.frag, x: place.x, y: place.y, wrap: place.wrap, cut: place.cut, least: place.least, page: -1, whole: place.whole, nest: place.nest, number: (p.later.len() + 1).to_u32(), area: l.area_of(s, kid.frag, place.x, place.y) })
+                place.home = p.later.len().to_u32()
                 if box.flags & LAY_ITEM_LAYER != 0 || is_context(s, st) {
                     continue
                 }
@@ -836,30 +884,58 @@ pub fn Layout.collect(mut l: Layout, mut p: PagePainter, s: Styles, f: u32, at: 
     }
 }
 
+/// Whether a box is painted when layers have their turn.
+pub fn Layout.is_layer_box(l: Layout, s: Styles, b: u32) -> bool {
+    let box = l.boxes[b.to_u64()]
+    box.style != 0 && (box.flags & LAY_ITEM_LAYER != 0 || makes_layer(s, s.list[box.style.to_u64()]))
+}
+
+/// The place of a fragment of a box that lies at `x` and `y`, with room around it for what is turned or moved.
+priv fn Layout.area_of(l: Layout, s: Styles, f: u32, x: f64, y: f64) -> Area {
+    let frag = l.frags[f.to_u64()]
+    let (w, h) = (frag.w.to_f64(), std.f64.max(frag.h, frag.reach))
+    if s.ground(l.style(s, frag.of)).transform_count == 0 {
+        return Area { x, y, w, h }
+    }
+    let more = std.f64.max(w, h)
+    Area { x: x - more, y: y - more, w: w + 2.0 * more, h: h + 2.0 * more }
+}
+
+priv fn both_areas(a: Area, b: Area) -> Area {
+    let (x, y) = (std.f64.min(a.x, b.x), std.f64.min(a.y, b.y))
+    Area { x, y, w: std.f64.max(a.x + a.w, b.x + b.w) - x, h: std.f64.max(a.y + a.h, b.y + b.h) - y }
+}
+
 /// Puts what waits inside of the box `root` into the order of painting: by `z-index`, then in the order of the document, which is that of the numbers of the boxes: in
 /// the fragments of a flex container, a grid or a table boxes out of the flow come last, wherever they stand in the page. Where `order` is used, the positioned boxes and
 /// contexts of one container that have the same one around them change places with each other, each with all that is in it, as in browsers.
-priv fn Layout.in_order(l: Layout, s: Styles, given: Vec<Later>, root: u32) -> Vec<Later> {
+priv fn Layout.in_order(l: Layout, p: PagePainter, s: Styles, given: Vec<Later>, root: u32) -> Vec<Later> {
     // of each the way from itself to the box around all of them
     let ways: Vec<Vec<u32>> = []
-    // of each box on these ways: the one around it, its container, its `order` and its number
+    // of each box on these ways: the one around it, its container, its `order` and its number. Numbers are twice those of the boxes; an inline element has the one after the
+    // last box that begins before it
     let items: Vec<(u32, u32, i32, u32)> = []
     let some = false
+    let nests = false
     for x in given {
+        nests = nests || x.nest != 0
         let way: Vec<u32> = []
-        let at = l.frags[x.frag.to_u64()].of
+        let at = if x.words != 0 { x.of } else { l.frags[x.frag.to_u64()].of }
+        if x.words != 0 {
+            way.push(2 * p.lifts[x.words.to_u64()].after + 1)
+        }
         while at != 0 && at != root {
             let box = l.boxes[at.to_u64()]
-            if way.len() == 0 || box.style != 0 && (box.flags & LAY_ITEM_LAYER != 0 || makes_layer(s, l.style(s, at))) {
-                way.push(at)
+            if way.len() == 0 || l.is_layer_box(s, at) {
+                way.push(2 * at)
             }
             at = box.parent
         }
         for i in 0..way.len() {
-            let (order, container) = l.order_of(s, way[i])
+            let (order, container) = if way[i] % 2 == 0 { l.order_of(s, way[i] / 2) } else { l.order_of_words(s, x.of) }
             some = some || order != 0
             if container != 0 {
-                items.push((if i + 1 < way.len() { way[i + 1] } else { root }, container, order, way[i]))
+                items.push((if i + 1 < way.len() { way[i + 1] } else { 2 * root }, container, order, way[i]))
             }
         }
         ways.push(way)
@@ -895,23 +971,41 @@ priv fn Layout.in_order(l: Layout, s: Styles, given: Vec<Later>, root: u32) -> V
     for i in 0..given.len() {
         list.push(i)
     }
-    list.sort_by { a, z => if given[a].z != given[z].z { given[a].z.cmp(given[z].z) } else { before(ways[a], ways[z], a, z) } }
+    list.sort_by { a, z => if given[a].z != given[z].z { given[a].z.cmp(given[z].z) } else { before(ways[a], ways[z], (given[a].words, a), (given[z].words, z)) } }
     let out: Vec<Later> = Vec.with_capacity(list.len())
     for i in list {
         out.push(given[i])
     }
-    out
+    if !nests {
+        return out
+    }
+    // the same without `z-index`: where each stands in the document
+    let places_of: Vec<u32> = Vec.filled(given.len(), 0u32)
+    let plain: Vec<u64> = []
+    for i in 0..given.len() {
+        plain.push(i)
+    }
+    plain.sort_by { a, z => before(ways[a], ways[z], (given[a].words, a), (given[z].words, z)) }
+    let place: Vec<u32> = Vec.filled(given.len(), 0u32)
+    for i in 0..plain.len() {
+        places_of[plain[i]] = i.to_u32()
+    }
+    for i in 0..list.len() {
+        place[i] = places_of[list[i]]
+    }
+    p.nested(out, place)
 }
 
-/// Compares two ways, which begin at their ends: the first place where they part decides, and what stands around comes before what is in it.
-priv fn before(a: Vec<u32>, b: Vec<u32>, i: u64, k: u64) -> std.Ordering {
+/// Compares two ways, which begin at their ends: the first place where they part decides, and what stands around comes before what is in it. `i` and `k` decide where nothing else does:
+/// inline elements between the same two boxes, each with all of its lines, and then the order in which things were found.
+priv fn before(a: Vec<u32>, b: Vec<u32>, i: (u32, u64), k: (u32, u64)) -> std.Ordering {
     for step in 1..std.num.min(a.len(), b.len()) + 1 {
         let (p, q) = (a[a.len() - step], b[b.len() - step])
         if p != q {
             return p.cmp(q)
         }
     }
-    if a.len() != b.len() { a.len().cmp(b.len()) } else { i.cmp(k) }
+    if a.len() != b.len() { a.len().cmp(b.len()) } else if i.0 != k.0 { i.0.cmp(k.0) } else { i.1.cmp(k.1) }
 }
 
 /// The `order` that counts for a box when boxes are painted one over the other, and the container in which it does: its own in a flex container or a grid, and that of its
@@ -931,6 +1025,15 @@ priv fn Layout.order_of(l: Layout, s: Styles, b: u32) -> (i32, u32) {
     (0, 0)
 }
 
+/// The same for an inline element in the box `b`, whose lines may be an item themselves.
+priv fn Layout.order_of_words(l: Layout, s: Styles, b: u32) -> (i32, u32) {
+    let box = l.boxes[b.to_u64()]
+    if box.parent == 0 || !(l.boxes[box.parent.to_u64()].kind is .Flex | .Grid) {
+        return (0, 0)
+    }
+    (if box.style == 0 || box.flags & LAY_OUT != 0 { 0 } else { s.item(l.style(s, b)).order }, box.parent)
+}
+
 /// The clip in force where the holder of an out-of-flow box stands.
 pub fn Layout.wrap_of_holder(l: Layout, p: PagePainter, b: u32, wrap: u32) -> u32 {
     let holder = l.boxes[b.to_u64()].holder
@@ -938,6 +1041,11 @@ pub fn Layout.wrap_of_holder(l: Layout, p: PagePainter, b: u32, wrap: u32) -> u3
     // clips are of the boxes around; one that belongs to a box inside the holder does not count
     let up = l.boxes[b.to_u64()].parent
     while up != 0 && up != holder && out != 0 {
+        // one around an inline element that holds it stands before that in the document
+        let node = l.boxes[up.to_u64()].node
+        if holder & HOLDER_INLINE != 0 && node != 0 && node < holder & ~HOLDER_INLINE {
+            break
+        }
         if p.wraps[out.to_u64()].style != 0 && p.wraps[out.to_u64()].style == l.boxes[up.to_u64()].style && !p.wraps[out.to_u64()].layer {
             out = p.wraps[out.to_u64()].outer
         }
@@ -1061,7 +1169,8 @@ pub fn Layout.paint_context(mut l: Layout, mut p: PagePainter, s: Styles, f: u32
             own.push(p.later[i])
         }
         p.later.truncate(from)
-        for x in l.in_order(s, own, if frag.kind == .Box { frag.of } else { 0 }) {
+        let sorted = l.in_order(p, s, own, if frag.kind == .Box { frag.of } else { 0 })
+        for x in l.only_lifted(mut p, sorted, from) {
             p.later.push(x)
         }
     }
@@ -1088,6 +1197,11 @@ pub fn Layout.paint_context(mut l: Layout, mut p: PagePainter, s: Styles, f: u32
 }
 
 pub fn Layout.paint_later(mut l: Layout, mut p: PagePainter, s: Styles, x: Later) {
+    if x.words != 0 {
+        p.only = x.words
+        l.paint_kids(mut p, s, l.frags[x.frag.to_u64()], Where { x: x.x, y: x.y, wrap: x.wrap, cut: x.cut, least: x.least, whole: x.whole }, .Lines)
+        return
+    }
     let box = l.frags[x.frag.to_u64()].of
     let real = l.boxes[box.to_u64()].flags & LAY_ITEM_LAYER != 0 || is_context(s, l.style(s, box))
     let at = Where { x: x.x, y: x.y, wrap: x.wrap, cut: x.cut, least: x.least, whole: x.whole }
@@ -1214,6 +1328,9 @@ pub fn Layout.put_fieldset(mut l: Layout, mut p: PagePainter, s: Styles, frag: F
 
 pub fn Layout.paint_kids(mut l: Layout, mut p: PagePainter, s: Styles, frag: Frag, at: Where, phase: Phase) {
     let here = at
+    let line = p.line
+    let only = std.mem.replace(mut p.only, 0)
+    let picks = frag.kind == .Line && phase == .Lines && (only != 0 || p.lifted.len() > 0)
     if frag.kind == .Box {
         let box = l.boxes[frag.of.to_u64()]
         if box.kind == .Picture {
@@ -1246,6 +1363,12 @@ pub fn Layout.paint_kids(mut l: Layout, mut p: PagePainter, s: Styles, frag: Fra
         }
         if words && c.kind is .Box | .Text | .Inline {
             place.wrap = l.wrap_of_words(mut p, s, c, here.wrap)
+        }
+        if picks && c.kind is .Box | .Text | .Inline {
+            let n = p.lift_around(c)
+            if if only != 0 { n != only } else { n != 0 && (p.lifted.lookup(line.to_u64() << 32 | n.to_u64()) ?? false) } {
+                continue
+            }
         }
         match c.kind {
             .Box => {
@@ -1289,6 +1412,7 @@ pub fn Layout.paint_kids(mut l: Layout, mut p: PagePainter, s: Styles, frag: Fra
             }
             .Line => {
                 if phase != .Boxes {
+                    p.line = kid.frag
                     l.paint_kids(mut p, s, c, place, phase)
                 }
             }
@@ -2213,6 +2337,7 @@ pub fn Layout.find_links(mut l: Layout, mut p: PagePainter, doc: Doc, styles: St
 pub fn Layout.paint_all(mut l: Layout, mut p: PagePainter, s: Styles, root: u32) {
     p.wraps.push(Wrap { outer: 0, depth: 0, layer: false, area: Area {}, style: 0 })
     l.find_words(mut p, s)
+    l.find_lifts(mut p, s)
     // every page that the flow reached, also for boxes out of it
     for i in 0..l.page_count {
         let _ = l.origin(mut p, s, i)
