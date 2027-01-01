@@ -61,6 +61,8 @@ pub struct Redactor {
     gave_up: bool = false
     /// How many patterns in patterns were cut on it.
     inner_cuts: u64 = 0
+    /// Pages that have more of them, and what these paint goes whole.
+    crowded_on: Vec<u64> = []
     /// What is painted in it with each other pattern, as boxes.
     painted: Map<u32, Vec<Box4>> = []
     /// The pictures that a pattern paints, each as the matrix of its unit square; and where such a one is seen on the page.
@@ -651,6 +653,9 @@ pub fn paper_box(g: PageGeometry) -> Box4 {
     Box4 { x0: 0.0, y0: 0.0, x1: g.width, y1: g.height }
 }
 
+/// A box that holds all that can be seen.
+pub const EVERYWHERE: Box4 = Box4 { x0: -1000000000.0, y0: -1000000000.0, x1: 1000000000.0, y1: 1000000000.0 }
+
 /// A part of a cell of which nothing is seen.
 const UNSEEN_PART: Box4 = Box4 { x0: -1000000000.0, y0: -1000000000.0, x1: -1000000000.0, y1: -1000000000.0 }
 
@@ -807,6 +812,19 @@ priv fn Redactor.parts_seen(r: Redactor, object: u32, g: PageGeometry) -> Vec<Bo
 const PAINT_MARGIN: f64 = 5.0
 pub const PAINT_REACH: f64 = 40.0
 
+/// Whether one of some areas meets one of some parts: in another pattern an area that meets nothing of what is painted has nothing to do with it.
+@inline(never)
+priv fn meets_any(areas: Vec<Box4>, parts: Vec<Box4>) -> bool {
+    for a in areas {
+        for part in parts {
+            if overlaps(a, part) {
+                return true
+            }
+        }
+    }
+    false
+}
+
 /// The boxes that a content paints with each pattern, by the object of that one; many become one.
 @inline(never)
 priv fn painted_boxes(page: PageContent) -> Map<u32, Vec<Box4>> {
@@ -815,17 +833,19 @@ priv fn painted_boxes(page: PageContent) -> Map<u32, Vec<Box4>> {
         let object = page.asides[one.aside.to_u64() - 1].object
         let list = out.remove(object) ?? []
         let n = list.len()
+        // nobody knows how far that reaches: it counts as painted everywhere
+        let box = if one.wider { EVERYWHERE } else { one.box }
         if n < 16 {
-            list.push(one.box)
+            list.push(box)
         } else {
-            list[n - 1] = union_of(list[n - 1], one.box)
+            list[n - 1] = union_of(list[n - 1], box)
         }
         out.insert(object, list)
     }
     if page.brushed_cut {
         // nobody knows where the rest is
         for a in page.asides {
-            out.insert(a.object, [Box4 { x0: -1000000000.0, y0: -1000000000.0, x1: 1000000000.0, y1: 1000000000.0 }])
+            out.insert(a.object, [EVERYWHERE])
         }
     }
     out
@@ -892,7 +912,7 @@ pub fn Redactor.pattern_name(mut r: Redactor, mut doc: Document, mut store: Font
         } else if areas_in_cell(mut doc, object, place, s.page.geometry, given, r.parts_seen(object, s.page.geometry)) is .Some(view) {
             areas = view.areas
             seen = view.seen
-        } else {
+        } else if r.seen.len() == 0 || meets_any(given, r.parts_seen(object, s.page.geometry)) {
             r.gave_up = true
             drawn = true
         }
@@ -918,6 +938,7 @@ pub fn Redactor.pattern_name(mut r: Redactor, mut doc: Document, mut store: Font
         // patterns that each use some others can need more copies than anybody could write
         r.inner_cuts += 1
         if r.inner_cuts > MOST_INNER_CUTS {
+            note_page(mut r.crowded_on, r.page)
             r.gave_up = true
             drawn = true
             areas = []

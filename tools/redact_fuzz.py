@@ -239,10 +239,13 @@ def tiled(levels, spots, deep, inside=0, beyond=0, whole=0):
         x0, y0, x1, y1 = levels[k - 1]["cell"] if k else (-beyond, -beyond, 612 + beyond, 792 + beyond)
         if inside:
             x0, y0, x1, y1 = max(x0, v["paint"][0]) + inside, max(y0, v["paint"][1]) + inside, min(x1, v["paint"][2]) - inside, min(y1, v["paint"][3]) - inside
+        # of a letter at the edge of a cell a part is seen though its middle is not
+        slack = 0 if inside else 9
+        x0, y0, x1, y1 = x0 - slack, y0 - slack, x1 + slack, y1 + slack
         corners = [back(m1, *p) for p in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
         found = []
         for px, py, *tiles in spots:
-            if not (v["cell"][0] <= px <= v["cell"][2] and v["cell"][1] <= py <= v["cell"][3]):
+            if not (v["cell"][0] - slack <= px <= v["cell"][2] + slack and v["cell"][1] - slack <= py <= v["cell"][3] + slack):
                 continue
             (w, h) = v["step"]
             for i in range(int((min(c[0] for c in corners) - px) // w), int((max(c[0] for c in corners) - px) // w) + 2):

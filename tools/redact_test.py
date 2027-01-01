@@ -3916,13 +3916,35 @@ def test_far_places():
     hunt("far places: a name below the page in a pattern", "far.out.pdf", A[:1])
     check("far places: a name below the page in a pattern: the words on it stay", b"high words" in bytes_of("far.out.pdf"))
     # a pattern in another one, of which the area meets a tile that nobody sees: the word is seen far from it, and stays
-    for name, inner, outer, band, where, area, status in (("a tile below the cell around it", (612, 396, 374), (612, 792, 138, -236), "0 396 612 237.6", (162, 89), "1:0,105,99999,305", 0), ("more tiles than can be cut", (300, 200, 0), (612, 396, 0, 662), "0 198 612 118.8", (28, 82), "1:0,4,612,64", 6)):
+    for name, inner, outer, band, where, area, status in (("a tile below the cell around it", (612, 396, 374), (612, 792, 138, -236), "0 396 612 237.6", (162, 89), "1:0,105,99999,305", 0), ("more tiles than can be cut", (300, 200, 0), (612, 396, 0, 662), "0 198 612 118.8", (28, 82), "1:0,4,612,64", 0)):
         title = f"far places: {name}"
         m = page_doc("q /Pattern cs /P scn 0 0 612 792 re f Q ", resources="/Pattern<</P {outer}>>")
         m.add("outer", f"<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 {outer[0]} {outer[1]}]/XStep {outer[0]}/YStep {outer[1]}/Matrix[1 0 0 1 {outer[2]} {outer[3]}]/Resources<</Pattern<</P {{inner}}>>>>>>", f"/Pattern cs /P scn {band} re f".encode())
         m.add("inner", f"<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 {inner[0]} {inner[1]}]/XStep {inner[0]}/YStep {inner[1]}/Matrix[1 0 0 1 0 {inner[2]}]/Resources<</Font<</H {{helv}}>>>>>>", f"BT /H 10 Tf {where[0]} {where[1]} Td (Vexmoor) Tj ET".encode()).write("far.pdf")
         redact(title, "far.pdf", "far.out.pdf", "--area", area, status=status)
         check(f"{title}: the word far from the area stays", b"vexmoor" in bytes_of("far.out.pdf"))
+    # a letter whose ink reaches far beyond its width paints the tile under the area, and another tile shows the name too
+    for name, paint in {"a letter": "BT /W 900 Tf 100 10 Td (M) Tj ET", "a stroke with a point": "60 w 306 300 m 290 395 l 274 300 l S"}.items():
+        m = page_doc("/Pattern cs /P scn 0 0 612 792 re f ", resources="/Pattern<</P {outer}>>")
+        m.add("outer", "<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 612 792]/XStep 612/YStep 792/Resources<</Pattern<</I {inner}>>/Font<</W {wide}>>>>>>", f"/Pattern cs /I scn /Pattern CS /I SCN 0 0 612 380 re f {paint}".replace("0 0 612 380 re f ", "" if "W" in paint else "0 0 9 9 re f ").encode() + b" 0 400 612 300 re f")
+        m.add("wide", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold/Encoding/WinAnsiEncoding/FirstChar 77/LastChar 77/Widths[80]>>")
+        m.add("inner", "<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 612 396]/XStep 612/YStep 396/Resources<</Font<</H {helv}>>>>>>", f"BT /H 12 Tf 300 150 Td ({A[0]}) Tj ET".encode()).write("far.pdf")
+        redact(f"far places: {name} paints the tile under an area", "far.pdf", "far.out.pdf", "--area", "1:200,612,612,662")
+        hunt(f"far places: {name} paints the tile under an area", "far.out.pdf", A[:1])
+    # hundreds of small areas over a pattern with words, and more patterns in a pattern than are cut
+    words = "".join(f"BT /H 6 Tf 40 {780 - 12 * k} Td (Line {k} of the notes that nobody asked for) Tj 260 0 Td (and what they say on the right, nobody asked for) Tj ET " for k in range(60))
+    m = page_doc("/Pattern cs /P scn 0 0 612 792 re f ", resources="/Pattern<</P {pat}>>")
+    m.add("pat", "<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 612 792]/XStep 612/YStep 792/Resources<</Font<</H {helv}>>>>>>", words.encode()).write("far.pdf")
+    redact("far places: 900 areas", "far.pdf", "far.out.pdf", *(w for k in range(900) for w in ("--area", f"1:{300 + k % 30 * 9},{k // 30 * 12 + 14},{307 + k % 30 * 9},{k // 30 * 12 + 17}")))
+    check("far places: 900 areas: the words beside them stay", bytes_of("far.out.pdf").count(b"nobody asked for") >= 120)
+    many = 1100
+    m = page_doc("/Pattern cs /P scn 0 0 612 792 re f ", resources="/Pattern<</P {outer}>>")
+    m.add("outer", "<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 612 792]/XStep 612/YStep 792/Resources<</Pattern<<" + "".join(f"/I{k} {{i{k}}}" for k in range(many)) + ">>>>>>", ("/Pattern cs " + "".join(f"/I{k} scn {k % 40 * 15} {k // 40 * 28} 14 27 re f " for k in range(many))).encode())
+    for k in range(many):
+        m.add(f"i{k}", "<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 612 792]/XStep 612/YStep 792/Resources<</Font<</H {helv}>>>>>>", f"BT /H 5 Tf {k % 40 * 15} {k // 40 * 28 + 9} Td (w{k}) Tj ET".encode())
+    m.write("far.pdf")
+    r = redact("far places: more patterns in a pattern than are cut", "far.pdf", "far.out.pdf", "--area", "1:0,0,612,792", status=6)
+    check("far places: more patterns in a pattern than are cut: told", b"patterns within patterns" in r.stderr, r.stderr[-300:])
     # tiles that touch each other are four, whatever the matrices make of their sides
     m = page_doc("q /Pattern cs /P scn 0 0 612 792 re f 0 g BT /H 9 Tf 20 20 Td (outside) Tj ET Q ", resources="/Pattern<</P {outer}>>")
     m.add("outer", "<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 400 500]/XStep 400/YStep 540/Matrix[1.5 0 0 1.5 48 224]/Resources<</Font<</H {helv}>>/Pattern<</P {middle}>>>>>>", b"/Pattern cs /P scn 0 0 400 500 re f 0 g BT /H 9 Tf 20 20 Td (further) Tj ET ")
