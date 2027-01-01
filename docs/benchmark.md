@@ -16,7 +16,7 @@ The figures in brackets are 95 % intervals.
 <!-- end -->
 
 <!-- numbers: quality-source -->
-pdfblood measured on 31 December 2026 at `0b6d3e7`. The others, with default settings: OCRia-nano 1.5, a model, on 29 December; Granite Docling V2 500M, a model, on 29 December; PyMuPDF4LLM 2.3, default layout mode, OCR off, on 27 December; bloodparse 0.2.0, OCR off, on 31 December; opendataloader 2.7.0, local mode, on 27 December; pdfplumber 0.11.11, on 27 December. On whole pages the difference to PyMuPDF4LLM may be chance; the one to opendataloader is not.
+pdfblood measured on 1 January 2027 at `e3afb929`. The others, with default settings: OCRia-nano 1.5, a model, on 29 December; Granite Docling V2 500M, a model, on 29 December; PyMuPDF4LLM 2.3, default layout mode, OCR off, on 27 December; bloodparse 0.2.0, OCR off, on 31 December; opendataloader 2.7.0, local mode, on 27 December; pdfplumber 0.11.11, on 27 December. On whole pages the difference to PyMuPDF4LLM may be chance; the one to opendataloader is not.
 <!-- end -->
 
 - **Tables**: 97 pages with tables from real business documents, one page per publisher, most of them in Spanish and
@@ -24,10 +24,13 @@ pdfblood measured on 31 December 2026 at `0b6d3e7`. The others, with default set
 - **Whole pages and headings**: 80 random pages. The examiner judged them without seeing the names of the tools.
 - It is our own test. One AI examiner chose the reference answers and gave the verdicts. The pages are not published, so
   these figures cannot be repeated from this repository. The table pages have been scored for most versions since 27 December; Markdown went from
-  57 % to 61 %. For 0.7.0 the ten whole pages whose text had changed were read again. The tables, and the edits, forms and pictures below, were run once more at `091f8e10`, with the same outcome.
+  57 % to 61 %. 0.8.0 was run on all of these pages again: its output is that of 0.7.0, byte for byte on the 80 whole pages, so the verdicts stand. The edits, forms and pictures below are figures of 0.7.0.
 - The intervals of pdfblood and OCRia-nano overlap (51 to 70 % and 39 to 59 %): on 97 pages the difference between the two may be chance.
 - **Table by table** Granite Docling is ahead: F1 0.95, against 0.87 of pdfblood, 0.86 of OCRia-nano and 0.84 of PyMuPDF4LLM. Both it and OCRia-nano are models, which
   read scans too. pdfblood reads no scans.
+
+- **A public benchmark**, [opendataloader-bench](https://github.com/opendataloader-project/opendataloader-bench), compares tables with a score for their structure and text, from 0 to 1. pdfblood gets 0.67 on the 102 pages that we did not
+  develop with, 24 of which have a table, and 0.73 on all 200. pdf-inspector is ahead there, with 0.79 and 0.80.
 
 pdfplumber has no Markdown output, so it is compared by its tables alone, with the `tables` command.
 
@@ -75,7 +78,11 @@ HTML to PDF:
 Measured on 31 December 2026, pdfblood at `0b6d3e7`, against blood-pdf 0.2.15, bloodpdf 1.7.0, WeasyPrint 70.0.
 <!-- end -->
 
-An older set, apart from it. It is no longer unseen: we have known its totals since 0.4.0, and faults of its kinds have been mended since. The first look, at `88a2cc7`, gave 36.
+**Modern CSS**, new with 0.8.0: of twenty documents with modern CSS (gradients, shadows, filters, icons as masks), 19 print without a visible difference from Chromium. With 0.7.1 it was none, as 18 of them draw their icons as masks, which it did
+not know. We wrote them ourselves and fixed them before any program ran. Seven were run for the first time with this version; for the other thirteen the authors knew totals from earlier builds. They are other documents than the twenty of common kinds
+above, so the two figures say nothing about each other.
+
+An older set, apart from both. It is no longer unseen: we have known its totals since 0.4.0, and faults of its kinds have been mended since. The first look, at `88a2cc7`, gave 36.
 
 <!-- numbers: making-html-older -->
 | | Of | pdfblood | blood-pdf | WeasyPrint |

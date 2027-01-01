@@ -193,6 +193,7 @@ Page 1 of 1
 - **CSS for print:** `@page` with page numbers, table heads that come again on each page, flex, grid, columns, your own fonts, SVG, PNG, JPEG, WebP.
 - **Quick, start included:** that invoice in 6 ms (Chromium 68, WeasyPrint 280). A ledger of 9,000 rows, 265 pages, in 0.17 s and 33 MB of memory
   (Chromium 3.5 s and 1.9 GB, WeasyPrint 18 s and 965 MB). [How it was measured](docs/benchmark.md)
+- **Modern CSS:** of twenty documents with gradients, shadows, filters and icons as masks, 19 print without a visible difference from Chromium. [How we looked](docs/benchmark.md#new-files)
 - **For screen readers:** `--pdf-ua` writes headings, lists, tables and the words of pictures into the file, and passes veraPDF's check for PDF/UA-1. A page that
   lacks a title, a language or an `alt` is refused, and told what is missing. We have not tried it with a screen reader.
 - **For archives:** `--pdf-a 3b` makes a PDF/A, the kind of PDF that many archives and public offices ask for. In our tests veraPDF passed every one. A page that cannot be one is refused, and told why.
@@ -363,7 +364,7 @@ Everything happens on your computer. [What is found, what goes, and what cannot 
 | Pages with every table exact | **61 %** (`tables`: **59 %**) | 48 % | 47 % | 41 % | 39 % | 37 % | 25 % (against `tables`) |
 <!-- end -->
 
-**New files**, in a test of our own as well: [what counts as right](docs/benchmark.md#new-files). The HTML documents are of common kinds, written for this test and frozen before any program ran, on 31 December 2026.
+**New files**, in a test of our own as well: [what counts as right](docs/benchmark.md#new-files). The HTML documents are of common kinds, written for this test and frozen before any program ran, on 31 December 2026. All figures of this table are of 0.7.0.
 
 <!-- numbers: making -->
 | | pdfblood | Next best |
