@@ -85,6 +85,7 @@ def needs_review(result: Mapping[str, Any], older: bool) -> NeedsReviewError:
 MISSING = ("other", "untagged")
 QUESTIONS = ("title", "language", "picture", "drawing", "field", "note")
 UNSAID = "something is missing, and pdfblood did not say what"
+UNWRITTEN = "something is missing, so nothing was written"
 
 
 def needs_answers(result: Mapping[str, Any], older: bool) -> NeedsReviewError:
@@ -124,6 +125,12 @@ def needs_mending(result: Mapping[str, Any], older: bool) -> NeedsReviewError:
         "A draft (`draft`, `draft_output`) is only for a person who looks at it, and is not to be sent",
         result["look"], 0, result["notes"], (), "from-html", None, result["invoice"],
     )  # fmt: skip
+
+
+def without_figures(one: Mapping[str, Any]) -> str:
+    """What an entry of `look` says of an invoice, without what stands in it: that is behind the first colon."""
+    text = str(one["text"])
+    return text.split(": ")[0] if one["why"] in ("differs", "broken", "unsure") else text
 
 
 def _on_pages(pages: Sequence[int]) -> str:
@@ -230,8 +237,15 @@ def json_of(data: Union[bytes, str]) -> Any:
     """What is not whole, or no JSON at all, is a fault of the program and never a result."""
     try:
         return json.loads(data)
-    except ValueError as cause:
-        raise PdfbloodError("what pdfblood gave is not whole") from cause
+    except ValueError:
+        # without the cause, which has all of the text
+        raise PdfbloodError("what pdfblood gave is not whole") from None
+
+
+def size_of(text: Union[int, str, None]) -> Optional[int]:
+    """`512M` as a number of bytes; None for what the command refuses, or takes for no limit."""
+    match = re.fullmatch(r"([0-9]{1,13})([kKmMgG]?)", "" if text is None else str(text))
+    return (int(match[1]) << {"": 0, "k": 10, "m": 20, "g": 30}[match[2].lower()]) or None if match else None
 
 
 def is_about_pages(message: Message) -> bool:
@@ -259,6 +273,16 @@ def error_of_all(messages: List[Message], status: int) -> PdfbloodError:
     if not errors:
         return PdfbloodError(f"pdfblood ended with status {status} and did not say why")
     return error_of(errors[0].code, "; ".join(m.text for m in errors))
+
+
+def raises_partial() -> bool:
+    """Whether the filters of the caller make an exception of a `PartialWarning`, as far as that can be known before there is one: a filter for a certain text or
+    module is passed over."""
+    filters = getattr(warnings, "_get_filters", lambda: warnings.filters)()
+    for action, text, kind, module, line in filters:
+        if text is None and module is None and line == 0 and issubclass(PartialWarning, kind):
+            return bool(action == "error")
+    return False
 
 
 def warn(message: Message, each_time: bool = False) -> None:

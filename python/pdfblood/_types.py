@@ -213,7 +213,7 @@ class _Attachment(TypedDict):
     page: Optional[int]
     bytes: int
     whole: bool
-    file_name: Optional[str]
+    file_name: str
 
 
 class AttachmentData(_Attachment):

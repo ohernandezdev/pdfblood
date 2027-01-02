@@ -15,10 +15,10 @@ import subprocess
 import tempfile
 import time
 import weakref
-from typing import Any, BinaryIO, Callable, Dict, Iterable, List, Literal, Mapping, Optional, Sequence, Tuple, Union, cast, overload
+from typing import IO, Any, BinaryIO, Callable, Dict, Iterable, List, Literal, Mapping, Optional, Sequence, Tuple, Union, cast, overload
 
 from ._document import MOST_RANGES, Source, read_source, spec_of
-from ._messages import UNSAID, Message, UsageError, error_of_all, in_our_words, json_of, needs_answers, needs_mending, needs_review, refusal_of, parse, warn
+from ._messages import UNSAID, UNWRITTEN, Message, PdfbloodError, UsageError, error_of_all, in_our_words, json_of, size_of, needs_answers, needs_mending, needs_review, raises_partial, refusal_of, parse, warn, without_figures
 from ._program import Hidden, Running, Secret, Told
 from ._types import AttachmentData, AttachmentFile, Compressed, CompressedData, CompressedFile, Form, ImageData, ImageFile, InvoicedData, InvoicedFile, InvoiceDraftData, InvoiceDraftFile, PartData, PartFile, PersonalData, RedactedData, RedactedFile, Redaction, DraftData, DraftFile, TaggedData, TaggedDraftData, TaggedDraftFile, TaggedFile, Tagging
 
@@ -95,10 +95,12 @@ class _Run:
             return "-"
         return self.hold(data, f"bytes-{number}.pdf")
 
-    def __call__(self, *arguments: str, lost: str = "error") -> Tuple[bytes, List[Message]]:
-        """`lost` is the kind of message with which the program says that something is missing."""
+    def __call__(self, *arguments: str, lost: str = "error", each: Optional[Callable[[IO[bytes]], None]] = None) -> Tuple[bytes, List[Message]]:
+        """`lost` is the kind of message with which the program says that something is missing. `each` takes the output as it comes."""
         running = Running(arguments, self.input, self.password, self.secret, self.told, self.before)
         try:
+            if each is not None:
+                each(running.output)
             out, errors, status = running.finish()
         except BaseException:
             _end(running)
@@ -108,8 +110,11 @@ class _Run:
         if self.folder is not None:
             inside = self.folder + os.sep
             messages = [m._replace(text=m.text.replace(inside, "")) for m in messages]
+        if any(m.kind == "error" and m.text.startswith(UNWRITTEN) for m in messages):
+            # The caller makes exceptions of these warnings: then nothing takes the place of an older file when something is missing
+            _tell([m for m in messages if not m.text.startswith(UNWRITTEN)], lost)
         # 6: something is missing, and the messages say what
-        if status not in (0, 6) or not out:
+        if status not in (0, 6) or not out and each is None:
             if arguments[0] in ("redact", "tag"):
                 # why it made no file is said last; before that stands what it had found by then
                 messages = [m for m in messages if m.kind == "error"][-1:]
@@ -147,9 +152,14 @@ def _write(run: _Run, arguments: Sequence[str], output: Optional[StrPath], overw
         _tell(messages, lost)
         return out
     path = os.path.abspath(output)
-    _, messages = run(*arguments, "-o", path, "--json", *(["--force"] if overwrite else []), lost=lost)
+    whole = ["--whole"] if arguments[0] in WHOLE and raises_partial() else []
+    _, messages = run(*arguments, *whole, "-o", path, "--json", *(["--force"] if overwrite else []), lost=lost)
     _tell(messages, lost)
     return pathlib.Path(output)
+
+
+# the commands that write nothing when something is missing, if they are asked to
+WHOLE = ("compress", "encrypt", "decrypt", "from-html")
 
 
 def _folder(directory: StrPath) -> str:
@@ -294,28 +304,52 @@ def extract_images(
 
 
 @overload
-def attachments(source: Source, directory: None = None, *, password: Optional[str] = None, overwrite: bool = False) -> List[AttachmentData]: ...
+def attachments(source: Source, directory: None = None, *, password: Optional[str] = None, max_memory: Union[int, str, None] = None, overwrite: bool = False) -> List[AttachmentData]: ...
 
 
 @overload
-def attachments(source: Source, directory: StrPath, *, password: Optional[str] = None, overwrite: bool = False) -> List[AttachmentFile]: ...
+def attachments(source: Source, directory: StrPath, *, password: Optional[str] = None, max_memory: Union[int, str, None] = None, overwrite: bool = False) -> List[AttachmentFile]: ...
 
 
-def attachments(source: Source, directory: Optional[StrPath] = None, *, password: Optional[str] = None, overwrite: bool = False) -> Union[List[AttachmentData], List[AttachmentFile]]:
-    """The files inside a PDF, such as the XML of an electronic invoice, with their bytes in `data`. Nothing is opened or run.
+def attachments(
+    source: Source, directory: Optional[StrPath] = None, *, password: Optional[str] = None, max_memory: Union[int, str, None] = None, overwrite: bool = False
+) -> Union[List[AttachmentData], List[AttachmentFile]]:
+    """The files inside a PDF, such as the XML of an electronic invoice, with their bytes in `data`. Nothing is opened or run, and nothing is written to a disk.
 
     `name` is what whoever made the PDF wrote, and can be `../../x`: never write to it. `file_name` is a name for outside that is made of it, without a folder. With a
-    directory the files are written into it under these names, and `path` says where."""
+    directory the files are written into it under these names, and `path` says where.
+
+    A small PDF can hold gigabytes. `max_memory`, such as `"512M"`, is the most that reading it may take, and the most that the files may have together."""
+    found: List[Dict[str, Any]] = []
+    most = [] if max_memory is None else ["--max-memory", str(max_memory)]
+    limit = size_of(max_memory)
+
+    def take(output: IO[bytes]) -> None:
+        # each as a line that says what it is, and its bytes behind it
+        size = 0
+        for line in iter(output.readline, b""):
+            if not line.endswith(b"\n"):
+                return
+            one = json_of(line)
+            size += one["bytes"]
+            if limit is not None and size > limit:
+                raise PdfbloodError(f"the files inside take more than {limit >> 20} MB (max_memory allows more, and a directory needs none)", "limit_exceeded")
+            data = output.read(one["bytes"])
+            if len(data) < one["bytes"]:
+                # why it came to its end is said below
+                return
+            del one["path"]
+            one["data"] = data if one["whole"] or data else None
+            found.append(one)
+
     with _Run(password) as run:
-        into = run.place("attachments") if directory is None else _folder(directory)
-        out, messages = run("attachments", run.source(source), "-o", into, "--json", *(["--force"] if overwrite else []))
-        found = cast(List[Dict[str, Any]], json_of(out)["attachments"])
-        for one in found:
-            one["file_name"] = None if one["path"] is None else os.path.basename(one["path"])
-        _results(found, "path", into, directory)
-    if directory is None:
-        # what is given back as bytes is in no file that others can open
-        messages = [m for m in messages if not m.text.startswith("the file is encrypted and needs a password; the files that are written")]
+        if directory is None:
+            _, messages = run("attachments", run.source(source), *most, "-o", "-", "--json", each=take)
+        else:
+            into = _folder(directory)
+            out, messages = run("attachments", run.source(source), *most, "-o", into, "--json", *(["--force"] if overwrite else []))
+            found = cast(List[Dict[str, Any]], json_of(out)["attachments"])
+            _results(found, "path", into, directory)
     _tell(messages)
     return cast(Union[List[AttachmentData], List[AttachmentFile]], found)
 
@@ -347,6 +381,8 @@ def _anew(
             words = [command, run.source(source), *(word for option, _ in lists for word in (option, "-")), *secret.options, *arguments, "--json"]
             if "--dry-run" not in words:
                 words += ["-o", "-" if path is None else path]
+                if path is not None and command in WHOLE and raises_partial():
+                    words.append("--whole")
                 if aside is not None:
                     words += ["--draft", aside]
                 elif command in ("redact", "tag", "from-html") and path is not None:
@@ -383,9 +419,9 @@ def _anew(
                 del data, out, report
                 report = {}
                 raise problem
-            # nothing of the page is missing: it is that the two say different things
-            named = {one["text"] for one in report["look"]}
-            messages = [m._replace(kind="error" if m.kind == "warning" and m.text not in named else m.kind) for m in messages]
+            # Nothing of the page is missing: it is that the two say different things. What they say is in `look`, and in no warning, for that can come into a log
+            plain = {one["text"]: without_figures(one) for one in report["look"]}
+            messages = [m._replace(text=plain[m.text]) if m.text in plain else m._replace(kind="error" if m.kind == "warning" else m.kind) for m in messages]
         _tell(messages, each_time=command in ("redact", "tag", "from-html"))
         result: Any = data if output is None else pathlib.Path(output)
         if reports:
@@ -1056,7 +1092,7 @@ def fill_form(
 def from_html(
     source: Source, output: None = None, *, paper: Optional[str] = None, landscape: bool = False, margin: Optional[str] = None,
     scale: Optional[float] = None, header: Optional[str] = None, footer: Optional[str] = None, tagged: bool = False, pdf_ua: bool = False, pdf_a: Optional[str] = None,
-    attach: Iterable[FileInside] = (), invoice: None = None, draft: Literal[False] = False, draft_output: None = None, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
+    attach: Optional[Iterable[FileInside]] = (), invoice: None = None, draft: Literal[False] = False, draft_output: None = None, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
 ) -> bytes: ...  # fmt: skip
 
 
@@ -1064,7 +1100,7 @@ def from_html(
 def from_html(
     source: Source, output: StrPath, *, paper: Optional[str] = None, landscape: bool = False, margin: Optional[str] = None,
     scale: Optional[float] = None, header: Optional[str] = None, footer: Optional[str] = None, tagged: bool = False, pdf_ua: bool = False, pdf_a: Optional[str] = None,
-    attach: Iterable[FileInside] = (), invoice: None = None, draft: Literal[False] = False, draft_output: None = None, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
+    attach: Optional[Iterable[FileInside]] = (), invoice: None = None, draft: Literal[False] = False, draft_output: None = None, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
 ) -> pathlib.Path: ...  # fmt: skip
 
 
@@ -1072,7 +1108,7 @@ def from_html(
 def from_html(
     source: Source, output: None = None, *, paper: Optional[str] = None, landscape: bool = False, margin: Optional[str] = None,
     scale: Optional[float] = None, header: Optional[str] = None, footer: Optional[str] = None, tagged: bool = False, pdf_ua: bool = False, pdf_a: Optional[str] = None,
-    attach: Iterable[FileInside] = (), invoice: InvoiceXml, draft: Literal[False] = False, draft_output: None = None, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
+    attach: Optional[Iterable[FileInside]] = (), invoice: InvoiceXml, draft: Literal[False] = False, draft_output: None = None, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
 ) -> InvoicedData: ...  # fmt: skip
 
 
@@ -1080,7 +1116,7 @@ def from_html(
 def from_html(
     source: Source, output: StrPath, *, paper: Optional[str] = None, landscape: bool = False, margin: Optional[str] = None,
     scale: Optional[float] = None, header: Optional[str] = None, footer: Optional[str] = None, tagged: bool = False, pdf_ua: bool = False, pdf_a: Optional[str] = None,
-    attach: Iterable[FileInside] = (), invoice: InvoiceXml, draft: Literal[False] = False, draft_output: None = None, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
+    attach: Optional[Iterable[FileInside]] = (), invoice: InvoiceXml, draft: Literal[False] = False, draft_output: None = None, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
 ) -> InvoicedFile: ...  # fmt: skip
 
 
@@ -1088,7 +1124,7 @@ def from_html(
 def from_html(
     source: Source, output: None = None, *, paper: Optional[str] = None, landscape: bool = False, margin: Optional[str] = None,
     scale: Optional[float] = None, header: Optional[str] = None, footer: Optional[str] = None, tagged: bool = False, pdf_ua: bool = False, pdf_a: Optional[str] = None,
-    attach: Iterable[FileInside] = (), invoice: InvoiceXml, draft: bool, draft_output: None = None, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
+    attach: Optional[Iterable[FileInside]] = (), invoice: InvoiceXml, draft: bool, draft_output: None = None, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
 ) -> Union[InvoicedData, InvoiceDraftData]: ...  # fmt: skip
 
 
@@ -1096,7 +1132,7 @@ def from_html(
 def from_html(
     source: Source, output: StrPath, *, paper: Optional[str] = None, landscape: bool = False, margin: Optional[str] = None,
     scale: Optional[float] = None, header: Optional[str] = None, footer: Optional[str] = None, tagged: bool = False, pdf_ua: bool = False, pdf_a: Optional[str] = None,
-    attach: Iterable[FileInside] = (), invoice: InvoiceXml, draft: bool, draft_output: None = None, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
+    attach: Optional[Iterable[FileInside]] = (), invoice: InvoiceXml, draft: bool, draft_output: None = None, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
 ) -> Union[InvoicedFile, InvoiceDraftData]: ...  # fmt: skip
 
 
@@ -1104,7 +1140,7 @@ def from_html(
 def from_html(
     source: Source, output: None = None, *, paper: Optional[str] = None, landscape: bool = False, margin: Optional[str] = None,
     scale: Optional[float] = None, header: Optional[str] = None, footer: Optional[str] = None, tagged: bool = False, pdf_ua: bool = False, pdf_a: Optional[str] = None,
-    attach: Iterable[FileInside] = (), invoice: InvoiceXml, draft: Literal[False] = False, draft_output: StrPath, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
+    attach: Optional[Iterable[FileInside]] = (), invoice: InvoiceXml, draft: Literal[False] = False, draft_output: StrPath, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
 ) -> Union[InvoicedData, InvoiceDraftFile]: ...  # fmt: skip
 
 
@@ -1112,7 +1148,7 @@ def from_html(
 def from_html(
     source: Source, output: StrPath, *, paper: Optional[str] = None, landscape: bool = False, margin: Optional[str] = None,
     scale: Optional[float] = None, header: Optional[str] = None, footer: Optional[str] = None, tagged: bool = False, pdf_ua: bool = False, pdf_a: Optional[str] = None,
-    attach: Iterable[FileInside] = (), invoice: InvoiceXml, draft: Literal[False] = False, draft_output: StrPath, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
+    attach: Optional[Iterable[FileInside]] = (), invoice: InvoiceXml, draft: Literal[False] = False, draft_output: StrPath, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
 ) -> Union[InvoicedFile, InvoiceDraftFile]: ...  # fmt: skip
 
 
@@ -1129,7 +1165,7 @@ def from_html(
     tagged: bool = False,
     pdf_ua: bool = False,
     pdf_a: Optional[str] = None,
-    attach: Iterable[FileInside] = (),
+    attach: Optional[Iterable[FileInside]] = (),
     invoice: Optional[InvoiceXml] = None,
     draft: bool = False,
     draft_output: Optional[StrPath] = None,
@@ -1183,7 +1219,7 @@ def from_html(
         arguments += ["--pdf-a", pdf_a]
     if isinstance(attach, (str, bytes, bytearray, memoryview, os.PathLike, Mapping)):
         raise TypeError("attach is a list of files")
-    files = [_enclosed(one, f"attach[{number}]") for number, one in enumerate(attach)]
+    files = [_enclosed(one, f"attach[{number}]") for number, one in enumerate(attach or ())]
     for number, one in enumerate(files):
         if "data" in one and one.get("name") is None:
             raise UsageError(f"attach[{number}] needs a name, for it is no file that has one", "usage")
@@ -1229,19 +1265,26 @@ def _enclosed(one: Any, what: str) -> Dict[str, Any]:
     # a path begins with no `<`, and XML does
     itself = isinstance(one, str) and what == "the invoice" and one.lstrip("\ufeff \t\r\n").startswith("<")
     about: Dict[str, Any] = dict(one) if isinstance(one, Mapping) else {"file": one} if isinstance(one, (str, os.PathLike)) and not itself else {"data": one}
-    strange = [name for name in about if name not in ("file", "data", "name", "type", "relation")]
+    known = ("file", "data", "relation") if what == "the invoice" else ("file", "data", "name", "type", "relation")
+    strange = [name for name in about if name not in known]
     if strange:
-        raise TypeError(f"{what} has no {strange[0]!r}; it has file or data, name, type and relation")
+        raise TypeError(f"{what} has no {strange[0]!r}; it has {', '.join(known)}")
     about = {name: value for name, value in about.items() if value is not None}
     if ("file" in about) == ("data" in about):
         raise TypeError(f"{what} has one of file and data")
     for name in ("name", "type", "relation"):
-        if not isinstance(about.get(name, ""), str):
+        text = about.get(name, "")
+        if not isinstance(text, str):
             raise TypeError(f"the {name} of {what} is a string")
+        if "\0" in text or any("\ud800" <= letter <= "\udfff" for letter in text):
+            raise UsageError(f"the {name} of {what} has half a letter, or a character with the code 0", "usage")
     if "file" in about:
         about["file"] = os.path.abspath(os.fspath(about["file"]))
     elif isinstance(about["data"], str):
-        about["data"] = about["data"].encode()
+        try:
+            about["data"] = about["data"].encode()
+        except UnicodeEncodeError:
+            raise UsageError(f"{what} has half a letter", "usage") from None
     elif hasattr(about["data"], "read"):
         about["data"] = about["data"].read()
     if "data" in about and not isinstance(about["data"], (bytes, bytearray, memoryview)):

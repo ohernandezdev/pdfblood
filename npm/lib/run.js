@@ -297,6 +297,26 @@ module.exports = (node) => {
       }
     }
 
+    /** So many bytes, in memory of their own; null when it ended before. @param {number} count */
+    async take (count) {
+      const all = Buffer.allocUnsafeSlow(count)
+      let at = 0
+      for (;;) {
+        while (at < count && this.parts.length > 0) {
+          const part = /** @type {Buffer} */ (this.parts.shift())
+          const own = part.subarray(0, count - at)
+          all.set(own, at)
+          at += own.length
+          this.size -= own.length
+          if (own.length < part.length) this.parts.unshift(part.subarray(own.length))
+        }
+        if (at === count) return all
+        if (this.ended || this.stopped || this.gaveWay) return null
+        this.pull()
+        if (this.parts.length === 0) await this.news()
+      }
+    }
+
     /** The rest of the output, once it has ended, and how. */
     async finish () {
       this.pull()

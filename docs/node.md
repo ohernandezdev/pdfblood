@@ -346,7 +346,7 @@ bytes, both go the same way, and nothing of either is written to a disk but the 
 `password` too, and hand it over in the environment of the program, which other programs of the same user can read as long as it runs.
 
 **No new file after an error.** When one of these three functions rejects, whatever the reason, there is nothing at `output` that was not there before: also when a `signal` comes at the last
-moment, `strict` finds something missing, or your `onWarning` throws. With `overwrite: true` either the old file is there or, when the call failed after the new one had taken its place, that one, whole:
+moment, `strict` finds something missing, or your `onWarning` throws. With `overwrite: true` the old file stays when `strict` finds something missing. After a `signal` or an `onWarning` that throws either the old file is there or, when the new one had taken its place, that one, whole:
 after an error from `decrypt` this can be the file without its password. A file that somebody else has put there meanwhile is never removed.
 
 ## Personal data
@@ -391,7 +391,7 @@ warning missing on page null 1
 - **Texts that are found nowhere** are no failure, since one list can be for many papers. They are a warning, and `notFound` has their numbers, from 1. With a list for one paper add a line:
   `if (notFound.length > 0) throw new Error(`not found: ${notFound}`)`.
 - **A result is no promise** that nothing personal is left. `notes` says more, such as on which pages there are pictures, whose text cannot be read.
-- Without `output` the new file is in `data`. The error has no bytes, no path and no text of the paper, so it can go into a log. Another thread gets an error without its own fields, as JavaScript has it;
+- Without `output` the new file is in `data`. The error has no bytes, no path and no text of the paper, so it can go into a log, all of it. Another thread gets an error without its own fields, as JavaScript has it;
   `error.cause` has them there, but in Bun.
 - The command `pdfblood redact` differs on purpose: it writes the file that needs a look at `-o`, with the status 6, unless `--draft` names another place.
 
@@ -477,7 +477,7 @@ tagged.pdf passes 2
   look at `checker`: only `'passes'` is good, and a checker has the last word.
 - `draft: true` and `draftOutput` give the file to whoever looks or listens, as with [`redact`](#personal-data): `needsReview` is then `true` in the result. An older file at `output` stays when the call fails or the file is a draft. When something is damaged or missing (`why` is `other` or `untagged`), no answer mends that, and only a draft gives the rest.
 - **A file that has tags** is copied, and `copied` says so; when something is wrong with them the call fails. It does so too with answers that say something else than the file, as none is taken: `look` has them as `unused`. `replace: true` takes them out and makes new ones.
-- The message of the error has no word of the file and can go into a log. `look` can have some: in `name`, `suggestion` and `quotes`. `command` of the error is `'tag'` here and `'redact'` there; `marks` and `notFound` are for `redact`, and 0 and empty here.
+- The error has no word of the file in its message, nor in what `console.error(error)`, an error that nobody catches, or `JSON.stringify(error)` print, so it can go into a log. `error.look` can have some: in `name`, `suggestion` and `quotes`. `command` of the error is `'tag'` here and `'redact'` there; `marks` and `notFound` are for `redact`, and 0 and empty here.
 - The command `pdfblood tag` differs on purpose: it writes the file with its questions and doubts to `-o`, unless `--draft` names another place, and ends with the status 6, also when only a checker refuses the file.
 
 ## Forms
@@ -762,14 +762,16 @@ differs | the page and the invoice do not agree: the total with tax is 144.00 in
 
 - **The result is an object** when there is an `invoice`: the PDF in `data`, or its `path`, and what was found beside it. `invoice` of it has the `profile`, the `number`, `date`, `currency`, `total` and `due` of the XML, how many `rules` were looked at, those that are `broken` (`rule`, `text`, `line`), and
   in `differs` what the XML says and the page does not show.
-- **When the page and the XML do not agree, or the XML breaks a rule, the call fails** with a `NeedsReviewError`, and nothing is written; an older file at `output` stays. `look` and `invoice` of the error say what it is. Its message has the names of the rules and no figure of the invoice, so it can go into a log.
-- **`draft: true` and `draftOutput`** give the PDF all the same, as with [`redact`](#personal-data), for whoever looks at it: `needsReview` is then `true`, and each thing is a warning too. Words in pictures and drawings are not read, for example, so a page can be right that seems to lack a total.
+- **When the page and the XML do not agree, or the XML breaks a rule, the call fails** with a `NeedsReviewError`, and nothing is written; an older file at `output` stays. `look` and `invoice` of the error say what it is. Its message has the names of the rules and no figure of the invoice, and neither has what `console.error(error)`, an error that nobody catches, or `JSON.stringify(error)` print: so it can go into a log. `error.look` and `error.invoice` cannot.
+  XML that is no invoice, or of an unknown profile, is a `PdfbloodError`, whose message can name an element or the profile.
+- **`draft: true` and `draftOutput`** give the PDF all the same, as with [`redact`](#personal-data), for whoever looks at it: `needsReview` is then `true`, and there is a warning, which has no figure either: `look` of the result has all. What may be right is there with the `kind` `warning`, such as a date that can be read both ways. Words in pictures and drawings are not read, for example, so a page can be right that seems to lack a total.
 - **This is no full check.** The standards have more rules, lists of codes and an order of the elements that are not looked at, and nothing that comes back says that an invoice is valid. A validator of the network or the office that takes it has the last word.
 
-**Files come out** with `attachments(source)`: each with its bytes in `data`, its `type`, `relation` and `description`, the `page` that it is pinned to (`null` for the whole document), and the profile under `invoice` when it is one. Nothing is opened or run.
+**Files come out** with `attachments(source)`: each with its bytes in `data`, its `type`, `relation` and `description`, the `page` that it is pinned to (`null` for the whole document), and the profile under `invoice` when it is one. Nothing is opened or run, and nothing is written to a disk.
 
 - **`name` is what a stranger wrote**, and can be `../../.bashrc`: never make a path of it. `fileName` is a name that every system takes, made of letters, figures, `-`, `_` and `.` of it, without a folder, and another one for each file.
-- `attachments(source, { directory: 'files' })` writes them there, under their `fileName`, and gives their `path` in the place of `data`. Without a `directory` nothing is written.
+- `attachments(source, { directory: 'files' })` writes them there, under their `fileName`, and gives their `path` in the place of `data`.
+- **A small PDF can hold gigabytes**, and without a `directory` they are all in your memory at once. On a server name the most that they may have together: `maxMemory: '200M'`. Else what one PDF may unpack is the limit, some two gigabytes.
 - A file that is damaged or missing has `whole: false`, and what can be read of it in `data`, or `null`; there is a warning, and an error with `strict`.
 
 ## Errors and warnings
@@ -791,7 +793,7 @@ code `closed`, also when the result was nearly there.
 What can be read of a damaged file is given, and what is missing is never passed over in silence: it is a warning of the process
 (`process.on('warning')`), or yours with `onWarning`. That also gets what is only good to know, with `partial: false`; the program says this after its last
 page, so a loop can miss some of it. With `strict: true` something missing is an error. Then too a file named by `output` is there, but for
-[`compress`, `encrypt`, `decrypt`](#files-with-a-password), [`redact`](#personal-data), [`tag`](#tags-for-screen-readers) and `fromHtml` with an [`invoice`](#archives-electronic-invoices-and-files-inside-a-pdf).
+[`compress`, `encrypt`, `decrypt`](#files-with-a-password), [`redact`](#personal-data), [`tag`](#tags-for-screen-readers) and `fromHtml`; and an older file stays there, which `overwrite` would have replaced.
 
 ```ts
 import { fromHtml, open, PdfbloodError } from 'pdfblood'
@@ -1043,7 +1045,7 @@ The import takes 7 ms, and the tables of a one-page file 3 ms after that (`npm/t
 The package holds the pdfblood program and runs it for each file, never through a shell. That costs two or three milliseconds, and what a file does to the program
 stays there: memory, time and faults are its own, and your process gets an error. Bytes go through a pipe, and the program is told how many will come: when your process is ended while it sends them, nothing is written,
 and an older file at the `output` stays. Only `merge` with several of
-them, `fillForm` with bytes, `fromHtml` with `files` or `fonts`, and `split` and `extractImages` without a `directory` use a private folder for temporary files. It is gone
+them, `fillForm` with bytes, `fromHtml` with what you give as text or bytes beside the page (`files`, `fonts`, `header`, `footer`, `attach`, `invoice`), and `split` and `extractImages` without a `directory` use a private folder for temporary files, which only your user can open. It is gone
 when they return, and when your process ends by `process.exit` or an error. When a signal ends it, such as that of Ctrl+C, or a worker thread is terminated, in the middle of such a call, a folder
 `pdfblood-...` stays among the temporary files of the system. When your process ends, however it does, the programs that it has started notice it at once, end too, and take away what they were writing. [In browsers and on the edge](#in-browsers-and-on-the-edge) the same code runs as WebAssembly, inside your process.
 

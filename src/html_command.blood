@@ -33,6 +33,7 @@ pub const HTML_HELP: str = """
       --base DIR             where relative addresses begin (default: the folder of the page)
       -o, --output FILE      the new file; - is standard output
       --force                replace a file that is there; one that the page uses is never changed
+      --whole                write nothing when something is missing, such as a picture; an older file stays
       --json                 tell what was written as JSON
       --max-memory SIZE      the most memory to use, such as 512M or 4G; 0 for no limit
 
@@ -47,6 +48,7 @@ pub struct HtmlOptions {
     /// Where the PDF goes when a person has to look at its invoice first; empty for the same place.
     draft: std.path.OsPath = std.path.OsPath.from_bytes([])
     replace: bool = false
+    whole: bool = false
     json: bool = false
     page: html.PageOptions = html.PageOptions {}
     header: Option<std.path.OsPath> = Option.None
@@ -215,6 +217,10 @@ pub fn parse_html_options(args: Vec<std.bytes.Bytes>) -> HtmlOptions fails { Pdf
         }
         if arg == "--json" {
             o.json = true
+            continue
+        }
+        if arg == "--whole" {
+            o.whole = true
             continue
         }
         if arg == "--landscape" {
@@ -540,6 +546,21 @@ priv fn Destination.spare(d: Destination, files: Vec<std.sys.Stat>, name: std.pa
     }
 }
 
+/// Something is missing from what was asked for.
+priv fn is_lacking(n: html.Notes) -> bool {
+    n.list.any { one => one.kind == .Lost }
+}
+
+/// Says what is missing, and that so nothing is written.
+priv fn HtmlOptions.incomplete(_o: HtmlOptions, about: html.Notes, notes: html.Notes) -> PdfError needs { std.sys.Stdio } {
+    let err = std.bytes.Bytes.new()
+    let said: Vec<str> = []
+    let _ = note_lines(about, mut err, mut said)
+    let _ = note_lines(notes, mut err, mut said)
+    write_errors(err.view_of())
+    not_whole(.UnsupportedFeature)
+}
+
 /// Says what a page lacks for `--pdf-ua` and has against `--pdf-a`, and that nothing is written.
 priv fn refuse_page(o: HtmlOptions, lacks: html.Notes) -> PdfError needs { std.sys.Stdio } {
     let err = std.bytes.Bytes.new()
@@ -657,6 +678,10 @@ priv fn make_html(o: HtmlOptions, g: Guard, listed: std.sync.Channel<Vec<pdfbloo
             match move printed {
                 .Some(done) => {
                     let (w, root, info, count) = move done
+                    if o.whole && is_lacking(notes) {
+                        file.abandon()
+                        fail o.incomplete(html.Notes {}, notes)
+                    }
                     w.finish(root, info, [])
                     return tell_html(o, g, html.Notes {}, notes, count, g.commit_file(move file, mut w)?, .None, [])?
                 }
@@ -729,7 +754,7 @@ priv fn make_html(o: HtmlOptions, g: Guard, listed: std.sync.Channel<Vec<pdfbloo
         fail refuse_page(o, lacks)
     }
     // all that can ask for a person is known by now
-    let place = if g.draft is .Some(d) && about.list.any({ n => n.kind == .Lost }) { d.clone() } else { g.place.clone() }
+    let place = if g.draft is .Some(d) && is_lacking(about) { d.clone() } else { g.place.clone() }
     let file = g.begin_file(place)?
     let painted = html.paint_with(ready.doc, ready.styles, ready.images, ready.loader, mut ready.fonts, pages, ready.info, mut running, PdfWriter.new(PdfWriterOptions {}), mut notes, mut lacks) { mut w => let _ = file.take(mut w, []) }
     let (w, root, info) = painted
@@ -751,6 +776,11 @@ priv fn make_html(o: HtmlOptions, g: Guard, listed: std.sync.Channel<Vec<pdfbloo
             fail refuse_page(o, lacks)
         }
     }
+    // what does not agree in an invoice has a place of its own where a draft was asked for
+    if o.whole && (is_lacking(notes) && !(is_lacking(about) && g.draft is .Some(_)) || is_lacking(about) && g.draft is .None) {
+        file.abandon()
+        fail o.incomplete(about, notes)
+    }
     w.finish(root, info, [])
     tell_html(o, g, about, notes, count, g.commit_file(move file, mut w)?, invoice, unlike)?
 }
@@ -770,7 +800,7 @@ priv fn tell_html(o: HtmlOptions, g: Guard, about: html.Notes, notes: html.Notes
     let status = note_lines(about, mut err, mut said)
     status = std.num.max(status, note_lines(notes, mut err, mut said))
     write_errors(err.view_of())
-    let review = about.list.any { n => n.kind == .Lost }
+    let review = is_lacking(about)
     let drafted = review && g.draft is .Some(_)
     let piped = if drafted && g.draft is .Some(d) { d.stdout } else { g.place.stdout }
     if !piped || o.json {
@@ -826,17 +856,17 @@ priv fn tell_html(o: HtmlOptions, g: Guard, about: html.Notes, notes: html.Notes
 
 priv const BREAKS: str = "the invoice breaks the rule "
 priv const DIFFERS: str = "the page and the invoice do not agree: "
+priv const UNSURE: str = "the page or the invoice can mean something else: "
 
 /// Whether a person has to look at the invoice before the PDF is used, and at what.
 priv fn put_review(mut out: std.bytes.Bytes, about: html.Notes, review: bool) {
     out.push_str(",\"needs_review\":$review,\"look\":[")
     let sign: str = ""
     for n in about.list {
-        if n.kind != .Lost {
-            continue
-        }
-        let why: str = if n.text.starts_with(BREAKS) { "broken" } else if n.text.starts_with(DIFFERS) { "differs" } else { "other" }
-        out.push_str("$sign{\"why\":\"$why\",\"kind\":\"error\",\"code\":null,\"page\":null,\"in\":\"file\",\"text\":")
+        // those that a person has to look at come first in `about`
+        let lost = n.kind == .Lost
+        let why: str = if n.text.starts_with(BREAKS) { "broken" } else if n.text.starts_with(DIFFERS) { "differs" } else if n.text.starts_with(UNSURE) { "unsure" } else if lost { "other" } else { "unchecked" }
+        out.push_str("$sign{\"why\":\"$why\",\"kind\":\"${if lost { "error" } else { "warning" }}\",\"code\":null,\"page\":null,\"in\":\"file\",\"text\":")
         json_text(mut out, words_of_note(n))
         out.push_str("}")
         sign = ","
@@ -866,7 +896,7 @@ priv fn note_invoice(v: Invoice, unlike: Vec<str>, hints: Vec<str>, files: Vec<h
         notes.add(.Lost, "$DIFFERS$text", "", 0)
     }
     for h in hints {
-        notes.add(.Unsupported, h, "", 0)
+        notes.add(.Unsupported, "$UNSURE$h", "", 0)
     }
     if v.profile == .Extended {
         notes.add(.Unsupported, "the sums of an invoice of the profile EXTENDED are not looked at: lines, allowances and rates of the tax may add up to something else", "", 0)

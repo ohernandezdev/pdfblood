@@ -374,7 +374,7 @@ cannot overwrite it. When you give the PDF as bytes, both go the same way, and n
 others take `password` too, and hand it over in the environment of the program, which other programs of the same user can read as long as it runs.
 
 **No new file after an exception.** When one of these three functions raises, whatever the reason, there is nothing at the output that was not there before: also after Ctrl+C, and when you turn
-warnings into exceptions. With `overwrite=True` either the old file is there or, when the call failed after the new one had taken its place, that one, whole: after an exception from `decrypt` this can
+warnings into exceptions. With `overwrite=True` the old file stays when something is missing and your filter for warnings makes an exception of each `PartialWarning`. Else either the old file is there or, when the new one had taken its place, that one, whole: after an exception from `decrypt` this can
 be the file without its password. A file that somebody else has put there meanwhile is never removed.
 
 ## Personal data
@@ -418,7 +418,7 @@ warning missing on page None 1
 - **Texts that are found nowhere** are no failure, since one list can be for many papers. They are a warning, for each call, and `not_found` has their numbers, from 1. With a list for one paper add a line:
   `if clean["not_found"]: raise ValueError(f"not found: {clean['not_found']}")`.
 - **A result is no promise** that nothing personal is left. `notes` says more, such as on which pages there are pictures, whose text cannot be read.
-- Without an output the new file is in `data`. The exception has no bytes, no path and no text of the paper, so it can go into a log, and it comes whole out of a pool of processes.
+- Without an output the new file is in `data`. The exception has no bytes, no path and no text of the paper, so it can go into a log, with its traceback, and it comes whole out of a pool of processes.
 - The command `pdfblood redact` differs on purpose: it writes the file that needs a look at `-o`, with the status 6, unless `--draft` names another place.
 
 | Option of `redact` | |
@@ -667,14 +667,16 @@ differs | the page and the invoice do not agree: the total with tax is 144.00 in
 
 - **The result is a dict** when there is an `invoice`: the PDF in `data`, or its path in `output`, and what was found beside it. `invoice` of it has the `profile`, the `number`, `date`, `currency`, `total` and `due` of the XML, how many `rules` were looked at, those that are `broken` (`rule`, `text`, `line`), and
   in `differs` what the XML says and the page does not show.
-- **When the page and the XML do not agree, or the XML breaks a rule, the call fails** with a `NeedsReviewError`, and nothing is written; an older file at the output stays. `look` and `invoice` of the exception say what it is. Its message has the names of the rules and no figure of the invoice, so it can go into a log.
-- **`draft=True` and `draft_output`** give the PDF all the same, as with [`redact`](#personal-data), for whoever looks at it: `needs_review` is then `True`, and each thing is a `PdfbloodWarning` too. Words in pictures and drawings are not read, for example, so a page can be right that seems to lack a total.
+- **When the page and the XML do not agree, or the XML breaks a rule, the call fails** with a `NeedsReviewError`, and nothing is written; an older file at the output stays. `look` and `invoice` of the exception say what it is. Its message and its traceback have the names of the rules and no figure of the invoice, so they can go into a log. `look` and `invoice` cannot.
+  XML that is no invoice, or of an unknown profile, is a `PdfbloodError`, whose message can name an element or the profile.
+- **`draft=True` and `draft_output`** give the PDF all the same, as with [`redact`](#personal-data), for whoever looks at it: `needs_review` is then `True`, and there is a `PdfbloodWarning`, which has no figure either: `look` of the result has all. What may be right is there with the `kind` `warning`, such as a date that can be read both ways. Words in pictures and drawings are not read, for example, so a page can be right that seems to lack a total.
 - **This is no full check.** The standards have more rules, lists of codes and an order of the elements that are not looked at, and nothing that comes back says that an invoice is valid. A validator of the network or the office that takes it has the last word.
 
-**Files come out** with `attachments(source)`: each with its bytes in `data`, its `type`, `relation` and `description`, the `page` that it is pinned to (`None` for the whole document), and the profile under `invoice` when it is one. Nothing is opened or run.
+**Files come out** with `attachments(source)`: each with its bytes in `data`, its `type`, `relation` and `description`, the `page` that it is pinned to (`None` for the whole document), and the profile under `invoice` when it is one. Nothing is opened or run, and nothing is written to a disk.
 
 - **`name` is what a stranger wrote**, and can be `../../.bashrc`: never make a path of it. `file_name` is a name that every system takes, made of letters, figures, `-`, `_` and `.` of it, without a folder, and another one for each file.
-- `attachments(source, "files")` writes them into that directory, under their `file_name`, and gives their `path` in the place of `data`. Without a directory nothing is written.
+- `attachments(source, "files")` writes them into that directory, under their `file_name`, and gives their `path` in the place of `data`.
+- **A small PDF can hold gigabytes**, and without a directory they are all in your memory at once. On a server name the most that they may have together: `max_memory="200M"`. Else what one PDF may unpack is the limit, some two gigabytes.
 - A file that is damaged or missing has `whole` false, and what can be read of it in `data`, or `None`; there is a `PartialWarning`.
 
 ## Errors and warnings
@@ -762,7 +764,7 @@ WARN
 
 The package holds the pdfblood program and runs it for each file. That costs about a millisecond, and what a file does to the
 program stays there: memory, time and faults are its own, and your process gets an exception. Bytes go through a pipe. Only `merge`
-with several of them, `fill_form` with bytes, and `split` and `extract_images` without a directory use a private temporary folder,
+with several of them, `fill_form` with bytes, `from_html` with a `header`, a `footer`, or what you give as text or bytes in `attach` and `invoice`, and `split` and `extract_images` without a directory use a private temporary folder, which only your user can open and
 which is gone when they return; after SIGTERM or KILL in the middle of such a call it stays. The program is told how many bytes will come: when your process is ended while it sends them, nothing is written,
 and an older file at the output stays. Reading in several threads works, and threads do run side by side, because the work is done outside Python.
 

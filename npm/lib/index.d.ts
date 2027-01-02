@@ -546,13 +546,14 @@ export interface Attachment {
   bytes: number
   /** `false` when it is damaged, or when the PDF names it and its data is missing. */
   whole: boolean
-  /** A name for it outside, made of `name`: letters, figures, `-`, `_` and `.`, without a folder, and another one for each file. `null` when nothing of it can be read. */
-  fileName: string | null
+  /** A name for it outside, made of `name`: letters, figures, `-`, `_` and `.`, without a folder, and another one for each file. */
+  fileName: string
 }
 export type AttachmentData = Attachment & { data: Bytes | null }
 export type AttachmentFile = Attachment & { path: string | null }
 
-/** The files inside a PDF, with their bytes, or in a directory under their `fileName` when you name one. Nothing is opened or run. */
+/** The files inside a PDF, with their bytes, or in a directory under their `fileName` when you name one. Nothing is opened or run, and without a directory
+ * nothing is written to a disk. A small PDF can hold gigabytes: `maxMemory` is also the most that the files may have together when they are given back. */
 export function attachments(source: Source, options: RunOptions & ToDirectory): Promise<AttachmentFile[]>
 export function attachments(source: Source, options?: RunOptions & ToMemory): Promise<AttachmentData[]>
 
@@ -768,7 +769,7 @@ export interface Look {
     'letters_unknown' | 'signs_unknown' | 'unread' | 'limit' | 'picture' | 'picture_kept' | 'picture_unseen' | 'shapes' | 'thin_text' | 'covered' | 'covered_picture' | 'field_emptied' | 'field_part' | 'field_grazed' | 'field_beyond' |
     'partly_hidden' | 'mixture' | 'ground_colour' | 'paper_colour' | 'pattern' | 'proposed' | 'addresses' | 'width' | 'repeated' | 'same_page' |
     TagQuestion | TagDoubt | 'unused' | 'wrong' | 'untagged' | 'headings' | 'reading' | 'descriptions' | 'kept' | 'decoration' | 'told_language' |
-    'differs' | 'broken'
+    'differs' | 'broken' | 'unsure' | 'unchecked'
   /** With an `error` the file needs a review; a `warning` is good to know. */
   kind: 'error' | 'warning'
   code: ErrorCode | null
@@ -1112,7 +1113,9 @@ export class UsageError extends PdfbloodError {}
 export class OutputExistsError extends PdfbloodError {}
 
 /** `redact`, `tag` or `fromHtml` with an invoice has made no file, since a person has to look first: `command` says which. Of `redact` it holds nothing of the paper. Of `tag` the message
- * does not either, but `look` can: in `name`, `suggestion` and `quotes`. Of an invoice the message has the names of the rules, and `look` and `invoice` its figures. Of what is sent to another thread or cloned, `cause` keeps all this in Node.js. */
+ * does not either, but `look` can: in `name`, `suggestion` and `quotes`. Of an invoice the message has the names of the rules, and `look` and `invoice` its figures.
+ * What is printed by itself has none of these, also when nobody caught the error, and neither has `JSON.stringify(error)`: `cause` has `look` without them. Nothing else is kept of an error that is
+ * sent to another thread or cloned. */
 export class NeedsReviewError extends PdfbloodError {
   /** `'from-html'` is `fromHtml`. */
   readonly command: 'redact' | 'tag' | 'from-html'
@@ -1126,7 +1129,7 @@ export class NeedsReviewError extends PdfbloodError {
   readonly notes: string[]
   /** The numbers of the texts that were found nowhere, from 1; empty but for `redact`. */
   readonly notFound: number[]
-  readonly cause: { code: 'needs_review', command: 'redact' | 'tag' | 'from-html', inputSum: string | null, invoice: InvoiceFindings | null, look: [Look, ...Look[]], marks: number, notes: string[], notFound: number[] }
+  readonly cause: { code: 'needs_review', command: 'redact' | 'tag' | 'from-html', inputSum: string | null, look: [Look, ...Look[]], marks: number, notes: string[], notFound: number[] }
 }
 
 /** Something is missing, and `strict` was asked for. */

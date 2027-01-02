@@ -60,6 +60,17 @@ function whyNotTagged (result) {
   return `${said}; so there is no new file. ${ways[0]?.toUpperCase()}${ways.slice(1)}: ${reasons}`
 }
 
+/** An entry of `look` without any word of the document, for what is printed or logged by itself. @param {any} one */
+function unnamed ({ name, suggestion, quotes, ...one }) {
+  return { ...one, text: withoutFigures(one) }
+}
+
+/** What is said of an invoice, without what stands in it. @param {any} one an entry of `look` @returns {string} */
+function withoutFigures ({ why, text }) {
+  // behind the first colon stand the figures
+  return why === 'differs' || why === 'broken' || why === 'unsure' ? text.split(': ')[0] : text
+}
+
 /** Why there is no PDF with an invoice: how much is wrong, and which rules. No word of it is from the page or the XML. @param {any} result */
 function whyNotInvoiced ({ invoice: { broken, differs } }) {
   const rules = [...new Set(broken.map((/** @type {any} */ one) => one.rule))]
@@ -79,9 +90,15 @@ class NeedsReviewError extends PdfbloodError {
       older ? ' The file that is at `output` is an older one, and not of this call.' : ''} A draft (\`draft\`, \`draftOutput\`) is only for a person who looks at it, and is not to be sent`, 'needs_review')
     // only `redact` takes something out, and has texts to miss
     const { inputSum = null, invoice = null, look, marks = 0, notes, notFound = [] } = result
-    // all of it, for of an error that is sent to another thread nothing else is kept
-    Object.defineProperty(this, 'cause', { value: { code: 'needs_review', command, inputSum, invoice, look, marks, notes, notFound }, enumerable: false, configurable: true, writable: true })
+    this.#told = { command, inputSum, invoice, look, marks, notes, notFound }
+    // Node.js prints this with the error, also one that nobody caught, and of an error that is sent to another thread nothing else is kept: so no word of the document is in it
+    const plain = new Map(look.map((/** @type {any} */ one) => [one.text, withoutFigures(one)]))
+    const cause = { code: 'needs_review', command, inputSum, look: look.map(unnamed), marks, notes: notes.map((/** @type {string} */ one) => plain.get(one) ?? one), notFound }
+    Object.defineProperty(this, 'cause', { value: cause, enumerable: false, configurable: true, writable: true })
   }
+
+  /** @type {any} */
+  #told
 
   /** Which function it is of. */
   get command () { return this.#told.command }
@@ -93,9 +110,6 @@ class NeedsReviewError extends PdfbloodError {
   get marks () { return this.#told.marks }
   get notes () { return this.#told.notes }
   get notFound () { return this.#told.notFound }
-  /** @returns {any} */
-  get #told () { return this.cause }
-
   toJSON () {
     return { name: this.name, message: this.message, .../** @type {any} */ (this.cause) }
   }
@@ -176,8 +190,9 @@ function errorOfAll (said, status, signal) {
 function jsonOf (text) {
   try {
     return JSON.parse(text)
-  } catch (cause) {
-    throw new PdfbloodError('what pdfblood gave is not whole', 'internal_error', null, { cause })
+  } catch {
+    // without the cause: its message has a piece of the text
+    throw new PdfbloodError('what pdfblood gave is not whole', 'internal_error')
   }
 }
 
@@ -241,4 +256,6 @@ function takenOver (view) {
   }
 }
 
-module.exports = { UNSAID, pagesIn, takenOver, snaked, inOurWords, PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError, NeedsReviewError, parse, isAboutPages, errorOf, errorOfAll, messagesOf, jsonOf, camelled, fromJson, sizeOf, viewOf }
+const UNWRITTEN = 'something is missing, so nothing was written'
+
+module.exports = { UNSAID, UNWRITTEN, withoutFigures, pagesIn, takenOver, snaked, inOurWords, PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError, NeedsReviewError, parse, isAboutPages, errorOf, errorOfAll, messagesOf, jsonOf, camelled, fromJson, sizeOf, viewOf }

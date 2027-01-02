@@ -274,6 +274,37 @@ def main() -> None:
             done = run("from-html", "-", "-o", folder / "none.pdf", *words, data=page("x"))
             check(f"usage: {name}", done.returncode == 2 and not (folder / "none.pdf").exists(), done.stderr.decode())
 
+        # the files inside for a program: each as a line that says what it is, and its bytes behind it
+        given = {"a.txt": b"one", "b.json": b'{"name":"x","bytes":3}\n' * 500000, "c": b"", "-rf": b"\n"}
+        words: "list[object]" = []
+        for number, (name, data) in enumerate(given.items()):
+            (folder / f"in-{number}").write_bytes(data)
+            words += ["--attach", folder / f"in-{number}", "--attach-name", name]
+        several = folder / "several.pdf"
+        run("from-html", "-", "-o", several, *words, data=page("x"))
+        left, got = run("attachments", several, "-o", "-", "--json").stdout, {}
+        while left:
+            line, left = left.split(b"\n", 1)
+            one = json.loads(line)
+            got[one["name"]], left = left[: one["bytes"]], left[one["bytes"] :]
+            check(f"{one['name']} as it is told", one["path"] is None and one["whole"] and one["file_name"] == one["name"].lstrip("-"), one)
+        check("the files inside on standard output", got == given, {k: len(v) for k, v in got.items()})
+        for name, more in {"without --json": ["-o", "-"], "two files": [several, "-o", "-", "--json"], "--force": ["-o", "-", "--json", "--force"]}.items():
+            check(f"attachments on standard output, {name}", run("attachments", several, *more).returncode == 2)
+
+        # nothing where something is missing, if that is asked for
+        old, half = folder / "old.pdf", folder / "half.pdf"
+        half.write_bytes(several.read_bytes()[:-60])
+        (folder / "word.txt").write_text("open sesame\n")
+        row = "<tr><td>1<td>2"
+        for name, source, more in (("from-html", page("<img src=none.png>"), ["from-html", "-"]), ("a long table", page(f"<table>{row * 3000}</table><img src=none.png>"), ["from-html", "-"]), ("compress", None, ["compress", half]),
+                                   ("encrypt", None, ["encrypt", half, "--password-file", folder / "word.txt"]), ("decrypt", None, ["decrypt", half])):  # fmt: skip
+            old.write_bytes(b"older")
+            done = run(*more, "-o", old, "--force", "--whole", data=source)
+            check(f"--whole: {name}", done.returncode == 4 and old.read_bytes() == b"older" and b"so nothing was written" in done.stderr and done.stderr.count(b"\n") > 1 and not [p for p in folder.iterdir() if p.name.startswith(".")], (done.returncode, done.stderr))
+            check(f"and without it: {name}", run(*more, "-o", old, "--force", data=source).returncode == 6 and old.read_bytes()[:5] == b"%PDF-")
+        check("--whole of what is whole", run("from-html", "-", "-o", old, "--force", "--whole", data=page("x")).returncode == 0 and run("compress", old, "-o", folder / "less.pdf", "--whole").returncode == 0)
+
         # invoices
         xml, out = folder / "invoice.xml", folder / "invoice.pdf"
 
@@ -374,7 +405,7 @@ def main() -> None:
         paid = INVOICE.replace("<r:TotalPrepaidAmount>16.00", "<r:TotalPrepaidAmount>1416.00").replace("<r:DuePayableAmount>1400.00", "<r:DuePayableAmount>0.00")
         code, seen, said = bill(paid)
         # the page may be settled or the XML wrong: nobody can tell, so it is a note and stops nobody
-        note = "note: the XML says that nothing is left to pay, and the page shows 1416.00 and no 0.00: see that both are meant"
+        note = "note: the page or the invoice can mean something else: the XML says that nothing is left to pay, and the page shows 1416.00 and no 0.00: see that both are meant"
         check("nothing to pay, and the page wants money", code == 0 and seen["differs"] == [] and note in said and "warning" not in said, (code, said))
         for words in SETTLED:
             code, seen, said = bill(paid, SHEET.replace("<tr><td>Zu zahlen<td><td>1.400,00 €", "").replace("</table>", f"</table><p>{words}"))

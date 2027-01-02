@@ -17,6 +17,7 @@ import time
 import traceback
 import unicodedata
 import unittest
+import unittest.mock
 import warnings
 import zlib
 
@@ -841,19 +842,19 @@ class Test(unittest.TestCase):
             locked = pdfblood.encrypt(many_pages(3, damaged=2), password=SECRET)
         # warnings are exceptions here, and come when the file is complete
         for there in (False, True):
-            for call in (
-                lambda: pdfblood.decrypt(locked, out, password=SECRET, overwrite=True),
-                lambda: pdfblood.encrypt(two, out, password="1234", overwrite=True),
-                lambda: pdfblood.compress(locked, out, password=SECRET, overwrite=True),
-                lambda: pdfblood.redact(two, texts=["Ann Members"], draft_output=out, overwrite=True),
+            for damaged, call in (
+                (True, lambda: pdfblood.decrypt(locked, out, password=SECRET, overwrite=True)),
+                (False, lambda: pdfblood.encrypt(two, out, password="1234", overwrite=True)),
+                (False, lambda: pdfblood.compress(locked, out, password=SECRET, overwrite=True)),
+                (False, lambda: pdfblood.redact(two, texts=["Ann Members"], draft_output=out, overwrite=True)),
             ):
                 if there:
                     out.write_bytes(b"what was there")
                 with self.assertRaises(pdfblood.PdfbloodWarning):
                     call()
                 if there:
-                    # what was there is gone: then a whole file is better than none
-                    self.assertEqual(out.read_bytes()[:5], b"%PDF-")
+                    # where something is missing it stays (`compress` leaves the damaged data as they were, so nothing is); else it is gone when the warning comes, and then a whole file is better than none
+                    self.assertEqual(out.read_bytes()[:5], b"what " if damaged else b"%PDF-")
                     out.unlink()
                 self.assertFalse(out.exists())
 
@@ -1062,6 +1063,7 @@ class Test(unittest.TestCase):
         self.assertEqual(given, by("--pdf-a", "3b", "--attach", str(csv), "--attach", str(csv), "--attach-name", "again.csv", "--attach-relation", "data", "--attach", str(self.folder / "held"), "--attach-name", "ñ.bin", "--attach-type", "application/x-own", "--attach", str(self.folder / "held2"), "--attach-name", "note.txt"))
         found = {one["name"]: one for one in pdfblood.attachments(given)}
         self.assertEqual({name: one["data"] for name, one in found.items()}, {"a b.csv": b"a;b", "again.csv": b"a;b", "ñ.bin": b"\0\xff", "note.txt": "Zoë".encode()})
+        self.assertEqual(found["ñ.bin"]["file_name"], "file.bin")
         self.assertEqual(found["a b.csv"], {"name": "a b.csv", "type": "text/csv", "relation": "Unspecified", "description": None, "invoice": None, "page": None, "bytes": 3, "whole": True, "file_name": "a_b.csv", "data": b"a;b"})
         with self.assertRaisesRegex(pdfblood.PdfbloodError, "PDF/A-2b file as it is: .*no font has.*nothing was written.*'pdf_a'") as raised:
             pdfblood.from_html(page + "<p>\U000f0000".encode(), self.folder / "refused.pdf", pdf_a="2b")
@@ -1070,7 +1072,7 @@ class Test(unittest.TestCase):
         for wrong, kind_of, words in (
             ({"pdf_a": "4"}, pdfblood.UsageError, "^pdf_a takes"), ({"pdf_a": True}, TypeError, "^pdf_a is one of"), ({"attach": "a.csv"}, TypeError, "list"), ({"attach": [b"a"]}, pdfblood.UsageError, "needs a name"),
             ({"attach": [{"name": "a"}]}, TypeError, "one of file and data"), ({"attach": [{"data": 5, "name": "a"}]}, TypeError, "as bytes, as text or as a path"), ({"attach": [{"data": b"", "name": "a", "mime": "x"}]}, TypeError, "has no 'mime'"),
-            ({"attach": [{"data": b"", "name": "../a"}]}, pdfblood.UsageError, "^name takes"), ({"attach": [{"data": b"", "name": "a", "relation": "friend"}]}, pdfblood.UsageError, "^relation takes"), ({"attach": [{"data": b"", "name": "a", "type": "x"}]}, pdfblood.UsageError, "^type takes"),
+            ({"attach": [{"data": b"", "name": "../a"}]}, pdfblood.UsageError, "^name takes"), ({"attach": [{"data": b"", "name": "a\ud800"}]}, pdfblood.UsageError, "half a letter"), ({"attach": [{"data": b"", "name": "a\0"}]}, pdfblood.UsageError, "code 0"), ({"invoice": {"data": b"<a/>", "name": "x"}}, TypeError, "has no 'name'"), ({"attach": [{"data": b"", "name": "a", "relation": "friend"}]}, pdfblood.UsageError, "^relation takes"), ({"attach": [{"data": b"", "name": "a", "type": "x"}]}, pdfblood.UsageError, "^type takes"),
             ({"pdf_a": "2b", "attach": [csv]}, pdfblood.UsageError, "PDF/A-2 takes no files"), ({"draft": True}, pdfblood.UsageError, "go with invoice"),
         ):  # fmt: skip
             with self.subTest(wrong=wrong), self.assertRaisesRegex(kind_of, words) as failed:  # type: ignore[arg-type]
@@ -1088,7 +1090,17 @@ class Test(unittest.TestCase):
             warnings.simplefilter("always")
             got = pdfblood.attachments(pdf)
         self.assertEqual([one.category for one in heard if re.search("lost.bin.*missing", str(one.message))], [pdfblood.PartialWarning])
-        self.assertEqual([(one["name"], one["file_name"], one["data"], one["whole"]) for one in got], [*((name, safe, f"file {i}".encode(), True) for i, (name, safe) in enumerate(zip(names, ("evil.sh", "passwd", "a.txt", "A-2.TXT", "bashrc")))), ("lost.bin", None, None, False)])
+        self.assertEqual([(one["name"], one["file_name"], one["data"], one["whole"]) for one in got], [*((name, safe, f"file {i}".encode(), True) for i, (name, safe) in enumerate(zip(names, ("evil.sh", "passwd", "a.txt", "A-2.TXT", "bashrc")))), ("lost.bin", "lost.bin", None, False)])
+        self.assertEqual(pdfblood.from_html(page, attach=None), pdfblood.from_html(page))
+        # nothing of them is on a disk on the way, and bytes that look like a line of the program are bytes
+        odd = {"0": b'{"name":"x","bytes":3}\n' * 300000, "1": b"", "2": b"\n"}
+        many = pdfblood.from_html(page, attach=[{"name": name, "data": data} for name, data in odd.items()])
+        with unittest.mock.patch("tempfile.mkdtemp", side_effect=AssertionError):
+            self.assertEqual({one["name"]: one["data"] for one in pdfblood.attachments(many)}, odd)
+        large = pdfblood.from_html(page, attach=[{"name": name, "data": bytes(40 << 20)} for name in "ab"])
+        with self.assertRaisesRegex(pdfblood.PdfbloodError, "max_memory") as raised:
+            pdfblood.attachments(large, max_memory="70M")
+        self.assertEqual(raised.exception.code, "limit_exceeded")
         into, before = self.folder / "deep", {one.name for one in self.folder.iterdir()}
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -1142,7 +1154,7 @@ class Test(unittest.TestCase):
                 self.assertEqual(output.read_bytes(), b"older")
         for _ in range(2):
             # each time, and not as something that is missing
-            with self.assertWarnsRegex(pdfblood.PdfbloodWarning, "do not agree: the total with tax is 1416.00") as heard:
+            with self.assertWarnsRegex(pdfblood.PdfbloodWarning, "^the page and the invoice do not agree$") as heard:
                 back = pdfblood.from_html(other, output, invoice=text, overwrite=True, draft=True)
             self.assertFalse(issubclass(heard.warnings[0].category, pdfblood.PartialWarning))  # type: ignore[arg-type]
         with warnings.catch_warnings():
@@ -1157,7 +1169,18 @@ class Test(unittest.TestCase):
                 pdfblood.from_html(other, invoice=text, draft_output=gone)
             with self.assertRaises(pdfblood.PartialWarning):
                 pdfblood.from_html(bill + b'<img src="none.png">', gone, invoice=text)
+            # an older file stays when something is missing, and not only for an invoice
+            for work in (lambda: pdfblood.from_html(bill + b'<img src="none.png">', output, invoice=text, overwrite=True), lambda: pdfblood.from_html(b'<h1>x</h1><img src="none.png">', output, overwrite=True),
+                         lambda: pdfblood.compress(back["draft"][:-60], output, overwrite=True), lambda: pdfblood.encrypt(back["draft"][:-60], output, password=SECRET, overwrite=True)):  # type: ignore[typeddict-item]  # fmt: skip
+                with self.assertRaises(pdfblood.PdfbloodWarning):
+                    work()
+                self.assertEqual(output.read_bytes(), b"older")
         self.assertFalse(gone.exists())
+        # what Python prints of an exception that nobody caught has no figure
+        with self.assertRaises(pdfblood.NeedsReviewError) as raised:
+            pdfblood.from_html(other, invoice=text)
+        printed = "".join(traceback.format_exception(type(raised.exception), raised.exception, raised.exception.__traceback__)) + repr(raised.exception)
+        self.assertNotRegex(printed, "1416|1461|0042|2026")
         for wrong, kind, words in ((b"<a/>", pdfblood.PdfbloodError, "^invoice.xml cannot be the invoice of a PDF"), (text.replace(b"UTF-8", b"ISO-8859-1"), pdfblood.PdfbloodError, "another encoding than UTF-8"), (5, TypeError, "as bytes, as text or as a path"), ("none.xml", FileNotFoundError, "")):  # type: ignore[assignment]
             with self.subTest(wrong=str(wrong)[:20]), self.assertRaisesRegex(kind, words):
                 pdfblood.from_html(bill, invoice=wrong)  # type: ignore[call-overload]

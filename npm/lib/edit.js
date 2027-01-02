@@ -1,14 +1,15 @@
 // New files from old ones: merge, split, rotate, select pages, take out images and the files inside, read and fill forms, compress, encrypt, decrypt, redact, tag; from HTML; and `read`.
 // Each function is one run of the program. A source is never changed.
 'use strict'
-const { PdfbloodError, UsageError, NeedsReviewError, UNSAID, errorOfAll, messagesOf, fromJson, snaked, inOurWords, pagesIn } = require('./messages.js')
+const { PdfbloodError, UsageError, NeedsReviewError, PartialError, UNSAID, UNWRITTEN, withoutFigures, sizeOf, errorOfAll, messagesOf, fromJson, snaked, inOurWords, pagesIn } = require('./messages.js')
 const { alone, checked, noticing } = require('./options.js')
 const { waitsForScripts } = require('./scripts.js')
 
 const FINISH_FIRST = 'the page has scripts and almost nothing else, and scripts are not run: what they would show is missing. Finish the HTML first, ' +
   'as in https://github.com/ohernandezdev/pdfblood/blob/main/docs/node.md#pages-that-need-javascript'
 
-const UNLOCKED = 'the file is encrypted and needs a password; the files that are written'
+/** The commands that write nothing when something is missing, if they are asked to. */
+const WHOLE = ['compress', 'encrypt', 'decrypt', 'from-html']
 
 /** @typedef {import('./index').Source} Source */
 /** @typedef {import('./index').RunOptions} RunOptions */
@@ -112,17 +113,19 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
     }
 
     /** Runs it once. `lost` is the kind of line with which the program says that something is missing; `into`: the folder for what it makes;
-     * `told` gets what it printed, also when the call was given up.
-     * @param {string[]} args @param {{ lost?: string | undefined, writes?: boolean, into?: string | undefined, told?: (report: Uint8Array | null) => void }} [how] */
-    async run (args, { lost, writes = false, into, told } = {}) {
+     * `told` gets what it printed, also when the call was given up; `each` takes the output as it comes.
+     * @param {string[]} args @param {{ lost?: string | undefined, writes?: boolean, into?: string | undefined, told?: (report: Uint8Array | null) => void, each?: (run: any) => Promise<void> }} [how] */
+    async run (args, { lost, writes = false, into, told, each } = {}) {
       const { signal, password, maxMemory } = this.options
       signal?.throwIfAborted()
       const run = new Run([...args, ...memory(this.options)], { input: this.input, password, writes, fonts: this.fonts, into: into ?? null, most: maxMemory, release: this.release, secret: this.secret, before: this.before, tells: told !== undefined })
       const forget = onAbort(signal, () => { run.stop() })
       let done
       try {
+        await each?.(run)
         done = await run.finish()
       } catch (error) {
+        await run.stop()
         signal?.throwIfAborted()
         throw error
       } finally {
@@ -135,8 +138,14 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
         for (const one of done.said) one.text = one.text.replaceAll(inside, '')
       }
       if (this.explain !== null) for (const one of done.said) one.text = this.explain(one.text)
+      // with `strict` nothing takes the place of an older file when something is missing
+      if (done.said.some((m) => m.kind === 'error' && m.text.startsWith(UNWRITTEN))) {
+        const missing = messagesOf(done.said.filter((m) => !m.text.startsWith(UNWRITTEN)), null, lost)
+        tell(missing, missing, this.options)
+        throw new PartialError(missing)
+      }
       // 6: something is missing, and the messages say what
-      if ((done.status !== 0 && done.status !== 6) || done.out.length === 0) throw errorOfAll(this.reasons ? withReasons(done.said) : args[0] === 'redact' || args[0] === 'tag' ? lastReason(done.said) : done.said, done.status, done.signal)
+      if ((done.status !== 0 && done.status !== 6) || (done.out.length === 0 && each === undefined)) throw errorOfAll(this.reasons ? withReasons(done.said) : args[0] === 'redact' || args[0] === 'tag' ? lastReason(done.said) : done.said, done.status, done.signal)
       return { out: done.out, errors: done.errors, status: done.status, messages: messagesOf(done.said, done.status, lost) }
     }
   }
@@ -184,11 +193,13 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
    * @param {RunOptions & Output} options @param {unknown[]} sources @param {(call: Call) => Promise<string[]>} args @param {string} [lost]
    * @param {import('./index').Message[]} [more] what this library has to say itself @returns {Promise<any>} */
   async function write (options, sources, args, lost, more = []) {
-    const { output, overwrite } = options
+    const { output, overwrite, strict } = options
     const file = output === undefined ? null : pathOf(output, 'output')
     const to = file === null ? ['-o', '-'] : ['-o', path.resolve(file), '--json', ...(overwrite ? ['--force'] : [])]
     return await calling(options, sources, async (call) => {
-      const { out, messages } = await call.run([...await args(call), ...to], { lost, writes: file !== null })
+      const own = await args(call)
+      if (file !== null && strict && WHOLE.includes(String(own[0]))) to.push('--whole')
+      const { out, messages } = await call.run([...own, ...to], { lost, writes: file !== null })
       return { value: file ?? out, messages: [...more, ...messages] }
     })
   }
@@ -205,12 +216,11 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
       const { out, messages } = await call.run([command, file, ...args, '-o', into, '--json', ...(overwrite ? ['--force'] : [])], { writes: full !== null, into })
       const value = fromJson(textOf(out))[list]
       // what is given back as bytes is in no file that others can open
-      const fit = folder === null && command === 'attachments' ? messages.filter((m) => !m.text.startsWith(UNLOCKED)) : messages
+      const fit = folder === null && command === 'attachments' ? messages.filter((m) => !m.text.startsWith('the file is encrypted and needs a password; the files that')) : messages
       for (const one of value) {
         // in the JSON, odd characters of the caller's own folder are written as escapes; the name of a file has none
         const name = one[key] === null ? null : path.basename(one[key])
         delete one[key]
-        if (command === 'attachments') one.fileName = name
         if (folder === null) one.data = name === null ? null : await fs.promises.readFile(path.join(into, name))
         else one.path = name === null ? null : path.join(folder, name)
       }
@@ -273,7 +283,27 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
 
   /** @param {Source} source @param {any} [options] */
   async function attachments (source, options = {}) {
-    return await several(options, 'attachments', source, [], 'attachments', 'path')
+    // no other process, and no disk
+    if (options.directory !== undefined || !outside) return await several(options, 'attachments', source, [], 'attachments', 'path')
+    const most = sizeOf(options.maxMemory) ?? Infinity
+    return await calling(options, [source], async (call) => {
+      /** @type {any[]} */
+      const value = []
+      let size = 0
+      // each as a line that says what it is, and its bytes behind it: they are in no file, and here once
+      const { messages } = await call.run(['attachments', await call.source(), '-o', '-', '--json'], { async each (run) {
+        for (let line = await run.line(); line !== null; line = await run.line()) {
+          const { path: _, ...one } = fromJson(line)
+          size += one.bytes
+          if (size > most) throw new PdfbloodError(`the files inside take more than ${Math.floor(most / 1048576)} MB (maxMemory allows more, and directory needs none)`, 'limit_exceeded')
+          const data = await run.take(one.bytes)
+          // why it came to its end is said by `finish`
+          if (data === null) return
+          value.push({ ...one, data: one.whole || one.bytes > 0 ? data : null })
+        }
+      } })
+      return { value, messages }
+    })
   }
 
   // ---- Whole files anew ----
@@ -353,7 +383,8 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
         const given = []
         for (const [option, data, name] of lists) given.push(option, await call.list(data, name))
         const own = await call.source()
-        const all = [command, own, ...given, ...names, ...(Array.isArray(args) ? args : await args(call, own)), '--json']
+        const whole = options.strict && full !== null && WHOLE.includes(command) ? ['--whole'] : []
+        const all = [command, own, ...whole, ...given, ...names, ...(Array.isArray(args) ? args : await args(call, own)), '--json']
         const to = dry ? [] : ['-o', full ?? '-', ...(aside !== null ? ['--draft', aside] : full !== null && draft !== null ? ['--draft', '-'] : [])]
         const { out, errors, status, messages } = await call.run([...all, ...to, ...(overwrite ? ['--force'] : [])], { lost, writes: full !== null || aside !== null, told })
         // a PDF takes standard output for itself, and what the program tells is a line beside its messages
@@ -692,6 +723,8 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
       if (file.file === undefined && file.name === undefined) throw new UsageError(`attach[${i}] needs a name, for it is no file that has one`, 'usage')
       return file
     })
+    // half a letter would become another one on the way
+    if ([xml?.data, ...inside.flatMap(({ name, type }) => [name, type])].some((one) => typeof one === 'string' && /\p{Surrogate}/u.test(one))) throw new UsageError('the invoice, or the name of a file, has half a letter', 'usage')
     // `'no'` counts as true in JavaScript
     if (draft !== undefined && typeof draft !== 'boolean') throw new TypeError('draft is true or false')
     if (xml === null && (draft || draftOutput !== undefined)) throw new UsageError('draft and draftOutput go with invoice: nothing else of a page waits for a person', 'usage')
@@ -708,7 +741,11 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
       call.reasons = Boolean(pdfUa) || pdfA !== undefined || xml !== null
       // a page is a hundred times smaller than what it takes to print it, so to look at it costs nothing
       const text = call.input ?? await fs.promises.readFile(file)
-      if (waitsForScripts(textOf(text))) more.push({ partial: true, code: null, text: FINISH_FIRST })
+      if (waitsForScripts(textOf(text))) {
+        more.push({ partial: true, code: null, text: FINISH_FIRST })
+        // before anything takes the place of a file
+        if (options.strict) tell(more, more, options)
+      }
       if (header !== undefined) args.push('--header', await call.hold(bytesFrom(header), 'header.html'))
       if (footer !== undefined) args.push('--footer', await call.hold(bytesFrom(footer), 'footer.html'))
       if (files !== undefined) args.push('--base', await call.holdAll('page', Object.entries(files), 'files'))
@@ -748,9 +785,10 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
         }
         if (needsReview) Object.assign(report, aside === null ? { draft: data } : { draftPath: aside })
         else Object.assign(report, place === null ? { data } : { path: place })
-        // nothing of the page is missing: it is that the two say different things
-        const loud = look.map((/** @type {any} */ one) => one.text)
-        return { value: report, messages: [...more, ...messages.map((m) => loud.includes(m.text) ? { ...m, partial: false } : m)], loud }
+        // Nothing of the page is missing: it is that the two say different things. What they say is in `look`, and in no message, for that can come into a log
+        const words = new Map(look.map((/** @type {any} */ one) => [one.text, withoutFigures(one)]))
+        const said = new Map([...more, ...messages.map((m) => words.has(m.text) ? { ...m, partial: false, text: String(words.get(m.text)) } : m)].map((m) => [m.text, m]))
+        return { value: report, messages: [...said.values()], loud: look.filter((/** @type {any} */ one) => one.kind === 'error').map(withoutFigures) }
       }
     })
   }

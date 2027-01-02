@@ -41,8 +41,15 @@ priv fn outside_name(name: str, stem: str, mut taken: Map<str, u64>) -> str {
         }
     }
     let out: Vec<u8> = []
+    // signs at its beginning that have no place here: then an ending is not taken for the name
+    let lost = false
     for c in d.view_of()[from..] {
-        let plain = is_digit(c) || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '-' || c == '.' && out.len() > 0
+        if c == '.' && out.len() == 0 && lost {
+            put(mut out, "file")
+        }
+        // a name that begins with a dash is taken for an option
+        let plain = is_digit(c) || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || (c == '-' || c == '.') && out.len() > 0
+        lost = lost || !plain && c != '.'
         if plain {
             out.push(c)
         } else if out.len() > 0 && out[out.len() - 1] != '_' {
@@ -156,6 +163,9 @@ priv fn attached_files(mut doc: Document, tree: PageTree, stem: str) -> Attached
     list
 }
 
+/// How much of a file goes out at once, for the first process holds what it passes on.
+priv const FILE_PIECE: u64 = 4_194_304
+
 /// Runs the command over one file: lists what is inside, and writes it into the directory of `-o` when there is one.
 pub fn run_attachments(move data: Vec<u8>, input: Input, o: Options, password: Option<Vec<u8>>, job: Job, stem: str, emit: (move Chunk) -> bool) -> FileResult needs { Processes, std.sys.Fs } {
     let doc = Document.empty()
@@ -164,7 +174,9 @@ pub fn run_attachments(move data: Vec<u8>, input: Input, o: Options, password: O
         return refuse(job, o, PdfError.new(e.code, e.message), emit)
     }
     let tree = doc.page_tree()
-    let writes = o.output.len() > 0
+    // each file as a line that says what it is, and its bytes behind it
+    let streams = o.output.is_dash()
+    let writes = o.output.len() > 0 && !streams
     if writes && make_folder(o.output) is .Some(e) {
         return refuse(job, o, e, emit)
     }
@@ -187,7 +199,7 @@ pub fn run_attachments(move data: Vec<u8>, input: Input, o: Options, password: O
         status = 6
         message_line(mut chunk.err, job, "error", "limit_exceeded", "there are more than $MOST_ATTACHED files inside; the others are not listed")
     }
-    if o.format == FORMAT_JSON {
+    if o.format == FORMAT_JSON && !streams {
         chunk.out.push_str("{")
         if job.named {
             chunk.out.push_str("\"file\":")
@@ -221,9 +233,9 @@ pub fn run_attachments(move data: Vec<u8>, input: Input, o: Options, password: O
         let head = std.num.min(made.data.len(), 65_536)
         let invoice = if std.bytes.find(made.data, 0, head, "CrossIndustryInvoice") < head { read_invoice(made.data, mut why) } else { Option<Invoice>.None }
         if o.format == FORMAT_JSON {
-            chunk.out.push_str(if i > 0 { ",{\"name\":" } else { "{\"name\":" })
+            chunk.out.push_str(if i > 0 && !streams { ",{\"name\":" } else { "{\"name\":" })
             json_text(mut chunk.out, f.name)
-            for (key, value) in [("type", f.kind.clone()), ("relation", f.relation.clone()), ("description", f.about.clone()), ("invoice", if invoice is .Some(v) { v.profile.name() } else { "" }), ("path", path.clone())] {
+            for (key, value) in [("type", f.kind.clone()), ("relation", f.relation.clone()), ("description", f.about.clone()), ("file_name", f.safe.clone()), ("invoice", if invoice is .Some(v) { v.profile.name() } else { "" }), ("path", path.clone())] {
                 chunk.out.push_str(",\"$key\":")
                 if value.len() > 0 {
                     json_text(mut chunk.out, value)
@@ -232,6 +244,18 @@ pub fn run_attachments(move data: Vec<u8>, input: Input, o: Options, password: O
                 }
             }
             chunk.out.push_str(",\"page\":${if f.page > 0 { "${f.page}" } else { "null" }},\"bytes\":${made.data.len()},\"whole\":${!bad}}")
+            if streams {
+                chunk.out.push_str("\n")
+                let from: u64 = 0
+                while from < made.data.len() {
+                    let to = std.num.min(from + FILE_PIECE, made.data.len())
+                    chunk.out.push_bytes(made.data.view_of()[from..to])
+                    from = to
+                    if !emit(std.mem.replace(mut chunk, Chunk.new())) {
+                        return FileResult { status, produced: true }
+                    }
+                }
+            }
         } else {
             if job.named {
                 chunk.out.push_str("${job.name}\t")
@@ -239,7 +263,9 @@ pub fn run_attachments(move data: Vec<u8>, input: Input, o: Options, password: O
             chunk.out.push_str("${if path.len() > 0 { path } else { f.safe }}\t${made.data.len()} bytes${if invoice is .Some(v) { "\tinvoice, ${v.profile.name()}" } else { "" }}${if f.page > 0 { "\tpage ${f.page}" } else { "" }}\n")
         }
     }
-    if o.format == FORMAT_JSON {
+    if streams {
+        // all has been said
+    } else if o.format == FORMAT_JSON {
         chunk.out.push_str("]}\n")
     } else if list.len() == 0 {
         message_line(mut chunk.err, job, "note", "", "no files inside")
@@ -263,4 +289,7 @@ test "names of files that come out of a PDF" {
     assert outside_name("", "", mut taken) == "file" && outside_name("..", "", mut taken) == "file-2"
     assert outside_name("Año 1.\u{202e}fdp", "a", mut taken) == "a-A_o_1._fdp"
     assert outside_name("a\nb.csv", "", mut taken) == "a_b.csv"
+    assert outside_name("-rf", "", mut taken) == "rf" && outside_name("--force.txt", "", mut taken) == "force.txt"
+    assert outside_name("\u{65e5}\u{672c}.pdf", "", mut taken) == "file.pdf" && outside_name("\u{e9}\u{65e5}.tar.gz", "", mut taken) == "file.tar.gz"
+    assert outside_name("\u{65e5}a.pdf", "", mut taken) == "a.pdf" && outside_name("\u{65e5}", "", mut taken) == "file-3"
 }
