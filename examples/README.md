@@ -2,18 +2,18 @@
 
 Ten documents made with pdfblood 0.8.1, each with the HTML and CSS that it was made from, and its command, size and time in `about.json`. The PDFs, and a picture of each page, are on [pdfblood.com/examples](https://pdfblood.com/examples/); run the command in the folder of a document to make its PDF yourself. All names, firms, places and figures are invented, except in the magazine, which tells of a real river. Every command ends with status 0. Two of them say something: `tables --csv`, that figures with a comma stand in quotes, and `redact`, what a person has to look at.
 
-| Document | Pages | Size | Time |
-|---|---|---|---|
-| [Annual report](annual-report) | 12 | 400 KB | 37 ms |
-| [Electronic invoice in two languages](invoice) | 2 | 38 KB | 9 ms |
-| [Catalogue of enamelware](catalogue) | 8 | 101 KB | 13 ms |
-| [Magazine feature](magazine) | 5 | 1.1 MB | 36 ms |
-| [Certificate](certificate) | 1 | 596 KB | 38 ms |
-| [Boarding pass to fold](boarding-pass) | 1 | 21 KB | 6 ms |
-| [CV of a sound recordist, in Spanish](cv) | 2 | 32 KB | 8 ms |
-| [Data sheet of a wind sensor](data-sheet) | 4 | 54 KB | 11 ms |
-| [Quarterly statement, read back](quarterly-statement) | 1 | 26 KB | 8 ms |
-| [Letter, and the same letter redacted](letter) | 1 | 13 KB | 5 ms |
+| Document | PDF | Pages | Size | Time |
+|---|---|---|---|---|
+| [Annual report](annual-report) | [report.pdf](https://pdfblood.com/examples/annual-report/report.pdf) | 12 | 400 KB | 37 ms |
+| [Electronic invoice in two languages](invoice) | [invoice.pdf](https://pdfblood.com/examples/invoice/invoice.pdf) | 2 | 38 KB | 9 ms |
+| [Catalogue of enamelware](catalogue) | [catalogue.pdf](https://pdfblood.com/examples/catalogue/catalogue.pdf) | 8 | 101 KB | 13 ms |
+| [Magazine feature](magazine) | [magazine.pdf](https://pdfblood.com/examples/magazine/magazine.pdf) | 5 | 1.1 MB | 36 ms |
+| [Certificate](certificate) | [certificate.pdf](https://pdfblood.com/examples/certificate/certificate.pdf) | 1 | 596 KB | 38 ms |
+| [Boarding pass to fold](boarding-pass) | [boarding-pass.pdf](https://pdfblood.com/examples/boarding-pass/boarding-pass.pdf) | 1 | 21 KB | 6 ms |
+| [CV of a sound recordist, in Spanish](cv) | [cv.pdf](https://pdfblood.com/examples/cv/cv.pdf) | 2 | 32 KB | 8 ms |
+| [Data sheet of a wind sensor](data-sheet) | [data-sheet.pdf](https://pdfblood.com/examples/data-sheet/data-sheet.pdf) | 4 | 54 KB | 11 ms |
+| [Quarterly statement, read back](quarterly-statement) | [statement.pdf](https://pdfblood.com/examples/quarterly-statement/statement.pdf) | 1 | 26 KB | 8 ms |
+| [Letter, and the same letter redacted](letter) | [letter.pdf](https://pdfblood.com/examples/letter/letter.pdf), [letter-redacted.pdf](https://pdfblood.com/examples/letter/letter-redacted.pdf) | 1 | 13 KB | 5 ms |
 
 Times are the median of nine runs, with the start of the program, on a desktop computer with Linux, an AMD Ryzen 7 9800X3D, on 2 January 2027.
 
