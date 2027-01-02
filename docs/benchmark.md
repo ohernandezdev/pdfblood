@@ -100,12 +100,12 @@ Time and peak memory for one PDF, with a new process each time and its start inc
 
 | | pdfblood | Chromium | WeasyPrint |
 |---|---|---|---|
-| The invoice of the README, 1 page | **7 ms**, 10 MB | 68 ms, 246 MB | 280 ms, 58 MB |
-| Report with headings, tables and lists, 21 pages | **15 ms**, 15 MB | 133 ms, 291 MB | 713 ms, 81 MB |
-| Text, 200 pages | **56 ms**, 34 MB | 397 ms, 307 MB | 3.3 s, 124 MB |
-| Ledger of 9,000 rows, 265 pages | **160 ms**, 32 MB | 3.3 s, 1,979 MB | 18.2 s, 965 MB |
+| The invoice of the README, 1 page | **5 ms**, 10 MB | 62 ms, 218 MB | 280 ms, 58 MB |
+| Report with headings, tables and lists, 21 pages | **13 ms**, 16 MB | 131 ms, 244 MB | 713 ms, 81 MB |
+| Text, 200 pages | **54 ms**, 34 MB | 394 ms, 287 MB | 3.3 s, 124 MB |
+| Ledger of 9,000 rows, 265 pages | **155 ms**, 33 MB | 3.4 s, 1,979 MB | 18.2 s, 965 MB |
 
-pdfblood at `77fb2a79` and the headless shell of Chromium 153.0.8010.12 were measured on 1 January 2027 with `benchmark/html.py` on an AMD Ryzen 7 9800X3D, WeasyPrint 70.0 on 29 December on the same
+The headless shell of Chromium 153.0.8010.12 and pdfblood, a build with the same sources for HTML as 0.8.1, were measured on 2 January 2027 with `benchmark/html.py` on an AMD Ryzen 7 9800X3D, WeasyPrint 70.0 on 29 December on the same
 computer. Medians of 9 rounds, for WeasyPrint of 3 to 24. WeasyPrint takes another font there and makes 235 pages of the text. A browser or a Python program that is
 kept running does not start each time: [with an open browser](node.md) the difference is smaller.
 
@@ -191,7 +191,7 @@ Editing and pictures, on the same files:
   `extract_image`. They do not write the same number of files. pdfblood writes each picture once, with its mask in it;
   PyMuPDF each object once, without its mask; pdfimages a picture again each time it is drawn, and masks by themselves.
 - **Memory**: the most that any of the files needed, all processes of the tool added up. pdfblood has two, and what both have loaded of the program itself, which they share, is counted in each.
-- **On disk**: the pdfblood binary, at the version of the row (0.8.0 has 12.7 MB); for the Python tools all that `pip install` brings, without Python itself. For
+- **On disk**: the pdfblood binary, at the version of the row (0.8.0 has 12.7 MB, 0.8.1 has 12.9); for the Python tools all that `pip install` brings, without Python itself. For
   opendataloader Java comes on top.
 - **Settings**: defaults, one file at a time. OCR is off in PyMuPDF4LLM and picture output in opendataloader, which makes
   both faster. qpdf runs without options

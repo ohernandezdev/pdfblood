@@ -310,7 +310,7 @@ def animation() -> str:
     return (
         "Red ink drips from the page in the pdfblood logo. A PDF invoice turns into Markdown with its table intact. "
         f"In the benchmark, pdfblood markdown reads {ours['pages']} pages in {seconds(ours['seconds'])}. "
-        "pdfblood from-html prints the same invoice from HTML in 7 ms, compared with 68 ms for Chromium. "
+        "pdfblood from-html prints the same invoice from HTML in 5 ms, compared with 62 ms for Chromium. "
         f"One {number(program_size())} MB program. No Python, no Java, no browser."
     )
 

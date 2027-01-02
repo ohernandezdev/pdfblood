@@ -1,4 +1,4 @@
-![Red ink drips from the page in the pdfblood logo. A PDF invoice turns into Markdown with its table intact. In the benchmark, pdfblood markdown reads 364 pages in 0.21 s. pdfblood from-html prints the same invoice from HTML in 7 ms, compared with 68 ms for Chromium. One 13 MB program. No Python, no Java, no browser.](https://raw.githubusercontent.com/ohernandezdev/pdfblood/main/docs/demo.gif)
+![Red ink drips from the page in the pdfblood logo. A PDF invoice turns into Markdown with its table intact. In the benchmark, pdfblood markdown reads 364 pages in 0.21 s. pdfblood from-html prints the same invoice from HTML in 5 ms, compared with 62 ms for Chromium. One 13 MB program. No Python, no Java, no browser.](https://raw.githubusercontent.com/ohernandezdev/pdfblood/main/docs/demo.gif)
 
 # pdfblood
 
@@ -210,8 +210,8 @@ Page 1 of 1
 ```
 
 - **CSS for print:** `@page` with page numbers, table heads that come again on each page, flex, grid, columns, your own fonts, SVG, PNG, JPEG, WebP.
-- **Quick, start included:** that invoice in 7 ms (Chromium 68, WeasyPrint 280). A ledger of 9,000 rows, 265 pages, in 0.16 s and 32 MB of memory
-  (Chromium 3.3 s and 2.0 GB, WeasyPrint 18 s and 965 MB). [How it was measured](docs/benchmark.md)
+- **Quick, start included:** that invoice in 5 ms (Chromium 62, WeasyPrint 280). A ledger of 9,000 rows, 265 pages, in 0.16 s and 33 MB of memory
+  (Chromium 3.4 s and 2.0 GB, WeasyPrint 18 s and 965 MB). [How it was measured](docs/benchmark.md)
 - **Modern CSS:** of twenty documents with gradients, shadows, filters and icons as masks, 19 print without a visible difference from Chromium. [How we looked](docs/benchmark.md#new-files)
 - **For screen readers:** `--pdf-ua` writes headings, lists, tables and the words of pictures into the file, and passes veraPDF's check for PDF/UA-1. A page that
   lacks a title, a language or an `alt` is refused, and told what is missing. We have not tried it with a screen reader.
