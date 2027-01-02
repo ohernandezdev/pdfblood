@@ -94,6 +94,7 @@ pdfblood inspect  FILE... [--pages SPEC] [--json|--jsonl] [--look]
 pdfblood info     FILE... [--jsonl]
 pdfblood images   FILE... -o DIR [--pages SPEC] [--min-size N|WxH] [--force] [--json|--jsonl]
 pdfblood attachments FILE... [-o DIR] [--force] [--json]
+pdfblood attachments FILE -o - --json
 pdfblood pii      FILE... [--profile hipaa|court|all] [--types LIST] [--text WORDS]... [--text-file FILE] [--no-heading] [--sure LEVEL] [--strict] [--show] [--pages SPEC] [--json|--jsonl]
 pdfblood form     FILE [--json]
 pdfblood form     FILE [--set NAME=VALUE]... [--fill DATA.json] [--font FILE.ttf] [--flatten] -o OUT [--force] [--json]
@@ -102,12 +103,12 @@ pdfblood merge    FILE [--pages SPEC] FILE [--pages SPEC]... -o OUT [--force] [-
 pdfblood split    FILE -o DIR [--every N|--ranges SPEC|--bookmarks] [--pages SPEC] [--force] [--json]
 pdfblood rotate   FILE --by 90|180|270 [--pages SPEC] -o OUT [--force] [--json]
 pdfblood pages    FILE --keep SPEC|--drop SPEC -o OUT [--force] [--json]
-pdfblood compress FILE... -o OUT|DIR [--for screen|print|archive] [--max-size SIZE] [--dry-run] [--decrypt] [--break-signatures] [--password-file FILE] [--force] [--json]
-pdfblood encrypt  FILE... -o OUT|DIR [--password-file FILE] [--owner-password-file FILE] [--allow LIST] [--break-signatures] [--force] [--json]
-pdfblood decrypt  FILE... -o OUT|DIR [--password-file FILE] [--break-signatures] [--force] [--json]
+pdfblood compress FILE... -o OUT|DIR [--for screen|print|archive] [--max-size SIZE] [--dry-run] [--decrypt] [--break-signatures] [--password-file FILE] [--whole] [--force] [--json]
+pdfblood encrypt  FILE... -o OUT|DIR [--password-file FILE] [--owner-password-file FILE] [--allow LIST] [--break-signatures] [--whole] [--force] [--json]
+pdfblood decrypt  FILE... -o OUT|DIR [--password-file FILE] [--break-signatures] [--whole] [--force] [--json]
 pdfblood tag      FILE [--json]
 pdfblood tag      FILE... -o OUT|DIR [--alt N=TEXT]... [--answers DATA.json] [--title TEXT] [--lang LANGUAGE] [--draft FILE] [--replace] [--break-signatures] [--password-file FILE] [--force] [--json]
-pdfblood from-html FILE.html -o OUT.pdf [--paper SIZE] [--landscape] [--margin LENGTHS] [--scale N] [--header FILE] [--footer FILE] [--base DIR] [--allow DIR]... [--tagged] [--pdf-ua] [--pdf-a 2b|2u|2a|3b|3u|3a] [--invoice FILE.xml] [--attach FILE [--attach-name NAME] [--attach-type TYPE] [--attach-relation WORD]]... [--force] [--json]
+pdfblood from-html FILE.html -o OUT.pdf [--paper SIZE] [--landscape] [--margin LENGTHS] [--scale N] [--header FILE] [--footer FILE] [--base DIR] [--allow DIR]... [--tagged] [--pdf-ua] [--pdf-a 2b|2u|2a|3b|3u|3a] [--invoice FILE.xml [--draft FILE]] [--attach FILE [--attach-name NAME] [--attach-type TYPE] [--attach-relation WORD]]... [--whole] [--force] [--json]
 pdfblood completions bash|zsh|fish|powershell
 pdfblood --licenses | --version | --help
 ```
@@ -218,10 +219,12 @@ with its pages and how often. A name from the file, such as that of a font, stan
 | 1 | the output could not be written, or there is a file in its place and no `--force` |
 | 2 | wrong usage |
 | 3 | a file cannot be read |
-| 4 | not a readable PDF, or too big |
+| 4 | not a readable PDF, or too big; or something is missing and `--whole` was asked for |
 | 5 | encrypted and not opened |
 | 6 | the run finished but something is missing |
 | 7 | pdfblood itself failed on a file: a fault to report; the other files were read |
+
+`compress`, `encrypt`, `decrypt` and `from-html` take **`--whole`**: when something is damaged or missing, such as a picture of a page, nothing is written, an older file at `-o` stays, and the status is 4. Without it there is a file with the rest, and the status is 6.
 
 With several files the status is 0 if all went well, 6 if something failed but something was produced, and the first
 failure's status if nothing was.
@@ -529,10 +532,12 @@ pdfblood attachments a.pdf b.pdf -o files --json     # files/a-factur-x.xml, fil
 Lists the files inside a PDF: those that the document names, those that belong to it or to a page, and those pinned to a page as notes. With `-o` they are written into
 a directory. Nothing is opened or run.
 
-Outside, a file has the letters, figures, `-` and `.` of its own name, and `_` for everything else; folders in the name do not count, and a second file of the same name gets `-2`.
-Files that are there already are replaced only with `--force`. `--json` gives `name` (as the PDF has it), `type`, `relation`, `description`, `invoice` (the profile, when it is an electronic
+Outside, a file has the letters from A to Z, figures, `-` and `.` of its own name, and `_` for everything else; folders in the name do not count, no name begins with a dash or a dot, one of which nothing is left is `file`, and a second file of the same name gets `-2`.
+Files that are there already are replaced only with `--force`. `--json` gives `name` (as the PDF has it), `file_name` (the one outside), `type`, `relation`, `description`, `invoice` (the profile, when it is an electronic
 invoice that pdfblood reads), `path`, `page` (`null` for the whole document), `bytes` and `whole` (`false` when it is damaged, or when the PDF names it and its data is missing;
-the status is then 6). At most 100,000 files are listed; a warning says when there are more.
+the status is then 6). At most 100,000 files are listed; an error says when there are more.
+
+`-o - --json` hands the files to another program without a disk: for each one a line of JSON, as above, and right behind its line feed as many bytes as its `bytes` says.
 
 ## form
 
@@ -1561,7 +1566,7 @@ Shadows with a blur make the file larger, for they need finer pictures there.
 
 In our tests veraPDF, a free program that checks PDF/A, passed each file that pdfblood made this way. No other program of this kind was asked, and an archive or an office can have rules of its own.
 
-The command has all this, and [attachments](#attachments). The libraries for Python and Node.js have no options for it yet, and the module for browsers and Workers refuses it.
+The libraries have all this too, and [attachments](#attachments): see [Python](python.md#archives-electronic-invoices-and-files-inside-a-pdf) and [Node.js, browsers and Workers](node.md#archives-electronic-invoices-and-files-inside-a-pdf).
 
 **Files inside, and electronic invoices.** `--attach FILE` puts a file into the PDF, and can be given again. `--attach-name`, `--attach-type` (`text/csv`) and `--attach-relation` belong to the `--attach` before them. The relation says what
 the file is to the page: `data` that it shows, its `source`, an `alternative` to it, a `supplement`, or `unspecified`, the default.
@@ -1580,7 +1585,18 @@ Two things are looked at, and what is found is a warning each, before all others
 - **The XML and its profile.** What the profile asks for and the XML lacks, sums that do not add up, and tax numbers that a kind of tax asks for: some 90 of the rules that EN 16931, Factur-X and XRechnung publish, each with its name, such as `BR-CO-10`, and the line in the XML.
   **This is no full check.** The order of the elements, the lists of codes, the sums of the profile EXTENDED and further rules are not looked at, so pdfblood never calls an invoice valid; it says how many rules it looked at. A validator of the network or the office that takes the invoice has the last word.
 
-`--json` has the same under `invoice`: `profile`, `file`, `number`, `date`, `currency`, `total`, `due`, `rules` (how many were looked at), `broken` (`rule`, `text`, `line`, `count`) and `differs`.
+**`--draft FILE`** is where the PDF goes when one of these two has found something; then nothing is made at `-o`, and an older file there stays. `-` is standard output. A page without `--invoice` takes no `--draft`: what it lacks, such as a picture, is told and makes no draft.
+
+`--json` has the same under `invoice`: `profile`, `file`, `number`, `date`, `currency`, `total`, `due`, `rules` (how many were looked at), `broken` (`rule`, `text`, `line`, `count`) and `differs`. `needs_review` is `true` when there is one of them, and `look` has an entry for each, and for what may be right, with `why`, `kind`, `code`, `page`, `in` and `text` as for [tag](#tag). A draft has `"draft": true`, and `output` is its place.
+When the PDF goes to standard output, the report is a line on standard error.
+
+| `why` | What does not agree in an invoice |
+|---|---|
+| `differs` | the page does not show what the XML says |
+| `broken` | the XML breaks a rule |
+| `other` | there is more of both than is listed |
+| `unsure` | a warning: a date that can be read both ways, or nothing left to pay where the page shows no `0.00` |
+| `unchecked` | a warning: what was not looked at in this invoice, or a relation that the standard does not want |
 
 **Notes and exit status.** What a page asks for and cannot have is said on standard error, once for each thing, with the file and the line. A `note`
 is about something that only looks different, such as an unknown property. A `warning` means that something is missing from the output, such as a

@@ -5,6 +5,8 @@ namespace pdfblood
 pub struct Guard {
     /// The file being made.
     place: Destination
+    /// Where it goes instead when a person has to look at it first. Only one of the two is ever written.
+    draft: Option<Destination> = .None
     program: str
     /// The most memory that may be in use; 0 for no limit.
     room: u64
@@ -56,7 +58,7 @@ pub fn Guard.hand_over(mut g: Guard, words: Vec<std.bytes.Bytes>, input: Input) 
             if ending is .Status { code } && code != OUT_OF_TIME.to_u8() {
                 return .Some(code)
             }
-            g.place.sweep()
+            g.sweep()
             if ending is .Unheard {
                 say_failure(write_problem("the output", .BrokenPipe), g.program)
                 return .Some(exit_status(.CannotWrite))
@@ -78,13 +80,38 @@ pub fn Guard.hand_over(mut g: Guard, words: Vec<std.bytes.Bytes>, input: Input) 
     }
 }
 
-/// Begins the file, unless the program is about to end: what was begun then would stay.
-pub fn Guard.begin_file(g: Guard) -> OutputFile needs { Processes, std.sys.Fs } fails { PdfError } {
+/// The permissions that a new file does not get.
+pub fn Guard.take_mask(mut g: Guard) needs { Processes } {
+    let drafted = g.draft is .Some(d) && !d.exact
+    if g.place.exact && !drafted {
+        return
+    }
+    let mask = take_mask()
+    if !g.place.exact {
+        g.place.masked = mask
+    }
+    if g.draft is .Some(d) && !d.exact {
+        let own = d.clone()
+        own.masked = mask
+        g.draft = .Some(own)
+    }
+}
+
+/// Removes what there is of an unfinished file.
+priv fn Guard.sweep(g: Guard) needs { Processes, std.sys.Fs } {
+    g.place.sweep()
+    if g.draft is .Some(d) {
+        d.sweep()
+    }
+}
+
+/// Begins the file at one of its two places, unless the program is about to end: what was begun then would stay.
+pub fn Guard.begin_file(g: Guard, place: Destination) -> OutputFile needs { Processes, std.sys.Fs } fails { PdfError } {
     while !g.gate.compare_exchange(0, 1, .SeqCst, .SeqCst).1 {
         // the watch has closed the gate, and ends this process at once
         continue
     }
-    let made = try OutputFile.create(g.place)
+    let made = try OutputFile.create(place)
     g.gate.store(0, .SeqCst)
     match move made {
         .Ok(file) => file
@@ -97,7 +124,39 @@ priv fn Guard.stop_writing(g: Guard) needs { Processes, std.sys.Fs } {
     while !g.gate.compare_exchange(0, 2, .SeqCst, .SeqCst).1 {
         continue
     }
-    g.place.sweep()
+    g.sweep()
+}
+
+/// A file that has its name: how many bytes it has, whether it took the place of an older one, and by what a program can know it again.
+pub struct NamedFile {
+    bytes: u64 = 0
+    replaced: bool = false
+    mark: Option<FileMark> = .None
+}
+
+/// Writes the rest of a file and gives it its name.
+pub fn Guard.commit_file(_g: Guard, move file: OutputFile, mut w: PdfWriter) -> NamedFile needs { Processes, std.sys.Fs, std.sys.Stdio } fails { PdfError } {
+    let replaced: std.sync.Atomic<u8> = std.sync.Atomic.new(0u8)
+    let number: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let time: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let bytes = file.commit_with(mut w, []) { place, shown =>
+        let mark = file_mark(place.temporary) ?? FileMark { number: 0, time: 0 }
+        // to look first whether there is a file would not do: another program can put one there in between
+        let as_new = place.clone()
+        as_new.replace = false
+        let made: u8 = 1
+        let problem = as_new.publish(shown)
+        if place.replace && problem is .Some(e) && e.code == .OutputExists {
+            made = 2
+            problem = place.publish(shown)
+        }
+        replaced.store(made, .SeqCst)
+        number.store(mark.number, .SeqCst)
+        time.store(mark.time, .SeqCst)
+        problem
+    }?
+    let made = replaced.load(.SeqCst)
+    NamedFile { bytes, replaced: made == 2, mark: if made == 0 { .None } else { .Some(FileMark { number: number.load(.SeqCst), time: time.load(.SeqCst) }) } }
 }
 
 /// Watches the memory, the time, the first process and requests to end until `done` is closed.
@@ -113,7 +172,7 @@ pub fn Guard.watch(g: Guard, done: std.sync.Channel<u64>) needs { std.sys.Fs, st
             g.stop_writing()
             leave(status)
         }
-        if (g.attended || g.place.stdout) && is_unheard() {
+        if (g.attended || g.place.stdout || g.draft is .Some(d) && d.stdout) && is_unheard() {
             g.stop_writing()
             leave(if g.first is .None { 0 } else { UNHEARD })
         }

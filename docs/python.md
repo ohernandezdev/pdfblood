@@ -374,7 +374,7 @@ cannot overwrite it. When you give the PDF as bytes, both go the same way, and n
 others take `password` too, and hand it over in the environment of the program, which other programs of the same user can read as long as it runs.
 
 **No new file after an exception.** When one of these three functions raises, whatever the reason, there is nothing at the output that was not there before: also after Ctrl+C, and when you turn
-warnings into exceptions. With `overwrite=True` either the old file is there or, when the call failed after the new one had taken its place, that one, whole: after an exception from `decrypt` this can
+warnings into exceptions. With `overwrite=True` the old file stays when something is missing and your filter for warnings makes an exception of each `PartialWarning`. Else either the old file is there or, when the new one had taken its place, that one, whole: after an exception from `decrypt` this can
 be the file without its password. A file that somebody else has put there meanwhile is never removed.
 
 ## Personal data
@@ -418,7 +418,7 @@ warning missing on page None 1
 - **Texts that are found nowhere** are no failure, since one list can be for many papers. They are a warning, for each call, and `not_found` has their numbers, from 1. With a list for one paper add a line:
   `if clean["not_found"]: raise ValueError(f"not found: {clean['not_found']}")`.
 - **A result is no promise** that nothing personal is left. `notes` says more, such as on which pages there are pictures, whose text cannot be read.
-- Without an output the new file is in `data`. The exception has no bytes, no path and no text of the paper, so it can go into a log, and it comes whole out of a pool of processes.
+- Without an output the new file is in `data`. The exception has no bytes, no path and no text of the paper, so it can go into a log, with its traceback, and it comes whole out of a pool of processes.
 - The command `pdfblood redact` differs on purpose: it writes the file that needs a look at `-o`, with the status 6, unless `--draft` names another place.
 
 | Option of `redact` | |
@@ -560,7 +560,7 @@ there is no field "City"; did you mean "City 1" or "City 2" or "City 3"?; nothin
 
 - A checkbox takes `True` and `False` too, a list of several values a list. The form that `read_form` gave, with other values in it,
   is taken as well.
-- All values are accepted, or nothing is written and the exception names each that was not.
+- All values are accepted, or nothing is written and the exception names each field whose value was not. A value that was refused is not in it, as it can be something about a person; a letter that no font has is, by itself.
 - `flatten=True` makes the fields part of the page, with or without values. `font="font.ttf"` helps where the fonts of the form do not
   have a letter.
 - Scripts of the form are not run, and signed files are only appended to: [reference](reference.md#form).
@@ -592,11 +592,92 @@ invoice.pdf 1 [['Oak shelf', '129.50'], ['Brackets', '12.00']]
   `pageNumber`, `totalPages`, `title` or `date` are filled in, and each text needs a `font-size`.
 - `tagged=True` writes the structure of the page into the PDF, for screen readers. `pdf_ua=True` also keeps to PDF/UA-1, the standard that laws on
   accessibility ask for; a page that lacks what this needs, such as a `<title>`, is refused, and the exception says what.
-- PDF/A for archives, electronic invoices and files inside a PDF are not here yet. The command has them: [`pdfblood from-html --pdf-a`, `--invoice` and `--attach`](reference.md#from-html), and `pdfblood attachments`, which lists and takes out the files inside a PDF.
+- `pdf_a="3b"` makes a file for archives, `attach` puts files into it, and `invoice` the XML of an electronic invoice: [see below](#archives-electronic-invoices-and-files-inside-a-pdf).
 - Pictures, fonts and style sheets are read from the folder of the page and below it, and from the folders of `allow`. For a page given as
   bytes that folder is `base`, or the current directory: name an empty one when the page comes from somebody you do not trust.
 - Nothing comes from the network, and scripts do not run. What is missing from the PDF is a `PartialWarning`, what only looks different a
   `PdfbloodWarning`: [what is supported](reference.md#from-html).
+
+## Archives, electronic invoices and files inside a PDF
+
+**For archives.** `from_html(page, pdf_a="3b")` makes a PDF/A, which holds all that it needs to look the same later: `"2b"`, `"2u"`, `"2a"`, `"3b"`, `"3u"` or `"3a"`, as the [reference](reference.md#from-html) says. A page that has what this forbids,
+such as a character that no font has, is refused with a `PdfbloodError` whose message says what and where. Ask the archive or the office which kind it takes.
+
+**Files go in** with `attach`, a list: each is a path, or a dict such as `{"name": "items.csv", "data": b"..."}`. `type` (`"text/csv"`) is taken from the ending of the name without one, and `relation` says what the file is to the page: `"data"`, `"source"`, `"alternative"`, `"supplement"` or `"unspecified"`.
+
+**An electronic invoice** is the page for people and the same invoice as XML for programs, in one PDF, for Factur-X and ZUGFeRD, also with the XRechnung profile. The XML comes from the program that writes your invoices, in the syntax CII; pdfblood does not make it.
+`invoice` takes it as a path, as bytes, or as a string that begins with `<`:
+
+```python
+import pdfblood
+
+xml = """<?xml version="1.0" encoding="UTF-8"?>
+<rsm:CrossIndustryInvoice xmlns:rsm="urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100"
+    xmlns:ram="urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100"
+    xmlns:udt="urn:un:unece:uncefact:data:standard:UnqualifiedDataType:100">
+  <rsm:ExchangedDocumentContext><ram:GuidelineSpecifiedDocumentContextParameter>
+    <ram:ID>urn:factur-x.eu:1p0:minimum</ram:ID>
+  </ram:GuidelineSpecifiedDocumentContextParameter></rsm:ExchangedDocumentContext>
+  <rsm:ExchangedDocument><ram:ID>17</ram:ID><ram:TypeCode>380</ram:TypeCode>
+    <ram:IssueDateTime><udt:DateTimeString format="102">20270105</udt:DateTimeString></ram:IssueDateTime>
+  </rsm:ExchangedDocument>
+  <rsm:SupplyChainTradeTransaction>
+    <ram:ApplicableHeaderTradeAgreement>
+      <ram:SellerTradeParty><ram:Name>Oak and Sons</ram:Name>
+        <ram:PostalTradeAddress><ram:CountryID>FR</ram:CountryID></ram:PostalTradeAddress>
+        <ram:SpecifiedTaxRegistration><ram:ID schemeID="VA">FR11123456782</ram:ID></ram:SpecifiedTaxRegistration>
+      </ram:SellerTradeParty>
+      <ram:BuyerTradeParty><ram:Name>Ada Lovelace</ram:Name></ram:BuyerTradeParty>
+    </ram:ApplicableHeaderTradeAgreement>
+    <ram:ApplicableHeaderTradeDelivery/>
+    <ram:ApplicableHeaderTradeSettlement><ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode>
+      <ram:SpecifiedTradeSettlementHeaderMonetarySummation>
+        <ram:TaxBasisTotalAmount>120.00</ram:TaxBasisTotalAmount>
+        <ram:TaxTotalAmount currencyID="EUR">24.00</ram:TaxTotalAmount>
+        <ram:GrandTotalAmount>144.00</ram:GrandTotalAmount><ram:DuePayableAmount>144.00</ram:DuePayableAmount>
+      </ram:SpecifiedTradeSettlementHeaderMonetarySummation>
+    </ram:ApplicableHeaderTradeSettlement>
+  </rsm:SupplyChainTradeTransaction>
+</rsm:CrossIndustryInvoice>"""
+page = """<!doctype html><html lang="en"><title>Invoice 17</title><h1>Invoice 17</h1><p>5 January 2027, Oak and Sons, FR11123456782
+<table><tr><td>Oak shelf<td>120.00<tr><td>Tax<td>24.00<tr><td>To pay<td>144.00 EUR</table>"""
+
+done = pdfblood.from_html(page.encode(), "invoice-17.pdf", invoice=xml)
+found = done["invoice"]
+print(done["output"], found["profile"], found["rules"], "rules looked at,", len(found["broken"]), "broken")
+
+for file in pdfblood.attachments("invoice-17.pdf"):
+    print(file["file_name"], file["bytes"], "bytes,", file["invoice"])
+
+# somebody has changed the page, and not the XML
+try:
+    pdfblood.from_html(page.replace("144.00", "141.00").encode(), "invoice-18.pdf", invoice=xml)
+except pdfblood.NeedsReviewError as error:
+    print(str(error).split(". ")[0])
+    for one in error.look:
+        print(one["why"], "|", one["text"])
+```
+
+```text
+invoice-17.pdf MINIMUM 18 rules looked at, 0 broken
+factur-x.xml 1850 bytes, MINIMUM
+the page and the XML of the invoice do not agree in 1 place; so there is no new file
+differs | the page and the invoice do not agree: the total with tax is 144.00 in the XML, and does not stand on the page
+```
+
+- **The result is a dict** when there is an `invoice`: the PDF in `data`, or its path in `output`, and what was found beside it. `invoice` of it has the `profile`, the `number`, `date`, `currency`, `total` and `due` of the XML, how many `rules` were looked at, those that are `broken` (`rule`, `text`, `line`), and
+  in `differs` what the XML says and the page does not show.
+- **When the page and the XML do not agree, or the XML breaks a rule, the call fails** with a `NeedsReviewError`, and nothing is written; an older file at the output stays. `look` and `invoice` of the exception say what it is. Its message and its traceback have the names of the rules and no figure of the invoice, so they can go into a log. `look` and `invoice` cannot.
+  XML that is no invoice, or of an unknown profile, is a `PdfbloodError`, whose message can name an element or the profile.
+- **`draft=True` and `draft_output`** give the PDF all the same, as with [`redact`](#personal-data), for whoever looks at it: `needs_review` is then `True`, and there is a `PdfbloodWarning`, which has no figure either: `look` of the result has all. What may be right is there with the `kind` `warning`, such as a date that can be read both ways. Words in pictures and drawings are not read, for example, so a page can be right that seems to lack a total.
+- **This is no full check.** The standards have more rules, lists of codes and an order of the elements that are not looked at, and nothing that comes back says that an invoice is valid. A validator of the network or the office that takes it has the last word.
+
+**Files come out** with `attachments(source)`: each with its bytes in `data`, its `type`, `relation` and `description`, the `page` that it is pinned to (`None` for the whole document), and the profile under `invoice` when it is one. Nothing is opened or run, and nothing is written to a disk.
+
+- **`name` is what a stranger wrote**, and can be `../../.bashrc`: never make a path of it. `file_name` is a name that every system takes, made of letters, figures, `-`, `_` and `.` of it, without a folder, and another one for each file.
+- `attachments(source, "files")` writes them into that directory, under their `file_name`, and gives their `path` in the place of `data`.
+- **A small PDF can hold gigabytes**, and without a directory they are all in your memory at once. On a server name the most that they may have together: `max_memory="200M"`. Else what one PDF may unpack is the limit, some two gigabytes.
+- A file that is damaged or missing has `whole` false, and what can be read of it in `data`, or `None`; there is a `PartialWarning`.
 
 ## Errors and warnings
 
@@ -608,14 +689,14 @@ A file or a page that cannot be read raises an exception.
 | `pdfblood.PasswordError` | it is encrypted, and the password is missing or wrong |
 | `pdfblood.UsageError` | a setting, a page number, a crop box or the value of a field does not fit; it is a `ValueError` too |
 | `pdfblood.OutputExistsError` | there is a file already where the output is to go; it is a `FileExistsError` too |
-| `pdfblood.NeedsReviewError` | `redact` or `tag` made no file: something may be left in it, or is open or in doubt, and a person has to look first. `command` says which of them |
+| `pdfblood.NeedsReviewError` | `redact`, `tag` or `from_html` with an `invoice` made no file: something may be left in it, is open or in doubt, or does not agree, and a person has to look first. `command` says which of them |
 | `FileNotFoundError`, `PermissionError`, ... | as for any file |
 
 All but the last are `PdfbloodError`. What can be read of a damaged file is given, and what is missing is said with a Python
 warning, once for each file and trouble: `pdfblood.PartialWarning` when something is missing, and its parent
 `pdfblood.PdfbloodWarning` for what is good to know. `pdf.messages` lists them too.
-When you turn warnings into exceptions, a file that was being written is there all the same, but for [`compress`, `encrypt`, `decrypt`](#files-with-a-password), [`redact`](#personal-data)
-and [`tag`](#tags-for-screen-readers), where that a checker refuses the file is such a warning.
+When you turn warnings into exceptions, a file that was being written is there all the same, but for [`compress`, `encrypt`, `decrypt`](#files-with-a-password), [`redact`](#personal-data),
+`from_html` with an [`invoice`](#archives-electronic-invoices-and-files-inside-a-pdf), and [`tag`](#tags-for-screen-readers), where that a checker refuses the file is such a warning.
 
 ```python
 import warnings
@@ -683,7 +764,7 @@ WARN
 
 The package holds the pdfblood program and runs it for each file. That costs about a millisecond, and what a file does to the
 program stays there: memory, time and faults are its own, and your process gets an exception. Bytes go through a pipe. Only `merge`
-with several of them, `fill_form` with bytes, and `split` and `extract_images` without a directory use a private temporary folder,
+with several of them, `fill_form` with bytes, `from_html` with a `header`, a `footer`, or what you give as text or bytes in `attach` and `invoice`, and `split` and `extract_images` without a directory use a private temporary folder, which only your user can open and
 which is gone when they return; after SIGTERM or KILL in the middle of such a call it stays. The program is told how many bytes will come: when your process is ended while it sends them, nothing is written,
 and an older file at the output stays. Reading in several threads works, and threads do run side by side, because the work is done outside Python.
 

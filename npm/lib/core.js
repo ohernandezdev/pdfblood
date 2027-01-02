@@ -18,10 +18,10 @@ const { PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialErro
 function make (node) {
   const runs = require('./run.js')(node)
   const { open, pagesOf } = require('./document.js')(runs)
-  const { merge, rotate, selectPages, split, extractImages, compress, encrypt, decrypt, pii, redact, tag, readForm, fillForm, fromHtml, read } = require('./edit.js')(node, runs, pagesOf)
+  const { merge, rotate, selectPages, split, extractImages, attachments, compress, encrypt, decrypt, pii, redact, tag, readForm, fillForm, fromHtml, read } = require('./edit.js')(node, runs, pagesOf)
   const { findProgram, setConcurrency } = runs
   return {
-    open, read, merge, rotate, selectPages, split, extractImages, compress, encrypt, decrypt, pii, redact, tag, readForm, fillForm, fromHtml, findProgram, setConcurrency,
+    open, read, merge, rotate, selectPages, split, extractImages, attachments, compress, encrypt, decrypt, pii, redact, tag, readForm, fillForm, fromHtml, findProgram, setConcurrency,
     PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError, NeedsReviewError
   }
 }

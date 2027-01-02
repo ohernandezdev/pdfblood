@@ -41,13 +41,15 @@ class OutputExistsError(PdfbloodError, FileExistsError):
 
 
 class NeedsReviewError(PdfbloodError):
-    """`redact` or `tag` has made no file, since a person has to look first: `command` says which. `code` is `needs_review`.
+    """`redact`, `tag`, or `from_html` with an invoice has made no file, since a person has to look first: `command` says which (`"from-html"` for the last).
+    `code` is `needs_review`.
 
-    `look` says at what, on which page and where; `marks`, `notes` and `not_found` are those of the result that there is not, and for `tag` 0, what there is to
+    `look` says at what, on which page and where; `marks`, `notes` and `not_found` are those of the result that there is not, and but for `redact` 0, what there is to
     say, and empty. Of `redact` nothing of the paper is in it. Of `tag` the message has nothing of it either, but `look` can: in `name`, `suggestion` and `quotes`.
-    `input_sum` is by what the file of `tag` is known again: give it back with the answers. `draft=True` or `draft_output` give the file to whoever looks."""
+    `input_sum` is by what the file of `tag` is known again: give it back with the answers. `invoice` is what was found in
+    an invoice: the message has the names of the rules, and no figures. `draft=True` or `draft_output` give the file to whoever looks."""
 
-    def __init__(self, message: str, look: Sequence[Any] = (), marks: int = 0, notes: Sequence[str] = (), not_found: Sequence[int] = (), command: str = "redact", input_sum: Optional[str] = None) -> None:
+    def __init__(self, message: str, look: Sequence[Any] = (), marks: int = 0, notes: Sequence[str] = (), not_found: Sequence[int] = (), command: str = "redact", input_sum: Optional[str] = None, invoice: Optional[Any] = None) -> None:
         super().__init__(message, "needs_review")
         self.look = list(look)
         self.marks = marks
@@ -55,9 +57,10 @@ class NeedsReviewError(PdfbloodError):
         self.not_found = list(not_found)
         self.command = command
         self.input_sum = input_sum
+        self.invoice = invoice
 
     def __reduce__(self) -> Any:
-        return type(self), (self.message, self.look, self.marks, self.notes, self.not_found, self.command, self.input_sum)
+        return type(self), (self.message, self.look, self.marks, self.notes, self.not_found, self.command, self.input_sum, self.invoice)
 
 
 def needs_review(result: Mapping[str, Any], older: bool) -> NeedsReviewError:
@@ -82,6 +85,7 @@ def needs_review(result: Mapping[str, Any], older: bool) -> NeedsReviewError:
 MISSING = ("other", "untagged")
 QUESTIONS = ("title", "language", "picture", "drawing", "field", "note")
 UNSAID = "something is missing, and pdfblood did not say what"
+UNWRITTEN = "something is missing, so nothing was written"
 
 
 def needs_answers(result: Mapping[str, Any], older: bool) -> NeedsReviewError:
@@ -106,6 +110,27 @@ def needs_answers(result: Mapping[str, Any], older: bool) -> NeedsReviewError:
         f"{why}. `look` of this exception has the places.{there} A draft (`draft`, `draft_output`) is only for a person who looks at it, and is not to be sent",
         result["look"], 0, result["notes"], (), "tag", result["input_sum"],
     )  # fmt: skip
+
+
+def needs_mending(result: Mapping[str, Any], older: bool) -> NeedsReviewError:
+    """The same for an invoice: how much is wrong, and which rules. No word of the message is from the page or the XML."""
+    differs = len(result["invoice"]["differs"])
+    rules = list(dict.fromkeys(one["rule"] for one in result["invoice"]["broken"]))
+    said = [f"the page and the XML of the invoice do not agree in {differs} place{'' if differs == 1 else 's'}"] if differs else []
+    more = f" and {len(rules) - 8} more" if len(rules) > 8 else ""
+    said += [f"the XML breaks {len(rules)} rule{'' if len(rules) == 1 else 's'}: {', '.join(rules[:8])}{more}"] if rules else []
+    there = " The file that is at the output is an older one, and not of this call." if older else ""
+    return NeedsReviewError(
+        f"{', and '.join(said)}; so there is no new file. Mend the page or the XML. `look` of this exception has the places.{there} "
+        "A draft (`draft`, `draft_output`) is only for a person who looks at it, and is not to be sent",
+        result["look"], 0, result["notes"], (), "from-html", None, result["invoice"],
+    )  # fmt: skip
+
+
+def without_figures(one: Mapping[str, Any]) -> str:
+    """What an entry of `look` says of an invoice, without what stands in it: that is behind the first colon."""
+    text = str(one["text"])
+    return text.split(": ")[0] if one["why"] in ("differs", "broken", "unsure") else text
 
 
 def _on_pages(pages: Sequence[int]) -> str:
@@ -154,6 +179,9 @@ OUR_WORDS = {
     "pdfblood form FILE lists them": "read_form lists them",
     "(--allow DIR lets a folder in)": "(`allow` lets a folder in)",
     "opens without one. pdfblood encrypt gives it one": "opens without one. `encrypt` gives it one",
+    "'--pdf-a 3": "'pdf_a: 3",
+    "'--pdf-a'": "'pdf_a'",
+    "'--pdf-ua'": "'pdf_ua'",
     "--break-signatures goes on all the same": "break_signatures=True goes on all the same",
     "--decrypt writes it": "decrypt=True writes it",
     "--for takes": "for_ takes",
@@ -186,8 +214,8 @@ def in_our_words(text: str) -> str:
 
 
 # options of the command that have one name in here; what stands in quotes comes from a file
-OPTION = re.compile(r'"[^"]*"|(?<![^ (])--(text-file|text|area|from|strict|profile|types|sure|everywhere|under-boxes|mark|keep-last|keep-places)(?![\w-])')
-NAMES = {"text-file": "texts", "text": "texts", "area": "areas", "from": "finds", "strict": "unexplained"}
+OPTION = re.compile(r'"[^"]*"|(?<![^ (])--(text-file|text|area|from|strict|profile|types|sure|everywhere|under-boxes|mark|keep-last|keep-places|pdf-a|invoice|attach-name|attach-type|attach-relation|attach)(?![\w-])')
+NAMES = {"attach-name": "name", "attach-type": "type", "attach-relation": "relation", "text-file": "texts", "text": "texts", "area": "areas", "from": "finds", "strict": "unexplained"}
 PLACE = re.compile(r"(?<![^ ])--area (\d+):([\d.,-]+)")
 SEVERAL = re.compile(r"(page \d+ at [\d.,-]+)(?= page \d+ at )")
 
@@ -209,8 +237,15 @@ def json_of(data: Union[bytes, str]) -> Any:
     """What is not whole, or no JSON at all, is a fault of the program and never a result."""
     try:
         return json.loads(data)
-    except ValueError as cause:
-        raise PdfbloodError("what pdfblood gave is not whole") from cause
+    except ValueError:
+        # without the cause, which has all of the text
+        raise PdfbloodError("what pdfblood gave is not whole") from None
+
+
+def size_of(text: Union[int, str, None]) -> Optional[int]:
+    """`512M` as a number of bytes; None for what the command refuses, or takes for no limit."""
+    match = re.fullmatch(r"([0-9]{1,13})([kKmMgG]?)", "" if text is None else str(text))
+    return (int(match[1]) << {"": 0, "k": 10, "m": 20, "g": 30}[match[2].lower()]) or None if match else None
 
 
 def is_about_pages(message: Message) -> bool:
@@ -238,6 +273,16 @@ def error_of_all(messages: List[Message], status: int) -> PdfbloodError:
     if not errors:
         return PdfbloodError(f"pdfblood ended with status {status} and did not say why")
     return error_of(errors[0].code, "; ".join(m.text for m in errors))
+
+
+def raises_partial() -> bool:
+    """Whether the filters of the caller make an exception of a `PartialWarning`, as far as that can be known before there is one: a filter for a certain text or
+    module is passed over."""
+    filters = getattr(warnings, "_get_filters", lambda: warnings.filters)()
+    for action, text, kind, module, line in filters:
+        if text is None and module is None and line == 0 and issubclass(PartialWarning, kind):
+            return bool(action == "error")
+    return False
 
 
 def warn(message: Message, each_time: bool = False) -> None:

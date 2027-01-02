@@ -740,7 +740,18 @@ priv fn Plan.write_whole(p: Plan, o: EditOptions, mut s: Source, place: Destinat
     w.lock.forget()
     // encryption has no checksum, so this is where a change in the file shows; it takes a while, and the file it replaces stays until then
     let broken: Vec<u64> = if s.doc.is_encrypted() { broken_pages(mut s.doc, s.tree) } else { [] }
+    if o.anew.whole && (r.status == 6 || broken.len() > 0 || s.doc.limits_met() > 0 || s.c.doubtful + s.c.cut + s.c.lost + s.c.missed.len() > 0) {
+        file.abandon()
+        r.lacking(job, s, broken)
+        fail not_whole(.InvalidPdf)
+    }
     let bytes = p.commit_file(file, mut w, s.doc.data.view_of())?
+    r.lacking(job, s, broken)
+    Renewed { bytes }
+}
+
+/// Says what is missing from a whole document that was written anew, or damaged in it.
+priv fn Outcome.lacking(mut r: Outcome, job: Job, s: Source, broken: Vec<u64>) {
     if broken.len() > 0 {
         r.status = 6
         message_line(mut r.err, job, "error", "damaged_stream", "${page_words(broken.view_of())}: part of the page could not be read; it is as damaged in the output")
@@ -755,7 +766,6 @@ priv fn Plan.write_whole(p: Plan, o: EditOptions, mut s: Source, place: Destinat
         r.status = 6
         message_line(mut r.err, job, "error", "damaged_file", if n == 1 { "1 object of the file could not be read and is missing" } else { "$n objects of the file could not be read and are missing" })
     }
-    Renewed { bytes }
 }
 
 /// What a page needs to be seen, as one number: what its content says, and how many of its fonts and drawings are there. None when some of

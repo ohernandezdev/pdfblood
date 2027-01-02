@@ -140,7 +140,7 @@ def groups() -> None:
     data = simple([f"/T (married) /FT /Btn /Ff 32768 /V /2 /Kids {boxes}"])
     for value in ("No", "no", "false", "3", "true", "yes", "none", " "):
         _, err = filled("group", data, "--set", f"married={value}", status=2)
-        check(f"a group does not take {value!r}", 'takes one of "1", "2", "Off", not ' in err, True)
+        check(f"a group does not take {value!r}", 'takes one of "1", "2", "Off"' in err and "Off\", not" not in err, True)
     (WORK / "no.json").write_text('{"married": false}')
     _, err = filled("group", data, "--fill", str(WORK / "no.json"), status=2)
     check("a group does not take false", 'takes one of "1", "2", "Off"' in err, True)
@@ -370,11 +370,12 @@ def main() -> int:
 
     for name, value, words in (
         ("nmae", "x", 'there is no field "nmae"; did you mean "name"?'), ("city", "x", 'did you mean "address.city"?'), ("fixed", "x", '"fixed" is read-only'),
-        ("code", "123456", "takes at most 5 characters, not 6"), ("name", "a\nb", "takes one line"), ("size", "huge", 'takes one of "small", "large", "Off", not "huge"'),
-        ("country", "fr", 'takes one of "es", "no", not "fr"'), ("name", "Ж", 'have no "Ж" (U+0416)'),
+        ("code", "123456", "takes at most 5 characters, not 6"), ("name", "a\nb", "takes one line"), ("size", "huge", 'takes one of "small", "large", "Off"'),
+        ("country", "fr", 'takes one of "es", "no"'), ("name", "Ж", 'have no "Ж" (U+0416)'),
         ("name", "س", "letters of its script change with their neighbours")):
         r = call(str(source), "--set", f"{name}={value}", "-o", str(WORK / "never.pdf"), status=2)
         check(f"{name}={value}", (words in r.stderr, (WORK / "never.pdf").exists()), (True, False))
+        check(f"{name}={value}: the value is in no message", name in ("size", "country", "code") and value in r.stderr, False)
     r = call(str(source), "--set", "name=x", "-o", str(source), "--force", status=2)
     check("an input is never written to", "is also an input" in r.stderr, True)
     call(str(source), "--set", "name=x", "-o", str(out), status=1)

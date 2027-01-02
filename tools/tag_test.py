@@ -389,6 +389,14 @@ def questions():
         check(f"answers {bad} are refused", r.returncode == 2 and not (WORK / "bad.pdf").exists(), r)
 
 
+def unnamed_font():
+    """A font that a page names and does not have: that name is a word of the file, and what `tag` says of it can go into a log."""
+    file("no-font.pdf", prose(700)[0] + line(72, 600, "Set in a font that is not there.", font="KANARI"), info="<</Title(Fonts)>>")
+    r = run("tag", "no-font.pdf", "--json")
+    j = json.loads(r.stdout)
+    check("the name of a font that is missing is not told", b"a font is not in the page resources" in r.stderr and b"KANARI" not in r.stdout + r.stderr and any(x["why"] == "other" and "a font is not" in x["text"] for x in j["look"]), r)
+
+
 def drafts():
     """A file with a question or a doubt goes to where --draft says, one that only a checker refuses to where it was to go; and answers come beside the file."""
     picture = ("<</Type/XObject/Subtype/Image/Width 2/Height 2/BitsPerComponent 8/ColorSpace/DeviceGray>>", b"\0\x80\xc0\xff")
@@ -1212,7 +1220,7 @@ def main():
     WORK.mkdir(parents=True, exist_ok=True)
     for f in WORK.iterdir():
         f.unlink()
-    for test in (plain_text, blanks, questions, proposals, drafts, answers_for_one_file, in_order, together, beside, drawn_signs, moved_with_forms, words_of_the_maker, all_is_read, tables, links, heads_and_feet, forms, marks_there, tags_there, archives, refused, older_file_stays):
+    for test in (plain_text, blanks, questions, proposals, unnamed_font, drafts, answers_for_one_file, in_order, together, beside, drawn_signs, moved_with_forms, words_of_the_maker, all_is_read, tables, links, heads_and_feet, forms, marks_there, tags_there, archives, refused, older_file_stays):
         try:
             test()
         except Exception as e:  # noqa: BLE001

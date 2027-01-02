@@ -45,7 +45,9 @@ const files = {
   'logo.png': fs.readFileSync(path.join(root, 'tests', 'paint', 'tile.png')),
   'font.ttf': fs.readFileSync(path.join(root, 'tests', 'fonts', 'axis.ttf')),
   'page.html': fs.readFileSync(path.join(root, 'tests', 'html', 'shop-invoice.html')),
-  'locked.pdf': cases('D7-password-pdfdoc.pdf')
+  'locked.pdf': cases('D7-password-pdfdoc.pdf'),
+  'invoice.xml': cases('invoice.xml'),
+  'invoice.html': cases('invoice.html')
 }
 // a view of memory of its own each: some places look at the whole of it
 const own = Object.fromEntries(Object.entries(files).map(([name, data]) => [name, new Uint8Array(data)]))
@@ -273,8 +275,8 @@ let failed = 0
 {
   // Every command that the program has, asked of the module itself: it does what the program does, or it refuses and gives nothing. A
   // command that is new in the program is refused until the list in src/wasm.blood has it, and then it belongs into RUNS.
-  const RUNS = 'read text words tables chars markdown links inspect info images merge split rotate pages form compress pii redact tag from-html'.split(' ')
-  const OPTIONS = { merge: ['-o', '/out/b.pdf'], split: ['-o', '/out'], images: ['-o', '/out'], rotate: ['--by', '90', '-o', '/out/b.pdf'], pages: ['--keep', '1', '-o', '/out/b.pdf'], compress: ['-o', '/out/b.pdf'], redact: ['--text', 'Invoice', '-o', '/out/b.pdf'], tag: ['-o', '/out/b.pdf'], 'from-html': ['-o', '/out/b.pdf'] }
+  const RUNS = 'read text words tables chars markdown links inspect info images attachments merge split rotate pages form compress pii redact tag from-html'.split(' ')
+  const OPTIONS = { merge: ['-o', '/out/b.pdf'], split: ['-o', '/out'], images: ['-o', '/out'], attachments: ['-o', '/out'], rotate: ['--by', '90', '-o', '/out/b.pdf'], pages: ['--keep', '1', '-o', '/out/b.pdf'], compress: ['-o', '/out/b.pdf'], redact: ['--text', 'Invoice', '-o', '/out/b.pdf'], tag: ['-o', '/out/b.pdf'], 'from-html': ['-o', '/out/b.pdf'] }
   const refused = { encrypt: ['-o', '/out/b.pdf'], decrypt: ['-o', '/out/b.pdf'] }
   const script = execFileSync(process.env.PDFBLOOD_BINARY, ['completions', 'bash'], { encoding: 'utf8' })
   const commands = /words='(read [^']*)'/.exec(script)?.[1].split(' ') ?? []
@@ -312,7 +314,7 @@ let failed = 0
     return { status, out: text(whole(0xfffffffd) ?? ''), said, made: names.length }
   }
   const wrong = []
-  if (commands.length < RUNS.length + 3 || !Object.keys(refused).every((c) => commands.includes(c))) wrong.push(`the commands of the program are ${commands}`)
+  if (commands.length < RUNS.length + 2 || !Object.keys(refused).every((c) => commands.includes(c))) wrong.push(`the commands of the program are ${commands}`)
   for (const command of new Set([...commands, 'a-new-one', ''])) {
     const html = command === 'from-html'
     const got = ask([command, html ? '/in/a.html' : '/in/a.pdf', ...(OPTIONS[command] ?? refused[command] ?? [])], html ? '/in/a.html' : '/in/a.pdf', html ? '<p>x' : files['A3-invoice.pdf'])

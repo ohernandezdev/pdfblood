@@ -60,32 +60,56 @@ function whyNotTagged (result) {
   return `${said}; so there is no new file. ${ways[0]?.toUpperCase()}${ways.slice(1)}: ${reasons}`
 }
 
+/** An entry of `look` without any word of the document, for what is printed or logged by itself. @param {any} one */
+function unnamed ({ name, suggestion, quotes, ...one }) {
+  return { ...one, text: withoutFigures(one) }
+}
+
+/** What is said of an invoice, without what stands in it. @param {any} one an entry of `look` @returns {string} */
+function withoutFigures ({ why, text }) {
+  // behind the first colon stand the figures
+  return why === 'differs' || why === 'broken' || why === 'unsure' ? text.split(': ')[0] : text
+}
+
+/** Why there is no PDF with an invoice: how much is wrong, and which rules. No word of it is from the page or the XML. @param {any} result */
+function whyNotInvoiced ({ invoice: { broken, differs } }) {
+  const rules = [...new Set(broken.map((/** @type {any} */ one) => one.rule))]
+  const said = [differs.length > 0 ? `the page and the XML of the invoice do not agree in ${counted(differs.length, 'place', 'places')}` : '',
+    rules.length > 0 ? `the XML breaks ${counted(rules.length, 'rule', 'rules')}: ${rules.slice(0, 8).join(', ')}${rules.length > 8 ? ` and ${rules.length - 8} more` : ''}` : ''].filter(Boolean).join(', and ')
+  return `${said}; so there is no new file. Mend the page or the XML`
+}
+
 /** What `tag` asks, as `why` has it. */
 const MISSING = ['other', 'untagged']
 const QUESTIONS = ['title', 'language', 'picture', 'drawing', 'field', 'note']
 
 class NeedsReviewError extends PdfbloodError {
-  /** `older`: a file is at the output that this call has not made. @param {any} result @param {boolean} [older] @param {'redact' | 'tag'} [command] */
+  /** `older`: a file is at the output that this call has not made. @param {any} result @param {boolean} [older] @param {'redact' | 'tag' | 'from-html'} [command] */
   constructor (result, older = false, command = 'redact') {
-    super(`${command === 'tag' ? whyNotTagged(result) : whyNotRedacted(result)}. \`look\` of this error has the places.${
+    super(`${command === 'tag' ? whyNotTagged(result) : command === 'from-html' ? whyNotInvoiced(result) : whyNotRedacted(result)}. \`look\` of this error has the places.${
       older ? ' The file that is at `output` is an older one, and not of this call.' : ''} A draft (\`draft\`, \`draftOutput\`) is only for a person who looks at it, and is not to be sent`, 'needs_review')
-    // `tag` takes nothing out, and has no texts to miss
-    const { inputSum = null, look, marks = 0, notes, notFound = [] } = result
-    // all of it, for of an error that is sent to another thread nothing else is kept
-    Object.defineProperty(this, 'cause', { value: { code: 'needs_review', command, inputSum, look, marks, notes, notFound }, enumerable: false, configurable: true, writable: true })
+    // only `redact` takes something out, and has texts to miss
+    const { inputSum = null, invoice = null, look, marks = 0, notes, notFound = [] } = result
+    this.#told = { command, inputSum, invoice, look, marks, notes, notFound }
+    // Node.js prints this with the error, also one that nobody caught, and of an error that is sent to another thread nothing else is kept: so no word of the document is in it
+    const plain = new Map(look.map((/** @type {any} */ one) => [one.text, withoutFigures(one)]))
+    const cause = { code: 'needs_review', command, inputSum, look: look.map(unnamed), marks, notes: notes.map((/** @type {string} */ one) => plain.get(one) ?? one), notFound }
+    Object.defineProperty(this, 'cause', { value: cause, enumerable: false, configurable: true, writable: true })
   }
+
+  /** @type {any} */
+  #told
 
   /** Which function it is of. */
   get command () { return this.#told.command }
   /** By what the file of `tag` is known again. */
   get inputSum () { return this.#told.inputSum }
+  /** What was found in the invoice of `fromHtml`. */
+  get invoice () { return this.#told.invoice }
   get look () { return this.#told.look }
   get marks () { return this.#told.marks }
   get notes () { return this.#told.notes }
   get notFound () { return this.#told.notFound }
-  /** @returns {any} */
-  get #told () { return this.cause }
-
   toJSON () {
     return { name: this.name, message: this.message, .../** @type {any} */ (this.cause) }
   }
@@ -104,14 +128,14 @@ const ABOUT_PAGES = /^pages? [0-9][^:]*: /
 /** @typedef {{ kind: string, code: ErrorCode | null, text: string }} Said one line of the program */
 
 // options of the command, as they are called here; what stands in quotes comes from a file
-const OPTION = /"[^"]*"|(?<![^ (])--(crop|max-memory|max-bytes|find|pages|by|keep|drop|every|ranges|bookmarks|links|min-size|font|flatten|paper|margin|base|allow|force|for|max-size|decrypt|break-signatures|profile|types|sure|everywhere|area|under-boxes|mark|keep-last|keep-places|dry-run|draft|strict|text-file|text|from|show)(?![\w-])/g
+const OPTION = /"[^"]*"|(?<![^ (])--(crop|max-memory|max-bytes|find|pages|by|keep|drop|every|ranges|bookmarks|links|min-size|font|flatten|paper|margin|pdf-a|pdf-ua|invoice|attach-name|attach-type|attach-relation|attach|base|allow|force|for|max-size|decrypt|break-signatures|profile|types|sure|everywhere|area|under-boxes|mark|keep-last|keep-places|dry-run|draft|strict|text-file|text|from|show)(?![\w-])/g
 // an area as the command takes it
 const PLACE = /(?<![^ ])--area (\d+):([\d.,-]+)/g
 /** Those that are switched on @type {Record<string, string>} */
-const SWITCHES = { draft: 'draftOutput', force: 'overwrite: true', strict: 'unexplained', 'text-file': 'texts', text: 'texts', from: 'finds', area: 'areas', decrypt: 'decrypt: true', 'break-signatures': 'breakSignatures: true' }
+const SWITCHES = { 'attach-name': 'name', 'attach-type': 'type', 'attach-relation': 'relation', draft: 'draftOutput', force: 'overwrite: true', strict: 'unexplained', 'text-file': 'texts', text: 'texts', from: 'finds', area: 'areas', decrypt: 'decrypt: true', 'break-signatures': 'breakSignatures: true' }
 
 /** @param {string} text */
-const inOurWords = (text) => text.replace('the file with answers accepts', '`accept` has').replace('the language in the file with answers is none', '`lang` is no language').replace('--draft and -o go to two places, and these are one', 'draftOutput and output are one place, and have to be two').replace('--text, --text-file', '--text-file').replace('pdfblood form FILE lists them', 'readForm lists them').replace('--allow DIR lets', '`allow` lets')
+const inOurWords = (text) => text.replace('the file with answers accepts', '`accept` has').replace('the language in the file with answers is none', '`lang` is no language').replace('--draft and -o go to two places, and these are one', 'draftOutput and output are one place, and have to be two').replace('--text, --text-file', '--text-file').replace('pdfblood form FILE lists them', 'readForm lists them').replace('--allow DIR lets', '`allow` lets').replace("'--pdf-a 3", "'pdfA: 3").replace(/'--(pdf-u?a)'/g, (_, name) => `'${camel(name)}'`)
   .replace('add it to the list', 'add it to the texts').replace('add what has to go to the list', 'add what has to go to the texts').replace('make it anew with pii --json', 'make it anew with `pii`')
   .replace('pdfblood pii --sure low shows them, and redact --sure low removes', '`pii` with sure: \'low\' shows them, and `redact` with sure: \'low\' removes').replace('; --sure low ', '; sure: \'low\' ')
   .replace('which --json lists', 'which `covers` lists').replace('look_few in --json says', '`lookFew` says').replace('pdfblood pii --strict says what, and with --json where', '`pii` with unexplained says what and where')
@@ -166,8 +190,9 @@ function errorOfAll (said, status, signal) {
 function jsonOf (text) {
   try {
     return JSON.parse(text)
-  } catch (cause) {
-    throw new PdfbloodError('what pdfblood gave is not whole', 'internal_error', null, { cause })
+  } catch {
+    // without the cause: its message has a piece of the text
+    throw new PdfbloodError('what pdfblood gave is not whole', 'internal_error')
   }
 }
 
@@ -231,4 +256,6 @@ function takenOver (view) {
   }
 }
 
-module.exports = { UNSAID, pagesIn, takenOver, snaked, inOurWords, PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError, NeedsReviewError, parse, isAboutPages, errorOf, errorOfAll, messagesOf, jsonOf, camelled, fromJson, sizeOf, viewOf }
+const UNWRITTEN = 'something is missing, so nothing was written'
+
+module.exports = { UNSAID, UNWRITTEN, withoutFigures, pagesIn, takenOver, snaked, inOurWords, PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError, NeedsReviewError, parse, isAboutPages, errorOf, errorOfAll, messagesOf, jsonOf, camelled, fromJson, sizeOf, viewOf }

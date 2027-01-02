@@ -60,10 +60,13 @@ const NAMES = {
   selectPages: names('keep drop', FILE),
   split: names('every ranges bookmarks pages directory overwrite'),
   extractImages: names('pages minSize directory overwrite'),
+  attachments: names('directory overwrite'),
   decrypt: names('breakSignatures', FILE),
   readForm: names(''),
   fillForm: names('font flatten', FILE),
-  fromHtml: names('paper landscape margin scale header footer tagged pdfUa base allow files fonts', FILE)
+  fromHtml: names('paper landscape margin scale header footer tagged pdfUa pdfA invoice attach draft draftOutput base allow files fonts', FILE),
+  'a file of attach': ['data', 'file', 'name', 'type', 'relation'],
+  'an invoice': ['data', 'file', 'relation']
 }
 /** What people write who have the command or another library in mind. */
 const MEANT = { list: 'texts', names: 'texts', from: 'finds', force: 'overwrite', path: 'output', file: 'output', out: 'output', review: 'draft', language: 'lang', alts: 'alt', descriptions: 'alt', accepted: 'accept', input_sum: 'inputSum' }
@@ -124,6 +127,12 @@ function noticing (what, at, work, tell) {
     if (what === 'merge' && isList(args[0])) {
       // looked at only where it can be done twice
       for (const one of Array.isArray(args[0]) ? args[0] : []) if (isObject(one) && Object.hasOwn(one, 'source')) for (const name of Object.keys(one)) if (!NAMES['a source of merge']?.includes(name)) said.push(unknown('a source of merge', name, ['source', 'pages']))
+    }
+    if (what === 'fromHtml' && isObject(options)) {
+      for (const [kind, one] of [['an invoice', options.invoice], ...(Array.isArray(options.attach) ? options.attach : []).map((/** @type {any} */ file) => ['a file of attach', file])]) {
+        // bytes have their places for names
+        if (isObject(one) && (Object.hasOwn(one, 'data') || Object.hasOwn(one, 'file'))) for (const name of Object.keys(one)) if (!NAMES[kind]?.includes(name)) said.push(unknown(kind, name, NAMES[kind] ?? []))
+      }
     }
     if (said.length > 0) tell(said.map((text) => ({ partial: false, code: null, text })), [], { onWarning: options?.onWarning }, said)
     return await work(...args)

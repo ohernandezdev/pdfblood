@@ -204,6 +204,32 @@ class ImageData(_MadeImage):
     data: "Optional[bytes]"
 
 
+class _Attachment(TypedDict):
+    name: str
+    type: Optional[str]
+    relation: Optional[str]
+    description: Optional[str]
+    invoice: Optional[str]
+    page: Optional[int]
+    bytes: int
+    whole: bool
+    file_name: str
+
+
+class AttachmentData(_Attachment):
+    """A file inside a PDF. `name`, `type`, `relation` and `description` are what whoever made the PDF wrote: a name can be `../../x`, and is no place to write
+    to. `file_name` is one that is made of it for outside, without a folder, and another one for each file. `invoice` is the profile of an electronic invoice,
+    which says nothing of whether it is right. `page` is None for the whole document, and `whole` is false when the file is damaged or its data is missing."""
+
+    data: "Optional[builtins.bytes]"
+
+
+class AttachmentFile(_Attachment):
+    """The same, at `path`, in the directory that the caller named."""
+
+    path: Optional[Path]
+
+
 class BytesByKind(TypedDict):
     """`content` is that of the pages, and `other` all that is none of the rest."""
 
@@ -463,6 +489,64 @@ class TaggedDraftFile(Tagging):
     """The same, at the path that `draft_output` gave."""
 
     bytes: int
+    draft_output: Path
+
+
+class BrokenRule(TypedDict):
+    """`line` is that of the XML, or None when it is about the whole."""
+
+    rule: str
+    text: str
+    line: Optional[int]
+    count: int
+
+
+class InvoiceFindings(TypedDict):
+    """What the XML of an invoice says, and what was found in it. `rules` is how many rules were looked at, `broken` has those that it breaks, and `differs` what
+    the XML says and the page does not show. This is no full check: nothing here says that an invoice is right."""
+
+    profile: str
+    file: str
+    number: Optional[str]
+    date: Optional[str]
+    currency: Optional[str]
+    total: Optional[str]
+    due: Optional[str]
+    rules: int
+    broken: List[BrokenRule]
+    differs: List[str]
+
+
+class _Invoiced(TypedDict):
+    needs_review: bool
+    invoice: InvoiceFindings
+    look: List[Look]
+    pages: int
+    bytes: int
+    notes: List[str]
+
+
+class InvoicedData(_Invoiced):
+    """A PDF with an invoice in it, in `data`."""
+
+    data: "builtins.bytes"
+
+
+class InvoicedFile(_Invoiced):
+    """The same, at `output`."""
+
+    output: Path
+
+
+class InvoiceDraftData(_Invoiced):
+    """One whose page and XML do not agree, or whose XML breaks a rule, as `draft=True` asks for it: `needs_review` is true."""
+
+    draft: "builtins.bytes"
+
+
+class InvoiceDraftFile(_Invoiced):
+    """The same, at the path that `draft_output` gave."""
+
     draft_output: Path
 
 
