@@ -457,7 +457,7 @@ pdfblood reads the text and the Markdown of a long file with up to three threads
 - What the other commands make of a locked file is open, and they say so. Files over 1 GiB are not taken.
 - Forms: no XFA, and scripts are not run.
 - Linux (x86-64, arm64), macOS 15 or later on Apple silicon, Windows 10 or later (x86-64, tested on 10 and 11).
-- It is version 0.8.1, written in a language that is still pre-alpha.
+- It is version 0.8.2, written in a language that is still pre-alpha.
 
 Everything else is in the [reference](docs/reference.md), and what happens with damaged and hostile files in
 [robustness](docs/robustness.md).
