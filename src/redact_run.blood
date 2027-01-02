@@ -389,12 +389,45 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     if given is .Some(g) && g.digest.len() > 0 && g.digest != hex_text(std.crypto.sha256(data.view_of())) {
         fail PdfError.new(.Usage, "the list of finds is of another file; make it anew with pii --json")
     }
+    let doc = Document.empty()
+    if given is .Some(g) && g.scanned {
+        open_scanned(move data, password.clone(), pii_rules(Rules.better()), mut doc)?
+    } else {
+        open_document(move data, password.clone(), pii_rules(Rules.better()), mut doc)?
+    }
+    let first = try p.redact_opened(o, query.clone(), listed.clone(), given, mut doc, mut r)
+    if !doc.scanned_late {
+        return first?
+    }
+    // damage was found on the way and had the file scanned: what was searched before can be older than what was written. Nothing went out yet; all begins again with
+    // the file as the scan has it
+    if given is .Some(_) {
+        fail PdfError { code: .InvalidPdf, message: "the file is damaged, and the list of finds can be of another state of it than the one that is written, so nothing was written; copy the pages into a new file first, and make the list anew from that", step: .Some(Step.Try { command: "pdfblood pages FILE --keep 1-z -o copy.pdf" }) }
+    }
+    let bytes = std.mem.replace(mut doc.data, [])
+    doc = Document.empty()
+    r = RedactOutcome { out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new() }
+    open_scanned(move bytes, password, pii_rules(Rules.better()), mut doc)?
+    let second = try p.redact_opened(o, query, listed, given, mut doc, mut r)
+    if doc.scanned_late {
+        fail changed_on_the_way()
+    }
+    second?
+}
+
+@inline(never)
+priv fn changed_on_the_way() -> PdfError {
+    PdfError.new(.InvalidPdf, "the file is so damaged that it reads in another way each time, so nobody can say what is in it; nothing was written")
+}
+
+/// Redacts an open file. When it was scanned on the way (`Document.scanned_late`) nothing is written, whatever came of it.
+@inline(never)
+priv fn Plan.redact_opened(p: Plan, o: EditOptions, move query: PiiQuery, move listed: Vec<ListedText>, given: Option<GivenFindings>, mut doc: Document, mut r: RedactOutcome) needs { Processes, std.sys.Fs, std.sys.Stdio } fails { PdfError } {
+    let what = o.redact
     if given is .Some(g) && g.cut {
         r.tell("error", code_name(.LimitExceeded), "the list of finds says itself that the search was not complete; some places may be missing: a person has to look")
         r.look_at("finds", 0, "file", [], [], 0)
     }
-    let doc = Document.empty()
-    open_document(move data, password, pii_rules(Rules.better()), mut doc)?
     doc.says = true
     let work = std.num.max(doc.work_left, LEAST_WORK) * REDACT_WORK
     doc.work_left = work
@@ -415,6 +448,18 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     for a in what.areas {
         for page in ordered_pages([a.0], count)? {
             removal.areas.push(PageArea { page, box: a.1 })
+        }
+    }
+    if doc.scanned && removal.areas.len() > 0 {
+        // the areas were drawn on the file as readers show it
+        let named: Vec<u64> = []
+        for a in removal.areas {
+            if !named.contains(a.page) {
+                named.push(a.page)
+            }
+        }
+        if doc.shows_otherwise(tree, named) {
+            fail place_of_another_state("Nobody can say on which of the two the area was drawn")
         }
     }
     // a file can show one page twice, and the area was given for one of them
@@ -536,6 +581,9 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
                 finds.push(f.clone())
             }
         }
+    }
+    if doc.scanned_late {
+        return
     }
     for f in finds {
         kinds[f.kind.to_u64()] += 1
@@ -858,6 +906,9 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         r.look_at("file_name", 0, "file", [], [], 0)
     }
     r.settle()
+    if doc.scanned_late {
+        return
+    }
     if what.dry_run {
         r.redaction(o, count, marks, 0, [], outcomes, kinds, maker.covers, maker.on_paper)
         return

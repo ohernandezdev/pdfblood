@@ -247,6 +247,12 @@ def main():
     rng = random.Random(o.seed)
     pdfs = [Pdf(s.read_bytes()) for s in sources]
     bad = [f"untouched {s.name}: {a}" for s, a in zip(sources, ask(sources)) if a != "nothing"]
+    # a file that the proof has to scan on the way is none that it can speak for: other programs read something else
+    for moved in (99, 4, 6, 8, 12, 13):
+        made.scanned_file("nothing", "", moved)
+        said = ask([folder / "late.pdf"])[0]
+        if said != "nothing" if moved == 99 else not said.startswith("refused: "):
+            bad.append(f"object {moved} at a wrong place: {said}")
     work, answers = [], []
     for i in range(o.cases):
         k = rng.randrange(len(pdfs))

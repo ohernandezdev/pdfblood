@@ -211,8 +211,8 @@ priv fn tell_listed(mut err: std.bytes.Bytes, job: Job, texts: ListedFinds) {
     }
 }
 
-/// Searches an open document and says what there is.
-pub fn run_pii(mut doc: Document, tree: PageTree, pages: Vec<u64>, o: Options, job: Job, emit: (move Chunk) -> bool) -> FileResult {
+/// Searches an open document and says what there is. None, and nothing said, when damage had the file scanned on the way: then the finds are of two states of it.
+pub fn run_pii(mut doc: Document, tree: PageTree, pages: Vec<u64>, scanned: bool, o: Options, job: Job, emit: (move Chunk) -> bool) -> Option<FileResult> {
     let work = doc.work_left
     let found = find_personal(mut doc, tree, pages, o.pii)
     let texts = ListedFinds {}
@@ -226,7 +226,10 @@ pub fn run_pii(mut doc: Document, tree: PageTree, pages: Vec<u64>, o: Options, j
         }
     }
     if doc.wants_more() {
-        return FileResult { status: 0, produced: false, again: true }
+        return .Some(FileResult { status: 0, produced: false, again: true })
+    }
+    if doc.scanned_late {
+        return .None
     }
     let chunk = Chunk.new()
     doc_warnings(mut doc, job, mut chunk.err)
@@ -234,6 +237,8 @@ pub fn run_pii(mut doc: Document, tree: PageTree, pages: Vec<u64>, o: Options, j
     for e in found.unseen.errors() {
         problems.push(e.clone())
     }
+    // `redact --from` has to read the same state of the file
+    let state: str = if scanned { "\",\"scanned\":true" } else { "\"" }
     let status: u8 = if problems.len() > 0 { 6 } else { 0 }
     if o.format == FORMAT_JSON {
         say(mut chunk.out, "{")
@@ -246,7 +251,8 @@ pub fn run_pii(mut doc: Document, tree: PageTree, pages: Vec<u64>, o: Options, j
         say(mut chunk.out, profile_name(o.pii.profile))
         say(mut chunk.out, "\",\"sha256\":\"")
         say(mut chunk.out, hex_text(std.crypto.sha256(doc.data.view_of())))
-        say(mut chunk.out, if o.show { "\",\"values\":\"shown\"," } else { "\",\"values\":\"hidden\"," })
+        say(mut chunk.out, state)
+        say(mut chunk.out, if o.show { ",\"values\":\"shown\"," } else { ",\"values\":\"hidden\"," })
         push_part(mut chunk.out, found, .None, o.show)
         say(mut chunk.out, ",\"less_sure\":")
         say_number(mut chunk.out, found.unsure)
@@ -273,7 +279,8 @@ pub fn run_pii(mut doc: Document, tree: PageTree, pages: Vec<u64>, o: Options, j
                 say(mut chunk.out, profile_name(o.pii.profile))
                 say(mut chunk.out, "\",\"sha256\":\"")
                 say(mut chunk.out, hex_text(std.crypto.sha256(doc.data.view_of())))
-                say(mut chunk.out, "\",\"less_sure\":")
+                say(mut chunk.out, state)
+                say(mut chunk.out, ",\"less_sure\":")
                 say_number(mut chunk.out, found.unsure)
                 push_errors(mut chunk.out, problems)
             }
@@ -331,5 +338,5 @@ pub fn run_pii(mut doc: Document, tree: PageTree, pages: Vec<u64>, o: Options, j
     }
     chunk.last = true
     let _ = emit(move chunk)
-    FileResult { status, produced: true }
+    .Some(FileResult { status, produced: true })
 }

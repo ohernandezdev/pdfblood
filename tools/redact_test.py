@@ -3874,6 +3874,84 @@ def test_cut_by_lines():
     check("cut by lines: in a long list a short number is told and stays", r.returncode == 6 and "4417" in stays(("4417",)), (r.returncode, r.stderr[-300:]))
 
 
+def scanned_file(name, newer, moved, lock=False):
+    """Two pages with a note, a field, a bookmark and an attached file. The table leads to all of it but `moved`, whose place is wrong, so that the file is scanned
+    when that is asked for; `newer` are later versions of objects, which only a scan finds."""
+    stream = lambda text, more="": f"<<{more}/Length {len(text)}>>\nstream\n{text}\nendstream"  # noqa: E731
+    line = lambda text, y=720: f"BT /H 12 Tf 72 {y} Td ({text}) Tj ET"  # noqa: E731
+    drawn = lambda text: stream(f"BT /H 10 Tf 2 4 Td ({text}) Tj ET", "/Type/XObject/Subtype/Form/BBox[0 0 200 20]/Resources<</Font<</H 9 0 R>>>>")  # noqa: E731
+    page = lambda body, more="": f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</H 9 0 R>>/XObject<</F 8 0 R>>>>/Contents {body} 0 R{more}>>"  # noqa: E731
+    objects = {1: "<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[11 0 R]/DA(/H 10 Tf)>>/Outlines 14 0 R/Names<</EmbeddedFiles<</Names[(a.txt)16 0 R]>>>>>>", 2: "<</Type/Pages/Count 2/Kids[3 0 R 5 0 R]>>",
+               3: page(4), 4: stream(line("The first page")), 5: page(6, "/Annots[10 0 R 11 0 R]"), 6: stream(line("The second page") + " q 1 0 0 1 72 600 cm /F Do Q"), 8: drawn("a form"), 9: "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+               10: "<</Type/Annot/Subtype/FreeText/Rect[72 500 272 520]/Contents(a note)/DA(/H 10 Tf)/AP<</N 12 0 R>>>>", 11: "<</Type/Annot/Subtype/Widget/FT/Tx/T(field)/V(value)/Rect[72 400 272 420]/P 5 0 R/AP<</N 13 0 R>>>>", 12: drawn("a note"), 13: drawn("value"),
+               14: "<</Type/Outlines/First 15 0 R/Last 15 0 R/Count 1>>", 15: "<</Title(a bookmark)/Parent 14 0 R/Dest[5 0 R/Fit]>>", 16: "<</Type/Filespec/F(a.txt)/EF<</F 17 0 R>>>>", 17: stream("nothing of note", "/Type/EmbeddedFile")}
+    change = {"first page": {4: stream(line(newer))}, "second page": {6: stream(line(newer))}, "form": {8: drawn(newer)}, "note": {10: objects[10].replace("a note", newer), 12: drawn(newer)}, "look of a note": {12: drawn(newer)},
+              "field": {11: objects[11].replace("value", newer), 13: drawn(newer)}, "bookmark": {15: objects[15].replace("a bookmark", newer)}, "another page": {2: "<</Type/Pages/Count 3/Kids[3 0 R 5 0 R 20 0 R]>>", 20: page(21), 21: stream(line(newer))},
+              "attached file": {17: stream(newer, "/Type/EmbeddedFile")}, "nothing": {}, "page before": {2: "<</Type/Pages/Count 3/Kids[20 0 R 3 0 R 5 0 R]>>", 20: page(21), 21: stream(line(newer))},
+              "order": {2: "<</Type/Pages/Count 2/Kids[5 0 R 3 0 R]>>"}, "turn of a page": {3: page(4, "/Rotate 90")}, "size of a page": {3: page(4).replace("612 792", "792 612")}, "line that stands lower": {4: stream(line("The first page", 300))}}
+    out, at = b"%PDF-1.7\n", {}
+    for n, body in objects.items():
+        at[n] = len(out)
+        out += f"{n} 0 obj\n{body}\nendobj\n".encode()
+    for n, body in change[name].items():
+        out += f"{n} 0 obj\n{body}\nendobj\n".encode()
+    table = b"".join(b"%010d 00000 n \n" % (at[n] + 3 * (n == moved)) if n in at else b"0000000000 00000 f \n" for n in range(1, 22))
+    (WORK / "late.pdf").write_bytes(out + b"xref\n0 22\n0000000000 65535 f \n" + table + b"trailer\n<</Size 22/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n" % len(out))
+    return change[name]
+
+
+def test_scanned_on_the_way():
+    """Damage that is found only on the way has the file scanned, and newer objects come up: all begins again with them, and nothing is written that was not searched."""
+    mail = "karen.vexmoor@example.org"
+    for where in ("first page", "second page", "form", "note", "look of a note", "field", "bookmark", "another page", "attached file", "nothing"):
+        for moved in (8, 12, 13, 15, 17, 9):
+            if moved in scanned_file(where, mail, moved):
+                continue
+            title = f"scanned on the way: newer {where}, {moved} moved"
+            for way in (["--types", "email"], ["--profile", "all"], ["--text", mail], ["--area", "1:0,60,612,80", "--area", "2:0,60,612,80"]):
+                (WORK / "late.out.pdf").unlink(missing_ok=True)
+                r = run("redact", "late.pdf", "-o", "late.out.pdf", "--force", *way)
+                written = (WORK / "late.out.pdf").exists()
+                check(f"{title} {way[0]}: written or refused", written == (r.returncode in (0, 6)) and r.returncode in (0, 4, 6), (r.returncode, r.stderr[-300:]))
+                if written and way[0] != "--area":
+                    hunt(f"{title} {way[0]}", "late.out.pdf", [mail])
+                elif written:
+                    shown = run("text", "late.out.pdf").stdout.decode()
+                    check(f"{title} {way[0]}: nothing under the areas", "page\n" not in shown.replace("\r", "") and (mail not in shown or where not in ("first page", "second page")), shown)
+            # `pii` and `redact --from` go by one state of the file
+            found = run("pii", "late.pdf", "--types", "email", "--json")
+            (WORK / "late.json").write_bytes(found.stdout)
+            (WORK / "late.out.pdf").unlink(missing_ok=True)
+            r = run("redact", "late.pdf", "--from", "late.json", "-o", "late.out.pdf", "--force")
+            written = (WORK / "late.out.pdf").exists()
+            check(f"{title}: --from: written or refused", written == (r.returncode in (0, 6)) and r.returncode in (0, 4, 6), (r.returncode, r.stderr[-300:]))
+            if written:
+                hunt(f"{title}: --from", "late.out.pdf", [mail])
+            if where in ("first page", "second page", "form") and json.loads(found.stdout).get("scanned"):
+                check(f"{title}: pii finds it", len(json.loads(found.stdout)["findings"]) > 0 and written, found.stdout)
+    # a place that was named on the file as readers show it: where the scan brings something else there, nobody can say what was meant
+    for where, first, second in (("page before", 4, 4), ("order", 4, 4), ("another page", 4, 4), ("turn of a page", 4, 4), ("size of a page", 4, 4), ("first page", 4, 0), ("line that stands lower", 4, 0), ("second page", 0, 4), ("note", 0, 4), ("look of a note", 0, 4), ("field", 0, 4),
+                                 ("bookmark", 0, 0), ("attached file", 0, 0), ("nothing", 0, 0)):
+        scanned_file(where, mail, 8)
+        for number, status in ((1, first), (2, second)):
+            title = f"scanned on the way: newer {where}, page {number} named"
+            (WORK / "late.out.pdf").unlink(missing_ok=True)
+            r = run("redact", "late.pdf", "--area", f"{number}:0,60,612,80", "-o", "late.out.pdf")
+            check(f"{title}: an area", r.returncode == status and (WORK / "late.out.pdf").exists() == (status == 0) and (status == 0 or b"--keep 1-z" in r.stderr), (r.returncode, r.stderr))
+            if status == 0:
+                check(f"{title}: an area: gone", ["The first page", "The second page"][number - 1] not in run("text", "late.out.pdf").stdout.decode(), run("text", "late.out.pdf").stdout)
+            r = run("pii", "late.pdf", "--types", "email", "--pages", str(number), "--json")
+            check(f"{title}: pii", r.returncode == status and (b"findings" in r.stdout) == (status == 0), (r.returncode, r.stdout, r.stderr))
+    # a list that does not say of which state it is
+    scanned_file("first page", mail, 8)
+    found = json.loads(run("pii", "late.pdf", "--types", "email", "--json").stdout)
+    found.pop("scanned", None)
+    (WORK / "late.json").write_text(json.dumps(found))
+    (WORK / "late.out.pdf").unlink(missing_ok=True)
+    r = run("redact", "late.pdf", "--from", "late.json", "-o", "late.out.pdf")
+    check("scanned on the way: a list of another state is refused", r.returncode == 4 and not (WORK / "late.out.pdf").exists() and b"--keep 1-z" in r.stderr, (r.returncode, r.stderr))
+
+
 def test_far_places():
     """Letters, pictures and areas that stand or reach immensely far out: every sum and every walk ends, what was asked goes, and what could not be searched is told."""
     line = lines_of([(72, 700, f"Patient {A[0]} was seen, {A[1]} today.")])

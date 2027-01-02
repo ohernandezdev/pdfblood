@@ -144,6 +144,11 @@ pub struct Document {
     /// Its text is for Markdown, which says what is bold and italic.
     faces: bool = false
     scanned: bool = false
+    /// It was scanned after it had been opened: what was read before, such as the list of the pages, can be older than what is read now.
+    scanned_late: bool = false
+    /// Where its table had the objects before that, and the number of its catalog.
+    table: Vec<XEntry> = []
+    table_root: u32 = 0
     /// Cross-reference data that was read, but that other programs may not take: nothing can be built on it.
     odd_sections: bool = false
     warned_scan: bool = false
@@ -503,9 +508,8 @@ pub fn Document.load(mut doc: Document, num: u64) -> u32 {
         .None => {
             if entry.kind == ENTRY_AT && !doc.scanned && doc.rules.has(RULE_OFFSET_RECOVERY) {
                 // A wrong offset: look for the objects where they really are.
-                doc.warn_scanned()
-                doc.scan(false)
-                doc.forget_loaded()
+                doc.scan_anew()
+                doc.scanned_late = true
                 return doc.load(num)
             }
             if num < doc.state.len() {
@@ -1828,6 +1832,17 @@ pub fn Document.read_by_scanning(mut doc: Document) {
     doc.forget_loaded()
 }
 
+/// Reads an open document as a scan leaves it that damage on the way asks for: of each object the version that stands last in the file.
+pub fn Document.scan_anew(mut doc: Document) {
+    doc.warn_scanned()
+    if !doc.scanned {
+        doc.table = doc.xref.clone()
+        doc.table_root = if doc.objs.kind(doc.root) == .Ref { doc.objs.node(doc.root).a } else { 0 }
+    }
+    doc.scan(false)
+    doc.forget_loaded()
+}
+
 /// Whether the file declares encryption, whether or not it can be opened.
 pub fn Document.is_encrypted(doc: Document) -> bool {
     doc.encrypt != 0
@@ -1933,6 +1948,17 @@ pub fn open_document(move data: Vec<u8>, password: Option<Vec<u8>>, rules: Rules
     if doc.xref.len() == 0 {
         fail PdfError.new(.InvalidPdf, "not a PDF: it has no objects")
     }
+    // nothing was given out yet that could be older
+    doc.scanned_late = false
+}
+
+/// Opens a file once more after it was scanned on the way, so that all that is read of it is of one state.
+pub fn open_scanned(move data: Vec<u8>, password: Option<Vec<u8>>, rules: Rules, mut doc: Document) fails { PdfError } {
+    open_document(move data, password, rules, mut doc)?
+    if !doc.scanned {
+        doc.scan_anew()
+    }
+    doc.scanned_late = false
 }
 
 /// An empty document, to be filled by `open_document`.

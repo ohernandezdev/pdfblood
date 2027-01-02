@@ -723,13 +723,26 @@ pub enum Begun {
 
 /// Opens a file and writes what comes before its pages.
 pub fn begin_run(mut doc: Document, move data: Vec<u8>, o: Options, password: Option<Vec<u8>>, job: Job, emit: (move Chunk) -> bool) -> Begun {
+    let first = begin_with(mut doc, move data, false, o, password.clone(), job, emit)
+    match move first {
+        .Some(begun) => return begun
+        .None => {}
+    }
+    // the search for personal data had the file scanned: once more, so that all finds are of one state of it
+    let bytes = std.mem.replace(mut doc.data, [])
+    doc = Document.empty()
+    begin_with(mut doc, move bytes, true, o, password, job, emit) ?? Begun.Ended { result: refuse(job, o, changed_on_the_way(), emit) }
+}
+
+/// The same for one try, with a file that is `scanned` at once or as it says itself what it has. None when it has to be done again, and then nothing was written.
+priv fn begin_with(mut doc: Document, move data: Vec<u8>, scanned: bool, o: Options, password: Option<Vec<u8>>, job: Job, emit: (move Chunk) -> bool) -> Option<Begun> {
     let again = Begun.Ended { result: FileResult { status: 0, produced: false, again: true } }
     if job.sharing > 0 {
         doc.limits = pdfblood.limits.Limits.share(job.sharing)
     }
-    let opened = try open_document(move data, password, o.rules, mut doc)
+    let opened = if scanned { try open_scanned(move data, password, o.rules, mut doc) } else { try open_document(move data, password, o.rules, mut doc) }
     if doc.wants_more() {
-        return again
+        return .Some(again)
     }
     if opened is .Err(e) {
         if o.command == COMMAND_INFO && e.code == .Encrypted {
@@ -744,29 +757,33 @@ pub fn begin_run(mut doc: Document, move data: Vec<u8>, o: Options, password: Op
             chunk.out.push_str("\"encrypted\":true,\"page_count\":null,\"pages\":null}\n")
             chunk.last = true
             let _ = emit(move chunk)
-            return Begun.Ended { result: FileResult { status: 0, produced: true } }
+            return .Some(Begun.Ended { result: FileResult { status: 0, produced: true } })
         }
-        return Begun.Ended { result: refuse(job, o, PdfError.new(e.code, e.message), emit) }
+        return .Some(Begun.Ended { result: refuse(job, o, PdfError.new(e.code, e.message), emit) })
     }
     let tree = doc.page_tree()
     if doc.wants_more() {
-        return again
+        return .Some(again)
     }
     let count = tree.pages.len()
     if count == 0 {
         let chunk = Chunk.new()
         doc_warnings(mut doc, job, mut chunk.err)
         let _ = emit(move chunk)
-        return Begun.Ended { result: refuse(job, o, PdfError.new(.InvalidPdf, "no readable pages"), emit) }
+        return .Some(Begun.Ended { result: refuse(job, o, PdfError.new(.InvalidPdf, "no readable pages"), emit) })
     }
     let selected = try select_pages(o.pages, count)
     let pages: Vec<u64> = []
     match selected {
         .Ok(list) => pages = list.clone()
-        .Err(e) => return Begun.Ended { result: refuse(job, o, PdfError.new(e.code, e.message), emit) }
+        .Err(e) => return .Some(Begun.Ended { result: refuse(job, o, PdfError.new(e.code, e.message), emit) })
     }
     if o.command == COMMAND_PII {
-        return Begun.Ended { result: run_pii(mut doc, tree, pages, o, job, emit) }
+        if scanned && o.pages.len() > 0 && doc.shows_otherwise(tree, pages) {
+            return .Some(Begun.Ended { result: refuse(job, o, place_of_another_state("Nobody can say of which of the two the numbers in --pages are"), emit) })
+        }
+        let .Some(done) = run_pii(mut doc, tree, pages, scanned, o, job, emit) else { return .None }
+        return .Some(Begun.Ended { result: done })
     }
     let head = Chunk.new()
     doc_warnings(mut doc, job, mut head.err)
@@ -813,9 +830,9 @@ pub fn begin_run(mut doc: Document, move data: Vec<u8>, o: Options, password: Op
     }
     head.head = true
     if !emit(move head) {
-        return Begun.Ended { result: FileResult { status: 0, produced: true } }
+        return .Some(Begun.Ended { result: FileResult { status: 0, produced: true } })
     }
-    Begun.Open { run: PagesRun { tree, pages } }
+    .Some(Begun.Open { run: PagesRun { tree, pages } })
 }
 
 /// Reads the pages one after another.
