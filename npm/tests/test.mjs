@@ -676,7 +676,7 @@ test('forms', async () => {
   assert.match((await texts(flat))[0], /José \(1\)/)
   const none = path.join(folder, 'none.pdf')
   await assert.rejects(pdfblood.fillForm(form(), { name: 'x'.repeat(21), nam: 1, fixed: 'other', days: 'Sun' }, { output: none }), (error) =>
-    error instanceof UsageError && error.code === 'bad_value' && ['at most 20', 'no field "nam"', 'fixed', 'days'].every((words) => error.message.includes(words)))
+    error instanceof UsageError && error.code === 'bad_value' && ['at most 20', 'no field "nam"', 'fixed', 'days'].every((words) => error.message.includes(words)) && !/Sun|x{9}|other/.test(inspect(error)))
   assert(!fs.existsSync(none))
 })
 
@@ -1380,6 +1380,9 @@ test('tag: questions and doubts are an error, and what only a checker refuses is
   const told = []
   await pdfblood.tag(one(REFUSED), { lang: 'en', title: 'T', accept: DOUBTS, strict: true, onWarning: (m) => told.push(m) })
   assert(told.length === 1 && told[0].partial === false && /PDF\/UA/.test(told[0].text), JSON.stringify(told))
+  // the name by which a page calls a font is a word of the file
+  const nameless = Buffer.from(fs.readFileSync(one('A8-two-pages.pdf'), 'latin1').replace('/F1 3 0 R', '/F2 3 0 R'), 'latin1')
+  await assert.rejects(pdfblood.tag(nameless, { title: 'T', lang: 'en', accept: DOUBTS }), (e) => e instanceof pdfblood.NeedsReviewError && /a font is not in the page resources/.test(e.message) && !/F1/.test(inspect(e, { depth: null })))
   // what is no option, no answer or no place
   for (const [wrong, type] of [[{ language: 'en' }, TypeError], [{ alt: ['x'] }, TypeError], [{ alt: { 1: 5 } }, TypeError], [{ alt: { one: 'x' } }, UsageError], [{ alt: { 9: 'x' } }, UsageError], [{ lang: 'no such' }, UsageError], [{ accept: ['nope'] }, UsageError], [{ accept: 'order' }, TypeError],
     [{ title: 'x\ud800' }, UsageError], [{ replace: 'no' }, TypeError], [{ dryRun: true, output }, UsageError], [{ dryRun: true, draft: true }, UsageError], [{ draft: true, draftOutput: aside }, UsageError], [{ output, draftOutput: output, overwrite: true }, UsageError]]) {

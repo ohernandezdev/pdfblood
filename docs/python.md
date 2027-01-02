@@ -560,7 +560,7 @@ there is no field "City"; did you mean "City 1" or "City 2" or "City 3"?; nothin
 
 - A checkbox takes `True` and `False` too, a list of several values a list. The form that `read_form` gave, with other values in it,
   is taken as well.
-- All values are accepted, or nothing is written and the exception names each that was not.
+- All values are accepted, or nothing is written and the exception names each field whose value was not. A value that was refused is not in it, as it can be something about a person; a letter that no font has is, by itself.
 - `flatten=True` makes the fields part of the page, with or without values. `font="font.ttf"` helps where the fonts of the form do not
   have a letter.
 - Scripts of the form are not run, and signed files are only appended to: [reference](reference.md#form).

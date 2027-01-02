@@ -507,7 +507,7 @@ UsageError: there is no field "City"; did you mean "City 1" or "City 2" or "City
 ```
 
 A checkbox takes `true` and `false` too, a list of several values an array. What `readForm` gave, with other values in it, is taken as well.
-All values are accepted, or nothing is written and the error names each that was not. `flatten: true` makes the fields part of the page, and
+All values are accepted, or nothing is written and the error names each field whose value was not. A value that was refused is not in it, as it can be something about a person; a letter that no font has is, by itself. `flatten: true` makes the fields part of the page, and
 `font: 'font.ttf'`, or its bytes, helps where the fonts of the form do not have a letter. Values never stand among the arguments of a process.
 
 ## HTML to PDF
