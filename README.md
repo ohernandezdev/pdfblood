@@ -218,6 +218,7 @@ Page 1 of 1
 - **For archives:** `--pdf-a 3b` makes a PDF/A, the kind of PDF that many archives and public offices ask for. In our tests veraPDF passed every one. A page that cannot be one is refused, and told why.
 - **Electronic invoices:** `--invoice invoice.xml` puts your invoice as XML into the PDF, for Factur-X and ZUGFeRD, also with the XRechnung profile: people read the page, programs the XML. It says when the number, the date, the tax or a total
   of the two do not agree. Your invoicing program makes the XML. pdfblood looks at some 90 of the rules for such invoices and never calls an invoice valid: let a validator have the last word. [How it works](docs/reference.md#from-html)
+- **From your code too:** PDF/A, files inside a PDF and electronic invoices, [in Python](docs/python.md#archives-electronic-invoices-and-files-inside-a-pdf) and [in Node.js, browsers and Workers](docs/node.md#archives-electronic-invoices-and-files-inside-a-pdf).
 - **What it cannot do is said**, with exit status 6 when something is missing from the PDF.
 
 What it does not do: scripts in the page do not run, so render React or a chart to HTML first. Rows of tables and headings are kept whole, where browsers cut them; CSS changes
@@ -310,7 +311,22 @@ print(len(table), "rows, the first company is", table[1][3])
 37 rows, the first company is Maxim Integrated Product
 ```
 
-`merge`, `split`, `fill_form`, `extract_images`, `compress`, `encrypt`, `decrypt`, `pii`, `redact` and `from_html` are there too: [Python](docs/python.md).
+A PDF/A for the archive, with the figures as a file inside it, and out again:
+
+```python
+import pdfblood
+
+page = b"<!doctype html><html lang=en><title>Orders</title><h1>Orders of May</h1><p>Two shelves, 120.00"
+pdfblood.from_html(page, "orders.pdf", pdf_a="3b", attach=[{"name": "orders.csv", "data": b"item,amount\nshelf,120.00\n"}])
+for file in pdfblood.attachments("orders.pdf"):
+    print(file["file_name"], file["type"], file["data"])
+```
+
+```text
+orders.csv text/csv b'item,amount\nshelf,120.00\n'
+```
+
+`merge`, `split`, `fill_form`, `extract_images`, `compress`, `encrypt`, `decrypt`, `tag`, `pii` and `redact` are there too, and [electronic invoices](docs/python.md#archives-electronic-invoices-and-files-inside-a-pdf): [Python](docs/python.md).
 
 **From TypeScript and JavaScript**, after `npm install pdfblood`: Node.js, Bun and Deno
 
@@ -329,7 +345,21 @@ console.log(pdf.pageCount, 'pages,', words, 'words')
 16 pages, 7240 words
 ```
 
-With types, and `merge`, `fillForm`, `compress`, `encrypt`, `redact`, `fromHtml` and the rest: [Node.js](docs/node.md). In browsers and Cloudflare Workers the same import runs as WebAssembly, 4.5 MB with
+The same PDF/A with a file inside:
+
+```ts
+import { attachments, fromHtml } from 'pdfblood'
+
+const page = '<!doctype html><html lang=en><title>Orders</title><h1>Orders of May</h1><p>Two shelves, 120.00'
+await fromHtml(page, { pdfA: '3b', attach: [{ name: 'orders.csv', data: 'item,amount\nshelf,120.00\n' }], output: 'orders.pdf' })
+for (const file of await attachments('orders.pdf')) console.log(file.fileName, file.type, file.bytes, 'bytes')
+```
+
+```text
+orders.csv text/csv 25 bytes
+```
+
+With types, and `merge`, `fillForm`, `compress`, `encrypt`, `redact`, `tag`, [electronic invoices](docs/node.md#archives-electronic-invoices-and-files-inside-a-pdf) and the rest: [Node.js](docs/node.md). In browsers and Cloudflare Workers the same import runs as WebAssembly, 4.5 MB with
 gzip, bytes in and bytes out: [how](docs/node.md#in-browsers-and-on-the-edge). `encrypt` and `decrypt` do not run there.
 
 The files of all examples are public: `python3 benchmark/files.py` downloads them, and a test compares every output on this
@@ -450,8 +480,7 @@ pdfblood reads the text and the Markdown of a long file with up to three threads
 
 - No OCR: it names the pages that need it.
 - It does not change the text or the pictures on a page, but for `redact`, which takes them out.
-- `attachments`, PDF/A and electronic invoices are in the command only: the libraries for Python and Node.js do not have them yet.
-- HTML to PDF: no scripts, no pages from the web, no filters; see [above](#html-to-pdf).
+- HTML to PDF: no scripts and no pages from the web; see [above](#html-to-pdf).
 - In browsers and Workers it works in your thread. 100 MB of memory hold files of some 14 MB, and the first request of a Worker takes longer than the 10 ms of the free plan.
 - `compress` keeps the pixels that print needs, so many scans of text get hardly smaller. `encrypt` hides what is in a file, and does not show whether somebody changed it. The cryptography has had no audit.
 - What the other commands make of a locked file is open, and they say so. Files over 1 GiB are not taken.

@@ -701,6 +701,18 @@ such as a character that no font has, is refused with a `PdfbloodError` whose me
 
 **Files go in** with `attach`, a list: `{ file: 'items.csv' }`, or `{ name: 'items.csv', data }` with text or bytes. `type` (`'text/csv'`) is taken from the ending of the name without one, and `relation` says what the file is to the page: `'data'`, `'source'`, `'alternative'`, `'supplement'` or `'unspecified'`.
 
+```ts
+import { attachments, fromHtml } from 'pdfblood'
+
+const page = '<!doctype html><html lang=en><title>Orders</title><h1>Orders of May</h1><p>Two shelves, 120.00'
+await fromHtml(page, { pdfA: '3b', attach: [{ name: 'orders.csv', data: 'item,amount\nshelf,120.00\n' }], output: 'orders.pdf' })
+for (const file of await attachments('orders.pdf')) console.log(file.fileName, file.type, file.bytes, 'bytes')
+```
+
+```text
+orders.csv text/csv 25 bytes
+```
+
 **An electronic invoice** is the page for people and the same invoice as XML for programs, in one PDF, for Factur-X and ZUGFeRD, also with the XRechnung profile. The XML comes from the program that writes your invoices, in the syntax CII; pdfblood does not make it.
 `invoice` takes it as a string, as bytes or as `{ file: 'invoice.xml' }`:
 
