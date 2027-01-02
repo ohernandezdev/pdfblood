@@ -776,6 +776,29 @@ test('attachments: the names are those of a stranger, and no path is made of the
   assert(unlocked.length === 1 && !unlocked[0].partial && /can be opened by everybody/.test(unlocked[0].text))
 })
 
+test('a file that takes more memory than it may is an error, and never an empty or a shorter result', async () => {
+  const told = []
+  const few = { maxMemory: '64M', onWarning: (m) => told.push(m) }
+  const fails = async (work, name) => await assert.rejects(work, (e) => e instanceof PdfbloodError && e.code === 'limit_exceeded' && /maxMemory allows more/.test(e.message), name)
+  for (const sizes of [[56], [1, 70, 1], [33, 33]]) {
+    const pdf = await pdfblood.fromHtml('<h1>x', { attach: sizes.map((n, i) => ({ name: `${i}`, data: Buffer.alloc(n << 20) })) })
+    await fails(pdfblood.attachments(pdf, few), sizes.join())
+    if (sizes[1] === 70) await fails(pdfblood.attachments(pdf, { ...few, directory: path.join(folder, 'files') }), 'in a directory')
+    assert.deepEqual((await pdfblood.attachments(pdf)).map((f) => f.bytes), sizes.map((n) => n << 20))
+  }
+  // a small page, and one that holds far more: what is known of the first is not the answer
+  const stream = (about, data) => { const z = zlib.deflateSync(data); return Buffer.concat([Buffer.from(`<<${about}/Filter/FlateDecode/Length ${z.length}>>stream\n`), z, Buffer.from('\nendstream')]) }
+  const page = (n) => `<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Resources<</Font<</F 3 0 R>>/XObject<</I 6 0 R>>>>/Contents ${n} 0 R>>`
+  const objects = ['<</Type/Catalog/Pages 2 0 R>>', '<</Type/Pages/Kids[7 0 R 8 0 R]/Count 2>>', '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>', stream('', 'BT /F 9 Tf 9 9 Td (small) Tj ET'),
+    stream('', `q 99 0 0 99 0 0 cm /I Do Q BT /F 1 Tf ${'1 0 0 1 9 9 Tm (word) Tj '.repeat(400_000)} ET`), stream('/Type/XObject/Subtype/Image/Width 5000/Height 5000/BitsPerComponent 8/ColorSpace/DeviceRGB', Buffer.alloc(75_000_000)), page(4), page(5)]
+  const large = Buffer.concat([Buffer.from('%PDF-1.7\n'), ...objects.flatMap((o, i) => [Buffer.from(`${i + 1} 0 obj\n`), Buffer.from(o), Buffer.from('\nendobj\n')]), Buffer.from('trailer\n<</Size 9/Root 1 0 R>>\n%%EOF\n')])
+  await fails(pdfblood.extractImages(large, few), 'images')
+  const pdf = await open(large, few)
+  for (const [name, work] of Object.entries({ info: () => pdf.info(), inspect: () => pdf.inspect(), markdown: () => pdf.extractMarkdown(), text: () => pdf.page(2).extractText() })) await fails(work(), name)
+  await pdf.close()
+  assert(!told.some((m) => m.partial), inspect(told))
+})
+
 test('from HTML with an invoice: what does not agree is an error, and nothing is called valid', async () => {
   const xml = path.join(folder, 'invoice.xml')
   const html = path.join(folder, 'invoice.html')

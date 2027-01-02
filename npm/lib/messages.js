@@ -186,6 +186,13 @@ function errorOfAll (said, status, signal) {
   return new PdfbloodError(`pdfblood ended with ${signal ? `signal ${signal}` : `status ${status}`} and did not say why`)
 }
 
+/** The error for a file that was not read to its end since it takes more memory than it may: what came before is no result, however whole it looks. None when it was
+ * read, whatever else is missing. @param {Said[]} said */
+function cutOff (said) {
+  const why = said.find((m) => m.kind === 'error' && m.code === 'limit_exceeded' && m.text.startsWith('reading this file takes more than '))
+  return why === undefined ? null : errorOf('limit_exceeded', why.text)
+}
+
 /** What is not whole, or no JSON at all, is a fault of the program and never a result. @param {string} text @returns {any} */
 function jsonOf (text) {
   try {
@@ -258,4 +265,4 @@ function takenOver (view) {
 
 const UNWRITTEN = 'something is missing, so nothing was written'
 
-module.exports = { UNSAID, UNWRITTEN, withoutFigures, pagesIn, takenOver, snaked, inOurWords, PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError, NeedsReviewError, parse, isAboutPages, errorOf, errorOfAll, messagesOf, jsonOf, camelled, fromJson, sizeOf, viewOf }
+module.exports = { UNSAID, UNWRITTEN, withoutFigures, pagesIn, takenOver, snaked, inOurWords, PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError, NeedsReviewError, parse, isAboutPages, errorOf, errorOfAll, cutOff, messagesOf, jsonOf, camelled, fromJson, sizeOf, viewOf }

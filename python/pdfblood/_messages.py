@@ -6,7 +6,7 @@ import json
 import re
 import sys
 import warnings
-from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Type, Union
+from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Type, Union
 
 
 class PdfbloodError(Exception):
@@ -233,6 +233,15 @@ def parse(errors: bytes, status: int, lost: str = "error") -> List[Message]:
     return found
 
 
+def cut_off(messages: Iterable[Message]) -> Optional[PdfbloodError]:
+    """The exception for a file that was not read to its end since it takes more memory than it may: what came before is no result, however whole it looks.
+    None when it was read, whatever else is missing."""
+    for m in messages:
+        if m.kind == "error" and m.code == "limit_exceeded" and m.text.startswith("reading this file takes more than "):
+            return error_of(m.code, m.text)
+    return None
+
+
 def json_of(data: Union[bytes, str]) -> Any:
     """What is not whole, or no JSON at all, is a fault of the program and never a result."""
     try:
@@ -257,6 +266,8 @@ def error_of(code: str, text: str, page: Optional[int] = None) -> PdfbloodError:
         for words, better in PASSWORD_WORDS.items():
             text = text.replace(words, better)
         return PasswordError(text, code, page)
+    # what stands in the JSON has the words of the command still
+    text = in_our_words(text)
     if code == "output_exists":
         return OutputExistsError(text.replace("--force replaces it", "overwrite=True replaces it"), code, page)
     if code in ("usage", "bad_page_range", "bad_crop", "bad_value"):

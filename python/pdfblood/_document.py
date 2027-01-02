@@ -14,7 +14,7 @@ from collections import OrderedDict, deque
 from itertools import chain
 from typing import IO, Any, Deque, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple, Union, cast, overload
 
-from ._messages import Message, PasswordError, PdfbloodError, UsageError, error_of, is_about_pages, json_of, parse, warn
+from ._messages import Message, PasswordError, PdfbloodError, UsageError, cut_off, error_of, is_about_pages, json_of, parse, warn
 from ._program import Running
 from ._types import Char, Info, Inspection, Link, Links, PageInspection, Table, TableSettings, Word
 
@@ -159,6 +159,9 @@ class _File:
         # 6: something is missing, and the messages say what. Every command writes something, if only a line end
         # that there is another file now explains whatever is wrong with it
         self.same()
+        cut = cut_off(messages)
+        if cut is not None:
+            raise cut
         if status not in (0, 6) or not out:
             raise _failure(messages, status)
         self.tell(messages)

@@ -1117,6 +1117,33 @@ class Test(unittest.TestCase):
             warnings.simplefilter("error", pdfblood.PartialWarning)
             self.assertEqual(pdfblood.attachments(locked, password=SECRET)[0]["data"], b"a;b")
 
+    def test_more_memory_than_allowed(self) -> None:
+        """An error, and never an empty or a shorter result."""
+        for sizes in ([56], [1, 70, 1], [33, 33]):
+            paper = pdfblood.from_html(b"<h1>x", attach=[{"name": str(i), "data": bytes(n << 20)} for i, n in enumerate(sizes)])
+            with self.subTest(sizes=sizes):
+                with self.assertRaisesRegex(pdfblood.PdfbloodError, "max_memory allows more") as raised:
+                    pdfblood.attachments(paper, max_memory="64M")
+                self.assertEqual(raised.exception.code, "limit_exceeded")
+            self.assertEqual([one["bytes"] for one in pdfblood.attachments(paper)], [n << 20 for n in sizes])
+        # a small page, and one that holds far more: what is known of the first is not the answer
+        def stream(data: bytes) -> bytes:
+            packed = zlib.compress(data)
+            return b"<</Filter/FlateDecode/Length %d>>stream\n%s\nendstream" % (len(packed), packed)
+
+        page = b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Resources<</Font<</F 3 0 R>>>>/Contents %d 0 R>>"
+        objects = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[6 0 R 7 0 R]/Count 2>>", b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>", stream(b"BT /F 9 Tf 9 9 Td (small) Tj ET"),
+                   stream(b"BT /F 1 Tf " + b"1 0 0 1 9 9 Tm (word) Tj " * 400_000 + b" ET"), page % 4, page % 5]  # fmt: skip
+        large = b"%PDF-1.7\n" + b"".join(b"%d 0 obj\n%s\nendobj\n" % (n, one) for n, one in enumerate(objects, 1)) + b"trailer\n<</Size 8/Root 1 0 R>>\n%%EOF\n"
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", pdfblood.PartialWarning)
+            warnings.simplefilter("ignore", pdfblood.PdfbloodWarning)
+            with pdfblood.open(large, max_memory="64M") as pdf:
+                for work in (pdf.info, pdf.inspect, pdf.extract_markdown, pdf.pages[1].extract_text):
+                    with self.assertRaisesRegex(pdfblood.PdfbloodError, "max_memory allows more") as raised:
+                        work()
+                    self.assertEqual(raised.exception.code, "limit_exceeded")
+
     def test_invoice(self) -> None:
         xml, html = (pathlib.Path(case(name)) for name in ("invoice.xml", "invoice.html"))
         made, output, aside = (self.folder / name for name in ("by-command.pdf", "invoiced.pdf", "look.pdf"))

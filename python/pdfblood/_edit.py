@@ -18,7 +18,7 @@ import weakref
 from typing import IO, Any, BinaryIO, Callable, Dict, Iterable, List, Literal, Mapping, Optional, Sequence, Tuple, Union, cast, overload
 
 from ._document import MOST_RANGES, Source, read_source, spec_of
-from ._messages import UNSAID, UNWRITTEN, Message, PdfbloodError, UsageError, error_of_all, in_our_words, json_of, size_of, needs_answers, needs_mending, needs_review, raises_partial, refusal_of, parse, warn, without_figures
+from ._messages import UNSAID, UNWRITTEN, Message, PdfbloodError, UsageError, cut_off, error_of_all, in_our_words, json_of, size_of, needs_answers, needs_mending, needs_review, raises_partial, refusal_of, parse, warn, without_figures
 from ._program import Hidden, Running, Secret, Told
 from ._types import AttachmentData, AttachmentFile, Compressed, CompressedData, CompressedFile, Form, ImageData, ImageFile, InvoicedData, InvoicedFile, InvoiceDraftData, InvoiceDraftFile, PartData, PartFile, PersonalData, RedactedData, RedactedFile, Redaction, DraftData, DraftFile, TaggedData, TaggedDraftData, TaggedDraftFile, TaggedFile, Tagging
 
@@ -110,6 +110,9 @@ class _Run:
         if self.folder is not None:
             inside = self.folder + os.sep
             messages = [m._replace(text=m.text.replace(inside, "")) for m in messages]
+        cut = cut_off(messages)
+        if cut is not None:
+            raise cut
         if any(m.kind == "error" and m.text.startswith(UNWRITTEN) for m in messages):
             # The caller makes exceptions of these warnings: then nothing takes the place of an older file when something is missing
             _tell([m for m in messages if not m.text.startswith(UNWRITTEN)], lost)
@@ -323,20 +326,24 @@ def attachments(
     found: List[Dict[str, Any]] = []
     most = [] if max_memory is None else ["--max-memory", str(max_memory)]
     limit = size_of(max_memory)
+    # why it breaks off is said at its end, and `run` raises that
+    broken = False
 
     def take(output: IO[bytes]) -> None:
+        nonlocal broken
         # each as a line that says what it is, and its bytes behind it
         size = 0
         for line in iter(output.readline, b""):
-            if not line.endswith(b"\n"):
+            broken = not (line.startswith(b"{") and line.endswith(b"}\n"))
+            if broken:
                 return
             one = json_of(line)
             size += one["bytes"]
             if limit is not None and size > limit:
                 raise PdfbloodError(f"the files inside take more than {limit >> 20} MB (max_memory allows more, and a directory needs none)", "limit_exceeded")
             data = output.read(one["bytes"])
-            if len(data) < one["bytes"]:
-                # why it came to its end is said below
+            broken = len(data) < one["bytes"]
+            if broken:
                 return
             del one["path"]
             one["data"] = data if one["whole"] or data else None
@@ -345,6 +352,8 @@ def attachments(
     with _Run(password) as run:
         if directory is None:
             _, messages = run("attachments", run.source(source), *most, "-o", "-", "--json", each=take)
+            if broken:
+                raise PdfbloodError("what pdfblood gave is not whole")
         else:
             into = _folder(directory)
             out, messages = run("attachments", run.source(source), *most, "-o", into, "--json", *(["--force"] if overwrite else []))

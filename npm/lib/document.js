@@ -1,6 +1,6 @@
 // An open PDF and its pages.
 'use strict'
-const { PdfbloodError, PasswordError, UsageError, isAboutPages, errorOf, errorOfAll, messagesOf, jsonOf, camelled, fromJson, viewOf, takenOver } = require('./messages.js')
+const { PdfbloodError, PasswordError, UsageError, isAboutPages, errorOf, errorOfAll, cutOff, messagesOf, jsonOf, camelled, fromJson, viewOf, takenOver } = require('./messages.js')
 const { noticing } = require('./options.js')
 
 /** @typedef {import('./index').Message} Message */
@@ -153,6 +153,8 @@ module.exports = (runs) => {
       try {
         const run = await this.start(command)
         const { out, said, status, signal } = await run.finish()
+        const cut = cutOff(said)
+        if (cut !== null) throw cut
         // 6: something is missing, and the messages say what. Every command writes something, if only a line end
         if ((status !== 0 && status !== 6) || out.length === 0) throw errorOfAll(said, status, signal)
         await sameFile(this.source)

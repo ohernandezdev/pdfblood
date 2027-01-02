@@ -1,7 +1,7 @@
 // New files from old ones: merge, split, rotate, select pages, take out images and the files inside, read and fill forms, compress, encrypt, decrypt, redact, tag; from HTML; and `read`.
 // Each function is one run of the program. A source is never changed.
 'use strict'
-const { PdfbloodError, UsageError, NeedsReviewError, PartialError, UNSAID, UNWRITTEN, withoutFigures, sizeOf, errorOfAll, messagesOf, fromJson, snaked, inOurWords, pagesIn } = require('./messages.js')
+const { PdfbloodError, UsageError, NeedsReviewError, PartialError, UNSAID, UNWRITTEN, withoutFigures, sizeOf, errorOfAll, cutOff, messagesOf, fromJson, snaked, inOurWords, pagesIn } = require('./messages.js')
 const { alone, checked, noticing } = require('./options.js')
 const { waitsForScripts } = require('./scripts.js')
 
@@ -138,6 +138,8 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
         for (const one of done.said) one.text = one.text.replaceAll(inside, '')
       }
       if (this.explain !== null) for (const one of done.said) one.text = this.explain(one.text)
+      const cut = cutOff(done.said)
+      if (cut !== null) throw cut
       // with `strict` nothing takes the place of an older file when something is missing
       if (done.said.some((m) => m.kind === 'error' && m.text.startsWith(UNWRITTEN))) {
         const missing = messagesOf(done.said.filter((m) => !m.text.startsWith(UNWRITTEN)), null, lost)
@@ -290,18 +292,23 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
       /** @type {any[]} */
       const value = []
       let size = 0
+      let broken = false
       // each as a line that says what it is, and its bytes behind it: they are in no file, and here once
-      const { messages } = await call.run(['attachments', await call.source(), '-o', '-', '--json'], { async each (run) {
+      const { out, messages } = await call.run(['attachments', await call.source(), '-o', '-', '--json'], { async each (run) {
         for (let line = await run.line(); line !== null; line = await run.line()) {
+          // why it breaks off is said at its end, and `run` throws that
+          broken = !line.endsWith('}') || !line.startsWith('{')
+          if (broken) return
           const { path: _, ...one } = fromJson(line)
           size += one.bytes
           if (size > most) throw new PdfbloodError(`the files inside take more than ${Math.floor(most / 1048576)} MB (maxMemory allows more, and directory needs none)`, 'limit_exceeded')
           const data = await run.take(one.bytes)
-          // why it came to its end is said by `finish`
-          if (data === null) return
+          broken = data === null
+          if (broken) return
           value.push({ ...one, data: one.whole || one.bytes > 0 ? data : null })
         }
       } })
+      if (broken || out.length > 0) throw new PdfbloodError('what pdfblood gave is not whole')
       return { value, messages }
     })
   }
