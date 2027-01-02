@@ -6,7 +6,7 @@ const HTML_FORM: str = "pdfblood from-html FILE.html -o out.pdf"
 pub const HTML_HELP: str = """
     usage: pdfblood from-html FILE.html -o OUT.pdf [--paper SIZE] [--landscape] [--margin LENGTHS] [--scale N]
                               [--header FILE] [--footer FILE] [--base DIR] [--allow DIR]... [--tagged] [--pdf-ua]
-                              [--pdf-a KIND] [--invoice FILE.xml]
+                              [--pdf-a KIND] [--invoice FILE.xml [--draft FILE]]
                               [--attach FILE [--attach-name NAME] [--attach-type TYPE] [--attach-relation WORD]]...
 
     Makes a PDF from a page of HTML and CSS: an invoice, a report, a letter. No browser, no scripts, no network.
@@ -24,6 +24,8 @@ pub const HTML_HELP: str = """
       --pdf-a KIND           a file for archives: 2b, 2u, 2a, 3b, 3u or 3a; refuses a page that has what this forbids {= 2b 2u 2a 3b 3u 3a}
       --invoice FILE         puts an electronic invoice into the PDF, for Factur-X and ZUGFeRD, also with the XRechnung profile: XML in the syntax CII.
                              Says where the page and the XML differ. The PDF is a PDF/A-3b, unless --pdf-a says 3u or 3a
+      --draft FILE           where the PDF goes when the page and the invoice do not agree, or the invoice breaks a rule; then
+                             nothing is made at OUT.pdf
       --attach FILE          puts a file into the PDF; can be given again
       --attach-name NAME     another name for the file of the --attach before it
       --attach-type TYPE     its type, such as text/csv (default: by its ending)
@@ -42,6 +44,8 @@ pub const HTML_HELP: str = """
 pub struct HtmlOptions {
     file: std.path.OsPath
     output: std.path.OsPath
+    /// Where the PDF goes when a person has to look at its invoice first; empty for the same place.
+    draft: std.path.OsPath = std.path.OsPath.from_bytes([])
     replace: bool = false
     json: bool = false
     page: html.PageOptions = html.PageOptions {}
@@ -226,10 +230,10 @@ pub fn parse_html_options(args: Vec<std.bytes.Bytes>) -> HtmlOptions fails { Pdf
             o.accessible = true
             continue
         }
-        let valued: [str; 16] = ["-o", "--output", "--paper", "--margin", "--base", "--allow", "--max-memory", "--scale", "--header", "--footer", "--pdf-a", "--attach", "--attach-name", "--attach-type", "--attach-relation", "--invoice"]
+        let valued: [str; 17] = ["-o", "--output", "--paper", "--margin", "--base", "--allow", "--max-memory", "--scale", "--header", "--footer", "--pdf-a", "--attach", "--attach-name", "--attach-type", "--attach-relation", "--invoice", "--draft"]
         let which: Option<u64> = .None
         let value: Vec<u8> = []
-        for k in 0u64..16 {
+        for k in 0u64..17 {
             if arg == valued[k] {
                 if i >= args.len() {
                     fail html_error("$arg needs a value")
@@ -297,6 +301,14 @@ pub fn parse_html_options(args: Vec<std.bytes.Bytes>) -> HtmlOptions fails { Pdf
             }
             let name = bare_name(path)
             o.attached.push(Attached { file: path, kind: kind_by_ending(name), name })
+        } else if k == 16 {
+            if o.draft.len() > 0 {
+                fail html_error("--draft is given twice")
+            }
+            o.draft = std.path.OsPath.from_bytes(value.view_of())
+            if o.draft.len() == 0 {
+                fail html_error("--draft takes the name of a file")
+            }
         } else if k > 11 {
             let n = o.attached.len()
             if n == 0 {
@@ -344,6 +356,12 @@ pub fn parse_html_options(args: Vec<std.bytes.Bytes>) -> HtmlOptions fails { Pdf
     }
     if !has_output {
         fail html_error("-o FILE says where the output goes")
+    }
+    if o.draft.len() > 0 && !(o.attached.any { a => a.invoice }) {
+        fail html_error("--draft goes with --invoice: nothing else of a page waits for a person")
+    }
+    if o.draft.is_dash() && o.output.is_dash() {
+        fail html_error("--draft and -o go to two places")
     }
     if o.archive.part == 2 && o.attached.len() > 0 {
         fail html_error("PDF/A-2 takes no files such as these; '--pdf-a 3${o.archive.name()[7..]}' does")
@@ -412,18 +430,36 @@ pub fn plan_html(o: HtmlOptions, program: str, machine: u64, taken: Option<Taken
     }
     // the tree and the styles of a page take more room than its text
     let room = ceiling(o.max_memory, machine, 10 * size)
-    if taken is .Some(t) && t.output is .Some(place) {
-        // the first process has settled it
-        return .Some(Guard { place: place.clone(), program: program.clone(), room, first: .Some(t.first) })
-    }
-    let found = try find_destination(o.output, o.replace, stats)
+    let found = try settle_places(o, stats, if taken is .Some(t) { t.output.clone() } else { .None })
     match found {
-        .Ok(place) => .Some(Guard { place: place.clone(), program: program.clone(), room })
+        .Ok(both) => .Some(Guard { place: both.0.clone(), draft: both.1.clone(), program: program.clone(), room, first: if taken is .Some(t) { .Some(t.first) } else { .None } })
         .Err(e) => {
             say_failure(e, program)
             status = exit_status(e.code)
             .None
         }
+    }
+}
+
+/// Where the PDF goes, and where when a person has to look first. `settled` is what the first process has found for the one.
+priv fn settle_places(o: HtmlOptions, stats: Vec<std.sys.Stat>, settled: Option<Destination>) -> (Destination, Option<Destination>) needs { std.os.Libc, std.sys.Fs } fails { PdfError } {
+    let place = if settled is .Some(d) { d.clone() } else { find_destination(o.output, o.replace, stats)? }
+    if o.draft.len() == 0 {
+        return (place, .None)
+    }
+    if !o.draft.is_dash() && !o.output.is_dash() && is_same_place(o.output, o.draft) {
+        fail html_error("--draft and -o go to two places, and these are one")
+    }
+    match (try find_destination(o.draft, o.replace, stats)) {
+        .Ok(d) => {
+            let own = d
+            if !own.direct && !place.direct {
+                // the first process knows it by this too, where it does not share the memory of the second
+                own.temporary = beside(own.target, std.text.from_utf8_lossy(place.temporary.view_of()[beside(place.temporary, ".").len() - 1..]))
+            }
+            (place, .Some(own))
+        }
+        .Err(e) => fail PdfError.new(e.code, e.message.replace("-o takes", "--draft takes"))
     }
 }
 
@@ -464,14 +500,18 @@ pub fn Guard.run_html(g: Guard, o: HtmlOptions) -> u8 needs { std.os.Libc, std.s
     status
 }
 
+priv fn words_of_note(n: html.Note) -> str {
+    let place: str = if n.file.len() > 0 && n.line > 0 { " (${quoted(n.file)}, line ${n.line})" } else if n.file.len() > 0 { " (${quoted(n.file)})" } else if n.line > 0 { " (line ${n.line})" } else { "" }
+    let more: str = if n.count > 1 { ", ${n.count} times" } else { "" }
+    "${n.text}$place$more"
+}
+
 /// Lines for what the page asks for and does not get.
 priv fn note_lines(notes: html.Notes, mut err: std.bytes.Bytes, mut list: Vec<str>) -> u8 {
     let status: u8 = 0
     let job = Job { name: "", named: false, first: true }
     for n in notes.list {
-        let place: str = if n.file.len() > 0 && n.line > 0 { " (${quoted(n.file)}, line ${n.line})" } else if n.file.len() > 0 { " (${quoted(n.file)})" } else if n.line > 0 { " (line ${n.line})" } else { "" }
-        let more: str = if n.count > 1 { ", ${n.count} times" } else { "" }
-        let text = "${n.text}$place$more"
+        let text = words_of_note(n)
         let lost = n.kind == .Lost
         if lost {
             status = 6
@@ -484,11 +524,18 @@ priv fn note_lines(notes: html.Notes, mut err: std.bytes.Bytes, mut list: Vec<st
 
 /// Refuses an output that is a style sheet, a picture or a font of the page.
 priv fn Guard.spare_inputs(g: Guard, files: Vec<std.sys.Stat>, o: HtmlOptions) needs { std.os.Libc, std.sys.Fs } fails { PdfError } {
-    let there: Option<std.sys.Stat> = if g.place.stdout { standard_file(1) } else if (try std.sys.Fs.stat_follow_os(reachable(o.output))) is .Ok(s) { .Some(s) } else { .None }
+    g.place.spare(files, o.output)?
+    if g.draft is .Some(d) {
+        d.spare(files, o.draft)?
+    }
+}
+
+priv fn Destination.spare(d: Destination, files: Vec<std.sys.Stat>, name: std.path.OsPath) needs { std.os.Libc, std.sys.Fs } fails { PdfError } {
+    let there: Option<std.sys.Stat> = if d.stdout { standard_file(1) } else if (try std.sys.Fs.stat_follow_os(reachable(name))) is .Ok(s) { .Some(s) } else { .None }
     let .Some(found) = there else { return }
     for f in files {
         if is_same_file(f, found) {
-            fail PdfError.new(.Usage, "${if g.place.stdout { "standard output" } else { shown_path(o.output) }} is also a file that the page uses; pdfblood never changes a file it reads: give the output another name")
+            fail PdfError.new(.Usage, "${if d.stdout { "standard output" } else { shown_path(name) }} is also a file that the page uses; pdfblood never changes a file it reads: give the output another name")
         }
     }
 }
@@ -499,6 +546,9 @@ priv fn refuse_page(o: HtmlOptions, lacks: html.Notes) -> PdfError needs { std.s
     let said: Vec<str> = []
     let _ = note_lines(lacks, mut err, mut said)
     write_errors(err.view_of())
+    if o.attached.any({ a => a.invoice }) {
+        return PdfError.new(.UnsupportedFeature, "this page cannot be a ${o.archive.name()}${if o.accessible { " and PDF/UA" } else { "" }} file as it is, and a PDF with an invoice has to be one; nothing was written")
+    }
     if o.archive.is_on() {
         let kind = "${o.archive.name()}${if o.accessible { " and PDF/UA" } else { "" }}"
         return PdfError.new(.UnsupportedFeature, "this page cannot be a $kind file as it is; nothing was written. Without '--pdf-a'${if o.accessible { " and '--pdf-ua'" } else { "" }} it becomes a plain PDF")
@@ -602,13 +652,13 @@ priv fn make_html(o: HtmlOptions, g: Guard, listed: std.sync.Channel<Vec<pdfbloo
             g.spare_inputs(all_stats(rows.files(), used), o)?
             // the text is in `rows`, and the rest of the page needs the room
             data = std.bytes.Bytes.new()
-            let file = g.begin_file()?
+            let file = g.begin_file(g.place)?
             let printed = rows.print(around[0].view_of(), around[1].view_of(), framed, PdfWriter.new(PdfWriterOptions {}), mut notes) { mut w => let _ = file.take(mut w, []) }
             match move printed {
                 .Some(done) => {
                     let (w, root, info, count) = move done
                     w.finish(root, info, [])
-                    return tell_html(o, g, html.Notes {}, notes, count, file.commit(mut w, [])?, .None, [])?
+                    return tell_html(o, g, html.Notes {}, notes, count, g.commit_file(move file, mut w)?, .None, [])?
                 }
                 .None => {
                     // it needs all of its rows together after all; the mark says that this is UTF-8 whatever the page says
@@ -678,7 +728,9 @@ priv fn make_html(o: HtmlOptions, g: Guard, listed: std.sync.Channel<Vec<pdfbloo
     if lacks.list.len() > 0 {
         fail refuse_page(o, lacks)
     }
-    let file = g.begin_file()?
+    // all that can ask for a person is known by now
+    let place = if g.draft is .Some(d) && about.list.any({ n => n.kind == .Lost }) { d.clone() } else { g.place.clone() }
+    let file = g.begin_file(place)?
     let painted = html.paint_with(ready.doc, ready.styles, ready.images, ready.loader, mut ready.fonts, pages, ready.info, mut running, PdfWriter.new(PdfWriterOptions {}), mut notes, mut lacks) { mut w => let _ = file.take(mut w, []) }
     let (w, root, info) = painted
     if o.accessible || archived {
@@ -700,7 +752,7 @@ priv fn make_html(o: HtmlOptions, g: Guard, listed: std.sync.Channel<Vec<pdfbloo
         }
     }
     w.finish(root, info, [])
-    tell_html(o, g, about, notes, count, file.commit(mut w, [])?, invoice, unlike)?
+    tell_html(o, g, about, notes, count, g.commit_file(move file, mut w)?, invoice, unlike)?
 }
 
 priv fn all_stats(a: Vec<std.sys.Stat>, b: Vec<std.sys.Stat>) -> Vec<std.sys.Stat> {
@@ -712,22 +764,37 @@ priv fn all_stats(a: Vec<std.sys.Stat>, b: Vec<std.sys.Stat>) -> Vec<std.sys.Sta
 }
 
 /// Says what there is to say of a page that is written, and where it is; the exit status. `about` is what is wrong with its invoice.
-priv fn tell_html(o: HtmlOptions, g: Guard, about: html.Notes, notes: html.Notes, count: u64, bytes: u64, invoice: Option<Invoice>, unlike: Vec<str>) -> u8 needs { std.sys.Stdio } fails { PdfError } {
+priv fn tell_html(o: HtmlOptions, g: Guard, about: html.Notes, notes: html.Notes, count: u64, made: NamedFile, invoice: Option<Invoice>, unlike: Vec<str>) -> u8 needs { std.sys.Stdio } fails { PdfError } {
     let err = std.bytes.Bytes.new()
     let said: Vec<str> = []
     let status = note_lines(about, mut err, mut said)
     status = std.num.max(status, note_lines(notes, mut err, mut said))
     write_errors(err.view_of())
-    if !g.place.stdout {
+    let review = about.list.any { n => n.kind == .Lost }
+    let drafted = review && g.draft is .Some(_)
+    let piped = if drafted && g.draft is .Some(d) { d.stdout } else { g.place.stdout }
+    if !piped || o.json {
         let out = std.bytes.Bytes.new()
-        let name = shown_path(o.output)
+        let name = shown_path(if drafted { o.draft } else { o.output })
         if o.json {
             out.push_str("{\"output\":")
             json_text(mut out, name)
+            if drafted {
+                out.push_str(",\"draft\":true")
+            }
             out.push_str(",\"pages\":")
             out.push_u64(count)
             out.push_str(",\"bytes\":")
-            out.push_u64(bytes)
+            out.push_u64(made.bytes)
+            if made.replaced {
+                out.push_str(",\"replaced\":true")
+            }
+            if made.mark is .Some(m) {
+                out.push_str(",\"output_mark\":\"${m.number}-${m.time}\"")
+            }
+            if invoice is .Some(_) {
+                put_review(mut out, about, review)
+            }
             out.push_str(",\"notes\":[")
             for i in 0..said.len() {
                 if i > 0 {
@@ -741,17 +808,40 @@ priv fn tell_html(o: HtmlOptions, g: Guard, about: html.Notes, notes: html.Notes
             }
             out.push_str("}\n")
         } else {
-            out.push_str("$name: $count ${if count == 1 { "page" } else { "pages" }}, $bytes bytes\n")
+            out.push_str("$name: $count ${if count == 1 { "page" } else { "pages" }}, ${made.bytes} bytes${if drafted { ", a draft for a person to look at" } else { "" }}\n")
             if invoice is .Some(v) {
                 let broken = v.broken()
                 out.push_str("invoice: ${v.profile.name()}, ${v.looked.len()} rules looked at, ${if broken == 0 { "none" } else { "$broken" }} broken. The standard has more: this is no full check\n")
             }
         }
-        if write_bytes(out.view_of()) == WRITE_FAILED {
+        if piped {
+            // the PDF has the other way out for itself
+            write_errors(out.view_of())
+        } else if write_bytes(out.view_of()) == WRITE_FAILED {
             fail write_error("cannot write the output")
         }
     }
     status
+}
+
+priv const BREAKS: str = "the invoice breaks the rule "
+priv const DIFFERS: str = "the page and the invoice do not agree: "
+
+/// Whether a person has to look at the invoice before the PDF is used, and at what.
+priv fn put_review(mut out: std.bytes.Bytes, about: html.Notes, review: bool) {
+    out.push_str(",\"needs_review\":$review,\"look\":[")
+    let sign: str = ""
+    for n in about.list {
+        if n.kind != .Lost {
+            continue
+        }
+        let why: str = if n.text.starts_with(BREAKS) { "broken" } else if n.text.starts_with(DIFFERS) { "differs" } else { "other" }
+        out.push_str("$sign{\"why\":\"$why\",\"kind\":\"error\",\"code\":null,\"page\":null,\"in\":\"file\",\"text\":")
+        json_text(mut out, words_of_note(n))
+        out.push_str("}")
+        sign = ","
+    }
+    out.push_str("]")
 }
 
 /// How many rules an invoice breaks.
@@ -770,10 +860,10 @@ priv fn note_invoice(v: Invoice, unlike: Vec<str>, hints: Vec<str>, files: Vec<h
     for f in v.faults {
         let place = if f.line > 0 { " (line ${f.line})" } else { "" }
         let more = if f.count > 1 { ", ${f.count} times" } else { "" }
-        notes.add(.Lost, "the invoice breaks the rule ${f.rule}: ${f.text}$place$more", "", 0)
+        notes.add(.Lost, "$BREAKS${f.rule}: ${f.text}$place$more", "", 0)
     }
     for text in unlike {
-        notes.add(.Lost, "the page and the invoice do not agree: $text", "", 0)
+        notes.add(.Lost, "$DIFFERS$text", "", 0)
     }
     for h in hints {
         notes.add(.Unsupported, h, "", 0)

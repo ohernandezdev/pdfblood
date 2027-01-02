@@ -690,6 +690,145 @@ function holds (pdf, words) {
   return pdf.includes(words)
 }
 
+const XML = fs.readFileSync(one('invoice.xml'), 'utf8')
+const BILL = fs.readFileSync(one('invoice.html'), 'utf8')
+
+test('from HTML: PDF/A and files inside, and they come out again', async () => {
+  const page = '<!doctype html><html lang="en"><title>Sales</title><h1>Sales</h1>'
+  const [html, csv] = ['page.html', 'a b.csv'].map((name) => path.join(folder, name))
+  fs.writeFileSync(html, page)
+  fs.writeFileSync(csv, 'a;b')
+  const made = path.join(folder, 'by-command.pdf')
+  const by = (...args) => { command(['from-html', html, '-o', made, '--force', ...args]); return fs.readFileSync(made) }
+  for (const kind of ['2b', '2u', '2a', '3b', '3u', '3a']) {
+    const pdf = await pdfblood.fromHtml({ file: html }, { pdfA: kind })
+    assert(pdf.equals(by('--pdf-a', kind)) && pdf.includes(`<pdfaid:part>${kind[0]}<`) && pdf.includes(`<pdfaid:conformance>${kind[1].toUpperCase()}<`), kind)
+  }
+  const given = await pdfblood.fromHtml({ file: html }, { pdfA: '3b', attach: [{ file: csv, relation: 'data' }, { name: 'ñ.bin', data: new Uint8Array([0, 255]), type: 'application/x-own' }, { name: 'note.txt', data: 'Zoë' }] })
+  const files = await pdfblood.attachments(given)
+  assert.deepEqual(files.map(({ data, ...rest }) => rest), [
+    { name: 'a b.csv', type: 'text/csv', relation: 'Data', description: null, invoice: null, page: null, bytes: 3, whole: true, fileName: 'a_b.csv' },
+    { name: 'note.txt', type: 'text/plain', relation: 'Unspecified', description: null, invoice: null, page: null, bytes: 4, whole: true, fileName: 'note.txt' },
+    { name: 'ñ.bin', type: 'application/x-own', relation: 'Unspecified', description: null, invoice: null, page: null, bytes: 2, whole: true, fileName: 'bin' }
+  ].map((one) => one.name === 'ñ.bin' ? { ...one, fileName: files[2].fileName } : one))
+  assert.deepEqual(files.map(({ data }) => data.toString('latin1')), ['a;b', 'Zo\u00c3\u00ab', '\0\xff'])
+  assert(given.equals(by('--pdf-a', '3b', '--attach', csv, '--attach-relation', 'data', ...[['ñ.bin', '\0\xff', 'application/x-own'], ['note.txt', 'Zo\u00c3\u00ab']].flatMap(([name, data, type], i) => {
+    const file = path.join(folder, `held-${i}`)
+    fs.writeFileSync(file, data, 'latin1')
+    return ['--attach', file, '--attach-name', name, ...(type ? ['--attach-type', type] : [])]
+  }))))
+  // why a page is refused is in the error, in the words of this library
+  const refused = path.join(folder, 'refused.pdf')
+  const error = await pdfblood.fromHtml(`${page}<p>\u{f0000}`, { pdfA: '2b', output: refused }).then(() => assert.fail('no error'), (e) => e)
+  assert(error.code === 'unsupported_feature' && /PDF\/A-2b file as it is: .*no font has.*nothing was written/.test(error.message) && /'pdfA'/.test(error.message) && !/--/.test(error.message) && !fs.existsSync(refused), error.message)
+  for (const [wrong, type, words] of [[{ pdfA: '4' }, UsageError, /^pdfA takes/], [{ pdfA: true }, TypeError, /^pdfA is one of/], [{ attach: 'a.csv' }, TypeError, /list/], [{ attach: ['a.csv'] }, UsageError, /needs a name/], [{ attach: [{ name: 'a' }] }, TypeError, /one of data and file/],
+    [{ attach: [{ data: '' }] }, UsageError, /needs a name/], [{ attach: [{ data: 5, name: 'a' }] }, TypeError, /bytes, or as text/], [{ attach: [{ data: '', name: '../a' }] }, UsageError, /^name takes/], [{ attach: [{ data: '', name: 'a', relation: 'friend' }] }, UsageError, /^relation takes/],
+    [{ attach: [{ data: '', name: 'a', type: 'x' }] }, UsageError, /^type takes/], [{ attach: [{ data: '', name: 'a' }, { data: '', name: 'a' }] }, UsageError, /; name gives/], [{ pdfA: '2b', attach: [{ data: '', name: 'a' }] }, UsageError, /PDF\/A-2 takes no files/], [{ draft: true }, UsageError, /go with invoice/], [{ draft: 'no' }, TypeError, /true or false/]]) {
+    await assert.rejects(pdfblood.fromHtml(page, { ...quiet, ...wrong }), (e) => e instanceof type && words.test(e.message) && !/--/.test(e.message), inspect(wrong))
+  }
+  const said = await warned(async () => { await pdfblood.fromHtml(page, { attach: [{ data: '', name: 'a', mime: 'text/csv' }] }) })
+  assert(said.length === 1 && /a file of attach has no option 'mime'/.test(said[0].text), inspect(said))
+})
+
+test('attachments: the names are those of a stranger, and no path is made of them', async () => {
+  const stream = (data) => `<</Type/EmbeddedFile/Length ${data.length}>>stream\n${data}\nendstream`
+  const names = ['../../../evil.sh', 'C:\\\\Windows\\\\evil.exe', '/etc/passwd', 'a.txt', 'A.TXT', '.bashrc']
+  const objects = [`<</Type/Catalog/Pages 2 0 R/Names<</EmbeddedFiles<</Names[${names.map((name, i) => `(${i})${4 + 2 * i} 0 R`).join('')}(lost)<</Type/Filespec/F(lost.bin)/EF<</F 99 0 R>>>>]>>>>>>`, '<</Type/Pages/Kids[3 0 R]/Count 1>>', '<</Type/Page/Parent 2 0 R/MediaBox[0 0 99 99]>>',
+    ...names.flatMap((name, i) => [`<</Type/Filespec/F(${name})/EF<</F ${5 + 2 * i} 0 R>>>>`, stream(`file ${i}`)])]
+  const pdf = Buffer.from(`%PDF-1.7\n${objects.map((o, i) => `${i + 1} 0 obj\n${o}\nendobj\n`).join('')}trailer\n<</Size ${objects.length + 1}/Root 1 0 R>>\n%%EOF\n`, 'latin1')
+  const messages = []
+  const found = await pdfblood.attachments(pdf, { onWarning: (m) => messages.push(m) })
+  assert.deepEqual(found.map((f) => f.name), [...names.map((name) => name.replaceAll('\\\\', '\\')), 'lost.bin'])
+  assert.deepEqual(found.map((f) => f.fileName), ['evil.sh', 'evil.exe', 'passwd', 'a.txt', 'A-2.TXT', 'bashrc', null])
+  assert(found.every((f, i) => i === names.length ? f.data === null && !f.whole : f.data.toString() === `file ${i}` && f.whole && !('path' in f)), inspect(found))
+  assert(messages.some((m) => m.partial && m.code === 'damaged_file' && /lost\.bin.*missing/.test(m.text)), inspect(messages))
+  await assert.rejects(pdfblood.attachments(pdf, { strict: true, ...quiet }), PartialError)
+  // a directory is the one of the caller, and nothing comes beside it
+  const into = path.join(folder, 'deep')
+  const before = fs.readdirSync(folder)
+  const written = await pdfblood.attachments(pdf, { directory: into, ...quiet })
+  assert.deepEqual(fs.readdirSync(into).sort(), written.filter((f) => f.path).map((f) => path.basename(f.path)).sort())
+  assert(written.every((f) => f.path === null || (path.dirname(f.path) === into && !('data' in f))) && fs.readdirSync(folder).filter((n) => n !== 'deep').join() === before.join())
+  await assert.rejects(pdfblood.attachments(pdf, { directory: into, ...quiet }), OutputExistsError)
+  assert.equal((await pdfblood.attachments(pdf, { directory: into, overwrite: true, ...quiet })).length, names.length + 1)
+  assert.deepEqual(await pdfblood.attachments(one('A3-invoice.pdf')), [])
+  // a file with a password
+  const locked = await pdfblood.encrypt(await pdfblood.fromHtml('<h1>x', { attach: [{ name: 'a.txt', data: 'inside' }] }), { password: SECRET })
+  await assert.rejects(pdfblood.attachments(locked), PasswordError)
+  const unlocked = []
+  const listen = { password: SECRET, strict: true, onWarning: (m) => unlocked.push(m) }
+  assert.equal((await pdfblood.attachments(locked, listen))[0].data.toString(), 'inside')
+  assert.deepEqual(unlocked, [])
+  await pdfblood.attachments(locked, { ...listen, directory: path.join(folder, 'open') })
+  assert(unlocked.length === 1 && !unlocked[0].partial && /can be opened by everybody/.test(unlocked[0].text))
+})
+
+test('from HTML with an invoice: what does not agree is an error, and nothing is called valid', async () => {
+  const xml = path.join(folder, 'invoice.xml')
+  const html = path.join(folder, 'invoice.html')
+  fs.writeFileSync(xml, XML)
+  fs.writeFileSync(html, BILL)
+  const made = path.join(folder, 'by-command.pdf')
+  const told = camel(json('from-html', html, '-o', made, '--invoice', xml, '--json')).invoice
+  const output = path.join(folder, 'invoiced.pdf')
+  assert.deepEqual(await warned(async () => {
+    for (const invoice of [XML, Buffer.from(XML), new Uint8Array(Buffer.from(XML)).buffer, { file: xml }, { file: pathToFileURL(xml) }, { data: XML }]) {
+      const { data, ...rest } = await pdfblood.fromHtml(BILL, { invoice })
+      assert(data.equals(fs.readFileSync(made)))
+      assert.deepEqual(rest, { needsReview: false, look: [], invoice: told, pages: 1, bytes: data.length, notes: [] })
+    }
+    assert(told.profile === 'EN 16931' && told.rules > 40 && told.broken.length === 0 && told.differs.length === 0 && told.total === '1416.00' && told.date === '2026-03-05')
+    const file = await pdfblood.fromHtml(BILL, { invoice: XML, output, draft: true })
+    assert(file.path === output && !('data' in file) && !('draft' in file) && !file.needsReview && fs.readFileSync(output).equals(fs.readFileSync(made)))
+    await assert.rejects(pdfblood.fromHtml(BILL, { invoice: XML, output }), OutputExistsError)
+    const [inside] = await pdfblood.attachments(output)
+    assert(inside.name === 'factur-x.xml' && inside.invoice === 'EN 16931' && inside.data.toString() === XML && inside.relation === 'Alternative')
+    assert.equal((await pdfblood.attachments((await pdfblood.fromHtml(BILL, { invoice: { data: XML, relation: 'source' }, pdfA: '3u' })).data))[0].relation, 'Source')
+  }), [])
+  // another total on the page, and a rule that is broken
+  const other = BILL.replace('1.416,00', '1.461,00')
+  const broken = XML.replace('<r:ID>R-2026/0042</r:ID>', '')
+  fs.writeFileSync(output, 'older')
+  for (const [page, invoice, whys, words] of [[other, XML, ['differs'], /do not agree in 1 place; so/], [BILL, broken, ['broken'], /the XML breaks 1 rule: BR-02; so/], [other, broken, ['broken', 'differs'], /in 1 place, and the XML breaks 1 rule: BR-02; so/]]) {
+    for (const more of [{}, { output, overwrite: true }, { strict: true, draft: true }, quiet]) {
+      const error = await pdfblood.fromHtml(page, { invoice, ...more }).then(() => assert.fail('no error'), (e) => e)
+      assert(error instanceof pdfblood.NeedsReviewError && error.code === 'needs_review' && error.command === 'from-html' && error.marks === 0 && error.inputSum === null && words.test(error.message), inspect(error))
+      assert.deepEqual([...new Set(error.look.map((one) => one.why))].sort(), whys)
+      assert(error.look.every((one) => one.kind === 'error' && one.in === 'file') && error.invoice.differs.length + error.invoice.broken.length === error.look.length && error.cause.invoice === error.invoice)
+      // no figure of it can come into a log with the message
+      assert(!/1416|1461|0042|2026|valid|--/.test(error.message) && /an older one/.test(error.message) === ('output' in more), error.message)
+      assert(JSON.parse(JSON.stringify(error)).invoice.profile === 'EN 16931')
+      assert.equal(fs.readFileSync(output, 'latin1'), 'older')
+    }
+  }
+  assert(/1416\.00/.test((await pdfblood.fromHtml(other, { invoice: XML }).catch((e) => e)).look[0].text))
+  const aside = path.join(folder, 'look.pdf')
+  const seen = await warned(async () => {
+    const back = await pdfblood.fromHtml(other, { invoice: XML, output, overwrite: true, draft: true })
+    const put = await pdfblood.fromHtml(other, { invoice: XML, output, overwrite: true, draftOutput: aside })
+    assert(back.needsReview && !('path' in back) && !('data' in back) && back.bytes === back.draft.length && put.draftPath === aside && !('path' in put) && back.draft.equals(fs.readFileSync(aside)))
+    assert.deepEqual(back.look, put.look)
+  })
+  assert(seen.length === 2 && /do not agree: the total with tax is 1416\.00/.test(seen[0].text), inspect(seen))
+  assert.equal(fs.readFileSync(output, 'latin1'), 'older')
+  const heard = []
+  await pdfblood.fromHtml(`${other}<img src="none.png">`, { invoice: XML, draft: true, onWarning: (m) => heard.push(m) })
+  assert.deepEqual(heard.map((m) => [m.partial, /none\.png/.test(m.text)]).sort(), [[false, false], [true, true]])
+  // who cannot go on has no file
+  const gone = path.join(folder, 'gone.pdf')
+  const boom = new Error('boom')
+  await assert.rejects(pdfblood.fromHtml(other, { invoice: XML, draftOutput: gone, onWarning () { throw boom } }), (e) => e === boom)
+  await assert.rejects(pdfblood.fromHtml(`${BILL}<img src="none.png">`, { invoice: XML, output: gone, strict: true, ...quiet }), PartialError)
+  assert(!fs.existsSync(gone))
+  // what is no invoice
+  for (const [invoice, type, words] of [['no tag', TypeError, /XML itself/], ['<a/>', PdfbloodError, /^invoice\.xml cannot be the invoice of a PDF: it is no Cross Industry Invoice/], [XML.replace('UTF-8', 'ISO-8859-1'), PdfbloodError, /another encoding than UTF-8/], [5, TypeError, /one of data and file/], [{ file: 'none.xml' }, Error, /^ENOENT/], [{ file: 'a', data: 'b' }, TypeError, /one of data and file/]]) {
+    await assert.rejects(pdfblood.fromHtml(BILL, { invoice, ...quiet }), (e) => e instanceof type && words.test(e.message), inspect(invoice).slice(0, 60))
+  }
+  await assert.rejects(pdfblood.fromHtml(BILL, { invoice: XML, pdfA: '2b' }), UsageError)
+  await assert.rejects(pdfblood.fromHtml(BILL, { invoice: XML, output, draftOutput: output, overwrite: true }), /^UsageError: draftOutput and output are one place/)
+  await assert.rejects(pdfblood.fromHtml(BILL, { invoice: XML, draft: true, draftOutput: aside }), UsageError)
+})
+
 test('from HTML', async () => {
   const site = path.join(folder, 'site')
   fs.mkdirSync(site)

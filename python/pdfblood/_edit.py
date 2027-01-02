@@ -1,4 +1,4 @@
-"""New files from old ones: merge, split, rotate, select pages, take out images, compress, encrypt, decrypt, read and fill forms; and from HTML.
+"""New files from old ones: merge, split, rotate, select pages, take out images and the files inside, compress, encrypt, decrypt, read and fill forms; and from HTML.
 
 Each function is one run of the program. A source is never changed. Without an output the result comes as bytes.
 """
@@ -15,14 +15,18 @@ import subprocess
 import tempfile
 import time
 import weakref
-from typing import Any, Dict, Iterable, List, Literal, Mapping, Optional, Sequence, Tuple, Union, cast, overload
+from typing import Any, BinaryIO, Callable, Dict, Iterable, List, Literal, Mapping, Optional, Sequence, Tuple, Union, cast, overload
 
 from ._document import MOST_RANGES, Source, read_source, spec_of
-from ._messages import UNSAID, Message, UsageError, error_of_all, in_our_words, json_of, needs_answers, needs_review, refusal_of, parse, warn
+from ._messages import UNSAID, Message, UsageError, error_of_all, in_our_words, json_of, needs_answers, needs_mending, needs_review, refusal_of, parse, warn
 from ._program import Hidden, Running, Secret, Told
-from ._types import Compressed, CompressedData, CompressedFile, Form, ImageData, ImageFile, PartData, PartFile, PersonalData, RedactedData, RedactedFile, Redaction, DraftData, DraftFile, TaggedData, TaggedDraftData, TaggedDraftFile, TaggedFile, Tagging
+from ._types import AttachmentData, AttachmentFile, Compressed, CompressedData, CompressedFile, Form, ImageData, ImageFile, InvoicedData, InvoicedFile, InvoiceDraftData, InvoiceDraftFile, PartData, PartFile, PersonalData, RedactedData, RedactedFile, Redaction, DraftData, DraftFile, TaggedData, TaggedDraftData, TaggedDraftFile, TaggedFile, Tagging
 
 StrPath = Union[str, "os.PathLike[str]"]
+FileInside = Union[StrPath, Mapping[str, Any]]
+"""A file that goes into a PDF: its path, or `{"data": b"...", "name": "items.csv"}` with `type` and `relation`, if you like, or `file` in the place of `data`."""
+InvoiceXml = Union[StrPath, bytes, BinaryIO, Mapping[str, Any]]
+"""The XML of an invoice: its path, its bytes or itself as a string, or a dict with `file` or `data` and `relation`."""
 PageSpec = Union[int, str, Iterable[int]]
 """One page, numbers of pages from 1, or what the command takes, such as `"1-3,8-"`."""
 
@@ -289,9 +293,37 @@ def extract_images(
     return cast(Union[List[ImageData], List[ImageFile]], images)
 
 
+@overload
+def attachments(source: Source, directory: None = None, *, password: Optional[str] = None, overwrite: bool = False) -> List[AttachmentData]: ...
+
+
+@overload
+def attachments(source: Source, directory: StrPath, *, password: Optional[str] = None, overwrite: bool = False) -> List[AttachmentFile]: ...
+
+
+def attachments(source: Source, directory: Optional[StrPath] = None, *, password: Optional[str] = None, overwrite: bool = False) -> Union[List[AttachmentData], List[AttachmentFile]]:
+    """The files inside a PDF, such as the XML of an electronic invoice, with their bytes in `data`. Nothing is opened or run.
+
+    `name` is what whoever made the PDF wrote, and can be `../../x`: never write to it. `file_name` is a name for outside that is made of it, without a folder. With a
+    directory the files are written into it under these names, and `path` says where."""
+    with _Run(password) as run:
+        into = run.place("attachments") if directory is None else _folder(directory)
+        out, messages = run("attachments", run.source(source), "-o", into, "--json", *(["--force"] if overwrite else []))
+        found = cast(List[Dict[str, Any]], json_of(out)["attachments"])
+        for one in found:
+            one["file_name"] = None if one["path"] is None else os.path.basename(one["path"])
+        _results(found, "path", into, directory)
+    if directory is None:
+        # what is given back as bytes is in no file that others can open
+        messages = [m for m in messages if not m.text.startswith("the file is encrypted and needs a password; the files that are written")]
+    _tell(messages)
+    return cast(Union[List[AttachmentData], List[AttachmentFile]], found)
+
+
 def _anew(
     command: str, source: Source, output: Optional[StrPath], overwrite: bool, secret: Secret, arguments: Sequence[str], reports: bool = False,
     lists: Sequence[Tuple[str, Hidden]] = (), password: Optional[str] = None, draft: bool = False, draft_output: Optional[StrPath] = None,
+    prepare: Optional[Callable[[_Run], None]] = None,
 ) -> Any:  # fmt: skip
     """compress, encrypt or decrypt: the path of the new file or its bytes, or with `reports` what the program tells, with these in it.
     When the call does not end well, whatever the reason, there is no new file where there was none before. So all is done in here, and who calls this only returns
@@ -309,16 +341,19 @@ def _anew(
         with _Run(password) as run:
             run.secret = secret
             run.before = [one for _, one in lists]
+            if prepare is not None:
+                # it puts more into the arguments
+                prepare(run)
             words = [command, run.source(source), *(word for option, _ in lists for word in (option, "-")), *secret.options, *arguments, "--json"]
             if "--dry-run" not in words:
                 words += ["-o", "-" if path is None else path]
                 if aside is not None:
                     words += ["--draft", aside]
-                elif command in ("redact", "tag") and path is not None:
+                elif command in ("redact", "tag", "from-html") and path is not None:
                     # what a person has to look at first never comes to where the finished file was to be
                     words += ["--draft", "-"]
             run.told = told if path is not None or aside is not None else None
-            out, messages = run(*words, *(["--force"] if overwrite else []))
+            out, messages = run(*words, *(["--force"] if overwrite else []), lost="warning" if command == "from-html" else "error")
             # a PDF takes standard output for itself, and what the program tells is a line beside its messages
             data = None if out.startswith(b"{") else out
             report = json_of(out if data is None else next((line for line in reversed(run.errors.split(b"\n")) if line.startswith(b"{")), b""))
@@ -341,7 +376,17 @@ def _anew(
             if report["refused"] and "--dry-run" not in words:
                 # the file is there, so whoever does not look at the result has to hear of it
                 messages.append(Message("warning", "", refusal_of(report["refused"])))
-        _tell(messages, each_time=command in ("redact", "tag"))
+        if command == "from-html":
+            report = _invoiced(report)
+            if report["needs_review"] and not draft and aside is None:
+                problem = needs_mending(report, path is not None and os.path.lexists(path))
+                del data, out, report
+                report = {}
+                raise problem
+            # nothing of the page is missing: it is that the two say different things
+            named = {one["text"] for one in report["look"]}
+            messages = [m._replace(kind="error" if m.kind == "warning" and m.text not in named else m.kind) for m in messages]
+        _tell(messages, each_time=command in ("redact", "tag", "from-html"))
         result: Any = data if output is None else pathlib.Path(output)
         if reports:
             drafted = report.get("needs_review", False)
@@ -932,6 +977,15 @@ def _tagging(made: Dict[str, Any]) -> Dict[str, Any]:
     return report
 
 
+def _invoiced(made: Dict[str, Any]) -> Dict[str, Any]:
+    """What `from-html` tells of a PDF with an invoice. What the XML does not have is nothing, and no empty text."""
+    told = made["invoice"]
+    made["invoice"] = {**told, **{name: told[name] or None for name in ("number", "date", "currency")}, "broken": [{**one, "line": one["line"] or None} for one in told["broken"]]}
+    made["look"] = [{**one, "text": in_our_words(one["text"])} for one in made["look"]]
+    made["notes"] = [in_our_words(one) for one in made["notes"]]
+    return made
+
+
 def _results(found: List[Dict[str, Any]], key: str, into: str, directory: Optional[StrPath]) -> None:
     """The files as the caller named their directory, or what is in them."""
     for one in found:
@@ -1001,15 +1055,65 @@ def fill_form(
 @overload
 def from_html(
     source: Source, output: None = None, *, paper: Optional[str] = None, landscape: bool = False, margin: Optional[str] = None,
-    scale: Optional[float] = None, header: Optional[str] = None, footer: Optional[str] = None, tagged: bool = False, pdf_ua: bool = False, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
+    scale: Optional[float] = None, header: Optional[str] = None, footer: Optional[str] = None, tagged: bool = False, pdf_ua: bool = False, pdf_a: Optional[str] = None,
+    attach: Iterable[FileInside] = (), invoice: None = None, draft: Literal[False] = False, draft_output: None = None, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
 ) -> bytes: ...  # fmt: skip
 
 
 @overload
 def from_html(
     source: Source, output: StrPath, *, paper: Optional[str] = None, landscape: bool = False, margin: Optional[str] = None,
-    scale: Optional[float] = None, header: Optional[str] = None, footer: Optional[str] = None, tagged: bool = False, pdf_ua: bool = False, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
+    scale: Optional[float] = None, header: Optional[str] = None, footer: Optional[str] = None, tagged: bool = False, pdf_ua: bool = False, pdf_a: Optional[str] = None,
+    attach: Iterable[FileInside] = (), invoice: None = None, draft: Literal[False] = False, draft_output: None = None, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
 ) -> pathlib.Path: ...  # fmt: skip
+
+
+@overload
+def from_html(
+    source: Source, output: None = None, *, paper: Optional[str] = None, landscape: bool = False, margin: Optional[str] = None,
+    scale: Optional[float] = None, header: Optional[str] = None, footer: Optional[str] = None, tagged: bool = False, pdf_ua: bool = False, pdf_a: Optional[str] = None,
+    attach: Iterable[FileInside] = (), invoice: InvoiceXml, draft: Literal[False] = False, draft_output: None = None, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
+) -> InvoicedData: ...  # fmt: skip
+
+
+@overload
+def from_html(
+    source: Source, output: StrPath, *, paper: Optional[str] = None, landscape: bool = False, margin: Optional[str] = None,
+    scale: Optional[float] = None, header: Optional[str] = None, footer: Optional[str] = None, tagged: bool = False, pdf_ua: bool = False, pdf_a: Optional[str] = None,
+    attach: Iterable[FileInside] = (), invoice: InvoiceXml, draft: Literal[False] = False, draft_output: None = None, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
+) -> InvoicedFile: ...  # fmt: skip
+
+
+@overload
+def from_html(
+    source: Source, output: None = None, *, paper: Optional[str] = None, landscape: bool = False, margin: Optional[str] = None,
+    scale: Optional[float] = None, header: Optional[str] = None, footer: Optional[str] = None, tagged: bool = False, pdf_ua: bool = False, pdf_a: Optional[str] = None,
+    attach: Iterable[FileInside] = (), invoice: InvoiceXml, draft: bool, draft_output: None = None, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
+) -> Union[InvoicedData, InvoiceDraftData]: ...  # fmt: skip
+
+
+@overload
+def from_html(
+    source: Source, output: StrPath, *, paper: Optional[str] = None, landscape: bool = False, margin: Optional[str] = None,
+    scale: Optional[float] = None, header: Optional[str] = None, footer: Optional[str] = None, tagged: bool = False, pdf_ua: bool = False, pdf_a: Optional[str] = None,
+    attach: Iterable[FileInside] = (), invoice: InvoiceXml, draft: bool, draft_output: None = None, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
+) -> Union[InvoicedFile, InvoiceDraftData]: ...  # fmt: skip
+
+
+@overload
+def from_html(
+    source: Source, output: None = None, *, paper: Optional[str] = None, landscape: bool = False, margin: Optional[str] = None,
+    scale: Optional[float] = None, header: Optional[str] = None, footer: Optional[str] = None, tagged: bool = False, pdf_ua: bool = False, pdf_a: Optional[str] = None,
+    attach: Iterable[FileInside] = (), invoice: InvoiceXml, draft: Literal[False] = False, draft_output: StrPath, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
+) -> Union[InvoicedData, InvoiceDraftFile]: ...  # fmt: skip
+
+
+@overload
+def from_html(
+    source: Source, output: StrPath, *, paper: Optional[str] = None, landscape: bool = False, margin: Optional[str] = None,
+    scale: Optional[float] = None, header: Optional[str] = None, footer: Optional[str] = None, tagged: bool = False, pdf_ua: bool = False, pdf_a: Optional[str] = None,
+    attach: Iterable[FileInside] = (), invoice: InvoiceXml, draft: Literal[False] = False, draft_output: StrPath, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
+) -> Union[InvoicedFile, InvoiceDraftFile]: ...  # fmt: skip
 
 
 def from_html(
@@ -1024,10 +1128,15 @@ def from_html(
     footer: Optional[str] = None,
     tagged: bool = False,
     pdf_ua: bool = False,
+    pdf_a: Optional[str] = None,
+    attach: Iterable[FileInside] = (),
+    invoice: Optional[InvoiceXml] = None,
+    draft: bool = False,
+    draft_output: Optional[StrPath] = None,
     base: Optional[StrPath] = None,
     allow: Union[StrPath, Iterable[StrPath]] = (),
     overwrite: bool = False,
-) -> Union[bytes, pathlib.Path]:
+) -> Union[bytes, pathlib.Path, InvoicedData, InvoicedFile, InvoiceDraftData, InvoiceDraftFile]:
     """A PDF from a page of HTML and CSS. A string is the path of the page; the page itself is given as bytes, `page.encode()`.
 
     `paper` is `"A4"`, `"letter"` or `"210mmx297mm"`, and `margin` one to four lengths as in CSS, `"20mm 15mm"`; both win over the
@@ -1040,7 +1149,15 @@ def from_html(
     needs a `font-size`.
 
     `tagged` writes the structure of the page into the PDF, for screen readers. `pdf_ua` does the same and keeps to the standard
-    PDF/UA-1: a page that lacks what this needs, such as a title, is refused, and the exception says why."""
+    PDF/UA-1: a page that lacks what this needs, such as a title, is refused, and the exception says why. `pdf_a` makes a file for archives: `"2b"`, `"2u"`, `"2a"`,
+    `"3b"`, `"3u"` or `"3a"`; a page that has what this forbids is refused too.
+
+    `attach` puts files into the PDF. Each is a path, or a dict with `file` or `data`, and `name`, `type` (`"text/csv"`) and `relation` (`"data"`, `"source"`,
+    `"alternative"`, `"supplement"` or `"unspecified"`).
+
+    `invoice` puts an electronic invoice into it, for Factur-X and ZUGFeRD, also with the XRechnung profile: XML in the syntax CII, as a path, as bytes, or as a string that
+    begins with `<`. Then the result is a dict, with what was found in `invoice` beside the PDF. When the page and the XML do not agree, or the XML breaks a rule, there is no
+    file: a `NeedsReviewError` says so, and `draft=True` or `draft_output` give it all the same, as with `redact`. This is no full check of an invoice."""
     if isinstance(source, str) and source.lstrip("\ufeff \t\r\n").startswith("<"):
         raise TypeError("from_html takes the path of a page; give the page itself as bytes: page.encode()")
     arguments: List[str] = []
@@ -1060,9 +1177,73 @@ def from_html(
         arguments += ["--base", os.path.abspath(base)]
     for folder in [allow] if isinstance(allow, (str, os.PathLike)) else allow:
         arguments += ["--allow", os.path.abspath(folder)]
-    with _Run(None) as run:
-        run.reasons = pdf_ua
+    if pdf_a is not None:
+        if not isinstance(pdf_a, str):
+            raise TypeError("pdf_a is one of '2b', '2u', '2a', '3b', '3u' and '3a'")
+        arguments += ["--pdf-a", pdf_a]
+    if isinstance(attach, (str, bytes, bytearray, memoryview, os.PathLike, Mapping)):
+        raise TypeError("attach is a list of files")
+    files = [_enclosed(one, f"attach[{number}]") for number, one in enumerate(attach)]
+    for number, one in enumerate(files):
+        if "data" in one and one.get("name") is None:
+            raise UsageError(f"attach[{number}] needs a name, for it is no file that has one", "usage")
+    xml = None if invoice is None else _enclosed(invoice, "the invoice")
+    if xml is None and (draft or draft_output is not None):
+        raise UsageError("draft and draft_output go with invoice: nothing else of a page waits for a person", "usage")
+    if draft and draft_output is not None:
+        raise UsageError("draft gives the bytes back, and draft_output writes them: take one of them", "usage")
+
+    def prepare(run: _Run) -> None:
+        run.reasons = pdf_ua or pdf_a is not None or xml is not None
         for name, piece in (("header", header), ("footer", footer)):
             if piece is not None:
-                arguments += [f"--{name}", run.hold(piece.encode(), f"{name}.html")]
+                arguments.extend([f"--{name}", run.hold(piece.encode(), f"{name}.html")])
+        for one in files if xml is None else [xml, *files]:
+            if "file" in one:
+                # the exception for a file that is not there is that of Python
+                os.stat(one["file"])
+        if xml is not None:
+            arguments.extend(["--invoice", xml["file"] if "file" in xml else run.hold(xml["data"], "invoice.xml")])
+            if xml.get("relation") is not None:
+                arguments.extend(["--attach-relation", xml["relation"]])
+        for number, one in enumerate(files):
+            arguments.extend(["--attach", one["file"] if "file" in one else run.hold(one["data"], f"attach-{number}")])
+            for key in ("name", "type", "relation"):
+                if one.get(key) is not None:
+                    arguments.extend([f"--attach-{key}", one[key]])
+
+    if xml is not None:
+        secret = Secret()
+        secret.problem = _wrong(draft=draft, overwrite=overwrite)
+        result: Union[InvoicedData, InvoicedFile, InvoiceDraftData, InvoiceDraftFile] = _anew(
+            "from-html", source, output, overwrite, secret, arguments, reports=True, draft=draft, draft_output=draft_output, prepare=prepare
+        )
+        return result
+    with _Run(None) as run:
+        prepare(run)
         return _write(run, ["from-html", run.source(source), *arguments], output, overwrite, lost="warning")
+
+
+def _enclosed(one: Any, what: str) -> Dict[str, Any]:
+    """A file that goes into a PDF: `file` has its path, or `data` its bytes."""
+    # a path begins with no `<`, and XML does
+    itself = isinstance(one, str) and what == "the invoice" and one.lstrip("\ufeff \t\r\n").startswith("<")
+    about: Dict[str, Any] = dict(one) if isinstance(one, Mapping) else {"file": one} if isinstance(one, (str, os.PathLike)) and not itself else {"data": one}
+    strange = [name for name in about if name not in ("file", "data", "name", "type", "relation")]
+    if strange:
+        raise TypeError(f"{what} has no {strange[0]!r}; it has file or data, name, type and relation")
+    about = {name: value for name, value in about.items() if value is not None}
+    if ("file" in about) == ("data" in about):
+        raise TypeError(f"{what} has one of file and data")
+    for name in ("name", "type", "relation"):
+        if not isinstance(about.get(name, ""), str):
+            raise TypeError(f"the {name} of {what} is a string")
+    if "file" in about:
+        about["file"] = os.path.abspath(os.fspath(about["file"]))
+    elif isinstance(about["data"], str):
+        about["data"] = about["data"].encode()
+    elif hasattr(about["data"], "read"):
+        about["data"] = about["data"].read()
+    if "data" in about and not isinstance(about["data"], (bytes, bytearray, memoryview)):
+        raise TypeError(f"{what} is given as bytes, as text or as a path")
+    return about

@@ -285,6 +285,27 @@ def main() -> None:
 
         code, seen, said = bill(INVOICE)
         check("an invoice", code == 0 and not said and seen["profile"] == "EN 16931" and seen["broken"] == [] and seen["differs"] == [] and seen["rules"] > 40 and (seen["number"], seen["date"], seen["total"], seen["due"]) == ("R-2026/0042", "2026-03-05", "1416.00", "1400.00"), (code, seen, said))
+        # where it goes when a person has to look
+        aside, other = folder / "aside.pdf", SHEET.replace("1.416,00", "1.461,00")
+        for name, data, sheet, whys in (("another total", INVOICE, other, {"differs"}), ("a broken rule", INVOICE.replace("<r:ID>R-2026/0042</r:ID>", ""), SHEET, {"broken"}), ("nothing wrong", INVOICE, SHEET, set())):
+            xml.write_bytes(data.encode())
+            for to, draft in ((out, aside), ("-", aside), (out, "-")):
+                out.write_bytes(b"older")
+                aside.write_bytes(b"older")
+                done = run("from-html", "-", "-o", to, "--draft", draft, "--force", "--invoice", xml, "--json", data=page(sheet))
+                chosen, left = (draft, to) if whys else (to, draft)
+                piped = chosen == "-"
+                told = json.loads((done.stderr if piped else done.stdout).decode().strip().split("\n")[-1])
+                pdf = done.stdout if piped else chosen.read_bytes()
+                check(f"{name}: a draft of an invoice, {to} {draft}", done.returncode == (6 if whys else 0) and pdf[:5] == b"%PDF-" and len(pdf) == told["bytes"] and (left == "-" or left.read_bytes() == b"older") and told.get("draft", False) == bool(whys) == told["needs_review"]
+                      and {one["why"] for one in told["look"]} == whys and (piped or told["replaced"] and re.fullmatch(r"\d+-\d+", told["output_mark"])) and told["output"] == (str(chosen) if not piped else told["output"]), (done, told))
+        xml.write_bytes(INVOICE.encode())
+        for name, more in {"without an invoice": ["-o", "no.pdf", "--draft", aside], "one place": ["-o", aside, "--draft", aside, "--force", "--invoice", xml], "two drafts": ["-o", "no.pdf", "--draft", aside, "--draft", out, "--invoice", xml], "both to standard output": ["-o", "-", "--draft", "-", "--invoice", xml]}.items():
+            check(f"--draft {name}", run("from-html", "-", *more, data=page(SHEET)).returncode == 2)
+        check("--draft is not the invoice", run("from-html", "-", "-o", out, "--draft", xml, "--force", "--invoice", xml, data=page(other)).returncode == 2 and xml.read_bytes() == INVOICE.encode())
+        aside.unlink()
+        out.unlink()
+        code, seen, said = bill(INVOICE)
         pdf = out.read_bytes()
         check("its metadata", b"<fx:ConformanceLevel>EN 16931<" in pdf and b"<fx:DocumentFileName>factur-x.xml<" in pdf and b"<pdfaid:part>3<" in pdf and b"/AFRelationship/Alternative" in plain(pdf))
         (folder / "kept.pdf").write_bytes(pdf)

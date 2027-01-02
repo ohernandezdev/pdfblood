@@ -107,7 +107,7 @@ pdfblood encrypt  FILE... -o OUT|DIR [--password-file FILE] [--owner-password-fi
 pdfblood decrypt  FILE... -o OUT|DIR [--password-file FILE] [--break-signatures] [--force] [--json]
 pdfblood tag      FILE [--json]
 pdfblood tag      FILE... -o OUT|DIR [--alt N=TEXT]... [--answers DATA.json] [--title TEXT] [--lang LANGUAGE] [--draft FILE] [--replace] [--break-signatures] [--password-file FILE] [--force] [--json]
-pdfblood from-html FILE.html -o OUT.pdf [--paper SIZE] [--landscape] [--margin LENGTHS] [--scale N] [--header FILE] [--footer FILE] [--base DIR] [--allow DIR]... [--tagged] [--pdf-ua] [--pdf-a 2b|2u|2a|3b|3u|3a] [--invoice FILE.xml] [--attach FILE [--attach-name NAME] [--attach-type TYPE] [--attach-relation WORD]]... [--force] [--json]
+pdfblood from-html FILE.html -o OUT.pdf [--paper SIZE] [--landscape] [--margin LENGTHS] [--scale N] [--header FILE] [--footer FILE] [--base DIR] [--allow DIR]... [--tagged] [--pdf-ua] [--pdf-a 2b|2u|2a|3b|3u|3a] [--invoice FILE.xml [--draft FILE]] [--attach FILE [--attach-name NAME] [--attach-type TYPE] [--attach-relation WORD]]... [--force] [--json]
 pdfblood completions bash|zsh|fish|powershell
 pdfblood --licenses | --version | --help
 ```
@@ -532,7 +532,7 @@ a directory. Nothing is opened or run.
 Outside, a file has the letters, figures, `-` and `.` of its own name, and `_` for everything else; folders in the name do not count, and a second file of the same name gets `-2`.
 Files that are there already are replaced only with `--force`. `--json` gives `name` (as the PDF has it), `type`, `relation`, `description`, `invoice` (the profile, when it is an electronic
 invoice that pdfblood reads), `path`, `page` (`null` for the whole document), `bytes` and `whole` (`false` when it is damaged, or when the PDF names it and its data is missing;
-the status is then 6). At most 100,000 files are listed; a warning says when there are more.
+the status is then 6). At most 100,000 files are listed; an error says when there are more.
 
 ## form
 
@@ -1561,7 +1561,7 @@ Shadows with a blur make the file larger, for they need finer pictures there.
 
 In our tests veraPDF, a free program that checks PDF/A, passed each file that pdfblood made this way. No other program of this kind was asked, and an archive or an office can have rules of its own.
 
-The command has all this, and [attachments](#attachments). The libraries for Python and Node.js have no options for it yet, and the module for browsers and Workers refuses it.
+The libraries have all this too, and [attachments](#attachments): see [Python](python.md#archives-electronic-invoices-and-files-inside-a-pdf) and [Node.js, browsers and Workers](node.md#archives-electronic-invoices-and-files-inside-a-pdf).
 
 **Files inside, and electronic invoices.** `--attach FILE` puts a file into the PDF, and can be given again. `--attach-name`, `--attach-type` (`text/csv`) and `--attach-relation` belong to the `--attach` before them. The relation says what
 the file is to the page: `data` that it shows, its `source`, an `alternative` to it, a `supplement`, or `unspecified`, the default.
@@ -1580,7 +1580,16 @@ Two things are looked at, and what is found is a warning each, before all others
 - **The XML and its profile.** What the profile asks for and the XML lacks, sums that do not add up, and tax numbers that a kind of tax asks for: some 90 of the rules that EN 16931, Factur-X and XRechnung publish, each with its name, such as `BR-CO-10`, and the line in the XML.
   **This is no full check.** The order of the elements, the lists of codes, the sums of the profile EXTENDED and further rules are not looked at, so pdfblood never calls an invoice valid; it says how many rules it looked at. A validator of the network or the office that takes the invoice has the last word.
 
-`--json` has the same under `invoice`: `profile`, `file`, `number`, `date`, `currency`, `total`, `due`, `rules` (how many were looked at), `broken` (`rule`, `text`, `line`, `count`) and `differs`.
+**`--draft FILE`** is where the PDF goes when one of these two has found something; then nothing is made at `-o`, and an older file there stays. `-` is standard output. A page without `--invoice` takes no `--draft`: what it lacks, such as a picture, is told and makes no draft.
+
+`--json` has the same under `invoice`: `profile`, `file`, `number`, `date`, `currency`, `total`, `due`, `rules` (how many were looked at), `broken` (`rule`, `text`, `line`, `count`) and `differs`. `needs_review` is `true` when there is one of them, and `look` has an entry for each, with `why`, `kind`, `code`, `page`, `in` and `text` as for [tag](#tag). A draft has `"draft": true`, and `output` is its place.
+When the PDF goes to standard output, the report is a line on standard error.
+
+| `why` | What does not agree in an invoice |
+|---|---|
+| `differs` | the page does not show what the XML says |
+| `broken` | the XML breaks a rule |
+| `other` | there is more of both than is listed |
 
 **Notes and exit status.** What a page asks for and cannot have is said on standard error, once for each thing, with the file and the line. A `note`
 is about something that only looks different, such as an unknown property. A `warning` means that something is missing from the output, such as a

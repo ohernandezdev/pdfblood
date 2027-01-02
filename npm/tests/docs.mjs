@@ -22,7 +22,7 @@ if (!modules || !fs.existsSync(files)) throw new Error('name the folder with the
 const reasons = (text, begin, end, quoted) => [...text.slice(text.indexOf(begin), text.indexOf(end, text.indexOf(begin))).matchAll(quoted)].map((one) => one[1])
 const sorted = (list) => [...new Set(list)].sort().join()
 const reference = fs.readFileSync(path.join(root, 'docs', 'reference.md'), 'utf8')
-const rows = ['What a person has to look at', 'What `tag` asks or is not certain of'].map((head) => {
+const rows = ['What a person has to look at', 'What `tag` asks or is not certain of', 'What does not agree in an invoice'].map((head) => {
   const table = reference.split(`| \`why\` | ${head} |\n|---|---|\n`)[1]
   return table.slice(0, table.indexOf('\n\n')).split('\n').map((row) => row.split('|')[1]).join()
 }).join()

@@ -1,4 +1,4 @@
-// New files from old ones: merge, split, rotate, select pages, take out images, read and fill forms, compress, encrypt, decrypt, redact, tag; from HTML; and `read`.
+// New files from old ones: merge, split, rotate, select pages, take out images and the files inside, read and fill forms, compress, encrypt, decrypt, redact, tag; from HTML; and `read`.
 // Each function is one run of the program. A source is never changed.
 'use strict'
 const { PdfbloodError, UsageError, NeedsReviewError, UNSAID, errorOfAll, messagesOf, fromJson, snaked, inOurWords, pagesIn } = require('./messages.js')
@@ -7,6 +7,8 @@ const { waitsForScripts } = require('./scripts.js')
 
 const FINISH_FIRST = 'the page has scripts and almost nothing else, and scripts are not run: what they would show is missing. Finish the HTML first, ' +
   'as in https://github.com/ohernandezdev/pdfblood/blob/main/docs/node.md#pages-that-need-javascript'
+
+const UNLOCKED = 'the file is encrypted and needs a password; the files that are written'
 
 /** @typedef {import('./index').Source} Source */
 /** @typedef {import('./index').RunOptions} RunOptions */
@@ -202,14 +204,17 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
       const into = full ?? await call.place('new')
       const { out, messages } = await call.run([command, file, ...args, '-o', into, '--json', ...(overwrite ? ['--force'] : [])], { writes: full !== null, into })
       const value = fromJson(textOf(out))[list]
+      // what is given back as bytes is in no file that others can open
+      const fit = folder === null && command === 'attachments' ? messages.filter((m) => !m.text.startsWith(UNLOCKED)) : messages
       for (const one of value) {
         // in the JSON, odd characters of the caller's own folder are written as escapes; the name of a file has none
         const name = one[key] === null ? null : path.basename(one[key])
         delete one[key]
+        if (command === 'attachments') one.fileName = name
         if (folder === null) one.data = name === null ? null : await fs.promises.readFile(path.join(into, name))
         else one.path = name === null ? null : path.join(folder, name)
       }
-      return { value, messages }
+      return { value, messages: fit }
     })
   }
 
@@ -266,6 +271,11 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
     return await several(options, 'images', source, args, 'images', 'path')
   }
 
+  /** @param {Source} source @param {any} [options] */
+  async function attachments (source, options = {}) {
+    return await several(options, 'attachments', source, [], 'attachments', 'path')
+  }
+
   // ---- Whole files anew ----
 
   /** Whether a file is the one that the program made, by what it told of it: another one can stand there by now. The time counts in
@@ -315,17 +325,17 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
   /** compress, encrypt or decrypt: the bytes, or null for a file that has its place, and what the program tells of it. When the call fails or is
    * given up, no matter when, there is no new file where there was none before.
    * @param {string} command @param {Source} source @param {RunOptions & Output} options without passwords @param {[words: unknown, what: string, option: string, isNew: boolean][]} passwords
-   * @param {string[]} args
-   * @param {{ lists?: Lists, draft?: string | null, judge?: (made: Made) => any }} [more] `draft`: where a file goes that a person has to look at first, `-` for
+   * @param {string[] | ((call: Call, file: string) => Promise<string[]>)} args or what gives them, with the source as an argument
+   * @param {{ lists?: Lists, draft?: string | null, lost?: string, judge?: (made: Made) => any }} [more] `draft`: where a file goes that a person has to look at first, `-` for
    * bytes; `judge` gives what comes of the call, or ends it, before anything is told @returns {Promise<any>} */
-  async function anew (command, source, options, passwords, args, { lists = [], draft = null, judge = (made) => ({ value: made }) } = {}) {
+  async function anew (command, source, options, passwords, args, { lists = [], draft = null, lost, judge = (made) => ({ value: made }) } = {}) {
     const { output, overwrite } = options
     const file = output === undefined ? null : pathOf(output, 'output')
     const full = file === null ? null : path.resolve(file)
     const aside = draft === null || draft === '-' ? null : path.resolve(draft)
     const secret = linesOf === null ? null : linesOf(passwords.map(([words, what, , isNew]) => [words, what, isNew]))
     const names = passwords.filter(([words]) => words !== undefined && words !== '').flatMap(([, , option]) => [option, '-'])
-    const dry = args.includes('--dry-run')
+    const dry = Array.isArray(args) && args.includes('--dry-run')
     /** @type {any} */
     let report = null
     const told = (/** @type {Uint8Array | null} */ text) => {
@@ -342,9 +352,10 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
         if (full !== null && (await fs.promises.stat(full).catch(() => null))?.isDirectory()) throw new UsageError(`output takes the name of a file; ${file} is a directory`, 'usage')
         const given = []
         for (const [option, data, name] of lists) given.push(option, await call.list(data, name))
-        const all = [command, await call.source(), ...given, ...names, ...args, '--json']
+        const own = await call.source()
+        const all = [command, own, ...given, ...names, ...(Array.isArray(args) ? args : await args(call, own)), '--json']
         const to = dry ? [] : ['-o', full ?? '-', ...(aside !== null ? ['--draft', aside] : full !== null && draft !== null ? ['--draft', '-'] : [])]
-        const { out, errors, status, messages } = await call.run([...all, ...to, ...(overwrite ? ['--force'] : [])], { writes: full !== null || aside !== null, told })
+        const { out, errors, status, messages } = await call.run([...all, ...to, ...(overwrite ? ['--force'] : [])], { lost, writes: full !== null || aside !== null, told })
         // a PDF takes standard output for itself, and what the program tells is a line beside its messages
         const data = out[0] === 123 ? null : out
         report ??= fromJson(data === null ? textOf(out) : errors.split('\n').findLast((line) => line.startsWith('{')) ?? '')
@@ -645,10 +656,19 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
     return textOf(bytesOf(font, 'fonts').subarray(0, 4)) === 'ttcf' ? 'ttc' : 'ttf'
   }
 
-  /** @param {string | Uint8Array | { file: string | URL }} page @param {RunOptions & Output & import('./index').HtmlOptions} [options] */
+  /** A file that goes into the PDF: text or bytes, or an object that has them in `data` or names a file in `file`.
+   * @param {any} one @param {string} what @returns {{ data?: unknown, file?: string, name?: string, type?: string, relation?: string }} */
+  function enclosed (one, what) {
+    if (typeof one === 'string' || ArrayBuffer.isView(one) || Object.prototype.toString.call(one) === '[object ArrayBuffer]') return { data: one }
+    if (typeof one !== 'object' || one === null || (one.data === undefined) === (one.file === undefined)) throw new TypeError(`${what} is given as an object with one of data and file`)
+    for (const key of ['name', 'type', 'relation']) if (one[key] !== undefined && typeof one[key] !== 'string') throw new TypeError(`the ${key} of ${what} is a string`)
+    return one.file === undefined ? one : { ...one, file: path.resolve(pathOf(one.file, `the file of ${what}`)) }
+  }
+
+  /** @param {string | Uint8Array | { file: string | URL }} page @param {any} [options] @returns {Promise<any>} */
   async function fromHtml (page, options = {}) {
     if (typeof page === 'string' && !page.includes('<')) throw new TypeError("fromHtml takes the page itself, and this has no tag in it; a file is given as { file: 'page.html' }")
-    const { paper, landscape, margin, scale, header, footer, tagged, pdfUa, base, allow, files, fonts } = options
+    const { paper, landscape, margin, scale, header, footer, tagged, pdfUa, pdfA, invoice, attach, draft, draftOutput, base, allow, files, fonts } = options
     /** @type {Source} */
     const source = typeof page === 'string' ? bytesFrom(page) : 'file' in page ? page.file : page
     if (files !== undefined && base !== undefined) throw new UsageError('fromHtml takes one of base and files', 'usage')
@@ -660,6 +680,22 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
     if (scale !== undefined) args.push('--scale', String(scale))
     if (tagged) args.push('--tagged')
     if (pdfUa) args.push('--pdf-ua')
+    if (pdfA !== undefined) {
+      if (typeof pdfA !== 'string') throw new TypeError("pdfA is one of '2b', '2u', '2a', '3b', '3u' and '3a'")
+      args.push('--pdf-a', pdfA)
+    }
+    if (typeof invoice === 'string' && !invoice.includes('<')) throw new TypeError("invoice takes the XML itself, and this has no tag in it; a file is given as { file: 'invoice.xml' }")
+    const xml = invoice === undefined ? null : enclosed(invoice, 'the invoice')
+    if (attach !== undefined && (typeof attach !== 'object' || attach === null || ArrayBuffer.isView(attach) || typeof attach[Symbol.iterator] !== 'function')) throw new TypeError('attach is a list of files, each as { name, data } or { file }')
+    const inside = [...attach ?? []].map((one, i) => {
+      const file = enclosed(one, `attach[${i}]`)
+      if (file.file === undefined && file.name === undefined) throw new UsageError(`attach[${i}] needs a name, for it is no file that has one`, 'usage')
+      return file
+    })
+    // `'no'` counts as true in JavaScript
+    if (draft !== undefined && typeof draft !== 'boolean') throw new TypeError('draft is true or false')
+    if (xml === null && (draft || draftOutput !== undefined)) throw new UsageError('draft and draftOutput go with invoice: nothing else of a page waits for a person', 'usage')
+    if (draft && draftOutput !== undefined) throw new UsageError('draft gives the bytes back, and draftOutput writes them: take one of them', 'usage')
     // A page that is not a file has no folder. Without one that the caller names it gets none, not the one this process
     // happens to be in.
     const lost = base === undefined && files === undefined && !(typeof page === 'object' && 'file' in page)
@@ -668,9 +704,8 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
     for (const folder of allow === undefined ? [] : typeof allow === 'string' || allow instanceof URL ? [allow] : allow) args.push('--allow', path.resolve(pathOf(folder, 'allow')))
     /** @type {import('./index').Message[]} */
     const more = []
-    return await write(options, [source], async (call) => {
-      const file = await call.source()
-      call.reasons = Boolean(pdfUa)
+    const argsFor = async (/** @type {Call} */ call, /** @type {string} */ file) => {
+      call.reasons = Boolean(pdfUa) || pdfA !== undefined || xml !== null
       // a page is a hundred times smaller than what it takes to print it, so to look at it costs nothing
       const text = call.input ?? await fs.promises.readFile(file)
       if (waitsForScripts(textOf(text))) more.push({ partial: true, code: null, text: FINISH_FIRST })
@@ -679,8 +714,45 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
       if (files !== undefined) args.push('--base', await call.holdAll('page', Object.entries(files), 'files'))
       if (fonts !== undefined) call.fonts = await call.holdAll('fonts', [...fonts].map((font, i) => [`${i}.${fontEnding(font)}`, font]), 'fonts')
       if (lost) call.explain = (text) => text.replace(/ was not loaded: no such file/, '$&: the page has no folder; `base` names one')
-      return ['from-html', file, ...args]
-    }, 'warning', more)
+      // the error for a file that is not there is that of Node.js
+      for (const { file: name } of xml === null ? inside : [xml, ...inside]) if (name !== undefined) await fs.promises.access(name)
+      if (xml !== null) args.push('--invoice', xml.file ?? await call.hold(bytesOf(xml.data, 'the invoice'), 'invoice.xml'), ...(xml.relation === undefined ? [] : ['--attach-relation', xml.relation]))
+      for (const [i, { file: name, data, ...about }] of inside.entries()) {
+        args.push('--attach', name ?? await call.hold(bytesOf(data, `attach[${i}]`), `attach-${i}`))
+        for (const key of /** @type {const} */ (['name', 'type', 'relation'])) if (about[key] !== undefined) args.push(`--attach-${key}`, about[key])
+      }
+      return args
+    }
+    if (xml === null) {
+      return await write(options, [source], async (call) => {
+        const file = await call.source()
+        return ['from-html', file, ...await argsFor(call, file)]
+      }, 'warning', more)
+    }
+    const { output, overwrite, signal, maxMemory, strict, onWarning } = options
+    const place = output === undefined ? null : pathOf(output, 'output')
+    const aside = draftOutput === undefined ? null : pathOf(draftOutput, 'draftOutput')
+    return await anew('from-html', source, { output, overwrite, signal, maxMemory, strict, onWarning }, [], argsFor, {
+      lost: 'warning',
+      // with `strict` there is no draft either
+      draft: aside !== null && !strict ? aside : '-',
+      async judge ({ data, report: made, messages }) {
+        const { needsReview, look: found, invoice: told, pages, bytes, notes } = made
+        const look = found.map((/** @type {any} */ one) => ({ ...one, text: inOurWords(one.text) }))
+        // what the XML does not have is nothing, and no empty text
+        const seen = { ...told, number: told.number || null, date: told.date || null, currency: told.currency || null, broken: told.broken.map((/** @type {any} */ one) => ({ ...one, line: one.line || null })) }
+        /** @type {any} */
+        const report = { needsReview, look, invoice: seen, pages, bytes, notes: notes.map(inOurWords) }
+        if (needsReview && (strict || !(draft || aside !== null))) {
+          throw new NeedsReviewError(report, place !== null && await fs.promises.lstat(path.resolve(place)).then(() => true, () => false), 'from-html')
+        }
+        if (needsReview) Object.assign(report, aside === null ? { draft: data } : { draftPath: aside })
+        else Object.assign(report, place === null ? { data } : { path: place })
+        // nothing of the page is missing: it is that the two say different things
+        const loud = look.map((/** @type {any} */ one) => one.text)
+        return { value: report, messages: [...more, ...messages.map((m) => loud.includes(m.text) ? { ...m, partial: false } : m)], loud }
+      }
+    })
   }
 
   /** @param {Source} source @param {import('./index').ReadOptions} [options] */
@@ -706,6 +778,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
     selectPages: noticing('selectPages', 1, selectPages, tell),
     split: noticing('split', 1, split, tell),
     extractImages: noticing('extractImages', 1, extractImages, tell),
+    attachments: noticing('attachments', 1, attachments, tell),
     decrypt: noticing('decrypt', 1, decrypt, tell),
     readForm: noticing('readForm', 1, readForm, tell),
     fillForm: noticing('fillForm', 2, fillForm, tell),

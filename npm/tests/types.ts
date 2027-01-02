@@ -1,5 +1,5 @@
 // What the types promise and what they refuse. Only compiled, never run.
-import { compress, decrypt, encrypt, extractImages, fillForm, fromHtml, merge, NeedsReviewError, open, PartialError, PasswordError, PdfbloodError, pii, readForm, redact, rotate, selectPages, split, tag } from 'pdfblood'
+import { attachments, compress, decrypt, encrypt, extractImages, fillForm, fromHtml, merge, NeedsReviewError, open, PartialError, PasswordError, PdfbloodError, pii, readForm, redact, rotate, selectPages, split, tag } from 'pdfblood'
 import type { Bytes, Message, PDF, Table } from 'pdfblood'
 
 type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false
@@ -128,7 +128,7 @@ export async function tags (): Promise<void> {
   // @ts-expect-error a text for each number
   await tag('a.pdf', { alt: { 1: 5 } })
   await tag('a.pdf').catch((error: unknown) => {
-    if (error instanceof NeedsReviewError) void [error.command === 'tag', error.marks.toFixed(), error.notFound.length, error.cause.command, error.inputSum?.length]
+    if (error instanceof NeedsReviewError) void [error.command === 'tag', error.marks.toFixed(), error.notFound.length, error.cause.command, error.inputSum?.length, error.invoice?.profile]
   })
 }
 
@@ -195,6 +195,24 @@ export async function forms (): Promise<void> {
   // @ts-expect-error a value of a value
   await fillForm('a.pdf', { name: { first: 'Ada' } })
   await fromHtml({ file: 'a.html' }, { allow: ['x', new URL('file:///y')], margin: '1cm' })
+  const archived: Uint8Array = await fromHtml('<p>', { pdfA: '3b', attach: [{ name: 'a.csv', data: '', type: 'text/csv', relation: 'data' }, { file: new URL('file:///b') }] })
+  for (const file of await attachments(archived)) void [file.name.length, file.fileName?.length, file.data?.byteLength, file.invoice === 'EN 16931']
+  for (const file of await attachments('a.pdf', { directory: 'files' })) void file.path?.length
+  const sent = await fromHtml('<p>', { invoice: { file: 'invoice.xml' }, output: 'a.pdf' })
+  void [sent.path.length, sent.needsReview === false, sent.invoice.broken[0]?.rule, sent.invoice.differs[0]?.length, sent.invoice.rules.toFixed()]
+  const looked = await fromHtml('<p>', { invoice: '<x/>', draft: true })
+  if (looked.needsReview) void [looked.draft.byteLength, looked.look[0].text]
+  else void looked.data.byteLength
+  const beside = await fromHtml('<p>', { invoice: new Uint8Array(), output: 'a.pdf', draftOutput: 'b.pdf' })
+  void (beside.needsReview ? beside.draftPath : beside.path)
+  // @ts-expect-error PDF/A-1 is not there
+  await fromHtml('<p>', { pdfA: '1b' })
+  // @ts-expect-error bytes have no name
+  await fromHtml('<p>', { attach: [{ data: '' }] })
+  // @ts-expect-error without an invoice nothing waits for a person
+  await fromHtml('<p>', { draft: true })
+  // @ts-expect-error only what is asked for with `draft` can be one
+  void sent.draft.byteLength
   await fromHtml('<p>', { scale: 0.8, header: '<b class="title"></b>', footer: '<b class="pageNumber"></b>' })
   // @ts-expect-error a number
   await fromHtml('<p>', { scale: '80%' })

@@ -265,6 +265,7 @@ png 1520 2239 on page 3 true
 | `selectPages(source, { keep })` | these pages, in this order; or `drop`, all but these |
 | `split(source)` | one PDF for each page; `every: 4`, `ranges: ['1-3', [4, 9]]` or `bookmarks: true` for other parts |
 | `extractImages(source)` | `pages`, `minSize: 100` or `[200, 50]` |
+| `attachments(source)` | the [files inside](#archives-electronic-invoices-and-files-inside-a-pdf) |
 
 `split` and `extractImages` take a `directory` instead of `output`, and give a list with the `path` of each file, or its `data`. When a `signal` ends them, the files that
 were complete by then stay in the directory; an `output` is there whole or not at all. What is left out of a new file, such as links to pages that are not in it, is said to `onWarning`.
@@ -544,7 +545,7 @@ await pdf.close()
 - Media queries see the whole sheet, 794 pixels for A4, as with Puppeteer and Playwright, less a `margin` that you name.
 - `tagged: true` writes the structure of the page into the PDF, for screen readers: headings, lists, tables, links and the `alt` of pictures. `pdfUa: true` also keeps to
   PDF/UA-1, the standard that laws on accessibility ask for. A page that lacks what this needs, such as a `<title>`, is refused, and the error says what.
-- PDF/A for archives, electronic invoices and files inside a PDF are not here yet. The command has them: [`pdfblood from-html --pdf-a`, `--invoice` and `--attach`](reference.md#from-html), and `pdfblood attachments`, which lists and takes out the files inside a PDF.
+- `pdfA: '3b'` makes a file for archives, `attach` puts files into it, and `invoice` the XML of an electronic invoice: [see below](#archives-electronic-invoices-and-files-inside-a-pdf).
 - Pictures, fonts and style sheets are read from the folder of the file and below it. A string has no folder: name one with `base`, and more with
   `allow`. So a page that somebody else wrote reaches none of your files unless you say so.
 - What you have as bytes or as text needs no folder: `files: { 'style.css': css, 'images/logo.png': logo }` takes the place of `base`, with the names
@@ -693,6 +694,84 @@ There is no browser to start, no page to open and nothing to close: `setContent`
 | `omitBackground` | not there |
 | `page.evaluate`, `waitForSelector`, `click`, `screenshot` | not there: [finish the HTML first](#pages-that-need-javascript) |
 
+## Archives, electronic invoices and files inside a PDF
+
+**For archives.** `fromHtml(page, { pdfA: '3b' })` makes a PDF/A, which holds all that it needs to look the same later: `'2b'`, `'2u'`, `'2a'`, `'3b'`, `'3u'` or `'3a'`, as the [reference](reference.md#from-html) says. A page that has what this forbids,
+such as a character that no font has, is refused with a `PdfbloodError` whose message says what and where. Ask the archive or the office which kind it takes.
+
+**Files go in** with `attach`, a list: `{ file: 'items.csv' }`, or `{ name: 'items.csv', data }` with text or bytes. `type` (`'text/csv'`) is taken from the ending of the name without one, and `relation` says what the file is to the page: `'data'`, `'source'`, `'alternative'`, `'supplement'` or `'unspecified'`.
+
+**An electronic invoice** is the page for people and the same invoice as XML for programs, in one PDF, for Factur-X and ZUGFeRD, also with the XRechnung profile. The XML comes from the program that writes your invoices, in the syntax CII; pdfblood does not make it.
+`invoice` takes it as a string, as bytes or as `{ file: 'invoice.xml' }`:
+
+```ts
+import { attachments, fromHtml, NeedsReviewError } from 'pdfblood'
+
+const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<rsm:CrossIndustryInvoice xmlns:rsm="urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100"
+    xmlns:ram="urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100"
+    xmlns:udt="urn:un:unece:uncefact:data:standard:UnqualifiedDataType:100">
+  <rsm:ExchangedDocumentContext><ram:GuidelineSpecifiedDocumentContextParameter>
+    <ram:ID>urn:factur-x.eu:1p0:minimum</ram:ID>
+  </ram:GuidelineSpecifiedDocumentContextParameter></rsm:ExchangedDocumentContext>
+  <rsm:ExchangedDocument><ram:ID>17</ram:ID><ram:TypeCode>380</ram:TypeCode>
+    <ram:IssueDateTime><udt:DateTimeString format="102">20270105</udt:DateTimeString></ram:IssueDateTime>
+  </rsm:ExchangedDocument>
+  <rsm:SupplyChainTradeTransaction>
+    <ram:ApplicableHeaderTradeAgreement>
+      <ram:SellerTradeParty><ram:Name>Oak and Sons</ram:Name>
+        <ram:PostalTradeAddress><ram:CountryID>FR</ram:CountryID></ram:PostalTradeAddress>
+        <ram:SpecifiedTaxRegistration><ram:ID schemeID="VA">FR11123456782</ram:ID></ram:SpecifiedTaxRegistration>
+      </ram:SellerTradeParty>
+      <ram:BuyerTradeParty><ram:Name>Ada Lovelace</ram:Name></ram:BuyerTradeParty>
+    </ram:ApplicableHeaderTradeAgreement>
+    <ram:ApplicableHeaderTradeDelivery/>
+    <ram:ApplicableHeaderTradeSettlement><ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode>
+      <ram:SpecifiedTradeSettlementHeaderMonetarySummation>
+        <ram:TaxBasisTotalAmount>120.00</ram:TaxBasisTotalAmount>
+        <ram:TaxTotalAmount currencyID="EUR">24.00</ram:TaxTotalAmount>
+        <ram:GrandTotalAmount>144.00</ram:GrandTotalAmount><ram:DuePayableAmount>144.00</ram:DuePayableAmount>
+      </ram:SpecifiedTradeSettlementHeaderMonetarySummation>
+    </ram:ApplicableHeaderTradeSettlement>
+  </rsm:SupplyChainTradeTransaction>
+</rsm:CrossIndustryInvoice>`
+const page = `<!doctype html><html lang="en"><title>Invoice 17</title><h1>Invoice 17</h1><p>5 January 2027, Oak and Sons, FR11123456782
+<table><tr><td>Oak shelf<td>120.00<tr><td>Tax<td>24.00<tr><td>To pay<td>144.00 EUR</table>`
+
+const done = await fromHtml(page, { invoice: xml, output: 'invoice-17.pdf' })
+console.log(done.path, done.invoice.profile, done.invoice.rules, 'rules looked at,', done.invoice.broken.length, 'broken')
+
+for (const file of await attachments('invoice-17.pdf')) console.log(file.fileName, file.bytes, 'bytes,', file.invoice)
+
+// somebody has changed the page, and not the XML
+try {
+  await fromHtml(page.replace('144.00', '141.00'), { invoice: xml, output: 'invoice-18.pdf' })
+} catch (error) {
+  if (!(error instanceof NeedsReviewError)) throw error
+  console.log(error.message.split('. ')[0])
+  for (const one of error.look) console.log(one.why, '|', one.text)
+}
+```
+
+```text
+invoice-17.pdf MINIMUM 18 rules looked at, 0 broken
+factur-x.xml 1850 bytes, MINIMUM
+the page and the XML of the invoice do not agree in 1 place; so there is no new file
+differs | the page and the invoice do not agree: the total with tax is 144.00 in the XML, and does not stand on the page
+```
+
+- **The result is an object** when there is an `invoice`: the PDF in `data`, or its `path`, and what was found beside it. `invoice` of it has the `profile`, the `number`, `date`, `currency`, `total` and `due` of the XML, how many `rules` were looked at, those that are `broken` (`rule`, `text`, `line`), and
+  in `differs` what the XML says and the page does not show.
+- **When the page and the XML do not agree, or the XML breaks a rule, the call fails** with a `NeedsReviewError`, and nothing is written; an older file at `output` stays. `look` and `invoice` of the error say what it is. Its message has the names of the rules and no figure of the invoice, so it can go into a log.
+- **`draft: true` and `draftOutput`** give the PDF all the same, as with [`redact`](#personal-data), for whoever looks at it: `needsReview` is then `true`, and each thing is a warning too. Words in pictures and drawings are not read, for example, so a page can be right that seems to lack a total.
+- **This is no full check.** The standards have more rules, lists of codes and an order of the elements that are not looked at, and nothing that comes back says that an invoice is valid. A validator of the network or the office that takes it has the last word.
+
+**Files come out** with `attachments(source)`: each with its bytes in `data`, its `type`, `relation` and `description`, the `page` that it is pinned to (`null` for the whole document), and the profile under `invoice` when it is one. Nothing is opened or run.
+
+- **`name` is what a stranger wrote**, and can be `../../.bashrc`: never make a path of it. `fileName` is a name that every system takes, made of letters, figures, `-`, `_` and `.` of it, without a folder, and another one for each file.
+- `attachments(source, { directory: 'files' })` writes them there, under their `fileName`, and gives their `path` in the place of `data`. Without a `directory` nothing is written.
+- A file that is damaged or missing has `whole: false`, and what can be read of it in `data`, or `null`; there is a warning, and an error with `strict`.
+
 ## Errors and warnings
 
 | Error | When |
@@ -702,7 +781,7 @@ There is no browser to start, no page to open and nothing to close: `setContent`
 | `UsageError` | a setting, a page number, a box or the value of a field does not fit |
 | `OutputExistsError` | there is a file already where the output is to go |
 | `PartialError` | something is missing, and you asked for `strict` |
-| `NeedsReviewError` | `redact` or `tag` made no file: something may be left in it, or is open or in doubt, and a person has to look first. `command` says which of them |
+| `NeedsReviewError` | `redact`, `tag` or `fromHtml` with an `invoice` made no file: something may be left in it, is open or in doubt, or does not agree, and a person has to look first. `command` says which of them |
 
 All are `PdfbloodError`. A file that is not there gives the error of Node.js, with the code `ENOENT`; one that goes away after `open` is `io_error`.
 
@@ -712,7 +791,7 @@ code `closed`, also when the result was nearly there.
 What can be read of a damaged file is given, and what is missing is never passed over in silence: it is a warning of the process
 (`process.on('warning')`), or yours with `onWarning`. That also gets what is only good to know, with `partial: false`; the program says this after its last
 page, so a loop can miss some of it. With `strict: true` something missing is an error. Then too a file named by `output` is there, but for
-[`compress`, `encrypt`, `decrypt`](#files-with-a-password), [`redact`](#personal-data) and [`tag`](#tags-for-screen-readers).
+[`compress`, `encrypt`, `decrypt`](#files-with-a-password), [`redact`](#personal-data), [`tag`](#tags-for-screen-readers) and `fromHtml` with an [`invoice`](#archives-electronic-invoices-and-files-inside-a-pdf).
 
 ```ts
 import { fromHtml, open, PdfbloodError } from 'pdfblood'
@@ -914,9 +993,8 @@ export default {
 What is different there:
 
 - **Bytes in, bytes out.** There are no files: sources, pictures and fonts are given as bytes, results come back as a `Uint8Array`, and a path is a `UsageError`.
-  `split` and `extractImages` give the `data` of each part.
+  `split`, `extractImages` and `attachments` give the `data` of each part.
 - **No `encrypt` and `decrypt`**, and no `compress` or `tag` with a `password`: they are refused with a `PdfbloodError` with the code `unsupported_feature`. `open` and the others take a `password` as everywhere.
-- **No PDF/A, no electronic invoices and no list of the files inside a PDF.** Only the command `pdfblood` has these.
 - **Fonts are yours to give.** The one that is built in has Latin, Greek and Cyrillic letters. For others, or for the look of your page, give `fonts` to
   `fromHtml`: `fonts: [await (await fetch('/fonts/inter.ttf')).arrayBuffer()]`. Letters that no font has are said to `onWarning`.
   In a Worker the size of the font counts: a line of Japanese was printed with Noto Sans CJK of 19 MB, while Noto Serif CJK of 26 MB ended in `limit_exceeded`. A font of 4 to 10 MB

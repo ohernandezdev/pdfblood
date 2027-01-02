@@ -13,15 +13,18 @@ file can cost an exception, never the program that asked. What could not be read
 """
 
 from ._document import PDF, Page, Pages, Source, open
-from ._edit import compress, decrypt, encrypt, extract_images, fill_form, from_html, merge, pii, read_form, redact, rotate, select_pages, split, tag
+from ._edit import FileInside, InvoiceXml, attachments, compress, decrypt, encrypt, extract_images, fill_form, from_html, merge, pii, read_form, redact, rotate, select_pages, split, tag
 from ._messages import Message, NeedsReviewError, OutputExistsError, PartialWarning, PasswordError, PdfbloodError, PdfbloodWarning, UsageError
 from ._program import find_program
-from ._types import BytesByKind, Char, Compressed, CompressedData, CompressedFile, Doubt, DraftData, DraftFile, Field, FieldPlace, Finding, Form, ImageData, ImageFile, ImagePlace, Info, Inspection, LargeImage, LessDetail, Link, Links, Look, OcrArea, PageInfo, PageInspection, PartData, PartFile, PersonalData, Problem, RedactedData, RedactedFile, Redaction, Refusal, Table, TableSettings, TaggedData, TaggedDraftData, TaggedDraftFile, TaggedFile, Tagging, Unexplained, Word
+from ._types import AttachmentData, AttachmentFile, BrokenRule, BytesByKind, Char, Compressed, CompressedData, CompressedFile, Doubt, DraftData, DraftFile, Field, FieldPlace, Finding, Form, ImageData, ImageFile, ImagePlace, Info, Inspection, InvoicedData, InvoicedFile, InvoiceDraftData, InvoiceDraftFile, InvoiceFindings, LargeImage, LessDetail, Link, Links, Look, OcrArea, PageInfo, PageInspection, PartData, PartFile, PersonalData, Problem, RedactedData, RedactedFile, Redaction, Refusal, Table, TableSettings, TaggedData, TaggedDraftData, TaggedDraftFile, TaggedFile, Tagging, Unexplained, Word
 
 __version__ = "0.8.1"
 
 __all__ = [
     "PDF",
+    "AttachmentData",
+    "AttachmentFile",
+    "BrokenRule",
     "BytesByKind",
     "Char",
     "Compressed",
@@ -32,6 +35,7 @@ __all__ = [
     "DraftFile",
     "Field",
     "FieldPlace",
+    "FileInside",
     "Finding",
     "Form",
     "ImageData",
@@ -39,6 +43,12 @@ __all__ = [
     "ImagePlace",
     "Info",
     "Inspection",
+    "InvoiceDraftData",
+    "InvoiceDraftFile",
+    "InvoiceFindings",
+    "InvoiceXml",
+    "InvoicedData",
+    "InvoicedFile",
     "LargeImage",
     "LessDetail",
     "Link",
@@ -76,6 +86,7 @@ __all__ = [
     "UsageError",
     "Word",
     "__version__",
+    "attachments",
     "compress",
     "decrypt",
     "encrypt",

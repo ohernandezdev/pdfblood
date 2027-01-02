@@ -533,6 +533,29 @@ export interface ImageOptions extends RunOptions {
 export function extractImages(source: Source, options: ImageOptions & ToDirectory): Promise<ImageFile[]>
 export function extractImages(source: Source, options?: ImageOptions & ToMemory): Promise<ImageData[]>
 
+/** A file inside a PDF. `name`, `type`, `relation` and `description` are what whoever made the PDF wrote: a name can be `../../x`, and is no place to write to. */
+export interface Attachment {
+  name: string
+  type: string | null
+  relation: string | null
+  description: string | null
+  /** The profile, when it is an electronic invoice that pdfblood reads. That says nothing of whether the invoice is right. */
+  invoice: InvoiceProfile | null
+  /** The page that it is pinned to, from 1; `null` for the whole document. */
+  page: number | null
+  bytes: number
+  /** `false` when it is damaged, or when the PDF names it and its data is missing. */
+  whole: boolean
+  /** A name for it outside, made of `name`: letters, figures, `-`, `_` and `.`, without a folder, and another one for each file. `null` when nothing of it can be read. */
+  fileName: string | null
+}
+export type AttachmentData = Attachment & { data: Bytes | null }
+export type AttachmentFile = Attachment & { path: string | null }
+
+/** The files inside a PDF, with their bytes, or in a directory under their `fileName` when you name one. Nothing is opened or run. */
+export function attachments(source: Source, options: RunOptions & ToDirectory): Promise<AttachmentFile[]>
+export function attachments(source: Source, options?: RunOptions & ToMemory): Promise<AttachmentData[]>
+
 export interface CompressOptions extends RunOptions {
   /** Lets pictures lose detail: `'screen'` for about 150 pixels an inch, `'print'` for 300. `'archive'` changes no picture and packs everything as
    * well as it can, which takes longer. Without it nothing that is seen or read is lost. */
@@ -744,7 +767,8 @@ export interface Look {
     'other_parts' | 'beyond_rules' | 'no_finds' | 'finds' | 'search' | 'no_letter' | 'no_cover' | 'file' | 'unlocked' | 'file_name' | 'other' | 'cut' | 'cut_amount' |
     'letters_unknown' | 'signs_unknown' | 'unread' | 'limit' | 'picture' | 'picture_kept' | 'picture_unseen' | 'shapes' | 'thin_text' | 'covered' | 'covered_picture' | 'field_emptied' | 'field_part' | 'field_grazed' | 'field_beyond' |
     'partly_hidden' | 'mixture' | 'ground_colour' | 'paper_colour' | 'pattern' | 'proposed' | 'addresses' | 'width' | 'repeated' | 'same_page' |
-    TagQuestion | TagDoubt | 'unused' | 'wrong' | 'untagged' | 'headings' | 'reading' | 'descriptions' | 'kept' | 'decoration' | 'told_language'
+    TagQuestion | TagDoubt | 'unused' | 'wrong' | 'untagged' | 'headings' | 'reading' | 'descriptions' | 'kept' | 'decoration' | 'told_language' |
+    'differs' | 'broken'
   /** With an `error` the file needs a review; a `warning` is good to know. */
   kind: 'error' | 'warning'
   code: ErrorCode | null
@@ -948,6 +972,10 @@ export interface HtmlOptions {
   tagged?: boolean | undefined
   /** The same, and the file keeps to the standard PDF/UA-1. A page that lacks what this needs, such as a title, is refused, and the error says why. */
   pdfUa?: boolean | undefined
+  /** A file for archives, PDF/A-2 or -3. A page that has what this forbids is refused, and the error says why. */
+  pdfA?: '2b' | '2u' | '2a' | '3b' | '3u' | '3a' | undefined
+  /** Files that go into the PDF. A PDF/A-2 takes none. */
+  attach?: Iterable<FileInside> | undefined
   /** The folder where relative addresses begin. Files in it and below it can be read. A page that is not a file has none without this. */
   base?: string | URL | undefined
   /** More folders that the page may read files from. */
@@ -958,10 +986,73 @@ export interface HtmlOptions {
   fonts?: Iterable<Uint8Array | ArrayBuffer> | undefined
 }
 
-/** A PDF from a page of HTML and CSS: the page itself, or `{ file: 'invoice.html' }`. Scripts do not run, and nothing comes
- * from the network. */
-export function fromHtml(page: string | Uint8Array | { file: string | URL }, options: RunOptions & HtmlOptions & ToFile): Promise<string>
-export function fromHtml(page: string | Uint8Array | { file: string | URL }, options?: RunOptions & HtmlOptions & ToBytes): Promise<Bytes>
+/** What a file is to the page: data that it shows, its source, an alternative to it, or a supplement. */
+export type FileRelation = 'data' | 'source' | 'alternative' | 'supplement' | 'unspecified'
+/** A file that goes into a PDF: what is in it, text or bytes, or where it is. `type` is such as `text/csv`; without it the ending of the name says it. */
+export type FileInside =
+  | { data: string | Uint8Array | ArrayBuffer, name: string, type?: string | undefined, relation?: FileRelation | undefined, file?: undefined }
+  | { file: string | URL, name?: string | undefined, type?: string | undefined, relation?: FileRelation | undefined, data?: undefined }
+
+export type InvoiceProfile = 'MINIMUM' | 'BASIC WL' | 'BASIC' | 'EN 16931' | 'EXTENDED' | 'XRECHNUNG'
+/** The XML of an invoice in the syntax CII: itself, as text or bytes, or where it is. */
+export type InvoiceXml = string | Uint8Array | ArrayBuffer
+  | { data: string | Uint8Array | ArrayBuffer, relation?: FileRelation | undefined, file?: undefined }
+  | { file: string | URL, relation?: FileRelation | undefined, data?: undefined }
+
+/** What the XML says, and what was found in it. This is no full check: nothing here says that an invoice is right. */
+export interface InvoiceFindings {
+  profile: InvoiceProfile
+  /** Its name in the PDF. */
+  file: 'factur-x.xml' | 'xrechnung.xml'
+  number: string | null
+  /** As `2026-03-05`. */
+  date: string | null
+  currency: string | null
+  /** Amounts as text, such as `'1416.00'`. */
+  total: string | null
+  due: string | null
+  /** How many rules were looked at. The standards have more. */
+  rules: number
+  /** The rules that it breaks. `line` is that of the XML. */
+  broken: { rule: string, text: string, line: number | null, count: number }[]
+  /** What the XML says and the page does not show. */
+  differs: string[]
+}
+
+export interface InvoiceOptions extends HtmlOptions {
+  /** Puts an electronic invoice into the PDF, for Factur-X and ZUGFeRD, also with the XRechnung profile. The PDF is a PDF/A-3b, unless `pdfA` says `3u` or `3a`. */
+  invoice: InvoiceXml
+}
+interface InvoicePdf {
+  invoice: InvoiceFindings
+  look: Look[]
+  pages: number
+  bytes: number
+  notes: string[]
+}
+/** Nothing was found wrong, among what was looked at. */
+export type Invoiced = InvoicePdf & { needsReview: false }
+export type InvoiceDraft = InvoicePdf & { needsReview: true, look: [Look, ...Look[]] }
+export type InvoicedData = Invoiced & { data: Bytes, draft?: undefined, draftPath?: undefined }
+export type InvoicedFile = Invoiced & { path: string, draft?: undefined, draftPath?: undefined }
+export type InvoiceDraftData = InvoiceDraft & { draft: Bytes, data?: undefined, path?: undefined }
+export type InvoiceDraftFile = InvoiceDraft & { draftPath: string, data?: undefined, path?: undefined }
+
+/** What `fromHtml` prints: the page itself, or `{ file: 'invoice.html' }`. */
+export type HtmlPage = string | Uint8Array | { file: string | URL }
+
+/** A PDF from a page of HTML and CSS. Scripts do not run, and nothing comes from the network.
+ *
+ * With `invoice` the result is an object, which has what was found beside the PDF. When the page and the XML do not agree, or the XML breaks a rule, the call is rejected
+ * with a `NeedsReviewError` and nothing is written; `draft` or `draftOutput` ask for the file all the same. */
+export function fromHtml(page: HtmlPage, options: RunOptions & InvoiceOptions & ToFile & NoDraft): Promise<InvoicedFile>
+export function fromHtml(page: HtmlPage, options: RunOptions & InvoiceOptions & ToFile & DraftBack): Promise<InvoicedFile | InvoiceDraftData>
+export function fromHtml(page: HtmlPage, options: RunOptions & InvoiceOptions & ToFile & DraftAside): Promise<InvoicedFile | InvoiceDraftFile>
+export function fromHtml(page: HtmlPage, options: RunOptions & InvoiceOptions & ToBytes & NoDraft): Promise<InvoicedData>
+export function fromHtml(page: HtmlPage, options: RunOptions & InvoiceOptions & ToBytes & DraftBack): Promise<InvoicedData | InvoiceDraftData>
+export function fromHtml(page: HtmlPage, options: RunOptions & InvoiceOptions & DraftAside & { output?: undefined, overwrite?: boolean | undefined }): Promise<InvoicedData | InvoiceDraftFile>
+export function fromHtml(page: HtmlPage, options: RunOptions & HtmlOptions & ToFile & { invoice?: undefined }): Promise<string>
+export function fromHtml(page: HtmlPage, options?: RunOptions & HtmlOptions & ToBytes & { invoice?: undefined }): Promise<Bytes>
 
 // ---- The program ----
 
@@ -1020,19 +1111,22 @@ export class UsageError extends PdfbloodError {}
 /** There is a file already where the output is to go; `overwrite: true` replaces it. */
 export class OutputExistsError extends PdfbloodError {}
 
-/** `redact` or `tag` has made no file, since a person has to look first: `command` says which. Of `redact` it holds nothing of the paper. Of `tag` the message
- * does not either, but `look` can: in `name`, `suggestion` and `quotes`. Of what is sent to another thread or cloned, `cause` keeps all this in Node.js. */
+/** `redact`, `tag` or `fromHtml` with an invoice has made no file, since a person has to look first: `command` says which. Of `redact` it holds nothing of the paper. Of `tag` the message
+ * does not either, but `look` can: in `name`, `suggestion` and `quotes`. Of an invoice the message has the names of the rules, and `look` and `invoice` its figures. Of what is sent to another thread or cloned, `cause` keeps all this in Node.js. */
 export class NeedsReviewError extends PdfbloodError {
-  readonly command: 'redact' | 'tag'
-  /** Of `tag`: by what the file is known again. Give it back with the answers; `null` for `redact`. */
+  /** `'from-html'` is `fromHtml`. */
+  readonly command: 'redact' | 'tag' | 'from-html'
+  /** Of `tag`: by what the file is known again. Give it back with the answers; `null` for the others. */
   readonly inputSum: string | null
+  /** Of `fromHtml`: what was found in the invoice; `null` for the others. */
+  readonly invoice: InvoiceFindings | null
   readonly look: [Look, ...Look[]]
-  /** 0 for `tag`, which takes nothing out. */
+  /** 0 but for `redact`, which takes something out. */
   readonly marks: number
   readonly notes: string[]
-  /** The numbers of the texts that were found nowhere, from 1; empty for `tag`. */
+  /** The numbers of the texts that were found nowhere, from 1; empty but for `redact`. */
   readonly notFound: number[]
-  readonly cause: { code: 'needs_review', command: 'redact' | 'tag', inputSum: string | null, look: [Look, ...Look[]], marks: number, notes: string[], notFound: number[] }
+  readonly cause: { code: 'needs_review', command: 'redact' | 'tag' | 'from-html', inputSum: string | null, invoice: InvoiceFindings | null, look: [Look, ...Look[]], marks: number, notes: string[], notFound: number[] }
 }
 
 /** Something is missing, and `strict` was asked for. */

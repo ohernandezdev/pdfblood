@@ -1,5 +1,5 @@
 // What the types of `pdfblood/wasm` promise and refuse, with those of a browser and none of Node.js. Only compiled, never run.
-import { compress, extractImages, fromHtml, merge, open, pii, redact, split, tag } from 'pdfblood/wasm'
+import { attachments, compress, extractImages, fromHtml, merge, open, pii, redact, split, tag } from 'pdfblood/wasm'
 import type { Bytes, Table } from 'pdfblood/wasm'
 
 export async function browser (file: File): Promise<void> {
@@ -9,6 +9,8 @@ export async function browser (file: File): Promise<void> {
   const body: Bytes = await merge([made, { source: made, pages: 1 }])
   void [new Response(body), new Blob([body]), tables]
   for (const part of await split(made)) part.data.byteLength.toFixed()
+  for (const inside of await attachments(made)) inside.data?.byteLength.toFixed()
+  void (await fromHtml('<p>', { invoice: '<x/>', pdfA: '3u' })).data.byteLength
   for (const image of await extractImages(made)) image.data?.byteLength.toFixed()
   const small: Bytes = (await compress(made, { for: 'screen' })).data
   const tagged = await tag(await file.arrayBuffer(), { lang: 'en', draft: true })

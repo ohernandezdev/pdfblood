@@ -141,6 +141,28 @@ export const CALLS = {
       await Promise.all([{}, { tagged: true }, { pdfUa: true }].map((one) => lib.fromHtml(TAGS, { files: { 'b.webp': Uint8Array.from(atob(LOSSY), (c) => c.charCodeAt(0)) }, fonts: [], ...one, ...options }))),
       await lib.fromHtml(SHEET, { fonts: [], pdfUa: true, ...options }).catch((error) => [error.name, error.code, error.message])]
   },
+  async archives (lib, files, said) {
+    const options = { fonts: [files['font.ttf']], onWarning: (m) => { said.push([m.partial, m.code, m.text]) } }
+    const failed = (error) => [error.name, error.code, error.message, error.command, error.look, error.invoice, 'draft' in error, 'data' in error]
+    const out = []
+    const page = '<!doctype html><html lang="en"><title>Sales</title><style>* { font-family: "Pdfblood Test" }</style><h1>AAA</h1>'
+    const attach = [{ name: 'sales.csv', data: 'a;b\n1;2', relation: 'data' }, { name: '\u00f1 1.bin', data: new Uint8Array([0, 255, 10]), type: 'application/x-own' }]
+    for (const pdfA of ['2b', '2u', '2a', '3b', '3u', '3a']) out.push(await lib.fromHtml(page, { pdfA, ...options }).catch(failed))
+    const text = new TextDecoder().decode(files['invoice.html'])
+    const xml = files['invoice.xml']
+    const other = text.replace('1.416,00', '1.461,00')
+    const calls = [() => lib.fromHtml(page, { attach, ...options }), () => lib.fromHtml(page, { pdfA: '3a', pdfUa: true, attach, ...options }), () => lib.fromHtml(page, { pdfA: '2b', attach, ...options }), () => lib.fromHtml(page, { pdfA: '9', ...options }),
+      () => lib.fromHtml(`${page}\u{f0000}`, { pdfA: '3b', ...options }), () => lib.fromHtml(text, { invoice: xml, ...options, fonts: [] }), () => lib.fromHtml(text, { invoice: new TextDecoder().decode(xml), attach, ...options, fonts: [] }),
+      () => lib.fromHtml(other, { invoice: xml, ...options, fonts: [] }), () => lib.fromHtml(other, { invoice: xml, draft: true, ...options, fonts: [] }), () => lib.fromHtml(text, { invoice: '<a/>', ...options }), () => lib.fromHtml(text, { draft: true, ...options })]
+    for (const call of calls) {
+      const got = await call().catch(failed)
+      out.push(got)
+      const pdf = got instanceof Uint8Array ? got : got.data ?? got.draft
+      if (pdf) out.push(await lib.attachments(pdf, options))
+    }
+    for (const [name, data] of Object.entries(files).filter(([name]) => name.endsWith('.pdf'))) out.push([name, await lib.attachments(data, options).catch(failed)])
+    return out
+  },
   async nesting (lib) {
     const out = []
     for (const page of nested(128)) out.push(await lib.fromHtml(page, { fonts: [], onWarning () {} }).catch((error) => [error.name, error.message]))
@@ -267,7 +289,8 @@ export async function faults (lib, files) {
     })().then(() => null, (e) => e)
     if (pages?.name !== 'TimeoutError') problems.push(`a time limit between two pages: ${pages}`)
   }
-  for (const [name, call] of Object.entries({ path: () => lib.open('a.pdf'), output: () => lib.fromHtml('<p>x', { output: 'a.pdf' }), file: () => lib.fromHtml({ file: 'a.html' }) })) {
+  for (const [name, call] of Object.entries({ path: () => lib.open('a.pdf'), output: () => lib.fromHtml('<p>x', { output: 'a.pdf' }), file: () => lib.fromHtml({ file: 'a.html' }), invoice: () => lib.fromHtml('<p>x', { invoice: { file: 'a.xml' } }), attach: () => lib.fromHtml('<p>x', { attach: [{ file: 'a.csv' }] }),
+    draft: () => lib.fromHtml('<p>x', { invoice: '<a/>', draftOutput: 'a.pdf' }), directory: () => lib.attachments(a, { directory: 'x' }) })) {
     const said = await call().then(() => null, (e) => e)
     if (said?.code !== 'usage' || !said.message.includes('there are no files here')) problems.push(`${name}: ${said?.message}`)
   }
